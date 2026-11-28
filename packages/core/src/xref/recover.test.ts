@@ -12,7 +12,7 @@ import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 
 import { locateStartxref } from './locate.ts';
 import { ABSENT, COMPRESSED, IN_FILE, ObjectIndex } from './objectIndex.ts';
-import { reconstructIndex } from './recover.ts';
+import { extendsCycles, reconstructIndex } from './recover.ts';
 import { readSectionChain, searchOrder } from './sectionChain.ts';
 
 interface Result {
@@ -32,6 +32,16 @@ const reconstruct = (text: string, maxObjectStreamMembers = 100, maxDecodedBytes
 // The object numbers of the streams reported for an Extends cycle, failing on any other warning.
 const cycleWarnings = (text: string): Array<number | string | undefined> =>
   reconstruct(text).warnings.map(warning => (warning.code === 'objstm-extends-cycle' ? warning.objectNumber : warning.code));
+
+// Counts the lookups made through it, the steps of a walk along the links it holds.
+class CountingMap extends Map<number, number | undefined> {
+  lookups = 0;
+
+  override get(key: number): number | undefined {
+    this.lookups++;
+    return super.get(key);
+  }
+}
 
 const located = (reconstruction: Reconstruction): Array<Array<number | string>> =>
   [...reconstruction.index.inUse()].map(number => {
@@ -245,6 +255,19 @@ describe('cross-reference reconstruction', () => {
       },
     ]);
     expect(cycleWarnings(pdf.text)).toStrictEqual(numbers);
+  });
+
+  // Each stream is followed once however many streams lead through it, so a long chain costs one lookup per stream rather than one per pair.
+  it('finds the cycle at the end of a long Extends chain with one lookup per stream', () => {
+    const length = 2000;
+    const links = new CountingMap([
+      ...Array.from({ length }, (_, index) => [index + 1, index + 2] as const),
+      [length + 1, length + 2],
+      [length + 2, length + 1],
+      ...Array.from({ length }, (_, index) => [length + 3 + index, 1] as const),
+    ]);
+    expect([...extendsCycles(links)]).toStrictEqual([length + 1, length + 2]);
+    expect(links.lookups).toBeLessThanOrEqual(links.size);
   });
 
   it.each([
