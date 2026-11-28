@@ -1252,3 +1252,80 @@ describe('the step limit of the carrier walk over the entries of one category', 
     expect(resolved).toBe(1);
   });
 });
+
+const STALE = { generationMismatch: 'null' } as const;
+
+/** Dictionary 200, reached first through a reference to generation 1, which reads as null, and then through a valid reference to generation 0, with the path to the Indexed space only the valid reference reaches. */
+const staleThenValid = [
+  {
+    reached: 'as a Font category',
+    page: '/Resources<</Font 200 1 R/XObject<</Fm 9 0 R>>>>',
+    objects: [
+      GLYPH,
+      { number: 9, body: streamBody(`${FORM}/Resources<</Font 200 0 R>>`, '') },
+      { number: 200, body: `<</F ${directFont('ColorSpace', INDEXED)}>>` },
+    ],
+    owner: 9,
+    keys: ['Resources', 'Font', 'F', 'Resources', 'ColorSpace', 'X1'],
+  },
+  {
+    reached: 'as an XObject category',
+    page: '/Resources<</XObject 200 1 R/Pattern<</P 9 0 R>>>>',
+    objects: [
+      { number: 9, body: streamBody(`${PATTERN}/Resources<</XObject 200 0 R>>`, '') },
+      { number: 10, body: streamBody(`${FORM}/Resources<</ColorSpace<</X1 ${INDEXED}>>>>`, '') },
+      { number: 200, body: '<</Fm 10 0 R>>' },
+    ],
+    owner: 10,
+    keys: ['Resources', 'ColorSpace', 'X1'],
+  },
+  {
+    reached: 'as an ExtGState category',
+    page: '/Resources<</ExtGState 200 1 R/XObject<</Fm 9 0 R>>>>',
+    objects: [
+      GLYPH,
+      { number: 5, body: directFont('ColorSpace', INDEXED) },
+      { number: 7, body: '<</Type/ExtGState/Font[5 0 R 12]>>' },
+      { number: 9, body: streamBody(`${FORM}/Resources<</ExtGState 200 0 R>>`, '') },
+      { number: 200, body: '<</GS1 7 0 R>>' },
+    ],
+    owner: 5,
+    keys: ['Resources', 'ColorSpace', 'X1'],
+  },
+  {
+    reached: 'as the Resources of a direct Type 3 font',
+    page: `/Resources<</Font<</F <<${TYPE3}/Resources 200 1 R>>/G <<${TYPE3}/Resources 200 0 R>>>>>>`,
+    objects: [GLYPH, { number: 200, body: `<</ColorSpace<</X1 ${INDEXED}>>>>` }],
+    owner: 3,
+    keys: ['Resources', 'Font', 'G', 'Resources', 'ColorSpace', 'X1'],
+  },
+];
+
+/** Form 200 holds a direct shading that it paints, and the page paints it after selecting Perceptual; an annotation names generation 1 of it as its appearance, which reads as null. */
+const staleAppearanceSample = (intent: Intent): ReadonlyArray<number> => {
+  const document = carrierPdf(
+    '/Resources<</XObject<</Fm 200 0 R>>>>/Annots[10 0 R]',
+    [
+      { number: 10, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 200 1 R>>>>' },
+      { number: 200, body: streamBody(`${FORM}${OWN_SHADING}`, '/Sh1 sh') },
+    ],
+    '/Perceptual ri /Fm Do',
+    STALE,
+  );
+  convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent });
+  return sampled(document, 200, ['Resources', 'Shading', 'Sh1']);
+};
+
+describe('references to another generation that read as null', () => {
+  // ISO 32000-1:2008, 7.3.10: a reference to an object that does not exist is a reference to the null object.
+  it.each(staleThenValid)('converts the carrier that a valid reference reaches after a stale one to dictionary 200 $reached', ({ page, objects, owner, keys }) => {
+    const document = carrierPdf(page, objects, '0 0 1 1 re f', STALE);
+    expect(convertIndexedSpaces(document, { sourceRgbProfile: source, outputProfile: destination }).indexed).toBe(1);
+    expectIndexed(at(document, owner, keys));
+  });
+
+  it('samples a form shading with the intent of the page that paints it when a stale appearance reference names the form', () => {
+    expect(staleAppearanceSample('perceptual')).not.toStrictEqual(staleAppearanceSample('relativeColorimetric'));
+    expect(staleAppearanceSample('document')).toStrictEqual(staleAppearanceSample('perceptual'));
+  });
+});
