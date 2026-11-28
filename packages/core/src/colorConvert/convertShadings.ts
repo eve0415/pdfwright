@@ -1,6 +1,7 @@
 import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PageEntry } from '../document/pageTree.ts';
+import type { EncodingTable } from '../font/encoding/simpleEncodings.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
@@ -15,7 +16,9 @@ import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { readDescriptor } from '../font/fontDescriptor.ts';
 import { decodedData } from '../font/fontValues.ts';
+import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { createPdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.ts';
@@ -50,6 +53,8 @@ interface ShadingUsage {
   readonly scanned: Set<string>;
   /** Whether any page or carrier names a shading, without which the content of the patterns that content paints with and of the glyphs it shows cannot use one. */
   readonly shaded: boolean;
+  /** The glyph names of each Type 3 font that text shows, by character code, keyed by the font's identity. */
+  readonly glyphNames: Map<string, EncodingTable>;
   /** Pattern and glyph content that scans found painted or shown and have yet to scan, which is scanned from a list rather than by recursion so that patterns and glyphs nested to any depth do not deepen the call stack. */
   readonly pending: Array<UsageStream>;
 }
@@ -235,6 +240,11 @@ const queuePatterns = (stream: UsageStream, names: ReadonlyArray<Uint8Array>): v
   }
 };
 
+const CHAR_PROCS = pdfName('CharProcs').bytes;
+const TYPE3 = pdfName('Type3').bytes;
+
+const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
+
 /** The font dictionary a text use shows, with the keys that tell it apart and name its carrier, or undefined when it is not a Type 3 font that `resourceCarriers` can list. */
 const shownType3 = (stream: UsageStream, font: TextFont): { entries: PdfDictionaryEntries; identity: string; carrier: string; holder: string } | undefined => {
   const internals = internalsOf(stream.context.document);
@@ -251,7 +261,7 @@ const shownType3 = (stream: UsageStream, font: TextFont): { entries: PdfDictiona
   const object = internals.objects.deref(value);
   const entries = object?.kind === 'dictionary' ? object.entries : undefined;
   const subtype = internals.objects.deref(entries?.get(SUBTYPE));
-  if (value === undefined || entries === undefined || subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'Type3') {
+  if (value === undefined || entries === undefined || subtype?.kind !== 'name' || !sameBytes(subtype.bytes, TYPE3)) {
     return undefined;
   }
   if (value.kind === 'reference') {
@@ -266,9 +276,22 @@ const shownType3 = (stream: UsageStream, font: TextFont): { entries: PdfDictiona
   return { entries, identity, carrier: resources?.kind === 'reference' ? referenceKey(resources) : identity, holder };
 };
 
-const CHAR_PROCS = pdfName('CharProcs').bytes;
+/** The glyph names of a Type 3 font by character code, read once per font. */
+const glyphNamesOf = (stream: UsageStream, font: { entries: PdfDictionaryEntries; identity: string }): EncodingTable => {
+  const internals = internalsOf(stream.context.document);
+  if (internals === undefined) {
+    return invalid('document internals are unavailable');
+  }
+  const known = stream.usage.glyphNames.get(font.identity);
+  if (known !== undefined) {
+    return known;
+  }
+  const { names } = simpleGlyphNames({ source: internals, font: font.entries, subtype: 'Type3', descriptor: readDescriptor(internals, font.entries) });
+  stream.usage.glyphNames.set(font.identity, names);
+  return names;
+};
 
-// ISO 32000-1:2008, 9.6.5 and Table 112: a glyph procedure runs with the Resources of the font that shows it, or, when the font has none, with those of the page on which it is used; it starts in the graphics state of the text-showing operator.
+// ISO 32000-1:2008, 9.6.5 and Table 112: a glyph procedure runs with the Resources of the font that shows it, or, when the font has none, with those of the page on which it is used; it starts in the graphics state of the text-showing operator. 9.6.6.3: the font's Encoding names the procedure in CharProcs that each character code shows.
 const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void => {
   const { context, usage, page } = stream;
   const internals = internalsOf(context.document);
@@ -277,21 +300,24 @@ const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void =>
   }
   for (const use of usage.shaded ? uses : []) {
     const font = shownType3(stream, use.font);
-    if (font === undefined) {
+    const glyphs = font === undefined ? undefined : internals.objects.deref(font.entries.get(CHAR_PROCS));
+    if (font === undefined || glyphs?.kind !== 'dictionary') {
       continue;
     }
     const own = internals.objects.deref(font.entries.get(RESOURCES));
     const resources = own?.kind === 'dictionary' ? own.entries : page.resources;
     const scope = own?.kind === 'dictionary' ? font.carrier : page.scope;
     const startUnknown = stream.startUnknown && use.inherited;
-    const key = [font.identity, 'glyphs', scope, page.scope, use.entry.intent, String(startUnknown)].join(' ');
-    if (usage.scanned.has(key)) {
-      continue;
-    }
-    usage.scanned.add(key);
-    const glyphs = internals.objects.deref(font.entries.get(CHAR_PROCS));
-    for (const [, glyph] of glyphs?.kind === 'dictionary' ? glyphs.entries.entries() : []) {
-      const procedure = internals.objects.deref(glyph);
+    const names = glyphNamesOf(stream, font);
+    for (let code = 0; code < 256; code++) {
+      const name = ((use.codes[code >> 3] ?? 0) & (1 << (code % 8))) === 0 ? undefined : names[code];
+      const glyph = name === undefined ? undefined : glyphs.entries.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+      if (glyph?.kind !== 'reference') {
+        continue;
+      }
+      const key = [referenceKey(glyph), 'glyph', font.identity, scope, page.scope, use.entry.intent, String(startUnknown)].join(' ');
+      const procedure = usage.scanned.has(key) ? undefined : internals.objects.deref(glyph);
+      usage.scanned.add(key);
       if (procedure?.kind !== 'stream') {
         continue;
       }
@@ -398,7 +424,7 @@ const scanPainted = (stream: UsageStream): void => {
 
 const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): ShadingUsage => {
   if (options.intent !== undefined && options.intent !== 'document') {
-    return { indirect: new Map(), direct: new Map(), activeForms: new Set(), scanned: new Set(), shaded: false, pending: [] };
+    return { indirect: new Map(), direct: new Map(), activeForms: new Set(), scanned: new Set(), shaded: false, glyphNames: new Map(), pending: [] };
   }
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -422,7 +448,15 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
   }
   const carriersShaded = carriers.some(({ carrier }) => carrier.resources.has(SHADING));
   const shaded = carriersShaded || pages.some(({ page }) => page.resources.has(SHADING));
-  const usage: ShadingUsage = { indirect: new Map(), direct: new Map(), activeForms: new Set(), scanned: new Set(), shaded, pending: [] };
+  const usage: ShadingUsage = {
+    indirect: new Map(),
+    direct: new Map(),
+    activeForms: new Set(),
+    scanned: new Set(),
+    shaded,
+    glyphNames: new Map(),
+    pending: [],
+  };
   for (const { entry, page } of pages) {
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {

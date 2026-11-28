@@ -73,10 +73,12 @@ export type TextFont =
   | { readonly kind: 'resource'; readonly name: Uint8Array; readonly resources: PdfDictionaryEntries }
   | { readonly kind: 'state'; readonly font: PdfDirectObject };
 
-/** A text-showing operator that shows glyphs of a selected font, with the graphics state they start in; consecutive operators with the same font and intent are recorded once. */
+/** Text-showing operators that show glyphs of a selected font, with the graphics state they start in; consecutive operators with the same font and intent are recorded as one use. */
 export interface TextUse {
   readonly font: TextFont;
   readonly entry: ColorEntryState;
+  /** The single-byte character codes shown, as 256 bits: code `c` is bit `c % 8` of byte `c >> 3`. */
+  readonly codes: Uint8Array;
   /** No ri operator or gs RI entry in the scanned content selected the rendering intent in force, so it is the one the content started with. */
   readonly inherited: boolean;
 }
@@ -397,13 +399,52 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
   }
 };
 
-const recordText = (context: RewriteContext): void => {
+const sameFont = (left: TextFont, right: TextFont): boolean => {
+  if (left.kind === 'resource') {
+    return (
+      right.kind === 'resource' &&
+      left.resources === right.resources &&
+      left.name.length === right.name.length &&
+      left.name.every((byte, index) => byte === right.name[index])
+    );
+  }
+  return (
+    right.kind === 'state' &&
+    (left.font === right.font ||
+      (left.font.kind === 'reference' &&
+        right.font.kind === 'reference' &&
+        left.font.objectNumber === right.font.objectNumber &&
+        left.font.generation === right.font.generation))
+  );
+};
+
+const markCodes = (codes: Uint8Array, operand: ContentOperand | undefined): void => {
+  if (operand?.kind === 'string') {
+    for (const code of operand.bytes) {
+      codes[code >> 3] = (codes[code >> 3] ?? 0) | (1 << (code % 8));
+    }
+  } else if (operand?.kind === 'array') {
+    for (const item of operand.items) {
+      markCodes(codes, item);
+    }
+  }
+};
+
+// ISO 32000-1:2008, Table 109: Tj, ' and " show the string that is their last operand, and TJ the strings in the array that is.
+const recordText = (context: RewriteContext, operation: SpannedContentOperation): void => {
   const { font, intent } = context.state;
-  const last = context.textUses.at(-1);
-  if (font === undefined || (last?.font === font && last.entry.intent === intent && last.inherited === context.intentInherited)) {
+  if (font === undefined) {
     return;
   }
-  context.textUses.push({ font, entry: context.state, inherited: context.intentInherited });
+  const last = context.textUses.at(-1);
+  const use =
+    last !== undefined && sameFont(last.font, font) && last.entry.intent === intent && last.inherited === context.intentInherited
+      ? last
+      : { font, entry: context.state, codes: new Uint8Array(32), inherited: context.intentInherited };
+  if (use !== last) {
+    context.textUses.push(use);
+  }
+  markCodes(use.codes, operation.operands.at(-1));
 };
 
 const objectOperation = (context: RewriteContext, operation: SpannedContentOperation): string | undefined => {
@@ -419,7 +460,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
     return undefined;
   }
   if (operator === 'Tj' || operator === 'TJ' || operator === "'" || operator === '"') {
-    recordText(context);
+    recordText(context, operation);
     return undefined;
   }
   if (operator === 'sh') {
