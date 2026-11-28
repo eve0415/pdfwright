@@ -11,6 +11,7 @@ import other from '../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -301,6 +302,29 @@ describe('gts pdfx output intent', () => {
     expect(write).toThrow(ValidationError);
     expect(write).toThrow(expect.objectContaining({ reason: 'color-space' }));
     expect(document.save().mode).toBe('incremental');
+  });
+
+  it.each<[string, Partial<OutputIntentOptions>]>([
+    ['the identifier', { outputConditionIdentifier: 'FOGRA\u001B39' }],
+    ['Info', { info: 'a\u001Bb' }],
+    ['OutputCondition', { outputCondition: 'a\u001Bb' }],
+    ['RegistryName', { registryName: 'a\u001Bb' }],
+  ])('refuses U+001B in %s before editing', (_, text) => {
+    const untouched = loadDocument(base().bytes).save().toBytes();
+    const added = loadDocument(base().bytes);
+    const reused = withIntent(profile);
+    const reusedBefore = withIntent(profile).document.save().toBytes();
+    for (const document of [added, reused.document]) {
+      const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', info: 'x', ...text });
+      expect(write).toThrow(InvalidArgumentError);
+      expect(write).toThrow(/U\+001B/u);
+    }
+    // Compared as lengths and a flag, since a diff of two files holding the profile takes minutes to print.
+    const same = (left: Uint8Array, right: Uint8Array): readonly [number, boolean] => [left.length, left.every((byte, index) => byte === right[index])];
+    expect([same(added.save().toBytes(), untouched), same(reused.document.save().toBytes(), reusedBefore)]).toStrictEqual([
+      [untouched.length, true],
+      [reusedBefore.length, true],
+    ]);
   });
 
   it.each<[string, (document: LoadedDocument) => PdfDirectObject]>([
