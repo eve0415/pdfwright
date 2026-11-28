@@ -1079,6 +1079,75 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(document)).toStrictEqual(groups);
   });
 
+  it.each<[string, string, string, string, string, Array<number>]>([
+    [
+      'an appearance stream without Subtype that sets a transparent ExtGState',
+      '<<>>',
+      '',
+      '/N 6 0 R',
+      '/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>',
+      [0],
+    ],
+    ['an opaque appearance stream without Subtype', '<<>>', '', '/N 6 0 R', '/BBox[0 0 10 10]', []],
+    ['an appearance stream with another Subtype', '<<>>', '', '/N 6 0 R', '/Subtype/Other/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>', [0]],
+    ['an appearance state without Subtype', '<<>>', '', '/N<</On 6 0 R>>', '/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>', [0]],
+    ['an appearance stream without Subtype that is a transparency group', '<<>>', '', '/N 6 0 R', '/BBox[0 0 10 10]/Group<</S/Transparency>>', [0]],
+    [
+      'an image appearance stream with a soft mask',
+      '<<>>',
+      '',
+      '/N 6 0 R',
+      '/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 9 0 R',
+      [0],
+    ],
+    [
+      'an appearance stream without Subtype that the page also draws',
+      '<</XObject<</X 6 0 R>>>>',
+      '/X Do',
+      '/N 6 0 R',
+      '/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>',
+      [0],
+    ],
+    [
+      'a stream without Subtype that only the page draws',
+      '<</XObject<</X 6 0 R>>>>',
+      '/X Do',
+      '/N 7 0 R',
+      '/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>',
+      [],
+    ],
+  ])('reads transparency in %s', (_, resources, content, appearance, dictionary, groups) => {
+    // ISO 32000-1:2008, 12.5.5: "Each appearance stream is a form XObject", so an appearance is read as one whatever its own Subtype says; Do draws an XObject by its Subtype (8.8, Table 95).
+    const document = single(
+      resources,
+      streamBody('', content),
+      [
+        { number: 5, body: `<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP<<${appearance}>>>>` },
+        { number: 6, body: streamBody(dictionary, '/GS gs 0 0 10 10 re f') },
+        { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
+        { number: 8, body: '<</ca 0.5>>' },
+        { number: 9, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'x') },
+      ],
+      '/Annots[5 0 R]',
+    );
+    expect(addedGroups(document)).toStrictEqual(groups);
+  });
+
+  it('refuses an appearance stream without Subtype whose content cannot be decoded', () => {
+    const document = single(
+      '<<>>',
+      streamBody('', ''),
+      [
+        { number: 5, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP<</N 6 0 R>>>>' },
+        { number: 6, body: streamBody('/BBox[0 0 10 10]/Filter/FlateDecode', 'garbage') },
+      ],
+      '/Annots[5 0 R]',
+    );
+    const prepare = () => preparePdfX4Pages(document);
+    expect(prepare).toThrow(ValidationError);
+    expect(prepare).toThrow(expect.objectContaining({ reason: 'unreadable-resource' }));
+  });
+
   describe('properties', () => {
     // Coordinates are integers in units of 1e-8 pt, so the exact intersection and its inward rounding to 5 decimals can be computed without floating point.
     const UNIT = 100_000_000;
