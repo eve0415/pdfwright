@@ -1,5 +1,6 @@
 import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
@@ -44,8 +45,12 @@ interface ShadingUsage {
   readonly indirect: Map<number, RenderingIntent>;
   readonly direct: Map<string, RenderingIntent>;
   readonly activeForms: Set<number>;
-  /** The form scans already made, by form, the scope its names resolve in, the intent it starts with and whether it starts with the intent of a text-showing operator; another scan with the same key records the same uses, so it is skipped and each form is scanned a bounded number of times however many paths reach it. */
+  /** The form and pattern scans already made, by stream, the scope its names resolve in, the intent it starts with and whether that intent is unknown; another scan with the same key records the same uses, so it is skipped and each stream is scanned a bounded number of times however many paths reach it. */
   readonly scanned: Set<string>;
+  /** Whether any page or carrier names a shading, without which the content of the patterns that content paints with cannot use one. */
+  readonly shaded: boolean;
+  /** Pattern content that scans found painted and have yet to scan, which is scanned from a list rather than by recursion so that patterns nested to any depth do not deepen the call stack. */
+  readonly pending: Array<UsageStream>;
 }
 
 interface ShadingPlan {
@@ -102,8 +107,11 @@ const rememberIntent = <Key>(values: Map<Key, RenderingIntent>, key: Key, intent
   values.set(key, intent);
 };
 
-const recordShadingUses = (input: { context: ShadingContext; scope: string; uses: ReadonlyArray<ShadingUse>; glyph: boolean }, usage: ShadingUsage): void => {
-  const { context, scope, uses, glyph } = input;
+const recordShadingUses = (
+  input: { context: ShadingContext; scope: string; uses: ReadonlyArray<ShadingUse>; startUnknown: boolean },
+  usage: ShadingUsage,
+): void => {
+  const { context, scope, uses, startUnknown } = input;
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -113,7 +121,7 @@ const recordShadingUses = (input: { context: ShadingContext; scope: string; uses
     return;
   }
   for (const use of uses) {
-    if (glyph && use.inherited) {
+    if (startUnknown && use.inherited) {
       continue;
     }
     const value = category.entries.get(use.name);
@@ -133,12 +141,63 @@ interface UsageStream {
   readonly bytes: Uint8Array;
   readonly usage: ShadingUsage;
   readonly initialState?: ColorEntryState | undefined;
-  /** The content starts with the intent of the text-showing operator that shows a Type 3 glyph, which this scan does not know, so a use that keeps it is not recorded. */
-  readonly glyph: boolean;
+  /** The content starts with an intent this scan does not know, the intent of the text-showing operator that shows a Type 3 glyph or of the start of the stream that paints with a tiling pattern, so a use that keeps it is not recorded here; the scan from that operator or stream records it. */
+  readonly startUnknown: boolean;
 }
 
+const PAINT_TYPE = pdfName('PaintType').bytes;
+
+const integerIs = (value: PdfObject | undefined, expected: number): boolean => value?.kind === 'integer' && value.value === expected;
+
+// ISO 32000-1:2008, 8.7.3.1: a tiling pattern's cell is painted after the reader "Installs the graphics state that was in effect at the beginning of the pattern’s parent content stream", the stream whose scn or SCN chose it, so its content starts with the state `stream` started with.
+const queuePatterns = (stream: UsageStream, names: ReadonlyArray<Uint8Array>): void => {
+  const { context, usage } = stream;
+  const internals = internalsOf(context.document);
+  if (internals === undefined) {
+    return invalid('document internals are unavailable');
+  }
+  const category = usage.shaded ? internals.objects.deref(context.resources.get(PATTERN)) : undefined;
+  if (category?.kind !== 'dictionary') {
+    return;
+  }
+  for (const name of names) {
+    const reference = category.entries.get(name);
+    const pattern = reference?.kind === 'reference' ? internals.objects.deref(reference) : undefined;
+    // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) specifies its colours in its content stream.
+    if (
+      reference?.kind !== 'reference' ||
+      pattern?.kind !== 'stream' ||
+      !integerIs(internals.objects.deref(pattern.dictionary.get(PATTERN_TYPE)), 1) ||
+      !integerIs(internals.objects.deref(pattern.dictionary.get(PAINT_TYPE)), 1)
+    ) {
+      continue;
+    }
+    const own = internals.objects.deref(pattern.dictionary.get(RESOURCES));
+    const resources = own?.kind === 'dictionary' ? own.entries : context.resources;
+    const patternScope = own?.kind === 'dictionary' ? referenceKey(reference) : stream.resourceScope;
+    const key = `${referenceKey(reference)} pattern ${patternScope} ${stream.initialState?.intent ?? 'relativeColorimetric'} ${String(stream.startUnknown)}`;
+    if (usage.scanned.has(key)) {
+      continue;
+    }
+    usage.scanned.add(key);
+    const data = decodedData(internals, pattern);
+    if (typeof data === 'string') {
+      throw new ValidationError(`tiling pattern content cannot be read: ${data}`, 'color-operator');
+    }
+    usage.pending.push({
+      context: { document: context.document, resources, options: context.options },
+      scope: patternScope,
+      resourceScope: patternScope,
+      bytes: data,
+      initialState: stream.initialState,
+      usage,
+      startUnknown: stream.startUnknown,
+    });
+  }
+};
+
 const scanUsageStream = (stream: UsageStream): void => {
-  const { context, scope, resourceScope, bytes, usage, initialState, glyph } = stream;
+  const { context, scope, resourceScope, bytes, usage, initialState, startUnknown } = stream;
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -149,7 +208,8 @@ const scanUsageStream = (stream: UsageStream): void => {
     initialState,
     overprintNames: { off: 'PWOPM0', on: 'PWOPM1' },
   });
-  recordShadingUses({ context, scope, uses: rewritten.shadingUses, glyph }, usage);
+  recordShadingUses({ context, scope, uses: rewritten.shadingUses, startUnknown }, usage);
+  queuePatterns(stream, rewritten.patternUses);
   const category = internals.objects.deref(context.resources.get(XOBJECT));
   if (category?.kind !== 'dictionary') {
     return;
@@ -173,7 +233,7 @@ const scanUsageStream = (stream: UsageStream): void => {
     const own = internals.objects.deref(form.dictionary.get(RESOURCES));
     const resources = own?.kind === 'dictionary' ? own.entries : context.resources;
     const formScope = own?.kind === 'dictionary' ? referenceKey(reference) : resourceScope;
-    const inherited = glyph && use.inherited;
+    const inherited = startUnknown && use.inherited;
     const key = `${referenceKey(reference)} ${formScope} ${use.entry.intent} ${String(inherited)}`;
     if (usage.scanned.has(key)) {
       continue;
@@ -192,7 +252,7 @@ const scanUsageStream = (stream: UsageStream): void => {
         bytes: data,
         initialState: use.entry,
         usage,
-        glyph: inherited,
+        startUnknown: inherited,
       });
     } finally {
       usage.activeForms.delete(reference.objectNumber);
@@ -200,10 +260,17 @@ const scanUsageStream = (stream: UsageStream): void => {
   }
 };
 
+/** Scans `stream` and then the pattern content that scans find it paints with. */
+const scanWithPatterns = (stream: UsageStream): void => {
+  scanUsageStream(stream);
+  for (let next = stream.usage.pending.pop(); next !== undefined; next = stream.usage.pending.pop()) {
+    scanUsageStream(next);
+  }
+};
+
 const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): ShadingUsage => {
-  const usage: ShadingUsage = { indirect: new Map(), direct: new Map(), activeForms: new Set(), scanned: new Set() };
   if (options.intent !== undefined && options.intent !== 'document') {
-    return usage;
+    return { indirect: new Map(), direct: new Map(), activeForms: new Set(), scanned: new Set(), shaded: false, pending: [] };
   }
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -211,41 +278,49 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
   }
   const seenCarriers = carrierSeen();
   const carriers: Array<ResourceCarrier> = [];
+  const pages: Array<{ readonly entry: PageEntry; readonly resources: PdfDictionaryEntries }> = [];
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
     if (entry === undefined) {
       return invalid('page entry is missing');
     }
+    const resources = document.page(page).resources();
+    pages.push({ entry, resources });
+    // A page can reach more carriers than one call takes arguments, so they are appended one at a time.
+    for (const carrier of resourceCarriers(internals, { index: page, reference: entry.reference, resources }, seenCarriers)) {
+      carriers.push(carrier);
+    }
+  }
+  const carriersShaded = carriers.some(carrier => carrier.resources.has(SHADING));
+  const shaded = carriersShaded || pages.some(page => page.resources.has(SHADING));
+  const usage: ShadingUsage = { indirect: new Map(), direct: new Map(), activeForms: new Set(), scanned: new Set(), shaded, pending: [] };
+  for (const { entry, resources } of pages) {
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {
       return invalid(`page content cannot be read: ${content.problems.join('; ')}`);
     }
-    scanUsageStream({
-      context: { document, resources: document.page(page).resources(), options },
+    scanWithPatterns({
+      context: { document, resources, options },
       scope: referenceKey(entry.reference),
       resourceScope: referenceKey(entry.reference),
       bytes: combineContentStreams(content.streams),
       usage,
-      glyph: false,
+      startUnknown: false,
     });
-    // A page can reach more carriers than one call takes arguments, so they are appended one at a time.
-    for (const carrier of resourceCarriers(internals, { index: page, reference: entry.reference, resources: document.page(page).resources() }, seenCarriers)) {
-      carriers.push(carrier);
-    }
   }
   // Carrier content is scanned only when some carrier names a shading, so documents without one do not pay for parsing every glyph. Any carrier's content can paint a carrier another page listed, and a later page can add a font to a carrier an earlier page listed, so the check and the scan cover every page's carriers.
-  if (!carriers.some(carrier => carrier.resources.has(SHADING))) {
+  if (!carriersShaded) {
     return usage;
   }
   for (const carrier of carriers) {
     for (const bytes of carrierContent(internals, carrier, seenCarriers)) {
-      scanUsageStream({
+      scanWithPatterns({
         context: { document, resources: carrier.resources, options },
         scope: carrier.key,
         resourceScope: carrier.key,
         bytes,
         usage,
-        glyph: carrier.role === 'type3',
+        startUnknown: carrier.role === 'type3' || carrier.role === 'tiling-pattern',
       });
     }
   }

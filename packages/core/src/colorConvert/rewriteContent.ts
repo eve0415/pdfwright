@@ -42,6 +42,8 @@ export interface RewrittenContent {
   readonly overprintAdjustments: number;
   readonly formUses: ReadonlyArray<FormUse>;
   readonly shadingUses: ReadonlyArray<ShadingUse>;
+  /** The names that scn and SCN operators select, in order, which name patterns when the colour space is a Pattern space. */
+  readonly patternUses: ReadonlyArray<Uint8Array>;
   readonly inlineImages: number;
   readonly newInlineImages: ReadonlyArray<ConvertedInlineImage & { readonly name: string }>;
 }
@@ -93,6 +95,7 @@ interface RewriteContext {
   readonly edits: Array<ContentEdit>;
   readonly formUses: Array<FormUse>;
   readonly shadingUses: Array<ShadingUse>;
+  readonly patternUses: Array<Uint8Array>;
   readonly newInlineImages: Array<ConvertedInlineImage & { readonly name: string }>;
   readonly overprintNames: OverprintNames | undefined;
   kOnly: number;
@@ -420,6 +423,11 @@ const rewriteOperation = (context: RewriteContext, operation: SpannedContentOper
     return setColorSpace(context, operation);
   }
   if (operator === 'sc' || operator === 'SC' || operator === 'scn' || operator === 'SCN') {
+    // ISO 32000-1:2008, 8.6.8 Table 74: in a Pattern colour space, the last operand of scn and SCN names an entry in the Pattern subdictionary.
+    const last = operation.operands.at(-1);
+    if ((operator === 'scn' || operator === 'SCN') && last?.kind === 'name') {
+      context.patternUses.push(Uint8Array.from(last.bytes));
+    }
     return setComponents(context, operation);
   }
   return objectOperation(context, operation);
@@ -500,6 +508,7 @@ export const rewriteContentColors = (
     edits: [],
     formUses: [],
     shadingUses: [],
+    patternUses: [],
     newInlineImages: [],
     overprintNames: config.overprintNames,
     kOnly: 0,
@@ -537,6 +546,7 @@ export const rewriteContentColors = (
       overprintAdjustments: 0,
       formUses: context.formUses,
       shadingUses: context.shadingUses,
+      patternUses: context.patternUses,
       inlineImages: context.inlineImages,
       newInlineImages: context.newInlineImages,
     };
@@ -559,6 +569,7 @@ export const rewriteContentColors = (
     overprintAdjustments: context.overprintAdjustments,
     formUses: context.formUses,
     shadingUses: context.shadingUses,
+    patternUses: context.patternUses,
     inlineImages: context.inlineImages,
     newInlineImages: context.newInlineImages,
   };
