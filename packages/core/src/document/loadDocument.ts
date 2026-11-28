@@ -59,7 +59,7 @@ export interface LoadOptions {
   colorantPolicy?: { asciiOnly?: boolean };
 }
 
-/** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow and InvalidArgumentError reason `signed-document` or `color-conversion` for forbidden rewrites under ISO 32000-1:2008, 7.5.6–7.5.8. */
+/** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow and InvalidArgumentError reason `signed-document` or `color-conversion` for forbidden rewrites under ISO 32000-1:2008, 7.5.6–7.5.8, and reason `object-number-limit` for an incremental update that would number an object above 2,147,483,647. */
 export interface SaveOptions {
   /** 'auto' (the default) appends an update to an intact file and rewrites any other or any whose edits require it; 'incremental' and 'full' choose one. */
   mode?: 'auto' | 'incremental' | 'full';

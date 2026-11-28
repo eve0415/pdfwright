@@ -274,6 +274,7 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   if (highest > MAX_OBJECT_NUMBER) {
     throw new InvalidArgumentError(
       `the update would write object ${String(highest)}, above ${String(MAX_OBJECT_NUMBER)}, the largest object number a reference holds`,
+      'object-number-limit',
     );
   }
   const request = { appendStart, previousSection: newest.offset, entries, warn };
