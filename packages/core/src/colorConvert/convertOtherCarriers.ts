@@ -559,6 +559,7 @@ const apply = (scan: Scan): OtherCarrierReport => {
  * Converts colours in annotation appearances and arrays, coloured tiling patterns, and the d0 glyphs of Type 3 fonts in Font resources or selected by a graphics state.
  * A glyph is read with its font's Resources, or with the page's when the font has none.
  * Throws ValidationError `color-operator` before writing anything when the resources of the fonts or pages that use a glyph convert it differently, or when a converted glyph would need an image XObject, and `overprint-mode-change` when it would need overprint states.
+ * A glyph that fonts or pages share is converted again for each resource dictionary whose entries for the names it reads differ, references compared by the object they name; each conversion after its first costs a step per byte of the glyph, and more than the document's maxDecodedBytes steps throw ResourceLimitError before anything is written.
  */
 export const convertOtherCarriers = (document: LoadedDocument, options: RewriteColorOptions): OtherCarrierReport => {
   checkConversionRefusals(document, options.outputProfile);
