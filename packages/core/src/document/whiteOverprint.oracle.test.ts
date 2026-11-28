@@ -30,7 +30,7 @@ const makePdf = (mode: 0 | 1): Uint8Array => {
   return document.save().toBytes();
 };
 
-// A cyan page with a white stencil over its middle third, from x 10 to 30.
+// A cyan page with a white stencil over its middle half, from x 10 to 30.
 const makeStencilPdf = (mode: 0 | 1): Uint8Array => {
   const document = createDocument();
   const stencil = document.image({ width: 1, height: 1, colorSpace: 'ImageMask', bitsPerComponent: 1, samples: Uint8Array.of(0x80) });
