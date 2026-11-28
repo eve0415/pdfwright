@@ -96,8 +96,12 @@ const readEntry = (reader: EntryReader, position: number, objectNumber: number):
   const type = typeWidth === 0 ? 1 : readField(reader.data, position, typeWidth);
   const second = readField(reader.data, position + typeWidth, secondWidth);
   const third = readField(reader.data, position + typeWidth + secondWidth, thirdWidth);
-  if (!Number.isSafeInteger(second) || !Number.isSafeInteger(third) || (type === 1 && third > MAX_GENERATION)) {
+  if (!Number.isSafeInteger(second) || !Number.isSafeInteger(third)) {
     throw new ParseError('a cross-reference stream field exceeds the exact range of a number', reader.at);
+  }
+  // Table 18 bounds neither the generation nor the index within an object stream; both are held in an index slot, which holds at most MAX_GENERATION.
+  if ((type === 1 || type === 2) && third > MAX_GENERATION) {
+    throw new ParseError(`a cross-reference stream ${type === 1 ? 'generation' : 'object-stream index'} exceeds ${String(MAX_GENERATION)}`, reader.at);
   }
   if (type === 1 || type === 2) {
     return { objectNumber, type: type === 1 ? 'file' : 'compressed', location: second, generation: third };
