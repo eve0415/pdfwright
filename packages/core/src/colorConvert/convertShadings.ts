@@ -66,7 +66,7 @@ interface ShadingUsage {
   /** The document's maxDecodedBytes, the most steps that reading again may take: a step is a byte of a stream read again, an entry of a CharProcs dictionary walked again, or an item of a Differences array walked again or held by a font stored directly in a Font category. */
   readonly maxRereads: number;
   rereads: number;
-  /** The objects that scans look up for text and pattern uses, by `referenceKey`, each read once for a conversion, because the parsed object cache parses an object too large for it again on each lookup. */
+  /** The objects that scans look up, by `referenceKey`, each read once for a conversion, because the parsed object cache parses an object too large for it again on each lookup: the categories, graphics states, forms, fonts, patterns and d0 glyph procedures that scans reach, so a conversion keeps each object of the document at most once. */
   readonly objects: Map<string, PdfObject | undefined>;
 }
 
@@ -124,9 +124,9 @@ const readStream = (usage: ShadingUsage, internals: DocumentInternals, reference
   return data;
 };
 
-/** The content of glyph procedure `glyph` when it starts with d0, or undefined. */
+/** The content of glyph procedure `glyph` when it starts with d0, or undefined. The procedure is looked up once for the conversion, and one that starts with d1 is not kept. */
 const glyphContent = (usage: ShadingUsage, internals: DocumentInternals, glyph: PdfDirectObject | undefined): Uint8Array | undefined => {
-  const procedure = glyph?.kind !== 'reference' || usage.shapes.has(glyph.objectNumber) ? undefined : internals.objects.deref(glyph);
+  const procedure = glyph?.kind !== 'reference' || usage.shapes.has(glyph.objectNumber) ? undefined : lookUp(usage, internals, glyph);
   if (glyph?.kind !== 'reference' || procedure?.kind !== 'stream') {
     return undefined;
   }
@@ -135,6 +135,7 @@ const glyphContent = (usage: ShadingUsage, internals: DocumentInternals, glyph: 
   const [first] = readContent(data, internals.maxNesting);
   if (first?.operator !== 'd0') {
     usage.shapes.add(glyph.objectNumber);
+    usage.objects.delete(referenceKey(glyph));
     return undefined;
   }
   return data;
@@ -206,7 +207,7 @@ const recordShadingUses = (
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const category = internals.objects.deref(context.resources.get(SHADING));
+  const category = lookUp(usage, internals, context.resources.get(SHADING));
   if (category?.kind !== 'dictionary') {
     return;
   }
@@ -492,7 +493,7 @@ const scanUsageStream = (stream: UsageStream): void => {
   recordShadingUses({ context, scope: resourceScope, uses: shadingUses, startUnknown }, usage);
   queuePatterns(stream, patternUses);
   queueGlyphs(stream, textUses);
-  const category = internals.objects.deref(context.resources.get(XOBJECT));
+  const category = lookUp(usage, internals, context.resources.get(XOBJECT));
   if (category?.kind !== 'dictionary') {
     return;
   }
@@ -501,18 +502,18 @@ const scanUsageStream = (stream: UsageStream): void => {
     if (reference?.kind !== 'reference') {
       continue;
     }
-    const form = internals.objects.deref(reference);
+    const form = lookUp(usage, internals, reference);
     if (form?.kind !== 'stream') {
       continue;
     }
-    const subtype = internals.objects.deref(form.dictionary.get(SUBTYPE));
+    const subtype = lookUp(usage, internals, form.dictionary.get(SUBTYPE));
     if (subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'Form') {
       continue;
     }
     if (usage.activeForms.has(reference.objectNumber)) {
       throw new ResourceLimitError('recursive form shading walk is unsupported');
     }
-    const own = internals.objects.deref(form.dictionary.get(RESOURCES));
+    const own = lookUp(usage, internals, form.dictionary.get(RESOURCES));
     const resources = own?.kind === 'dictionary' ? own.entries : context.resources;
     const formScope = own?.kind === 'dictionary' ? referenceKey(reference) : resourceScope;
     const inherited = startUnknown && use.inherited;
