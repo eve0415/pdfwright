@@ -31,7 +31,7 @@ export interface AlternateSummary {
 export interface SpaceColorant {
   readonly name: Uint8Array;
   readonly kind: ColorantKind;
-  /** False for a colorant the Colorants dictionary of a DeviceN space's attributes lists without it being a component of the space. */
+  /** False for a colorant the Colorants dictionary of a DeviceN space's attributes lists without it being a component of the space; an entry for a colorant an NChannel space's Process dictionary names is ignored. */
   readonly component: boolean;
   /** The alternate of the Separation space that defines the colorant alone: the space itself, or its entry in the Colorants dictionary of a DeviceN space's attributes, whatever their Subtype. */
   readonly alternate: AlternateSummary | undefined;
