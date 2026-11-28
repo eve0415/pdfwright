@@ -72,6 +72,7 @@ describe('document comparison: objects that cannot be parsed', () => {
     ['/PieceInfo 8 0 R', [['page', 0, 'PieceInfo']]],
     ['/Contents[8 0 R]', [['page', 0, 'Contents']]],
     ['/MediaBox 8 0 R', [['page', 0]]],
+    ['/Resources 8 0 R', [['page', 0, 'Resources']]],
     [
       '/Annots[8 0 R]',
       [

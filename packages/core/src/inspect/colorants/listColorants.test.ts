@@ -399,6 +399,14 @@ describe('damaged colour spaces', () => {
     expect([page?.complete, page?.warnings.map(warning => warning.code)]).toStrictEqual([complete, codes]);
   });
 
+  it.each([
+    ['cannot be read', DAMAGED, 'content-unreadable'],
+    ['is not a dictionary', { number: 150, body: '[1 2]' }, 'resource-missing'],
+  ])('reports page Resources that %s once, and that the page was not read completely', (_, object: TestObject, code) => {
+    const [page] = pagesOf([{ content: '0 0 1 1 re f', entries: '/Resources 150 0 R' }], [object]);
+    expect([page?.complete, page?.colorants, page?.warnings.map(warning => warning.code)]).toStrictEqual([false, [], [code]]);
+  });
+
   it('reports one damaged object that two colour spaces refer to once', () => {
     const page = firstPage('/T1 cs 1 scn 0 0 1 1 re f /T2 cs 1 scn 0 0 1 1 re f', {
       spaces: '/T1[/Separation/One/DeviceCMYK 150 0 R]/T2[/Separation/Two/DeviceCMYK 150 0 R]',

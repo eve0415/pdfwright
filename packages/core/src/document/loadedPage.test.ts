@@ -105,24 +105,45 @@ describe('page rectangles', () => {
 });
 
 describe('page resources', () => {
-  // ISO 32000-1:2008, 7.7.3.3, Table 30: Resources is a dictionary.
+  const withResources = (parent: string, page: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+    loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1${parent}>>` },
+            { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]${page}>>` },
+            ...objects,
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+
+  // ISO 32000-1:2008, 7.7.3.3, Table 30: Resources is a dictionary. A page whose Resources is damaged loads, and reading its resources throws.
   it.each([
-    ['an integer', '/Resources 5', []],
-    ['a reference to a string', '/Resources 9 0 R', [{ number: 9, body: '(text)' }]],
-  ])('refuses at load a page whose Resources is %s', (_, resources, objects) => {
-    const text = buildPdf([
-      {
-        xref: 'classic',
-        objects: [
-          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]${resources}>>` },
-          ...objects,
-        ],
-        trailer: '/Root 1 0 R',
-      },
-    ]);
-    expect(() => loadDocument(text.bytes)).toThrow(ParseError);
+    ['an integer', '', '/Resources 5', []],
+    ['a reference to a string', '', '/Resources 9 0 R', [{ number: 9, body: '(text)' }]],
+    ['a reference to an object that does not parse', '', '/Resources 9 0 R', [{ number: 9, body: '<</A [ 1 2' }]],
+    ['inherited and does not parse', '/Resources 9 0 R', '', [{ number: 9, body: '<</A [ 1 2' }]],
+  ])('loads a page whose Resources is %s, with no load warning, and refuses to read its resources', (_, parent, page, objects) => {
+    const document = withResources(parent, page, objects);
+    expect([document.pageCount, document.warnings.map(warning => warning.code)]).toStrictEqual([1, []]);
+    expect(() => document.page(0).resources()).toThrow(ParseError);
+  });
+
+  it('reads the own Resources of a page whose ancestor holds a Resources that does not parse', () => {
+    const document = withResources('/Resources 9 0 R', '/Resources<</Font<<>>>>', [{ number: 9, body: '<</A [ 1 2' }]);
+    expect([
+      document.warnings.map(warning => warning.code),
+      [...document.page(0).resources().entries()].map(([key]) => new TextDecoder().decode(key)),
+    ]).toStrictEqual([[], ['Font']]);
+  });
+
+  it('still warns about a page whose Resources refers to a missing object', () => {
+    const document = withResources('', '/Resources 9 0 R', []);
+    expect(document.warnings.map(warning => warning.code)).toStrictEqual(['dangling-reference', 'resources-missing']);
   });
 });
 

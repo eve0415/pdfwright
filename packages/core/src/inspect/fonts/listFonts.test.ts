@@ -509,6 +509,13 @@ describe('font inventory', () => {
       /unexpected keyword endobj/u,
     ],
     ['content that names a missing font', { pages: [{ resources: '', content: 'BT /Missing 12 Tf ET' }] }, 0, /Missing/u],
+    ['page Resources that cannot be read', { pages: [{ entries: '/Resources 150 0 R' }], objects: [DAMAGED] }, 0, /Resources.*unexpected/u],
+    [
+      'page Resources that is not a dictionary',
+      { pages: [{ entries: '/Resources 151 0 R' }], objects: [{ number: 151, body: '[1 2]' }] },
+      0,
+      /Resources.*not a dictionary/u,
+    ],
   ])('reports %s as unreadable on its page', (_, pdf: TextPdf, page, reason) => {
     const result = listFonts(loadDocument(textPdfBytes(pdf)));
     expect(result.unreadable.map(entry => [entry.page, reason.test(entry.reason)])).toStrictEqual([[page, true]]);
