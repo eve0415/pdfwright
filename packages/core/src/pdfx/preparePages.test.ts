@@ -1148,6 +1148,34 @@ describe('pdfx page preparation', () => {
     expect(prepare).toThrow(expect.objectContaining({ reason: 'unreadable-resource' }));
   });
 
+  it.each<[string, string, number, string, Array<number>, number]>([
+    ['without Subtype, drawn twice', '', 2, '/N 7 0 R', [], 1],
+    ['without Subtype, drawn twenty times', '', 20, '/N 7 0 R', [], 1],
+    ['with another Subtype, drawn twenty times', '/Subtype/Other', 20, '/N 7 0 R', [], 1],
+    // Do reads the stream once, and the appearance twice more: once to find that it is a stream and once to read it.
+    ['without Subtype, drawn twenty times and named as an appearance', '', 20, '/N 6 0 R', [0], 3],
+  ])('reads a stream %s, once for Do while the object cache drops it', (_, subtype, draws, appearance, groups, reads) => {
+    const document = single(
+      '<</XObject<</X 6 0 R>>>>',
+      streamBody('', Array.from({ length: draws }, () => '/X Do').join(' ')),
+      [
+        { number: 5, body: `<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP<<${appearance}>>>>` },
+        { number: 6, body: streamBody(`${subtype}/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>`, '/GS gs 0 0 10 10 re f') },
+        { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
+        { number: 8, body: '<</ca 0.5>>' },
+      ],
+      '/Annots[5 0 R]',
+      { parsedObjectCacheBytes: 1 },
+    );
+    const parts = internalsOf(document);
+    if (parts === undefined) {
+      throw new Error('document internals are unavailable');
+    }
+    const resolve = vi.spyOn(parts.objects, 'resolve');
+    expect(addedGroups(document)).toStrictEqual(groups);
+    expect(resolve.mock.calls.filter(([objectNumber]) => objectNumber === 6)).toHaveLength(reads);
+  });
+
   describe('properties', () => {
     // Coordinates are integers in units of 1e-8 pt, so the exact intersection and its inward rounding to 5 decimals can be computed without floating point.
     const UNIT = 100_000_000;
