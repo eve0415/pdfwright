@@ -483,6 +483,24 @@ describe('native art bounds', () => {
     expect(new TextDecoder().decode(writeNative(document, { nativeOrigin: 'artboard-top-left' }).bytes)).toMatch(/%%BoundingBox: 0 -100 32 -80\r/u);
   });
 
+  // The curve reaches x = 500 only at its end, where its x derivative has a double root; the root found in floating point lies just inside t = 1, and evaluating there rounds above 500.
+  it('keeps a cubic extremum within its control points', () => {
+    const subpath: Subpath = {
+      start: [0.5714285714, 0],
+      segments: [
+        { kind: 'curve', control1: [500, 0], control2: [500, 0], to: [500, 10] },
+        { kind: 'line', to: [0.5714285714, 10] },
+      ],
+    };
+    expect(pathBounds({ subpaths: [subpath] }).maxX).toBe(500);
+    const document: IllustratorDocument = {
+      artboard: { width: 1000, height: 100 },
+      lastModified: date,
+      layers: [{ name: 'Curve', items: [{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: black } }] }],
+    };
+    expect(new TextDecoder().decode(writeNative(document).bytes)).toMatch(/%%BoundingBox: 0 0 500 10\r/u);
+  });
+
   it('uses the clipping path bounds and ignores hidden layers', () => {
     const document: IllustratorDocument = {
       artboard: { width: 100, height: 100 },
