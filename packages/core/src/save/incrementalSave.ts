@@ -269,7 +269,7 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const appendStart = emitter.offset;
   const written = writeObjects(emitter, input, warn);
   const entries = [...written.entries, ...freeEntries(store, written.freed)].toSorted((left, right) => left.objectNumber - right.objectNumber);
-  // New objects, and a cross-reference stream, are numbered above every number the source uses; one past the largest number a reference holds would get an entry no reader accepts.
+  // New objects, and a cross-reference stream, are numbered above every number the source uses; one past the largest number a reference holds would get an entry that pdfwright itself does not read back.
   const highest = structure.lastSectionKind === 'stream' ? input.size : (entries.at(-1)?.objectNumber ?? 0);
   if (highest > MAX_OBJECT_NUMBER) {
     throw new InvalidArgumentError(
