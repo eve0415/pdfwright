@@ -14,7 +14,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 
-import { mm, pdfDate } from '@pdfwright/core';
+import { ValidationError, mm, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -325,6 +325,36 @@ describe('native header bounds from stored numbers', () => {
       expect(writeNative(readNative(first, date).document, { nativeOrigin }).bytes).toStrictEqual(first);
     }
   });
+});
+
+describe('rewriting at the canvas edge', () => {
+  // On a 100 × 100 artboard the canvas ends at x = 8242, where a raster two points wide from x = 8240 ends.
+  const edgeRaster = (pixels: number): IllustratorDocument =>
+    board([
+      {
+        kind: 'raster',
+        width: pixels,
+        height: 1,
+        bounds: { x: 8240, y: 0, width: 2, height: 1 },
+        color: { space: 'cmyk', samples: new Uint8Array(4 * pixels) },
+        alpha: new Uint8Array(pixels),
+      },
+    ]);
+
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('rewrites the same %s bytes for a raster whose stored scale is exact', nativeOrigin => {
+    const first = writeNative(edgeRaster(2), { nativeOrigin }).bytes;
+    expect(writeNative(readNative(first, date).document, { nativeOrigin }).bytes).toStrictEqual(first);
+  });
+
+  // Three pixels store the scale 0.6666666667, so the raster read back is 2.0000000001 wide and ends beyond the canvas.
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)(
+    'refuses to rewrite under %s a raster whose stored scale ends it beyond the canvas',
+    nativeOrigin => {
+      const read = readNative(writeNative(edgeRaster(3), { nativeOrigin }).bytes, date).document;
+      expect(() => writeNative(read, { nativeOrigin })).toThrow(ValidationError);
+      expect(() => writeNative(read, { nativeOrigin })).toThrow(/canvas/u);
+    },
+  );
 });
 
 interface NumberDomain {
