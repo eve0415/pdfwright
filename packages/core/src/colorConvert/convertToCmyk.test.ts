@@ -706,6 +706,27 @@ describe('luminosity soft masks', () => {
     ]);
   });
 
+  // A Decode array can map a sample outside the 0 to 1 range of an RGB component, and the component is clipped to that range before the mask takes its luminosity.
+  it.each([
+    { name: 'above 1', decode: '[0 2 0 1 0 1]', samples: [255, 0, 0], gray: 77 },
+    { name: 'below 0', decode: '[-1 1 0 1 0 1]', samples: [0, 255, 0], gray: 150 },
+  ])('clips an RGB image component the Decode array maps $name before converting it to gray', ({ decode, samples, gray }) => {
+    const document = loadDocument(
+      documentBytes(
+        [maskPage],
+        [
+          maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'),
+          {
+            number: 9,
+            body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Decode${decode}`, String.fromCodePoint(...samples)),
+          },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    expect(maskResource(document, 'XObject', 'Im').data).toStrictEqual(Uint8Array.of(gray));
+  });
+
   // ISO 32000-1:2008, 8.9.6.4: a colour-key mask tests the raw RGB samples, so the gray image gets a stencil that keys the same pixels.
   it('keys the same pixels of a colour-keyed RGB image the mask draws as gray', () => {
     const document = loadDocument(
