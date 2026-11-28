@@ -554,7 +554,21 @@ describe('jpeg header segments', () => {
   });
 
   describe('a three-component frame of height 0 whose first scan holds one component', () => {
-    const header = [Q_ONE, DC_ZERO, AC_EOB, sof({ height: 0, width: 8, components: [[1, 0x11, 0], [2, 0x11, 0], [3, 0x11, 0]] }), sos([[1, 0x00]])];
+    const header = [
+      Q_ONE,
+      DC_ZERO,
+      AC_EOB,
+      sof({
+        height: 0,
+        width: 8,
+        components: [
+          [1, 0x11, 0],
+          [2, 0x11, 0],
+          [3, 0x11, 0],
+        ],
+      }),
+      sos([[1, 0x00]]),
+    ];
 
     // ITU-T T.81 (1992), B.2.1 and B.2.5: the DNL segment is mandatory after the first scan whichever components that scan holds.
     it.each([
