@@ -732,6 +732,43 @@ describe('luminosity soft masks', () => {
     expect(maskResource(document, 'XObject', 'Im').data).toStrictEqual(Uint8Array.of(gray));
   });
 
+  const maskImage = {
+    number: 9,
+    body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB', String.fromCodePoint(255, 0, 0)),
+  };
+  it.each([
+    { name: 'an RGB image only the mask draws', page: maskPage, group: maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'), objects: [maskImage], remaining: [] },
+    {
+      name: 'an RGB image the page also draws',
+      page: { resources: `${maskPage.resources}/XObject<</Im 9 0 R>>`, content: `${maskPage.content} /Im Do` },
+      group: maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'),
+      objects: [maskImage],
+      remaining: [9],
+    },
+    {
+      name: 'an RGB form only the mask draws',
+      page: maskPage,
+      group: maskGroup('/XObject<</Fm 9 0 R>>', '/Fm Do'),
+      objects: [{ number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0 1 0 rg 0 0 10 10 re f') }],
+      remaining: [],
+    },
+    {
+      name: 'an RGB axial shading and its function only the mask paints',
+      page: maskPage,
+      group: maskGroup('/Shading<</Sh1 9 0 R>>', '/Sh1 sh'),
+      objects: [
+        { number: 9, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function 10 0 R>>' },
+        { number: 10, body: '<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>' },
+      ],
+      remaining: [],
+    },
+  ])('removes $name when its gray replacement leaves it unused', ({ page, group, objects, remaining }) => {
+    const document = loadDocument(documentBytes([page], [group, ...objects]));
+    convertToCmyk(document, cmykOptions);
+    const reloaded = loadDocument(document.save().toBytes());
+    expect([9, 10].filter(number => reloaded.get(pdfReference(number, 0)).kind !== 'null')).toStrictEqual(remaining);
+  });
+
   // ISO 32000-1:2008, 8.9.6.4: a colour-key mask tests the raw RGB samples, so the gray image gets a stencil that keys the same pixels.
   it('keys the same pixels of a colour-keyed RGB image the mask draws as gray', () => {
     const document = loadDocument(
