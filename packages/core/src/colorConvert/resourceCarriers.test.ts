@@ -1211,3 +1211,44 @@ describe('a page that reaches more carriers than a call takes arguments', () => 
     expectShading(document, at(document, 3, ['Resources', 'Shading', 'Sh1']));
   });
 });
+
+const STATE_COUNT = 50;
+const STATE_NUMBERS = Array.from({ length: STATE_COUNT }, (_, index) => 100 + index);
+
+/** A page whose ExtGState category names 50 indirect graphics states that select no font, with the number of those states the walk resolves under a step limit, and the error it throws. */
+interface StateWalk {
+  readonly resolved: number;
+  readonly error?: unknown;
+}
+
+const walkStates = (maxSteps: number): StateWalk => {
+  const document = carrierPdf(
+    `/Resources<</ExtGState<<${STATE_NUMBERS.map(number => `/GS${String(number)} ${String(number)} 0 R`).join('')}>>>>`,
+    STATE_NUMBERS.map(number => ({ number, body: '<</Type/ExtGState/LW 1>>' })),
+  );
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('document internals are missing');
+  }
+  const resolve = vi.spyOn(internals.objects, 'resolve');
+  const count = (): number => resolve.mock.calls.filter(([number]) => STATE_NUMBERS.includes(number)).length;
+  try {
+    walkPage(document, 0, carrierSeen(maxSteps));
+    return { resolved: count() };
+  } catch (error) {
+    return { resolved: count(), error };
+  }
+};
+
+describe('the step limit of the carrier walk over the entries of one category', () => {
+  it('resolves every graphics state of a category when the walk takes as many steps as the limit', () => {
+    expect(walkStates(STATE_COUNT)).toStrictEqual({ resolved: STATE_COUNT });
+  });
+
+  it('stops resolving graphics states once the walk takes one step more than the limit', () => {
+    const { resolved, error } = walkStates(1);
+    expect(error).toBeInstanceOf(ResourceLimitError);
+    expect(error).toHaveProperty('message', expect.stringMatching(/more than 1 steps/u));
+    expect(resolved).toBe(1);
+  });
+});
