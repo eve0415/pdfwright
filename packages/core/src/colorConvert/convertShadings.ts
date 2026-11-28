@@ -215,7 +215,10 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
       usage,
       glyph: false,
     });
-    carriers.push(...resourceCarriers(internals, { index: page, reference: entry.reference, resources: document.page(page).resources() }, seenCarriers));
+    // A page can reach more carriers than one call takes arguments, so they are appended one at a time.
+    for (const carrier of resourceCarriers(internals, { index: page, reference: entry.reference, resources: document.page(page).resources() }, seenCarriers)) {
+      carriers.push(carrier);
+    }
   }
   // Carrier content is scanned only when some carrier names a shading, so documents without one do not pay for parsing every glyph. Any carrier's content can paint a carrier another page listed, and a later page can add a font to a carrier an earlier page listed, so the check and the scan cover every page's carriers.
   if (!carriers.some(carrier => carrier.resources.has(SHADING))) {
@@ -622,7 +625,9 @@ const applyDirectCarriers = (document: LoadedDocument, plans: ReadonlyArray<Carr
     resources.set(SHADING, pdfDictionary(mapped));
     replacement.replace(first.carrier, resources);
   }
-  discarded.push(...replacement.finish());
+  for (const reference of replacement.finish()) {
+    discarded.push(reference);
+  }
   return discarded;
 };
 
@@ -645,10 +650,13 @@ export const convertShadings = (document: LoadedDocument, options: RewriteColorO
       return invalid('page entry is missing');
     }
     const effective = document.page(page).resources();
-    direct.push(...directPagePlans({ document, resources: effective, options }, entry.reference, usage));
-    carrierDirect.push(
-      ...carrierShadingPlans({ document, resources: effective, options }, { index: page, reference: entry.reference }, { seen: seenCarriers, usage }),
-    );
+    // Plans are appended one at a time, because a page can hold more of them than one call takes arguments.
+    for (const plan of directPagePlans({ document, resources: effective, options }, entry.reference, usage)) {
+      direct.push(plan);
+    }
+    for (const plan of carrierShadingPlans({ document, resources: effective, options }, { index: page, reference: entry.reference }, { seen: seenCarriers, usage })) {
+      carrierDirect.push(plan);
+    }
     const resources: PdfDirectObject = { kind: 'dictionary', entries: effective };
     const unreadable = walkResources(internals, entry, {
       resources,
@@ -679,7 +687,9 @@ export const convertShadings = (document: LoadedDocument, options: RewriteColorO
     document.set(plan.pattern, pdfDictionary(dictionary));
     discarded.push(...plan.shading.discarded);
   }
-  discarded.push(...applyDirectPages(document, direct), ...applyDirectCarriers(document, carrierDirect, seenCarriers));
+  for (const reference of [...applyDirectPages(document, direct), ...applyDirectCarriers(document, carrierDirect, seenCarriers)]) {
+    discarded.push(reference);
+  }
   if (plans.size > 0 || patternPlans.size > 0 || direct.length > 0 || carrierDirect.length > 0) {
     deleteDiscarded(document, internals, discarded);
     internals.objects.requireFullRewrite('color-conversion');
