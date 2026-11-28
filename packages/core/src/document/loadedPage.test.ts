@@ -145,6 +145,25 @@ const sharing = (pages: number, split: number): Uint8Array =>
     },
   ]).bytes;
 
+// Pages 10 onwards under the intermediate node 3, which inherits from the root 2 a Resources, object 9, that does not parse.
+const inheriting = (pages: number): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count ${String(pages)}/Resources 9 0 R>>` },
+        {
+          number: 3,
+          body: `<</Type/Pages/Parent 2 0 R/Kids[${Array.from({ length: pages }, (_, index) => `${String(10 + index)} 0 R`).join(' ')}]/Count ${String(pages)}>>`,
+        },
+        { number: 9, body: '<</A [ 1 2' },
+        ...Array.from({ length: pages }, (_, index) => ({ number: 10 + index, body: '<</Type/Page/Parent 3 0 R/MediaBox[0 0 10 10]>>' })),
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
 describe('page resources', () => {
   // ISO 32000-1:2008, 7.7.3.3, Table 30: Resources is a dictionary. A page whose Resources is damaged loads, and reading its resources throws.
   it.each([
@@ -195,6 +214,20 @@ describe('page resources', () => {
     expect([document.pageCount, [8, 9].map(number => parse.mock.calls.filter(([objectNumber]) => objectNumber === number).length)]).toStrictEqual([
       pages,
       parses,
+    ]);
+  });
+
+  // The page tree nodes do not fit the parsed-object cache, so each read of one parses it again.
+  it.each([40, 41])('reads each page tree node a fixed number of times at load when %i pages inherit a Resources that does not parse', pages => {
+    const bytes = inheriting(pages);
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    const document = loadDocument(bytes, { parsedObjectCacheBytes: 4096 });
+    expect([document.pageCount, [2, 3, 9].map(number => parse.mock.calls.filter(([objectNumber]) => objectNumber === number).length)]).toStrictEqual([
+      pages,
+      [2, 2, 1],
     ]);
   });
 });
