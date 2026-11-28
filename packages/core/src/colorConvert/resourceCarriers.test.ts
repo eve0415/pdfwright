@@ -1657,18 +1657,18 @@ describe('Type 3 glyphs that name the resources of the page on which they are us
 
 const SCAN_FONTS = '/Font<</A 5 0 R/B 5 0 R/C 7 0 R/D 8 0 R>>';
 
-/** Form 9 sets colour space CS1, indirect object 300, which only a scan of the form reads; fonts 5 and 7 are Type 3 fonts, and font 8 is not. */
+/** Form 9 names indirect object 300, an empty array, as its Filter, which each read of the form's content reads; fonts 5 and 7 are Type 3 fonts, and font 8 is not. */
 const scanCountObjects = [
   { number: 5, body: `<<${TYPE3}${OWN_SHADING}>>` },
   GLYPH,
   { number: 7, body: `<<${TYPE3}${OWN_SHADING}>>` },
   { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
-  { number: 9, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1 300 0 R>>>>`, '/CS1 cs 0 0 0 1 sc 0 0 1 1 re f') },
-  { number: 300, body: '/DeviceCMYK' },
+  { number: 9, body: streamBody(`${FORM}/Filter 300 0 R/Resources<<>>`, '0 0 1 1 re f') },
+  { number: 300, body: '[]' },
 ];
 
-/** The times converting `document` with the document intent reads object 300. */
-const colorSpaceReads = (document: LoadedDocument): number => {
+/** The times converting `document` with the document intent reads object 300, which is the times it reads the content of form 9. */
+const formContentReads = (document: LoadedDocument): number => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new Error('document internals are missing');
@@ -1696,8 +1696,8 @@ const scanVariations = [
 describe('scans of a form that content paints in many states', () => {
   // A form inherits the graphics state at Do, so it is scanned again only for a state whose rendering intent or Type 3 font can change what it paints.
   it.each(scanVariations)('scans the form $extra more times when content paints it with $variation', ({ pages, extra }) => {
-    const once = colorSpaceReads(pagesPdf([scanPage('/Fm Do')], scanCountObjects));
-    expect(colorSpaceReads(pagesPdf(pages, scanCountObjects)) - once).toBe(extra);
+    const once = formContentReads(pagesPdf([scanPage('/Fm Do')], scanCountObjects));
+    expect(formContentReads(pagesPdf(pages, scanCountObjects)) - once).toBe(extra);
   });
 });
 
