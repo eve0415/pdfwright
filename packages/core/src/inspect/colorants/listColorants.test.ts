@@ -343,11 +343,11 @@ describe('declared colorants', () => {
 // An NChannel space whose Process dictionary names its first component R, beside a spot Gold.
 const NCHANNEL = `[/DeviceN[/R/Gold]/DeviceRGB ${TINT}<</Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</Gold ${separation('Gold')}>>>>]`;
 
-// The kinds the first page lists for the name R.
-const kindsOfR = (content: string, spaces: string, entries = ''): Array<string> | undefined =>
+// What the first page lists for the name R, as `name kind p=painted s=selected d=declared` and the families of its alternates.
+const usesOfR = (content: string, spaces: string, entries = ''): Array<[string, Array<string>]> | undefined =>
   pagesOf([{ content, resources: `/ColorSpace<<${spaces}>>`, entries }])[0]
     ?.colorants.filter(use => latin1Text(use.name) === 'R')
-    .map(use => use.kind);
+    .map(use => [describeUse(use), use.alternates.map(alternate => alternate.family)]);
 
 describe('colorant names and kinds', () => {
   it('reports All, None and process separations with their kinds, and keeps escaped names as bytes', () => {
@@ -374,25 +374,36 @@ describe('colorant names and kinds', () => {
   });
 
   it.each([
-    ['the Separation selected first', '/S cs /N cs', `/S ${separation('R')}/N ${NCHANNEL}`, ''],
-    ['the NChannel space selected first', '/N cs /S cs', `/S ${separation('R')}/N ${NCHANNEL}`, ''],
-    ['neither selected, the Separation named first in the resources', '', `/S ${separation('R')}/N ${NCHANNEL}`, ''],
-    ['neither selected, the NChannel space named first in the resources', '', `/N ${NCHANNEL}/S ${separation('R')}`, ''],
-    ['the NChannel space painted and the Separation only in the resources', '/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}/S ${separation('R')}`, ''],
-  ])('gives a name used as a spot and as a process component the kind spot: %s', (_, content, spaces, entries) => {
-    expect(kindsOfR(content, spaces, entries)).toStrictEqual(['spot']);
+    ['the Separation selected first', '/S cs /N cs', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s=colour-space-only d=resources'],
+    ['the NChannel space selected first', '/N cs /S cs', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s=colour-space-only d=resources'],
+    ['neither selected, the Separation named first in the resources', '', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s= d=resources'],
+    ['neither selected, the NChannel space named first in the resources', '', `/N ${NCHANNEL}/S ${separation('R')}`, 'R spot p= s= d=resources'],
+    [
+      'the NChannel space painted and the Separation only in the resources',
+      '/N cs 1 1 scn 0 0 1 1 re f',
+      `/N ${NCHANNEL}/S ${separation('R')}`,
+      'R spot p=fill s= d=',
+    ],
+  ])('gives a name used as a spot and as a process component the kind spot, keeping its uses as a component: %s', (_, content, spaces, expected) => {
+    expect(usesOfR(content, spaces)).toStrictEqual([[expected, ['DeviceCMYK']]]);
   });
 
   it.each([
-    ['the NChannel space painted', '/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`, '', 'process'],
-    ['the NChannel space only in the resources', '', `/N ${NCHANNEL}`, '', 'process'],
-    ['the NChannel space the ColorSpace of SeparationInfo', '', '', `/ColorSpace ${NCHANNEL}`, 'process'],
-    ['the NChannel space painted beside a Separation space for R', '/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}/S ${separation('R')}`, '', 'spot'],
-    ['no colour space naming R', '', '', '', 'spot'],
+    ['the NChannel space painted', '/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`, '', ['R process p=fill s= d=separation-info', []]],
+    ['the NChannel space only in the resources', '', `/N ${NCHANNEL}`, '', ['R process p= s= d=resources,separation-info', []]],
+    ['the NChannel space the ColorSpace of SeparationInfo', '', '', `/ColorSpace ${NCHANNEL}`, ['R process p= s= d=separation-info', []]],
+    [
+      'the NChannel space painted beside a Separation space for R',
+      '/N cs 1 1 scn 0 0 1 1 re f',
+      `/N ${NCHANNEL}/S ${separation('R')}`,
+      '',
+      ['R spot p=fill s= d=separation-info', ['DeviceCMYK']],
+    ],
+    ['no colour space naming R', '', '', '', ['R spot p= s= d=separation-info', []]],
   ])(
     'takes the kind of a SeparationInfo device colorant from the colour spaces that name it, and from its name where none does: %s',
-    (_, content, spaces, info, kind) => {
-      expect(kindsOfR(content, spaces, `/SeparationInfo<</Pages[3 0 R]/DeviceColorant/R${info}>>`)).toStrictEqual([kind]);
+    (_, content, spaces, info, expected) => {
+      expect(usesOfR(content, spaces, `/SeparationInfo<</Pages[3 0 R]/DeviceColorant/R${info}>>`)).toStrictEqual([expected]);
     },
   );
 
@@ -403,14 +414,11 @@ describe('colorant names and kinds', () => {
     ['alone', '', [['R process p=fill s= d=', []]]],
     ['beside a Separation space for R', `/S ${separation('R')}`, [['R spot p=fill s= d=', ['DeviceCMYK']]]],
   ])('ignores the Colorants entry of a component the Process dictionary of its NChannel space lists, the space painted %s', (_, spaces, expected) => {
-    const [page] = pagesOf([{ content: '/N cs 1 1 scn 0 0 1 1 re f', resources: `/ColorSpace<<${DEFINES_R}${spaces}>>` }]);
-    expect(
-      page?.colorants.filter(use => latin1Text(use.name) === 'R').map(use => [describeUse(use), use.alternates.map(alternate => alternate.family)]),
-    ).toStrictEqual(expected);
+    expect(usesOfR('/N cs 1 1 scn 0 0 1 1 re f', `${DEFINES_R}${spaces}`)).toStrictEqual(expected);
   });
 
   it('gives a process component the kind process when no space uses its name as a spot', () => {
-    expect(kindsOfR('/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`)).toStrictEqual(['process']);
+    expect(usesOfR('/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`)).toStrictEqual([['R process p=fill s= d=', []]]);
   });
 
   // A painted space with the process component G, and a space only in the resources whose Colorants dictionary also defines G, which its Process dictionary lists.
