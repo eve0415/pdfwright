@@ -60,6 +60,7 @@ export type DeclaredOnlyReason =
 export interface ColorantUse {
   /** The colorant name as bytes, with #xx escapes decoded. */
   readonly name: Uint8Array;
+  /** `spot` for a name the page uses as a spot colorant anywhere, even where an NChannel space's Process dictionary also lists it as a process component. */
   readonly kind: ColorantKind;
   /** Empty when no painting operator reached the colorant. A colorant painted anywhere on the page is painted, whatever else declares it. */
   readonly painted: ReadonlyArray<PaintedBy>;
@@ -116,7 +117,7 @@ const PROCESS_NAMES = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
 
 interface Use {
   readonly name: Uint8Array;
-  readonly kind: ColorantKind;
+  kind: ColorantKind;
   readonly painted: Set<PaintedBy>;
   readonly selected: Set<SelectedBy>;
   readonly declared: Set<DeclaredOnlyReason>;
@@ -263,12 +264,15 @@ class PageScan {
     return colorants;
   }
 
+  // ISO 32000-1:2008, Table 72: the names of process components "may be arbitrary", so a name is process only in the NChannel spaces whose Process dictionary lists it; a spot use anywhere on the page makes it spot, whatever the order the uses are met in.
   private use(name: Uint8Array, kind: ColorantKind): Use {
     const key = hex(name);
     let use = this.uses.get(key);
     if (use === undefined) {
       use = { name, kind, painted: new Set(), selected: new Set(), declared: new Set(), alternates: new Map(), chosen: false, inResources: false };
       this.uses.set(key, use);
+    } else if (kind === 'spot' && use.kind === 'process') {
+      use.kind = 'spot';
     }
     return use;
   }
