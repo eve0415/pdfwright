@@ -169,6 +169,15 @@ describe('page resources', () => {
     expect(() => document.page(0).addResource('ColorSpace', spot)).toThrow(ParseError);
   });
 
+  it.each([
+    ['is not a dictionary', [{ number: 9, body: '[1 2]' }]],
+    ['does not parse', [{ number: 9, body: '<</A [ 1 2' }]],
+  ])('refuses to add to a loaded page whose Resources %s, and leaves the page unchanged', (_, objects) => {
+    const document = load([...twoPages('/Resources 9 0 R'), ...objects]);
+    expect(() => document.page(0).addResource('ColorSpace', spot)).toThrow(ParseError);
+    expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources 9 0 R>>');
+  });
+
   it('refuses to add to a page edited to have Resources that is not a dictionary', () => {
     const document = load(twoPages('/Resources<<>>'));
     const page = document.get(pdfReference(3, 0));
