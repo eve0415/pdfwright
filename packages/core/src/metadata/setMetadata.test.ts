@@ -555,6 +555,14 @@ describe('setting document metadata', () => {
     expect([setMetadata(array, INPUT).documentId, setMetadata(string, INPUT).documentId]).toStrictEqual([formatUuid(FIRST_ID), formatUuid(FIRST_ID)]);
   });
 
+  // U+001B is a character XML 1.0 cannot carry too, but the refusal is the one Info gives when no packet is written.
+  it('refuses U+001B, which no text string can hold, and changes nothing', () => {
+    const document = load('');
+    const before = document.save().toBytes();
+    expect(() => setMetadata(document, { ...INPUT, subject: 'a\u001Bb' })).toThrow(InvalidArgumentError);
+    expect(document.save().toBytes()).toStrictEqual(before);
+  });
+
   it('refuses an unreadable packet unless told to replace it, and changes nothing when it refuses', () => {
     const refused = unreadable();
     expect(() => setMetadata(refused, INPUT)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'xmp-unreadable' }));

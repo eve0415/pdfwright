@@ -206,7 +206,7 @@ describe('writing text strings', () => {
   });
 
   it('refuses an Info value holding U+001B when a document is created without XMP', () => {
-    expect(() => createDocument({ info: { title: 'a\u001Bb' }, metadata: { xmp: false } })).toThrow(InvalidArgumentError);
+    expect(() => createDocument({ info: { title: 'a\u001Bb' }, metadata: { xmp: false } }).save()).toThrow(InvalidArgumentError);
   });
 });
 

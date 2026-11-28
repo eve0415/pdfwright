@@ -7,6 +7,7 @@ import { pdfDate } from '../date/pdfDate.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { createDocument } from '../document/pdfDocument.ts';
 import { rect } from '../document/rect.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
@@ -59,6 +60,11 @@ describe('metadata in created documents', () => {
     expect(() => createDocument({ info: INFO, metadata: { xmp: true, documentId: 'uuid:\u{FFFE}' } })).toThrow(
       expect.objectContaining({ constructor: ValidationError, reason: 'xmp-unrepresentable' }),
     );
+  });
+
+  // U+001B is a character XML 1.0 cannot carry too, but the refusal is the one Info gives when no packet is written.
+  it.each([['title'], ['author'], ['subject'], ['keywords'], ['creator'], ['producer']] as const)('refuses U+001B in %s as no text string can hold it', key => {
+    expect(() => createDocument({ info: { ...INFO, [key]: 'a\u001Bb' }, metadata: { xmp: true } })).toThrow(InvalidArgumentError);
   });
 
   it('writes a packet that agrees with Info, whose DocumentID is the first file identifier', () => {
