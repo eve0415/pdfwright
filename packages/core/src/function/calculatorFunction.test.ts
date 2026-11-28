@@ -181,6 +181,12 @@ describe('calculator programs', () => {
     ['30 sin', [deterministicSinDegrees(30)]],
     ['30 cos', [deterministicCosDegrees(30)]],
     ['1 2 atan', [deterministicAtanDegrees(1, 2)]],
+    // PostScript Language Reference, third edition, atan: either operand may be 0, and the signs choose the quadrant.
+    ['0 1 atan', [0]],
+    ['0 -1 atan', [180]],
+    ['1 0 atan', [90]],
+    ['-100 0 atan', [270]],
+    ['4 4 atan', [45]],
     ['2 2 le { 1 } { 0 } ifelse', [1]],
     ['3 2 le { 1 } { 0 } ifelse', [0]],
     ['2 2 lt { 1 } { 0 } ifelse', [0]],
@@ -224,6 +230,9 @@ describe('calculator programs', () => {
     ['1 0 div', /arithmetic/],
     ['-1 sqrt', /arithmetic/],
     ['0 ln', /arithmetic/],
+    // PostScript Language Reference, third edition, atan: num and den may not both be 0, and ISO 32000-1:2008, 7.10.5.2 requires the undefined result to be reported.
+    ['0 0 atan', /arithmetic/],
+    ['-0.0 0.0 atan', /arithmetic/],
     ['1 0 mod', /arithmetic/],
     ['1 0 idiv', /non-finite integer/],
     ['1 2 copy', /copy count/],
