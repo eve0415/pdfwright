@@ -1804,32 +1804,19 @@ describe('the limit on reading content again for shading scans', () => {
   });
 });
 
-const RESOURCELESS_FORM = { number: 9, body: streamBody(FORM, '/Sh1 sh') };
-
-/** Form 9 has no Resources and paints Sh1, a direct shading of the resources it inherits from the content that paints it after selecting Perceptual. */
-const inheritedShadings = [
-  {
-    holder: 'the page',
-    page: `/Resources<<${PAGE_SHADING}/XObject<</Fm 9 0 R>>>>`,
-    objects: [RESOURCELESS_FORM],
-    content: '/Perceptual ri /Fm Do',
-    owner: 3,
-    keys: FONT_SHADING,
-  },
-  {
-    holder: 'a form with Resources of its own',
-    page: '/Resources<</XObject<</Outer 10 0 R>>>>',
-    objects: [RESOURCELESS_FORM, { number: 10, body: streamBody(`${FORM}/Resources<<${PAGE_SHADING}/XObject<</Fm 9 0 R>>>>`, '/Perceptual ri /Fm Do') }],
-    content: '/Outer Do',
-    owner: 10,
-    keys: FONT_SHADING,
-  },
-];
+/** Form 9 has no Resources and paints Sh1, a direct shading of the page that paints the form after selecting Perceptual. */
+const pageFormShading = {
+  page: `/Resources<<${PAGE_SHADING}/XObject<</Fm 9 0 R>>>>`,
+  objects: [{ number: 9, body: streamBody(FORM, '/Sh1 sh') }],
+  content: '/Perceptual ri /Fm Do',
+  owner: 3,
+  keys: FONT_SHADING,
+};
 
 describe('rendering intents of direct shadings that a form without Resources paints', () => {
-  // ISO 32000-1:2008, 7.8.3: a form without Resources uses the resources of the content stream that paints it.
-  it.each(inheritedShadings)('samples a direct shading of $holder with the intent the content painting the form selects', fixture => {
-    expect(shadingSample(fixture, 'perceptual')).not.toStrictEqual(shadingSample(fixture, 'relativeColorimetric'));
-    expect(shadingSample(fixture, 'document')).toStrictEqual(shadingSample(fixture, 'perceptual'));
+  // ISO 32000-1:2008, 7.8.3: a form without Resources takes its names from the resource dictionary of the page on which it is used.
+  it('samples a direct shading of the page with the intent the page selects before painting the form', () => {
+    expect(shadingSample(pageFormShading, 'perceptual')).not.toStrictEqual(shadingSample(pageFormShading, 'relativeColorimetric'));
+    expect(shadingSample(pageFormShading, 'document')).toStrictEqual(shadingSample(pageFormShading, 'perceptual'));
   });
 });
