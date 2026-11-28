@@ -5,9 +5,10 @@ import type { TestPage, TextPdf } from '../../testing/textPdf.ts';
 import type { FontEntry, FontInventory, ListFontsOptions } from './listFonts.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
+import { ObjectStore } from '../../document/objectStore.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -538,6 +539,22 @@ describe('font inventory', () => {
   ])('reports page Resources that %s without reading content', (_, object: TestObject, reason) => {
     const result = listFonts(loadDocument(textPdfBytes({ pages: [{ entries: '/Resources 150 0 R' }, {}], objects: [object] })), { shownOn: false });
     expect(result.unreadable.map(entry => [entry.page, reason.test(entry.reason)])).toStrictEqual([[0, true]]);
+  });
+
+  // The page tree root does not fit the parsed-object cache, so each read of it parses it again.
+  it.each([40, 41])('reads the page tree root a fixed number of times when %i pages inherit Resources that cannot be read', pages => {
+    const document = loadDocument(textPdfBytes({ pages: Array.from({ length: pages }, () => ({})), root: '/Resources 150 0 R', objects: [DAMAGED] }), {
+      parsedObjectCacheBytes: 4096,
+    });
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    const result = listFonts(document, { shownOn: false });
+    expect([result.unreadable.length, [2, 150].map(number => parse.mock.calls.filter(([objectNumber]) => objectNumber === number).length)]).toStrictEqual([
+      pages,
+      [1, 1],
+    ]);
   });
 });
 
