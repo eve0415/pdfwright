@@ -33,7 +33,7 @@ export interface SpaceColorant {
   readonly kind: ColorantKind;
   /** False for a colorant the Colorants dictionary of a DeviceN space's attributes lists without it being a component of the space; in an NChannel space, the entry for a colorant the space's own Process dictionary names is ignored. */
   readonly component: boolean;
-  /** The alternate of the Separation space that defines the colorant alone: the space itself, or its entry in the Colorants dictionary of a DeviceN space's attributes, whatever their Subtype. */
+  /** The alternate of the Separation space that defines the colorant alone: the space itself, or its entry in the Colorants dictionary of a DeviceN space's attributes, whatever their Subtype, except an entry an NChannel space's own Process dictionary names, which is ignored. */
   readonly alternate: AlternateSummary | undefined;
 }
 
@@ -219,10 +219,11 @@ class Reader {
       } else if (PROCESS_NAMES.has(text) || process.has(text)) {
         kind = 'process';
       }
-      this.colorants.push({ name: name.bytes, kind, component: true, alternate: this.colorantAlternate(colorants, name.bytes) });
+      // 8.6.6.5: a definition of a process colorant in the colorants dictionary "shall be ignored if the colorant is also present in the process dictionary".
+      const alternate = process.has(text) ? undefined : this.colorantAlternate(colorants, name.bytes);
+      this.colorants.push({ name: name.bytes, kind, component: true, alternate });
     }
-    // Table 71, Colorants: "This dictionary may also include additional colorants not used by this colour space."
-    // 8.6.6.5: a definition of a process colorant in the colorants dictionary "shall be ignored if the colorant is also present in the process dictionary".
+    // Table 71, Colorants: "This dictionary may also include additional colorants not used by this colour space"; an entry the Process dictionary lists is ignored as above.
     for (const [key, value] of colorants?.entries() ?? []) {
       const text = latin1(key);
       if (listed.has(text) || process.has(text)) {
