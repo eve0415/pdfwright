@@ -90,7 +90,7 @@ export interface LoadedDocument {
   set: (reference: PdfReference, value: PdfObject) => void;
   /** Replaces a stream's decoded bytes and writes its data with FlateDecode, keeping its reference and unrelated dictionary entries. */
   replaceStreamData: (reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }) => void;
-  /** Deletes an object in use; saving marks its entry free. */
+  /** Deletes an object in use; saving marks its entry free. Nothing checks what still refers to it: a reference to a deleted object reads as null (ISO 32000-1:2008, 7.3.10), so deleting an object a page needs, such as its MediaBox, saves a page without it. */
   delete: (reference: PdfReference) => void;
   /** Adds a new object, numbered above every number the file uses; the value is copied as by set. */
   object: (value: PdfObject) => PdfReference;
