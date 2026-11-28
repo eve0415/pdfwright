@@ -98,7 +98,7 @@ const subtypeOf = (internals: DocumentInternals, value: PdfDirectObject | undefi
   }
 };
 
-// A full rewrite parses every object in use, so an object that cannot be parsed stops it. The objects that removed intents reference, directly or through other objects, are walked with a work list, each once, and those that cannot be parsed are listed for removal.
+// A full rewrite parses every object in use, so an object that cannot be parsed stops it. The objects that removed intents reference, directly or through other objects, are walked with a work list, each once, and those that cannot be parsed, including within the limits, are listed for removal.
 const unparsedBehind = (internals: DocumentInternals, intents: ReadonlyArray<ExistingIntent>): Array<PdfReference> => {
   const { objects } = internals;
   const seen = new Set<number>();
@@ -119,11 +119,10 @@ const unparsedBehind = (internals: DocumentInternals, intents: ReadonlyArray<Exi
       try {
         work.push(objects.resolve(value.objectNumber, value.generation));
       } catch (error: unknown) {
-        if (error instanceof ParseError) {
-          unparsed.push(value);
-        } else if (!(error instanceof PdfwrightError)) {
+        if (!(error instanceof PdfwrightError)) {
           throw error;
         }
+        unparsed.push(value);
       }
     }
   }
@@ -291,7 +290,7 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
   return catalogLowered;
 };
 
-/** Writes a GTS_PDFX output intent (ISO 32000-1:2008, 14.11.5, Table 365) whose DestOutputProfile is the caller's output-class CMYK profile; an existing intent with a different profile throws ValidationError `output-intent-conflict`, and one whose profile cannot be read throws, unless `existing` is `replace`, which removes both, keeping a profile object that other content uses or that is an object stream holding objects in use, and also removes each object that the removed intents reach, that cannot be parsed and that nothing else references, so that the document can still be saved. */
+/** Writes a GTS_PDFX output intent (ISO 32000-1:2008, 14.11.5, Table 365) whose DestOutputProfile is the caller's output-class CMYK profile; an existing intent with a different profile throws ValidationError `output-intent-conflict`, and one whose profile cannot be read throws, unless `existing` is `replace`, which removes both, keeping a profile object that other content uses or that is an object stream holding objects in use, and also removes each object that the removed intents reach, that cannot be parsed within the limits and that nothing else references, so that the document can still be saved. */
 export const writeGtsPdfxOutputIntent = (document: LoadedDocument, options: OutputIntentOptions): OutputIntentChange => {
   const prepared = prepare(document, options);
   const { existing, internals } = prepared;
