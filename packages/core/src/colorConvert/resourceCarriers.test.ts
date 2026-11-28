@@ -1601,6 +1601,20 @@ const pageNamingShapes = [
     shape: 'a form that two pages paint',
     pages: [FORM_PAGE, FORM_PAGE],
   },
+  {
+    shape: 'a form that two pages paint in one state after the first shows the glyph itself',
+    pages: [
+      { page: `/Resources<<${PAGE_SHADING}/Font<</F 5 0 R>>/XObject<</Ap 12 0 R>>>>`, content: `${SHOWN_TEXT} /Ap Do` },
+      { page: `/Resources<<${PAGE_SHADING}/Font<</F 5 0 R>>/XObject<</Ap 12 0 R>>>>`, content: '/Perceptual ri BT /F 12 Tf ET /Ap Do' },
+    ],
+  },
+  {
+    shape: 'an appearance that annotations on two pages name after the first page shows the glyph itself',
+    pages: [
+      { page: `/Resources<<${PAGE_SHADING}/Font<</F 5 0 R>>>>/Annots[10 0 R]`, content: SHOWN_TEXT },
+      { page: `/Resources<<${PAGE_SHADING}>>/Annots[11 0 R]`, content: '0 0 1 1 re f' },
+    ],
+  },
 ];
 
 const convertPageNaming = (pages: ReadonlyArray<{ page: string; content: string }>, glyph: string): ShadingConversionReport =>
