@@ -18,11 +18,13 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
+import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfArray, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
+import { convertTransparencyGroups } from './convertGroups.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
@@ -718,7 +720,10 @@ describe('luminosity soft masks', () => {
           maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'),
           {
             number: 9,
-            body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Decode${decode}`, String.fromCodePoint(...samples)),
+            body: streamBody(
+              `/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Decode${decode}`,
+              String.fromCodePoint(...samples),
+            ),
           },
         ],
       ),
@@ -759,6 +764,28 @@ describe('luminosity soft masks', () => {
       { kind: 'integer', value: 1 },
       Uint8Array.of(0b1000_0000),
     ]);
+  });
+
+  // A 16 by 4 RGB image of 8 bits per component holds 192 input bytes and 64 gray bytes, and a colour key adds a 1-bit stencil of 8 bytes.
+  const stencilBudget = (key: string, maxDecodedBytes: number) => {
+    const samples = String.fromCodePoint(...Array.from({ length: 192 }, (_, index) => (index % 3 === 0 ? 255 : 0)));
+    const image = { number: 9, body: streamBody(`/Type/XObject/Subtype/Image/Width 16/Height 4/BitsPerComponent 8/ColorSpace/DeviceRGB${key}`, samples) };
+    const page = { ...maskPage, content: '/GS gs 0 0 10 10 re n' };
+    const document = loadDocument(documentBytes([page], [maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'), image]), { maxDecodedBytes });
+    return () => convertTransparencyGroups(document, { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) });
+  };
+
+  it.each([
+    { name: 'a colour-keyed image whose stencil reaches the limit', key: '/Mask[200 255 0 10 0 10]', limit: 264 },
+    { name: 'an image without a colour key one byte under the keyed limit', key: '', limit: 263 },
+  ])('converts $name of maxDecodedBytes', ({ key, limit }) => {
+    expect(stencilBudget(key, limit)()).toMatchObject({ groups: 1 });
+  });
+
+  it('refuses a colour-keyed image whose stencil exceeds maxDecodedBytes by one byte', () => {
+    const convert = stencilBudget('/Mask[200 255 0 10 0 10]', 263);
+    expect(convert).toThrow(ResourceLimitError);
+    expect(convert).toThrow(/luminosity image exceeds maxDecodedBytes/u);
   });
 
   it('converts an RGB axial shading the mask paints into a gray shading', () => {
