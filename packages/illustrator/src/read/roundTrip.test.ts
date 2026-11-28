@@ -260,15 +260,87 @@ describe('native origin on read', () => {
   });
 });
 
+const black: Paint = { kind: 'process', cmyk: [0, 0, 0, 1] };
+const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
+  artboard: { width: 100, height: 100 },
+  layers: [{ name: 'Art', items: [...items] }],
+  lastModified: date,
+});
+const boundsLines = (bytes: Uint8Array): Array<string> =>
+  new TextDecoder()
+    .decode(bytes)
+    .split('\r')
+    .filter(line => line.startsWith('%%BoundingBox:') || line.startsWith('%%HiResBoundingBox:'));
+
+describe('native header bounds from stored numbers', () => {
+  // Each model stores a number the native copy rounds, and each header is the bounding box of the numbers the artwork lines store.
+  const cases = [
+    {
+      // The native copy stores the per-pixel scale 1/3 as 0.3333333333, so three pixels span 0.9999999999.
+      case: 'a raster whose per-pixel scale has more than ten decimals',
+      model: board([
+        {
+          kind: 'raster',
+          width: 3,
+          height: 1,
+          bounds: { x: 0, y: 0, width: 1, height: 1 },
+          color: { space: 'cmyk', samples: new Uint8Array(12) },
+          alpha: new Uint8Array(3),
+        },
+      ]),
+      bottomLeft: ['%%BoundingBox: 0 0 1 1', '%%HiResBoundingBox: 0 0 0.9999999999 1'],
+      topLeft: ['%%BoundingBox: 0 -100 1 -99', '%%HiResBoundingBox: 0 -100 0.9999999999 -99'],
+    },
+    {
+      // A stroke width of 1e-323 is stored as 0, so the stroke adds nothing to the bounds of the point it strokes.
+      case: 'a stroke narrower than the stored precision',
+      model: board([
+        { kind: 'path', geometry: { subpaths: [{ start: [0, 0], segments: [{ kind: 'line', to: [0, 0] }] }] }, stroke: { paint: black, width: 1e-323 } },
+      ]),
+      bottomLeft: ['%%BoundingBox: 0 0 0 0', '%%HiResBoundingBox: 0 0 0 0'],
+      topLeft: ['%%BoundingBox: 0 -100 0 -100', '%%HiResBoundingBox: 0 -100 0 -100'],
+    },
+    {
+      // The quadratic is written as a cubic whose controls, two thirds of the way from each end to the quadratic's control, are stored as (0, 22.2122395833) and (0, 25.5026041667); the top of that stored cubic lies at 19.55607943085.
+      case: 'a quadratic whose cubic controls fall at thirds',
+      model: board([
+        {
+          kind: 'path',
+          geometry: { subpaths: [{ start: [0, 0], segments: [{ kind: 'quadratic', control: [0, 33.318359375], to: [0, 9.87109375] }] }] },
+          fill: { paint: black },
+        },
+      ]),
+      bottomLeft: ['%%BoundingBox: 0 0 0 20', '%%HiResBoundingBox: 0 0 0 19.5560794309'],
+      topLeft: ['%%BoundingBox: 0 -100 0 -80', '%%HiResBoundingBox: 0 -100 0 -80.4439205691'],
+    },
+  ] as const satisfies Array<{ case: string; model: IllustratorDocument; bottomLeft: Array<string>; topLeft: Array<string> }>;
+
+  it.each(cases)('writes the bounds of $case as stored and rewrites them unchanged', ({ model, bottomLeft, topLeft }) => {
+    for (const [nativeOrigin, expected] of [
+      ['artboard-bottom-left', bottomLeft],
+      ['artboard-top-left', topLeft],
+    ] as const) {
+      const first = writeNative(model, { nativeOrigin }).bytes;
+      expect(boundsLines(first)).toStrictEqual(expected);
+      expect(writeNative(readNative(first, date).document, { nativeOrigin }).bytes).toStrictEqual(first);
+    }
+  });
+});
+
 interface NumberDomain {
   readonly real: (min: number, max: number) => fc.Arbitrary<number>;
   readonly quadratics: boolean;
+  /** Draws the artboard width and height, which default to `real`. */
+  readonly artboard?: (min: number, max: number) => fc.Arbitrary<number>;
 }
 
 // Adding 0 turns a generated -0 into 0, which the native copy cannot tell apart.
 const anyNumbers: NumberDomain = { real: (min, max) => fc.double({ min, max, noNaN: true }).map(value => value + 0), quadratics: true };
 // Multiples of 1/1024 have at most ten decimals, so the native copy stores them exactly and nothing rounds on the way; a quadratic is left out because raising it to a cubic puts its controls at thirds.
 const nativeNumbers: NumberDomain = { real: (min, max) => fc.integer({ min: min * 1024, max: max * 1024 }).map(value => value / 1024), quadratics: false };
+
+// Any artwork number on an artboard whose size the native copy stores exactly.
+const anyArtworkNumbers: NumberDomain = { ...anyNumbers, artboard: nativeNumbers.real };
 
 const lockField = fc.option(fc.boolean(), { nil: undefined }).map(locked => (locked === undefined ? {} : { locked }));
 const anchorField = fc.option(fc.constantFrom<Anchor>('corner', 'smooth'), { nil: undefined }).map(anchor => (anchor === undefined ? {} : { anchor }));
@@ -277,7 +349,7 @@ const overprintField = fc.option(fc.boolean(), { nil: undefined }).map(overprint
 const spotArbitrary = fc.constantFrom<SpotColor>({ name: 'Cut', alternate: [0, 1, 0, 0] }, { name: 'White', alternate: [0.2, 0, 0, 0] });
 
 // Models over the supported grammar: paths of lines, curves and quadratics, compound paths under both fill rules, clip groups, groups, CMYK and spot rasters, locks, overprint, bleeds and layer colours.
-const modelsFrom = ({ real, quadratics }: NumberDomain): fc.Arbitrary<IllustratorDocument> => {
+const modelsFrom = ({ real, quadratics, artboard = real }: NumberDomain): fc.Arbitrary<IllustratorDocument> => {
   const unit = real(0, 1);
   const coordinate = real(0, 100);
   const point = fc.tuple(coordinate, coordinate);
@@ -357,8 +429,8 @@ const modelsFrom = ({ real, quadratics }: NumberDomain): fc.Arbitrary<Illustrato
   );
   const artboardArbitrary = fc.record(
     {
-      width: real(100, 1000),
-      height: real(100, 1000),
+      width: artboard(100, 1000),
+      height: artboard(100, 1000),
       bleed: fc.oneof(real(0, 20), fc.record({ top: real(0, 20), right: real(0, 20), bottom: real(0, 20), left: real(0, 20) })),
       name: fc.constantFrom('Board', 'Sheet (front)'),
     },
@@ -403,4 +475,13 @@ describe('properties', () => {
       );
     },
   );
+
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('rewrites the same %s native bytes from any artwork it reads', nativeOrigin => {
+    fc.assert(
+      fc.property(modelsFrom(anyArtworkNumbers), generated => {
+        const first = writeNative(generated, { nativeOrigin });
+        expect(writeNative(readNative(first.bytes, date).document, { nativeOrigin }).bytes).toStrictEqual(first.bytes);
+      }),
+    );
+  });
 });
