@@ -1864,7 +1864,7 @@ describe('colour spaces that a shown Type 3 glyph selects in shading scans', () 
 
 const SHOWN_AB = ['Perceptual', 'Saturation', 'AbsoluteColorimetric', 'RelativeColorimetric'].map(intent => `/${intent} ri BT /F 1 Tf (AB) Tj ET`);
 
-/** Pages that share Resources 9, which holds Shading category 12, XObject category 10 and Type 3 font 5 without Resources, and that each show codes A and B, glyphs 6 and 7, which start with d0, with `intents` intents; glyph 6 paints form 11. The parsed object cache keeps one object, so every lookup of another object parses it again. */
+/** Pages that share Resources 9, which holds Shading category 12, XObject category 10 and Type 3 font 5 without Resources, and that each show codes A and B, glyphs 6 and 7, which start with d0, with `intents` intents; glyph 6, whose DecodeParms is object 13, paints form 11, whose Filter is object 14. */
 const rescannedPdf = (pages: number, intents: number): LoadedDocument =>
   pagesPdf(
     Array.from({ length: pages }, () => ({ page: '/Resources 9 0 R', content: SHOWN_AB.slice(0, intents).join('\n') })),
@@ -1873,39 +1873,42 @@ const rescannedPdf = (pages: number, intents: number): LoadedDocument =>
         number: 5,
         body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A 6 0 R/B 7 0 R>>/Encoding<</Differences[65/A/B]>>/FirstChar 65/LastChar 66/Widths[1000 1000]>>',
       },
-      { number: 6, body: streamBody('', '0 0 d0 /Fm Do') },
+      { number: 6, body: streamBody('/DecodeParms 13 0 R', '0 0 d0 /Fm Do') },
       { number: 7, body: streamBody('', '0 0 d0') },
       { number: 9, body: '<</Shading 12 0 R/XObject 10 0 R/Font<</F 5 0 R>>>>' },
       { number: 10, body: '<</Fm 11 0 R>>' },
-      { number: 11, body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f') },
+      { number: 11, body: streamBody(`${FORM}/Filter 14 0 R/Resources<<>>`, '0 0 1 1 re f') },
       { number: 12, body: CMYK_SHADING.slice('/Shading'.length) },
+      { number: 13, body: 'null' },
+      { number: 14, body: '[]' },
     ],
-    { parsedObjectCacheBytes: 1 },
   );
 
-/** How often converting `document` with the document intent parses object `number`. */
-const parses = (document: LoadedDocument, number: number): number => {
+/** How often converting `document` with the document intent looks object `number` up, each lookup parsing it again when it is too large for the parsed object cache. */
+const lookups = (document: LoadedDocument, number: number): number => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new Error('document internals are missing');
   }
-  const parse = vi.spyOn(internals.objects.store, 'parse');
+  const resolve = vi.spyOn(internals.objects, 'resolve');
   expect(convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent: 'document' }).shadings).toBe(0);
-  return parse.mock.calls.filter(([parsed]) => parsed === number).length;
+  return resolve.mock.calls.filter(([resolved]) => resolved === number).length;
 };
 
 describe('objects that shading scans of a shown Type 3 glyph read', () => {
   // A glyph of a font without Resources names the resources of each page that shows it, so it is scanned for each page and intent, and an object too large for the parsed object cache would otherwise be parsed again for each scan.
-  it.each([6, 7])('parses glyph procedure %i as often for four pages as for two', number => {
-    expect(parses(rescannedPdf(4, 4), number)).toBe(parses(rescannedPdf(2, 4), number));
+  it.each([6, 7])('looks glyph procedure %i up as often for four pages as for two', number => {
+    expect(lookups(rescannedPdf(4, 4), number)).toBe(lookups(rescannedPdf(2, 4), number));
   });
 
   it.each([
     { object: 'XObject category', number: 10 },
     { object: 'form', number: 11 },
     { object: 'Shading category', number: 12 },
-  ])('parses the $object as often when the pages show the glyphs with four intents as with one', ({ number }) => {
-    expect(parses(rescannedPdf(2, 4), number)).toBe(parses(rescannedPdf(2, 1), number));
+    { object: 'DecodeParms of the glyph', number: 13 },
+    { object: 'Filter of the form', number: 14 },
+  ])('looks the $object up as often when the pages show the glyphs with four intents as with one', ({ number }) => {
+    expect(lookups(rescannedPdf(2, 4), number)).toBe(lookups(rescannedPdf(2, 1), number));
   });
 });
 
