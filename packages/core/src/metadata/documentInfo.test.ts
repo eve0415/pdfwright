@@ -181,6 +181,51 @@ describe('reading text strings', () => {
     expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes))).toStrictEqual({ encoding: 'utf8', ...expected });
   });
 
+  // A long text string is decoded a few thousand code units at a time, so these lengths put a surrogate pair, a replacement and a language escape on either side of a chunk boundary.
+  it.each([4094, 4095, 4096, 4097])('decodes a pair, a replacement and an escape after %i code units of each encoding', count => {
+    const utf16Bytes = Uint8Array.from([
+      0xfe,
+      0xff,
+      ...Array.from({ length: count }, () => [0x30, 0x42]).flat(),
+      0xd8,
+      0x3d,
+      0xde,
+      0x00,
+      0xdc,
+      0x00,
+      0x00,
+      0x1b,
+      0x6a,
+      0x61,
+      0x00,
+      0x1b,
+      0x00,
+      0x62,
+    ]);
+    const utf8Bytes = Uint8Array.from([
+      0xef,
+      0xbb,
+      0xbf,
+      ...new TextEncoder().encode('あ'.repeat(count)),
+      0xf0,
+      0x9f,
+      0x98,
+      0x80,
+      0xff,
+      0x1b,
+      0x6a,
+      0x61,
+      0x1b,
+      0x62,
+    ]);
+    const pdfDocBytes = Uint8Array.from([...Array.from({ length: count }, () => 0x41), 0x80, 0x7f, 0x62]);
+    expect([readTextString(utf16Bytes), readTextString(utf8Bytes), readTextString(pdfDocBytes)]).toStrictEqual([
+      { text: `${'あ'.repeat(count)}😀\uFFFDb`, encoding: 'utf-16be', languages: ['ja'], replaced: 1 },
+      { text: `${'あ'.repeat(count)}😀\uFFFDb`, encoding: 'utf8', languages: ['ja'], replaced: 1 },
+      { text: `${'A'.repeat(count)}\u2022\uFFFDb`, encoding: 'pdfdoc', languages: [], replaced: 1 },
+    ]);
+  });
+
   it('reads back every string the writer produces', () => {
     for (const text of ['Print (page)', '日本', 'a\u0018b', '😀', 'tab\there\r\n']) {
       const bytes = stringBytes(pdfTextString(text));
