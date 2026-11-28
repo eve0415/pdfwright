@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, Layer, PathGeometry, Point, Subpath } from '../model/illustratorDocument.ts';
+import type { Coordinate, IllustratorDocument, Item, Layer, PathGeometry, Point, RasterItem, Segment, Subpath } from '../model/illustratorDocument.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
@@ -210,15 +210,60 @@ const itemBounds = (item: Item): Bounds | undefined => {
   }
 };
 
-/** Returns the union of the visible layers' art, or `undefined` when no visible object contributes bounds. */
-export const visibleArtBounds = (layers: ReadonlyArray<Layer>): Bounds | undefined => {
+/** The numbers an output writes for a model's points, stroke widths and raster placements, from which the bounds of what it draws are taken. */
+export interface WrittenNumbers {
+  readonly point: (point: Point) => Point;
+  readonly width: (width: Coordinate) => number;
+  readonly raster: (item: RasterItem) => RasterItem['bounds'];
+}
+
+const modelNumbers: WrittenNumbers = { point: xy, width: number, raster: item => item.bounds };
+
+const writtenSubpath = (subpath: Subpath, written: WrittenNumbers): Subpath => ({
+  start: written.point(subpath.start),
+  segments: cubicSegments(subpath).map((segment): Segment =>
+    segment.kind === 'line'
+      ? { kind: 'line', to: written.point(segment.to) }
+      : { kind: 'curve', control1: written.point(segment.control1), control2: written.point(segment.control2), to: written.point(segment.to) },
+  ),
+});
+
+const writtenGeometry = (geometry: PathGeometry, written: WrittenNumbers): PathGeometry => ({
+  ...geometry,
+  subpaths: geometry.subpaths.map(subpath => writtenSubpath(subpath, written)),
+});
+
+const writtenItem = (item: Item, written: WrittenNumbers): Item => {
+  switch (item.kind) {
+    case 'path': {
+      const geometry = writtenGeometry(item.geometry, written);
+      return item.stroke === undefined ? { ...item, geometry } : { ...item, geometry, stroke: { ...item.stroke, width: written.width(item.stroke.width) } };
+    }
+    case 'raster': {
+      return { ...item, bounds: written.raster(item) };
+    }
+    case 'clipGroup': {
+      // A clipping group is bounded by its clipping path alone.
+      return { ...item, clip: writtenGeometry(item.clip, written) };
+    }
+    case 'group': {
+      return { ...item, items: item.items.map(child => writtenItem(child, written)) };
+    }
+    default: {
+      return item;
+    }
+  }
+};
+
+/** Returns the union of the visible layers' art in the numbers an output writes for it, or `undefined` when no visible object contributes bounds. */
+export const writtenArtBounds = (layers: ReadonlyArray<Layer>, written: WrittenNumbers): Bounds | undefined => {
   let bounds: Bounds | undefined;
   for (const layer of layers) {
     if (layer.visible === false) {
       continue;
     }
     for (const item of layer.items) {
-      const next = itemBounds(item);
+      const next = itemBounds(writtenItem(item, written));
       if (next !== undefined) {
         bounds = union(bounds, next);
       }
@@ -227,9 +272,9 @@ export const visibleArtBounds = (layers: ReadonlyArray<Layer>): Bounds | undefin
   return bounds;
 };
 
-/** Returns the union of visible art, or the artboard when no visible object contributes bounds. */
-export const artBounds = (document: IllustratorDocument): Bounds =>
-  visibleArtBounds(document.layers) ?? { minX: 0, minY: 0, maxX: number(document.artboard.width), maxY: number(document.artboard.height) };
+/** Returns the union of visible art in the numbers an output writes, the model's own by default, or the artboard when no visible object contributes bounds. */
+export const artBounds = (document: IllustratorDocument, written: WrittenNumbers = modelNumbers): Bounds =>
+  writtenArtBounds(document.layers, written) ?? { minX: 0, minY: 0, maxX: number(document.artboard.width), maxY: number(document.artboard.height) };
 
 export const integerBounds = (bounds: Bounds): readonly [number, number, number, number] => [
   Math.floor(bounds.minX),
