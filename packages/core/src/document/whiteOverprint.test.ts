@@ -131,19 +131,19 @@ describe('white overprint guard', () => {
       expect(() => {
         content.image(stencil, [20, 0, 0, 20, 0, 0]);
       }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+      content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: true });
+      expect(() => {
+        content.image(stencil, [20, 0, 0, 20, 0, 0]);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
       expect(() => {
         content.image(stencil, [20, 0, 0, 20, 0, 0], {});
       }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
       expect(() => {
         content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: false });
       }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
-      content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: true });
-      expect(() => {
-        fillBox(content);
-      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
     });
-    // Only the acknowledged paint is written.
-    expect(pageContent(reload(document.save()), 0).match(/\/Im1 Do\n/gu)).toStrictEqual(['/Im1 Do\n']);
+    // A rejected paint writes nothing, so the stream holds only the acknowledged one.
+    expect(pageContent(reload(document.save()), 0)).toBe('q\n/GS1 gs\n0 0 0 0 k\nq\n20 0 0 20 0 0 cm\n/Im1 Do\nQ\nQ\n');
   });
 
   it('leaves no requirement from an acknowledged stencil inside a group', () => {
