@@ -1,5 +1,5 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { LoadedDocument } from './loadDocument.ts';
+import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -106,7 +106,7 @@ describe('page rectangles', () => {
   });
 });
 
-const withResources = (parent: string, page: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+const withResources = (parent: string, page: string, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}): LoadedDocument =>
   loadDocument(
     buildPdf([
       {
@@ -120,6 +120,7 @@ const withResources = (parent: string, page: string, objects: ReadonlyArray<Test
         trailer: '/Root 1 0 R',
       },
     ]).bytes,
+    options,
   );
 
 // Pages 10 onwards; the first `split` name object 8 as their Resources and the rest object 9, both of which do not parse.
@@ -157,10 +158,14 @@ describe('page resources', () => {
     expect(() => document.page(0).resources()).toThrow(ParseError);
   });
 
-  it('loads a page whose Resources refers to another generation, and throws the mismatch when its resources are read', () => {
-    const document = withResources('', '/Resources 9 1 R', [{ number: 9, body: '<<>>' }]);
-    expect(document.warnings).toStrictEqual([]);
-    expect(() => document.page(0).resources()).toThrow(GenerationMismatchError);
+  // A generation mismatch is not damage: it throws at load unless generationMismatch is 'null'.
+  it('refuses at load a page whose Resources refers to another generation, and reads it as absent with generationMismatch null', () => {
+    const objects = [{ number: 9, body: '<<>>' }];
+    expect(() => withResources('', '/Resources 9 1 R', objects)).toThrow(GenerationMismatchError);
+    expect(withResources('', '/Resources 9 1 R', objects, { generationMismatch: 'null' }).warnings.map(warning => warning.code)).toStrictEqual([
+      'generation-mismatch',
+      'resources-missing',
+    ]);
   });
 
   it('reads the own Resources of a page whose ancestor holds a Resources that does not parse', () => {
