@@ -138,8 +138,37 @@ const languageEscape = (bytes: Uint8Array, start: number, width: 1 | 2): { reado
   return { code: `${language}-${String.fromCodePoint(bytes[codes + 2] ?? 0, bytes[codes + 3] ?? 0)}`, end: codes + 4 + width };
 };
 
+// Decoded text is built a chunk of code units at a time: a string grown one character at a time keeps a node per character until it is flattened, which for a long ActualText span costs many times the text's own size.
+const CHUNK = 4096;
+
+class TextBuilder {
+  private readonly parts: Array<string> = [];
+  private units: Array<number> = [];
+
+  push(code: number): void {
+    if (code > 0xff_ff) {
+      this.units.push(0xd8_00 + Math.floor((code - 0x1_00_00) / 1024), 0xdc_00 + ((code - 0x1_00_00) % 1024));
+    } else {
+      this.units.push(code);
+    }
+    if (this.units.length >= CHUNK) {
+      this.flush();
+    }
+  }
+
+  text(): string {
+    this.flush();
+    return this.parts.join('');
+  }
+
+  private flush(): void {
+    this.parts.push(String.fromCharCode(...this.units));
+    this.units = [];
+  }
+}
+
 const readUtf16 = (bytes: Uint8Array): TextString => {
-  let text = '';
+  const text = new TextBuilder();
   let replaced = 0;
   const languages: Array<string> = [];
   let index = 2;
@@ -154,20 +183,20 @@ const readUtf16 = (bytes: Uint8Array): TextString => {
     const next = (bytes[index + 2] ?? 0) * 256 + (bytes[index + 3] ?? 0);
     index += 2;
     if (unit >= 0xd8_00 && unit <= 0xdb_ff && index + 1 < bytes.length && next >= 0xdc_00 && next <= 0xdf_ff) {
-      text += String.fromCodePoint(0x1_00_00 + (unit - 0xd8_00) * 1024 + (next - 0xdc_00));
+      text.push(0x1_00_00 + (unit - 0xd8_00) * 1024 + (next - 0xdc_00));
       index += 2;
     } else if (unit >= 0xd8_00 && unit <= 0xdf_ff) {
-      text += '\uFFFD';
+      text.push(0xff_fd);
       replaced++;
     } else {
-      text += String.fromCodePoint(unit);
+      text.push(unit);
     }
   }
   if (index < bytes.length) {
-    text += '\uFFFD';
+    text.push(0xff_fd);
     replaced++;
   }
-  return { text, encoding: 'utf-16be', languages, replaced };
+  return { text: text.text(), encoding: 'utf-16be', languages, replaced };
 };
 
 /** One UTF-8 sequence of a text string: its code point, or undefined when it is ill-formed, and the offset after it. */
@@ -217,7 +246,7 @@ const utf8Sequence = (bytes: Uint8Array, start: number): Utf8Sequence => {
 };
 
 const readUtf8 = (bytes: Uint8Array): TextString => {
-  let text = '';
+  const text = new TextBuilder();
   let replaced = 0;
   const languages: Array<string> = [];
   let index = 3;
@@ -230,14 +259,14 @@ const readUtf8 = (bytes: Uint8Array): TextString => {
     }
     const { code, end } = utf8Sequence(bytes, index);
     if (code === undefined) {
-      text += '�';
+      text.push(0xff_fd);
       replaced++;
     } else {
-      text += String.fromCodePoint(code);
+      text.push(code);
     }
     index = end;
   }
-  return { text, encoding: 'utf8', languages, replaced };
+  return { text: text.text(), encoding: 'utf8', languages, replaced };
 };
 
 /**
@@ -251,16 +280,16 @@ export const readTextString = (bytes: Uint8Array): TextString => {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     return readUtf8(bytes);
   }
-  let text = '';
+  const text = new TextBuilder();
   let replaced = 0;
   for (const byte of bytes) {
     const unicode = pdfDocEncodingUnicode(byte);
     if (unicode === undefined) {
       replaced++;
     }
-    text += String.fromCodePoint(unicode ?? 0xff_fd);
+    text.push(unicode ?? 0xff_fd);
   }
-  return { text, encoding: 'pdfdoc', languages: [], replaced };
+  return { text: text.text(), encoding: 'pdfdoc', languages: [], replaced };
 };
 
 /**
