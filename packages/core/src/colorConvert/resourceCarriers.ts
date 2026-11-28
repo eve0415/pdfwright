@@ -2,12 +2,10 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 
-import { readContent } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
@@ -400,51 +398,6 @@ export const resourceCarriers = (
   walk.resources(page.resources, { kind: 'page', index: page.index, reference: page.reference }, named?.kind === 'reference' ? named : undefined);
   walk.appearances(page.reference);
   return walk.carriers;
-};
-
-const PAINT_TYPE = pdfName('PaintType').bytes;
-const CHAR_PROCS = pdfName('CharProcs').bytes;
-
-/**
- * The decoded content streams of a carrier that set colours of their own: an appearance stream, a coloured tiling pattern and the d0 glyphs of a Type 3 font.
- * A glyph starts in the graphics state of the text that shows it, so a scan from its own start knows only what the glyph itself selects.
- * A form is not listed, because it starts in the graphics state at the place that paints it, unless `seen` records that an annotation also names it as an appearance, which starts in the default graphics state.
- */
-export const carrierContent = (internals: DocumentInternals, carrier: ResourceCarrier, seen: CarrierSeen): ReadonlyArray<Uint8Array> => {
-  const { owner } = carrier;
-  const role = carrier.role === 'form' && owner.kind === 'object' && seen.appearances.has(owner.reference.objectNumber) ? 'appearance' : carrier.role;
-  return [...carrier.objects].flatMap(object => objectContent(internals, role, object));
-};
-
-const objectContent = (internals: DocumentInternals, role: ResourceCarrier['role'], object: PdfObject): ReadonlyArray<Uint8Array> => {
-  const decoded = (stream: Extract<PdfObject, { kind: 'stream' }>, what: string): Uint8Array => {
-    const bytes = decodedData(internals, stream);
-    if (typeof bytes === 'string') {
-      throw new ValidationError(`${what} cannot be read: ${bytes}`, 'color-operator');
-    }
-    return bytes;
-  };
-  if (object.kind === 'stream') {
-    // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) specifies its colours in its content stream.
-    const paintType = internals.objects.deref(object.dictionary.get(PAINT_TYPE));
-    const coloured = role === 'tiling-pattern' && paintType?.kind === 'integer' && paintType.value === 1;
-    return role === 'appearance' || coloured ? [decoded(object, `${role} content`)] : [];
-  }
-  const glyphs = role === 'type3' ? internals.objects.deref(entriesOf(object)?.get(CHAR_PROCS)) : undefined;
-  const streams: Array<Uint8Array> = [];
-  for (const [, glyph] of glyphs?.kind === 'dictionary' ? glyphs.entries.entries() : []) {
-    const stream = internals.objects.deref(glyph);
-    if (stream?.kind !== 'stream') {
-      continue;
-    }
-    const bytes = decoded(stream, 'Type 3 glyph');
-    // A glyph that starts with d1 describes only a shape and takes its colour from the text that shows it.
-    const [first] = readContent(bytes, internals.maxNesting);
-    if (first?.operator === 'd0') {
-      streams.push(bytes);
-    }
-  }
-  return streams;
 };
 
 const dictionaryEntries = (document: LoadedDocument, value: PdfDirectObject | undefined, what: string): PdfDictionaryEntries => {

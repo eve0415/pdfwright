@@ -1,4 +1,5 @@
 import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { EncodingTable } from '../font/encoding/simpleEncodings.ts';
@@ -28,7 +29,7 @@ import { walkResources } from '../resourceGraph/walkResources.ts';
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { checkConversionRefusals } from './preflight.ts';
-import { CarrierReplacement, carrierSeen, carrierContent, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
+import { CarrierReplacement, carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
@@ -58,7 +59,69 @@ interface ShadingUsage {
   readonly glyphNames: Map<string, EncodingTable>;
   /** Pattern and glyph content that scans found painted or shown and have yet to scan, which is scanned from a list rather than by recursion so that patterns and glyphs nested to any depth do not deepen the call stack. */
   readonly pending: Array<UsageStream>;
+  /** The streams, by object number, and the CharProcs dictionaries, by object number or by the font dictionary that holds one directly, that scans have read. */
+  readonly read: Set<number | PdfObject>;
+  /** The glyph procedures, by object number, that start with something other than d0, which scans skip without reading them again. */
+  readonly shapes: Set<number>;
+  /** The document's maxDecodedBytes, the most steps that reading again may take: a step is a byte of a stream read again, or an entry of a CharProcs dictionary walked again. */
+  readonly maxRereads: number;
+  rereads: number;
 }
+
+const newUsage = (maxRereads: number, shaded: boolean): ShadingUsage => ({
+  indirect: new Map(),
+  direct: new Map(),
+  activeForms: new Set(),
+  scanned: new Set(),
+  shaded,
+  glyphNames: new Map(),
+  pending: [],
+  read: new Set(),
+  shapes: new Set(),
+  maxRereads,
+  rereads: 0,
+});
+
+// A stream is scanned once for every scan key that reaches it, which the document's resources bound, but one stream can sit behind many keys, so every read after the first is charged and the reads of one conversion stay within maxDecodedBytes steps beyond reading each stream once.
+const step = (usage: ShadingUsage, steps: number): void => {
+  usage.rereads += steps;
+  if (usage.rereads > usage.maxRereads) {
+    throw new ResourceLimitError(`reading content again for the shading scan takes more than maxDecodedBytes (${String(usage.maxRereads)}) steps`);
+  }
+};
+
+/** Records that a scan reads `read`, which costs `steps` when a scan read it before. */
+const readAgain = (usage: ShadingUsage, read: number | PdfObject, steps: number): void => {
+  if (usage.read.has(read)) {
+    step(usage, steps);
+  }
+  usage.read.add(read);
+};
+
+const readStream = (usage: ShadingUsage, internals: DocumentInternals, reference: PdfReference, stream: PdfStream, what: string): Uint8Array => {
+  const data = decodedData(internals, stream);
+  if (typeof data === 'string') {
+    throw new ValidationError(`${what} cannot be read: ${data}`, 'color-operator');
+  }
+  readAgain(usage, reference.objectNumber, data.length);
+  return data;
+};
+
+/** The content of glyph procedure `glyph` when it starts with d0, or undefined. */
+const glyphContent = (usage: ShadingUsage, internals: DocumentInternals, glyph: PdfDirectObject | undefined): Uint8Array | undefined => {
+  const procedure = glyph?.kind !== 'reference' || usage.shapes.has(glyph.objectNumber) ? undefined : internals.objects.deref(glyph);
+  if (glyph?.kind !== 'reference' || procedure?.kind !== 'stream') {
+    return undefined;
+  }
+  const data = readStream(usage, internals, glyph, procedure, 'Type 3 glyph');
+  // A glyph that starts with d1 describes only a shape and takes its colour from the text that shows it, so it is read once.
+  const [first] = readContent(data, internals.maxNesting);
+  if (first?.operator !== 'd0') {
+    usage.shapes.add(glyph.objectNumber);
+    return undefined;
+  }
+  return data;
+};
 
 interface ShadingPlan {
   readonly reference: PdfReference | undefined;
@@ -218,10 +281,7 @@ const queuePatterns = (stream: UsageStream, names: ReadonlyArray<Uint8Array>): v
       continue;
     }
     usage.scanned.add(key);
-    const data = decodedData(internals, pattern);
-    if (typeof data === 'string') {
-      throw new ValidationError(`tiling pattern content cannot be read: ${data}`, 'color-operator');
-    }
+    const data = readStream(usage, internals, reference, pattern, 'tiling pattern content');
     usage.pending.push({
       context: { document: context.document, resources, options: context.options },
       scope: patternScope,
@@ -313,18 +373,9 @@ const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void =>
         continue;
       }
       const key = [referenceKey(glyph), 'glyph', font.identity, scope, use.entry.intent, String(startUnknown)].join(' ');
-      const procedure = usage.scanned.has(key) ? undefined : internals.objects.deref(glyph);
+      const data = usage.scanned.has(key) ? undefined : glyphContent(usage, internals, glyph);
       usage.scanned.add(key);
-      if (procedure?.kind !== 'stream') {
-        continue;
-      }
-      const data = decodedData(internals, procedure);
-      if (typeof data === 'string') {
-        throw new ValidationError(`Type 3 glyph cannot be read: ${data}`, 'color-operator');
-      }
-      // A glyph that starts with d1 describes only a shape and takes its colour from the text that shows it.
-      const [first] = readContent(data, internals.maxNesting);
-      if (first?.operator !== 'd0') {
+      if (data === undefined) {
         continue;
       }
       usage.pending.push({
@@ -399,6 +450,7 @@ const scanUsageStream = (stream: UsageStream): void => {
     if (typeof data === 'string') {
       return invalid(`form content cannot be read: ${data}`);
     }
+    readAgain(usage, reference.objectNumber, data.length);
     usage.activeForms.add(reference.objectNumber);
     try {
       scanUsageStream({
@@ -427,13 +479,54 @@ const scanPainted = (stream: UsageStream): void => {
   }
 };
 
-const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): ShadingUsage => {
-  if (options.intent !== undefined && options.intent !== 'document') {
-    return { indirect: new Map(), direct: new Map(), activeForms: new Set(), scanned: new Set(), shaded: false, glyphNames: new Map(), pending: [] };
+/**
+ * The decoded content streams of a carrier that set colours of their own: an appearance stream, a coloured tiling pattern and the d0 glyphs of a Type 3 font.
+ * A glyph starts in the graphics state of the text that shows it, so a scan from its own start knows only what the glyph itself selects.
+ * A form is not listed, because it starts in the graphics state at the place that paints it, unless `seen` records that an annotation also names it as an appearance, which starts in the default graphics state.
+ */
+const carrierStreams = (usage: ShadingUsage, internals: DocumentInternals, carrier: ResourceCarrier, seen: CarrierSeen): Array<Uint8Array> => {
+  const { owner } = carrier;
+  const appearance =
+    carrier.role === 'appearance' || (carrier.role === 'form' && owner.kind === 'object' && seen.appearances.has(owner.reference.objectNumber));
+  const streams: Array<Uint8Array> = [];
+  for (const object of carrier.objects) {
+    if (object.kind === 'stream' && owner.kind === 'object') {
+      // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) specifies its colours in its content stream.
+      const coloured = carrier.role === 'tiling-pattern' && integerIs(internals.objects.deref(object.dictionary.get(PAINT_TYPE)), 1);
+      if (appearance || coloured) {
+        streams.push(readStream(usage, internals, owner.reference, object, `${appearance ? 'appearance' : 'tiling-pattern'} content`));
+      }
+      continue;
+    }
+    if (carrier.role !== 'type3' || object.kind !== 'dictionary') {
+      continue;
+    }
+    const value = object.entries.get(CHAR_PROCS);
+    const glyphs = internals.objects.deref(value);
+    // Fonts that share a CharProcs dictionary walk it once each, and every walk after the first costs a step for each entry it examines.
+    const walk = value?.kind === 'reference' ? value.objectNumber : object;
+    const walked = usage.read.has(walk);
+    usage.read.add(walk);
+    for (const [, glyph] of glyphs?.kind === 'dictionary' ? glyphs.entries.entries() : []) {
+      if (walked) {
+        step(usage, 1);
+      }
+      const data = glyphContent(usage, internals, glyph);
+      if (data !== undefined) {
+        streams.push(data);
+      }
+    }
   }
+  return streams;
+};
+
+const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): ShadingUsage => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
+  }
+  if (options.intent !== undefined && options.intent !== 'document') {
+    return newUsage(internals.maxDecodedBytes, false);
   }
   const seenCarriers = carrierSeen();
   const carriers: Array<{ readonly carrier: ResourceCarrier; readonly page: UsagePage }> = [];
@@ -452,15 +545,7 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
     }
   }
   const shaded = carriers.some(({ carrier }) => carrier.resources.has(SHADING)) || pages.some(({ page }) => page.resources.has(SHADING));
-  const usage: ShadingUsage = {
-    indirect: new Map(),
-    direct: new Map(),
-    activeForms: new Set(),
-    scanned: new Set(),
-    shaded,
-    glyphNames: new Map(),
-    pending: [],
-  };
+  const usage = newUsage(internals.maxDecodedBytes, shaded);
   for (const { entry, page } of pages) {
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {
@@ -483,7 +568,7 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
     return usage;
   }
   for (const { carrier, page } of carriers) {
-    for (const bytes of carrierContent(internals, carrier, seenCarriers)) {
+    for (const bytes of carrierStreams(usage, internals, carrier, seenCarriers)) {
       scanPainted({
         context: { document, resources: carrier.resources, options },
         scope: carrier.key,
