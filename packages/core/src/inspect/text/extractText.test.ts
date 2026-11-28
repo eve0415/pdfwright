@@ -584,6 +584,16 @@ describe('text extraction', () => {
       expect(text.actualText).toStrictEqual([{ text: '山', language: 'ja', glyphs: [0] }]);
     });
 
+    // ISO 32000-1:2008, 7.9.2.2: an escape holds a 2-byte ISO 639 code, which is letters, so other code units are text; an odd final byte is not a code unit.
+    it.each([
+      ['codes that are not letters', '<FEFF001B3132001B5C71>', '\u001Bㄲ\u001B山'],
+      ['an odd byte after the last code unit', '<FEFF5C7100>', '山�'],
+      ['a byte order marker after an escape', '<FEFF001B6A61001BFEFF0041>', '﻿A'],
+    ])('decodes an ActualText with %s as metadata text strings are decoded', (_, value, expected) => {
+      const text = spans(`BT /F1 10 Tf /Span <</ActualText ${value}>> BDC (A) Tj EMC ET`);
+      expect(text.actualText.map(span => span.text)).toStrictEqual([expected]);
+    });
+
     it.each([
       ['a name', '/x', []],
       ['a reference to a string', '140 0 R', [{ text: 'AB', language: undefined, glyphs: [0] }]],
