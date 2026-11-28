@@ -1,4 +1,3 @@
-import type { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -14,7 +13,6 @@ import type { DocumentStructure, LoadSession, ReadStructure, SaveBase } from './
 import type { ResourceNumbers } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
 
-import { unreadable } from '../content/unreadable.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -358,11 +356,14 @@ class LoadedPdf implements LoadedDocument {
   }
 }
 
+// Damage, as opposed to the unsupported features and generation mismatches the loader propagates.
+const damaged = (error: unknown): error is ParseError => error instanceof ParseError && !(error instanceof GenerationMismatchError);
+
 // Whether a page has no Resources, on itself or on an ancestor. A Resources value that does not parse or is not a dictionary is left to the page's readers, which report it on that page, and an object that does not parse is parsed once however many pages name it.
 const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean) => {
   // Pages share their ancestors' values, so each page tree node is read once however deep the tree is.
   const inheritance = createInheritedCache();
-  const failed = new Map<string, ParseError | UnsupportedFeatureError>();
+  const failed = new Map<string, ParseError>();
   const resolver: ObjectResolver = {
     resolve: (objectNumber, generation) => store.resolve(objectNumber, generation),
     deref: value => {
@@ -377,7 +378,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
       try {
         return store.deref(value);
       } catch (error: unknown) {
-        if (unreadable(error)) {
+        if (damaged(error)) {
           failed.set(key, error);
         }
         throw error;
@@ -388,7 +389,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
     try {
       return inherited(resolver, entry, { key: RESOURCES, cache: inheritance }) === undefined;
     } catch (error: unknown) {
-      if (unreadable(error)) {
+      if (damaged(error)) {
         return false;
       }
       throw error;
