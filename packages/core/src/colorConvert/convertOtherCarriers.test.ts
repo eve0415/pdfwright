@@ -8,7 +8,7 @@ import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
@@ -142,7 +142,7 @@ describe('a Type 3 glyph that two fonts share', () => {
     'refuses, before writing the glyph, fonts selected through $route whose resources convert the glyph differently',
     ({ select, objects }) => {
       const document = sharedGlyphPdf(select, objects, '/DeviceRGB', CAL_RGB);
-      expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-operator' }));
+      expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
       expect(streamText(document, 6)).toBe('1000 0 d0 /CS1 cs 1 0 0 sc 0 0 5 5 re f');
     },
   );
@@ -293,11 +293,11 @@ describe('a Type 3 glyph that pages define alike', () => {
   });
 });
 
-/** How many resource dictionary lookups converting `count` pages takes, where page `index` names its CS1 as object 1000 + index and every such object holds the same CalRGB space. */
-const equalSpaceLookups = (count: number): number => {
+/** How many resource dictionary lookups converting `count` pages takes, where page `index` names CS1 as object 1000 in a ColorSpace category of its own beside a colour space CS2 of its own. */
+const pageSpaceLookups = (count: number): number => {
   const document = pagesPdf(
-    Array.from({ length: count }, (_, index) => `/Resources<</ColorSpace<</CS1 ${String(1000 + index)} 0 R>>/Font<</F 5 0 R>>>>`),
-    [NAMED_GLYPH, { number: 5, body: type3(6, '') }, ...Array.from({ length: count }, (_, index) => ({ number: 1000 + index, body: CAL_RGB }))],
+    Array.from({ length: count }, (_, index) => `/Resources<</ColorSpace<</CS1 1000 0 R/CS2 ${String(2000 + index)} 0 R>>/Font<</F 5 0 R>>>>`),
+    [NAMED_GLYPH, { number: 5, body: type3(6, '') }, { number: 1000, body: CAL_RGB }],
   );
   const lookups = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
   try {
@@ -308,9 +308,19 @@ const equalSpaceLookups = (count: number): number => {
   }
 };
 
-describe('a Type 3 glyph whose pages name equal colour spaces through different objects', () => {
+describe('a Type 3 glyph whose pages name its colour space in categories of their own', () => {
   it('takes at most twice the lookups for twice the pages', () => {
-    expect(equalSpaceLookups(120)).toBeLessThanOrEqual(2 * equalSpaceLookups(60));
+    expect(pageSpaceLookups(120)).toBeLessThanOrEqual(2 * pageSpaceLookups(60));
+  });
+
+  // Each page is compared with the resources the glyph was converted with, without following references, so equal colour spaces held by different objects are not known to convert it alike.
+  it('refuses, before writing the glyph, pages that name equal colour spaces through different objects', () => {
+    const document = pagesPdf(
+      [1000, 1001].map(number => `/Resources<</ColorSpace<</CS1 ${String(number)} 0 R>>/Font<</F 5 0 R>>>>`),
+      [NAMED_GLYPH, { number: 5, body: type3(6, '') }, { number: 1000, body: CAL_RGB }, { number: 1001, body: CAL_RGB }],
+    );
+    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
+    expect(streamText(document, 6)).toBe('1000 0 d0 /CS1 cs 1 0 0 sc 0 0 5 5 re f');
   });
 });
 
@@ -346,7 +356,7 @@ describe('a Type 3 glyph without font Resources that pages define differently', 
   it.each(differingPages)('refuses pages that differ in $differs before writing the glyph', ({ first, second }) => {
     expect(singlePageGlyph(first)).not.toBe(singlePageGlyph(second));
     const document = pagesPdf([first, second], DIFFERING_OBJECTS);
-    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-operator' }));
+    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
     expect(streamText(document, 6)).toBe('1000 0 d0 /GS1 gs /CS1 cs 1 0 0 sc 0 0 5 5 re f 0 0 1 rg 5 5 5 5 re f');
   });
 
@@ -357,7 +367,7 @@ describe('a Type 3 glyph without font Resources that pages define differently', 
       const first = pageResources(`/CS1 ${space}/Base/DeviceRGB`);
       expect(() => singlePageGlyph(first)).not.toThrow();
       const document = pagesPdf([first, pageResources(`/CS1 ${space}`)], DIFFERING_OBJECTS);
-      expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+      expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
       expect(streamText(document, 6)).toBe('1000 0 d0 /GS1 gs /CS1 cs 1 0 0 sc 0 0 5 5 re f 0 0 1 rg 5 5 5 5 re f');
     },
   );
@@ -370,57 +380,65 @@ describe('a Type 3 glyph without font Resources that pages define differently', 
   });
 });
 
-const GLYPH_LENGTH = 200;
-const PADDED_CONTENT = '1000 0 d0 /CS1 cs 1 0 0 sc 0 0 5 5 re f';
-// A comment pads the glyph to GLYPH_LENGTH bytes without painting anything.
-const PADDED_TEXT = `${PADDED_CONTENT}\n%${'x'.repeat(GLYPH_LENGTH - PADDED_CONTENT.length - 2)}`;
-const PADDED_GLYPH = { number: 6, body: streamBody('', PADDED_TEXT) };
+const NAMED_TEXT = '1000 0 d0 /CS1 cs 1 0 0 sc 0 0 5 5 re f';
 const SPACE_OBJECTS = [50, 51, 52].map(number => ({ number, body: CAL_RGB }));
 
 /** A page selecting Type 3 fonts 5, 7 and 8, which share glyph 6 and whose own Resources name CS1 as colour space objects `spaces`, each holding the same CalRGB space. */
-const threeFontsPdf = (spaces: readonly [number, number, number], maxDecodedBytes: number): LoadedDocument =>
-  carrierPdf(
-    '/Resources<</Font<</F 5 0 R/G 7 0 R/H 8 0 R>>>>',
-    [
-      PADDED_GLYPH,
-      ...SPACE_OBJECTS,
-      ...([5, 7, 8] as const).map((number, index) => ({ number, body: type3(6, `/Resources<</ColorSpace<</CS1 ${String(spaces[index])} 0 R>>>>`) })),
-    ],
-    '0 0 1 1 re f',
-    { maxDecodedBytes },
-  );
-
-const oneFontGlyph = (): string => {
-  const document = carrierPdf('/Resources<</Font<</F 5 0 R>>>>', [
-    PADDED_GLYPH,
+const threeFontsPdf = (spaces: readonly [number, number, number]): LoadedDocument =>
+  carrierPdf('/Resources<</Font<</F 5 0 R/G 7 0 R/H 8 0 R>>>>', [
+    NAMED_GLYPH,
     ...SPACE_OBJECTS,
-    { number: 5, body: type3(6, '/Resources<</ColorSpace<</CS1 50 0 R>>>>') },
+    ...([5, 7, 8] as const).map((number, index) => ({ number, body: type3(6, `/Resources<</ColorSpace<</CS1 ${String(spaces[index])} 0 R>>>>`) })),
   ]);
-  convertOtherCarriers(document, OPTIONS);
-  return streamText(document, 6);
+
+describe('a Type 3 glyph that three fonts share', () => {
+  // Fonts are compared by the values their resources hold for the glyph's names, without following references, so equal colour spaces held by different objects are not known to convert the glyph alike.
+  it('refuses, before writing the glyph, fonts that name equal colour spaces for it through different objects', () => {
+    const document = threeFontsPdf([50, 51, 52]);
+    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
+    expect(streamText(document, 6)).toBe(NAMED_TEXT);
+  });
+
+  it('converts the glyph once when the fonts name one colour space object', () => {
+    const document = threeFontsPdf([50, 50, 50]);
+    expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
+    expect(streamText(document, 6)).toBe(ownSpaceGlyph(CAL_RGB));
+  });
+});
+
+const STATE_SPACE_TEXT = '1000 0 d0 /G gs /CS1 cs 1 0 0 sc 0 0 5 5 re f';
+
+/** `count` Type 3 fonts that share glyph 6, which selects graphics state G and colour space CS1, and whose Resources share ColorSpace category 20, where CS1 is object 21, but each hold a G of their own with a different line width. */
+const stateFontsPdf = (count: number): LoadedDocument => {
+  const fonts = Array.from({ length: count }, (_, index) => ({
+    number: 100 + index,
+    body: type3(6, `/Resources<</ColorSpace 20 0 R/ExtGState<</G<</LW ${String(index)}>>>>>>`),
+  }));
+  return carrierPdf(`/Resources<</Font<<${fonts.map(({ number }) => `/F${String(number)} ${String(number)} 0 R`).join('')}>>>>`, [
+    { number: 6, body: streamBody('', STATE_SPACE_TEXT) },
+    { number: 20, body: '<</CS1 21 0 R>>' },
+    { number: 21, body: CAL_RGB },
+    ...fonts,
+  ]);
 };
 
-const conversionLimit = (limit: number): RegExp => new RegExp(`more than maxDecodedBytes \\(${String(limit)}\\)`, 'u');
+/** How often converting `stateFontsPdf(count)`, which is refused, reads colour space object 21. */
+const refusedSpaceReads = (count: number): number => {
+  const document = stateFontsPdf(count);
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('document internals are missing');
+  }
+  const resolve = vi.spyOn(internals.objects, 'resolve');
+  expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
+  expect(streamText(document, 6)).toBe(STATE_SPACE_TEXT);
+  return resolve.mock.calls.filter(([number]) => number === 21).length;
+};
 
-describe('the limit on converting a shared Type 3 glyph again', () => {
-  // Fonts that name CS1 through different objects are not known to convert the glyph alike until it is converted with each, and each conversion after the first costs the glyph's decoded length.
-  it('converts a glyph that three fonts name equal colour spaces for through different objects when converting it again takes maxDecodedBytes steps', () => {
-    const document = threeFontsPdf([50, 51, 52], 2 * GLYPH_LENGTH);
-    expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
-    expect(streamText(document, 6)).toBe(oneFontGlyph());
-  });
-
-  it('refuses that glyph before writing it when converting it again takes one step more than maxDecodedBytes', () => {
-    const document = threeFontsPdf([50, 51, 52], 2 * GLYPH_LENGTH - 1);
-    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(ResourceLimitError);
-    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(conversionLimit(2 * GLYPH_LENGTH - 1));
-    expect(streamText(document, 6)).toBe(PADDED_TEXT);
-  });
-
-  it('converts the glyph once at that limit when the three fonts name one colour space object', () => {
-    const document = threeFontsPdf([50, 50, 50], 2 * GLYPH_LENGTH - 1);
-    expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
-    expect(streamText(document, 6)).toBe(oneFontGlyph());
+describe('a Type 3 glyph that fonts with graphics states of their own share', () => {
+  // One glyph stream is written once, so resources that hold different values for a name the glyph uses are refused rather than converted again and compared, which would resolve its colour spaces again for each font.
+  it('is refused before it is written, after reading its colour space as often for four fonts as for two', () => {
+    expect(refusedSpaceReads(4)).toBe(refusedSpaceReads(2));
   });
 });
 
@@ -500,17 +518,17 @@ describe('an indirect category that the resources of fonts sharing a Type 3 glyp
   });
 });
 
-/** How often converting `count` Type 3 fonts, which share glyph 6 and ExtGState category 70 and name CS1 as distinct objects holding one CalRGB space, so that the glyph is converted for each, asks category 70 whether a name is taken. */
+/** How often converting `count` Type 3 fonts, which share glyph 6, ExtGState category 70 and colour space object 200 for CS1, asks category 70 whether a name is taken. */
 const overprintNameChecks = (count: number): number => {
   const fonts = Array.from({ length: count }, (_, index) => ({
     number: 100 + index,
-    body: type3(6, `/Resources<</ExtGState 70 0 R/ColorSpace<</CS1 ${String(200 + index)} 0 R>>>>`),
+    body: type3(6, '/Resources<</ExtGState 70 0 R/ColorSpace<</CS1 200 0 R>>>>'),
   }));
   const document = carrierPdf(`/Resources<</Font<<${fonts.map(({ number }) => `/F${String(number)} ${String(number)} 0 R`).join('')}>>>>`, [
     NAMED_GLYPH,
     { number: 70, body: '<</PWOPM0<</OPM 0>>/PWOPM1<</OPM 1>>>>' },
     ...fonts,
-    ...fonts.map((_, index) => ({ number: 200 + index, body: CAL_RGB })),
+    { number: 200, body: CAL_RGB },
   ]);
   const category = internalsOf(document)?.objects.deref(pdfReference(70, 0));
   if (category?.kind !== 'dictionary') {
@@ -525,7 +543,7 @@ const overprintNameChecks = (count: number): number => {
   }
 };
 
-describe('the overprint state names of a shared Type 3 glyph converted again', () => {
+describe('the overprint state names of a Type 3 glyph that many fonts share', () => {
   // A converted glyph that needs overprint states is refused, so its conversion does not look for names that new states could take.
   it('are looked for as often for four fonts as for two', () => {
     expect(overprintNameChecks(4)).toBe(overprintNameChecks(2));
