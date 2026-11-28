@@ -228,7 +228,7 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
   if (count !== 1 && count !== 3) {
     return unsupported('jpeg-sampling');
   }
-  // ITU-T T.81 (1992), B.2.2: X is at least 1, while Y = 0 defers the number of lines to the end of the first scan, where scanEnd checks it.
+  // ITU-T T.81 (1992), B.2.2: X is at least 1, while Y = 0 defers the number of lines to a DNL segment at the end of the first scan, which firstScanDnl checks.
   if (width === 0 || end - start !== 6 + count * 3) {
     return invalid(start, 'frame geometry is invalid');
   }
@@ -329,6 +329,46 @@ const huffmanTables = (
   }
 };
 
+interface ScanTerminator extends MarkerLocation {
+  readonly position: number;
+}
+
+// Finds the first marker after the entropy-coded data that starts at `start`.
+const entropyEnd = (data: Uint8Array, start: number): ScanTerminator => {
+  // ITU-T T.81 (1992), B.1.1.5 and B.2.1: FF00 is entropy data, RSTn separates intervals, and EOI closes the frame.
+  for (let position = start; position < data.length;) {
+    if (data[position] !== 0xff) {
+      position++;
+      continue;
+    }
+    let markerPosition = position + 1;
+    while (data[markerPosition] === 0xff) {
+      markerPosition++;
+    }
+    const marker = byte(data, markerPosition);
+    if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
+      position = markerPosition + 1;
+      continue;
+    }
+    return { position, marker, next: markerPosition + 1 };
+  }
+  return invalid(data.length, 'missing end of image', 'image-truncated');
+};
+
+const firstScanDnl = (data: Uint8Array, terminator: ScanTerminator): void => {
+  // ITU-T T.81 (1992), B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment, which is then mandatory and immediately follows the first scan.
+  if (terminator.marker !== 0xdc) {
+    invalid(terminator.position, 'frame of height 0 has no DNL segment after its first scan');
+  }
+  // ITU-T T.81 (1992), B.2.5 and Table B.10: Ld = 4 and NL is at least 1.
+  const bounds = segment(data, terminator.next);
+  if (bounds.end - bounds.start !== 2 || word(data, bounds.start) === 0) {
+    invalid(bounds.start, 'DNL segment is invalid');
+  }
+  // ITU-T T.81 (1992), B.2.1: the next scan or the EOI marker follows the DNL segment.
+  markerAt(data, bounds.end);
+};
+
 const scanHeader = (
   data: Uint8Array,
   bounds: SegmentBounds,
@@ -344,6 +384,10 @@ const scanHeader = (
   // ITU-T T.81 (1992), B.2.3: one SOS with every frame component is an interleaved sequential scan.
   const count = byte(data, start);
   if (count !== frame.components.length) {
+    // ITU-T T.81 (1992), B.2.5: the DNL segment that Y = 0 requires follows the first scan whichever components it holds.
+    if (frame.height === 0) {
+      firstScanDnl(data, entropyEnd(data, end));
+    }
     return unsupported('jpeg-multi-scan');
   }
   if (end - start !== 1 + count * 2 + 3) {
@@ -376,44 +420,19 @@ const scanHeader = (
 };
 
 const scanEnd = (data: Uint8Array, start: number, height: number): number => {
-  // ITU-T T.81 (1992), B.1.1.5 and B.2.1: FF00 is entropy data, RSTn separates intervals, and EOI closes the frame.
-  for (let position = start; position < data.length;) {
-    if (data[position] !== 0xff) {
-      position++;
-      continue;
-    }
-    let markerPosition = position + 1;
-    while (data[markerPosition] === 0xff) {
-      markerPosition++;
-    }
-    const marker = byte(data, markerPosition);
-    if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
-      position = markerPosition + 1;
-      continue;
-    }
-    // ITU-T T.81 (1992), B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment, which is then mandatory and immediately follows the first scan.
-    if (height === 0 && marker !== 0xdc) {
-      return invalid(position, 'frame of height 0 has no DNL segment after its first scan');
-    }
-    if (marker === 0xd9) {
-      return position;
-    }
-    if (marker === 0xda) {
-      return unsupported('jpeg-multi-scan');
-    }
-    // ITU-T T.81 (1992), B.2.5 and Table B.10: a DNL segment at the end of the first scan defines or redefines the number of lines, with Ld = 4 and NL at least 1.
-    if (marker === 0xdc) {
-      const bounds = segment(data, markerPosition + 1);
-      if (bounds.end - bounds.start !== 2 || word(data, bounds.start) === 0) {
-        return invalid(bounds.start, 'DNL segment is invalid');
-      }
-      // ITU-T T.81 (1992), B.2.1: the next scan or the EOI marker follows the DNL segment.
-      markerAt(data, bounds.end);
-      return unsupported('jpeg-process');
-    }
-    return invalid(position, 'unexpected marker after entropy data');
+  const terminator = entropyEnd(data, start);
+  // ITU-T T.81 (1992), B.2.5: a DNL segment at the end of the first scan defines or redefines the number of lines.
+  if (height === 0 || terminator.marker === 0xdc) {
+    firstScanDnl(data, terminator);
+    return unsupported('jpeg-process');
   }
-  return invalid(data.length, 'missing end of image', 'image-truncated');
+  if (terminator.marker === 0xd9) {
+    return terminator.position;
+  }
+  if (terminator.marker === 0xda) {
+    return unsupported('jpeg-multi-scan');
+  }
+  return invalid(terminator.position, 'unexpected marker after entropy data');
 };
 
 class EntropyReader {
