@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../font/fontValues.ts';
-import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
@@ -85,7 +85,7 @@ const numberOf = (value: PdfDirectObject): number => {
   throw new ValidationError('annotation colour component is not numeric', 'color-space');
 };
 
-const nameOf = (value: PdfDirectObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
+const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
 
 const planStream = (scan: Scan, input: { reference: PdfReference; resources: PdfDictionaryEntries; kind: StreamPlan['kind'] }): void => {
   const { reference, resources, kind } = input;
@@ -150,7 +150,7 @@ const planPatternResources = (scan: Scan, resources: PdfDictionaryEntries): void
 
 const planFontGlyphs = (scan: Scan, entry: PdfDirectObject | undefined, resources: PdfDictionaryEntries): void => {
   const dictionary = dictionaryOf(scan.internals.objects.deref(entry));
-  if (dictionary === undefined || nameOf(dictionary.get(SUBTYPE)) !== 'Type3') {
+  if (dictionary === undefined || nameOf(scan.internals.objects.deref(dictionary.get(SUBTYPE))) !== 'Type3') {
     return;
   }
   const own = scan.internals.objects.deref(dictionary.get(RESOURCES));
