@@ -3,6 +3,7 @@ import type { PdfDate, PdfDocument, PdfPage } from '@pdfwright/core';
 
 import { InvalidArgumentError, PdfDictionaryEntries, pdfDictionary, pdfInteger, pdfName } from '@pdfwright/core';
 
+import { isUint8Array } from '../isUint8Array.ts';
 import { encodeRawFrame, encodeZstandardFrame, normalizeZstandardFrame } from '../zstd/frame.ts';
 
 export interface NativeData {
@@ -37,7 +38,11 @@ const compress = (bytes: Uint8Array, compression: NativeCompression): Uint8Array
   if (compression === 'zstandard-raw-blocks') {
     return encodeRawFrame(bytes);
   }
-  return normalizeZstandardFrame(compression.zstandard(bytes));
+  const frame: unknown = compression.zstandard(bytes);
+  if (!isUint8Array(frame)) {
+    throw new InvalidArgumentError('compression.zstandard must return a Uint8Array');
+  }
+  return normalizeZstandardFrame(frame);
 };
 
 /** Adds Illustrator page-piece data, including one unfiltered metadata stream and 65536-byte private chunks. */
