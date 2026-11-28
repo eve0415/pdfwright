@@ -4,7 +4,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { SourceSpace } from './sourceSpace.ts';
 
@@ -105,8 +105,16 @@ interface ContentEdit {
   readonly text: string;
 }
 
+/** The uses of fonts, forms, shadings and patterns that content makes, as `rewriteContentColors` records them. */
+export type ContentUses = Pick<RewrittenContent, 'formUses' | 'shadingUses' | 'patternUses' | 'textUses'>;
+
+type LookUp = (value: PdfDirectObject | undefined) => PdfObject | undefined;
+
 interface RewriteContext {
   readonly document: LoadedDocument;
+  /** `convert` rewrites colours and records uses; `uses` only records uses and the graphics state they start in. */
+  readonly mode: 'convert' | 'uses';
+  readonly lookUp: LookUp;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly transforms: Map<string, ColorTransform>;
@@ -181,11 +189,7 @@ const intentOf = (bytes: Uint8Array): RenderingIntent => {
 };
 
 const deref = (context: RewriteContext, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const found = internals.objects.deref(value);
+  const found = context.lookUp(value);
   return found?.kind === 'stream' ? undefined : found;
 };
 
@@ -448,7 +452,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
     context.shadingUses.push({ name: Uint8Array.from(nameBytes(operation.operands[0])), intent: context.state.intent, inherited: context.intentInherited });
     return undefined;
   }
-  if (operator === 'BI' && operation.inlineImage !== undefined) {
+  if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert') {
     const name = inlineResourceName(context);
     const converted = convertInlineImage({
       document: context.document,
@@ -470,10 +474,24 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
   return undefined;
 };
 
+const COLOR_OPERATORS = new Set(['rg', 'RG', 'g', 'G', 'k', 'K', 'cs', 'CS', 'sc', 'SC', 'scn', 'SCN']);
+
+// ISO 32000-1:2008, 8.6.8 Table 74: in a Pattern colour space, the last operand of scn and SCN names an entry in the Pattern subdictionary.
+const recordPattern = (context: RewriteContext, operation: SpannedContentOperation): void => {
+  const last = operation.operands.at(-1);
+  if ((operation.operator === 'scn' || operation.operator === 'SCN') && last?.kind === 'name') {
+    context.patternUses.push(Uint8Array.from(last.bytes));
+  }
+};
+
 const rewriteOperation = (context: RewriteContext, operation: SpannedContentOperation): string | undefined => {
   const { operator } = operation;
   if (operator === 'q' || operator === 'Q' || operator === 'ri' || operator === 'gs' || operator === 'Tf' || operator === 'Tr') {
     updateGraphicsState(context, operation);
+    return undefined;
+  }
+  if (context.mode === 'uses' && COLOR_OPERATORS.has(operator)) {
+    recordPattern(context, operation);
     return undefined;
   }
   if (operator === 'rg' || operator === 'RG') {
@@ -490,11 +508,7 @@ const rewriteOperation = (context: RewriteContext, operation: SpannedContentOper
     return setColorSpace(context, operation);
   }
   if (operator === 'sc' || operator === 'SC' || operator === 'scn' || operator === 'SCN') {
-    // ISO 32000-1:2008, 8.6.8 Table 74: in a Pattern colour space, the last operand of scn and SCN names an entry in the Pattern subdictionary.
-    const last = operation.operands.at(-1);
-    if ((operator === 'scn' || operator === 'SCN') && last?.kind === 'name') {
-      context.patternUses.push(Uint8Array.from(last.bytes));
-    }
+    recordPattern(context, operation);
     return setComponents(context, operation);
   }
   return objectOperation(context, operation);
@@ -556,47 +570,73 @@ const recordPaint = (context: RewriteContext, operation: SpannedContentOperation
   }
 };
 
-/** Rewrites only colour-setting operations; all other bytes are copied directly from the source stream. */
-export const rewriteContentColors = (
+const DEFAULT_STATE = {
+  fill: { kind: 'deviceGray' },
+  stroke: { kind: 'deviceGray' },
+  intent: 'relativeColorimetric',
+  fillOverprint: false,
+  strokeOverprint: false,
+  overprintMode: 0,
+  fillConvertedZero: false,
+  strokeConvertedZero: false,
+  textRenderMode: 0,
+} as const satisfies ColorEntryState;
+
+interface ContextConfig {
+  readonly resources: PdfDictionaryEntries;
+  readonly options: RewriteColorOptions;
+  readonly overprintNames?: OverprintNames | undefined;
+  readonly initialState?: ColorEntryState | undefined;
+}
+
+const newContext = (document: LoadedDocument, config: ContextConfig, reading: { mode: RewriteContext['mode']; lookUp: LookUp }): RewriteContext => ({
+  document,
+  ...reading,
+  resources: config.resources,
+  options: config.options,
+  transforms: new Map(),
+  edits: [],
+  formUses: [],
+  shadingUses: [],
+  patternUses: [],
+  textUses: [],
+  newInlineImages: [],
+  overprintNames: config.overprintNames,
+  kOnly: 0,
+  inlineImages: 0,
+  overprintAdjustments: 0,
+  pathStart: undefined,
+  state: config.initialState ?? DEFAULT_STATE,
+  intentInherited: true,
+  stack: [],
+});
+
+/**
+ * The uses that `rewriteContentColors` records for `bytes`, from the same graphics state, found without resolving colour spaces or converting colours and inline images, so that the cost of reading content for its uses alone is that of parsing it.
+ * Graphics states that gs selects are looked up through `lookUp`.
+ */
+export const contentUses = (
   document: LoadedDocument,
   bytes: Uint8Array,
-  config: {
-    resources: PdfDictionaryEntries;
-    options: RewriteColorOptions;
-    overprintNames?: OverprintNames | undefined;
-    initialState?: ColorEntryState | undefined;
-  },
-): RewrittenContent => {
-  const context: RewriteContext = {
-    document,
-    resources: config.resources,
-    options: config.options,
-    transforms: new Map(),
-    edits: [],
-    formUses: [],
-    shadingUses: [],
-    patternUses: [],
-    textUses: [],
-    newInlineImages: [],
-    overprintNames: config.overprintNames,
-    kOnly: 0,
-    inlineImages: 0,
-    overprintAdjustments: 0,
-    pathStart: undefined,
-    state: config.initialState ?? {
-      fill: { kind: 'deviceGray' },
-      stroke: { kind: 'deviceGray' },
-      intent: 'relativeColorimetric',
-      fillOverprint: false,
-      strokeOverprint: false,
-      overprintMode: 0,
-      fillConvertedZero: false,
-      strokeConvertedZero: false,
-      textRenderMode: 0,
-    },
-    intentInherited: true,
-    stack: [],
+  config: Omit<ContextConfig, 'overprintNames'> & { readonly lookUp: LookUp },
+): ContentUses => {
+  const context = newContext(document, config, { mode: 'uses', lookUp: config.lookUp });
+  for (const operation of readContentSpans(bytes, 256)) {
+    rewriteOperation(context, operation);
+  }
+  return { formUses: context.formUses, shadingUses: context.shadingUses, patternUses: context.patternUses, textUses: context.textUses };
+};
+
+/** Rewrites only colour-setting operations; all other bytes are copied directly from the source stream. */
+export const rewriteContentColors = (document: LoadedDocument, bytes: Uint8Array, config: ContextConfig): RewrittenContent => {
+  const lookUp: LookUp = value => {
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      return invalid('document internals are unavailable');
+    }
+    return internals.objects.deref(value);
   };
+  const context = newContext(document, config, { mode: 'convert', lookUp });
   let operators = 0;
   for (const operation of readContentSpans(bytes, 256)) {
     const replacement = rewriteOperation(context, operation);

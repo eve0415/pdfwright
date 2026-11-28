@@ -30,7 +30,7 @@ import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
-import { rewriteContentColors } from './rewriteContent.ts';
+import { contentUses } from './rewriteContent.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 import { stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
@@ -475,13 +475,13 @@ const scanUsageStream = (stream: UsageStream): void => {
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const rewritten = rewriteContentColors(context.document, bytes, {
+  // A scan records where content paints and shows, which colours do not change, so it reads the content without converting them, and reading content again costs what parsing it does.
+  const { shadingUses, patternUses, formUses, textUses } = contentUses(context.document, bytes, {
     resources: context.resources,
     options: context.options,
     initialState,
-    overprintNames: { off: 'PWOPM0', on: 'PWOPM1' },
+    lookUp: value => lookUp(usage, internals, value),
   });
-  const { shadingUses, patternUses, formUses, textUses } = rewritten;
   // A glyph whose names resolve in the resources of whichever page shows it can paint a different shading on each page that reaches the content showing it, which is scanned for one of them.
   if (stream.namesOtherPages === true && shadingUses.length + patternUses.length + formUses.length + textUses.length > 0) {
     throw new UnsupportedFeatureError(
