@@ -1818,6 +1818,66 @@ describe('the limit on reading content again for shading scans', () => {
   });
 });
 
+const DIFFERENCES_ITEMS = 100;
+/** A Differences array of DIFFERENCES_ITEMS items that names glyph A for code 65. */
+const DIFFERENCES = `[65/A${Array.from({ length: DIFFERENCES_ITEMS - 2 }, (_, index) => `/n${String(index)}`).join('')}]`;
+const SHAPE_GLYPH = { number: 6, body: streamBody('', '1000 0 0 0 500 500 d1') };
+
+/** A Type 3 font without Resources whose code 65 shows glyph 6 through `encoding`. */
+const encodedFont = (encoding: string): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A 6 0 R>>/Encoding ${encoding}/FirstChar 65/LastChar 65/Widths[1000]>>`;
+
+const THREE_FONTS = `/Font<</T0 20 0 R/T1 21 0 R/T2 22 0 R>>`;
+const THREE_SHOWN = 'BT /T0 1 Tf (A) Tj /T1 1 Tf (A) Tj /T2 1 Tf (A) Tj ET';
+const threeFonts = (encoding: string): ReadonlyArray<TestObject> => [20, 21, 22].map(number => ({ number, body: encodedFont(encoding) }));
+
+/** Shapes in which text shows Type 3 fonts that share one Differences array, with the steps that walking it again takes; glyph 6 starts with d1, so it is read once, and nothing else is read twice. */
+const sharedDifferences = [
+  {
+    shape: 'three fonts share one indirect Encoding',
+    page: `/Resources<<${CMYK_SHADING}${THREE_FONTS}>>`,
+    content: THREE_SHOWN,
+    objects: [SHAPE_GLYPH, { number: 7, body: `<</Type/Encoding/Differences${DIFFERENCES}>>` }, ...threeFonts('7 0 R')],
+    steps: 2 * DIFFERENCES_ITEMS,
+  },
+  {
+    shape: 'three fonts with direct Encodings share one indirect Differences array',
+    page: `/Resources<<${CMYK_SHADING}${THREE_FONTS}>>`,
+    content: THREE_SHOWN,
+    objects: [SHAPE_GLYPH, { number: 8, body: DIFFERENCES }, ...threeFonts('<</Type/Encoding/Differences 8 0 R>>')],
+    steps: 2 * DIFFERENCES_ITEMS,
+  },
+  {
+    // A font stored directly in a direct Font category is known by the holder whose resources hold it, which does not tell whether another holder shares that dictionary, so each of its walks costs its items.
+    shape: 'two forms sharing one Resources dictionary each show the direct font its direct Font category holds',
+    page: `/Resources<<${CMYK_SHADING}/XObject<</A 9 0 R/B 10 0 R>>>>`,
+    content: '/A Do /B Do',
+    objects: [
+      SHAPE_GLYPH,
+      { number: 7, body: `<</Font<</F ${encodedFont(`<</Type/Encoding/Differences${DIFFERENCES}>>`)}>>>>` },
+      { number: 9, body: streamBody(`${FORM}/Resources 7 0 R`, 'BT /F 1 Tf (A) Tj ET') },
+      { number: 10, body: streamBody(`${FORM}/Resources 7 0 R`, 'BT /F 1 Tf (A) Tj ET') },
+    ],
+    steps: 2 * DIFFERENCES_ITEMS,
+  },
+] as const;
+
+const convertDifferences = (fixture: (typeof sharedDifferences)[number], maxDecodedBytes: number): ShadingConversionReport =>
+  convertShadings(carrierPdf(fixture.page, fixture.objects, fixture.content, { maxDecodedBytes }), {
+    sourceRgbProfile: source,
+    outputProfile: destination,
+    intent: 'document',
+  });
+
+describe('the limit on walking the Encoding of a shown Type 3 font again for shading scans', () => {
+  // ISO 32000-1:2008, 9.6.6.1: the Differences array of an encoding dictionary names the glyph of each code it lists.
+  it.each(sharedDifferences)('converts at the limit and refuses one step past it when $shape', fixture => {
+    expect(convertDifferences(fixture, fixture.steps).shadings).toBe(0);
+    expect(() => convertDifferences(fixture, fixture.steps - 1)).toThrow(ResourceLimitError);
+    expect(() => convertDifferences(fixture, fixture.steps - 1)).toThrow(rereadLimit(fixture.steps - 1));
+  });
+});
+
 /** Form 9 has no Resources and paints Sh1, a direct shading of the page that paints the form after selecting Perceptual. */
 const pageFormShading = {
   page: `/Resources<<${PAGE_SHADING}/XObject<</Fm 9 0 R>>>>`,
