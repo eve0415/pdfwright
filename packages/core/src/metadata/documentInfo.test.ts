@@ -89,6 +89,10 @@ const utf16 = (...units: Array<number>): Uint8Array => Uint8Array.from([0xfe, 0x
 
 const stringBytes = (value: PdfDirectObject): Uint8Array => (value.kind === 'string' ? value.bytes : new Uint8Array());
 
+// The UTF-16 code units of a string, and the tag a language escape's codes read as.
+const units = (value: string): Array<number> => Array.from({ length: value.length }, (_, index) => value.charCodeAt(index));
+const tag = (value: string): string => (value.length === 2 ? value : `${value.slice(0, 2)}-${value.slice(2)}`);
+
 describe('reading text strings', () => {
   it('decodes PDFDocEncoding through Table D.2, replacing undefined codes', () => {
     expect(readTextString(Uint8Array.of(0x41, 0x80, 0x93, 0xa0, 0xe9, 0x7f, 0x09))).toStrictEqual({
@@ -137,7 +141,7 @@ describe('reading text strings', () => {
 
   // ISO 32000-2:2020, 7.9.2.2.1: a text string may be PDFDocEncoding, UTF-16BE or UTF-8, and NOTE 4 says the UTF-8 marker "precludes beginning a string using PDFDocEncoding" with the characters ï»¿.
   it.each([
-    ['ASCII', [0x41], { text: 'A', replaced: 0 }],
+    ['an ASCII letter', [0x41], { text: 'A', replaced: 0 }],
     ['the marker alone', [], { text: '', replaced: 0 }],
     ['a second marker, which is text', [0xef, 0xbb, 0xbf, 0x41], { text: '﻿A', replaced: 0 }],
     ['two-, three- and four-byte sequences', [0xc3, 0xa9, 0xe5, 0xb1, 0xb1, 0xf0, 0xa0, 0xae, 0xb7], { text: 'é山\u{20BB7}', replaced: 0 }],
@@ -151,7 +155,7 @@ describe('reading text strings', () => {
     ['a code point above U+10FFFF', [0xf4, 0x90, 0x80, 0x80], { text: '����', replaced: 4 }],
     ['the largest code point', [0xf4, 0x8f, 0xbf, 0xbf], { text: '\u{10FFFF}', replaced: 0 }],
   ])('decodes UTF-8 after the bytes 239, 187 and 191: %s', (_name, bytes, expected) => {
-    expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes))).toStrictEqual({ encoding: 'utf-8', languages: [], ...expected });
+    expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes))).toStrictEqual({ encoding: 'utf8', languages: [], ...expected });
   });
 
   it.each([
@@ -174,7 +178,7 @@ describe('reading text strings', () => {
     ['an escape the UTF-16BE form of', [0x00, 0x1b, 0x6a, 0x61, 0x00, 0x1b], { text: '\u0000\u001Bja\u0000\u001B', languages: [], replaced: 0 }],
     ['an escape after an unfinished sequence', [0xe5, 0x1b, 0x6a, 0x61, 0x1b, 0x41], { text: '�A', languages: ['ja'], replaced: 1 }],
   ])('removes UTF-8 language escapes: %s', (_name, bytes, expected) => {
-    expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes))).toStrictEqual({ encoding: 'utf-8', ...expected });
+    expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes))).toStrictEqual({ encoding: 'utf8', ...expected });
   });
 
   it('reads back every string the writer produces', () => {
@@ -235,7 +239,7 @@ describe('reading document information', () => {
   it('reads a UTF-8 text string value', () => {
     const entries = new PdfDictionaryEntries([[pdfName('Title').bytes, pdfString(Uint8Array.of(0xef, 0xbb, 0xbf, 0xe5, 0xb1, 0xb1))]]);
     expect(Object.fromEntries(readInfoValues(entries, () => undefined))).toStrictEqual({
-      Title: { kind: 'text', text: '山', encoding: 'utf-8', languages: [], replaced: 0 },
+      Title: { kind: 'text', text: '山', encoding: 'utf8', languages: [], replaced: 0 },
     });
   });
 
@@ -281,7 +285,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(fc.array(byte, { maxLength: 24 }), bytes => {
         const read = readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes));
-        expect([read.text, read.encoding, read.languages]).toStrictEqual([decoder.decode(Uint8Array.from(bytes)), 'utf-8', []]);
+        expect([read.text, read.encoding, read.languages]).toStrictEqual([decoder.decode(Uint8Array.from(bytes)), 'utf8', []]);
       }),
     );
   });
@@ -291,7 +295,7 @@ describe('properties', () => {
       fc.property(text, value => {
         expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...new TextEncoder().encode(value)))).toStrictEqual({
           text: value,
-          encoding: 'utf-8',
+          encoding: 'utf8',
           languages: [],
           replaced: 0,
         });
@@ -306,13 +310,11 @@ describe('properties', () => {
 
   // ISO 32000-1:2008, 7.9.2.2: a 2-byte ISO 639 language code and an optional 2-byte ISO 3166 country code, as ASCII.
   const code = fc.stringMatching(/^[A-Za-z]{2}(?:[A-Za-z]{2})?$/u);
-  const tag = (value: string): string => (value.length === 2 ? value : `${value.slice(0, 2)}-${value.slice(2)}`);
-  const units = (value: string): Array<number> => Array.from({ length: value.length }, (_, index) => value.charCodeAt(index));
 
   it.each([
-    ['UTF-16BE', [0xfe, 0xff], (value: string): Array<number> => units(value).flatMap(unit => [unit >> 8, unit & 0xff]), [0x00, 0x1b]],
-    ['UTF-8', [0xef, 0xbb, 0xbf], (value: string): Array<number> => [...new TextEncoder().encode(value)], [0x1b]],
-  ])('removes %s language escapes between any characters and reports each in order', (_name, marker, encode, escape) => {
+    ['in UTF-16BE', [0xfe, 0xff], (value: string): Array<number> => units(value).flatMap(unit => [unit >> 8, unit & 0xff]), [0x00, 0x1b]],
+    ['in UTF-8', [0xef, 0xbb, 0xbf], (value: string): Array<number> => [...new TextEncoder().encode(value)], [0x1b]],
+  ])('removes language escapes %s between any characters and reports each in order', (_name, marker, encode, escape) => {
     fc.assert(
       fc.property(fc.array(fc.tuple(text, fc.option(code, { nil: undefined })), { maxLength: 6 }), parts => {
         const bytes = [

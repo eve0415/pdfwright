@@ -103,8 +103,8 @@ export const documentInfoDictionary = (info: DocumentInfo): PdfDictionaryEntries
 /** Decoded PDFDocEncoding, UTF-16BE or UTF-8 text with language tags and replacement count; malformed units become U+FFFD under ISO 32000-1:2008, 7.9.2.2 and Annex D, Table D.2, and ISO 32000-2:2020, 7.9.2.2 for UTF-8. */
 export interface TextString {
   readonly text: string;
-  /** 'utf-8' for a string that starts with the bytes 239, 187 and 191, which ISO 32000-2:2020 (PDF 2.0) adds; it is read whatever version the file declares. */
-  readonly encoding: 'pdfdoc' | 'utf-16be' | 'utf-8';
+  /** 'utf8' for a string that starts with the bytes 239, 187 and 191, which ISO 32000-2:2020 (PDF 2.0) adds; it is read whatever version the file declares. */
+  readonly encoding: 'pdfdoc' | 'utf-16be' | 'utf8';
   /** The language escapes removed from UTF-16BE or UTF-8 text, in order, as the 2-letter language code with the 2-letter country code after a hyphen when one is given. */
   readonly languages: ReadonlyArray<string>;
   /** How many undecodable bytes or code units were read as U+FFFD: undefined PDFDocEncoding codes, unpaired surrogates, an odd final byte of UTF-16BE, and each maximal ill-formed UTF-8 subsequence. */
@@ -170,14 +170,20 @@ const readUtf16 = (bytes: Uint8Array): TextString => {
   return { text, encoding: 'utf-16be', languages, replaced };
 };
 
+/** One UTF-8 sequence of a text string: its code point, or undefined when it is ill-formed, and the offset after it. */
+interface Utf8Sequence {
+  readonly code: number | undefined;
+  readonly end: number;
+}
+
 // The UTF-8 decoder of the WHATWG Encoding Standard, 8.1.1: the second byte's range depends on the lead byte, so that overlong forms, surrogates and code points above U+10FFFF are refused, and a byte that ends a sequence early is read again as the start of the next.
-const utf8Sequence = (bytes: Uint8Array, start: number): { readonly code: number | undefined; readonly end: number } => {
+const utf8Sequence = (bytes: Uint8Array, start: number): Utf8Sequence => {
   const lead = bytes[start] ?? 0;
   if (lead < 0x80) {
     return { code: lead, end: start + 1 };
   }
-  let needed = 0;
-  let code = 0;
+  let needed: number;
+  let code: number;
   let lower = 0x80;
   let upper = 0xbf;
   if (lead >= 0xc2 && lead <= 0xdf) {
@@ -231,7 +237,7 @@ const readUtf8 = (bytes: Uint8Array): TextString => {
     }
     index = end;
   }
-  return { text, encoding: 'utf-8', languages, replaced };
+  return { text, encoding: 'utf8', languages, replaced };
 };
 
 /**
