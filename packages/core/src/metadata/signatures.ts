@@ -28,7 +28,10 @@ const readOrUndefined = (read: () => PdfObject | undefined): PdfObject | undefin
   }
 };
 
-// Table 218, SigFlags: "(Optional; PDF 1.3) A set of flags specifying various document-level characteristics related to signature fields"; an integral real is read as its integer, and any other value, or one that cannot be parsed, as unknown.
+// 12.7.2: the SigFlags value "is an unsigned 32-bit integer containing flags".
+const MAX_FLAG_WORD = 0xff_ff_ff_ff;
+
+// Table 218, SigFlags: "(Optional; PDF 1.3) A set of flags specifying various document-level characteristics related to signature fields"; an integral real is read as its integer, and any other value, one outside the unsigned 32-bit range, or one that cannot be parsed, as unknown.
 const sigFlags = (document: DocumentInternals, catalog: PdfDictionaryEntries): number | 'unknown' | undefined => {
   const { objects } = document;
   try {
@@ -38,7 +41,7 @@ const sigFlags = (document: DocumentInternals, catalog: PdfDictionaryEntries): n
       return undefined;
     }
     const value = flags.kind === 'integer' || flags.kind === 'real' ? flags.value : undefined;
-    return typeof value === 'number' && Number.isInteger(value) ? value : 'unknown';
+    return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_FLAG_WORD ? value : 'unknown';
   } catch (error: unknown) {
     if (error instanceof ParseError) {
       return 'unknown';
@@ -92,7 +95,7 @@ const populatedSignatureField = (document: DocumentInternals, catalog: PdfDictio
 };
 
 /**
- * Whether signatures in the document could be invalidated by writing it in full rather than as an update: 'append-only' when the interactive form sets SigFlags bit 2, 'signatures-exist' when it sets bit 1 or has a populated signature field, 'unreadable-flags' when SigFlags is not an integer, 'permissions' when the catalog has a permissions dictionary, else undefined.
+ * Whether signatures in the document could be invalidated by writing it in full rather than as an update: 'append-only' when the interactive form sets SigFlags bit 2, 'signatures-exist' when it sets bit 1 or has a populated signature field, 'unreadable-flags' when SigFlags is not an unsigned 32-bit integer (ISO 32000-1:2008, 12.7.2), negative values included, 'permissions' when the catalog has a permissions dictionary, else undefined.
  * ISO 32000-1:2008, Table 219, AppendOnly: "If set, the document contains signatures that may be invalidated if the file is saved (written) in a way that alters its previous contents, as opposed to an incremental update."
  * SignaturesExist: "If set, the document contains at least one signature field"; a full rewrite moves the bytes each signature covers, which the ByteRange entry of Table 252 (12.8.1) gives as "the exact byte range for the digest calculation", so that flag alone is protection too.
  * Table 28, Perms: "A permissions dictionary that shall specify user access permissions for the document"; its signatures (12.8.4) are treated the same way.
