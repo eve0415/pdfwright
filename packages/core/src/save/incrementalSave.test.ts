@@ -423,8 +423,16 @@ describe('incremental save', () => {
     if (change === 'adds an object') {
       document.object(edited);
     }
-    expect(() => document.save({ mode: 'incremental' })).toThrow(InvalidArgumentError);
-    expect(() => document.save({ mode: 'incremental' })).toThrow('2147483648');
+    const refusal = ((): unknown => {
+      try {
+        document.save({ mode: 'incremental' });
+      } catch (error: unknown) {
+        return error;
+      }
+      return undefined;
+    })();
+    expect(refusal).toBeInstanceOf(InvalidArgumentError);
+    expect(refusal).toHaveProperty('reason', 'object-number-limit');
   });
 
   it('writes integers beyond the range pdfInteger accepts that an edit copies from the file', () => {
