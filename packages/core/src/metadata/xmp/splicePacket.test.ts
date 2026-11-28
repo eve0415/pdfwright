@@ -214,6 +214,37 @@ describe('splicing managed properties into an existing packet', () => {
       expect(new TextDecoder().decode(splice(created)?.bytes)).toBe(new TextDecoder().decode(created));
     });
 
+    // XMP Part 1 7.4 gives every top-level rdf:Description one subject, and of a packet that names several, the first is the one the managed values take.
+    describe('in a packet that names two subjects', () => {
+      const first = `<rdf:Description rdf:about="urn:first" ${PDF}><pdf:Producer>a</pdf:Producer></rdf:Description>`;
+      const second = `<rdf:Description rdf:about="urn:second" xmlns:p="urn:p"><p:a>1</p:a></rdf:Description>`;
+      const subjectAndBytes = (body: string): readonly [string | undefined, string, string] => {
+        const once = splice(`${start}\n${body}\n</rdf:RDF>`)?.bytes;
+        const read = readXmp(once ?? new Uint8Array());
+        return [read.ok ? read.packet.subject : undefined, new TextDecoder().decode(once), new TextDecoder().decode(splice(once ?? new Uint8Array())?.bytes)];
+      };
+
+      it('stays when it names the subject the managed values take', () => {
+        const [subject, once, twice] = subjectAndBytes(`${first}\n${second}`);
+        expect([subject, once, twice]).toStrictEqual([
+          'urn:first',
+          `${start}\n<rdf:Description rdf:about="urn:first" ${PDF}></rdf:Description>\n${second}\n${managedDescription(VALUES, { about: 'urn:first', resetLanguage: false })}\n</rdf:RDF>`,
+          once,
+        ]);
+      });
+
+      it('is removed when the description that names that subject stays', () => {
+        const managed = `<rdf:Description rdf:about="urn:second" ${PDF}><pdf:Producer>a</pdf:Producer></rdf:Description>`;
+        const kept = `<rdf:Description rdf:about="urn:first" xmlns:p="urn:p"><p:a>1</p:a></rdf:Description>`;
+        const [subject, once, twice] = subjectAndBytes(`${kept}\n${managed}`);
+        expect([subject, once, twice]).toStrictEqual([
+          'urn:first',
+          `${start}\n${kept}\n${managedDescription(VALUES, { about: 'urn:first', resetLanguage: false })}\n</rdf:RDF>`,
+          once,
+        ]);
+      });
+    });
+
     it('is removed beside a description it leaves as it is', () => {
       const kept = `<rdf:Description rdf:about="" xmlns:p="urn:p"><p:a>1</p:a></rdf:Description>`;
       expect(spliced(`${kept}\n<rdf:Description rdf:about="" ${PDF}><pdf:Producer>a</pdf:Producer></rdf:Description>\n`)).toBe(
