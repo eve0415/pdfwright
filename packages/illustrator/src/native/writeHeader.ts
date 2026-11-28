@@ -131,8 +131,8 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   const rulerX = topLeft ? 8191.5 - width / 2 : Math.floor(8191.5 - width / 2);
   const rulerY = topLeft ? 8191.5 + height / 2 : Math.floor(8191.5 - height / 2);
   // The bounding boxes are taken from the numbers the artwork lines store, so a document read back from those lines writes the same boxes.
-  const shifted = nativeArtBounds(document.layers, topLeft ? -height : 0) ?? { minX: 0, minY: topLeft ? -height : 0, maxX: width, maxY: topLeft ? 0 : height };
-  const [minX, minY, maxX, maxY] = integerBounds(shifted);
+  const art = nativeArtBounds(document.layers, topLeft ? -height : 0) ?? { minX: 0, minY: topLeft ? -height : 0, maxX: width, maxY: topLeft ? 0 : height };
+  const [minX, minY, maxX, maxY] = integerBounds(art);
   writer.line('%!PS-Adobe-3.0 ');
   writer.line(`%%Creator: ${creator}`);
   writer.line('%%AI8_CreatorVersion: 30.8.2');
@@ -144,7 +144,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line(`%%CreationDate: ${pad(year, 4)}/${pad(month, 2)}/${pad(day, 2)} ${pad(hour, 2)}:${pad(minute, 2)}`);
   writer.line('%%Canvassize: 16383');
   writer.line(`%%BoundingBox: ${String(minX)} ${String(minY)} ${String(maxX)} ${String(maxY)}`);
-  writer.line(`%%HiResBoundingBox: ${[shifted.minX, shifted.minY, shifted.maxX, shifted.maxY].map(value => formatNativeNumber(value)).join(' ')}`);
+  writer.line(`%%HiResBoundingBox: ${[art.minX, art.minY, art.maxX, art.maxY].map(value => formatNativeNumber(value)).join(' ')}`);
   const { spots, process } = colors;
   if (process.length > 0) {
     writer.line(`%%DocumentProcessColors: ${process.join(' ')}`);
