@@ -65,7 +65,7 @@ const stringBytes = (loaded: LoadedDocument, value: PdfObject | undefined, what:
   return object.bytes;
 };
 
-// The private-data entries other than the blocks are reported when present and never required to read the native data.
+// The private-data entries other than the blocks are reported when present and never required to read the native data; a NumBlock entry, when present, must count the blocks.
 const optionalInteger = (loaded: LoadedDocument, entries: PdfDictionaryEntries, name: string): number | undefined => {
   const value = entries.get(key(name));
   if (value === undefined) {
@@ -160,16 +160,21 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
   const applicationDate = stringBytes(loaded, illustrator.get(key('LastModified')), 'application LastModified');
   const privateData = dictionary(loaded, illustrator.get(key('Private')), 'Private dictionary');
   const privateKeys = [...privateData.entries()].map(([name]) => decoder.decode(name));
-  const blocks = privateKeys
+  const indexed = privateKeys
     .flatMap(name => {
       const match = /^AIPDFPrivateData(\d+)$/u.exec(name);
       return match === null ? [] : [{ name, index: Number(match[1]) }];
     })
-    .toSorted((left, right) => left.index - right.index)
-    .map(({ name }) => stream(loaded, privateData.get(key(name)), name));
-  if (blocks.length === 0) {
+    .toSorted((left, right) => left.index - right.index);
+  if (indexed.length === 0) {
     throw new ValidationError('the Illustrator page-piece data has no native private-data blocks');
   }
+  const numBlock = optionalInteger(loaded, privateData, 'NumBlock');
+  // A NumBlock entry counts the blocks, which are numbered from 1, so any gap, duplicate or extra block is refused before a block is read or decoded.
+  if (numBlock !== undefined && (indexed.length !== numBlock || indexed.some((block, position) => block.index !== position + 1))) {
+    throw new ParseError(`Illustrator AIPDFPrivateData blocks are not numbered 1 to NumBlock ${String(numBlock)}`, 0);
+  }
+  const blocks = indexed.map(({ name }) => stream(loaded, privateData.get(key(name)), name));
   const { native, compression } = decodeWrapped(join(blocks), zstandard);
   return {
     privateKeys,
@@ -177,7 +182,7 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
     creatorVersion: optionalInteger(loaded, privateData, 'CreatorVersion'),
     roundtripStreamType: optionalInteger(loaded, privateData, 'RoundtripStreamType'),
     roundtripVersion: optionalInteger(loaded, privateData, 'RoundtripVersion'),
-    numBlock: optionalInteger(loaded, privateData, 'NumBlock'),
+    numBlock,
     blockLengths: blocks.map(block => block.length),
     compression,
     frameHeaderDescriptor: compression.kind === 'zstandard' ? compression.frameHeaderDescriptor : undefined,
