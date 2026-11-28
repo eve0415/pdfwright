@@ -1686,3 +1686,113 @@ describe('scans of a form that content paints in many states', () => {
     expect(colorSpaceReads(pagesPdf(pages, scanCountObjects)) - once).toBe(extra);
   });
 });
+
+// A comment pads content to a known length without painting anything.
+const padded = (content: string, length: number): string => `${content}\n%${'x'.repeat(length - content.length - 2)}`;
+
+const READ_LENGTH = 200;
+const PADDED_FORM = { number: 9, body: streamBody(FORM, padded('0 0 1 1 re f', READ_LENGTH)) };
+const CMYK_SHADING =
+  '/Shading<</Sh1<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>>>>>>';
+
+/** Converts, with the document intent and `maxDecodedBytes`, pages that each paint form 9, whose content is READ_LENGTH bytes long, with `content`. */
+const convertRereads = (pages: number, content: string, maxDecodedBytes: number): ShadingConversionReport =>
+  convertShadings(
+    loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            {
+              number: 2,
+              body: `<</Type/Pages/Kids[${Array.from({ length: pages }, (_, index) => `${String(20 + 2 * index)} 0 R`).join(' ')}]/Count ${String(pages)}>>`,
+            },
+            ...Array.from({ length: pages }, (_, index) => [
+              {
+                number: 20 + 2 * index,
+                body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents ${String(21 + 2 * index)} 0 R/Resources<</XObject<</Fm 9 0 R>>>>>>`,
+              },
+              { number: 21 + 2 * index, body: streamBody('', content) },
+            ]).flat(),
+            PADDED_FORM,
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+      { maxDecodedBytes },
+    ),
+    { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
+  );
+
+const THREE_INTENTS = '/Fm Do /Perceptual ri /Fm Do /Saturation ri /Fm Do';
+
+/** Type 3 fonts 5, 7 and 8 hold a CMYK shading each and share glyph procedure 6, which starts with d0 and is READ_LENGTH bytes long, so each font's glyphs are scanned with its own Resources. */
+const sharedGlyphRereads = (maxDecodedBytes: number): ShadingConversionReport =>
+  convertShadings(
+    carrierPdf(
+      '/Resources<</Font<</F 5 0 R/G 7 0 R/H 8 0 R>>>>',
+      [
+        { number: 5, body: `<<${TYPE3}/Resources<<${CMYK_SHADING}>>>>` },
+        { number: 6, body: streamBody('', padded('1000 0 d0 0 0 500 500 re f', READ_LENGTH)) },
+        { number: 7, body: `<<${TYPE3}/Resources<<${CMYK_SHADING}>>>>` },
+        { number: 8, body: `<<${TYPE3}/Resources<<${CMYK_SHADING}>>>>` },
+      ],
+      '0 0 1 1 re f',
+      { maxDecodedBytes },
+    ),
+    { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
+  );
+
+const SHARED_GLYPHS = 40;
+const SHARED_GLYPH_NAMES = Array.from({ length: SHARED_GLYPHS }, (_, index) => `g${String(index)}`);
+
+/** Type 3 fonts 5 and 7 hold a CMYK shading each and share CharProcs dictionary 8, whose 40 glyph procedures start with d1 and so are read once. */
+const sharedCharProcsWalks = (maxDecodedBytes: number): ShadingConversionReport => {
+  const font = `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs 8 0 R/Encoding<</Type/Encoding/Differences[0 ${SHARED_GLYPH_NAMES.map(name => `/${name}`).join('')}]>>/FirstChar 0/LastChar ${String(SHARED_GLYPHS - 1)}/Widths[${SHARED_GLYPH_NAMES.map(() => '1000').join(' ')}]/Resources<<${CMYK_SHADING}>>>>`;
+  return convertShadings(
+    carrierPdf(
+      '/Resources<</Font<</F 5 0 R/G 7 0 R>>>>',
+      [
+        { number: 5, body: font },
+        { number: 7, body: font },
+        { number: 8, body: `<<${SHARED_GLYPH_NAMES.map((name, index) => `/${name} ${String(100 + index)} 0 R`).join('')}>>` },
+        ...SHARED_GLYPH_NAMES.map((_, index) => ({ number: 100 + index, body: streamBody('', '1000 0 0 0 500 500 d1') })),
+      ],
+      '0 0 1 1 re f',
+      { maxDecodedBytes },
+    ),
+    { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
+  );
+};
+
+const rereadLimit = (limit: number): RegExp => new RegExp(`more than maxDecodedBytes \\(${String(limit)}\\)`, 'u');
+
+describe('the limit on reading content again for shading scans', () => {
+  // Each read of a stream after its first costs its decoded length, and each walk of a CharProcs dictionary after its first costs its entries.
+  it('converts a form that one page paints with three intents when reading it again takes as many steps as maxDecodedBytes', () => {
+    expect(convertRereads(1, THREE_INTENTS, 2 * READ_LENGTH).shadings).toBe(0);
+  });
+
+  it('refuses a form that one page paints with three intents when reading it again takes one step more than maxDecodedBytes', () => {
+    const convert = (): ShadingConversionReport => convertRereads(1, THREE_INTENTS, 2 * READ_LENGTH - 1);
+    expect(convert).toThrow(ResourceLimitError);
+    expect(convert).toThrow(rereadLimit(2 * READ_LENGTH - 1));
+  });
+
+  it('converts a form that eight pages paint with one intent when maxDecodedBytes is the form’s length', () => {
+    expect(convertRereads(8, '/Fm Do', READ_LENGTH).shadings).toBe(0);
+  });
+
+  it('converts and refuses a glyph that three fonts with Resources of their own share at the limit and one step past it', () => {
+    expect(sharedGlyphRereads(2 * READ_LENGTH).shadings).toBe(0);
+    expect(() => sharedGlyphRereads(2 * READ_LENGTH - 1)).toThrow(ResourceLimitError);
+    expect(() => sharedGlyphRereads(2 * READ_LENGTH - 1)).toThrow(rereadLimit(2 * READ_LENGTH - 1));
+  });
+
+  it('converts and refuses a CharProcs dictionary that two fonts share at the limit and one step past it', () => {
+    expect(sharedCharProcsWalks(SHARED_GLYPHS).shadings).toBe(0);
+    expect(() => sharedCharProcsWalks(SHARED_GLYPHS - 1)).toThrow(ResourceLimitError);
+    expect(() => sharedCharProcsWalks(SHARED_GLYPHS - 1)).toThrow(rereadLimit(SHARED_GLYPHS - 1));
+  });
+});
