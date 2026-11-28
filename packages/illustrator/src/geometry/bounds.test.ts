@@ -443,6 +443,46 @@ describe('native art bounds', () => {
     expect(bounds.maxY).toBeCloseTo(y((5 - Math.sqrt(7)) / 6), 6);
   });
 
+  // The curve runs along y = −100 and turns back in x, so evaluating y at the x extremum rounds away from −100; the native top-left copy stores that edge at −100.
+  it('keeps a constant coordinate exact at the other axis’s extremum', () => {
+    const flat: Subpath = {
+      start: [0, -100],
+      segments: [
+        { kind: 'curve', control1: [26, -100], control2: [50, -100], to: [10, -100] },
+        { kind: 'line', to: [10, -80] },
+      ],
+    };
+    const bounds = pathBounds({ subpaths: [flat] });
+    expect([bounds.minY, bounds.maxY]).toStrictEqual([-100, -80]);
+    const document: IllustratorDocument = {
+      artboard: { width: 100, height: 100 },
+      lastModified: date,
+      layers: [
+        {
+          name: 'Flat',
+          items: [
+            {
+              kind: 'path',
+              geometry: {
+                subpaths: [
+                  {
+                    start: [0, 0],
+                    segments: [
+                      { kind: 'curve', control1: [26, 0], control2: [50, 0], to: [10, 0] },
+                      { kind: 'line', to: [10, 20] },
+                    ],
+                  },
+                ],
+              },
+              fill: { paint: black },
+            },
+          ],
+        },
+      ],
+    };
+    expect(new TextDecoder().decode(writeNative(document, { nativeOrigin: 'artboard-top-left' }).bytes)).toMatch(/%%BoundingBox: 0 -100 32 -80\r/u);
+  });
+
   it('uses the clipping path bounds and ignores hidden layers', () => {
     const document: IllustratorDocument = {
       artboard: { width: 100, height: 100 },
