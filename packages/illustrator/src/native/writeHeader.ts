@@ -5,10 +5,11 @@ import type { NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from '@pdfwright/core';
 
-import { artBounds, integerBounds } from '../geometry/bounds.ts';
+import { integerBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
+import { nativeArtBounds } from './nativeArtBounds.ts';
 import { escapeNativeString } from './nativeString.ts';
 
 export interface HeaderOptions {
@@ -114,12 +115,9 @@ const writeSpotComments = (writer: NativeWriter, spots: ReadonlyArray<SpotColor>
 
 const pad = (value: number, width: number): string => String(value).padStart(width, '0');
 
-const headerData = (document: IllustratorDocument, prepared: PreparedDocument | undefined): PreparedDocument =>
-  prepared ?? { bounds: artBounds(document), colors: documentColors(document) };
-
 /** Writes the native header through `%%EndComments` and returns its byte length for `/AIMetaData`. */
 export const writeHeader = (writer: NativeWriter, document: IllustratorDocument, options: HeaderOptions = {}): number => {
-  const { bounds: art, colors } = headerData(document, options.prepared);
+  const colors = options.prepared?.colors ?? documentColors(document);
   const width = number(document.artboard.width);
   const height = number(document.artboard.height);
   const creator = options.creator ?? '@pdfwright/illustrator';
@@ -132,7 +130,8 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   const topLeft = options.nativeOrigin === 'artboard-top-left';
   const rulerX = topLeft ? 8191.5 - width / 2 : Math.floor(8191.5 - width / 2);
   const rulerY = topLeft ? 8191.5 + height / 2 : Math.floor(8191.5 - height / 2);
-  const shifted = topLeft ? { minX: art.minX, minY: art.minY - height, maxX: art.maxX, maxY: art.maxY - height } : art;
+  // The bounding boxes are taken from the numbers the artwork lines store, so a document read back from those lines writes the same boxes.
+  const shifted = nativeArtBounds(document.layers, topLeft ? -height : 0) ?? { minX: 0, minY: topLeft ? -height : 0, maxX: width, maxY: topLeft ? 0 : height };
   const [minX, minY, maxX, maxY] = integerBounds(shifted);
   writer.line('%!PS-Adobe-3.0 ');
   writer.line(`%%Creator: ${creator}`);

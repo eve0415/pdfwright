@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, PathGeometry, Point, Subpath } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, Layer, PathGeometry, Point, Subpath } from '../model/illustratorDocument.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
@@ -204,10 +204,10 @@ const itemBounds = (item: Item): Bounds | undefined => {
   }
 };
 
-/** Returns the union of visible art, or the artboard when no visible object contributes bounds. */
-export const artBounds = (document: IllustratorDocument): Bounds => {
+/** Returns the union of the visible layers' art, or `undefined` when no visible object contributes bounds. */
+export const visibleArtBounds = (layers: ReadonlyArray<Layer>): Bounds | undefined => {
   let bounds: Bounds | undefined;
-  for (const layer of document.layers) {
+  for (const layer of layers) {
     if (layer.visible === false) {
       continue;
     }
@@ -218,8 +218,12 @@ export const artBounds = (document: IllustratorDocument): Bounds => {
       }
     }
   }
-  return bounds ?? { minX: 0, minY: 0, maxX: number(document.artboard.width), maxY: number(document.artboard.height) };
+  return bounds;
 };
+
+/** Returns the union of visible art, or the artboard when no visible object contributes bounds. */
+export const artBounds = (document: IllustratorDocument): Bounds =>
+  visibleArtBounds(document.layers) ?? { minX: 0, minY: 0, maxX: number(document.artboard.width), maxY: number(document.artboard.height) };
 
 export const integerBounds = (bounds: Bounds): readonly [number, number, number, number] => [
   Math.floor(bounds.minX),
