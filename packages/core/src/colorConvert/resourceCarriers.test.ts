@@ -1658,25 +1658,34 @@ describe('Type 3 glyphs that name the resources of the page on which they are us
 
 const SCAN_FONTS = '/Font<</A 5 0 R/B 5 0 R/C 7 0 R/D 8 0 R>>';
 
-/** Form 9 names indirect object 300, an empty array, as its Filter, which each read of the form's content reads; fonts 5 and 7 are Type 3 fonts, and font 8 is not. */
+/** Form 9 selects graphics state GS1, which its own Resources hold directly, so each scan of the form looks GS1 up once in that ExtGState category; fonts 5 and 7 are Type 3 fonts, and font 8 is not. */
 const scanCountObjects = [
   { number: 5, body: `<<${TYPE3}${OWN_SHADING}>>` },
   GLYPH,
   { number: 7, body: `<<${TYPE3}${OWN_SHADING}>>` },
   { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
-  { number: 9, body: streamBody(`${FORM}/Filter 300 0 R/Resources<<>>`, '0 0 1 1 re f') },
-  { number: 300, body: '[]' },
+  { number: 9, body: streamBody(`${FORM}/Resources<</ExtGState<</GS1<</LW 1>>>>>>`, '/GS1 gs 0 0 1 1 re f') },
 ];
 
-/** The times converting `document` with the document intent reads object 300, which is the times it reads the content of form 9. */
-const formContentReads = (document: LoadedDocument): number => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new Error('document internals are missing');
+const GS1 = pdfName('GS1').bytes;
+
+/** The times converting `document` with the document intent scans form 9, counted by its lookups of GS1. */
+const formScans = (document: LoadedDocument): number => {
+  // The scan reads the form's dictionary as the document holds it, which `document.get` would copy.
+  const resources = entriesOf(deref(document, entriesOf(deref(document, pdfReference(9, 0)))?.get(pdfName('Resources').bytes)));
+  const states = entriesOf(deref(document, resources?.get(pdfName('ExtGState').bytes)));
+  if (states === undefined) {
+    throw new Error('the ExtGState category of form 9 is missing');
   }
-  const resolve = vi.spyOn(internals.objects, 'resolve');
-  convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent: 'document' });
-  return resolve.mock.calls.filter(([number]) => number === 300).length;
+  const lookups = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
+  try {
+    convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent: 'document' });
+    return lookups.mock.calls.filter(
+      ([key], index) => lookups.mock.contexts[index] === states && key.length === GS1.length && key.every((byte, position) => byte === GS1[position]),
+    ).length;
+  } finally {
+    lookups.mockRestore();
+  }
 };
 
 const scanPage = (content: string) => ({ page: `/Resources<<${PAGE_SHADING}${SCAN_FONTS}/XObject<</Fm 9 0 R>>>>`, content });
@@ -1697,8 +1706,8 @@ const scanVariations = [
 describe('scans of a form that content paints in many states', () => {
   // A form inherits the graphics state at Do, so it is scanned again only for a state whose rendering intent or Type 3 font can change what it paints.
   it.each(scanVariations)('scans the form $extra more times when content paints it with $variation', ({ pages, extra }) => {
-    const once = formContentReads(pagesPdf([scanPage('/Fm Do')], scanCountObjects));
-    expect(formContentReads(pagesPdf(pages, scanCountObjects)) - once).toBe(extra);
+    const once = formScans(pagesPdf([scanPage('/Fm Do')], scanCountObjects));
+    expect(formScans(pagesPdf(pages, scanCountObjects)) - once).toBe(extra);
   });
 });
 
