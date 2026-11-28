@@ -32,6 +32,23 @@ describe('CIDFont metrics', () => {
       { w1: -950, vx: 500, vy: 880 },
     ]);
   });
+
+  it('drops the rest of a c [ … ] array at a value that is not a number and reads on, but ends the reading at a malformed range', () => {
+    // 9.7.4.3 gives the two group forms and says nothing of malformed ones: 600 is dropped rather than given to CID 2 or 3, 700 is read, and nothing after the range 20 21 /y is.
+    const widths = cidWidths(...cidFont('<</W[1[500 /x 600] 10[700] 20 21 /y 30[800]]/DW 1>>'));
+    expect([1, 2, 3, 10, 20, 30].map(cid => widths(cid))).toStrictEqual([500, 1, 1, 700, 1, 1]);
+  });
+
+  it('drops an incomplete last W2 metric and the rest of an array at a value that is not a number, and reads on', () => {
+    const vertical = cidVertical(...cidFont('<</W2[1[-1000 250 772 -900 300] 5[-800 /x 2 -700 3 4] 8[-600 5 6]]>>'));
+    expect([1, 2, 5, 6, 8].map(cid => vertical(cid, 600))).toStrictEqual([
+      { w1: -1000, vx: 250, vy: 772 },
+      { w1: -1000, vx: 300, vy: 880 },
+      { w1: -1000, vx: 300, vy: 880 },
+      { w1: -1000, vx: 300, vy: 880 },
+      { w1: -600, vx: 5, vy: 6 },
+    ]);
+  });
 });
 
 describe('properties', () => {
