@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
 import { createDocument } from '../document/pdfDocument.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 
@@ -193,6 +194,20 @@ describe('writing text strings', () => {
   it.each([['\uD800'], ['\uDC00'], ['a\uDBFF']])('rejects the unpaired surrogate in %j', text => {
     expect(() => pdfTextString(text)).toThrow(ValidationError);
   });
+
+  // ISO 32000-1:2008, 7.9.2.2: U+001B opens a language escape in UTF-16BE, and in PDFDocEncoding the byte 27 is dotaccent (Annex D, Table D.2), so no text string can hold the character.
+  it.each([['\u001B'], ['a\u001Bb'], ['\u001B橡\u001BA'], ['日本\u001B']])('refuses the U+001B in %j', text => {
+    expect(() => pdfTextString(text)).toThrow(InvalidArgumentError);
+    expect(() => pdfTextString(text)).toThrow(expect.objectContaining({ code: 'invalid-argument', reason: undefined }));
+  });
+
+  it.each([['\u001A'], ['\u001C'], ['˙']])('writes the neighbour %j of U+001B', text => {
+    expect(readTextString(stringBytes(pdfTextString(text))).text).toBe(text);
+  });
+
+  it('refuses an Info value holding U+001B when a document is created without XMP', () => {
+    expect(() => createDocument({ info: { title: 'a\u001Bb' }, metadata: { xmp: false } })).toThrow(InvalidArgumentError);
+  });
 });
 
 describe('reading document information', () => {
@@ -239,8 +254,16 @@ describe('reading document information', () => {
 });
 
 describe('properties', () => {
-  // U+001B is left out because in UTF-16BE it opens a language escape (ISO 32000-1:2008, 7.9.2.2), which the writer does not escape.
+  // U+001B is left out because in UTF-16BE and UTF-8 it opens a language escape (ISO 32000-1:2008, 7.9.2.2), so the writer refuses it.
   const text = fc.string({ unit: 'binary', maxLength: 64 }).filter(value => !value.includes('\u001B'));
+
+  it('refuses any text that holds U+001B', () => {
+    fc.assert(
+      fc.property(text, text, (before, after) => {
+        expect(() => pdfTextString(`${before}\u001B${after}`)).toThrow(InvalidArgumentError);
+      }),
+    );
+  });
 
   // The platform's UTF-8 decoder follows the same WHATWG algorithm, so it replaces the same subsequences; bytes 27 are left out because they may open a language escape.
   it('decodes any UTF-8 bytes without the byte 27 as the platform decoder does', () => {
