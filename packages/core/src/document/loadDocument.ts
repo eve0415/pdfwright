@@ -1,3 +1,4 @@
+import type { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -7,7 +8,7 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, PdfImage } from './image.ts';
-import type { InheritedCache, LoadedPage, ObjectResolver } from './loadedPage.ts';
+import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
@@ -357,16 +358,42 @@ class LoadedPdf implements LoadedDocument {
   }
 }
 
-// A Resources value that does not parse or is not a dictionary is left to the page's readers, which report it on that page.
-const absentResources = (store: ObjectResolver, entry: PageEntry, inheritance: InheritedCache): boolean => {
-  try {
-    return inherited(store, entry, { key: RESOURCES, cache: inheritance }) === undefined;
-  } catch (error: unknown) {
-    if (unreadable(error)) {
-      return false;
+// Whether a page has no Resources, on itself or on an ancestor. A Resources value that does not parse or is not a dictionary is left to the page's readers, which report it on that page, and an object that does not parse is parsed once however many pages name it.
+const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean) => {
+  // Pages share their ancestors' values, so each page tree node is read once however deep the tree is.
+  const inheritance = createInheritedCache();
+  const failed = new Map<string, ParseError | UnsupportedFeatureError>();
+  const resolver: ObjectResolver = {
+    resolve: (objectNumber, generation) => store.resolve(objectNumber, generation),
+    deref: value => {
+      if (value?.kind !== 'reference') {
+        return store.deref(value);
+      }
+      const key = `${String(value.objectNumber)} ${String(value.generation)}`;
+      const known = failed.get(key);
+      if (known !== undefined) {
+        throw known;
+      }
+      try {
+        return store.deref(value);
+      } catch (error: unknown) {
+        if (unreadable(error)) {
+          failed.set(key, error);
+        }
+        throw error;
+      }
+    },
+  };
+  return entry => {
+    try {
+      return inherited(resolver, entry, { key: RESOURCES, cache: inheritance }) === undefined;
+    } catch (error: unknown) {
+      if (unreadable(error)) {
+        return false;
+      }
+      throw error;
     }
-    throw error;
-  }
+  };
 };
 
 /**
@@ -411,11 +438,10 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, opti
     maxPageTreeDepth: count(options.maxPageTreeDepth, 256, 'maxPageTreeDepth'),
     warn,
   });
-  // Pages share their ancestors' values, so each page tree node is read once however deep the tree is.
-  const inheritance = createInheritedCache();
+  const absent = resourcesAbsence(store);
   for (const entry of pages) {
     // ISO 32000-1:2008, Table 30, Resources: "(Required; inheritable)"; many writers omit it for pages that need no resources, which reads as an empty dictionary.
-    if (absentResources(store, entry, inheritance)) {
+    if (absent(entry)) {
       warn({
         code: 'resources-missing',
         detail: `page ${String(entry.reference.objectNumber)} has no Resources, on itself or on an ancestor`,
