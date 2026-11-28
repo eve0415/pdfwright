@@ -134,6 +134,44 @@ describe('reading text strings', () => {
     expect(readTextString(bytes)).toStrictEqual({ text: '山A', encoding: 'utf-16be', languages: ['ja', 'en-US'], replaced: 0 });
   });
 
+  // ISO 32000-2:2020, 7.9.2.2.1: a text string may be PDFDocEncoding, UTF-16BE or UTF-8, and NOTE 4 says the UTF-8 marker "precludes beginning a string using PDFDocEncoding" with the characters ï»¿.
+  it.each([
+    ['ASCII', [0x41], { text: 'A', replaced: 0 }],
+    ['the marker alone', [], { text: '', replaced: 0 }],
+    ['a second marker, which is text', [0xef, 0xbb, 0xbf, 0x41], { text: '﻿A', replaced: 0 }],
+    ['two-, three- and four-byte sequences', [0xc3, 0xa9, 0xe5, 0xb1, 0xb1, 0xf0, 0xa0, 0xae, 0xb7], { text: 'é山\u{20BB7}', replaced: 0 }],
+    ['an encoded U+FFFD, which is not a replacement', [0xef, 0xbf, 0xbd], { text: '�', replaced: 0 }],
+    ['a sequence truncated at the end', [0x41, 0xe5, 0xb1], { text: 'A�', replaced: 1 }],
+    ['a sequence cut short by an ASCII byte', [0xe5, 0x41], { text: '�A', replaced: 1 }],
+    ['a continuation byte without a lead byte', [0x80, 0x41], { text: '�A', replaced: 1 }],
+    ['an overlong two-byte form', [0xc0, 0x80], { text: '��', replaced: 2 }],
+    ['an overlong three-byte form', [0xe0, 0x80, 0x80], { text: '���', replaced: 3 }],
+    ['an encoded surrogate', [0xed, 0xa0, 0x80], { text: '���', replaced: 3 }],
+    ['a code point above U+10FFFF', [0xf4, 0x90, 0x80, 0x80], { text: '����', replaced: 4 }],
+    ['the largest code point', [0xf4, 0x8f, 0xbf, 0xbf], { text: '\u{10FFFF}', replaced: 0 }],
+  ])('decodes UTF-8 after the bytes 239, 187 and 191: %s', (_name, bytes, expected) => {
+    expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes))).toStrictEqual({ encoding: 'utf-8', languages: [], ...expected });
+  });
+
+  it.each([
+    ['the first two marker bytes', [0xef, 0xbb], 'ï»'],
+    ['a different third byte', [0xef, 0xbb, 0xbe, 0x41], 'ï»¾A'],
+    ['the marker after another byte', [0x41, 0xef, 0xbb, 0xbf], 'Aï»¿'],
+  ])('reads %s as PDFDocEncoding', (_name, bytes, text) => {
+    expect(readTextString(Uint8Array.from(bytes))).toStrictEqual({ text, encoding: 'pdfdoc', languages: [], replaced: 0 });
+  });
+
+  // ISO 32000-2:2020, 7.9.2.2.2: the escape opens and closes with U+001B, "for strings encoded in UTF-8 the byte value 27", around a 2-byte language code and an optional 2-byte country code.
+  it.each([
+    ['a language and a country code', [0x1b, 0x6a, 0x61, 0x1b, 0xe5, 0xb1, 0xb1, 0x1b, 0x65, 0x6e, 0x55, 0x53, 0x1b, 0x41], { text: '山A', languages: ['ja', 'en-US'], replaced: 0 }],
+    ['numerals, which are not an escape', [0x1b, 0x31, 0x32, 0x1b, 0x41], { text: '\u001B12\u001BA', languages: [], replaced: 0 }],
+    ['an escape truncated at the end', [0x1b, 0x6a, 0x61], { text: '\u001Bja', languages: [], replaced: 0 }],
+    ['an escape the UTF-16BE form of', [0x00, 0x1b, 0x6a, 0x61, 0x00, 0x1b], { text: '\u0000\u001Bja\u0000\u001B', languages: [], replaced: 0 }],
+    ['an escape after an unfinished sequence', [0xe5, 0x1b, 0x6a, 0x61, 0x1b, 0x41], { text: '�A', languages: ['ja'], replaced: 1 }],
+  ])('removes UTF-8 language escapes: %s', (_name, bytes, expected) => {
+    expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes))).toStrictEqual({ encoding: 'utf-8', ...expected });
+  });
+
   it('reads back every string the writer produces', () => {
     for (const text of ['Print (page)', '日本', 'a\u0018b', '😀', 'tab\there\r\n']) {
       const bytes = stringBytes(pdfTextString(text));
@@ -172,6 +210,13 @@ describe('reading document information', () => {
       Trapped: { kind: 'name', name: 'True' },
       Pages: { kind: 'other', type: 'integer' },
       Author: { kind: 'text', text: 'B', encoding: 'pdfdoc', languages: [], replaced: 0 },
+    });
+  });
+
+  it('reads a UTF-8 text string value', () => {
+    const entries = new PdfDictionaryEntries([[pdfName('Title').bytes, pdfString(Uint8Array.of(0xef, 0xbb, 0xbf, 0xe5, 0xb1, 0xb1))]]);
+    expect(Object.fromEntries(readInfoValues(entries, () => undefined))).toStrictEqual({
+      Title: { kind: 'text', text: '山', encoding: 'utf-8', languages: [], replaced: 0 },
     });
   });
 

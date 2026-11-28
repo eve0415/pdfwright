@@ -578,6 +578,12 @@ describe('text extraction', () => {
       expect(text.actualText).toStrictEqual([{ text: '山', language: 'ja', glyphs: [0] }]);
     });
 
+    it('reads a UTF-8 ActualText and the language of its escape', () => {
+      // ISO 32000-2:2020, 7.9.2.2: a text string may be UTF-8 after the bytes EF BB BF, and its language escape is the byte 27, the codes and 27.
+      const text = spans('BT /F1 10 Tf /Span <</ActualText <EFBBBF1B6A611BE5B1B1>/Lang (en)>> BDC (A) Tj EMC ET');
+      expect(text.actualText).toStrictEqual([{ text: '山', language: 'ja', glyphs: [0] }]);
+    });
+
     it.each([
       ['a name', '/x', []],
       ['a reference to a string', '140 0 R', [{ text: 'AB', language: undefined, glyphs: [0] }]],
