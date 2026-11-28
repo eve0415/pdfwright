@@ -1347,6 +1347,38 @@ const doublingChains = [
   },
 ];
 
+// Form 9 has no Resources, so its Sh1 is shading 7 when the page paints it and shading 8 when form 10 does.
+const secondFormSample = (intent: Intent): ReadonlyArray<number> => {
+  const document = carrierPdf(
+    '/Resources<</Shading<</Sh1 7 0 R>>/XObject<</B 9 0 R/C 10 0 R>>>>',
+    [
+      { number: 7, body: SHADING },
+      { number: 8, body: SHADING },
+      { number: 9, body: streamBody(FORM, '/Sh1 sh') },
+      { number: 10, body: streamBody(`${FORM}/Resources<</Shading<</Sh1 8 0 R>>/XObject<</B 9 0 R>>>>`, '/B Do') },
+    ],
+    '/Perceptual ri /B Do /C Do',
+  );
+  expect(convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent }).shadings).toBe(2);
+  return sampled(document, 8, []);
+};
+
+/** Converts, with the document intent, a page that paints shading 7 after selecting Perceptual and lists Type 3 font 5, whose glyph shows `glyph` after d0 and whose Fm paints the same shading through the font's Resources. */
+const glyphFormReport = (glyph: string): ShadingConversionReport =>
+  convertShadings(
+    carrierPdf(
+      '/Resources<</Font<</F 5 0 R>>/Shading<</S 7 0 R>>>>',
+      [
+        { number: 5, body: `<<${TYPE3}/Resources<</Shading<</Sh1 7 0 R>>/XObject<</Fm 9 0 R>>>>>>` },
+        { number: 6, body: streamBody('', `1000 0 d0 ${glyph}`) },
+        { number: 7, body: SHADING },
+        { number: 9, body: streamBody(FORM, '/Sh1 sh') },
+      ],
+      '/Perceptual ri /S sh',
+    ),
+    { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
+  );
+
 describe('forms that a scan reaches on many paths', () => {
   it.each(doublingChains)('reads the innermost form as often at depth 6 as at depth 3 when the chain starts at $painter', ({ page, content, objects }) => {
     const innermostReads = (depth: number): number => {
@@ -1371,5 +1403,18 @@ describe('forms that a scan reaches on many paths', () => {
       return resolve.mock.calls.filter(([number]) => number === 10 + depth).length;
     };
     expect(innermostReads(6)).toBe(innermostReads(3));
+  });
+
+  it('samples a shading that a form without Resources names through the Resources of a second form that paints it', () => {
+    expect(secondFormSample('perceptual')).not.toStrictEqual(secondFormSample('relativeColorimetric'));
+    expect(secondFormSample('document')).toStrictEqual(secondFormSample('perceptual'));
+  });
+
+  it('refuses a shading that a glyph paints through one form with the intent it inherits and then with an intent it selects', () => {
+    expect(glyphFormReport('/Fm Do').shadings).toBe(1);
+    expect(() => glyphFormReport('/Fm Do /RelativeColorimetric ri /Fm Do')).toThrow(
+      expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }),
+    );
+    expect(() => glyphFormReport('/Fm Do /RelativeColorimetric ri /Fm Do')).toThrow(/different rendering intents/u);
   });
 });
