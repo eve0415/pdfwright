@@ -217,22 +217,32 @@ const pagesPdf = (pages: ReadonlyArray<string>, objects: ReadonlyArray<TestObjec
     ]).bytes,
   );
 
-/** Pages whose resources define the CS1 that glyph 6 names alike, as colour space object 20, without sharing one dictionary that holds it. */
+/** Pages whose resources define the CS1 that glyph 6 names alike, as colour space object 20, without sharing one dictionary that holds it; page `index` has `page(index)` appended. */
 const alikePages = [
   {
     shape: 'every page names one Resources holding a direct font with direct Resources',
-    page: '/Resources 7 0 R',
+    page: () => '/Resources 7 0 R',
     objects: [{ number: 7, body: `<</Font<</F ${type3(6, '/Resources<</ColorSpace<</CS1 20 0 R>>>>')}>>>>` }],
   },
   {
     shape: 'every page has direct Resources and the font has none',
-    page: '/Resources<</ColorSpace<</CS1 20 0 R>>/Font<</F 5 0 R>>>>',
+    page: () => '/Resources<</ColorSpace<</CS1 20 0 R>>/Font<</F 5 0 R>>>>',
     objects: [{ number: 5, body: type3(6, '') }],
   },
   {
     shape: 'every page holds its own direct copy of a font with direct Resources',
-    page: `/Resources<</Font<</F ${type3(6, '/Resources<</ColorSpace<</CS1 20 0 R>>>>')}>>>>`,
+    page: () => `/Resources<</Font<</F ${type3(6, '/Resources<</ColorSpace<</CS1 20 0 R>>>>')}>>>>`,
     objects: [],
+  },
+  {
+    shape: 'every page has direct Resources with a graphics state of its own and the font has none',
+    page: (index: number) => `/Resources<</ColorSpace<</CS1 20 0 R>>/ExtGState<</GS${String(index)}<</LW 1>>>>/Font<</F 5 0 R>>>>`,
+    objects: [{ number: 5, body: type3(6, '') }],
+  },
+  {
+    shape: 'every page has direct Resources with a colour space of its own and the font has none',
+    page: (index: number) => `/Resources<</ColorSpace<</CS1 20 0 R/CS${String(index + 2)}/DeviceGray>>/Font<</F 5 0 R>>>>`,
+    objects: [{ number: 5, body: type3(6, '') }],
   },
 ] as const;
 
@@ -240,7 +250,7 @@ describe('a Type 3 glyph that pages define alike', () => {
   it.each(alikePages)('reads its colour space as often for 6 pages as for 3 when $shape', ({ page, objects }) => {
     const colourSpaceReads = (count: number): number => {
       const document = pagesPdf(
-        Array.from({ length: count }, () => page),
+        Array.from({ length: count }, (_, index) => page(index)),
         [...objects, NAMED_GLYPH, { number: 20, body: CAL_RGB }],
       );
       const internals = internalsOf(document);
