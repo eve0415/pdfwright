@@ -90,7 +90,7 @@ export interface LoadedDocument {
   set: (reference: PdfReference, value: PdfObject) => void;
   /** Replaces a stream's decoded bytes and writes its data with FlateDecode, keeping its reference and unrelated dictionary entries. */
   replaceStreamData: (reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }) => void;
-  /** Deletes an object in use; saving marks its entry free. It checks nothing that refers to the object, and such a reference reads as null (ISO 32000-1:2008, 7.3.10). Saving writes the file unless its page tree walk or its validation of changed page boxes reads that null, which throws ParseError, as for a deleted page or MediaBox coordinate; deleting a whole indirect MediaBox object saves a page with no effective MediaBox. */
+  /** Deletes an object in use; saving marks its entry free. It checks nothing that refers to the object, and such a reference reads as null (ISO 32000-1:2008, 7.3.10). Saving does not walk the page tree again: it reads the pages found at load and the ancestors their MediaBox and CropBox lookups reach, and throws ParseError when that lookup or its validation of changed page boxes reads a deleted object, such as a page, such an ancestor or a MediaBox coordinate; otherwise it writes the file, which may then fail to load. Deleting a page's whole indirect MediaBox object leaves the page with the MediaBox it inherits, or with none when no ancestor has one, and in that case an edit of another box on the page makes saving throw ParseError. */
   delete: (reference: PdfReference) => void;
   /** Adds a new object, numbered above every number the file uses; the value is copied as by set. */
   object: (value: PdfObject) => PdfReference;
