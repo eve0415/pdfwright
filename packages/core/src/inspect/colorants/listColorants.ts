@@ -51,7 +51,7 @@ export type DeclaredOnlyReason =
   | 'uncoloured-pattern'
   /** In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165). */
   | 'annotation-not-printed'
-  /** Listed in an NChannel space's Colorants dictionary without being a component of the space (ISO 32000-1:2008, Table 71). */
+  /** Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel (ISO 32000-1:2008, Table 71). */
   | 'nchannel-colorants'
   /** Named by the page's SeparationInfo (ISO 32000-1:2008, 14.11.4). */
   | 'separation-info';
@@ -273,7 +273,7 @@ class PageScan {
     return use;
   }
 
-  // Applies a mark to each colorant of a space; colorants an NChannel space only lists are declared as such whatever the mark.
+  // Applies a mark to each colorant of a space; colorants a DeviceN space's Colorants dictionary only lists are declared as such whatever the mark.
   each(space: PdfObject | undefined, mark: (use: Use) => void): void {
     for (const colorant of this.colorantsOf(space)) {
       const use = this.use(colorant.name, colorant.kind);

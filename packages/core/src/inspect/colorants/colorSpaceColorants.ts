@@ -13,7 +13,7 @@ const PROCESS = pdfName('Process').bytes;
 const COMPONENTS = pdfName('Components').bytes;
 const COLORANTS = pdfName('Colorants').bytes;
 
-// Nested spaces (an Indexed base, a Pattern base, an NChannel colorant's Separation) are followed this deep, which ends cycles through references.
+// Nested spaces (an Indexed base, a Pattern base, a DeviceN colorant's Separation) are followed this deep, which ends cycles through references.
 const MAX_DEPTH = 8;
 
 /** What a colorant is: a spot colorant, a process colorant, or one of the special names All and None of ISO 32000-1:2008, 8.6.6.4. */
@@ -31,9 +31,9 @@ export interface AlternateSummary {
 export interface SpaceColorant {
   readonly name: Uint8Array;
   readonly kind: ColorantKind;
-  /** False for a colorant an NChannel space's Colorants dictionary lists without it being a component of the space. */
+  /** False for a colorant the Colorants dictionary of a DeviceN space's attributes lists without it being a component of the space. */
   readonly component: boolean;
-  /** The alternate of the Separation space that defines the colorant alone: the space itself, or its entry in an NChannel Colorants dictionary. */
+  /** The alternate of the Separation space that defines the colorant alone: the space itself, or its entry in the Colorants dictionary of a DeviceN space's attributes, whatever their Subtype. */
   readonly alternate: AlternateSummary | undefined;
 }
 
@@ -81,6 +81,14 @@ const canonical = (resolver: ObjectResolver, value: PdfObject | undefined, depth
   }
   return object.kind;
 };
+
+// What the attributes dictionary of a DeviceN space says about its colorants.
+interface DeviceNAttributes {
+  /** The names an NChannel space's Process dictionary gives its process components; empty for any other Subtype. */
+  readonly process: ReadonlySet<string>;
+  /** The Colorants dictionary, whatever the Subtype. */
+  readonly colorants: PdfDictionaryEntries | undefined;
+}
 
 const latin1Bytes = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
@@ -165,19 +173,19 @@ class Reader {
     this.colorants.push({ name: name.bytes, kind, component, alternate: this.alternate(alternate, tint) });
   }
 
-  private nchannel(attributes: PdfObject | undefined): { process: Set<string>; colorants: PdfDictionaryEntries | undefined } | undefined {
+  // Table 71: Colorants is optional whatever the Subtype, and 8.6.6.5 gives the process rules "For colour spaces that have a value of NChannel for the Subtype entry".
+  private attributes(attributes: PdfObject | undefined): DeviceNAttributes {
     const dictionary = dictionaryOf(attributes);
     const subtype = this.deref(dictionary?.get(SUBTYPE));
-    if (subtype?.kind !== 'name' || latin1(subtype.bytes) !== 'NChannel') {
-      return undefined;
-    }
-    const process = dictionaryOf(this.deref(dictionary?.get(PROCESS)));
-    const components = this.deref(process?.get(COMPONENTS));
     const names = new Set<string>();
-    for (const item of components?.kind === 'array' ? components.items : []) {
-      const component = this.deref(item);
-      if (component?.kind === 'name') {
-        names.add(latin1(component.bytes));
+    if (subtype?.kind === 'name' && latin1(subtype.bytes) === 'NChannel') {
+      const process = dictionaryOf(this.deref(dictionary?.get(PROCESS)));
+      const components = this.deref(process?.get(COMPONENTS));
+      for (const item of components?.kind === 'array' ? components.items : []) {
+        const component = this.deref(item);
+        if (component?.kind === 'name') {
+          names.add(latin1(component.bytes));
+        }
       }
     }
     return { process: names, colorants: dictionaryOf(this.deref(dictionary?.get(COLORANTS))) };
@@ -192,7 +200,7 @@ class Reader {
       this.unreadable('the names of a DeviceN space are not an array');
       return;
     }
-    const nchannel = this.nchannel(attributes);
+    const { process, colorants } = this.attributes(attributes);
     const listed = new Set<string>();
     for (const item of names.items) {
       const name = this.deref(item);
@@ -208,13 +216,13 @@ class Reader {
       } else if (text === 'All') {
         kind = 'all';
         this.warnings.push({ code: 'devicen-all', detail: 'a DeviceN space names the colorant All' });
-      } else if (PROCESS_NAMES.has(text) || nchannel?.process.has(text) === true) {
+      } else if (PROCESS_NAMES.has(text) || process.has(text)) {
         kind = 'process';
       }
-      this.colorants.push({ name: name.bytes, kind, component: true, alternate: this.colorantAlternate(nchannel?.colorants, name.bytes) });
+      this.colorants.push({ name: name.bytes, kind, component: true, alternate: this.colorantAlternate(colorants, name.bytes) });
     }
     // Table 71, Colorants: "This dictionary may also include additional colorants not used by this colour space."
-    for (const [key, value] of nchannel?.colorants?.entries() ?? []) {
+    for (const [key, value] of colorants?.entries() ?? []) {
       if (listed.has(latin1(key))) {
         continue;
       }
@@ -236,7 +244,7 @@ class Reader {
 }
 
 /**
- * The colorants a colour space names (ISO 32000-1:2008, 8.6.6): a Separation space's colorant, a DeviceN space's components and an NChannel space's listed colorants, and those of an Indexed or Pattern space's base.
+ * The colorants a colour space names (ISO 32000-1:2008, 8.6.6): a Separation space's colorant, a DeviceN space's components and the colorants its attributes' Colorants dictionary lists, and those of an Indexed or Pattern space's base.
  * Device, CIE-based and ICC-based spaces name none. The space is a value as a resource dictionary or an operand holds it, resolved; names stay bytes.
  */
 export const colorSpaceColorants = (resolver: ObjectResolver, space: PdfObject | undefined): SpaceColorants => {
