@@ -407,6 +407,8 @@ const scanEnd = (data: Uint8Array, start: number, height: number): number => {
       if (bounds.end - bounds.start !== 2 || word(data, bounds.start) === 0) {
         return invalid(bounds.start, 'DNL segment is invalid');
       }
+      // ITU-T T.81 (1992), B.2.1: the next scan or the EOI marker follows the DNL segment.
+      markerAt(data, bounds.end);
       return unsupported('jpeg-process');
     }
     return invalid(position, 'unexpected marker after entropy data');
