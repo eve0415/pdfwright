@@ -89,13 +89,14 @@ export const documentInfoDictionary = (info: DocumentInfo): PdfDictionaryEntries
   return entries;
 };
 
-/** Decoded PDFDocEncoding or UTF-16BE text with language tags and replacement count; malformed units become U+FFFD under ISO 32000-1:2008, 7.9.2.2 and Annex D, Table D.2. */
+/** Decoded PDFDocEncoding, UTF-16BE or UTF-8 text with language tags and replacement count; malformed units become U+FFFD under ISO 32000-1:2008, 7.9.2.2 and Annex D, Table D.2, and ISO 32000-2:2020, 7.9.2.2 for UTF-8. */
 export interface TextString {
   readonly text: string;
-  readonly encoding: 'pdfdoc' | 'utf-16be';
-  /** The language escapes removed from UTF-16BE text, in order, as the ISO 639 code with the ISO 3166 country code after a hyphen when one is given. */
+  /** 'utf-8' for a string that starts with the bytes 239, 187 and 191, which ISO 32000-2:2020 (PDF 2.0) adds; it is read whatever version the file declares. */
+  readonly encoding: 'pdfdoc' | 'utf-16be' | 'utf-8';
+  /** The language escapes removed from UTF-16BE or UTF-8 text, in order, as the 2-letter language code with the 2-letter country code after a hyphen when one is given. */
   readonly languages: ReadonlyArray<string>;
-  /** How many undecodable bytes or code units were read as U+FFFD: undefined PDFDocEncoding codes, unpaired surrogates, an odd final byte. */
+  /** How many undecodable bytes or code units were read as U+FFFD: undefined PDFDocEncoding codes, unpaired surrogates, an odd final byte of UTF-16BE, and each maximal ill-formed UTF-8 subsequence. */
   readonly replaced: number;
 }
 
@@ -108,21 +109,23 @@ export type InfoValue =
 const ESCAPE = 0x1b;
 const isAsciiLetter = (byte: number | undefined): boolean => byte !== undefined && ((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a));
 
-// ISO 32000-1:2008, 7.9.2.2: an escape is U+001B, "A 2- byte ISO 639 language code", "(Optional) A 2-byte ISO 3166 country code" and U+001B again.
-const languageEscape = (bytes: Uint8Array, start: number): { readonly code: string; readonly end: number } | undefined => {
+// ISO 32000-1:2008, 7.9.2.2: an escape is U+001B, "A 2- byte ISO 639 language code", "(Optional) A 2-byte ISO 3166 country code" and U+001B again, the codes as ASCII bytes.
+// ISO 32000-2:2020, 7.9.2.2.2 writes U+001B "for strings encoded in UTF-16BE, the byte sequence 0 followed by 27; for strings encoded in UTF-8 the byte value 27", so `width` is 2 or 1.
+const languageEscape = (bytes: Uint8Array, start: number, width: 1 | 2): { readonly code: string; readonly end: number } | undefined => {
   const letters = (from: number): boolean => isAsciiLetter(bytes[from]) && isAsciiLetter(bytes[from + 1]);
-  const escapeAt = (at: number): boolean => bytes[at] === 0 && bytes[at + 1] === ESCAPE;
-  if (!escapeAt(start) || !letters(start + 2)) {
+  const escapeAt = (at: number): boolean => (width === 1 ? bytes[at] === ESCAPE : bytes[at] === 0 && bytes[at + 1] === ESCAPE);
+  const codes = start + width;
+  if (!escapeAt(start) || !letters(codes)) {
     return undefined;
   }
-  const language = String.fromCodePoint(bytes[start + 2] ?? 0, bytes[start + 3] ?? 0);
-  if (escapeAt(start + 4)) {
-    return { code: language, end: start + 6 };
+  const language = String.fromCodePoint(bytes[codes] ?? 0, bytes[codes + 1] ?? 0);
+  if (escapeAt(codes + 2)) {
+    return { code: language, end: codes + 2 + width };
   }
-  if (!letters(start + 4) || !escapeAt(start + 6)) {
+  if (!letters(codes + 2) || !escapeAt(codes + 4)) {
     return undefined;
   }
-  return { code: `${language}-${String.fromCodePoint(bytes[start + 4] ?? 0, bytes[start + 5] ?? 0)}`, end: start + 8 };
+  return { code: `${language}-${String.fromCodePoint(bytes[codes + 2] ?? 0, bytes[codes + 3] ?? 0)}`, end: codes + 4 + width };
 };
 
 const readUtf16 = (bytes: Uint8Array): TextString => {
@@ -131,7 +134,7 @@ const readUtf16 = (bytes: Uint8Array): TextString => {
   const languages: Array<string> = [];
   let index = 2;
   while (index + 1 < bytes.length) {
-    const escape = languageEscape(bytes, index);
+    const escape = languageEscape(bytes, index, 2);
     if (escape !== undefined) {
       languages.push(escape.code);
       index = escape.end;
@@ -157,10 +160,80 @@ const readUtf16 = (bytes: Uint8Array): TextString => {
   return { text, encoding: 'utf-16be', languages, replaced };
 };
 
-/** Decodes a text string (ISO 32000-1:2008, 7.9.2.2): UTF-16BE after the bytes 254 and 255, with language escapes removed, and PDFDocEncoding through Annex D otherwise. */
+// The UTF-8 decoder of the WHATWG Encoding Standard, 8.1.1: the second byte's range depends on the lead byte, so that overlong forms, surrogates and code points above U+10FFFF are refused, and a byte that ends a sequence early is read again as the start of the next.
+const utf8Sequence = (bytes: Uint8Array, start: number): { readonly code: number | undefined; readonly end: number } => {
+  const lead = bytes[start] ?? 0;
+  if (lead < 0x80) {
+    return { code: lead, end: start + 1 };
+  }
+  let needed = 0;
+  let code = 0;
+  let lower = 0x80;
+  let upper = 0xbf;
+  if (lead >= 0xc2 && lead <= 0xdf) {
+    needed = 1;
+    code = lead - 0xc0;
+  } else if (lead >= 0xe0 && lead <= 0xef) {
+    needed = 2;
+    code = lead - 0xe0;
+    lower = lead === 0xe0 ? 0xa0 : 0x80;
+    upper = lead === 0xed ? 0x9f : 0xbf;
+  } else if (lead >= 0xf0 && lead <= 0xf4) {
+    needed = 3;
+    code = lead - 0xf0;
+    lower = lead === 0xf0 ? 0x90 : 0x80;
+    upper = lead === 0xf4 ? 0x8f : 0xbf;
+  } else {
+    return { code: undefined, end: start + 1 };
+  }
+  let end = start + 1;
+  for (let seen = 0; seen < needed; seen++) {
+    const byte = bytes[end];
+    if (byte === undefined || byte < lower || byte > upper) {
+      return { code: undefined, end };
+    }
+    code = code * 64 + (byte - 0x80);
+    lower = 0x80;
+    upper = 0xbf;
+    end++;
+  }
+  return { code, end };
+};
+
+const readUtf8 = (bytes: Uint8Array): TextString => {
+  let text = '';
+  let replaced = 0;
+  const languages: Array<string> = [];
+  let index = 3;
+  while (index < bytes.length) {
+    const escape = languageEscape(bytes, index, 1);
+    if (escape !== undefined) {
+      languages.push(escape.code);
+      index = escape.end;
+      continue;
+    }
+    const { code, end } = utf8Sequence(bytes, index);
+    if (code === undefined) {
+      text += '�';
+      replaced++;
+    } else {
+      text += String.fromCodePoint(code);
+    }
+    index = end;
+  }
+  return { text, encoding: 'utf-8', languages, replaced };
+};
+
+/**
+ * Decodes a text string (ISO 32000-1:2008, 7.9.2.2, and ISO 32000-2:2020, 7.9.2.2): UTF-16BE after the bytes 254 and 255, UTF-8 after the bytes 239, 187 and 191, each with language escapes removed, and PDFDocEncoding through Annex D otherwise.
+ * UTF-8 is read whatever version the file declares: ISO 32000-2:2020, 7.9.2.2.1, NOTE 4 says the marker "precludes beginning a string using PDFDocEncoding" with the characters it would spell there, ï»¿.
+ */
 export const readTextString = (bytes: Uint8Array): TextString => {
   if (bytes[0] === 0xfe && bytes[1] === 0xff) {
     return readUtf16(bytes);
+  }
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return readUtf8(bytes);
   }
   let text = '';
   let replaced = 0;
