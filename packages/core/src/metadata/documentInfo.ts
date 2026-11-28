@@ -263,6 +263,38 @@ export const readTextString = (bytes: Uint8Array): TextString => {
   return { text, encoding: 'pdfdoc', languages: [], replaced };
 };
 
+/**
+ * Re-encodes a UTF-8 text string as UTF-16BE, its language escapes included, for a file of a version before PDF 2.0, where a text string is "encoded in either PDFDocEncoding or the UTF-16BE Unicode character encoding scheme" (ISO 32000-1:2008, 7.9.2.2); any other string is returned as it is.
+ * Returns undefined for a UTF-8 string with no such form that reads the same: one holding ill-formed UTF-8, or U+001B outside a language escape.
+ */
+export const textStringBeforePdf20 = (bytes: Uint8Array): Uint8Array | undefined => {
+  const decoded = readTextString(bytes);
+  if (decoded.encoding !== 'utf8') {
+    return bytes;
+  }
+  if (decoded.replaced > 0 || decoded.text.includes('\u001B')) {
+    return undefined;
+  }
+  const out: Array<number> = [0xfe, 0xff];
+  let index = 3;
+  while (index < bytes.length) {
+    const escape = languageEscape(bytes, index, 1);
+    if (escape !== undefined) {
+      // 7.9.2.2: in UTF-16BE the escape is "the byte sequence 0 followed by 27", and the codes are ASCII bytes in both encodings.
+      out.push(0, ESCAPE, ...bytes.subarray(index + 1, escape.end - 1), 0, ESCAPE);
+      index = escape.end;
+      continue;
+    }
+    const { code = 0xff_fd, end } = utf8Sequence(bytes, index);
+    const units = code > 0xff_ff ? [0xd8_00 + Math.floor((code - 0x1_00_00) / 1024), 0xdc_00 + ((code - 0x1_00_00) % 1024)] : [code];
+    for (const unit of units) {
+      out.push(Math.floor(unit / 256), unit % 256);
+    }
+    index = end;
+  }
+  return Uint8Array.from(out);
+};
+
 const latin1 = (bytes: Uint8Array): string => {
   let text = '';
   for (const byte of bytes) {

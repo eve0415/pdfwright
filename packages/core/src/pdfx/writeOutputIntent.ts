@@ -14,8 +14,8 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { pdfTextString, readTextString } from '../metadata/documentInfo.ts';
-import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { pdfTextString, readTextString, textStringBeforePdf20 } from '../metadata/documentInfo.ts';
+import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 
 import { registeredPrintingConditions } from './printingConditions.ts';
@@ -233,6 +233,31 @@ const newEntries = ({ options, condition, sameGts, profile }: NewEntriesInput): 
   return entries;
 };
 
+// ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so the descriptions kept from an intent of a PDF 2.0 file, which may be UTF-8, are re-encoded for the PDF 1.6 file PDF/X-4 writes, an indirect one in its own object.
+// One that cannot be read is left for the save to report, and one with no UTF-16BE form that reads the same is left as stored.
+const lowerKeptText = (document: LoadedDocument, internals: DocumentInternals, entries: PdfDictionaryEntries): void => {
+  for (const name of describing) {
+    const stored = entries.get(key(name));
+    let value: PdfObject | undefined;
+    try {
+      value = internals.objects.deref(stored);
+    } catch (error: unknown) {
+      if (!(error instanceof PdfwrightError)) {
+        throw error;
+      }
+    }
+    const bytes = value?.kind === 'string' ? textStringBeforePdf20(value.bytes) : undefined;
+    if (stored === undefined || value?.kind !== 'string' || bytes === undefined || bytes === value.bytes) {
+      continue;
+    }
+    if (stored.kind === 'reference') {
+      document.set(stored, pdfString(bytes, 'hex'));
+    } else {
+      entries.set(key(name), pdfString(bytes, 'hex'));
+    }
+  }
+};
+
 interface PlaceInput {
   readonly document: LoadedDocument;
   readonly prepared: Prepared;
@@ -248,6 +273,9 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
     existing.filter(intent => !intent.matches),
   );
   const entries = newEntries({ options, condition, sameGts, profile });
+  if (options.pdfx !== false) {
+    lowerKeptText(document, internals, entries);
+  }
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
   if (intentReference !== undefined) {
