@@ -1158,3 +1158,15 @@ describe('rendering intents of direct shadings whose names contain spaces', () =
     expect(escapedNameSamples('document')).toStrictEqual([perceptual, relative]);
   });
 });
+
+// More carriers than V8 accepts as the arguments of one call.
+const BROAD_CARRIERS = 150_000;
+
+describe('a page that reaches more carriers than a call takes arguments', () => {
+  it('converts the shading of a page whose Font category holds that many direct Type 3 fonts', { timeout: 120_000 }, () => {
+    const fonts = Array.from({ length: BROAD_CARRIERS }, (_, index) => `/T${String(index)}<</Subtype/Type3/Resources<<>>>>`).join('');
+    const document = carrierPdf(`/Resources<</Shading<</Sh1 ${SHADING}>>/Font<<${fonts}>>>>`, [], '/Sh1 sh');
+    expect(convertShadings(document, { sourceRgbProfile: source, outputProfile: destination }).shadings).toBe(1);
+    expectShading(document, at(document, 3, ['Resources', 'Shading', 'Sh1']));
+  });
+});
