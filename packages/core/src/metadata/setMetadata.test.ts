@@ -725,6 +725,7 @@ describe('setting document metadata', () => {
   it.each([
     ['a permissions dictionary', '/Perms<<>>'],
     ['signature flags that are not an integer', '/AcroForm<</SigFlags 2.5>>'],
+    ['negative signature flags', '/AcroForm<</SigFlags -1>>'],
   ])('refuses a document with %s unless revisions are kept', (_name, catalog) => {
     expect(() => setMetadata(load(catalog), INPUT)).toThrow(ValidationError);
     expect(() => setMetadata(load(catalog), INPUT)).toThrow(expect.objectContaining({ reason: 'signed-document' }));

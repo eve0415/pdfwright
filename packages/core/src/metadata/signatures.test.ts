@@ -58,6 +58,21 @@ describe('signature protection', () => {
     expect(protection(catalog)).toBe(expected);
   });
 
+  // ISO 32000-1:2008, 12.7.2: SigFlags "is an unsigned 32-bit integer", so a value outside 0 to 4294967295 is not a flag word, whatever bits its two's complement or binary form would set.
+  it.each([
+    ['-1, every bit of a two’s complement word', '/AcroForm<</SigFlags -1>>', 'unreadable-flags'],
+    ['-2, AppendOnly set in two’s complement', '/AcroForm<</SigFlags -2>>', 'unreadable-flags'],
+    ['-3, SignaturesExist set in two’s complement', '/AcroForm<</SigFlags -3>>', 'unreadable-flags'],
+    ['-4, neither flag set in two’s complement', '/AcroForm<</SigFlags -4>>', 'unreadable-flags'],
+    ['an integral negative real', '/AcroForm<</SigFlags -2.0>>', 'unreadable-flags'],
+    ['4294967295, every bit of the word', '/AcroForm<</SigFlags 4294967295>>', 'append-only'],
+    ['4294967296, one past the word', '/AcroForm<</SigFlags 4294967296>>', 'unreadable-flags'],
+    ['4294967297, past the word with bit 1 set', '/AcroForm<</SigFlags 4294967297>>', 'unreadable-flags'],
+    ['an integral real past the safe integers', '/AcroForm<</SigFlags 100000000000000000000.0>>', 'unreadable-flags'],
+  ])('reads SigFlags %s', (_name, catalog, expected) => {
+    expect(protection(catalog)).toBe(expected);
+  });
+
   it('finds a populated signature field without SigFlags', () => {
     const field = { number: 3, body: '<</FT/Sig/V<</Type/Sig/ByteRange[0 10 20 10]/Contents<00>>>>>' };
     expect(protection('/AcroForm<</Fields[3 0 R]>>', [field])).toBe('signatures-exist');
