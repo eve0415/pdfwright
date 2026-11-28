@@ -394,6 +394,19 @@ describe('colorant names and kinds', () => {
     },
   );
 
+  // The Process dictionary lists R, so the DeviceGray definition of R in the Colorants dictionary is ignored, and only the Separation space for R, with a DeviceCMYK alternate, defines it.
+  const DEFINES_R = `/N[/DeviceN[/R/Gold]/DeviceRGB ${TINT}<</Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</R ${separation('R', '/DeviceGray')}/Gold ${separation('Gold')}>>>>]`;
+
+  it.each([
+    ['alone', '', [['R process p=fill s= d=', []]]],
+    ['beside a Separation space for R', `/S ${separation('R')}`, [['R spot p=fill s= d=', ['DeviceCMYK']]]],
+  ])('ignores the Colorants entry of a component the Process dictionary of its NChannel space lists, the space painted %s', (_, spaces, expected) => {
+    const [page] = pagesOf([{ content: '/N cs 1 1 scn 0 0 1 1 re f', resources: `/ColorSpace<<${DEFINES_R}${spaces}>>` }]);
+    expect(
+      page?.colorants.filter(use => latin1Text(use.name) === 'R').map(use => [describeUse(use), use.alternates.map(alternate => alternate.family)]),
+    ).toStrictEqual(expected);
+  });
+
   it('gives a process component the kind process when no space uses its name as a spot', () => {
     expect(kindsOfR('/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`)).toStrictEqual(['process']);
   });
