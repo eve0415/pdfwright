@@ -3,6 +3,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { EncodingTable } from '../font/encoding/simpleEncodings.ts';
+import type { Descriptor } from '../font/fontDescriptor.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
@@ -18,7 +19,6 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { readDescriptor } from '../font/fontDescriptor.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { createPdfFunctionReader } from '../function/pdfFunction.ts';
@@ -66,6 +66,8 @@ interface ShadingUsage {
   /** The document's maxDecodedBytes, the most steps that reading again may take: a step is a byte of a stream read again, an entry of a CharProcs dictionary walked again, or an item of a Differences array walked again or held by a font stored directly in a Font category. */
   readonly maxRereads: number;
   rereads: number;
+  /** The objects that scans look up for text and pattern uses, by `referenceKey`, each read once for a conversion, because the parsed object cache parses an object too large for it again on each lookup. */
+  readonly objects: Map<string, PdfObject | undefined>;
 }
 
 const newUsage = (maxRereads: number, shaded: boolean): ShadingUsage => ({
@@ -80,7 +82,22 @@ const newUsage = (maxRereads: number, shaded: boolean): ShadingUsage => ({
   shapes: new Set(),
   maxRereads,
   rereads: 0,
+  objects: new Map(),
 });
+
+/** `value`, or the object it refers to, read once for each conversion. */
+const lookUp = (usage: ShadingUsage, internals: DocumentInternals, value: PdfDirectObject | undefined): PdfObject | undefined => {
+  if (value?.kind !== 'reference') {
+    return value;
+  }
+  const key = referenceKey(value);
+  if (usage.objects.has(key)) {
+    return usage.objects.get(key);
+  }
+  const object = internals.objects.deref(value);
+  usage.objects.set(key, object);
+  return object;
+};
 
 // A stream is scanned once for every scan key that reaches it, which the document's resources bound, but one stream can sit behind many keys, so every read after the first is charged and the reads of one conversion stay within maxDecodedBytes steps beyond reading each stream once.
 const step = (usage: ShadingUsage, steps: number): void => {
@@ -109,7 +126,7 @@ const readStream = (usage: ShadingUsage, internals: DocumentInternals, reference
 
 /** The content of glyph procedure `glyph` when it starts with d0, or undefined. */
 const glyphContent = (usage: ShadingUsage, internals: DocumentInternals, glyph: PdfDirectObject | undefined): Uint8Array | undefined => {
-  const procedure = glyph?.kind !== 'reference' || usage.shapes.has(glyph.objectNumber) ? undefined : internals.objects.deref(glyph);
+  const procedure = glyph?.kind !== 'reference' || usage.shapes.has(glyph.objectNumber) ? undefined : lookUp(usage, internals, glyph);
   if (glyph?.kind !== 'reference' || procedure?.kind !== 'stream') {
     return undefined;
   }
@@ -248,23 +265,23 @@ const queuePatterns = (stream: UsageStream, names: ReadonlyArray<Uint8Array>): v
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const category = usage.shaded ? internals.objects.deref(context.resources.get(PATTERN)) : undefined;
+  const category = usage.shaded ? lookUp(usage, internals, context.resources.get(PATTERN)) : undefined;
   if (category?.kind !== 'dictionary') {
     return;
   }
   for (const name of names) {
     const reference = category.entries.get(name);
-    const pattern = reference?.kind === 'reference' ? internals.objects.deref(reference) : undefined;
+    const pattern = reference?.kind === 'reference' ? lookUp(usage, internals, reference) : undefined;
     // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) specifies its colours in its content stream.
     if (
       reference?.kind !== 'reference' ||
       pattern?.kind !== 'stream' ||
-      !integerIs(internals.objects.deref(pattern.dictionary.get(PATTERN_TYPE)), 1) ||
-      !integerIs(internals.objects.deref(pattern.dictionary.get(PAINT_TYPE)), 1)
+      !integerIs(lookUp(usage, internals, pattern.dictionary.get(PATTERN_TYPE)), 1) ||
+      !integerIs(lookUp(usage, internals, pattern.dictionary.get(PAINT_TYPE)), 1)
     ) {
       continue;
     }
-    const own = internals.objects.deref(pattern.dictionary.get(RESOURCES));
+    const own = lookUp(usage, internals, pattern.dictionary.get(RESOURCES));
     const resources = own?.kind === 'dictionary' ? own.entries : context.resources;
     const patternScope = own?.kind === 'dictionary' ? referenceKey(reference) : stream.resourceScope;
     const key = [
@@ -316,14 +333,15 @@ const shownType3 = (stream: UsageStream, font: TextFont): ShownType3 | undefined
   }
   const holder = fontHolderOf(stream, font);
   const categoryValue = font.kind === 'resource' ? font.resources.get(FONT) : undefined;
-  const category = internals.objects.deref(categoryValue);
+  const { usage } = stream;
+  const category = lookUp(usage, internals, categoryValue);
   let value: PdfDirectObject | undefined = font.kind === 'state' ? font.font : undefined;
   if (font.kind === 'resource' && category?.kind === 'dictionary') {
     value = category.entries.get(font.name);
   }
-  const object = internals.objects.deref(value);
+  const object = lookUp(usage, internals, value);
   const entries = object?.kind === 'dictionary' ? object.entries : undefined;
-  const subtype = internals.objects.deref(entries?.get(SUBTYPE));
+  const subtype = lookUp(usage, internals, entries?.get(SUBTYPE));
   if (value === undefined || entries === undefined || subtype?.kind !== 'name' || !sameBytes(subtype.bytes, TYPE3)) {
     return undefined;
   }
@@ -347,6 +365,10 @@ const shownType3 = (stream: UsageStream, font: TextFont): ShownType3 | undefined
 
 const ENCODING = pdfName('Encoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
+const BASE_ENCODING = pdfName('BaseEncoding').bytes;
+// ISO 32000-1:2008, 9.6.6.3: a Type 3 font's glyph names come from its Encoding alone, so its font descriptor is not read for them.
+const NO_DESCRIPTOR = { dictionary: undefined, symbolic: false, nonsymbolic: false, missingWidth: 0 } as const satisfies Descriptor;
+const NULL = { kind: 'null' } as const satisfies PdfDirectObject;
 
 /**
  * The glyph names of a Type 3 font by character code, read once per font identity.
@@ -363,9 +385,9 @@ const glyphNamesOf = (stream: UsageStream, font: ShownType3): EncodingTable => {
     return known;
   }
   const encodingValue = font.entries.get(ENCODING);
-  const encoding = internals.objects.deref(encodingValue);
+  const encoding = lookUp(usage, internals, encodingValue);
   const differencesValue = encoding?.kind === 'dictionary' ? encoding.entries.get(DIFFERENCES) : undefined;
-  const differences = internals.objects.deref(differencesValue);
+  const differences = lookUp(usage, internals, differencesValue);
   if (differences?.kind === 'array') {
     const items = differences.items.length;
     if (differencesValue?.kind === 'reference') {
@@ -376,7 +398,25 @@ const glyphNamesOf = (stream: UsageStream, font: ShownType3): EncodingTable => {
       step(usage, items);
     }
   }
-  const { names } = simpleGlyphNames({ source: internals, font: font.entries, subtype: 'Type3', descriptor: readDescriptor(internals, font.entries) });
+  // The Encoding is handed over with the parts the scan looked up in place of their references, so that reading it looks nothing up again.
+  let read: PdfDirectObject | undefined = encoding?.kind === 'name' ? encoding : undefined;
+  if (encoding?.kind === 'dictionary') {
+    const entries = new PdfDictionaryEntries();
+    const base = lookUp(usage, internals, encoding.entries.get(BASE_ENCODING));
+    if (base?.kind === 'name') {
+      entries.set(BASE_ENCODING, base);
+    }
+    if (differences?.kind === 'array') {
+      const items = differences.items.map(item => {
+        const value = lookUp(usage, internals, item);
+        return value?.kind === 'integer' || value?.kind === 'name' ? value : NULL;
+      });
+      entries.set(DIFFERENCES, pdfArray(items));
+    }
+    read = { kind: 'dictionary', entries };
+  }
+  const shown = new PdfDictionaryEntries(read === undefined ? [] : [[ENCODING, read]]);
+  const { names } = simpleGlyphNames({ source: internals, font: shown, subtype: 'Type3', descriptor: NO_DESCRIPTOR });
   usage.glyphNames.set(font.identity, names);
   return names;
 };
@@ -390,11 +430,11 @@ const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void =>
   }
   for (const use of usage.shaded ? uses : []) {
     const font = shownType3(stream, use.font);
-    const glyphs = font === undefined ? undefined : internals.objects.deref(font.entries.get(CHAR_PROCS));
+    const glyphs = font === undefined ? undefined : lookUp(usage, internals, font.entries.get(CHAR_PROCS));
     if (font === undefined || glyphs?.kind !== 'dictionary') {
       continue;
     }
-    const own = internals.objects.deref(font.entries.get(RESOURCES));
+    const own = lookUp(usage, internals, font.entries.get(RESOURCES));
     const resources = own?.kind === 'dictionary' ? own.entries : page.resources;
     const scope = own?.kind === 'dictionary' ? font.carrier : page.scope;
     const startUnknown = stream.startUnknown && use.inherited;
