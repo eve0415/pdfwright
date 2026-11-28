@@ -74,7 +74,7 @@ export type DifferenceArea = 'pages' | 'boxes' | 'content' | 'resources' | 'font
 
 /** Selects comparison areas with `include`; all areas are compared by default and object numbers are ignored under ISO 32000-1:2008, 7.3.10. */
 export interface CompareOptions {
-  /** The areas to compare; all by default. */
+  /** The areas to compare; all by default. A page's Resources is read, and reported as `undecodable` when it cannot be parsed, only for `resources`, `fonts`, `pieceInfo` and `lastModified`, the areas that use it. */
   readonly include?: ReadonlyArray<DifferenceArea>;
 }
 

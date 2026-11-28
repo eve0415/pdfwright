@@ -42,6 +42,8 @@ const AREAS: ReadonlyArray<DifferenceArea> = [
   'documentAttributes',
 ];
 const BOXES: ReadonlyArray<BoxName> = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'];
+// The areas that read the page's resources: the resources themselves, the fonts they reach, and the forms whose PieceInfo and LastModified are compared.
+const RESOURCE_AREAS: ReadonlyArray<DifferenceArea> = ['resources', 'fonts', 'pieceInfo', 'lastModified'];
 const RESOURCES = pdfName('Resources').bytes;
 const INHERITABLE = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
 
@@ -205,7 +207,10 @@ class Comparison {
     if (include.has('content')) {
       comparePageContent(page, { ...sides, pageA: entryA, pageB: entryB }, differences);
     }
-    const resources = [this.pageResources('a', page, entryA), this.pageResources('b', page, entryB)] as const;
+    // Only the areas that use the page's resources read them, so a Resources that cannot be parsed is reported only where it was needed.
+    const resources = RESOURCE_AREAS.some(area => include.has(area))
+      ? ([this.pageResources('a', page, entryA), this.pageResources('b', page, entryB)] as const)
+      : ([undefined, undefined] as const);
     if (include.has('resources')) {
       this.resources(page, resources);
     }
