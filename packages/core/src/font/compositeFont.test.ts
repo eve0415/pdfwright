@@ -39,12 +39,22 @@ describe('CIDFont metrics', () => {
     expect([1, 2, 3, 10, 20, 30].map(cid => widths(cid))).toStrictEqual([500, 1, 1, 700, 1, 1]);
   });
 
-  it('ends the reading of W at a starting CID that is not a non-negative integer', () => {
-    const negative = cidWidths(...cidFont('<</W[1[500] -1[600] 10[700]]/DW 1>>'));
-    const fractional = cidWidths(...cidFont('<</W[1[500] 2.5[600] 10[700]]/DW 1>>'));
-    expect([negative, fractional].map(widths => [1, 2, 10].map(cid => widths(cid)))).toStrictEqual([
+  it('reads a starting CID given as a real with an integer value, and ends the reading of W at one whose value is negative or fractional', () => {
+    // 9.7.4.3: "c shall be an integer"; 7.3.3 makes 2.0 a real object, which is read here by its value.
+    const starts = ['2.0', '-1', '2.5'].map(start => cidWidths(...cidFont(`<</W[1[500] ${start}[600] 10[700]]/DW 1>>`)));
+    expect(starts.map(widths => [1, 2, 10].map(cid => widths(cid)))).toStrictEqual([
+      [500, 600, 700],
       [500, 1, 1],
       [500, 1, 1],
+    ]);
+  });
+
+  it('reads a range whose ends are reals with integer values, and ends the reading of W at a range whose last CID is fractional or below its first', () => {
+    const ranges = ['10.0 12.0', '10 12.5', '12 10'].map(range => cidWidths(...cidFont(`<</W[1[500] ${range} 700 20[800]]/DW 1>>`)));
+    expect(ranges.map(widths => [1, 10, 12, 20].map(cid => widths(cid)))).toStrictEqual([
+      [500, 700, 700, 800],
+      [500, 1, 1, 1],
+      [500, 1, 1, 1],
     ]);
   });
 
