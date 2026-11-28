@@ -208,8 +208,7 @@ const recordShadingUses = (
 
 interface UsageStream {
   readonly context: ShadingContext;
-  readonly scope: string;
-  /** Which resource dictionary the content's names resolve in: the scope of the page, carrier or form whose own Resources `context.resources` is. */
+  /** Which resource dictionary the content's names resolve in: the scope of the page, carrier or form whose own Resources `context.resources` is, under which a direct shading the content paints is recorded. */
   readonly resourceScope: string;
   readonly bytes: Uint8Array;
   readonly usage: ShadingUsage;
@@ -284,7 +283,6 @@ const queuePatterns = (stream: UsageStream, names: ReadonlyArray<Uint8Array>): v
     const data = readStream(usage, internals, reference, pattern, 'tiling pattern content');
     usage.pending.push({
       context: { document: context.document, resources, options: context.options },
-      scope: patternScope,
       resourceScope: patternScope,
       bytes: data,
       initialState: stream.initialState,
@@ -380,7 +378,6 @@ const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void =>
       }
       usage.pending.push({
         context: { document: context.document, resources, options: context.options },
-        scope,
         resourceScope: scope,
         bytes: data,
         initialState: use.entry,
@@ -396,7 +393,7 @@ const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void =>
 };
 
 const scanUsageStream = (stream: UsageStream): void => {
-  const { context, scope, resourceScope, bytes, usage, initialState, startUnknown } = stream;
+  const { context, resourceScope, bytes, usage, initialState, startUnknown } = stream;
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -414,7 +411,8 @@ const scanUsageStream = (stream: UsageStream): void => {
       'a Type 3 glyph that names page resources and paints shadings, patterns, forms or text is shown from content with resources of its own',
     );
   }
-  recordShadingUses({ context, scope, uses: shadingUses, startUnknown }, usage);
+  // A direct shading belongs to the resource dictionary the content's names resolve in, which for a form without Resources is not the form's own.
+  recordShadingUses({ context, scope: resourceScope, uses: shadingUses, startUnknown }, usage);
   queuePatterns(stream, patternUses);
   queueGlyphs(stream, textUses);
   const category = internals.objects.deref(context.resources.get(XOBJECT));
@@ -455,7 +453,6 @@ const scanUsageStream = (stream: UsageStream): void => {
     try {
       scanUsageStream({
         context: { document: context.document, resources, options: context.options },
-        scope: referenceKey(reference),
         resourceScope: formScope,
         bytes: data,
         initialState: use.entry,
@@ -553,7 +550,6 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
     }
     scanPainted({
       context: { document, resources: page.resources, options },
-      scope: page.scope,
       resourceScope: page.scope,
       bytes: combineContentStreams(content.streams),
       usage,
@@ -571,7 +567,6 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
     for (const bytes of carrierStreams(usage, internals, carrier, seenCarriers)) {
       scanPainted({
         context: { document, resources: carrier.resources, options },
-        scope: carrier.key,
         resourceScope: carrier.key,
         bytes,
         usage,
