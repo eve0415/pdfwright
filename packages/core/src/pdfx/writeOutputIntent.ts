@@ -24,7 +24,7 @@ import { registeredPrintingConditions } from './printingConditions.ts';
 export interface OutputIntentOptions {
   /** Output-class CMYK ICC profile embedded in the intent. */
   readonly outputProfile: Uint8Array;
-  /** Identifier of the intended printing condition. */
+  /** Identifier of the intended printing condition, looked up in the registry as it reads once its language escapes are removed. */
   readonly outputConditionIdentifier: string;
   /** Description required for an unregistered condition, where one that reads as empty once its language escapes are removed is refused as an absent one is. */
   readonly info?: string;
