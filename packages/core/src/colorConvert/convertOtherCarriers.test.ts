@@ -1,7 +1,7 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
@@ -195,4 +195,63 @@ describe('Type 3 glyphs whose conversion needs a generated resource', () => {
       expect(streamText(document, 6)).not.toBe(plain);
     },
   );
+});
+
+/** A document of `count` pages, each with `page` appended to its dictionary; page `index` is object 100 + 2 × index and its content object 101 + 2 × index. */
+const repeatedPagesPdf = (count: number, page: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          {
+            number: 2,
+            body: `<</Type/Pages/Kids[${Array.from({ length: count }, (_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]/Count ${String(count)}>>`,
+          },
+          ...Array.from({ length: count }, (_, index) => [
+            { number: 100 + 2 * index, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents ${String(101 + 2 * index)} 0 R${page}>>` },
+            { number: 101 + 2 * index, body: streamBody('', '0 0 1 1 re f') },
+          ]).flat(),
+          ...objects,
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
+/** Pages whose resources define the CS1 that glyph 6 names alike, as colour space object 20, without sharing one dictionary that holds it. */
+const alikePages = [
+  {
+    shape: 'every page names one Resources holding a direct font with direct Resources',
+    page: '/Resources 7 0 R',
+    objects: [{ number: 7, body: `<</Font<</F ${type3(6, '/Resources<</ColorSpace<</CS1 20 0 R>>>>')}>>>>` }],
+  },
+  {
+    shape: 'every page has direct Resources and the font has none',
+    page: '/Resources<</ColorSpace<</CS1 20 0 R>>/Font<</F 5 0 R>>>>',
+    objects: [{ number: 5, body: type3(6, '') }],
+  },
+  {
+    shape: 'every page holds its own direct copy of a font with direct Resources',
+    page: `/Resources<</Font<</F ${type3(6, '/Resources<</ColorSpace<</CS1 20 0 R>>>>')}>>>>`,
+    objects: [],
+  },
+] as const;
+
+describe('a Type 3 glyph that pages define alike', () => {
+  it.each(alikePages)('reads its colour space as often for 6 pages as for 3 when $shape', ({ page, objects }) => {
+    const colourSpaceReads = (count: number): number => {
+      const document = repeatedPagesPdf(count, page, [...objects, NAMED_GLYPH, { number: 20, body: CAL_RGB }]);
+      const internals = internalsOf(document);
+      if (internals === undefined) {
+        throw new Error('document internals are missing');
+      }
+      const resolve = vi.spyOn(internals.objects, 'resolve');
+      expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
+      expect(streamText(document, 6)).toBe(ownSpaceGlyph(CAL_RGB));
+      return resolve.mock.calls.filter(([number]) => number === 20).length;
+    };
+    expect(colourSpaceReads(6)).toBe(colourSpaceReads(3));
+  });
 });
