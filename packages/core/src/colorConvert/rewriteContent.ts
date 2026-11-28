@@ -73,7 +73,7 @@ export type TextFont =
   | { readonly kind: 'resource'; readonly name: Uint8Array; readonly resources: PdfDictionaryEntries }
   | { readonly kind: 'state'; readonly font: PdfDirectObject };
 
-/** Text-showing operators that show glyphs of a selected font, with the graphics state they start in; consecutive operators with the same font and intent are recorded as one use. */
+/** Text-showing operators that show glyphs of a selected font, with the graphics state they start in; consecutive operators with the font that one Tf or graphics state selected and the same intent are recorded as one use, and a font selected again is a use of its own, because conversion gives each holder that shares one Resources dictionary its own copy of the fonts in it. */
 export interface TextUse {
   readonly font: TextFont;
   readonly entry: ColorEntryState;
@@ -399,25 +399,6 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
   }
 };
 
-const sameFont = (left: TextFont, right: TextFont): boolean => {
-  if (left.kind === 'resource') {
-    return (
-      right.kind === 'resource' &&
-      left.resources === right.resources &&
-      left.name.length === right.name.length &&
-      left.name.every((byte, index) => byte === right.name[index])
-    );
-  }
-  return (
-    right.kind === 'state' &&
-    (left.font === right.font ||
-      (left.font.kind === 'reference' &&
-        right.font.kind === 'reference' &&
-        left.font.objectNumber === right.font.objectNumber &&
-        left.font.generation === right.font.generation))
-  );
-};
-
 const markCodes = (codes: Uint8Array, operand: ContentOperand | undefined): void => {
   if (operand?.kind === 'string') {
     for (const code of operand.bytes) {
@@ -438,7 +419,7 @@ const recordText = (context: RewriteContext, operation: SpannedContentOperation)
   }
   const last = context.textUses.at(-1);
   const use =
-    last !== undefined && sameFont(last.font, font) && last.entry.intent === intent && last.inherited === context.intentInherited
+    last !== undefined && last.font === font && last.entry.intent === intent && last.inherited === context.intentInherited
       ? last
       : { font, entry: context.state, codes: new Uint8Array(32), inherited: context.intentInherited };
   if (use !== last) {
