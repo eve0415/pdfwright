@@ -149,3 +149,50 @@ describe('a Type 3 glyph that two fonts share', () => {
     expect(streamText(document, 6)).toBe(ownSpaceGlyph('/DeviceRGB'));
   });
 });
+
+// 64 by 64 RGB samples convert to 16,384 CMYK bytes, more than an image the pass keeps inline.
+const LARGE_INLINE_IMAGE = `BI /W 64 /H 64 /CS /RGB /BPC 8 ID\n${'A'.repeat(64 * 64 * 3)}\nEI`;
+
+/** Glyph contents whose conversion needs a resource the converter generates, with the reason it is refused, and the same content without that need. */
+const generatedResources = [
+  {
+    needs: 'overprint states',
+    glyph: '1000 0 d0 /OP gs 1 0 0 rg 0 0 5 5 re f',
+    plain: '1000 0 d0 1 0 0 rg 0 0 5 5 re f',
+    reason: 'overprint-mode-change',
+  },
+  {
+    needs: 'an image XObject',
+    glyph: `1000 0 d0 ${LARGE_INLINE_IMAGE}`,
+    plain: '1000 0 d0 BI /W 1 /H 1 /CS /RGB /BPC 8 ID\nAAA\nEI',
+    reason: 'color-operator',
+  },
+] as const;
+
+const generatedPdf = (select: string, objects: ReadonlyArray<TestObject>, glyph: string): LoadedDocument =>
+  carrierPdf(`/Resources<<${select}>>`, [
+    ...objects,
+    { number: 5, body: type3(6, '/Resources<</ExtGState<</OP<</OP true/op true/OPM 1>>>>>>') },
+    { number: 6, body: streamBody('', glyph) },
+  ]);
+
+describe('Type 3 glyphs whose conversion needs a generated resource', () => {
+  // ISO 32000-1:2008, Table 112: glyph descriptions look names up in the font's Resources, or the page's when it has none, so a resource the converter adds to the glyph stream itself names nothing.
+  it.each(routes.flatMap(route => generatedResources.map(item => ({ ...route, ...item }))))(
+    'refuses a glyph that needs $needs, selected through $route, before writing it',
+    ({ select, objects, glyph, reason }) => {
+      const document = generatedPdf(select, objects, glyph);
+      expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: ValidationError, reason }));
+      expect(streamText(document, 6)).toBe(glyph);
+    },
+  );
+
+  it.each(routes.flatMap(route => generatedResources.map(item => ({ ...route, ...item }))))(
+    'converts the same glyph without $needs, selected through $route',
+    ({ select, objects, plain }) => {
+      const document = generatedPdf(select, objects, plain);
+      expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
+      expect(streamText(document, 6)).not.toBe(plain);
+    },
+  );
+});
