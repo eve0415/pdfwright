@@ -10,6 +10,7 @@ import { createColorTransform } from '../color/createColorTransform.ts';
 import { readContent } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
@@ -48,13 +49,11 @@ interface AnnotationPlan {
   readonly discarded: ReadonlyArray<PdfReference>;
 }
 
-/** A glyph's converted content, the decoded length of its source, the names its content holds, its `resourcesText` for the categories that indirect objects hold, by their keys, and the `resourcesText` of each resource dictionary it has been converted with. */
+/** The names a glyph's content holds, its `resourcesText` for the categories that indirect objects hold, by their keys, and the `resourcesText` of the resource dictionary it was converted with. */
 interface GlyphResult {
-  readonly bytes: Uint8Array;
-  readonly length: number;
   readonly names: ReadonlyArray<Uint8Array>;
   readonly texts: Map<string, string | undefined>;
-  readonly converted: Set<string>;
+  readonly converted: string | undefined;
 }
 
 interface Scan {
@@ -69,8 +68,6 @@ interface Scan {
   readonly valueNumbers: Map<string, number>;
   readonly numberedValues: WeakMap<PdfDirectObject, number>;
   readonly annotations: Array<AnnotationPlan>;
-  /** Steps that converting glyphs again has taken, a step for each byte of a glyph converted after its first conversion. */
-  reconverted: number;
 }
 
 const RESOURCES = pdfName('Resources').bytes;
@@ -108,8 +105,6 @@ const numberOf = (value: PdfDirectObject): number => {
 };
 
 const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
-
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
@@ -281,7 +276,7 @@ const resourcesText = (scan: Scan, glyph: Omit<GlyphResult, 'converted'>, resour
   return spaces === undefined ? undefined : `${spaces}|${states ?? ''}`;
 };
 
-/** Plans the conversion of one content stream with `resources`. A glyph is converted again with each resource dictionary whose `resourcesText` it has not been converted with, because each font that shares a glyph, and each page whose resources a font without Resources reads, can name different resources; the texts are kept in a set, so each lookup costs the size of what the glyph names. Each conversion of a glyph after its first costs a step for each byte of the glyph, and more than maxDecodedBytes such steps throw ResourceLimitError, so the work of converting glyphs again stays within that of converting maxDecodedBytes of content once. */
+/** Plans the conversion of one content stream with `resources`. A glyph is converted once, with the first resource dictionary that uses it, because one glyph stream holds one conversion; every other font that shares it, and every other page whose resources a font without Resources reads, must have the same `resourcesText` for it, or the glyph is refused before anything is written. */
 const planStream = (scan: Scan, input: { reference: PdfReference; resources: PdfDictionaryEntries; kind: StreamPlan['kind'] }): void => {
   const { reference, resources, kind } = input;
   const earlier = kind === 'glyph' ? scan.glyphs.get(reference.objectNumber) : undefined;
@@ -294,17 +289,13 @@ const planStream = (scan: Scan, input: { reference: PdfReference; resources: Pdf
   }
   const own = scan.internals.objects.deref(stream.dictionary.get(RESOURCES));
   const effective = own?.kind === 'dictionary' ? own.entries : resources;
-  const text = earlier === undefined ? undefined : resourcesText(scan, earlier, effective);
-  if (text !== undefined && earlier?.converted.has(text) === true) {
-    return;
-  }
   if (earlier !== undefined) {
-    scan.reconverted += earlier.length;
-    if (scan.reconverted > scan.internals.maxDecodedBytes) {
-      throw new ResourceLimitError(
-        `converting Type 3 glyphs again for other resources takes more than maxDecodedBytes (${String(scan.internals.maxDecodedBytes)}) steps`,
-      );
+    // Converting the glyph again to compare the result would resolve its colour spaces again for each font or page, so resources that may convert it differently are refused instead.
+    const text = resourcesText(scan, earlier, effective);
+    if (text === undefined || text !== earlier.converted) {
+      throw new UnsupportedFeatureError('a Type 3 glyph is shared by fonts or pages whose resources hold different values for the names it reads');
     }
+    return;
   }
   const bytes = decodedData(scan.internals, stream);
   if (typeof bytes === 'string') {
@@ -323,20 +314,9 @@ const planStream = (scan: Scan, input: { reference: PdfReference; resources: Pdf
   if (kind === 'glyph' && rewritten.newInlineImages.length > 0) {
     throw new ValidationError('a converted Type 3 glyph would need an image XObject that its font cannot name', 'color-operator');
   }
-  // One glyph stream can be written only once, so resources that convert it differently are refused before anything is written.
-  if (earlier !== undefined) {
-    if (!sameBytes(earlier.bytes, rewritten.bytes)) {
-      throw new ValidationError('a Type 3 glyph converts differently with the resources of each font or page that uses it', 'color-operator');
-    }
-    if (text !== undefined) {
-      earlier.converted.add(text);
-    }
-    return;
-  }
   if (kind === 'glyph') {
-    const glyph = { bytes: rewritten.bytes, length: bytes.length, names: contentNames(scan, bytes), texts: new Map<string, string | undefined>() };
-    const first = resourcesText(scan, glyph, effective);
-    scan.glyphs.set(reference.objectNumber, { ...glyph, converted: new Set(first === undefined ? [] : [first]) });
+    const glyph = { names: contentNames(scan, bytes), texts: new Map<string, string | undefined>() };
+    scan.glyphs.set(reference.objectNumber, { ...glyph, converted: resourcesText(scan, glyph, effective) });
   }
   if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
     return;
@@ -559,9 +539,9 @@ const apply = (scan: Scan): OtherCarrierReport => {
 
 /**
  * Converts colours in annotation appearances and arrays, coloured tiling patterns, and the d0 glyphs of Type 3 fonts in Font resources or selected by a graphics state.
- * A glyph is read with its font's Resources, or with the page's when the font has none.
- * Throws ValidationError `color-operator` before writing anything when the resources of the fonts or pages that use a glyph convert it differently, or when a converted glyph would need an image XObject, and `overprint-mode-change` when it would need overprint states.
- * A glyph that fonts or pages share is converted again for each resource dictionary whose entries for the names it reads differ, references compared by the object they name; each conversion after its first costs a step per byte of the glyph, and more than the document's maxDecodedBytes steps throw ResourceLimitError before anything is written.
+ * A glyph is read with its font's Resources, or with the page's when the font has none, and is converted once.
+ * Throws ValidationError `color-operator` before writing anything when a converted glyph would need an image XObject, and `overprint-mode-change` when it would need overprint states.
+ * Throws UnsupportedFeatureError before writing anything when the fonts or pages that share a glyph use resource dictionaries whose entries for the names it reads differ, references compared by the object they name rather than by its content.
  */
 export const convertOtherCarriers = (document: LoadedDocument, options: RewriteColorOptions): OtherCarrierReport => {
   checkConversionRefusals(document, options.outputProfile);
@@ -579,7 +559,6 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
     valueNumbers: new Map(),
     numberedValues: new WeakMap(),
     annotations: [],
-    reconverted: 0,
   };
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
