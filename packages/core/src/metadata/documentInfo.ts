@@ -2,12 +2,13 @@ import type { PdfDate } from '../date/pdfDate.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 
 import { pdfDateObject } from '../date/pdfDate.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pdfDocEncodingUnicode } from '../font/encoding/simpleEncodings.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfString } from '../object/pdfObject.ts';
 
-/** Optional trailer Info values for title, creators, dates, and Trapped; absent keys and empty strings are omitted (ISO 32000-1:2008, 14.3.3), text follows 7.9.2.2, and Trapped is a name from Table 317. */
+/** Optional trailer Info values for title, creators, dates, and Trapped; absent keys and empty strings are omitted (ISO 32000-1:2008, 14.3.3), text follows 7.9.2.2 and may not hold U+001B (InvalidArgumentError), and Trapped is a name from Table 317. */
 export interface DocumentInfo {
   title?: string;
   author?: string;
@@ -24,8 +25,18 @@ export interface DocumentInfo {
 // ISO 32000-1:2008, Annex D, Table D.2 maps these codes to the same Unicode code points; it marks the other C0 codes and 0x7F undefined and maps 0x18-0x1F to spacing accents.
 const selfMapped = (code: number): boolean => (code >= 0x20 && code <= 0x7e) || code === 0x09 || code === 0x0a || code === 0x0d;
 
+const ESCAPE = 0x1b;
+
+/** Throws InvalidArgumentError for text holding U+001B, which no text string can hold: in UTF-16BE it opens a language escape (ISO 32000-1:2008, 7.9.2.2), and PDFDocEncoding maps the byte 27 to dotaccent (Annex D, Table D.2). */
+export const refuseEscapeCharacter = (value: string): void => {
+  if (value.includes('\u001B')) {
+    throw new InvalidArgumentError('text contains U+001B, which a text string reads as the start of a language escape');
+  }
+};
+
 // ISO 32000-1:2008, 7.9.2.2 encodes text strings as PDFDocEncoding or UTF-16BE with a FE FF byte-order marker.
 export const pdfTextString = (value: string): PdfDirectObject => {
+  refuseEscapeCharacter(value);
   const units: Array<number> = [];
   let ascii = true;
   for (let index = 0; index < value.length; index++) {
@@ -106,7 +117,6 @@ export type InfoValue =
   | { readonly kind: 'name'; readonly name: string }
   | { readonly kind: 'other'; readonly type: PdfObject['kind'] };
 
-const ESCAPE = 0x1b;
 const isAsciiLetter = (byte: number | undefined): boolean => byte !== undefined && ((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a));
 
 // ISO 32000-1:2008, 7.9.2.2: an escape is U+001B, "A 2- byte ISO 639 language code", "(Optional) A 2-byte ISO 3166 country code" and U+001B again, the codes as ASCII bytes.
