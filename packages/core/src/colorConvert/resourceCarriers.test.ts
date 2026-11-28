@@ -965,19 +965,60 @@ describe('rendering intents of direct shadings in a Type 3 font that an appearan
   });
 });
 
+/** Two pages that share indirect Resources 200, which holds a direct Pattern category of three tiling patterns, named by each page or inherited from their page tree node. */
+const sharedPageResources = [
+  {
+    shape: 'each page names it',
+    document: () =>
+      pagesPdf(
+        [
+          { page: '/Resources 200 0 R', content: '' },
+          { page: '/Resources 200 0 R', content: '' },
+        ],
+        [...EMPTY_PATTERNS, { number: 200, body: '<</Pattern<</P1 5 0 R/P2 6 0 R/P3 7 0 R>>>>' }],
+      ),
+  },
+  {
+    shape: 'the pages inherit it from their page tree node',
+    // ISO 32000-1:2008, 7.7.3.4: a page without Resources inherits the value of an ancestor node in the page tree.
+    document: () =>
+      loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[20 0 R 22 0 R]/Count 2/Resources 200 0 R>>' },
+              { number: 20, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 21 0 R>>' },
+              { number: 21, body: streamBody('', '') },
+              { number: 22, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 23 0 R>>' },
+              { number: 23, body: streamBody('', '') },
+              ...EMPTY_PATTERNS,
+              { number: 200, body: '<</Pattern<</P1 5 0 R/P2 6 0 R/P3 7 0 R>>>>' },
+            ],
+            trailer: '/Root 1 0 R',
+          },
+        ]).bytes,
+      ),
+  },
+];
+
 describe('pages that share an indirect Resources dictionary', () => {
-  it('takes no steps for the entries a later page shares with an earlier one', () => {
-    const shared = '/Resources 200 0 R';
-    const document = pagesPdf(
-      [
-        { page: shared, content: '' },
-        { page: shared, content: '' },
-      ],
-      [...EMPTY_PATTERNS, { number: 200, body: '<</Pattern<</P1 5 0 R/P2 6 0 R/P3 7 0 R>>>>' }],
-    );
+  it.each(sharedPageResources)('takes no steps for the entries a later page shares with an earlier one when $shape', ({ document }) => {
+    const shared = document();
     const seen = carrierSeen(3);
-    expect([walkPage(document, 0, seen), walkPage(document, 1, seen)].map(listed => listed.length)).toStrictEqual([3, 0]);
+    expect([walkPage(shared, 0, seen), walkPage(shared, 1, seen)].map(listed => listed.length)).toStrictEqual([3, 0]);
     expect(seen.steps).toBe(3);
+  });
+
+  it.each(sharedPageResources)('refuses the walks one step past the limit when $shape', ({ document }) => {
+    const shared = document();
+    const walkBoth = (): ReadonlyArray<ResourceCarrier> => {
+      const seen = carrierSeen(2);
+      return [...walkPage(shared, 0, seen), ...walkPage(shared, 1, seen)];
+    };
+    expect(walkBoth).toThrow(ResourceLimitError);
+    expect(walkBoth).toThrow(/more than 2 steps/u);
   });
 });
 
