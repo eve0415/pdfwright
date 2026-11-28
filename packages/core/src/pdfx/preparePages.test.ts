@@ -948,6 +948,18 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(single(resources, streamBody('', content), objects, '', { generationMismatch: 'null' }))).toStrictEqual([]);
   });
 
+  it('reads a Font resource dictionary that names another generation only when Tf selects a font from it', () => {
+    const page = (content: string) =>
+      single('<</Font 8 1 R/ExtGState<</GS 7 0 R>>>>', streamBody('', content), [
+        { number: 7, body: '<</ca 0.5>>' },
+        { number: 8, body: '<</T 5 0 R>>' },
+      ]);
+    expect(addedGroups(page('/GS gs 0 0 1 1 re f'))).toStrictEqual([0]);
+    const prepare = () => preparePdfX4Pages(page('BT /T 12 Tf ET /GS gs 0 0 1 1 re f'));
+    expect(prepare).toThrow(GenerationMismatchError);
+    expect(prepare).toThrow(/reference 8 1 R/u);
+  });
+
   it('reads a shared glyph procedure with the Resources of a font after another font whose Resources reference names another generation of them', () => {
     // A's Resources reference names no object, so A's glyph uses the page's opaque GS; B's Resources, object 8, name GS for a transparent state.
     const document = single(
