@@ -684,7 +684,7 @@ describe('rendering intents of shadings that Type 3 glyphs paint', () => {
 });
 
 /** A document with one page per entry; page `index` is object 20 + 2 × index and its content object 21 + 2 × index. */
-const pagesPdf = (pages: ReadonlyArray<{ page: string; content: string }>, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+const pagesPdf = (pages: ReadonlyArray<{ page: string; content: string }>, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}): LoadedDocument =>
   loadDocument(
     buildPdf([
       {
@@ -701,6 +701,7 @@ const pagesPdf = (pages: ReadonlyArray<{ page: string; content: string }>, objec
         trailer: '/Root 1 0 R',
       },
     ]).bytes,
+    options,
   );
 
 const FORM = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]';
@@ -1815,6 +1816,47 @@ describe('the limit on reading content again for shading scans', () => {
     expect(sharedCharProcsWalks(SHARED_GLYPHS).shadings).toBe(0);
     expect(() => sharedCharProcsWalks(SHARED_GLYPHS - 1)).toThrow(ResourceLimitError);
     expect(() => sharedCharProcsWalks(SHARED_GLYPHS - 1)).toThrow(rereadLimit(SHARED_GLYPHS - 1));
+  });
+});
+
+const FOUR_INTENTS = ['Perceptual', 'Saturation', 'AbsoluteColorimetric', 'RelativeColorimetric'].map(intent => `/${intent} ri BT /F 1 Tf (A) Tj ET`).join('\n');
+
+/** Glyph scans after the first when `pages` pages each show glyph 6 with four intents: the page's own resources name the glyph's colour space, so each page scans it four times. */
+const glyphRescans = (pages: number): number => 4 * pages - 1;
+
+/** Converts, with the document intent and `maxDecodedBytes`, pages that each name a shading and colour space CS1, object 300, and show glyph 6 of Type 3 font 5, which has no Resources, with four intents; glyph 6 is READ_LENGTH bytes long and selects CS1 twice. Returns the report and how often the conversion read object 300. */
+const glyphSpaceScan = (pages: number, maxDecodedBytes: number): { readonly report: ShadingConversionReport; readonly reads: number } => {
+  const document = pagesPdf(
+    Array.from({ length: pages }, () => ({ page: `/Resources<<${CMYK_SHADING}/ColorSpace<</CS1 300 0 R>>/Font<</F 5 0 R>>>>`, content: FOUR_INTENTS })),
+    [
+      RESOURCELESS_FONT,
+      { number: 6, body: streamBody('', padded('1000 0 d0 /CS1 cs 1 0 0 sc /CS1 cs 0 1 0 sc', READ_LENGTH)) },
+      { number: 300, body: '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]' },
+    ],
+    { maxDecodedBytes },
+  );
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('document internals are missing');
+  }
+  const resolve = vi.spyOn(internals.objects, 'resolve');
+  const report = convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent: 'document' });
+  return { report, reads: resolve.mock.calls.filter(([number]) => number === 300).length };
+};
+
+describe('colour spaces that a shown Type 3 glyph selects in shading scans', () => {
+  // A scan records where content paints, so it does not resolve the colour spaces content selects, and scanning a glyph again costs its decoded length however many colour spaces it selects.
+  it('reads the colour space as often for four pages as for two, each at the limit on reading the glyph again', () => {
+    const two = glyphSpaceScan(2, glyphRescans(2) * READ_LENGTH);
+    const four = glyphSpaceScan(4, glyphRescans(4) * READ_LENGTH);
+    expect(four.report.shadings).toBe(0);
+    expect(four.reads).toBe(two.reads);
+  });
+
+  it('refuses the four pages one step past that limit', () => {
+    const limit = glyphRescans(4) * READ_LENGTH - 1;
+    expect(() => glyphSpaceScan(4, limit)).toThrow(ResourceLimitError);
+    expect(() => glyphSpaceScan(4, limit)).toThrow(rereadLimit(limit));
   });
 });
 
