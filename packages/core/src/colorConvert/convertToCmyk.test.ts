@@ -780,6 +780,17 @@ describe('luminosity soft masks', () => {
       remaining: [],
     },
     {
+      name: 'an RGB form, its indirect resources and the image it draws, which only the mask draws',
+      page: maskPage,
+      group: maskGroup('/XObject<</Fm 9 0 R>>', '/Fm Do'),
+      objects: [
+        { number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources 10 0 R', '/Im Do') },
+        { number: 10, body: '<</XObject<</Im 11 0 R>>>>' },
+        { ...maskImage, number: 11 },
+      ],
+      remaining: [],
+    },
+    {
       name: 'an RGB axial shading and its function only the mask paints',
       page: maskPage,
       group: maskGroup('/Shading<</Sh1 9 0 R>>', '/Sh1 sh'),
@@ -793,7 +804,7 @@ describe('luminosity soft masks', () => {
     const document = loadDocument(documentBytes([page], [group, ...objects]));
     convertToCmyk(document, cmykOptions);
     const reloaded = loadDocument(document.save().toBytes());
-    expect([9, 10].filter(number => reloaded.get(pdfReference(number, 0)).kind !== 'null')).toStrictEqual(remaining);
+    expect([9, 10, 11].filter(number => reloaded.get(pdfReference(number, 0)).kind !== 'null')).toStrictEqual(remaining);
   });
 
   // ISO 32000-1:2008, 8.9.6.4: a colour-key mask tests the raw RGB samples, so the gray image gets a stencil that keys the same pixels.
