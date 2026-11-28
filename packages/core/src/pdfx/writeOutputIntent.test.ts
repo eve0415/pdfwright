@@ -283,6 +283,22 @@ describe('gts pdfx output intent', () => {
     expect(document.save().mode).toBe('incremental');
   });
 
+  it('refuses an empty Info for an unregistered identifier before editing', () => {
+    // ISO 32000-1:2008, 14.11.5, Table 365: for a condition that is not a recognized standard, Info "shall be used for further human-readable identification", which an empty string gives none of.
+    const document = loadDocument(base().bytes);
+    const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'Custom', info: '' });
+    expect(write).toThrow(ValidationError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'output-intent-conflict' }));
+    expect(document.save().mode).toBe('incremental');
+  });
+
+  it('writes a one-character Info for an unregistered identifier, which the checker accepts', () => {
+    const document = loadDocument(base().bytes);
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'Custom', info: ' ' });
+    const entries = checkPdfX4(document).findings.find(finding => finding.rule === 'X4-OI-ENTRIES');
+    expect([textOf(intentOf(document), 'Info'), entries?.status]).toStrictEqual([' ', 'passed']);
+  });
+
   it('refuses an empty identifier even with Info', () => {
     const document = loadDocument(base().bytes);
     const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: '', info: 'x' });
