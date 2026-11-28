@@ -48,11 +48,12 @@ interface AnnotationPlan {
   readonly discarded: ReadonlyArray<PdfReference>;
 }
 
-/** A glyph's converted content, the decoded length of its source, the names its content holds, and the `resourcesText` of each resource dictionary it has been converted with. */
+/** A glyph's converted content, the decoded length of its source, the names its content holds, its `resourcesText` for the categories that indirect objects hold, by their keys, and the `resourcesText` of each resource dictionary it has been converted with. */
 interface GlyphResult {
   readonly bytes: Uint8Array;
   readonly length: number;
   readonly names: ReadonlyArray<Uint8Array>;
+  readonly texts: Map<string, string | undefined>;
   readonly converted: Set<string>;
 }
 
@@ -163,11 +164,6 @@ const spaceNames = (scan: Scan, value: PdfObject | undefined, depth: number): Re
   return family === 'Separation' || family === 'DeviceN' ? spaceNames(scan, value.items[2], depth + 1) : [];
 };
 
-const categoryOf = (scan: Scan, resources: PdfDictionaryEntries, key: Uint8Array): PdfDictionaryEntries | undefined => {
-  const category = scan.internals.objects.deref(resources.get(key));
-  return category?.kind === 'dictionary' ? category.entries : undefined;
-};
-
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 /** Text that two values share exactly when `deepEqual` in strict mode finds them equal: without following references, with dictionary entries in key order. */
@@ -228,12 +224,10 @@ const valueNumber = (scan: Scan, value: PdfDirectObject | undefined): string => 
   return String(number);
 };
 
-// Converting a glyph reads two categories of its resources: ColorSpace, where the colour spaces its operators and inline images name, the DeviceRGB default, and the names inside those colour spaces resolve, and ExtGState, where the states that gs selects resolve. Its XObject names only name generated image XObjects, which a glyph is refused for. Dictionaries that hold equal values for every such name therefore convert the glyph alike.
-/** Text that two resource dictionaries share exactly when they hold equal values, compared without following references, for every name converting `glyph` reads in them; undefined past the colour space resolver's nesting limit, where no two dictionaries are taken to convert it alike. */
-const resourcesText = (scan: Scan, glyph: Omit<GlyphResult, 'converted'>, resources: PdfDictionaryEntries): string | undefined => {
+/** The part of `resourcesText` for ColorSpace category `spaces`, read for a glyph whose content holds `names`; undefined past the colour space resolver's nesting limit. */
+const spacesText = (scan: Scan, names: ReadonlyArray<Uint8Array>, spaces: PdfDictionaryEntries | undefined): string | undefined => {
   const parts: Array<string> = [];
-  const spaces = categoryOf(scan, resources, COLOR_SPACE);
-  const pending = [...glyph.names, ...DEFAULT_SPACES];
+  const pending = [...names, ...DEFAULT_SPACES];
   const read = new Set<string>();
   for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
     const key = hex(name);
@@ -251,12 +245,39 @@ const resourcesText = (scan: Scan, glyph: Omit<GlyphResult, 'converted'>, resour
       pending.push(innerName);
     }
   }
-  const states = categoryOf(scan, resources, EXT_G_STATE);
-  parts.push('|');
-  for (const name of glyph.names) {
-    parts.push(`${hex(name)}:${valueNumber(scan, states?.get(name))}`);
-  }
   return parts.join(',');
+};
+
+/** The part of `resourcesText` for ExtGState category `states`, read for a glyph whose content holds `names`. */
+const statesText = (scan: Scan, names: ReadonlyArray<Uint8Array>, states: PdfDictionaryEntries | undefined): string =>
+  names.map(name => `${hex(name)}:${valueNumber(scan, states?.get(name))}`).join(',');
+
+/** What `read` gives for category `key` of `resources`, kept for `glyph` by the category's reference when an indirect object holds it, which reads alike wherever it is named, so it is read once for each glyph rather than once for each font or page that names it. */
+const categoryText = (
+  scan: Scan,
+  input: { glyph: Omit<GlyphResult, 'converted'>; resources: PdfDictionaryEntries; key: Uint8Array },
+  read: (category: PdfDictionaryEntries | undefined) => string | undefined,
+): string | undefined => {
+  const { glyph, resources, key } = input;
+  const value = resources.get(key);
+  const known = value?.kind === 'reference' ? `${hex(key)} ${referenceKey(value)}` : undefined;
+  if (known !== undefined && glyph.texts.has(known)) {
+    return glyph.texts.get(known);
+  }
+  const category = scan.internals.objects.deref(value);
+  const text = read(category?.kind === 'dictionary' ? category.entries : undefined);
+  if (known !== undefined) {
+    glyph.texts.set(known, text);
+  }
+  return text;
+};
+
+// Converting a glyph reads two categories of its resources: ColorSpace, where the colour spaces its operators and inline images name, the DeviceRGB default, and the names inside those colour spaces resolve, and ExtGState, where the states that gs selects resolve. Its XObject names only name generated image XObjects, which a glyph is refused for. Dictionaries that hold equal values for every such name therefore convert the glyph alike.
+/** Text that two resource dictionaries share exactly when they hold equal values, compared without following references, for every name converting `glyph` reads in them; undefined past the colour space resolver's nesting limit, where no two dictionaries are taken to convert it alike. */
+const resourcesText = (scan: Scan, glyph: Omit<GlyphResult, 'converted'>, resources: PdfDictionaryEntries): string | undefined => {
+  const spaces = categoryText(scan, { glyph, resources, key: COLOR_SPACE }, category => spacesText(scan, glyph.names, category));
+  const states = categoryText(scan, { glyph, resources, key: EXT_G_STATE }, category => statesText(scan, glyph.names, category));
+  return spaces === undefined ? undefined : `${spaces}|${states ?? ''}`;
 };
 
 /** Plans the conversion of one content stream with `resources`. A glyph is converted again with each resource dictionary whose `resourcesText` it has not been converted with, because each font that shares a glyph, and each page whose resources a font without Resources reads, can name different resources; the texts are kept in a set, so each lookup costs the size of what the glyph names. Each conversion of a glyph after its first costs a step for each byte of the glyph, and more than maxDecodedBytes such steps throw ResourceLimitError, so the work of converting glyphs again stays within that of converting maxDecodedBytes of content once. */
@@ -311,7 +332,7 @@ const planStream = (scan: Scan, input: { reference: PdfReference; resources: Pdf
     return;
   }
   if (kind === 'glyph') {
-    const glyph = { bytes: rewritten.bytes, length: bytes.length, names: contentNames(scan, bytes) };
+    const glyph = { bytes: rewritten.bytes, length: bytes.length, names: contentNames(scan, bytes), texts: new Map<string, string | undefined>() };
     const first = resourcesText(scan, glyph, effective);
     scan.glyphs.set(reference.objectNumber, { ...glyph, converted: new Set(first === undefined ? [] : [first]) });
   }
