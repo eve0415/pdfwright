@@ -105,7 +105,11 @@ const writeDirectObject = (writer: ByteWriter, object: PdfDirectObject, options:
       break;
     }
     case 'integer': {
-      writer.writeAscii(formatInteger(object.value));
+      // ISO 32000-1:2008, Annex C, C.2: writers "should remain within" Table C.1, which pdfInteger enforces for new values; an integer read from a file is written back as read, up to the exact range of a number.
+      if (!Number.isSafeInteger(object.value)) {
+        throw new InvalidArgumentError('integer out of range');
+      }
+      writer.writeAscii(Object.is(object.value, -0) ? '0' : String(object.value));
       break;
     }
     case 'real': {
@@ -177,7 +181,7 @@ export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: S
   writer.writeAscii('\nendstream');
 };
 
-/** Serializes a PDF object using the selected real-number precision. */
+/** Serializes a PDF object using the selected real-number precision; an integer object is written as any safe integer, so one read beyond the range pdfInteger accepts is written back as read, and an integer object holding any other number raises InvalidArgumentError. */
 export const serializeObject = (object: PdfObject, options: SerializeOptions): Uint8Array => {
   const writer = new ByteWriter();
   writePdfObject(writer, object, options);
