@@ -390,6 +390,18 @@ describe('colorant names and kinds', () => {
   it('gives a process component the kind process when no space uses its name as a spot', () => {
     expect(kindsOfR('/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`)).toStrictEqual(['process']);
   });
+
+  // A painted space with the process component G, and a space only in the resources whose Colorants dictionary also defines G, which its Process dictionary lists.
+  const PAINTED_G = `/A[/DeviceN[/G]/DeviceRGB ${TINT}<</Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<<>>>>]`;
+  const DEFINES_G = `/B[/DeviceN[/R]/DeviceRGB ${TINT}<</Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</G ${separation('G')}>>>>]`;
+
+  it.each([
+    ['the painted space named first', `${PAINTED_G}${DEFINES_G}`],
+    ['the painted space named last', `${DEFINES_G}${PAINTED_G}`],
+  ])('ignores the Colorants entry of a colorant the Process dictionary of its NChannel space lists: %s', (_, spaces) => {
+    const [page] = pagesOf([{ content: '/A cs 1 scn 0 0 1 1 re f', resources: `/ColorSpace<<${spaces}>>` }]);
+    expect(page?.colorants.filter(use => latin1Text(use.name) === 'G').map(use => describeUse(use))).toStrictEqual(['G process p=fill s= d=']);
+  });
 });
 
 describe('damaged colour spaces', () => {
