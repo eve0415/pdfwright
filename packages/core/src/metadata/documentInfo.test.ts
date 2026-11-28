@@ -164,7 +164,11 @@ describe('reading text strings', () => {
 
   // ISO 32000-2:2020, 7.9.2.2.2: the escape opens and closes with U+001B, "for strings encoded in UTF-8 the byte value 27", around a 2-byte language code and an optional 2-byte country code.
   it.each([
-    ['a language and a country code', [0x1b, 0x6a, 0x61, 0x1b, 0xe5, 0xb1, 0xb1, 0x1b, 0x65, 0x6e, 0x55, 0x53, 0x1b, 0x41], { text: '山A', languages: ['ja', 'en-US'], replaced: 0 }],
+    [
+      'a language and a country code',
+      [0x1b, 0x6a, 0x61, 0x1b, 0xe5, 0xb1, 0xb1, 0x1b, 0x65, 0x6e, 0x55, 0x53, 0x1b, 0x41],
+      { text: '山A', languages: ['ja', 'en-US'], replaced: 0 },
+    ],
     ['numerals, which are not an escape', [0x1b, 0x31, 0x32, 0x1b, 0x41], { text: '\u001B12\u001BA', languages: [], replaced: 0 }],
     ['an escape truncated at the end', [0x1b, 0x6a, 0x61], { text: '\u001Bja', languages: [], replaced: 0 }],
     ['an escape the UTF-16BE form of', [0x00, 0x1b, 0x6a, 0x61, 0x00, 0x1b], { text: '\u0000\u001Bja\u0000\u001B', languages: [], replaced: 0 }],
@@ -270,7 +274,10 @@ describe('properties', () => {
     const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
     // The bytes at the edges of each lead and continuation range, so that the boundaries are met often.
     const edges = fc.constantFrom(0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xed, 0xef, 0xf0, 0xf4, 0xf5, 0xff);
-    const byte = fc.oneof(edges, fc.integer({ min: 0, max: 255 }).filter(value => value !== 0x1b));
+    const byte = fc.oneof(
+      edges,
+      fc.integer({ min: 0, max: 255 }).filter(value => value !== 0x1b),
+    );
     fc.assert(
       fc.property(fc.array(byte, { maxLength: 24 }), bytes => {
         const read = readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes));
@@ -282,7 +289,12 @@ describe('properties', () => {
   it('decodes the UTF-8 of any text without U+001B to that text with nothing replaced', () => {
     fc.assert(
       fc.property(text, value => {
-        expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...new TextEncoder().encode(value)))).toStrictEqual({ text: value, encoding: 'utf-8', languages: [], replaced: 0 });
+        expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...new TextEncoder().encode(value)))).toStrictEqual({
+          text: value,
+          encoding: 'utf-8',
+          languages: [],
+          replaced: 0,
+        });
       }),
     );
   });
