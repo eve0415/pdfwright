@@ -351,12 +351,15 @@ const reportExtendsCycles = (streams: ReadonlyArray<DecodedObjectStream>, contex
     const seen = new Set<number>();
     for (let current: number | undefined = stream.objectNumber; current !== undefined; current = extending.get(current)) {
       // ISO 32000-1:2008, 7.5.7, Table 16, Extends: "A given collection consists of a set of streams whose Extends links form a directed acyclic graph."
+      // A walk that repeats another stream only leads into a cycle; the stream itself lies on one only when the walk returns to it.
       if (seen.has(current)) {
-        context.warn({
-          code: 'objstm-extends-cycle',
-          detail: `the Extends links of object stream ${String(stream.objectNumber)} form a cycle`,
-          objectNumber: stream.objectNumber,
-        });
+        if (current === stream.objectNumber) {
+          context.warn({
+            code: 'objstm-extends-cycle',
+            detail: `the Extends links of object stream ${String(stream.objectNumber)} form a cycle`,
+            objectNumber: stream.objectNumber,
+          });
+        }
         break;
       }
       seen.add(current);
