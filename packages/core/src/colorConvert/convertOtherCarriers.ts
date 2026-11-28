@@ -13,7 +13,6 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
-import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
@@ -49,11 +48,11 @@ interface AnnotationPlan {
   readonly discarded: ReadonlyArray<PdfReference>;
 }
 
-/** A glyph's converted content, the names its content holds, and the resource dictionaries it has been converted with. */
+/** A glyph's converted content, the names its content holds, and the `resourcesText` of each resource dictionary it has been converted with. */
 interface GlyphResult {
   readonly bytes: Uint8Array;
   readonly names: ReadonlyArray<Uint8Array>;
-  readonly resources: Array<PdfDictionaryEntries>;
+  readonly converted: Set<string>;
 }
 
 interface Scan {
@@ -103,13 +102,6 @@ const numberOf = (value: PdfDirectObject): number => {
 const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
 
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
-
-const sameValue = (left: PdfDirectObject | undefined, right: PdfDirectObject | undefined): boolean =>
-  left === undefined || right === undefined ? left === right : deepEqual(left, right, 'strict');
-
-const sameReference = (left: PdfDirectObject | undefined, right: PdfDirectObject | undefined): boolean =>
-  left === right ||
-  (left?.kind === 'reference' && right?.kind === 'reference' && left.objectNumber === right.objectNumber && left.generation === right.generation);
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
@@ -170,50 +162,82 @@ const categoryOf = (scan: Scan, resources: PdfDictionaryEntries, key: Uint8Array
   return category?.kind === 'dictionary' ? category.entries : undefined;
 };
 
-/** Whether `left` and `right` hold equal values, compared without following references, for `names` in category `key`, and, when `nested`, for the names that those values as colour spaces look up in the same category. */
-const resolveAlike = (
-  scan: Scan,
-  input: { left: PdfDictionaryEntries; right: PdfDictionaryEntries; key: Uint8Array; names: ReadonlyArray<Uint8Array>; nested: boolean },
-): boolean => {
-  const { left, right, key, nested } = input;
-  if (sameReference(left.get(key), right.get(key))) {
-    return true;
+const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+/** Text that two values share exactly when `deepEqual` in strict mode finds them equal: without following references, with dictionary entries in key order. */
+const valueText = (value: PdfDirectObject | undefined): string => {
+  switch (value?.kind) {
+    case undefined: {
+      return '-';
+    }
+    case 'null': {
+      return 'n';
+    }
+    case 'boolean': {
+      return value.value ? 't' : 'f';
+    }
+    case 'integer': {
+      return `i${String(value.value)}`;
+    }
+    case 'real': {
+      return `r${String(typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator))}`;
+    }
+    case 'name': {
+      return `/${hex(value.bytes)}`;
+    }
+    case 'invalid': {
+      return `!${hex(value.bytes)}`;
+    }
+    case 'string': {
+      return `${value.encoding === 'hex' ? 'h' : 'l'}${hex(value.bytes)}`;
+    }
+    case 'reference': {
+      return `R${String(value.objectNumber)}.${String(value.generation)}`;
+    }
+    case 'array': {
+      return `[${value.items.map(item => valueText(item)).join(',')}]`;
+    }
+    case 'dictionary': {
+      return `<${[...value.entries.entries()]
+        .map(([key, item]) => `${hex(key)}:${valueText(item)}`)
+        .toSorted()
+        .join(',')}>`;
+    }
   }
-  const leftCategory = categoryOf(scan, left, key);
-  const rightCategory = categoryOf(scan, right, key);
-  const pending = [...input.names];
-  const compared = new Set<string>();
+};
+
+// Converting a glyph reads two categories of its resources: ColorSpace, where the colour spaces its operators and inline images name, the DeviceRGB default, and the names inside those colour spaces resolve, and ExtGState, where the states that gs selects resolve. Its XObject names only name generated image XObjects, which a glyph is refused for. Dictionaries that hold equal values for every such name therefore convert the glyph alike.
+/** Text that two resource dictionaries share exactly when they hold equal values, compared without following references, for every name converting `glyph` reads in them; undefined past the colour space resolver's nesting limit, where no two dictionaries are taken to convert it alike. */
+const resourcesText = (scan: Scan, glyph: Omit<GlyphResult, 'converted'>, resources: PdfDictionaryEntries): string | undefined => {
+  const parts: Array<string> = [];
+  const spaces = categoryOf(scan, resources, COLOR_SPACE);
+  const pending = [...glyph.names, ...DEFAULT_SPACES];
+  const read = new Set<string>();
   for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
-    const text = latin1(name);
-    if (compared.has(text)) {
+    const key = hex(name);
+    if (read.has(key)) {
       continue;
     }
-    compared.add(text);
-    const value = leftCategory?.get(name);
-    if (!sameValue(value, rightCategory?.get(name))) {
-      return false;
-    }
-    if (!nested) {
-      continue;
-    }
+    read.add(key);
+    const value = spaces?.get(name);
+    parts.push(`${key}:${valueText(value)}`);
     const inner = spaceNames(scan, value, 0);
     if (inner === undefined) {
-      return false;
+      return undefined;
     }
     for (const innerName of inner) {
       pending.push(innerName);
     }
   }
-  return true;
+  const states = categoryOf(scan, resources, EXT_G_STATE);
+  parts.push('|');
+  for (const name of glyph.names) {
+    parts.push(`${hex(name)}:${valueText(states?.get(name))}`);
+  }
+  return parts.join(',');
 };
 
-// Converting a glyph reads two categories of its resources: ColorSpace, where the colour spaces its operators and inline images name, the DeviceRGB default, and the names inside those colour spaces resolve, and ExtGState, where the states that gs selects resolve. Its XObject names only name generated image XObjects, which a glyph is refused for. Dictionaries that hold equal values for every such name therefore convert the glyph alike.
-const convertsAlike = (scan: Scan, glyph: GlyphResult, left: PdfDictionaryEntries, right: PdfDictionaryEntries): boolean =>
-  left === right ||
-  (resolveAlike(scan, { left, right, key: COLOR_SPACE, names: [...glyph.names, ...DEFAULT_SPACES], nested: true }) &&
-    resolveAlike(scan, { left, right, key: EXT_G_STATE, names: glyph.names, nested: false }));
-
-/** Plans the conversion of one content stream with `resources`. A glyph is converted again with each resource dictionary that does not convert it alike to one it has been converted with, because each font that shares a glyph, and each page whose resources a font without Resources reads, can name different resources. */
+/** Plans the conversion of one content stream with `resources`. A glyph is converted again with each resource dictionary whose `resourcesText` it has not been converted with, because each font that shares a glyph, and each page whose resources a font without Resources reads, can name different resources; the texts are kept in a set, so each lookup costs the size of what the glyph names. */
 const planStream = (scan: Scan, input: { reference: PdfReference; resources: PdfDictionaryEntries; kind: StreamPlan['kind'] }): void => {
   const { reference, resources, kind } = input;
   const earlier = kind === 'glyph' ? scan.glyphs.get(reference.objectNumber) : undefined;
@@ -226,7 +250,8 @@ const planStream = (scan: Scan, input: { reference: PdfReference; resources: Pdf
   }
   const own = scan.internals.objects.deref(stream.dictionary.get(RESOURCES));
   const effective = own?.kind === 'dictionary' ? own.entries : resources;
-  if (earlier !== undefined && earlier.resources.some(converted => convertsAlike(scan, earlier, converted, effective))) {
+  const text = earlier === undefined ? undefined : resourcesText(scan, earlier, effective);
+  if (text !== undefined && earlier?.converted.has(text) === true) {
     return;
   }
   const bytes = decodedData(scan.internals, stream);
@@ -250,11 +275,15 @@ const planStream = (scan: Scan, input: { reference: PdfReference; resources: Pdf
     if (!sameBytes(earlier.bytes, rewritten.bytes)) {
       throw new ValidationError('a Type 3 glyph converts differently with the resources of each font or page that uses it', 'color-operator');
     }
-    earlier.resources.push(effective);
+    if (text !== undefined) {
+      earlier.converted.add(text);
+    }
     return;
   }
   if (kind === 'glyph') {
-    scan.glyphs.set(reference.objectNumber, { bytes: rewritten.bytes, names: contentNames(scan, bytes), resources: [effective] });
+    const glyph = { bytes: rewritten.bytes, names: contentNames(scan, bytes) };
+    const first = resourcesText(scan, glyph, effective);
+    scan.glyphs.set(reference.objectNumber, { ...glyph, converted: new Set(first === undefined ? [] : [first]) });
   }
   if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
     return;
