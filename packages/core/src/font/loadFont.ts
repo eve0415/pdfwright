@@ -226,6 +226,7 @@ const embeddedTablesOf = (source: FontSource, descriptor?: PdfDictionaryEntries)
 };
 
 // ISO 32000-1:2008, Table 111, Encoding: "a name or dictionary"; Table 114 gives the dictionary's BaseEncoding and Differences.
+// A name other than the three predefined encodings is `other`, StandardEncoding included: Annex D, Table D.1, "Conforming readers shall not have a predefined encoding named StandardEncoding".
 const simpleEncoding = (source: FontSource, value: PdfDirectObject | undefined, differences: number): FontEncodingSummary => {
   const encoding = source.objects.deref(value);
   if (encoding === undefined || encoding.kind === 'null') {
@@ -233,7 +234,7 @@ const simpleEncoding = (source: FontSource, value: PdfDirectObject | undefined, 
   }
   if (encoding.kind === 'name') {
     const text = latin1(encoding.bytes);
-    const name = text === 'StandardEncoding' || text === 'MacRomanEncoding' || text === 'WinAnsiEncoding' || text === 'MacExpertEncoding' ? text : 'other';
+    const name = text === 'MacRomanEncoding' || text === 'WinAnsiEncoding' || text === 'MacExpertEncoding' ? text : 'other';
     return { kind: 'named', name, bytes: encoding.bytes };
   }
   if (encoding.kind !== 'dictionary') {

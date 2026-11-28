@@ -850,7 +850,7 @@ export const pdfDocEncodingUnicode = (code: number): number | undefined => {
   return PDF_DOC_DIFFERENCES.get(code) ?? code;
 };
 
-/** The encoding a font's Encoding or BaseEncoding name selects: MacRomanEncoding, MacExpertEncoding or WinAnsiEncoding (ISO 32000-1:2008, Table 114), or undefined for any other name. */
+/** The encoding a font's Encoding or BaseEncoding name selects: MacRomanEncoding, MacExpertEncoding or WinAnsiEncoding (ISO 32000-1:2008, Table 114), or undefined for any other name, StandardEncoding included (Annex D, Table D.1: "Conforming readers shall not have a predefined encoding named StandardEncoding"). */
 export const namedEncoding = (name: string): EncodingTable | undefined => {
   switch (name) {
     case 'MacRomanEncoding': {
