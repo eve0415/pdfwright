@@ -44,6 +44,7 @@ export interface RewrittenContent {
   readonly shadingUses: ReadonlyArray<ShadingUse>;
   /** The names that scn and SCN operators select, in order, which name patterns when the colour space is a Pattern space. */
   readonly patternUses: ReadonlyArray<Uint8Array>;
+  readonly textUses: ReadonlyArray<TextUse>;
   readonly inlineImages: number;
   readonly newInlineImages: ReadonlyArray<ConvertedInlineImage & { readonly name: string }>;
 }
@@ -63,6 +64,21 @@ export interface ColorEntryState {
   readonly fillConvertedZero: boolean;
   readonly strokeConvertedZero: boolean;
   readonly textRenderMode: number;
+  /** The font that Tf or a graphics state's Font entry selected last, if any. */
+  readonly font?: TextFont | undefined;
+}
+
+/** A font the graphics state holds: the entry `name` of the Font category of `resources`, which Tf selected, or `font`, which a graphics state's Font entry names. */
+export type TextFont =
+  | { readonly kind: 'resource'; readonly name: Uint8Array; readonly resources: PdfDictionaryEntries }
+  | { readonly kind: 'state'; readonly font: PdfDirectObject };
+
+/** A text-showing operator that shows glyphs of a selected font, with the graphics state they start in; consecutive operators with the same font and intent are recorded once. */
+export interface TextUse {
+  readonly font: TextFont;
+  readonly entry: ColorEntryState;
+  /** No ri operator or gs RI entry in the scanned content selected the rendering intent in force, so it is the one the content started with. */
+  readonly inherited: boolean;
 }
 
 export interface FormUse {
@@ -96,6 +112,7 @@ interface RewriteContext {
   readonly formUses: Array<FormUse>;
   readonly shadingUses: Array<ShadingUse>;
   readonly patternUses: Array<Uint8Array>;
+  readonly textUses: Array<TextUse>;
   readonly newInlineImages: Array<ConvertedInlineImage & { readonly name: string }>;
   readonly overprintNames: OverprintNames | undefined;
   kOnly: number;
@@ -110,6 +127,7 @@ interface RewriteContext {
 const EXT_G_STATE = pdfName('ExtGState').bytes;
 const RENDERING_INTENT = pdfName('RI').bytes;
 const XOBJECT = pdfName('XObject').bytes;
+const FONT = pdfName('Font').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-operator');
@@ -355,14 +373,37 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
         context.state = { ...context.state, intent: intentOf(intent.bytes) };
         context.intentInherited = false;
       }
+      // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary.
+      const font = deref(context, entries.get(FONT));
+      const [selected] = font?.kind === 'array' ? font.items : [];
+      if (selected !== undefined) {
+        context.state = { ...context.state, font: { kind: 'state', font: selected } };
+      }
       updateOverprint(context, entries);
     }
+    return;
+  }
+  if (operator === 'Tf') {
+    const [name] = operation.operands;
+    context.state = {
+      ...context.state,
+      font: name?.kind === 'name' ? { kind: 'resource', name: Uint8Array.from(name.bytes), resources: context.resources } : undefined,
+    };
     return;
   }
   if (operator === 'Tr') {
     const mode = colorValues(operation.operands, 1)[0] ?? 0;
     context.state = { ...context.state, textRenderMode: mode };
   }
+};
+
+const recordText = (context: RewriteContext): void => {
+  const { font, intent } = context.state;
+  const last = context.textUses.at(-1);
+  if (font === undefined || (last?.font === font && last.entry.intent === intent && last.inherited === context.intentInherited)) {
+    return;
+  }
+  context.textUses.push({ font, entry: context.state, inherited: context.intentInherited });
 };
 
 const objectOperation = (context: RewriteContext, operation: SpannedContentOperation): string | undefined => {
@@ -375,6 +416,10 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
       start: operation.start,
       end: operation.end,
     });
+    return undefined;
+  }
+  if (operator === 'Tj' || operator === 'TJ' || operator === "'" || operator === '"') {
+    recordText(context);
     return undefined;
   }
   if (operator === 'sh') {
@@ -405,7 +450,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
 
 const rewriteOperation = (context: RewriteContext, operation: SpannedContentOperation): string | undefined => {
   const { operator } = operation;
-  if (operator === 'q' || operator === 'Q' || operator === 'ri' || operator === 'gs' || operator === 'Tr') {
+  if (operator === 'q' || operator === 'Q' || operator === 'ri' || operator === 'gs' || operator === 'Tf' || operator === 'Tr') {
     updateGraphicsState(context, operation);
     return undefined;
   }
@@ -509,6 +554,7 @@ export const rewriteContentColors = (
     formUses: [],
     shadingUses: [],
     patternUses: [],
+    textUses: [],
     newInlineImages: [],
     overprintNames: config.overprintNames,
     kOnly: 0,
@@ -547,6 +593,7 @@ export const rewriteContentColors = (
       formUses: context.formUses,
       shadingUses: context.shadingUses,
       patternUses: context.patternUses,
+      textUses: context.textUses,
       inlineImages: context.inlineImages,
       newInlineImages: context.newInlineImages,
     };
@@ -570,6 +617,7 @@ export const rewriteContentColors = (
     formUses: context.formUses,
     shadingUses: context.shadingUses,
     patternUses: context.patternUses,
+    textUses: context.textUses,
     inlineImages: context.inlineImages,
     newInlineImages: context.newInlineImages,
   };

@@ -109,7 +109,13 @@ const readsAsNull = (internals: DocumentInternals, value: PdfReference): boolean
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
-const holderKey = (holder: CarrierHolder): string => (holder.kind === 'page' ? `page ${String(holder.index)}` : holder.key);
+/** The key of page `index` as the holder of its resources, which `directFontKey` takes for a font in the page's direct Font category. */
+export const pageHolderKey = (index: number): string => `page ${String(index)}`;
+
+const holderKey = (holder: CarrierHolder): string => (holder.kind === 'page' ? pageHolderKey(holder.index) : holder.key);
+
+/** The key of the carrier of a directly stored Type 3 font whose Resources is direct, the entry `name` of a Font category: `place` is `referenceKey` of an indirect category, or for a direct one the key of the holder whose resources hold it, `pageHolderKey` for a page and the carrier's key for a carrier. */
+export const directFontKey = (place: string, name: Uint8Array): string => `${place} Font ${hex(name)}`;
 
 // ISO 32000-1:2008, Tables 95, 75, 112 and 168: a form XObject, a tiling pattern, a Type 3 font and an appearance stream may each hold a Resources dictionary.
 const carrierRole = (internals: DocumentInternals, object: PdfObject): 'form' | 'tiling-pattern' | 'type3' | undefined => {
@@ -197,10 +203,10 @@ class CarrierWalk {
     const objects = new Set([font]);
     if (slot.kind === 'category') {
       const owner = { kind: 'category', reference: slot.reference, name } as const;
-      this.list({ kind: 'carrier', role: 'type3', objects, key: `${referenceKey(slot.reference)} Font ${hex(name)}`, owner }, font, depth);
+      this.list({ kind: 'carrier', role: 'type3', objects, key: directFontKey(referenceKey(slot.reference), name), owner }, font, depth);
     } else {
       const owner = { kind: 'font', holder: slot.holder, name } as const;
-      this.list({ kind: 'carrier', role: 'type3', objects, key: `${holderKey(slot.holder)} Font ${hex(name)}`, owner }, font, depth);
+      this.list({ kind: 'carrier', role: 'type3', objects, key: directFontKey(holderKey(slot.holder), name), owner }, font, depth);
     }
   }
 

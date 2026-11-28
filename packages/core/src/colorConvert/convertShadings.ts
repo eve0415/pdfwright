@@ -6,10 +6,11 @@ import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
-import type { ColorEntryState, RewriteColorOptions, ShadingUse } from './rewriteContent.ts';
+import type { ColorEntryState, RewriteColorOptions, ShadingUse, TextFont, TextUse } from './rewriteContent.ts';
 import type { ConvertedCmykFunction } from './stitchCmykFunction.ts';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
+import { readContent } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -23,7 +24,7 @@ import { walkResources } from '../resourceGraph/walkResources.ts';
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { checkConversionRefusals } from './preflight.ts';
-import { CarrierReplacement, carrierSeen, carrierContent, referenceKey, resourceCarriers } from './resourceCarriers.ts';
+import { CarrierReplacement, carrierSeen, carrierContent, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
@@ -45,11 +46,11 @@ interface ShadingUsage {
   readonly indirect: Map<number, RenderingIntent>;
   readonly direct: Map<string, RenderingIntent>;
   readonly activeForms: Set<number>;
-  /** The form and pattern scans already made, by stream, the scope its names resolve in, the intent it starts with and whether that intent is unknown; another scan with the same key records the same uses, so it is skipped and each stream is scanned a bounded number of times however many paths reach it. */
+  /** The form, pattern and glyph scans already made, by stream or font, the scope its names resolve in, the page, the intent it starts with, whether that intent is unknown and the font it starts with; another scan with the same key records the same uses, so it is skipped and each stream is scanned a bounded number of times however many paths reach it. */
   readonly scanned: Set<string>;
-  /** Whether any page or carrier names a shading, without which the content of the patterns that content paints with cannot use one. */
+  /** Whether any page or carrier names a shading, without which the content of the patterns that content paints with and of the glyphs it shows cannot use one. */
   readonly shaded: boolean;
-  /** Pattern content that scans found painted and have yet to scan, which is scanned from a list rather than by recursion so that patterns nested to any depth do not deepen the call stack. */
+  /** Pattern and glyph content that scans found painted or shown and have yet to scan, which is scanned from a list rather than by recursion so that patterns and glyphs nested to any depth do not deepen the call stack. */
   readonly pending: Array<UsageStream>;
 }
 
@@ -91,13 +92,16 @@ const BACKGROUND = pdfName('Background').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
+const FONT = pdfName('Font').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
+const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
 // A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`. Scopes and names can both contain spaces, so the name is written in hexadecimal, which has none, and the key's last space separates the two.
-const useKey = (scope: string, name: Uint8Array): string => `${scope} ${[...name].map(byte => byte.toString(16).padStart(2, '0')).join('')}`;
+const useKey = (scope: string, name: Uint8Array): string => `${scope} ${hex(name)}`;
 
 const rememberIntent = <Key>(values: Map<Key, RenderingIntent>, key: Key, intent: RenderingIntent): void => {
   const previous = values.get(key);
@@ -143,7 +147,31 @@ interface UsageStream {
   readonly initialState?: ColorEntryState | undefined;
   /** The content starts with an intent this scan does not know, the intent of the text-showing operator that shows a Type 3 glyph or of the start of the stream that paints with a tiling pattern, so a use that keeps it is not recorded here; the scan from that operator or stream records it. */
   readonly startUnknown: boolean;
+  /** The key of the page or carrier whose own resource dictionary `context.resources` is, as `directFontKey` takes it. */
+  readonly holder: string;
+  /** The holder of the resource dictionary in which Tf selected the font that `initialState` holds. */
+  readonly fontHolder: string;
+  /** The page the content is painted on, whose resources the glyphs of a Type 3 font without Resources name. */
+  readonly page: UsagePage;
 }
+
+interface UsagePage {
+  readonly resources: PdfDictionaryEntries;
+  readonly scope: string;
+  readonly holder: string;
+}
+
+/** The holder of the resource dictionary in which Tf selected `font`, for content scanned as `stream`: its own when Tf named a font in its resources, else the one it started with. */
+const fontHolderOf = (stream: UsageStream, font: TextFont | undefined): string =>
+  font?.kind === 'resource' && font.resources === stream.context.resources ? stream.holder : stream.fontHolder;
+
+/** Text that tells the fonts content can start with apart, for scan keys. */
+const fontText = (stream: UsageStream, font: TextFont | undefined): string => {
+  if (font?.kind === 'resource') {
+    return `${fontHolderOf(stream, font)} ${hex(font.name)}`;
+  }
+  return font?.font.kind === 'reference' ? referenceKey(font.font) : '-';
+};
 
 const PAINT_TYPE = pdfName('PaintType').bytes;
 
@@ -175,7 +203,15 @@ const queuePatterns = (stream: UsageStream, names: ReadonlyArray<Uint8Array>): v
     const own = internals.objects.deref(pattern.dictionary.get(RESOURCES));
     const resources = own?.kind === 'dictionary' ? own.entries : context.resources;
     const patternScope = own?.kind === 'dictionary' ? referenceKey(reference) : stream.resourceScope;
-    const key = `${referenceKey(reference)} pattern ${patternScope} ${stream.initialState?.intent ?? 'relativeColorimetric'} ${String(stream.startUnknown)}`;
+    const key = [
+      referenceKey(reference),
+      'pattern',
+      patternScope,
+      stream.page.scope,
+      stream.initialState?.intent ?? 'relativeColorimetric',
+      String(stream.startUnknown),
+      fontText(stream, stream.initialState?.font),
+    ].join(' ');
     if (usage.scanned.has(key)) {
       continue;
     }
@@ -192,7 +228,95 @@ const queuePatterns = (stream: UsageStream, names: ReadonlyArray<Uint8Array>): v
       initialState: stream.initialState,
       usage,
       startUnknown: stream.startUnknown,
+      holder: own?.kind === 'dictionary' ? referenceKey(reference) : stream.holder,
+      fontHolder: stream.fontHolder,
+      page: stream.page,
     });
+  }
+};
+
+/** The font dictionary a text use shows, with the keys that tell it apart and name its carrier, or undefined when it is not a Type 3 font that `resourceCarriers` can list. */
+const shownType3 = (stream: UsageStream, font: TextFont): { entries: PdfDictionaryEntries; identity: string; carrier: string; holder: string } | undefined => {
+  const internals = internalsOf(stream.context.document);
+  if (internals === undefined) {
+    return invalid('document internals are unavailable');
+  }
+  const holder = fontHolderOf(stream, font);
+  const categoryValue = font.kind === 'resource' ? font.resources.get(FONT) : undefined;
+  const category = internals.objects.deref(categoryValue);
+  let value: PdfDirectObject | undefined = font.kind === 'state' ? font.font : undefined;
+  if (font.kind === 'resource' && category?.kind === 'dictionary') {
+    value = category.entries.get(font.name);
+  }
+  const object = internals.objects.deref(value);
+  const entries = object?.kind === 'dictionary' ? object.entries : undefined;
+  const subtype = internals.objects.deref(entries?.get(SUBTYPE));
+  if (value === undefined || entries === undefined || subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'Type3') {
+    return undefined;
+  }
+  if (value.kind === 'reference') {
+    return { entries, identity: referenceKey(value), carrier: referenceKey(value), holder };
+  }
+  // ISO 32000-1:2008, Table 58: a graphics state's Font entry names its font by an indirect reference, so only a Font category stores one directly.
+  if (font.kind !== 'resource') {
+    return undefined;
+  }
+  const identity = directFontKey(categoryValue?.kind === 'reference' ? referenceKey(categoryValue) : holder, font.name);
+  const resources = entries.get(RESOURCES);
+  return { entries, identity, carrier: resources?.kind === 'reference' ? referenceKey(resources) : identity, holder };
+};
+
+const CHAR_PROCS = pdfName('CharProcs').bytes;
+
+// ISO 32000-1:2008, 9.6.5 and Table 112: a glyph procedure runs with the Resources of the font that shows it, or, when the font has none, with those of the page on which it is used; it starts in the graphics state of the text-showing operator.
+const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void => {
+  const { context, usage, page } = stream;
+  const internals = internalsOf(context.document);
+  if (internals === undefined) {
+    return invalid('document internals are unavailable');
+  }
+  for (const use of usage.shaded ? uses : []) {
+    const font = shownType3(stream, use.font);
+    if (font === undefined) {
+      continue;
+    }
+    const own = internals.objects.deref(font.entries.get(RESOURCES));
+    const resources = own?.kind === 'dictionary' ? own.entries : page.resources;
+    const scope = own?.kind === 'dictionary' ? font.carrier : page.scope;
+    const startUnknown = stream.startUnknown && use.inherited;
+    const key = [font.identity, 'glyphs', scope, page.scope, use.entry.intent, String(startUnknown)].join(' ');
+    if (usage.scanned.has(key)) {
+      continue;
+    }
+    usage.scanned.add(key);
+    const glyphs = internals.objects.deref(font.entries.get(CHAR_PROCS));
+    for (const [, glyph] of glyphs?.kind === 'dictionary' ? glyphs.entries.entries() : []) {
+      const procedure = internals.objects.deref(glyph);
+      if (procedure?.kind !== 'stream') {
+        continue;
+      }
+      const data = decodedData(internals, procedure);
+      if (typeof data === 'string') {
+        throw new ValidationError(`Type 3 glyph cannot be read: ${data}`, 'color-operator');
+      }
+      // A glyph that starts with d1 describes only a shape and takes its colour from the text that shows it.
+      const [first] = readContent(data, internals.maxNesting);
+      if (first?.operator !== 'd0') {
+        continue;
+      }
+      usage.pending.push({
+        context: { document: context.document, resources, options: context.options },
+        scope,
+        resourceScope: scope,
+        bytes: data,
+        initialState: use.entry,
+        usage,
+        startUnknown,
+        holder: own?.kind === 'dictionary' ? font.carrier : page.holder,
+        fontHolder: font.holder,
+        page,
+      });
+    }
   }
 };
 
@@ -210,6 +334,7 @@ const scanUsageStream = (stream: UsageStream): void => {
   });
   recordShadingUses({ context, scope, uses: rewritten.shadingUses, startUnknown }, usage);
   queuePatterns(stream, rewritten.patternUses);
+  queueGlyphs(stream, rewritten.textUses);
   const category = internals.objects.deref(context.resources.get(XOBJECT));
   if (category?.kind !== 'dictionary') {
     return;
@@ -234,7 +359,7 @@ const scanUsageStream = (stream: UsageStream): void => {
     const resources = own?.kind === 'dictionary' ? own.entries : context.resources;
     const formScope = own?.kind === 'dictionary' ? referenceKey(reference) : resourceScope;
     const inherited = startUnknown && use.inherited;
-    const key = `${referenceKey(reference)} ${formScope} ${use.entry.intent} ${String(inherited)}`;
+    const key = [referenceKey(reference), formScope, stream.page.scope, use.entry.intent, String(inherited), fontText(stream, use.entry.font)].join(' ');
     if (usage.scanned.has(key)) {
       continue;
     }
@@ -253,6 +378,9 @@ const scanUsageStream = (stream: UsageStream): void => {
         initialState: use.entry,
         usage,
         startUnknown: inherited,
+        holder: own?.kind === 'dictionary' ? referenceKey(reference) : stream.holder,
+        fontHolder: fontHolderOf(stream, use.entry.font),
+        page: stream.page,
       });
     } finally {
       usage.activeForms.delete(reference.objectNumber);
@@ -260,8 +388,8 @@ const scanUsageStream = (stream: UsageStream): void => {
   }
 };
 
-/** Scans `stream` and then the pattern content that scans find it paints with. */
-const scanWithPatterns = (stream: UsageStream): void => {
+/** Scans `stream` and then the pattern and glyph content that scans find it paints with or shows. */
+const scanPainted = (stream: UsageStream): void => {
   scanUsageStream(stream);
   for (let next = stream.usage.pending.pop(); next !== undefined; next = stream.usage.pending.pop()) {
     scanUsageStream(next);
@@ -277,50 +405,57 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
     return invalid('document internals are unavailable');
   }
   const seenCarriers = carrierSeen();
-  const carriers: Array<ResourceCarrier> = [];
-  const pages: Array<{ readonly entry: PageEntry; readonly resources: PdfDictionaryEntries }> = [];
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
+  const carriers: Array<{ readonly carrier: ResourceCarrier; readonly page: UsagePage }> = [];
+  const pages: Array<{ readonly entry: PageEntry; readonly page: UsagePage }> = [];
+  for (let index = 0; index < document.pageCount; index++) {
+    const entry = internals.pages[index];
     if (entry === undefined) {
       return invalid('page entry is missing');
     }
-    const resources = document.page(page).resources();
-    pages.push({ entry, resources });
+    const resources = document.page(index).resources();
+    const page = { resources, scope: referenceKey(entry.reference), holder: pageHolderKey(index) };
+    pages.push({ entry, page });
     // A page can reach more carriers than one call takes arguments, so they are appended one at a time.
-    for (const carrier of resourceCarriers(internals, { index: page, reference: entry.reference, resources }, seenCarriers)) {
-      carriers.push(carrier);
+    for (const carrier of resourceCarriers(internals, { index, reference: entry.reference, resources }, seenCarriers)) {
+      carriers.push({ carrier, page });
     }
   }
-  const carriersShaded = carriers.some(carrier => carrier.resources.has(SHADING));
-  const shaded = carriersShaded || pages.some(page => page.resources.has(SHADING));
+  const carriersShaded = carriers.some(({ carrier }) => carrier.resources.has(SHADING));
+  const shaded = carriersShaded || pages.some(({ page }) => page.resources.has(SHADING));
   const usage: ShadingUsage = { indirect: new Map(), direct: new Map(), activeForms: new Set(), scanned: new Set(), shaded, pending: [] };
-  for (const { entry, resources } of pages) {
+  for (const { entry, page } of pages) {
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {
       return invalid(`page content cannot be read: ${content.problems.join('; ')}`);
     }
-    scanWithPatterns({
-      context: { document, resources, options },
-      scope: referenceKey(entry.reference),
-      resourceScope: referenceKey(entry.reference),
+    scanPainted({
+      context: { document, resources: page.resources, options },
+      scope: page.scope,
+      resourceScope: page.scope,
       bytes: combineContentStreams(content.streams),
       usage,
       startUnknown: false,
+      holder: page.holder,
+      fontHolder: page.holder,
+      page,
     });
   }
-  // Carrier content is scanned only when some carrier names a shading, so documents without one do not pay for parsing every glyph. Any carrier's content can paint a carrier another page listed, and a later page can add a font to a carrier an earlier page listed, so the check and the scan cover every page's carriers.
+  // Carrier content is scanned only when some carrier names a shading, so documents without one do not pay for parsing every glyph. Any carrier's content can paint a carrier another page listed, and a later page can add a font to a carrier an earlier page listed, so the check and the scan cover every page's carriers. A carrier is scanned as part of the first page that lists it.
   if (!carriersShaded) {
     return usage;
   }
-  for (const carrier of carriers) {
+  for (const { carrier, page } of carriers) {
     for (const bytes of carrierContent(internals, carrier, seenCarriers)) {
-      scanWithPatterns({
+      scanPainted({
         context: { document, resources: carrier.resources, options },
         scope: carrier.key,
         resourceScope: carrier.key,
         bytes,
         usage,
         startUnknown: carrier.role === 'type3' || carrier.role === 'tiling-pattern',
+        holder: carrier.key,
+        fontHolder: carrier.key,
+        page,
       });
     }
   }
