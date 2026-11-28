@@ -1248,11 +1248,11 @@ describe('the step limit of the carrier walk over the entries of one category', 
     expect(walkStates(STATE_COUNT)).toStrictEqual({ resolved: STATE_COUNT });
   });
 
-  it('stops resolving graphics states once the walk takes one step more than the limit', () => {
-    const { resolved, error } = walkStates(1);
+  it.each([1, STATE_COUNT - 1])('stops resolving graphics states once the walk takes one step more than a limit of %i', limit => {
+    const { resolved, error } = walkStates(limit);
     expect(error).toBeInstanceOf(ResourceLimitError);
-    expect(error).toHaveProperty('message', expect.stringMatching(/more than 1 steps/u));
-    expect(resolved).toBe(1);
+    expect(error).toHaveProperty('message', expect.stringMatching(new RegExp(`more than ${String(limit)} steps`, 'u')));
+    expect(resolved).toBe(limit);
   });
 });
 
