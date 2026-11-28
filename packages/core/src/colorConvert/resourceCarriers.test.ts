@@ -1418,3 +1418,72 @@ describe('forms that a scan reaches on many paths', () => {
     expect(() => glyphFormReport('/Fm Do /RelativeColorimetric ri /Fm Do')).toThrow(/different rendering intents/u);
   });
 });
+
+const shadingSample = (
+  fixture: { page: string; objects: ReadonlyArray<TestObject>; content: string; owner: number; keys: ReadonlyArray<string> },
+  intent: Intent,
+) => {
+  const document = carrierPdf(fixture.page, fixture.objects, fixture.content);
+  expect(convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent }).shadings).toBe(1);
+  return sampled(document, fixture.owner, fixture.keys);
+};
+
+const refusedShading = (fixture: { page: string; objects: ReadonlyArray<TestObject>; content: string }): ShadingConversionReport =>
+  convertShadings(carrierPdf(fixture.page, fixture.objects, fixture.content), { sourceRgbProfile: source, outputProfile: destination, intent: 'document' });
+
+const SHADING_GLYPH = { number: 6, body: streamBody('', '1000 0 d0 /Sh1 sh') };
+const FONT_SHADING = ['Resources', 'Shading', 'Sh1'];
+
+/** Text shown with Type 3 font 5 after Perceptual is selected, where glyph 6 paints Sh1 without selecting an intent of its own. */
+const shownGlyphs = [
+  {
+    font: 'a font with its own Resources',
+    page: '/Resources<</Font<</F 5 0 R>>>>',
+    objects: [SHADING_GLYPH, { number: 5, body: `<<${TYPE3}${OWN_SHADING}>>` }],
+    content: '/Perceptual ri BT /F 12 Tf 10 10 Td (A) Tj ET',
+    owner: 5,
+    keys: FONT_SHADING,
+  },
+  {
+    font: 'a font without Resources, whose glyph names the page’s shading',
+    page: `/Resources<</Font<</F 5 0 R>>/Shading<</Sh1 ${SHADING}>>>>`,
+    objects: [SHADING_GLYPH, { number: 5, body: `<<${TYPE3}>>` }],
+    content: '/Perceptual ri BT /F 12 Tf 10 10 Td (A) Tj ET',
+    owner: 3,
+    keys: FONT_SHADING,
+  },
+  {
+    font: 'a font that a graphics state selects',
+    page: '/Resources<</ExtGState<</GS1 8 0 R>>>>',
+    objects: [SHADING_GLYPH, { number: 5, body: `<<${TYPE3}${OWN_SHADING}>>` }, { number: 8, body: '<</Type/ExtGState/Font[5 0 R 12]>>' }],
+    content: '/Perceptual ri BT /GS1 gs 10 10 Td (A) Tj ET',
+    owner: 5,
+    keys: FONT_SHADING,
+  },
+  {
+    font: 'a font that the page selects and a form with Resources of its own shows',
+    page: '/Resources<</Font<</F 5 0 R>>/XObject<</Fm 9 0 R>>>>',
+    objects: [
+      SHADING_GLYPH,
+      { number: 5, body: `<<${TYPE3}${OWN_SHADING}>>` },
+      { number: 9, body: streamBody(`${FORM}/Resources<<>>`, 'BT 10 10 Td (A) Tj ET') },
+    ],
+    content: 'BT /F 12 Tf ET /Perceptual ri /Fm Do',
+    owner: 5,
+    keys: FONT_SHADING,
+  },
+];
+
+describe('rendering intents of shadings that a shown Type 3 glyph paints with the intent it inherits', () => {
+  // A glyph description runs in the graphics state of the text-showing operator that shows it, so a glyph that selects no intent paints with that operator's intent.
+  it.each(shownGlyphs)('samples the shading with the intent of the text that shows $font', fixture => {
+    expect(shadingSample(fixture, 'perceptual')).not.toStrictEqual(shadingSample(fixture, 'relativeColorimetric'));
+    expect(shadingSample(fixture, 'document')).toStrictEqual(shadingSample(fixture, 'perceptual'));
+  });
+
+  it.each(shownGlyphs)('refuses the shading when text shows $font with two intents', fixture => {
+    const twice = { ...fixture, content: `${fixture.content.replace('/Perceptual ri', '/Saturation ri')} ${fixture.content}` };
+    expect(() => refusedShading(twice)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(() => refusedShading(twice)).toThrow(/different rendering intents/u);
+  });
+});
