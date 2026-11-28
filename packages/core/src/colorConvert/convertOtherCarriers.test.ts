@@ -7,6 +7,7 @@ import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfReference } from '../object/pdfObject.ts';
@@ -17,7 +18,8 @@ import { convertOtherCarriers } from './convertOtherCarriers.ts';
 const OPTIONS = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) } as const;
 
 const FORM = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]';
-const TYPE3 = '/Type/Font/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/Encoding<</Type/Encoding/Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1000]';
+const TYPE3 =
+  '/Type/Font/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/Encoding<</Type/Encoding/Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1000]';
 
 /** A Type 3 font whose only glyph is object `charProc`, with `rest` appended to its dictionary. */
 const type3 = (charProc: number, rest: string, subtype = '/Subtype/Type3'): string => `<<${TYPE3}${subtype}/CharProcs<</A ${String(charProc)} 0 R>>${rest}>>`;
@@ -62,7 +64,12 @@ const RED_GLYPH = { number: 6, body: streamBody('', '1000 0 d0 1 0 0 rg 0 0 5 5 
 
 /** The glyph content the pass writes for font 5 with `subtype`, which the page selects through `select`. */
 const convertedGlyph = (select: string, objects: ReadonlyArray<TestObject>, subtype: string) => {
-  const document = carrierPdf(`/Resources<<${select}>>`, [...objects, RED_GLYPH, { number: 5, body: type3(6, '/Resources<<>>', subtype) }, { number: 13, body: '/Type3' }]);
+  const document = carrierPdf(`/Resources<<${select}>>`, [
+    ...objects,
+    RED_GLYPH,
+    { number: 5, body: type3(6, '/Resources<<>>', subtype) },
+    { number: 13, body: '/Type3' },
+  ]);
   const { glyphs } = convertOtherCarriers(document, OPTIONS);
   return { glyphs, content: streamText(document, 6) };
 };
@@ -100,6 +107,45 @@ describe('Type 3 fonts without Resources that a form selects', () => {
     );
     convertOtherCarriers(document, OPTIONS);
     expect(ownSpaceGlyph('/DeviceRGB')).not.toBe(ownSpaceGlyph(CAL_RGB));
+    expect(streamText(document, 6)).toBe(ownSpaceGlyph('/DeviceRGB'));
+  });
+});
+
+/** How the page selects Type 3 fonts 5 and 7, which share glyph 6: from its Font category, or only through graphics states. */
+const sharingRoutes = [
+  { route: 'its Font resources', select: '/Font<</F 5 0 R/G 7 0 R>>', objects: [] },
+  {
+    route: 'graphics states',
+    select: '/ExtGState<</GA 8 0 R/GB 9 0 R>>',
+    objects: [
+      { number: 8, body: '<</Type/ExtGState/Font[5 0 R 12]>>' },
+      { number: 9, body: '<</Type/ExtGState/Font[7 0 R 12]>>' },
+    ],
+  },
+] as const;
+
+/** A page selecting fonts 5 and 7, whose own Resources define the CS1 that their shared glyph 6 names as `first` and `second`. */
+const sharedGlyphPdf = (select: string, objects: ReadonlyArray<TestObject>, first: string, second: string): LoadedDocument =>
+  carrierPdf(`/Resources<<${select}>>`, [
+    ...objects,
+    NAMED_GLYPH,
+    { number: 5, body: type3(6, `/Resources<</ColorSpace<</CS1 ${first}>>>>`) },
+    { number: 7, body: type3(6, `/Resources<</ColorSpace<</CS1 ${second}>>>>`) },
+  ]);
+
+describe('a Type 3 glyph that two fonts share', () => {
+  it.each(sharingRoutes)(
+    'refuses, before writing the glyph, fonts selected through $route whose resources convert the glyph differently',
+    ({ select, objects }) => {
+      const document = sharedGlyphPdf(select, objects, '/DeviceRGB', CAL_RGB);
+      expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-operator' }));
+      expect(streamText(document, 6)).toBe('1000 0 d0 /CS1 cs 1 0 0 sc 0 0 5 5 re f');
+    },
+  );
+
+  it.each(sharingRoutes)('converts the glyph once for fonts selected through $route whose resources define its names alike', ({ select, objects }) => {
+    const document = sharedGlyphPdf(select, objects, '/DeviceRGB', '/DeviceRGB');
+    expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
     expect(streamText(document, 6)).toBe(ownSpaceGlyph('/DeviceRGB'));
   });
 });
