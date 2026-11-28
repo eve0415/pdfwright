@@ -1640,3 +1640,49 @@ describe('Type 3 glyphs that name the resources of the page on which they are us
     expect(document.save().toBytes()).toStrictEqual(before);
   });
 });
+
+const SCAN_FONTS = '/Font<</A 5 0 R/B 5 0 R/C 7 0 R/D 8 0 R>>';
+
+/** Form 9 sets colour space CS1, indirect object 30, which only a scan of the form reads; fonts 5 and 7 are Type 3 fonts, and font 8 is not. */
+const scanCountObjects = [
+  { number: 5, body: `<<${TYPE3}${OWN_SHADING}>>` },
+  GLYPH,
+  { number: 7, body: `<<${TYPE3}${OWN_SHADING}>>` },
+  { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+  { number: 9, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1 30 0 R>>>>`, '/CS1 cs 0 0 0 1 sc 0 0 1 1 re f') },
+  { number: 30, body: '/DeviceCMYK' },
+];
+
+/** The times converting `document` with the document intent reads object 30. */
+const colorSpaceReads = (document: LoadedDocument): number => {
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('document internals are missing');
+  }
+  const resolve = vi.spyOn(internals.objects, 'resolve');
+  convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent: 'document' });
+  return resolve.mock.calls.filter(([number]) => number === 30).length;
+};
+
+const scanPage = (content: string) => ({ page: `/Resources<<${PAGE_SHADING}${SCAN_FONTS}/XObject<</Fm 9 0 R>>>>`, content });
+
+/** Content that paints form 9 in ways that differ only in fonts content names and in the pages that paint it, with the scans of form 9 that the fonts' glyphs need beyond the first. */
+const scanVariations = [
+  {
+    variation: 'eight names that select no font',
+    pages: [scanPage(Array.from({ length: 8 }, (_, index) => `/X${String(index)} 1 Tf /Fm Do`).join(' '))],
+    extra: 0,
+  },
+  { variation: 'two names that select one Type 3 font', pages: [scanPage('/A 1 Tf /Fm Do /B 1 Tf /Fm Do')], extra: 0 },
+  { variation: 'no font and then a font that is not a Type 3 font', pages: [scanPage('/Fm Do /D 1 Tf /Fm Do')], extra: 0 },
+  { variation: 'eight pages', pages: Array.from({ length: 8 }, () => scanPage('/Fm Do')), extra: 0 },
+  { variation: 'two Type 3 fonts', pages: [scanPage('/A 1 Tf /Fm Do /C 1 Tf /Fm Do')], extra: 1 },
+];
+
+describe('scans of a form that content paints in many states', () => {
+  // A form inherits the graphics state at Do, so it is scanned again only for a state whose rendering intent or Type 3 font can change what it paints.
+  it.each(scanVariations)('scans the form $extra more times when content paints it with $variation', ({ pages, extra }) => {
+    const once = colorSpaceReads(pagesPdf([scanPage('/Fm Do')], scanCountObjects));
+    expect(colorSpaceReads(pagesPdf(pages, scanCountObjects)) - once).toBe(extra);
+  });
+});
