@@ -327,20 +327,20 @@ describe('native header bounds from stored numbers', () => {
   });
 });
 
-describe('rewriting at the canvas edge', () => {
-  // On a 100 × 100 artboard the canvas ends at x = 8242, where a raster two points wide from x = 8240 ends.
-  const edgeRaster = (pixels: number): IllustratorDocument =>
-    board([
-      {
-        kind: 'raster',
-        width: pixels,
-        height: 1,
-        bounds: { x: 8240, y: 0, width: 2, height: 1 },
-        color: { space: 'cmyk', samples: new Uint8Array(4 * pixels) },
-        alpha: new Uint8Array(pixels),
-      },
-    ]);
+// On a 100 × 100 artboard the canvas ends at x = 8242, where a raster two points wide from x = 8240 ends.
+const edgeRaster = (pixels: number): IllustratorDocument =>
+  board([
+    {
+      kind: 'raster',
+      width: pixels,
+      height: 1,
+      bounds: { x: 8240, y: 0, width: 2, height: 1 },
+      color: { space: 'cmyk', samples: new Uint8Array(4 * pixels) },
+      alpha: new Uint8Array(pixels),
+    },
+  ]);
 
+describe('rewriting at the canvas edge', () => {
   it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('rewrites the same %s bytes for a raster whose stored scale is exact', nativeOrigin => {
     const first = writeNative(edgeRaster(2), { nativeOrigin }).bytes;
     expect(writeNative(readNative(first, date).document, { nativeOrigin }).bytes).toStrictEqual(first);
