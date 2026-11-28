@@ -99,9 +99,9 @@ const readEntry = (reader: EntryReader, position: number, objectNumber: number):
   if (!Number.isSafeInteger(second) || !Number.isSafeInteger(third)) {
     throw new ParseError('a cross-reference stream field exceeds the exact range of a number', reader.at);
   }
-  // Table 18 bounds neither the generation nor the index within an object stream; both are held in an index slot, which holds at most MAX_GENERATION.
-  if ((type === 1 || type === 2) && third > MAX_GENERATION) {
-    throw new ParseError(`a cross-reference stream ${type === 1 ? 'generation' : 'object-stream index'} exceeds ${String(MAX_GENERATION)}`, reader.at);
+  // Table 18 bounds no generation; an index slot holds at most MAX_GENERATION. The index within an object stream is checked by the object index, on the entry that wins.
+  if (type === 1 && third > MAX_GENERATION) {
+    throw new ParseError(`a cross-reference stream generation exceeds ${String(MAX_GENERATION)}`, reader.at);
   }
   if (type === 1 || type === 2) {
     return { objectNumber, type: type === 1 ? 'file' : 'compressed', location: second, generation: third };

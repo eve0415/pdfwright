@@ -2,7 +2,10 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
+import { ParseError } from '../error/parseError.ts';
 import { Lexer } from '../parse/lexer.ts';
+
+import { MAX_GENERATION } from './xrefSection.ts';
 
 export const ABSENT = 0;
 export const FREE = 1;
@@ -87,6 +90,13 @@ export class ObjectIndex {
   private fill(slot: number, entry: XrefEntry, shift: number): void {
     if (this.types[slot] !== ABSENT) {
       return;
+    }
+    // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed", so only the entry that wins is held; Table 18 bounds no index within an object stream, and a slot holds at most MAX_GENERATION.
+    if (entry.type === 'compressed' && entry.generation > MAX_GENERATION) {
+      throw new ParseError(
+        `object ${String(entry.objectNumber)} is at index ${String(entry.generation)} of object stream ${String(entry.location)}, above ${String(MAX_GENERATION)}`,
+        0,
+      );
     }
     const type = TYPES[entry.type];
     this.types[slot] = type;
