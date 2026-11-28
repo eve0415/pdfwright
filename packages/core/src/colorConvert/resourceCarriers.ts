@@ -4,6 +4,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 
 import { readContent } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { inherited } from '../document/loadedPage.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
@@ -367,8 +368,9 @@ export const resourceCarriers = (
   seen: CarrierSeen,
 ): ReadonlyArray<ResourceCarrier> => {
   const walk = new CarrierWalk(internals, seen);
-  // Pages that name one indirect Resources dictionary share its entries, which the first such page queues.
-  const named = entriesOf(internals.objects.deref(page.reference))?.get(RESOURCES);
+  // Pages that name or inherit one indirect Resources dictionary share its entries, which the first such page queues.
+  const entry = internals.pages[page.index];
+  const named = entry === undefined ? undefined : inherited(internals.objects, entry, { key: RESOURCES })?.value;
   walk.resources(page.resources, { kind: 'page', index: page.index, reference: page.reference }, named?.kind === 'reference' ? named : undefined);
   walk.appearances(page.reference);
   return walk.carriers;
