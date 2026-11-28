@@ -59,11 +59,11 @@ interface ShadingUsage {
   readonly glyphNames: Map<string, EncodingTable>;
   /** Pattern and glyph content that scans found painted or shown and have yet to scan, which is scanned from a list rather than by recursion so that patterns and glyphs nested to any depth do not deepen the call stack. */
   readonly pending: Array<UsageStream>;
-  /** The streams, by object number, and the CharProcs dictionaries, by object number or by the font dictionary that holds one directly, that scans have read. */
+  /** The streams, by object number, the CharProcs dictionaries, by object number or by the font dictionary that holds one directly, and the indirect Differences arrays and Encodings, by object number, that scans have read. */
   readonly read: Set<number | PdfObject>;
   /** The glyph procedures, by object number, that start with something other than d0, which scans skip without reading them again. */
   readonly shapes: Set<number>;
-  /** The document's maxDecodedBytes, the most steps that reading again may take: a step is a byte of a stream read again, or an entry of a CharProcs dictionary walked again. */
+  /** The document's maxDecodedBytes, the most steps that reading again may take: a step is a byte of a stream read again, an entry of a CharProcs dictionary walked again, or an item of a Differences array walked again or held by a font stored directly in a Font category. */
   readonly maxRereads: number;
   rereads: number;
 }
@@ -299,8 +299,17 @@ const TYPE3 = pdfName('Type3').bytes;
 
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
+interface ShownType3 {
+  readonly entries: PdfDictionaryEntries;
+  readonly identity: string;
+  readonly carrier: string;
+  readonly holder: string;
+  /** The font is stored directly in a direct Font category, so `identity` is that of the holder whose resources hold it, and holders that share those resources each have one. */
+  readonly heldDirectly: boolean;
+}
+
 /** The font dictionary a text use shows, with the keys that tell it apart and name its carrier, or undefined when it is not a Type 3 font that `resourceCarriers` can list. */
-const shownType3 = (stream: UsageStream, font: TextFont): { entries: PdfDictionaryEntries; identity: string; carrier: string; holder: string } | undefined => {
+const shownType3 = (stream: UsageStream, font: TextFont): ShownType3 | undefined => {
   const internals = internalsOf(stream.context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -319,7 +328,7 @@ const shownType3 = (stream: UsageStream, font: TextFont): { entries: PdfDictiona
     return undefined;
   }
   if (value.kind === 'reference') {
-    return { entries, identity: referenceKey(value), carrier: referenceKey(value), holder };
+    return { entries, identity: referenceKey(value), carrier: referenceKey(value), holder, heldDirectly: false };
   }
   // ISO 32000-1:2008, Table 58: a graphics state's Font entry names its font by an indirect reference, so only a Font category stores one directly.
   if (font.kind !== 'resource') {
@@ -327,21 +336,48 @@ const shownType3 = (stream: UsageStream, font: TextFont): { entries: PdfDictiona
   }
   const identity = directFontKey(categoryValue?.kind === 'reference' ? referenceKey(categoryValue) : holder, font.name);
   const resources = entries.get(RESOURCES);
-  return { entries, identity, carrier: resources?.kind === 'reference' ? referenceKey(resources) : identity, holder };
+  return {
+    entries,
+    identity,
+    carrier: resources?.kind === 'reference' ? referenceKey(resources) : identity,
+    holder,
+    heldDirectly: categoryValue?.kind !== 'reference',
+  };
 };
 
-/** The glyph names of a Type 3 font by character code, read once per font. */
-const glyphNamesOf = (stream: UsageStream, font: { entries: PdfDictionaryEntries; identity: string }): EncodingTable => {
+const ENCODING = pdfName('Encoding').bytes;
+const DIFFERENCES = pdfName('Differences').bytes;
+
+/**
+ * The glyph names of a Type 3 font by character code, read once per font identity.
+ * ISO 32000-1:2008, 9.6.6.1: they come from the Differences array of the font's encoding dictionary, which fonts can share, so a walk of it costs a step per item when that array, or the Encoding that holds it, is an indirect object that a scan walked before, and every walk costs them for a font stored directly in a direct Font category, which holders that share one Resources dictionary each reach as a font of their own.
+ */
+const glyphNamesOf = (stream: UsageStream, font: ShownType3): EncodingTable => {
   const internals = internalsOf(stream.context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const known = stream.usage.glyphNames.get(font.identity);
+  const { usage } = stream;
+  const known = usage.glyphNames.get(font.identity);
   if (known !== undefined) {
     return known;
   }
+  const encodingValue = font.entries.get(ENCODING);
+  const encoding = internals.objects.deref(encodingValue);
+  const differencesValue = encoding?.kind === 'dictionary' ? encoding.entries.get(DIFFERENCES) : undefined;
+  const differences = internals.objects.deref(differencesValue);
+  if (differences?.kind === 'array') {
+    const items = differences.items.length;
+    if (differencesValue?.kind === 'reference') {
+      readAgain(usage, differencesValue.objectNumber, items);
+    } else if (encodingValue?.kind === 'reference') {
+      readAgain(usage, encodingValue.objectNumber, items);
+    } else if (font.heldDirectly) {
+      step(usage, items);
+    }
+  }
   const { names } = simpleGlyphNames({ source: internals, font: font.entries, subtype: 'Type3', descriptor: readDescriptor(internals, font.entries) });
-  stream.usage.glyphNames.set(font.identity, names);
+  usage.glyphNames.set(font.identity, names);
   return names;
 };
 
