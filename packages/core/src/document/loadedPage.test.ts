@@ -1,7 +1,7 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -11,6 +11,7 @@ import { buildPdf } from '../testing/pdfBuilder.ts';
 
 import { objectText } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
+import { ObjectStore } from './objectStore.ts';
 import { rect } from './rect.ts';
 
 // A one-page document whose page dictionary holds `extra`, with further objects from 9 on.
@@ -144,6 +145,45 @@ describe('page resources', () => {
   it('still warns about a page whose Resources refers to a missing object', () => {
     const document = withResources('', '/Resources 9 0 R', []);
     expect(document.warnings.map(warning => warning.code)).toStrictEqual(['dangling-reference', 'resources-missing']);
+  });
+
+  // Pages 10 onwards; the first `split` name object 8 as their Resources and the rest object 9, both of which do not parse.
+  const sharing = (pages: number, split: number): Uint8Array =>
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          {
+            number: 2,
+            body: `<</Type/Pages/Kids[${Array.from({ length: pages }, (_, index) => `${String(10 + index)} 0 R`).join(' ')}]/Count ${String(pages)}>>`,
+          },
+          { number: 8, body: '<</A [ 1 2' },
+          { number: 9, body: '<</B [ 3 4' },
+          ...Array.from({ length: pages }, (_, index) => ({
+            number: 10 + index,
+            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources ${index < split ? '8' : '9'} 0 R>>`,
+          })),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+
+  it.each([
+    [40, 0, [0, 1]],
+    [40, 20, [1, 1]],
+    [41, 20, [1, 1]],
+  ])('parses each damaged Resources object once at load, for %i pages', (pages, split, parses) => {
+    const bytes = sharing(pages, split);
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    const document = loadDocument(bytes);
+    expect([document.pageCount, [8, 9].map(number => parse.mock.calls.filter(([objectNumber]) => objectNumber === number).length)]).toStrictEqual([
+      pages,
+      parses,
+    ]);
   });
 });
 
