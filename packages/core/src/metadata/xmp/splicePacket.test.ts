@@ -7,7 +7,7 @@ import { ValidationError } from '../../error/validationError.ts';
 
 import { readXmp } from './readXmp.ts';
 import { splicePacket } from './splicePacket.ts';
-import { managedDescription } from './writeXmp.ts';
+import { managedDescription, newPacket } from './writeXmp.ts';
 import { tokenizeXml } from './xmlTokenizer.ts';
 
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
@@ -207,6 +207,11 @@ describe('splicing managed properties into an existing packet', () => {
       ['elements under an unprefixed about', `<rdf:Description about="" ${PDF}><pdf:Producer>a</pdf:Producer></rdf:Description>`],
     ])('is removed with the white space after it when it held only managed %s', (_name, body) => {
       expect(spliced(`\n  ${body}`)).toBe(`${start}\n  ${description}\n</rdf:RDF>`);
+    });
+
+    it('is removed from a new packet, which the splice then writes again', () => {
+      const created = newPacket(VALUES);
+      expect(new TextDecoder().decode(splice(created)?.bytes)).toBe(new TextDecoder().decode(created));
     });
 
     it('is removed beside a description it leaves as it is', () => {
