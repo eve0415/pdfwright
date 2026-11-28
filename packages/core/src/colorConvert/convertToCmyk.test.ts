@@ -18,11 +18,13 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
+import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfArray, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
+import { convertTransparencyGroups } from './convertGroups.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
@@ -498,6 +500,33 @@ describe('forms drawn from converted pages', () => {
     expect(forms[0]).not.toBe(forms[1]);
   });
 
+  // ISO 32000-1:2008, 7.7.3.3, Table 30: Contents is a stream or an array of streams, here an indirect array, which the converted page replaces with one stream.
+  it('deletes the streams of an indirect Contents array when the page renames a form copy, keeping one another page uses', () => {
+    const { bytes } = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>' },
+          {
+            number: 3,
+            body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CR[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>/XObject<</Fm 5 0 R>>>>/Contents 7 0 R>>',
+          },
+          { number: 4, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>/Contents 9 0 R>>' },
+          { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0.9 0.5 0.1 sc 0 0 10 10 re f') },
+          { number: 7, body: '[8 0 R 9 0 R]' },
+          { number: 8, body: streamBody('', '/CR cs 0.1 0.2 0.3 sc /Fm Do 0.2 0.4 0.6 rg /Fm Do') },
+          { number: 9, body: streamBody('', '0 0 10 10 re n') },
+        ],
+      },
+    ]);
+    const document = loadDocument(bytes);
+    expect(convertToCmyk(document, cmykOptions).forms).toStrictEqual({ forms: 2, clones: 1 });
+    const reloaded = loadDocument(document.save().toBytes());
+    expect([7, 8, 9].map(number => reloaded.get(pdfReference(number, 0)).kind)).toStrictEqual(['null', 'null', 'stream']);
+  });
+
   it('names the second copy of a form apart from an image in an indirect XObject dictionary', () => {
     const document = loadDocument(
       documentBytes(
@@ -706,6 +735,98 @@ describe('luminosity soft masks', () => {
     ]);
   });
 
+  // A Decode array can map a sample outside the 0 to 1 range of an RGB component, and the component is clipped to that range before the mask takes its luminosity.
+  it.each([
+    { name: 'above 1', decode: '[0 2 0 1 0 1]', samples: [255, 0, 0], gray: 77 },
+    { name: 'below 0', decode: '[-1 1 0 1 0 1]', samples: [0, 255, 0], gray: 150 },
+  ])('clips an RGB image component the Decode array maps $name before converting it to gray', ({ decode, samples, gray }) => {
+    const document = loadDocument(
+      documentBytes(
+        [maskPage],
+        [
+          maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'),
+          {
+            number: 9,
+            body: streamBody(
+              `/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Decode${decode}`,
+              String.fromCodePoint(...samples),
+            ),
+          },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    expect(maskResource(document, 'XObject', 'Im').data).toStrictEqual(Uint8Array.of(gray));
+  });
+
+  const maskImage = {
+    number: 9,
+    body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB', String.fromCodePoint(255, 0, 0)),
+  };
+  it.each([
+    { name: 'an RGB image only the mask draws', page: maskPage, group: maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'), objects: [maskImage], remaining: [] },
+    {
+      name: 'an RGB image the page also draws',
+      page: { resources: `${maskPage.resources}/XObject<</Im 9 0 R>>`, content: `${maskPage.content} /Im Do` },
+      group: maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'),
+      objects: [maskImage],
+      remaining: [9],
+    },
+    {
+      name: 'an RGB form only the mask draws',
+      page: maskPage,
+      group: maskGroup('/XObject<</Fm 9 0 R>>', '/Fm Do'),
+      objects: [{ number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0 1 0 rg 0 0 10 10 re f') }],
+      remaining: [],
+    },
+    {
+      name: 'an RGB form, its indirect resources and the image it draws, which only the mask draws',
+      page: maskPage,
+      group: maskGroup('/XObject<</Fm 9 0 R>>', '/Fm Do'),
+      objects: [
+        { number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources 10 0 R', '/Im Do') },
+        { number: 10, body: '<</XObject<</Im 11 0 R>>>>' },
+        { ...maskImage, number: 11 },
+      ],
+      remaining: [],
+    },
+    {
+      name: 'an RGB image the mask draws through an indirect XObject dictionary',
+      page: maskPage,
+      group: maskGroup('/XObject 10 0 R', '/Im Do'),
+      objects: [
+        { number: 10, body: '<</Im 11 0 R>>' },
+        { ...maskImage, number: 11 },
+      ],
+      remaining: [],
+    },
+    {
+      name: 'an RGB axial shading the mask paints through an indirect Shading dictionary',
+      page: maskPage,
+      group: maskGroup('/Shading 10 0 R', '/Sh1 sh'),
+      objects: [
+        { number: 10, body: '<</Sh1 11 0 R>>' },
+        { number: 11, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>' },
+      ],
+      remaining: [],
+    },
+    {
+      name: 'an RGB axial shading and its function only the mask paints',
+      page: maskPage,
+      group: maskGroup('/Shading<</Sh1 9 0 R>>', '/Sh1 sh'),
+      objects: [
+        { number: 9, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function 10 0 R>>' },
+        { number: 10, body: '<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>' },
+      ],
+      remaining: [],
+    },
+  ])('removes $name when its gray replacement leaves it unused', ({ page, group, objects, remaining }) => {
+    const document = loadDocument(documentBytes([page], [group, ...objects]));
+    convertToCmyk(document, cmykOptions);
+    const reloaded = loadDocument(document.save().toBytes());
+    expect([9, 10, 11].filter(number => reloaded.get(pdfReference(number, 0)).kind !== 'null')).toStrictEqual(remaining);
+  });
+
   // ISO 32000-1:2008, 8.9.6.4: a colour-key mask tests the raw RGB samples, so the gray image gets a stencil that keys the same pixels.
   it('keys the same pixels of a colour-keyed RGB image the mask draws as gray', () => {
     const document = loadDocument(
@@ -738,6 +859,27 @@ describe('luminosity soft masks', () => {
       { kind: 'integer', value: 1 },
       Uint8Array.of(0b1000_0000),
     ]);
+  });
+
+  // A 16 by 4 RGB image of 8 bits per component holds 192 input bytes and 64 gray bytes, and a colour key adds a 1-bit stencil of 8 bytes.
+  const stencilBudget = (key: string, maxDecodedBytes: number) => {
+    const samples = String.fromCodePoint(...Array.from({ length: 192 }, (_, index) => (index % 3 === 0 ? 255 : 0)));
+    const image = { number: 9, body: streamBody(`/Type/XObject/Subtype/Image/Width 16/Height 4/BitsPerComponent 8/ColorSpace/DeviceRGB${key}`, samples) };
+    const page = { ...maskPage, content: '/GS gs 0 0 10 10 re n' };
+    const document = loadDocument(documentBytes([page], [maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'), image]), { maxDecodedBytes });
+    return () => convertTransparencyGroups(document, { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) });
+  };
+
+  it.each([
+    { name: 'a colour-keyed image whose stencil reaches the limit', key: '/Mask[200 255 0 10 0 10]', limit: 264 },
+    { name: 'an image without a colour key one byte under the keyed limit', key: '', limit: 263 },
+  ])('converts $name of maxDecodedBytes', ({ key, limit }) => {
+    expect(stencilBudget(key, limit)()).toMatchObject({ groups: 1 });
+  });
+
+  it('refuses a colour-keyed image whose stencil exceeds maxDecodedBytes by one byte', () => {
+    const convert = stencilBudget('/Mask[200 255 0 10 0 10]', 263);
+    expect(convert).toThrow(ResourceLimitError);
   });
 
   it('converts an RGB axial shading the mask paints into a gray shading', () => {
@@ -795,6 +937,44 @@ describe('luminosity soft masks', () => {
       [0, 10, 0, 150],
       [0, 0, 10, 28],
     ]);
+  });
+
+  // A group listed under XObject but never drawn with Do only supplies mask values, so it is converted in place, while one that a drawn form draws keeps its page colour and the mask gets a copy.
+  it.each([
+    { name: 'listed in the page resources but never drawn', resources: '/XObject<</Fx 6 0 R>>', content: '', objects: [], copied: false },
+    {
+      name: 'listed by a form the page lists but never draws',
+      resources: '/XObject<</Fm 9 0 R>>',
+      content: '',
+      objects: [{ number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</Fx 6 0 R>>>>', '/Fx Do') }],
+      copied: false,
+    },
+    {
+      name: 'drawn by a form the page draws',
+      resources: '/XObject<</Fm 9 0 R>>',
+      content: ' /Fm Do',
+      objects: [{ number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</Fx 6 0 R>>>>', '/Fx Do') }],
+      copied: true,
+    },
+  ])('converts a luminosity group $name', ({ resources, content, objects, copied }) => {
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: `${maskPage.resources}${resources}`, content: `${maskPage.content}${content}` }],
+        [maskGroup('', '0 1 0 rg 0 0 10 10 re f'), ...objects],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const states = resolved(document, document.page(0).resources().get(pdfName('ExtGState').bytes));
+    const state = states?.kind === 'dictionary' ? resolved(document, states.entries.get(pdfName('GS').bytes)) : undefined;
+    const softMask = state?.kind === 'dictionary' ? resolved(document, state.entries.get(pdfName('SMask').bytes)) : undefined;
+    const group = softMask?.kind === 'dictionary' ? softMask.entries.get(pdfName('G').bytes) : undefined;
+    if (group?.kind !== 'reference') {
+      throw new Error('the soft mask has no group reference');
+    }
+    expect([group.objectNumber !== 6, streamText(document, group.objectNumber)]).toStrictEqual([copied, '0.59 g 0 0 10 10 re f']);
+    expect([streamText(document, 6), maskGroupSpace(document)]).toStrictEqual(
+      copied ? [`${pageCmyk('rg', '0 1 0')}k 0 0 10 10 re f`, pdfName('DeviceCMYK')] : ['0.59 g 0 0 10 10 re f', pdfName('DeviceGray')],
+    );
   });
 
   it('converts a form the page and the mask both draw into CMYK for the page and gray for the mask', () => {

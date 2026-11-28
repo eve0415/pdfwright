@@ -559,8 +559,10 @@ class FormPlanner {
       if (old?.kind === 'reference') {
         discarded.push(old);
       }
-      if (old?.kind === 'array') {
-        for (const item of old.items) {
+      // ISO 32000-1:2008, 7.7.3.3, Table 30: Contents is a stream or an array of streams, and the array may itself be indirect.
+      const streams = this.internals.objects.deref(old);
+      if (streams?.kind === 'array') {
+        for (const item of streams.items) {
           if (item.kind === 'reference') {
             discarded.push(item);
           }

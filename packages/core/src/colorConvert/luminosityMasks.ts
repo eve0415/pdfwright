@@ -25,7 +25,7 @@ import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { stencilRow } from './convertImages.ts';
-import { deleteDiscarded } from './discardedObjects.ts';
+import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { readImageSample } from './imageRows.ts';
 import { addInlineXObjects } from './inlineResources.ts';
 import { jpxHasRgbColor } from './jpxColor.ts';
@@ -100,6 +100,8 @@ interface MaskScan {
   readonly approximated: Set<number>;
   readonly seenForms: Set<number>;
   readonly seenCarriers: Set<number>;
+  /** The XObjects each scanned page, form or carrier draws with Do, by object number. */
+  readonly draws: Map<number, Array<number>>;
   readonly refusals: Array<UnsupportedFeatureError>;
 }
 
@@ -123,6 +125,7 @@ const BACKDROP = pdfName('BC').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const COLOR_SPACE_ENTRY = pdfName('ColorSpace').bytes;
+const FUNCTION = pdfName('Function').bytes;
 const SHADING = pdfName('Shading').bytes;
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;
@@ -303,7 +306,11 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
   const inputRowBytes = Math.ceil((width * 3 * bits) / 8);
   const outputBits = bits === 16 ? 16 : 8;
   const outputRowBytes = width * (outputBits / 8);
-  if (!Number.isSafeInteger((inputRowBytes + outputRowBytes) * height) || (inputRowBytes + outputRowBytes) * height > scan.internals.maxDecodedBytes) {
+  // ISO 32000-1:2008, 8.9.6.4: a colour key tests the raw RGB samples, which one gray component cannot hold, so the keyed pixels become a stencil mask (8.9.6.3).
+  const ranges = colorKeyRanges(scan, image, bits);
+  const stencilRowBytes = Math.ceil(width / 8);
+  const heldRowBytes = inputRowBytes + outputRowBytes + (ranges === undefined ? 0 : stencilRowBytes);
+  if (!Number.isSafeInteger(heldRowBytes * height) || heldRowBytes * height > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('luminosity image exceeds maxDecodedBytes');
   }
   const data = decodedData(scan.internals, image);
@@ -314,9 +321,6 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
     throw new ValidationError('luminosity image sample count is invalid', 'color-space');
   }
   const output = new Uint8Array(outputRowBytes * height);
-  // ISO 32000-1:2008, 8.9.6.4: a colour key tests the raw RGB samples, which one gray component cannot hold, so the keyed pixels become a stencil mask (8.9.6.3).
-  const ranges = colorKeyRanges(scan, image, bits);
-  const stencilRowBytes = Math.ceil(width / 8);
   const stencil = ranges === undefined ? undefined : new Uint8Array(stencilRowBytes * height);
   const decode = imageDecode(scan, image);
   // A gray image cannot keep a soft mask preblended with an RGB Matte, so the image is refused once the later passes have checked the rest of the paint.
@@ -332,9 +336,11 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
       stencil.set(stencilRow(input, { width, channels: 3, bits, ranges }), row * stencilRowBytes);
     }
     for (let pixel = 0; pixel < width; pixel++) {
+      // A Decode array can map a sample outside the 0 to 1 range of an RGB component, so each component is clipped to that range before its luminosity is taken.
       const rgb = Array.from({ length: 3 }, (_, channel) => {
         const raw = readImageSample(input, pixel * 3 + channel, bits) / maximum;
-        return (decode[channel * 2] ?? 0) + raw * ((decode[channel * 2 + 1] ?? 1) - (decode[channel * 2] ?? 0));
+        const decoded = (decode[channel * 2] ?? 0) + raw * ((decode[channel * 2 + 1] ?? 1) - (decode[channel * 2] ?? 0));
+        return Math.min(1, Math.max(0, decoded));
       });
       const luminance = rgbToGray(rgb);
       const gray = Math.round(Math.min(1, Math.max(0, luminance)) * outputMaximum);
@@ -740,22 +746,45 @@ const scanContent = (
 ): void => {
   const { owner, resources, content } = scope;
   const category = scan.internals.objects.deref(resources.get(EXT_G_STATE));
-  if (category?.kind !== 'dictionary') {
+  const xobjects = scan.internals.objects.deref(resources.get(XOBJECT));
+  if (category?.kind !== 'dictionary' && xobjects?.kind !== 'dictionary') {
     return;
   }
+  const draws = scan.draws.get(owner.objectNumber) ?? [];
+  scan.draws.set(owner.objectNumber, draws);
   for (const operation of readContent(content, scan.internals.maxNesting)) {
-    if (operation.operator !== 'gs') {
-      continue;
-    }
     const [operand] = operation.operands;
     if (operand?.kind !== 'name') {
       continue;
     }
-    const state = scan.internals.objects.deref(category.entries.get(operand.bytes));
+    if (operation.operator === 'Do' && xobjects?.kind === 'dictionary') {
+      const drawn = xobjects.entries.get(operand.bytes);
+      if (drawn?.kind === 'reference') {
+        draws.push(drawn.objectNumber);
+      }
+      continue;
+    }
+    const state =
+      operation.operator === 'gs' && category?.kind === 'dictionary' ? scan.internals.objects.deref(category.entries.get(operand.bytes)) : undefined;
     if (state?.kind === 'dictionary') {
       planMask(scan, { owner, resources, name: operand.bytes, state: state.entries });
     }
   }
+};
+
+// The objects that pages and carriers draw with Do, directly or through the forms they draw; a form that a resource dictionary only lists is not drawn. Each object is visited once.
+const drawnObjects = (scan: MaskScan, roots: ReadonlyArray<number>): Set<number> => {
+  const drawn = new Set<number>();
+  const pending = [...roots];
+  for (let number = pending.pop(); number !== undefined; number = pending.pop()) {
+    for (const target of scan.draws.get(number) ?? []) {
+      if (!drawn.has(target)) {
+        drawn.add(target);
+        pending.push(target);
+      }
+    }
+  }
+  return drawn;
 };
 
 const scanForms = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
@@ -907,13 +936,29 @@ const writeGrayFunction = (scan: MaskScan, plan: GrayFunctionPlan): PdfReference
   return scan.document.object(pdfDictionary(dictionary));
 };
 
-const grayShadings = (scan: MaskScan, resources: PdfDictionaryEntries, plans: ReadonlyArray<GrayShadingPlan>): PdfDictionaryEntries => {
+// Each replaced resource is discarded, and deleteDiscarded keeps the ones that other content still uses.
+const grayShadings = (
+  scan: MaskScan,
+  resources: PdfDictionaryEntries,
+  plans: ReadonlyArray<GrayShadingPlan>,
+  discarded: Array<PdfReference>,
+): PdfDictionaryEntries => {
   const original = scan.internals.objects.deref(resources.get(SHADING));
   if (original?.kind !== 'dictionary') {
     throw new ValidationError('luminosity Shading resources are missing', 'color-space');
   }
   const shadings = new Entries(original.entries.entries());
   for (const plan of plans) {
+    const replaced = original.entries.get(plan.name);
+    if (replaced?.kind === 'reference') {
+      discarded.push(replaced);
+    }
+    const shading = scan.internals.objects.deref(replaced);
+    const functionValue =
+      shading?.kind === 'dictionary' ? shading.entries.get(FUNCTION) : shading?.kind === 'stream' ? shading.dictionary.get(FUNCTION) : undefined;
+    if (functionValue !== undefined) {
+      discarded.push(...discardedFunctionObjects(scan.internals, functionValue));
+    }
     const dictionary = new Entries(plan.dictionary.entries());
     if (plan.functionPlan !== undefined) {
       dictionary.set(pdfName('Function').bytes, writeGrayFunction(scan, plan.functionPlan));
@@ -921,18 +966,31 @@ const grayShadings = (scan: MaskScan, resources: PdfDictionaryEntries, plans: Re
     const object = plan.data === undefined ? pdfDictionary(dictionary) : { kind: 'stream' as const, dictionary, data: plan.data };
     shadings.set(plan.name, scan.document.object(object));
   }
+  const oldCategory = resources.get(SHADING);
+  if (oldCategory?.kind === 'reference') {
+    discarded.push(oldCategory);
+  }
   const mapped = new Entries(resources.entries());
   mapped.set(SHADING, pdfDictionary(shadings));
   return mapped;
 };
 
-const grayXObjects = (scan: MaskScan, resources: PdfDictionaryEntries, plans: ReadonlyArray<GrayXObjectPlan>): PdfDictionaryEntries => {
+const grayXObjects = (
+  scan: MaskScan,
+  resources: PdfDictionaryEntries,
+  plans: ReadonlyArray<GrayXObjectPlan>,
+  discarded: Array<PdfReference>,
+): PdfDictionaryEntries => {
   const original = scan.internals.objects.deref(resources.get(XOBJECT));
   if (original?.kind !== 'dictionary') {
     throw new ValidationError('luminosity XObjects are missing', 'color-space');
   }
   const xobjects = new Entries(original.entries.entries());
   for (const plan of plans) {
+    const replaced = original.entries.get(plan.name);
+    if (replaced?.kind === 'reference') {
+      discarded.push(replaced);
+    }
     const dictionary = new Entries(plan.stream.dictionary.entries());
     if (plan.children.length > 0 || plan.shadings.length > 0) {
       if (plan.resources === undefined) {
@@ -940,10 +998,14 @@ const grayXObjects = (scan: MaskScan, resources: PdfDictionaryEntries, plans: Re
       }
       let mapped = plan.resources;
       if (plan.children.length > 0) {
-        mapped = grayXObjects(scan, mapped, plan.children);
+        mapped = grayXObjects(scan, mapped, plan.children, discarded);
       }
       if (plan.shadings.length > 0) {
-        mapped = grayShadings(scan, mapped, plan.shadings);
+        mapped = grayShadings(scan, mapped, plan.shadings, discarded);
+      }
+      const oldResources = dictionary.get(RESOURCES);
+      if (oldResources?.kind === 'reference') {
+        discarded.push(oldResources);
       }
       dictionary.set(RESOURCES, pdfDictionary(mapped));
     }
@@ -951,6 +1013,10 @@ const grayXObjects = (scan: MaskScan, resources: PdfDictionaryEntries, plans: Re
       dictionary.set(COLOR_KEY, scan.document.object(plan.stencil));
     }
     xobjects.set(plan.name, scan.document.object({ kind: 'stream', dictionary, data: plan.stream.data }));
+  }
+  const oldCategory = resources.get(XOBJECT);
+  if (oldCategory?.kind === 'reference') {
+    discarded.push(oldCategory);
   }
   const mapped = new Entries(resources.entries());
   mapped.set(XOBJECT, pdfDictionary(xobjects));
@@ -978,7 +1044,7 @@ const applyGroups = (scan: MaskScan, shared: ReadonlySet<number>, discarded: Arr
       }
       addInlineXObjects(scan.document, resources, plan.newInlineImages ?? []);
       if (plan.grayXObjects !== undefined && plan.grayXObjects.length > 0) {
-        const mapped = grayXObjects(scan, resources, plan.grayXObjects);
+        const mapped = grayXObjects(scan, resources, plan.grayXObjects, discarded);
         const xobjects = mapped.get(XOBJECT);
         if (xobjects === undefined) {
           throw new ValidationError('luminosity XObjects are missing', 'color-space');
@@ -986,7 +1052,7 @@ const applyGroups = (scan: MaskScan, shared: ReadonlySet<number>, discarded: Arr
         resources.set(XOBJECT, xobjects);
       }
       if (plan.grayShadings !== undefined && plan.grayShadings.length > 0) {
-        const mapped = grayShadings(scan, resources, plan.grayShadings);
+        const mapped = grayShadings(scan, resources, plan.grayShadings, discarded);
         const shadings = mapped.get(SHADING);
         if (shadings === undefined) {
           throw new ValidationError('luminosity Shading resources are missing', 'color-space');
@@ -1090,13 +1156,16 @@ export const prepareLuminosityMasks = (document: LoadedDocument, options: Rewrit
     approximated: new Set(),
     seenForms: new Set(),
     seenCarriers: new Set(),
+    draws: new Map(),
     refusals: [],
   };
+  const pages: Array<number> = [];
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
     if (entry === undefined) {
       throw new ValidationError('page entry is missing', 'color-space');
     }
+    pages.push(entry.reference.objectNumber);
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {
       throw new ValidationError('page content cannot be read', 'color-operator');
@@ -1119,7 +1188,8 @@ export const prepareLuminosityMasks = (document: LoadedDocument, options: Rewrit
       throw new ValidationError('mask carriers cannot be read', 'unreadable-resource');
     }
   }
-  const shared = new Set([...scan.groups.keys()].filter(number => scan.seenForms.has(number) || scan.seenCarriers.has(number)));
+  const drawn = drawnObjects(scan, [...pages, ...scan.seenCarriers]);
+  const shared = new Set([...scan.groups.keys()].filter(number => drawn.has(number) || scan.seenCarriers.has(number)));
   return {
     groupNumbers: new Set([...[...scan.groups.keys()].filter(number => !shared.has(number)), ...scan.kept]),
     changed: scan.groups.size,
