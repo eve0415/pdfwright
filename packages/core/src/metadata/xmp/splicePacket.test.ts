@@ -77,7 +77,7 @@ describe('splicing managed properties into an existing packet', () => {
 
   it('removes managed and legacy properties, inserts one rdf:Description, and copies every other byte', () => {
     const source = KEPT_START + REMOVED_ATTRIBUTE + KEPT_MIDDLE + REMOVED_LEGACY + KEPT_HISTORY + REMOVED_TITLE + KEPT_END + TRAILER;
-    const description = managedDescription(VALUES, { about: 'uuid:subject', declareRdf: true, resetLanguage: true });
+    const description = managedDescription(VALUES, { about: 'uuid:subject', resetLanguage: true });
     const result = splice(source);
     expect([new TextDecoder().decode(result?.bytes), result?.removedLegacy, result?.transcoded]).toStrictEqual([
       `${KEPT_START}${KEPT_MIDDLE}${KEPT_HISTORY}${KEPT_END}${description}\n${TRAILER}`,
@@ -114,7 +114,7 @@ describe('splicing managed properties into an existing packet', () => {
 
   it('writes an rdf:RDF element with no content as a start and an end tag around the new element', () => {
     const result = splice(`<x:xmpmeta xmlns:x="adobe:ns:meta/"><r:RDF xmlns:r="${RDF}" /></x:xmpmeta>`);
-    const description = managedDescription(VALUES, { about: '', declareRdf: true, resetLanguage: false });
+    const description = managedDescription(VALUES, { about: '', resetLanguage: false });
     expect(new TextDecoder().decode(result?.bytes)).toBe(`<x:xmpmeta xmlns:x="adobe:ns:meta/"><r:RDF xmlns:r="${RDF}" >${description}\n</r:RDF></x:xmpmeta>`);
   });
 
@@ -148,7 +148,7 @@ describe('splicing managed properties into an existing packet', () => {
     const source = `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about=""/></rdf:RDF>`;
     const utf16 = Uint8Array.from([0xff, 0xfe, ...[...encode(source)].flatMap(byte => [byte, 0])]);
     const result = splice(utf16);
-    const expected = `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about=""/>${managedDescription(VALUES, { about: '', declareRdf: true, resetLanguage: false })}\n</rdf:RDF>`;
+    const expected = `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about=""/>${managedDescription(VALUES, { about: '', resetLanguage: false })}\n</rdf:RDF>`;
     expect([new TextDecoder().decode(result?.bytes), result?.transcoded]).toStrictEqual([expected, true]);
   });
 
@@ -191,7 +191,7 @@ describe('splicing managed properties into an existing packet', () => {
   ])('removes %s without leaving white space behind', (_name, attributes, left) => {
     const start = `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:pdf="http://ns.adobe.com/pdf/1.3/"`;
     const result = splice(`${start}${attributes}/></rdf:RDF>`);
-    const description = managedDescription(VALUES, { about: '', declareRdf: true, resetLanguage: false });
+    const description = managedDescription(VALUES, { about: '', resetLanguage: false });
     expect(new TextDecoder().decode(result?.bytes)).toBe(`${start}${left}/>${description}\n</rdf:RDF>`);
   });
 
@@ -199,7 +199,7 @@ describe('splicing managed properties into an existing packet', () => {
     const PDF = 'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"';
     const start = `<rdf:RDF xmlns:rdf="${RDF}">`;
     const spliced = (body: string): string => new TextDecoder().decode(splice(`${start}${body}</rdf:RDF>`)?.bytes);
-    const description = managedDescription(VALUES, { about: '', declareRdf: true, resetLanguage: false });
+    const description = managedDescription(VALUES, { about: '', resetLanguage: false });
 
     it.each([
       ['elements', `<rdf:Description rdf:about="" ${PDF} xml:lang="en">\n  <pdf:Producer>a</pdf:Producer>\n  <pdf:Title>b</pdf:Title>\n</rdf:Description>\n`],

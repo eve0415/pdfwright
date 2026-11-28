@@ -72,17 +72,15 @@ const managedProperties = (values: ManagedValues): Array<string> => [
 export interface DescriptionOptions {
   /** The rdf:about value, which XMP Part 1 7.4 requires to be the same on every top-level rdf:Description. */
   readonly about: string;
-  /** Declare the rdf prefix on the element itself, for insertion into a packet that may bind it elsewhere. */
-  readonly declareRdf: boolean;
   /** Set xml:lang to empty, so that a language set on an enclosing element does not apply to the new values. */
   readonly resetLanguage: boolean;
 }
 
-/** An rdf:Description element holding the managed properties, with every namespace it uses declared on itself. */
+/** An rdf:Description element holding the managed properties, with every namespace it uses declared on itself, rdf included, so that it can be inserted into a packet that binds the rdf prefix elsewhere and a new packet holds the element a splice of it writes. */
 export const managedDescription = (values: ManagedValues, options: DescriptionOptions): string => {
   checkRepresentable(values);
   const declarations = [
-    ...(options.declareRdf ? [`xmlns:rdf="${RDF_NAMESPACE}"`] : []),
+    `xmlns:rdf="${RDF_NAMESPACE}"`,
     `xmlns:dc="${DC_NAMESPACE}"`,
     `xmlns:xmp="${XMP_NAMESPACE}"`,
     `xmlns:pdf="${PDF_NAMESPACE}"`,
@@ -105,7 +103,7 @@ export const newPacket = (values: ManagedValues): Uint8Array =>
       '<?xpacket begin="\u{FEFF}" id="W5M0MpCehiHzreSzNTczkc9d"?>',
       '<x:xmpmeta xmlns:x="adobe:ns:meta/">',
       `<rdf:RDF xmlns:rdf="${RDF_NAMESPACE}">`,
-      managedDescription(values, { about: '', declareRdf: false, resetLanguage: false }),
+      managedDescription(values, { about: '', resetLanguage: false }),
       '</rdf:RDF>',
       '</x:xmpmeta>',
       '<?xpacket end="w"?>',

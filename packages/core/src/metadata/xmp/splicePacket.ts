@@ -191,7 +191,6 @@ export const splicePacket = (
   }
   const description = managedDescription(values, {
     about: packet.subject,
-    declareRdf: true,
     resetLanguage: packet.rdfLanguage !== undefined && packet.rdfLanguage !== '',
   });
   // An rdf:RDF written as an empty-element tag becomes a start tag and an end tag around the new element (XML 1.0, 3.1).
