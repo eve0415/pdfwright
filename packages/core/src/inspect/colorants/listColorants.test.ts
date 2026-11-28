@@ -407,6 +407,14 @@ describe('damaged colour spaces', () => {
     expect([page?.complete, page?.colorants, page?.warnings.map(warning => warning.code)]).toStrictEqual([false, [], [code]]);
   });
 
+  it('reports a SeparationInfo that cannot be read beside page Resources that cannot be read', () => {
+    const [page] = pagesOf([{ entries: '/Resources 150 0 R/SeparationInfo 151 0 R' }], [DAMAGED, { number: 151, body: '<</B [ 3 4' }]);
+    expect(page?.warnings.map(warning => [warning.code, /Resources/u.test(warning.detail)])).toStrictEqual([
+      ['content-unreadable', true],
+      ['content-unreadable', false],
+    ]);
+  });
+
   it('reports one damaged object that two colour spaces refer to once', () => {
     const page = firstPage('/T1 cs 1 scn 0 0 1 1 re f /T2 cs 1 scn 0 0 1 1 re f', {
       spaces: '/T1[/Separation/One/DeviceCMYK 150 0 R]/T2[/Separation/Two/DeviceCMYK 150 0 R]',

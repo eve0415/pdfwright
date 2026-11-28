@@ -468,6 +468,14 @@ const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan)
   let found: Found | undefined;
   try {
     found = inherited(document.objects, page, { key: RESOURCES, cache });
+  } catch (error: unknown) {
+    if (!unreadable(error)) {
+      throw error;
+    }
+    // In the words content interpretation reports it with, so that the page carries the warning once.
+    scan.warn({ code: 'content-unreadable', detail: `the Resources of the page cannot be read: ${error.message}` }, true);
+  }
+  try {
     scan.separationInfo(dictionaryOf(document.objects.deref(page.reference)));
   } catch (error: unknown) {
     if (!unreadable(error)) {
