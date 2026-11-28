@@ -151,6 +151,7 @@ const readsBack = (bytes: Uint8Array, expected: ReadonlyMap<string, XmpValue | u
 /**
  * Replaces the managed properties of a readable packet: every managed and legacy property is removed wherever it occurs, as an element or an attribute of any top-level rdf:Description, and one new rdf:Description holding the managed values is inserted before the rdf:RDF end tag.
  * The properties of the `kept` keys, which the values leave out, stay as they are.
+ * A top-level rdf:Description whose properties were all removed and that holds nothing else is removed with the white space after it, so that splicing the result again with the same values writes the same bytes.
  * Every other byte of the packet is copied unchanged: other properties and namespaces, the wrapper, x:xmpmeta and its attributes, comments and padding.
  * The new element takes the packet's subject as rdf:about (XMP Part 1 7.4), declares rdf itself, and resets xml:lang when an enclosing element sets one.
  * Throws ValidationError xmp-unreadable when the result does not read back with exactly the managed values.
