@@ -791,6 +791,26 @@ describe('luminosity soft masks', () => {
       remaining: [],
     },
     {
+      name: 'an RGB image the mask draws through an indirect XObject dictionary',
+      page: maskPage,
+      group: maskGroup('/XObject 10 0 R', '/Im Do'),
+      objects: [
+        { number: 10, body: '<</Im 11 0 R>>' },
+        { ...maskImage, number: 11 },
+      ],
+      remaining: [],
+    },
+    {
+      name: 'an RGB axial shading the mask paints through an indirect Shading dictionary',
+      page: maskPage,
+      group: maskGroup('/Shading 10 0 R', '/Sh1 sh'),
+      objects: [
+        { number: 10, body: '<</Sh1 11 0 R>>' },
+        { number: 11, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>' },
+      ],
+      remaining: [],
+    },
+    {
       name: 'an RGB axial shading and its function only the mask paints',
       page: maskPage,
       group: maskGroup('/Shading<</Sh1 9 0 R>>', '/Sh1 sh'),
