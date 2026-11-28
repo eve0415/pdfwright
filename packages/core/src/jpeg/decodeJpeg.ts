@@ -401,8 +401,12 @@ const scanEnd = (data: Uint8Array, start: number, height: number): number => {
     if (marker === 0xda) {
       return unsupported('jpeg-multi-scan');
     }
-    // ITU-T T.81 (1992), B.2.5: a DNL segment at the end of the first scan defines or redefines the number of lines.
+    // ITU-T T.81 (1992), B.2.5 and Table B.10: a DNL segment at the end of the first scan defines or redefines the number of lines, with Ld = 4 and NL at least 1.
     if (marker === 0xdc) {
+      const bounds = segment(data, markerPosition + 1);
+      if (bounds.end - bounds.start !== 2 || word(data, bounds.start) === 0) {
+        return invalid(bounds.start, 'DNL segment is invalid');
+      }
       return unsupported('jpeg-process');
     }
     return invalid(position, 'unexpected marker after entropy data');
