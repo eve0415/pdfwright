@@ -291,6 +291,15 @@ describe('declared colorants', () => {
     ]);
   });
 
+  it('reports colorants the Colorants dictionary of a DeviceN space without the NChannel Subtype lists without using them', () => {
+    const deviceN = `[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants<</Gold ${separation('Gold', '/DeviceGray')}/Extra ${separation('Extra')}>>>>]`;
+    const [page] = pagesOf([{ content: '/D cs 1 scn 0 0 10 10 re f', resources: `/ColorSpace<</D ${deviceN}>>` }]);
+    expect(page?.colorants.map(use => [describeUse(use), use.alternates.map(alternate => alternate.family)])).toStrictEqual([
+      ['Extra spot p= s= d=nchannel-colorants', ['DeviceCMYK']],
+      ['Gold spot p=fill s= d=', ['DeviceGray']],
+    ]);
+  });
+
   it('keeps every declared reason of a painted colorant', () => {
     const d1: Array<TestObject> = [
       { number: 110, body: type3Font(SPACES) },

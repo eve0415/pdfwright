@@ -90,6 +90,20 @@ describe('colorants of colour spaces', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, Table 71: Colorants is optional for either Subtype, while the process rules of 8.6.6.5 apply to NChannel spaces only.
+  it.each([
+    ['no Subtype', ''],
+    ['the Subtype DeviceN', '/Subtype/DeviceN'],
+  ])('reads the Colorants of DeviceN attributes with %s, and not their Process', (_, subtype) => {
+    const attributes = `<<${subtype}/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</Gold[/Separation/Gold/DeviceCMYK ${TINT}]/Silver[/Separation/Silver/DeviceGray ${TINT}]>>>>`;
+    expect(summary(colorants(`[/DeviceN[/R/Gold/Magenta]/DeviceRGB ${TINT} ${attributes}]`))).toStrictEqual([
+      'R:spot',
+      'Gold:spot:DeviceCMYK',
+      'Magenta:process',
+      'Silver:spot:listed:DeviceGray',
+    ]);
+  });
+
   it('reads the base of an Indexed space and of a Pattern space', () => {
     const separation = `[/Separation/Gold/DeviceCMYK ${TINT}]`;
     expect([summary(colorants(`[/Indexed ${separation} 1 <00FF>]`)), summary(colorants(`[/Pattern ${separation}]`))]).toStrictEqual([
