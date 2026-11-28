@@ -51,7 +51,7 @@ export type DeclaredOnlyReason =
   | 'uncoloured-pattern'
   /** In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165). */
   | 'annotation-not-printed'
-  /** Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and not named by an NChannel space's Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5). */
+  /** Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and in an NChannel space not named by that space's own Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5). */
   | 'nchannel-colorants'
   /** Named by the page's SeparationInfo (ISO 32000-1:2008, 14.11.4). */
   | 'separation-info';
@@ -60,7 +60,7 @@ export type DeclaredOnlyReason =
 export interface ColorantUse {
   /** The colorant name as bytes, with #xx escapes decoded. */
   readonly name: Uint8Array;
-  /** `spot` for a name a colour space on the page uses as a spot colorant, even where an NChannel space's Process dictionary also lists it as a process component, whose uses then count among the name's uses. A SeparationInfo device colorant takes the kind of the colour spaces that name it, and a kind from its name only where none does. */
+  /** `spot` for a name that any colour space on the page gives as a spot colorant, as a component or as an extra Colorants entry, even where an NChannel space's Process dictionary also lists it; `painted`, `selected` and `declared` then include its uses as that process component. A SeparationInfo device colorant takes the kind of the colour spaces that name it, and a kind from its name only where none does. */
   readonly kind: ColorantKind;
   /** Empty when no painting operator reached the colorant. A colorant painted anywhere on the page is painted, whatever else declares it. */
   readonly painted: ReadonlyArray<PaintedBy>;
