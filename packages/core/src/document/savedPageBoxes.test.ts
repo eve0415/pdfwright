@@ -57,6 +57,21 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
     expect(() => reloaded.page(0).boxes()).toThrow(ParseError);
   });
 
+  it.each([
+    { deleted: 'the Pages node', number: 2, setTrimBox: false, message: /page tree object 2 0 R/u },
+    { deleted: 'the page', number: 3, setTrimBox: false, message: /page tree object 3 0 R/u },
+    { deleted: 'a MediaBox coordinate', number: 5, setTrimBox: false, message: /MediaBox\[2\]/u },
+    { deleted: 'the MediaBox object before a TrimBox edit', number: 4, setTrimBox: true, message: /MediaBox/u },
+  ])('refuses to save after a delete of $deleted', ({ number, setTrimBox, message }) => {
+    const document = loadPage('indirect');
+    document.delete(pdfReference(number, 0));
+    if (setTrimBox) {
+      document.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(50), pt(50)));
+    }
+    expect(() => document.save({ mode })).toThrow(ParseError);
+    expect(() => document.save({ mode })).toThrow(message);
+  });
+
   it.each(boxNames)('rejects a %s that loses its area at the save precision', name => {
     const document = loadPage();
     document.page(0).setBox(name, rect(pt(0.2), pt(0.2), pt(0.4), pt(0.4)));
