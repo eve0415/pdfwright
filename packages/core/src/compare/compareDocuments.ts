@@ -46,6 +46,10 @@ const BOXES: ReadonlyArray<BoxName> = ['MediaBox', 'CropBox', 'BleedBox', 'TrimB
 const RESOURCE_AREAS: ReadonlyArray<DifferenceArea> = ['resources', 'fonts', 'pieceInfo', 'lastModified'];
 const RESOURCES = pdfName('Resources').bytes;
 const INHERITABLE = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
+// A page's Resources that cannot be parsed, kept apart from a page that has none.
+const UNREADABLE = Symbol('unreadable');
+type PageResources = PdfDirectObject | undefined | typeof UNREADABLE;
+const usable = (resources: PageResources): PdfDirectObject | undefined => (resources === UNREADABLE ? undefined : resources);
 
 interface Sides {
   readonly a: DocumentInternals;
@@ -121,12 +125,11 @@ class Comparison {
     }
   }
 
-  private pageResources(side: 'a' | 'b', page: number, entry: PageEntry): PdfDirectObject | undefined {
-    return this.read(
-      side,
-      ['page', page, 'Resources'],
-      () => inherited(this.sides[side].objects, entry, { key: RESOURCES, cache: this.inheritance[side] })?.value,
-    );
+  private pageResources(side: 'a' | 'b', page: number, entry: PageEntry): PageResources {
+    const read = this.read(side, ['page', page, 'Resources'], () => ({
+      value: inherited(this.sides[side].objects, entry, { key: RESOURCES, cache: this.inheritance[side] })?.value,
+    }));
+    return read === undefined ? UNREADABLE : read.value;
   }
 
   // An attribute a page inherits (ISO 32000-1:2008, 7.7.3.4) is read from the ancestor that holds it, so that ancestor's duplicate keys within it count for the page.
@@ -157,7 +160,11 @@ class Comparison {
     }
   }
 
-  private resources(page: number, [resourcesA, resourcesB]: readonly [PdfDirectObject | undefined, PdfDirectObject | undefined]): void {
+  private resources(page: number, [resourcesA, resourcesB]: readonly [PageResources, PageResources]): void {
+    // As for any value that cannot be parsed, the undecodable difference is all there is to say.
+    if (resourcesA === UNREADABLE || resourcesB === UNREADABLE) {
+      return;
+    }
     const { differences } = this;
     new ValueGraph(this.sides, {
       mismatch: ({ path, a, b }) => {
@@ -214,6 +221,7 @@ class Comparison {
     if (include.has('resources')) {
       this.resources(page, resources);
     }
+    const [resourcesA, resourcesB] = [usable(resources[0]), usable(resources[1])];
     if (include.has('pieceInfo') || include.has('lastModified')) {
       const owner = {
         owner: { kind: 'page', page } as const,
@@ -225,7 +233,7 @@ class Comparison {
       const unreadable: Unreadable = (where, document, reason) => {
         this.pieces.push({ kind: 'undecodable', where, document, reason });
       };
-      const forms = formOwners(sides, { page, a: resources[0], b: resources[1] }, unreadable);
+      const forms = formOwners(sides, { page, a: resourcesA, b: resourcesB }, unreadable);
       for (const each of [owner, ...forms]) {
         comparePieceInfo(sides, each, this.pieces);
       }
@@ -236,7 +244,7 @@ class Comparison {
       this.inheritedDuplicates(page, [entryA, entryB]);
     }
     if (include.has('fonts')) {
-      this.pageFonts(page, [entryA, entryB], resources);
+      this.pageFonts(page, [entryA, entryB], [resourcesA, resourcesB]);
     }
   }
 
@@ -249,7 +257,7 @@ class Comparison {
         for (let page = Math.min(sides.a.pages.length, sides.b.pages.length); page < pages.length; page++) {
           const entry = pages[page];
           if (entry !== undefined) {
-            this.fontsOn(side, page, [entry, this.pageResources(side, page, entry)]);
+            this.fontsOn(side, page, [entry, usable(this.pageResources(side, page, entry))]);
           }
         }
       }
