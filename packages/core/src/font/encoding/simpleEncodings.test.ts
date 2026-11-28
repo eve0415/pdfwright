@@ -101,7 +101,8 @@ describe('the encodings of Annex D', () => {
       namedEncoding('WinAnsiEncoding'),
       namedEncoding('MacRomanEncoding'),
       namedEncoding('MacExpertEncoding'),
+      namedEncoding('StandardEncoding'),
       namedEncoding('Identity-H'),
-    ]).toStrictEqual([WIN_ANSI_ENCODING, MAC_ROMAN_ENCODING, MAC_EXPERT_ENCODING, undefined]);
+    ]).toStrictEqual([WIN_ANSI_ENCODING, MAC_ROMAN_ENCODING, MAC_EXPERT_ENCODING, undefined, undefined]);
   });
 });
