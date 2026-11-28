@@ -48,9 +48,10 @@ interface AnnotationPlan {
   readonly discarded: ReadonlyArray<PdfReference>;
 }
 
-/** A glyph's converted content, the names its content holds, and the `resourcesText` of each resource dictionary it has been converted with. */
+/** A glyph's converted content, the decoded length of its source, the names its content holds, and the `resourcesText` of each resource dictionary it has been converted with. */
 interface GlyphResult {
   readonly bytes: Uint8Array;
+  readonly length: number;
   readonly names: ReadonlyArray<Uint8Array>;
   readonly converted: Set<string>;
 }
@@ -64,6 +65,8 @@ interface Scan {
   /** The names each colour space object looks up, by `referenceKey`, as `spaceNames` gives them. */
   readonly spaceNames: Map<string, ReadonlyArray<Uint8Array> | undefined>;
   readonly annotations: Array<AnnotationPlan>;
+  /** Steps that converting glyphs again has taken, a step for each byte of a glyph converted after its first conversion. */
+  reconverted: number;
 }
 
 const RESOURCES = pdfName('Resources').bytes;
@@ -237,7 +240,7 @@ const resourcesText = (scan: Scan, glyph: Omit<GlyphResult, 'converted'>, resour
   return parts.join(',');
 };
 
-/** Plans the conversion of one content stream with `resources`. A glyph is converted again with each resource dictionary whose `resourcesText` it has not been converted with, because each font that shares a glyph, and each page whose resources a font without Resources reads, can name different resources; the texts are kept in a set, so each lookup costs the size of what the glyph names. */
+/** Plans the conversion of one content stream with `resources`. A glyph is converted again with each resource dictionary whose `resourcesText` it has not been converted with, because each font that shares a glyph, and each page whose resources a font without Resources reads, can name different resources; the texts are kept in a set, so each lookup costs the size of what the glyph names. Each conversion of a glyph after its first costs a step for each byte of the glyph, and more than maxDecodedBytes such steps throw ResourceLimitError, so the work of converting glyphs again stays within that of converting maxDecodedBytes of content once. */
 const planStream = (scan: Scan, input: { reference: PdfReference; resources: PdfDictionaryEntries; kind: StreamPlan['kind'] }): void => {
   const { reference, resources, kind } = input;
   const earlier = kind === 'glyph' ? scan.glyphs.get(reference.objectNumber) : undefined;
@@ -253,6 +256,14 @@ const planStream = (scan: Scan, input: { reference: PdfReference; resources: Pdf
   const text = earlier === undefined ? undefined : resourcesText(scan, earlier, effective);
   if (text !== undefined && earlier?.converted.has(text) === true) {
     return;
+  }
+  if (earlier !== undefined) {
+    scan.reconverted += earlier.length;
+    if (scan.reconverted > scan.internals.maxDecodedBytes) {
+      throw new ResourceLimitError(
+        `converting Type 3 glyphs again for other resources takes more than maxDecodedBytes (${String(scan.internals.maxDecodedBytes)}) steps`,
+      );
+    }
   }
   const bytes = decodedData(scan.internals, stream);
   if (typeof bytes === 'string') {
@@ -281,7 +292,7 @@ const planStream = (scan: Scan, input: { reference: PdfReference; resources: Pdf
     return;
   }
   if (kind === 'glyph') {
-    const glyph = { bytes: rewritten.bytes, names: contentNames(scan, bytes) };
+    const glyph = { bytes: rewritten.bytes, length: bytes.length, names: contentNames(scan, bytes) };
     const first = resourcesText(scan, glyph, effective);
     scan.glyphs.set(reference.objectNumber, { ...glyph, converted: new Set(first === undefined ? [] : [first]) });
   }
@@ -515,7 +526,7 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const scan: Scan = { document, internals, options, streams: new Map(), glyphs: new Map(), spaceNames: new Map(), annotations: [] };
+  const scan: Scan = { document, internals, options, streams: new Map(), glyphs: new Map(), spaceNames: new Map(), annotations: [], reconverted: 0 };
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
     if (entry === undefined) {
