@@ -19,7 +19,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pdfTextString, readTextString } from '../metadata/documentInfo.ts';
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { iccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -249,6 +249,50 @@ describe('gts pdfx output intent', () => {
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', outputCondition: 'Sheet-fed coated' });
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
     expect(textOf(intentOf(document), 'OutputCondition')).toBe('Sheet-fed coated');
+  });
+
+  // ISO 32000-2:2020 adds UTF-8 text strings, and ISO 32000-1:2008, 7.9.2.2 has only PDFDocEncoding and UTF-16BE, so the kept descriptions of a PDF 2.0 intent are re-encoded for the PDF 1.6 file PDF/X-4 writes.
+  describe('kept descriptions stored in UTF-8', () => {
+    const utf8 = (...parts: ReadonlyArray<string | number>): Uint8Array =>
+      Uint8Array.from([0xef, 0xbb, 0xbf, ...parts.flatMap(part => (typeof part === 'number' ? [part] : [...new TextEncoder().encode(part)]))]);
+    // Info opens with a language escape, U+001B "ja" U+001B, and OutputCondition is an indirect object.
+    const info = utf8(0x1b, 'ja', 0x1b, '日本 😀');
+    const condition = utf8('Coated');
+    const written = (pdfx: boolean): readonly [Uint8Array | undefined, Uint8Array | undefined] => {
+      const document = loadDocument(base('2.0').bytes);
+      writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
+      const intent = intentOf(document);
+      const reference = document.object(pdfString(condition));
+      intent.set(pdfName('OutputConditionIdentifier').bytes, pdfString(utf8('FOGRA39')));
+      intent.set(pdfName('Info').bytes, pdfString(info));
+      intent.set(pdfName('OutputCondition').bytes, reference);
+      const intents = document.catalog().get(pdfName('OutputIntents').bytes);
+      if (intents?.kind !== 'array' || intents.items[0]?.kind !== 'reference') {
+        throw new Error('missing output intent');
+      }
+      document.set(intents.items[0], pdfDictionary(intent));
+      writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
+      const stored = intentOf(document).get(pdfName('Info').bytes);
+      const indirect = document.get(reference);
+      return [stored?.kind === 'string' ? stored.bytes : undefined, indirect.kind === 'string' ? indirect.bytes : undefined];
+    };
+
+    it('are written in UTF-16BE, language escapes included, for PDF/X', () => {
+      const [stored, indirect] = written(true);
+      expect([stored, indirect]).toStrictEqual([
+        Uint8Array.of(0xfe, 0xff, 0x00, 0x1b, 0x6a, 0x61, 0x00, 0x1b, 0x65, 0xe5, 0x67, 0x2c, 0x00, 0x20, 0xd8, 0x3d, 0xde, 0x00),
+        Uint8Array.of(0xfe, 0xff, 0x00, 0x43, 0x00, 0x6f, 0x00, 0x61, 0x00, 0x74, 0x00, 0x65, 0x00, 0x64),
+      ]);
+      const read = [stored, indirect].map(bytes => readTextString(bytes ?? new Uint8Array()));
+      expect(read.map(({ text, languages }) => [text, languages])).toStrictEqual([
+        ['日本 😀', ['ja']],
+        ['Coated', []],
+      ]);
+    });
+
+    it('are kept as stored with pdfx false', () => {
+      expect(written(false)).toStrictEqual([info, condition]);
+    });
   });
 
   it('embeds unchanged profile bytes and lowers a 1.7 header', () => {
