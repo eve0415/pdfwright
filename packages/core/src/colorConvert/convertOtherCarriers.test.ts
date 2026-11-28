@@ -1,4 +1,4 @@
-import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
@@ -25,7 +26,7 @@ const TYPE3 =
 /** A Type 3 font whose only glyph is object `charProc`, with `rest` appended to its dictionary. */
 const type3 = (charProc: number, rest: string, subtype = '/Subtype/Type3'): string => `<<${TYPE3}${subtype}/CharProcs<</A ${String(charProc)} 0 R>>${rest}>>`;
 
-const carrierPdf = (page: string, objects: ReadonlyArray<TestObject>, content = '0 0 1 1 re f'): LoadedDocument =>
+const carrierPdf = (page: string, objects: ReadonlyArray<TestObject>, content = '0 0 1 1 re f', options: LoadOptions = {}): LoadedDocument =>
   loadDocument(
     buildPdf([
       {
@@ -40,6 +41,7 @@ const carrierPdf = (page: string, objects: ReadonlyArray<TestObject>, content = 
         trailer: '/Root 1 0 R',
       },
     ]).bytes,
+    options,
   );
 
 const streamText = (document: LoadedDocument, number: number): string => {
@@ -364,5 +366,59 @@ describe('a Type 3 glyph without font Resources that pages define differently', 
     const document = pagesPdf([pageResources('/CS1/DeviceRGB'), second], DIFFERING_OBJECTS);
     expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
     expect(streamText(document, 6)).toBe(singlePageGlyph(pageResources('/CS1/DeviceRGB')));
+  });
+});
+
+const GLYPH_LENGTH = 200;
+const PADDED_CONTENT = '1000 0 d0 /CS1 cs 1 0 0 sc 0 0 5 5 re f';
+// A comment pads the glyph to GLYPH_LENGTH bytes without painting anything.
+const PADDED_TEXT = `${PADDED_CONTENT}\n%${'x'.repeat(GLYPH_LENGTH - PADDED_CONTENT.length - 2)}`;
+const PADDED_GLYPH = { number: 6, body: streamBody('', PADDED_TEXT) };
+const SPACE_OBJECTS = [50, 51, 52].map(number => ({ number, body: CAL_RGB }));
+
+/** A page selecting Type 3 fonts 5, 7 and 8, which share glyph 6 and whose own Resources name CS1 as colour space objects `spaces`, each holding the same CalRGB space. */
+const threeFontsPdf = (spaces: readonly [number, number, number], maxDecodedBytes: number): LoadedDocument =>
+  carrierPdf(
+    '/Resources<</Font<</F 5 0 R/G 7 0 R/H 8 0 R>>>>',
+    [
+      PADDED_GLYPH,
+      ...SPACE_OBJECTS,
+      ...([5, 7, 8] as const).map((number, index) => ({ number, body: type3(6, `/Resources<</ColorSpace<</CS1 ${String(spaces[index])} 0 R>>>>`) })),
+    ],
+    '0 0 1 1 re f',
+    { maxDecodedBytes },
+  );
+
+const oneFontGlyph = (): string => {
+  const document = carrierPdf('/Resources<</Font<</F 5 0 R>>>>', [
+    PADDED_GLYPH,
+    ...SPACE_OBJECTS,
+    { number: 5, body: type3(6, '/Resources<</ColorSpace<</CS1 50 0 R>>>>') },
+  ]);
+  convertOtherCarriers(document, OPTIONS);
+  return streamText(document, 6);
+};
+
+const conversionLimit = (limit: number): RegExp => new RegExp(`more than maxDecodedBytes \\(${String(limit)}\\)`, 'u');
+
+describe('the limit on converting a shared Type 3 glyph again', () => {
+  // Fonts that name CS1 through different objects are not known to convert the glyph alike until it is converted with each, and each conversion after the first costs the glyph's decoded length.
+  it('converts a glyph that three fonts name equal colour spaces for through different objects when converting it again takes maxDecodedBytes steps', () => {
+    const document = threeFontsPdf([50, 51, 52], 2 * GLYPH_LENGTH);
+    expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
+    expect(streamText(document, 6)).toBe(oneFontGlyph());
+  });
+
+  it('refuses that glyph before writing it when converting it again takes one step more than maxDecodedBytes', () => {
+    const document = threeFontsPdf([50, 51, 52], 2 * GLYPH_LENGTH - 1);
+    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(ResourceLimitError);
+    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(conversionLimit(2 * GLYPH_LENGTH - 1));
+    expect(streamText(document, 6)).toBe(PADDED_TEXT);
+  });
+
+  it('converts the glyph once at that limit when the three fonts name one colour space object', () => {
+    const document = threeFontsPdf([50, 50, 50], 2 * GLYPH_LENGTH - 1);
+    expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
+    expect(streamText(document, 6)).toBe(oneFontGlyph());
   });
 });
