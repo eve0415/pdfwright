@@ -303,7 +303,11 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
   const inputRowBytes = Math.ceil((width * 3 * bits) / 8);
   const outputBits = bits === 16 ? 16 : 8;
   const outputRowBytes = width * (outputBits / 8);
-  if (!Number.isSafeInteger((inputRowBytes + outputRowBytes) * height) || (inputRowBytes + outputRowBytes) * height > scan.internals.maxDecodedBytes) {
+  // ISO 32000-1:2008, 8.9.6.4: a colour key tests the raw RGB samples, which one gray component cannot hold, so the keyed pixels become a stencil mask (8.9.6.3).
+  const ranges = colorKeyRanges(scan, image, bits);
+  const stencilRowBytes = Math.ceil(width / 8);
+  const heldRowBytes = inputRowBytes + outputRowBytes + (ranges === undefined ? 0 : stencilRowBytes);
+  if (!Number.isSafeInteger(heldRowBytes * height) || heldRowBytes * height > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('luminosity image exceeds maxDecodedBytes');
   }
   const data = decodedData(scan.internals, image);
@@ -314,9 +318,6 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
     throw new ValidationError('luminosity image sample count is invalid', 'color-space');
   }
   const output = new Uint8Array(outputRowBytes * height);
-  // ISO 32000-1:2008, 8.9.6.4: a colour key tests the raw RGB samples, which one gray component cannot hold, so the keyed pixels become a stencil mask (8.9.6.3).
-  const ranges = colorKeyRanges(scan, image, bits);
-  const stencilRowBytes = Math.ceil(width / 8);
   const stencil = ranges === undefined ? undefined : new Uint8Array(stencilRowBytes * height);
   const decode = imageDecode(scan, image);
   // A gray image cannot keep a soft mask preblended with an RGB Matte, so the image is refused once the later passes have checked the rest of the paint.
