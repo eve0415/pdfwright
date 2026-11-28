@@ -52,11 +52,13 @@ const trimBox = (document: LoadedDocument): void => {
 };
 
 // A file whose newest section adds object `highest`, with any cross-reference stream numbered low so that the source itself stays readable.
-const highestAt = (xref: 'classic' | 'stream', highest: number): Uint8Array =>
-  buildPdf([
-    { xref, objects: basePdfObjects, trailer: '/Root 1 0 R', ...(xref === 'stream' ? { xrefStreamNumber: 6 } : {}) },
-    { xref, objects: [{ number: highest, body: '(highest)' }], trailer: '/Root 1 0 R', ...(xref === 'stream' ? { xrefStreamNumber: 7 } : {}) },
-  ]).bytes;
+const highestAt = (xref: 'classic' | 'stream', highest: number): Uint8Array => {
+  const sections: Array<TestSection> = [
+    { xref, objects: basePdfObjects, trailer: '/Root 1 0 R' },
+    { xref, objects: [{ number: highest, body: '(highest)' }], trailer: '/Root 1 0 R' },
+  ];
+  return buildPdf(xref === 'stream' ? sections.map((section, index) => ({ ...section, xrefStreamNumber: 6 + index })) : sections).bytes;
+};
 
 const edited = pdfString(latin1Bytes('edited'));
 
