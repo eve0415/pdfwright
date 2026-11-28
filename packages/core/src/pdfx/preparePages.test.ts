@@ -356,6 +356,34 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(document)).toStrictEqual(groups);
   });
 
+  it.each<[string, 'form' | 'pattern', string, number, number, Array<number>]>([
+    ['a form that a glyph draws before the page does', 'form', 'BT /F 1 Tf ET DRAW', 7, 9, [0]],
+    ['a form that the page draws before a glyph does', 'form', 'DRAW BT /F 1 Tf ET', 7, 9, [0]],
+    ['a form that only a glyph draws', 'form', 'BT /F 1 Tf ET', 9, 7, []],
+    ['a form that only another form draws, under a transparent page GS', 'form', '/Y Do', 7, 9, [0]],
+    ['a form that only another form draws, under an opaque page GS', 'form', '/Y Do', 9, 7, []],
+    ['a tiling pattern that a glyph paints before the page does', 'pattern', 'BT /F 1 Tf ET DRAW', 7, 9, [0]],
+    ['a tiling pattern that only a glyph paints', 'pattern', 'BT /F 1 Tf ET', 9, 7, []],
+    ['a tiling pattern that only a form paints', 'pattern', '/Y Do', 9, 7, []],
+  ])('reads a stream without Resources of its own with the page resources: %s', (_, kind, content, pageState, drawerState, groups) => {
+    // Object 20 has no Resources and applies GS. The page names GS for object pageState; Type 3 font 10, whose glyph draws 20, and form 21 name it for drawerState. Object 7 is transparent and 9 opaque.
+    const category = kind === 'form' ? 'XObject' : 'Pattern';
+    const draw = kind === 'form' ? '/X Do' : '/Pattern cs /X scn 0 0 1 1 re f';
+    const dictionary =
+      kind === 'form' ? '/Type/XObject/Subtype/Form/BBox[0 0 1 1]' : '/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1';
+    const drawer = `<</${category}<</X 20 0 R>>/ExtGState<</GS ${String(drawerState)} 0 R>>>>`;
+    const pageObjects = kind === 'form' ? '/XObject<</X 20 0 R/Y 21 0 R>>' : '/Pattern<</X 20 0 R>>/XObject<</Y 21 0 R>>';
+    const document = single(`<<${pageObjects}/Font<</F 10 0 R>>/ExtGState<</GS ${String(pageState)} 0 R>>>>`, streamBody('', content.replace('DRAW', draw)), [
+      { number: 6, body: streamBody('', `0 0 d0 ${draw}`) },
+      { number: 7, body: '<</ca 0.5>>' },
+      { number: 9, body: '<</ca 1>>' },
+      { number: 10, body: type3Font('<</a 6 0 R>>', drawer) },
+      { number: 20, body: streamBody(dictionary, '/GS gs 0 0 1 1 re f') },
+      { number: 21, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources${drawer}`, draw) },
+    ]);
+    expect(addedGroups(document)).toStrictEqual(groups);
+  });
+
   it('stops at a form that draws itself', () => {
     const document = single('<</XObject<</X1 5 0 R>>>>', streamBody('', '/X1 Do'), [
       { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</X1 5 0 R>>>>', '/X1 Do') },
