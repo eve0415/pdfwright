@@ -100,6 +100,8 @@ interface MaskScan {
   readonly approximated: Set<number>;
   readonly seenForms: Set<number>;
   readonly seenCarriers: Set<number>;
+  /** The XObjects each scanned page, form or carrier draws with Do, by object number. */
+  readonly draws: Map<number, Array<number>>;
   readonly refusals: Array<UnsupportedFeatureError>;
 }
 
@@ -744,22 +746,45 @@ const scanContent = (
 ): void => {
   const { owner, resources, content } = scope;
   const category = scan.internals.objects.deref(resources.get(EXT_G_STATE));
-  if (category?.kind !== 'dictionary') {
+  const xobjects = scan.internals.objects.deref(resources.get(XOBJECT));
+  if (category?.kind !== 'dictionary' && xobjects?.kind !== 'dictionary') {
     return;
   }
+  const draws = scan.draws.get(owner.objectNumber) ?? [];
+  scan.draws.set(owner.objectNumber, draws);
   for (const operation of readContent(content, scan.internals.maxNesting)) {
-    if (operation.operator !== 'gs') {
-      continue;
-    }
     const [operand] = operation.operands;
     if (operand?.kind !== 'name') {
       continue;
     }
-    const state = scan.internals.objects.deref(category.entries.get(operand.bytes));
+    if (operation.operator === 'Do' && xobjects?.kind === 'dictionary') {
+      const drawn = xobjects.entries.get(operand.bytes);
+      if (drawn?.kind === 'reference') {
+        draws.push(drawn.objectNumber);
+      }
+      continue;
+    }
+    const state =
+      operation.operator === 'gs' && category?.kind === 'dictionary' ? scan.internals.objects.deref(category.entries.get(operand.bytes)) : undefined;
     if (state?.kind === 'dictionary') {
       planMask(scan, { owner, resources, name: operand.bytes, state: state.entries });
     }
   }
+};
+
+// The objects that pages and carriers draw with Do, directly or through the forms they draw; a form that a resource dictionary only lists is not drawn. Each object is visited once.
+const drawnObjects = (scan: MaskScan, roots: ReadonlyArray<number>): Set<number> => {
+  const drawn = new Set<number>();
+  const pending = [...roots];
+  for (let number = pending.pop(); number !== undefined; number = pending.pop()) {
+    for (const target of scan.draws.get(number) ?? []) {
+      if (!drawn.has(target)) {
+        drawn.add(target);
+        pending.push(target);
+      }
+    }
+  }
+  return drawn;
 };
 
 const scanForms = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
@@ -1119,13 +1144,16 @@ export const prepareLuminosityMasks = (document: LoadedDocument, options: Rewrit
     approximated: new Set(),
     seenForms: new Set(),
     seenCarriers: new Set(),
+    draws: new Map(),
     refusals: [],
   };
+  const pages: Array<number> = [];
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
     if (entry === undefined) {
       throw new ValidationError('page entry is missing', 'color-space');
     }
+    pages.push(entry.reference.objectNumber);
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {
       throw new ValidationError('page content cannot be read', 'color-operator');
@@ -1148,7 +1176,8 @@ export const prepareLuminosityMasks = (document: LoadedDocument, options: Rewrit
       throw new ValidationError('mask carriers cannot be read', 'unreadable-resource');
     }
   }
-  const shared = new Set([...scan.groups.keys()].filter(number => scan.seenForms.has(number) || scan.seenCarriers.has(number)));
+  const drawn = drawnObjects(scan, [...pages, ...scan.seenCarriers]);
+  const shared = new Set([...scan.groups.keys()].filter(number => drawn.has(number) || scan.seenCarriers.has(number)));
   return {
     groupNumbers: new Set([...[...scan.groups.keys()].filter(number => !shared.has(number)), ...scan.kept]),
     changed: scan.groups.size,
