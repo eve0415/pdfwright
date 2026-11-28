@@ -192,6 +192,14 @@ describe('page-piece data and indirect objects', () => {
       expected: [false, `/PieceInfo<</App<</${date}/Private 1>>/app<</${date}/Private 2>>>>`],
     },
     {
+      names: 'two different byte names that are not UTF-8',
+      data: new Map([
+        [Uint8Array.of(0x82, 0xa0), piece(1)],
+        [Uint8Array.of(0x82, 0xa1), piece(2)],
+      ]),
+      expected: [false, `/PieceInfo<</#82#A0<</${date}/Private 1>>/#82#A1<</${date}/Private 2>>>>`],
+    },
+    {
       names: 'a name and its prefix',
       data: new Map<string | Uint8Array, PieceData>([
         ['App', piece(1)],
