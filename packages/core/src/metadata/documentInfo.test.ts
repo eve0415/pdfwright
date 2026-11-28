@@ -264,6 +264,36 @@ describe('properties', () => {
     );
   });
 
+  it('decodes every byte of a PDFDocEncoding string as one character', () => {
+    const lengths = Array.from({ length: 256 }, (_, byte) => Array.from(readTextString(Uint8Array.of(byte)).text).length);
+    expect(lengths).toStrictEqual(Array.from({ length: 256 }, () => 1));
+  });
+
+  // ISO 32000-1:2008, 7.9.2.2: a 2-byte ISO 639 language code and an optional 2-byte ISO 3166 country code, as ASCII.
+  const code = fc.stringMatching(/^[A-Za-z]{2}(?:[A-Za-z]{2})?$/u);
+  const tag = (value: string): string => (value.length === 2 ? value : `${value.slice(0, 2)}-${value.slice(2)}`);
+  const units = (value: string): Array<number> => Array.from({ length: value.length }, (_, index) => value.charCodeAt(index));
+
+  it.each([
+    ['UTF-16BE', [0xfe, 0xff], (value: string): Array<number> => units(value).flatMap(unit => [unit >> 8, unit & 0xff]), [0x00, 0x1b]],
+    ['UTF-8', [0xef, 0xbb, 0xbf], (value: string): Array<number> => [...new TextEncoder().encode(value)], [0x1b]],
+  ])('removes %s language escapes between any characters and reports each in order', (_name, marker, encode, escape) => {
+    fc.assert(
+      fc.property(fc.array(fc.tuple(text, fc.option(code, { nil: undefined })), { maxLength: 6 }), parts => {
+        const bytes = [
+          ...marker,
+          ...parts.flatMap(([chunk, codes]) => [...encode(chunk), ...(codes === undefined ? [] : [...escape, ...units(codes), ...escape])]),
+        ];
+        const read = readTextString(Uint8Array.from(bytes));
+        expect([read.text, read.languages, read.replaced]).toStrictEqual([
+          parts.map(([chunk]) => chunk).join(''),
+          parts.flatMap(([, codes]) => (codes === undefined ? [] : [tag(codes)])),
+          0,
+        ]);
+      }),
+    );
+  });
+
   it('reads back every string of Unicode scalar values the writer produces', () => {
     fc.assert(
       fc.property(text, value => {
