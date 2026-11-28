@@ -376,6 +376,13 @@ describe('incremental save', () => {
     expect(lastTrailer(document.save({ mode: 'incremental' }).toBytes())).toMatch(/^\n<<\/Size 60\/Root/u);
   });
 
+  it('keeps a previous Size beyond the Annex C integer range', () => {
+    const text = basePdf().text.replace('<</Size 6/Root', '<</Size 3000000000/Root');
+    const document = loadDocument(latin1Bytes(text));
+    trimBox(document);
+    expect(lastTrailer(document.save({ mode: 'incremental' }).toBytes())).toMatch(/^\n<<\/Size 3000000000\/Root/u);
+  });
+
   it('writes integers beyond the Annex C range that an edit copies from the file', () => {
     const document = loadDocument(base({ objects: [...basePdfObjects, { number: 6, body: '<</A 2147483648/B -2147483648/C 9007199254740991>>' }] }));
     const copy = document.object(document.get(pdfReference(6, 0)));
