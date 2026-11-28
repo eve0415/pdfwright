@@ -406,9 +406,9 @@ describe('a Type 3 glyph that three fonts share', () => {
   });
 });
 
-const STATE_SPACE_TEXT = '1000 0 d0 /G gs /CS1 cs 1 0 0 sc 0 0 5 5 re f';
+const STATE_SPACE_TEXT = '1000 0 d0 /G gs /CS1 cs 0 0 0 1 sc 0 0 5 5 re f';
 
-/** `count` Type 3 fonts that share glyph 6, which selects graphics state G and colour space CS1, and whose Resources share ColorSpace category 20, where CS1 is object 21, but each hold a G of their own with a different line width. */
+/** `count` Type 3 fonts that share glyph 6, which selects graphics state G and colour space CS1, and whose Resources share ColorSpace category 20, where CS1 is object 21, but each hold a G of their own with a different line width; CS1 names DeviceCMYK, so converting the glyph changes nothing and writes nothing. */
 const stateFontsPdf = (count: number): LoadedDocument => {
   const fonts = Array.from({ length: count }, (_, index) => ({
     number: 100 + index,
@@ -417,28 +417,31 @@ const stateFontsPdf = (count: number): LoadedDocument => {
   return carrierPdf(`/Resources<</Font<<${fonts.map(({ number }) => `/F${String(number)} ${String(number)} 0 R`).join('')}>>>>`, [
     { number: 6, body: streamBody('', STATE_SPACE_TEXT) },
     { number: 20, body: '<</CS1 21 0 R>>' },
-    { number: 21, body: CAL_RGB },
+    { number: 21, body: '/DeviceCMYK' },
     ...fonts,
   ]);
 };
 
-/** How often converting `stateFontsPdf(count)`, which is refused, reads colour space object 21. */
-const refusedSpaceReads = (count: number): number => {
+/** `stateFontsPdf(count)`, with how often the work on it so far has read colour space object 21. */
+const watchedStateFonts = (count: number) => {
   const document = stateFontsPdf(count);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new Error('document internals are missing');
   }
   const resolve = vi.spyOn(internals.objects, 'resolve');
-  expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
-  expect(streamText(document, 6)).toBe(STATE_SPACE_TEXT);
-  return resolve.mock.calls.filter(([number]) => number === 21).length;
+  return { document, spaceReads: () => resolve.mock.calls.filter(([number]) => number === 21).length };
 };
 
 describe('a Type 3 glyph that fonts with graphics states of their own share', () => {
   // One glyph stream is written once, so resources that hold different values for a name the glyph uses are refused rather than converted again and compared, which would resolve its colour spaces again for each font.
-  it('is refused before it is written, after reading its colour space as often for four fonts as for two', () => {
-    expect(refusedSpaceReads(4)).toBe(refusedSpaceReads(2));
+  it('is refused for two fonts before it is written, after reading its colour space as often as converting it for one font does', () => {
+    const one = watchedStateFonts(1);
+    expect(convertOtherCarriers(one.document, OPTIONS).glyphs).toBe(0);
+    const two = watchedStateFonts(2);
+    expect(() => convertOtherCarriers(two.document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
+    expect(two.spaceReads()).toBe(one.spaceReads());
+    expect(streamText(two.document, 6)).toBe(STATE_SPACE_TEXT);
   });
 });
 
@@ -518,7 +521,7 @@ describe('an indirect category that the resources of fonts sharing a Type 3 glyp
   });
 });
 
-/** How often converting `count` Type 3 fonts, which share glyph 6, ExtGState category 70 and colour space object 200 for CS1, asks category 70 whether a name is taken. */
+/** How often converting `count` Type 3 fonts, which share glyph 6, ExtGState category 70 and colour space object 200 for CS1, asks category 70 whether a name the converter gives overprint states is taken; category 70 already holds the first two. */
 const overprintNameChecks = (count: number): number => {
   const fonts = Array.from({ length: count }, (_, index) => ({
     number: 100 + index,
@@ -537,7 +540,7 @@ const overprintNameChecks = (count: number): number => {
   const checks = vi.spyOn(PdfDictionaryEntries.prototype, 'has');
   try {
     expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
-    return checks.mock.contexts.filter(context => context === category.entries).length;
+    return checks.mock.calls.filter(([key], index) => checks.mock.contexts[index] === category.entries && latin1Text(key).startsWith('PWOPM')).length;
   } finally {
     checks.mockRestore();
   }
@@ -545,7 +548,7 @@ const overprintNameChecks = (count: number): number => {
 
 describe('the overprint state names of a Type 3 glyph that many fonts share', () => {
   // A converted glyph that needs overprint states is refused, so its conversion does not look for names that new states could take.
-  it('are looked for as often for four fonts as for two', () => {
-    expect(overprintNameChecks(4)).toBe(overprintNameChecks(2));
+  it('are not looked for in the ExtGState category of its fonts', () => {
+    expect(overprintNameChecks(3)).toBe(0);
   });
 });
