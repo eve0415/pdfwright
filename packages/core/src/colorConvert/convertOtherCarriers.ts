@@ -8,6 +8,7 @@ import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { readContent } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { inherited } from '../document/loadedPage.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
@@ -46,12 +47,25 @@ interface AnnotationPlan {
   readonly discarded: ReadonlyArray<PdfReference>;
 }
 
+/** A glyph's converted content and the resource dictionaries it has been converted with, by the keys `resourceKey` gives them. */
+interface GlyphResult {
+  readonly bytes: Uint8Array;
+  readonly resources: Set<string>;
+}
+
 interface Scan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
   readonly streams: Map<number, StreamPlan>;
+  readonly glyphs: Map<number, GlyphResult>;
   readonly annotations: Array<AnnotationPlan>;
+}
+
+/** A page's effective resources, and the key of the dictionary they come from: an indirect Resources has the same key wherever it is reached. */
+interface PageResources {
+  readonly resources: PdfDictionaryEntries;
+  readonly key: string;
 }
 
 const RESOURCES = pdfName('Resources').bytes;
@@ -87,9 +101,16 @@ const numberOf = (value: PdfDirectObject): number => {
 
 const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
 
-const planStream = (scan: Scan, input: { reference: PdfReference; resources: PdfDictionaryEntries; kind: StreamPlan['kind'] }): void => {
-  const { reference, resources, kind } = input;
-  if (scan.streams.has(reference.objectNumber)) {
+const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
+
+/** Plans the conversion of one content stream with `resources`. A glyph is converted again for each resource dictionary it has not been converted with, by `resourceKey`, or for every font when that is undefined, because each font that shares a glyph names its own resources. */
+const planStream = (
+  scan: Scan,
+  input: { reference: PdfReference; resources: PdfDictionaryEntries; kind: StreamPlan['kind']; resourceKey?: string | undefined },
+): void => {
+  const { reference, resources, kind, resourceKey } = input;
+  const earlier = kind === 'glyph' ? scan.glyphs.get(reference.objectNumber) : undefined;
+  if (earlier === undefined ? scan.streams.has(reference.objectNumber) : resourceKey !== undefined && earlier.resources.has(resourceKey)) {
     return;
   }
   const stream = scan.internals.objects.deref(reference);
@@ -106,6 +127,19 @@ const planStream = (scan: Scan, input: { reference: PdfReference; resources: Pdf
   const rewritten = rewriteContentColors(scan.document, bytes, { resources: effective, options: scan.options, overprintNames: names });
   if (rewritten.bytes.length > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError(`converted ${kind} exceeds maxDecodedBytes`);
+  }
+  // One glyph stream can be written only once, so fonts whose resources convert it differently are refused before anything is written.
+  if (earlier !== undefined) {
+    if (!sameBytes(earlier.bytes, rewritten.bytes)) {
+      throw new ValidationError('a Type 3 glyph that several fonts share converts differently with the resources of each font', 'color-operator');
+    }
+    if (resourceKey !== undefined) {
+      earlier.resources.add(resourceKey);
+    }
+    return;
+  }
+  if (kind === 'glyph') {
+    scan.glyphs.set(reference.objectNumber, { bytes: rewritten.bytes, resources: new Set(resourceKey === undefined ? [] : [resourceKey]) });
   }
   if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
     return;
@@ -149,13 +183,21 @@ const planPatternResources = (scan: Scan, resources: PdfDictionaryEntries): void
 };
 
 // ISO 32000-1:2008, Table 112: the glyph descriptions of a Type 3 font without Resources look names up in the resource dictionary of the page on which the font is used, so `page` is that page's, whichever resource dictionary selected the font.
-const planFontGlyphs = (scan: Scan, entry: PdfDirectObject | undefined, page: PdfDictionaryEntries): void => {
+// A key names the dictionary a glyph's names resolve in: an indirect Resources by its object, a direct one by its indirect font, and the page's by the page's key; a direct Resources in a direct font has none.
+const planFontGlyphs = (scan: Scan, entry: PdfDirectObject | undefined, page: PageResources): void => {
   const dictionary = dictionaryOf(scan.internals.objects.deref(entry));
   if (dictionary === undefined || nameOf(scan.internals.objects.deref(dictionary.get(SUBTYPE))) !== 'Type3') {
     return;
   }
-  const own = scan.internals.objects.deref(dictionary.get(RESOURCES));
-  const effective = own?.kind === 'dictionary' ? own.entries : page;
+  const value = dictionary.get(RESOURCES);
+  const own = scan.internals.objects.deref(value);
+  const effective = own?.kind === 'dictionary' ? own.entries : page.resources;
+  let resourceKey: string | undefined = page.key;
+  if (own?.kind === 'dictionary' && value?.kind === 'reference') {
+    resourceKey = `resources ${String(value.objectNumber)}`;
+  } else if (own?.kind === 'dictionary') {
+    resourceKey = entry?.kind === 'reference' ? `font ${String(entry.objectNumber)}` : undefined;
+  }
   const glyphs = scan.internals.objects.deref(dictionary.get(CHAR_PROCS));
   if (glyphs?.kind !== 'dictionary') {
     return;
@@ -174,12 +216,12 @@ const planFontGlyphs = (scan: Scan, entry: PdfDirectObject | undefined, page: Pd
     }
     const [first] = readContent(bytes, scan.internals.maxNesting);
     if (first?.operator === 'd0') {
-      planStream(scan, { reference: glyph, resources: effective, kind: 'glyph' });
+      planStream(scan, { reference: glyph, resources: effective, kind: 'glyph', resourceKey });
     }
   }
 };
 
-const planGlyphs = (scan: Scan, resources: PdfDictionaryEntries, page: PdfDictionaryEntries): void => {
+const planGlyphs = (scan: Scan, resources: PdfDictionaryEntries, page: PageResources): void => {
   const category = scan.internals.objects.deref(resources.get(FONT));
   for (const [, entry] of category?.kind === 'dictionary' ? category.entries.entries() : []) {
     planFontGlyphs(scan, entry, page);
@@ -333,19 +375,21 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const scan: Scan = { document, internals, options, streams: new Map(), annotations: [] };
+  const scan: Scan = { document, internals, options, streams: new Map(), glyphs: new Map(), annotations: [] };
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
     if (entry === undefined) {
       throw new ValidationError('page entry is missing', 'color-space');
     }
     const effective = document.page(page).resources();
+    const named = inherited(internals.objects, entry, { key: RESOURCES })?.value;
+    const pageResources = { resources: effective, key: named?.kind === 'reference' ? `resources ${String(named.objectNumber)}` : `page ${String(page)}` };
     const resources: PdfDirectObject = pdfDictionary(effective);
     const unreadable = walkResources(internals, entry, {
       resources,
       visit: visit => {
         planPatternResources(scan, visit.resources);
-        planGlyphs(scan, visit.resources, effective);
+        planGlyphs(scan, visit.resources, pageResources);
       },
     });
     if (unreadable.length > 0) {
