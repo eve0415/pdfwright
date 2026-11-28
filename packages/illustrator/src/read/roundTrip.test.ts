@@ -330,8 +330,8 @@ describe('native header bounds from stored numbers', () => {
 interface NumberDomain {
   readonly real: (min: number, max: number) => fc.Arbitrary<number>;
   readonly quadratics: boolean;
-  /** Draws the artboard width and height, which default to `real`. */
-  readonly artboard?: (min: number, max: number) => fc.Arbitrary<number>;
+  /** Draws the numbers the native header and document data derive values from, the artboard size, its bleed, the process colour components and the layer and group opacities, which default to `real`. */
+  readonly derived?: (min: number, max: number) => fc.Arbitrary<number>;
 }
 
 // Adding 0 turns a generated -0 into 0, which the native copy cannot tell apart.
@@ -339,8 +339,8 @@ const anyNumbers: NumberDomain = { real: (min, max) => fc.double({ min, max, noN
 // Multiples of 1/1024 have at most ten decimals, so the native copy stores them exactly and nothing rounds on the way; a quadratic is left out because raising it to a cubic puts its controls at thirds.
 const nativeNumbers: NumberDomain = { real: (min, max) => fc.integer({ min: min * 1024, max: max * 1024 }).map(value => value / 1024), quadratics: false };
 
-// Any artwork number on an artboard whose size the native copy stores exactly.
-const anyArtworkNumbers: NumberDomain = { ...anyNumbers, artboard: nativeNumbers.real };
+// Any geometry, stroke width, raster placement or tint, with the numbers the header and document data derive values from kept at native precision.
+const anyArtworkNumbers: NumberDomain = { ...anyNumbers, derived: nativeNumbers.real };
 
 const lockField = fc.option(fc.boolean(), { nil: undefined }).map(locked => (locked === undefined ? {} : { locked }));
 const anchorField = fc.option(fc.constantFrom<Anchor>('corner', 'smooth'), { nil: undefined }).map(anchor => (anchor === undefined ? {} : { anchor }));
@@ -349,7 +349,7 @@ const overprintField = fc.option(fc.boolean(), { nil: undefined }).map(overprint
 const spotArbitrary = fc.constantFrom<SpotColor>({ name: 'Cut', alternate: [0, 1, 0, 0] }, { name: 'White', alternate: [0.2, 0, 0, 0] });
 
 // Models over the supported grammar: paths of lines, curves and quadratics, compound paths under both fill rules, clip groups, groups, CMYK and spot rasters, locks, overprint, bleeds and layer colours.
-const modelsFrom = ({ real, quadratics, artboard = real }: NumberDomain): fc.Arbitrary<IllustratorDocument> => {
+const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbitrary<IllustratorDocument> => {
   const unit = real(0, 1);
   const coordinate = real(0, 100);
   const point = fc.tuple(coordinate, coordinate);
@@ -364,7 +364,7 @@ const modelsFrom = ({ real, quadratics, artboard = real }: NumberDomain): fc.Arb
     .tuple(fc.array(subpathArbitrary, { minLength: 1, maxLength: 3 }), fc.option(fc.constantFrom<FillRule>('nonzero', 'evenodd'), { nil: undefined }))
     .map(([subpaths, fillRule]): PathGeometry => (fillRule === undefined ? { subpaths } : { subpaths, fillRule }));
   const paintArbitrary: fc.Arbitrary<Paint> = fc.oneof(
-    fc.tuple(unit, unit, unit, unit).map((cmyk): Paint => ({ kind: 'process', cmyk })),
+    fc.tuple(derived(0, 1), derived(0, 1), derived(0, 1), derived(0, 1)).map((cmyk): Paint => ({ kind: 'process', cmyk })),
     fc
       .tuple(spotArbitrary, fc.option(unit, { nil: undefined }))
       .map(([spot, tint]): Paint => (tint === undefined ? { kind: 'spot', spot } : { kind: 'spot', spot, tint })),
@@ -412,7 +412,7 @@ const modelsFrom = ({ real, quadratics, artboard = real }: NumberDomain): fc.Arb
       pathArbitrary,
       rasterArbitrary,
       fc
-        .record({ items: children, opacity: unit, isolated: fc.boolean(), locked: fc.boolean() }, { requiredKeys: ['items'] })
+        .record({ items: children, opacity: derived(0, 1), isolated: fc.boolean(), locked: fc.boolean() }, { requiredKeys: ['items'] })
         .map((fields): Item => ({ kind: 'group', ...fields })),
       fc.tuple(geometryArbitrary, children, lockField).map(([clip, items, locked]): Item => ({ kind: 'clipGroup', clip, items, ...locked })),
     );
@@ -421,7 +421,7 @@ const modelsFrom = ({ real, quadratics, artboard = real }: NumberDomain): fc.Arb
     {
       visible: fc.boolean(),
       locked: fc.boolean(),
-      opacity: unit,
+      opacity: derived(0, 1),
       color: fc.tuple(fc.integer({ min: 0, max: 255 }), fc.integer({ min: 0, max: 255 }), fc.integer({ min: 0, max: 255 })),
       items: fc.array(itemArbitrary(2), { maxLength: 3 }),
     },
@@ -429,9 +429,9 @@ const modelsFrom = ({ real, quadratics, artboard = real }: NumberDomain): fc.Arb
   );
   const artboardArbitrary = fc.record(
     {
-      width: artboard(100, 1000),
-      height: artboard(100, 1000),
-      bleed: fc.oneof(real(0, 20), fc.record({ top: real(0, 20), right: real(0, 20), bottom: real(0, 20), left: real(0, 20) })),
+      width: derived(100, 1000),
+      height: derived(100, 1000),
+      bleed: fc.oneof(derived(0, 20), fc.record({ top: derived(0, 20), right: derived(0, 20), bottom: derived(0, 20), left: derived(0, 20) })),
       name: fc.constantFrom('Board', 'Sheet (front)'),
     },
     { requiredKeys: ['width', 'height'] },
