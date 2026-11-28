@@ -224,6 +224,7 @@ Tints and geometry are not considered: a colorant painted at tint 0, outside the
 
 `extractText(document, pageIndex)` returns the glyphs a page shows in content order, each with its code, font key, CID and GID where known, and three layers of text: `toUnicode`, `encodingText` (from the glyph name or CID collection) and the ActualText span it lies in.
 `text` is the glyph's own text, its ToUnicode text else its encoding text, never ActualText; when it is null, `reason` says why.
+ActualText is a text string, decoded as the Info values `readMetadata` reports are, and a span's `language` is its first language escape, else its `Lang` entry.
 Positions are in the page's default user space, before `/Rotate` and `UserUnit`, and boxes are advance boxes, not ink bounds; writing mode 1 follows `W2` and `DW2`.
 Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and `visible`, which is false for render modes 3 and 7, alpha 0, a soft mask's group, a degenerate size or an empty glyph; `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
 Its `annotations` option reads the normal appearances of `'printable'` annotations or `'all'` of them after the page content, and none by default.
@@ -307,6 +308,7 @@ Adobe's predefined CJK CMaps are not bundled; a `CMapProvider` supplies them.
 `readMetadata(document)` reports the document information dictionary, the catalog's XMP packet, one row per key mapped by XMP Specification Part 3, Table 20 (Title, Author, Subject, Keywords, Creator, Producer, CreationDate, ModDate, Trapped) with both values and their `agreement` (`agree`, `differ`, `indeterminate`, `info-only`, `xmp-only` or `absent`), the side ISO 32000-1:2008, 14.3.2 makes authoritative (`xmp`, `info` or `indeterminate`), the metadata streams other objects carry, the orphaned metadata streams nothing reachable references, and how many `<?xpacket begin=` headers a byte scan of the file finds in each place, including earlier revisions.
 XMP reading accepts `readMetadata(document, { maxXmpTokens })`, and metadata edits accept the same option in `setMetadata(document, input, { maxXmpTokens })`. The default is 160,000 XML tokens per packet, in addition to fixed limits of 64 nested elements and 256 attributes per element. Packets past the cap are reported as unreadable with reason `too-many-tokens`; `setMetadata` refuses to discard one unless `unreadableXmp: 'replace'` is supplied.
 `readMetadata` never throws for damaged metadata; what cannot be read is a finding.
+An Info text string is decoded as UTF-16BE after the bytes `FE FF`, as UTF-8 after `EF BB BF` (added by PDF 2.0, and read whatever version the file declares), and as PDFDocEncoding otherwise; its `encoding` says which. Language escapes are removed and listed in `languages`, and `replaced` counts the undecodable bytes or code units read as U+FFFD.
 
 `setMetadata(document, input)` writes Info and the document's XMP packet from one input, so that they agree.
 
