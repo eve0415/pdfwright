@@ -519,6 +519,25 @@ describe('jpeg header segments', () => {
 
   it('refuses a DNL segment after the entropy data of a frame of height 8 as jpeg-process', () => {
     expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...segment(0xdc, [0, 8])])))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-process' });
+    // ITU-T T.81 (1992), Table B.10: NL is at least 1.
+    expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...segment(0xdc, [0, 1])])))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-process' });
+  });
+
+  // ITU-T T.81 (1992), B.2.5 and Table B.10: Ld is 4 and NL is 1 to 65 535.
+  it.each([
+    ['a DNL segment of 0 lines', grayJpeg([0x3f, ...segment(0xdc, [0, 0])])],
+    ['a DNL segment of 3 bytes', grayJpeg([0x3f, ...segment(0xdc, [0])])],
+    ['a DNL segment of 5 bytes', grayJpeg([0x3f, ...segment(0xdc, [0, 8, 0])])],
+    ['a DNL segment of 0 lines after a frame of height 0', zeroHeightJpeg([0x3f, ...segment(0xdc, [0, 0])])],
+  ])('refuses %s as invalid', (_, data) => {
+    expect(failure(() => decodeJpeg(data))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+  });
+
+  it('reports a DNL segment cut off by the end of the data as truncated', () => {
+    // No end-of-image marker follows, so its bytes cannot be read as the segment's length or line count.
+    const head = [0xff, 0xd8, ...Q_ONE, ...DC_ZERO, ...AC_EOB, ...GRAY_FRAME, ...GRAY_SCAN, 0x3f];
+    expect(failure(() => decodeJpeg(Uint8Array.from([...head, 0xff, 0xdc])))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
+    expect(failure(() => decodeJpeg(Uint8Array.from([...head, 0xff, 0xdc, 0, 4, 0])))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
   });
 
   it('decodes a frame of height 1', () => {
