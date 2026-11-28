@@ -44,6 +44,9 @@ const corrupt = (source: IllustratorDocument, key: keyof IllustratorDocument, va
   return candidate;
 };
 
+// A String object, which a JavaScript caller can pass where a string is expected.
+const boxed = (value: string): object => Reflect.construct(String, [value]);
+
 const withItems = (items: ReadonlyArray<Item>, artboard: Artboard = document.artboard): IllustratorDocument => ({
   ...document,
   artboard,
@@ -136,6 +139,21 @@ describe('illustrator document validation', () => {
     };
     expect(validates(colliding)).not.toThrow();
     expect(validates({ ...document, layers: [{ name: '\uD800', items: [] }] })).toThrow(ValidationError);
+  });
+
+  // A Set of names would tell a String object apart from the primitive it wraps.
+  it.each([
+    { case: 'a boxed layer name', layers: [{ name: boxed('Art'), items: [] }] },
+    {
+      case: 'a boxed copy of another layer name',
+      layers: [
+        { name: 'Art', items: [] },
+        { name: boxed('Art'), items: [] },
+      ],
+    },
+  ])('rejects $case', ({ layers }) => {
+    expect(validates(corrupt(document, 'layers', layers))).toThrow(ValidationError);
+    expect(validates(corrupt(document, 'layers', layers))).toThrow(/layer name must be a string/u);
   });
 
   it.each([
