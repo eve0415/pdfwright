@@ -60,9 +60,14 @@ const subpathBounds = (subpath: Subpath): Bounds => {
       const [controlX2, controlY2] = xy(segment.control2);
       const curveX: readonly [number, number, number, number] = [x, controlX1, controlX2, nextX];
       const curveY: readonly [number, number, number, number] = [y, controlY1, controlY2, nextY];
-      const times = [...extrema(curveX), ...extrema(curveY)];
-      for (const t of times) {
-        bounds = includePoint(bounds, cubic(curveX, t), cubic(curveY, t));
+      // Each extremum widens only its own axis: the other coordinate there already lies within that axis's range, and evaluating it would only add rounding error.
+      for (const t of extrema(curveX)) {
+        const value = cubic(curveX, t);
+        bounds = { ...bounds, minX: Math.min(bounds.minX, value), maxX: Math.max(bounds.maxX, value) };
+      }
+      for (const t of extrema(curveY)) {
+        const value = cubic(curveY, t);
+        bounds = { ...bounds, minY: Math.min(bounds.minY, value), maxY: Math.max(bounds.maxY, value) };
       }
     }
     bounds = includePoint(bounds, nextX, nextY);
