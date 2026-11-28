@@ -91,6 +91,20 @@ describe('illustrator PDF writer', () => {
     expect(() => writeIllustratorPdf(model, options)).toThrow(ValidationError);
   });
 
+  // Every value but the first holds the bytes of a frame the writer would accept as a Uint8Array.
+  it.each([
+    { case: 'undefined', result: () => undefined },
+    { case: 'a plain array of frame bytes', result: (data: Uint8Array) => [...rawZstandardFrame(data, 0xa0)] },
+    { case: 'an ArrayBuffer of frame bytes', result: (data: Uint8Array) => rawZstandardFrame(data, 0xa0).slice().buffer },
+    { case: 'a Uint8ClampedArray of frame bytes', result: (data: Uint8Array) => new Uint8ClampedArray(rawZstandardFrame(data, 0xa0)) },
+    { case: 'a promise of a frame', result: (data: Uint8Array) => Promise.resolve(rawZstandardFrame(data, 0xa0)) },
+  ])('refuses a caller encoder that returns $case', ({ result }) => {
+    const options: WriteIllustratorPdfOptions = {};
+    Object.defineProperty(options, 'compression', { value: { zstandard: result } });
+    expect(() => writeIllustratorPdf(model, options)).toThrow(InvalidArgumentError);
+    expect(() => writeIllustratorPdf(model, options)).toThrow(/must return a Uint8Array/u);
+  });
+
   it('writes the creator option as the native Creator comment', () => {
     expect(readIllustratorPdf(writeIllustratorPdf(model, { creator: 'Die tool 1.0' })).header.get('%%Creator')).toBe('Die tool 1.0');
   });
