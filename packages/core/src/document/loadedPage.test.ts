@@ -105,23 +105,45 @@ describe('page rectangles', () => {
   });
 });
 
-describe('page resources', () => {
-  const withResources = (parent: string, page: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
-    loadDocument(
-      buildPdf([
-        {
-          xref: 'classic',
-          objects: [
-            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-            { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1${parent}>>` },
-            { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]${page}>>` },
-            ...objects,
-          ],
-          trailer: '/Root 1 0 R',
-        },
-      ]).bytes,
-    );
+const withResources = (parent: string, page: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1${parent}>>` },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]${page}>>` },
+          ...objects,
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
 
+// Pages 10 onwards; the first `split` name object 8 as their Resources and the rest object 9, both of which do not parse.
+const sharing = (pages: number, split: number): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        {
+          number: 2,
+          body: `<</Type/Pages/Kids[${Array.from({ length: pages }, (_, index) => `${String(10 + index)} 0 R`).join(' ')}]/Count ${String(pages)}>>`,
+        },
+        { number: 8, body: '<</A [ 1 2' },
+        { number: 9, body: '<</B [ 3 4' },
+        ...Array.from({ length: pages }, (_, index) => ({
+          number: 10 + index,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources ${index < split ? '8' : '9'} 0 R>>`,
+        })),
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+describe('page resources', () => {
   // ISO 32000-1:2008, 7.7.3.3, Table 30: Resources is a dictionary. A page whose Resources is damaged loads, and reading its resources throws.
   it.each([
     ['an integer', '', '/Resources 5', []],
@@ -146,28 +168,6 @@ describe('page resources', () => {
     const document = withResources('', '/Resources 9 0 R', []);
     expect(document.warnings.map(warning => warning.code)).toStrictEqual(['dangling-reference', 'resources-missing']);
   });
-
-  // Pages 10 onwards; the first `split` name object 8 as their Resources and the rest object 9, both of which do not parse.
-  const sharing = (pages: number, split: number): Uint8Array =>
-    buildPdf([
-      {
-        xref: 'classic',
-        objects: [
-          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-          {
-            number: 2,
-            body: `<</Type/Pages/Kids[${Array.from({ length: pages }, (_, index) => `${String(10 + index)} 0 R`).join(' ')}]/Count ${String(pages)}>>`,
-          },
-          { number: 8, body: '<</A [ 1 2' },
-          { number: 9, body: '<</B [ 3 4' },
-          ...Array.from({ length: pages }, (_, index) => ({
-            number: 10 + index,
-            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources ${index < split ? '8' : '9'} 0 R>>`,
-          })),
-        ],
-        trailer: '/Root 1 0 R',
-      },
-    ]).bytes;
 
   it.each([
     [40, 0, [0, 1]],
