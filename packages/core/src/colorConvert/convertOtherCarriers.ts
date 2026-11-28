@@ -375,7 +375,11 @@ const apply = (scan: Scan): OtherCarrierReport => {
   };
 };
 
-/** Converts colours in annotation appearances and arrays, coloured tiling patterns, and the d0 glyphs of Type 3 fonts in Font resources or selected by a graphics state. */
+/**
+ * Converts colours in annotation appearances and arrays, coloured tiling patterns, and the d0 glyphs of Type 3 fonts in Font resources or selected by a graphics state.
+ * A glyph is read with its font's Resources, or with the page's when the font has none.
+ * Throws ValidationError `color-operator` before writing anything when fonts that share a glyph convert it differently, or when a converted glyph would need an image XObject, and `overprint-mode-change` when it would need overprint states.
+ */
 export const convertOtherCarriers = (document: LoadedDocument, options: RewriteColorOptions): OtherCarrierReport => {
   checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
