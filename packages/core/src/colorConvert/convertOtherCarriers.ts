@@ -148,13 +148,14 @@ const planPatternResources = (scan: Scan, resources: PdfDictionaryEntries): void
   }
 };
 
-const planFontGlyphs = (scan: Scan, entry: PdfDirectObject | undefined, resources: PdfDictionaryEntries): void => {
+// ISO 32000-1:2008, Table 112: the glyph descriptions of a Type 3 font without Resources look names up in the resource dictionary of the page on which the font is used, so `page` is that page's, whichever resource dictionary selected the font.
+const planFontGlyphs = (scan: Scan, entry: PdfDirectObject | undefined, page: PdfDictionaryEntries): void => {
   const dictionary = dictionaryOf(scan.internals.objects.deref(entry));
   if (dictionary === undefined || nameOf(scan.internals.objects.deref(dictionary.get(SUBTYPE))) !== 'Type3') {
     return;
   }
   const own = scan.internals.objects.deref(dictionary.get(RESOURCES));
-  const effective = own?.kind === 'dictionary' ? own.entries : resources;
+  const effective = own?.kind === 'dictionary' ? own.entries : page;
   const glyphs = scan.internals.objects.deref(dictionary.get(CHAR_PROCS));
   if (glyphs?.kind !== 'dictionary') {
     return;
@@ -178,17 +179,17 @@ const planFontGlyphs = (scan: Scan, entry: PdfDirectObject | undefined, resource
   }
 };
 
-const planGlyphs = (scan: Scan, resources: PdfDictionaryEntries): void => {
+const planGlyphs = (scan: Scan, resources: PdfDictionaryEntries, page: PdfDictionaryEntries): void => {
   const category = scan.internals.objects.deref(resources.get(FONT));
   for (const [, entry] of category?.kind === 'dictionary' ? category.entries.entries() : []) {
-    planFontGlyphs(scan, entry, resources);
+    planFontGlyphs(scan, entry, page);
   }
   // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary.
   const states = scan.internals.objects.deref(resources.get(EXT_G_STATE));
   for (const [, value] of states?.kind === 'dictionary' ? states.entries.entries() : []) {
     const font = scan.internals.objects.deref(dictionaryOf(scan.internals.objects.deref(value))?.get(FONT));
     if (font?.kind === 'array') {
-      planFontGlyphs(scan, font.items[0], resources);
+      planFontGlyphs(scan, font.items[0], page);
     }
   }
 };
@@ -344,7 +345,7 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
       resources,
       visit: visit => {
         planPatternResources(scan, visit.resources);
-        planGlyphs(scan, visit.resources);
+        planGlyphs(scan, visit.resources, effective);
       },
     });
     if (unreadable.length > 0) {
