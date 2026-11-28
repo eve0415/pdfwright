@@ -1079,6 +1079,47 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(document)).toStrictEqual(groups);
   });
 
+  it.each<[string, Array<string>, string, Array<number>]>([
+    ['the state AS selects, without Subtype', ['/AS/On/AP<</N<</On 6 0 R/Off 7 0 R>>>>'], '', [0]],
+    ['a form state AS does not select', ['/AS/Off/AP<</N<</On 6 0 R/Off 7 0 R>>>>'], '/Type/XObject/Subtype/Form', []],
+    ['a state without Subtype that AS does not select', ['/AS/Off/AP<</N<</On 6 0 R/Off 7 0 R>>>>'], '', []],
+    ['a shared subdictionary whose transparent state only the second annotation selects', ['/AS/Off/AP<</N 9 0 R>>', '/AS/On/AP<</N 9 0 R>>'], '', [0]],
+    ['a shared subdictionary whose transparent state only the first annotation selects', ['/AS/On/AP<</N 9 0 R>>', '/AS/Off/AP<</N 9 0 R>>'], '', [0]],
+    ['a shared subdictionary whose transparent state no annotation selects', ['/AS/Off/AP<</N 9 0 R>>', '/AS/Off/AP<</N 9 0 R>>'], '', []],
+  ])('reads transparency in %s', (_, appearances, subtype, groups) => {
+    // ISO 32000-1:2008, Table 164, AS: "selects the applicable appearance stream from an appearance subdictionary".
+    const document = single(
+      '<<>>',
+      streamBody('', ''),
+      [
+        ...appearances.map((appearance, index) => ({ number: 10 + index, body: `<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]${appearance}>>` })),
+        { number: 6, body: streamBody(`${subtype}/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>`, '/GS gs 0 0 10 10 re f') },
+        { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
+        { number: 8, body: '<</ca 0.5>>' },
+        { number: 9, body: '<</On 6 0 R/Off 7 0 R>>' },
+      ],
+      `/Annots[${appearances.map((_appearance, index) => `${String(10 + index)} 0 R`).join(' ')}]`,
+    );
+    expect(addedGroups(document)).toStrictEqual(groups);
+  });
+
+  it.each<[string, string]>([
+    ['a form', '/Type/XObject/Subtype/Form'],
+    ['without Subtype', ''],
+  ])('skips an undecodable state %s that AS does not select', (_, subtype) => {
+    const document = single(
+      '<<>>',
+      streamBody('', ''),
+      [
+        { number: 5, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/AS/Off/AP<</N<</On 6 0 R/Off 7 0 R>>>>>>' },
+        { number: 6, body: streamBody(`${subtype}/BBox[0 0 10 10]/Filter/FlateDecode`, 'garbage') },
+        { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
+      ],
+      '/Annots[5 0 R]',
+    );
+    expect(addedGroups(document)).toStrictEqual([]);
+  });
+
   it.each<[string, string, string, string, string, Array<number>]>([
     [
       'an appearance stream without Subtype that sets a transparent ExtGState',
