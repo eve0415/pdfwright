@@ -7,12 +7,13 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, PdfImage } from './image.ts';
-import type { LoadedPage } from './loadedPage.ts';
+import type { InheritedCache, LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
 
+import { unreadable } from '../content/unreadable.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -31,7 +32,7 @@ import { locateHeader } from '../xref/locate.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
-import { createInheritedCache, createLoadedPage, effectiveResources } from './loadedPage.ts';
+import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { LoadLog } from './loadLog.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
@@ -108,6 +109,7 @@ export interface LoadedDocument {
 
 const ROOT = pdfName('Root').bytes;
 const PAGES = pdfName('Pages').bytes;
+const RESOURCES = pdfName('Resources').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const LENGTH = pdfName('Length').bytes;
@@ -355,9 +357,22 @@ class LoadedPdf implements LoadedDocument {
   }
 }
 
+// A Resources value that does not parse or is not a dictionary is left to the page's readers, which report it on that page.
+const absentResources = (store: ObjectResolver, entry: PageEntry, inheritance: InheritedCache): boolean => {
+  try {
+    return inherited(store, entry, { key: RESOURCES, cache: inheritance }) === undefined;
+  } catch (error: unknown) {
+    if (unreadable(error)) {
+      return false;
+    }
+    throw error;
+  }
+};
+
 /**
  * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, without copying them.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it.
+ * A page whose Resources does not parse or is not a dictionary loads with no warning; reading its resources throws ParseError, and inspection and comparison report it on that page.
  * Reconstruction skips unreadable objects, object streams and members, reports load warnings, and reads references to absent objects as null; resource limits still throw ResourceLimitError.
  * Encrypted documents throw EncryptedDocumentError.
  */
@@ -400,7 +415,7 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, opti
   const inheritance = createInheritedCache();
   for (const entry of pages) {
     // ISO 32000-1:2008, Table 30, Resources: "(Required; inheritable)"; many writers omit it for pages that need no resources, which reads as an empty dictionary.
-    if (effectiveResources(store, entry, inheritance) === undefined) {
+    if (absentResources(store, entry, inheritance)) {
       warn({
         code: 'resources-missing',
         detail: `page ${String(entry.reference.objectNumber)} has no Resources, on itself or on an ancestor`,

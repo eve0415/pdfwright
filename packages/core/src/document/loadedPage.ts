@@ -42,7 +42,7 @@ export interface LoadedPage {
   readonly reference: PdfReference;
   /** The five page boxes with inheritance and defaults applied (ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.7.3.4). */
   boxes: () => EffectiveBoxes;
-  /** The effective resource dictionary, own or inherited, as a fresh copy. */
+  /** The effective resource dictionary, own or inherited, as a fresh copy; a Resources that does not parse or is not a dictionary throws ParseError. */
   resources: () => PdfDictionaryEntries;
   /**
    * Sets one of the page's own boxes, or removes it with undefined so that the inherited value or the ISO 32000-1:2008, Table 30 default applies.
