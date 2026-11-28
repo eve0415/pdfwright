@@ -62,7 +62,7 @@ export interface ReadDescription {
   readonly textSpan: XmlSpan;
   /** How many top-level properties it holds, as elements or attributes. */
   readonly properties: number;
-  /** Whether it holds nothing but its properties, white space, namespace declarations, xml: attributes and its about attribute: no character data, comment, processing instruction or other attribute. */
+  /** Whether it holds nothing but its properties, white space, namespace declarations, xml: attributes other than xml:id and its about attribute: no character data, comment, processing instruction or other attribute. */
   readonly bare: boolean;
 }
 
@@ -351,8 +351,12 @@ interface Subjects {
 }
 
 // An attribute of an rdf:Description that is neither a property, a namespace declaration, an xml: attribute nor its about attribute, such as rdf:ID or rdf:nodeID.
+// xml:id is one too: xml:lang, xml:base and xml:space describe the content, but xml:id names the element itself, as an ID other documents can link to (xml:id Version 1.0).
 const isOtherAttribute = (attribute: Attribute): boolean => {
-  if (isDeclaration(attribute) || attribute.namespace === XML_NAMESPACE) {
+  if (attribute.namespace === XML_NAMESPACE) {
+    return attribute.localName === 'id';
+  }
+  if (isDeclaration(attribute)) {
     return false;
   }
   return (attribute.namespace === undefined || attribute.namespace === RDF_NAMESPACE) && attribute.localName !== 'about';
