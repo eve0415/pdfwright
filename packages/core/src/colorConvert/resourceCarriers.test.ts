@@ -13,6 +13,7 @@ import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
@@ -1567,5 +1568,75 @@ describe('rendering intents of shadings that a tiling pattern paints with the in
     const fixture = { ...patternFixture(paintedPatterns[0]), content: '/Perceptual ri /Fm Do /Saturation ri /Fm Do' };
     expect(() => refusedShading(fixture)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
     expect(() => refusedShading(fixture)).toThrow(/different rendering intents/u);
+  });
+});
+
+const PAGE_SHADING = `/Shading<</Sh1 ${SHADING}>>`;
+const RESOURCELESS_FONT = { number: 5, body: `<<${TYPE3}>>` };
+const SHOWN_TEXT = '/Perceptual ri BT /F 12 Tf 10 10 Td (A) Tj ET';
+
+/** Pages whose content, annotations or both reach form 12, which has Resources of its own and shows text in Type 3 font 5; font 5 has no Resources, so its glyph 6 names the resources of the page on which it is used. */
+const pageNamingPdf = (pages: ReadonlyArray<{ page: string; content: string }>, glyph: string): LoadedDocument =>
+  pagesPdf(pages, [
+    RESOURCELESS_FONT,
+    { number: 6, body: streamBody('', glyph) },
+    { number: 10, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 12 0 R>>>>' },
+    { number: 11, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 12 0 R>>>>' },
+    { number: 12, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, SHOWN_TEXT) },
+  ]);
+
+const FORM_PAGE = { page: `/Resources<<${PAGE_SHADING}/XObject<</Ap 12 0 R>>>>`, content: '/Ap Do' };
+
+const pageNamingShapes = [
+  { shape: 'an annotation appearance', pages: [{ page: `/Resources<<${PAGE_SHADING}>>/Annots[10 0 R]`, content: '0 0 1 1 re f' }] },
+  { shape: 'a form that the page paints', pages: [FORM_PAGE] },
+  {
+    shape: 'an appearance that annotations on two pages name',
+    pages: [
+      { page: `/Resources<<${PAGE_SHADING}>>/Annots[10 0 R]`, content: '0 0 1 1 re f' },
+      { page: `/Resources<<${PAGE_SHADING}>>/Annots[11 0 R]`, content: '0 0 1 1 re f' },
+    ],
+  },
+  {
+    shape: 'a form that two pages paint',
+    pages: [FORM_PAGE, FORM_PAGE],
+  },
+];
+
+const convertPageNaming = (pages: ReadonlyArray<{ page: string; content: string }>, glyph: string): ShadingConversionReport =>
+  convertShadings(pageNamingPdf(pages, glyph), { sourceRgbProfile: source, outputProfile: destination, intent: 'document' });
+
+/** Two pages, each with a direct Sh1 of its own, paint form 14, which has no Resources and shows text in Type 3 font 5, whose glyph 6 paints Sh1. */
+const resourcelessFormSamples = (intent: Intent): ReadonlyArray<ReadonlyArray<number>> => {
+  const page = { page: `/Resources<<${PAGE_SHADING}/Font<</F 5 0 R>>/XObject<</Ap 14 0 R>>>>`, content: '/Ap Do' };
+  const document = pagesPdf([page, page], [RESOURCELESS_FONT, SHADING_GLYPH, { number: 14, body: streamBody(FORM, SHOWN_TEXT) }]);
+  expect(convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent }).shadings).toBe(2);
+  return [sampled(document, 20, FONT_SHADING), sampled(document, 22, FONT_SHADING)];
+};
+
+describe('Type 3 glyphs that name the resources of the page on which they are used', () => {
+  // ISO 32000-1:2008, Table 112: a Type 3 font without Resources takes its glyphs' names from the resources of the page on which the font is used.
+  it.each(pageNamingShapes)('refuses a glyph that paints a shading when $shape shows it', ({ pages }) => {
+    const convert = (): ShadingConversionReport => convertPageNaming(pages, '1000 0 d0 /Sh1 sh');
+    expect(convert).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
+    expect(convert).toThrow(/Type 3 glyph/u);
+  });
+
+  it.each(pageNamingShapes)('converts the page shading when $shape shows a glyph that paints only a path', ({ pages }) => {
+    const painted = pages.map(({ page, content }) => ({ page, content: `/Sh1 sh ${content}` }));
+    expect(convertPageNaming(painted, '1000 0 d0 1 0 0 rg 0 0 500 500 re f').shadings).toBe(pages.length);
+  });
+
+  it('samples each page’s shading with the intent of the text when a form without Resources that two pages paint shows the glyph', () => {
+    const perceptual = resourcelessFormSamples('perceptual');
+    expect(perceptual).not.toStrictEqual(resourcelessFormSamples('relativeColorimetric'));
+    expect(resourcelessFormSamples('document')).toStrictEqual(perceptual);
+  });
+
+  it('leaves the document unchanged when the whole conversion refuses the glyph', () => {
+    const document = pageNamingPdf([FORM_PAGE], '1000 0 d0 /Sh1 sh');
+    const before = document.save().toBytes();
+    expect(() => convertToCmyk(document, FULL_OPTIONS)).toThrow(UnsupportedFeatureError);
+    expect(document.save().toBytes()).toStrictEqual(before);
   });
 });
