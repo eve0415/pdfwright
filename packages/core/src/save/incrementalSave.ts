@@ -138,7 +138,8 @@ const trailerEntries = (input: SaveInput, request: SectionRequest, size: number)
   const { structure } = input;
   const trailer = withTrailerChanges(copiedTrailerEntries(structure.trailer, structure.lastSectionKind ?? 'classic'), input.trailerChanges);
   const previousSize = structure.trailer.get(TRAILER_KEYS.size);
-  trailer.set(TRAILER_KEYS.size, pdfInteger(Math.max(previousSize?.kind === 'integer' ? previousSize.value : 0, size)));
+  // A previous Size is a parsed integer, written back as read even beyond the Annex C range that pdfInteger enforces for new values.
+  trailer.set(TRAILER_KEYS.size, { kind: 'integer', value: Math.max(previousSize?.kind === 'integer' ? previousSize.value : 0, size) });
   trailer.set(TRAILER_KEYS.prev, pdfInteger(request.previousSection - (input.base?.shift ?? 0)));
   trailer.delete(TRAILER_KEYS.id);
   return trailer;
