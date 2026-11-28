@@ -1878,6 +1878,92 @@ describe('the limit on walking the Encoding of a shown Type 3 font again for sha
   });
 });
 
+/** A Type 3 font without Resources whose code 65 shows glyph 6, with `rest` appended to its dictionary. */
+const lookupFont = (rest: string): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1000]${rest}>>`;
+const DIRECT_CHAR_PROCS = '/CharProcs<</A 6 0 R>>';
+
+/** Pages that `uses` times show text with a Type 3 font, show text with one of `uses` such fonts, or paint with a coloured tiling pattern, where each use looks object 9 up; glyph 6 starts with d1, so it is read once. */
+const lookupShapes = [
+  {
+    looks: 'an indirect Font category up for each text use',
+    page: () => `/Resources<<${CMYK_SHADING}/Font 9 0 R>>`,
+    content: (uses: number) => 'BT /T0 1 Tf (A) Tj ET\n'.repeat(uses),
+    objects: () => [
+      { number: 9, body: '<</T0 20 0 R>>' },
+      { number: 20, body: lookupFont(DIRECT_CHAR_PROCS) },
+    ],
+  },
+  {
+    looks: 'a font dictionary up for each text use',
+    page: () => `/Resources<<${CMYK_SHADING}/Font<</T0 9 0 R>>>>`,
+    content: (uses: number) => 'BT /T0 1 Tf (A) Tj ET\n'.repeat(uses),
+    objects: () => [{ number: 9, body: lookupFont(DIRECT_CHAR_PROCS) }],
+  },
+  {
+    looks: 'an indirect CharProcs dictionary up for each text use',
+    page: () => `/Resources<<${CMYK_SHADING}/Font<</T0 20 0 R>>>>`,
+    content: (uses: number) => 'BT /T0 1 Tf (A) Tj ET\n'.repeat(uses),
+    objects: () => [
+      { number: 9, body: '<</A 6 0 R>>' },
+      { number: 20, body: lookupFont('/CharProcs 9 0 R') },
+    ],
+  },
+  {
+    looks: 'a font’s indirect Resources up for each text use',
+    page: () => `/Resources<<${CMYK_SHADING}/Font<</T0 20 0 R>>>>`,
+    content: (uses: number) => 'BT /T0 1 Tf (A) Tj ET\n'.repeat(uses),
+    objects: () => [
+      { number: 9, body: '<<>>' },
+      { number: 20, body: lookupFont(`${DIRECT_CHAR_PROCS}/Resources 9 0 R`) },
+    ],
+  },
+  {
+    looks: 'a FontDescriptor that the fonts share up for each font',
+    page: (uses: number) =>
+      `/Resources<<${CMYK_SHADING}/Font<<${Array.from({ length: uses }, (_, index) => `/T${String(index)} ${String(20 + index)} 0 R`).join('')}>>>>`,
+    content: (uses: number) => Array.from({ length: uses }, (_, index) => `BT /T${String(index)} 1 Tf (A) Tj ET`).join('\n'),
+    objects: (uses: number) => [
+      { number: 9, body: '<</Type/FontDescriptor/Flags 32>>' },
+      ...Array.from({ length: uses }, (_, index) => ({ number: 20 + index, body: lookupFont(`${DIRECT_CHAR_PROCS}/FontDescriptor 9 0 R`) })),
+    ],
+  },
+  {
+    looks: 'a coloured tiling pattern up for each use',
+    page: () => `/Resources<<${CMYK_SHADING}/Pattern<</P1 9 0 R>>>>`,
+    content: (uses: number) => '/Pattern cs /P1 scn 0 0 1 1 re f\n'.repeat(uses),
+    objects: () => [{ number: 9, body: streamBody(`${PATTERN}/Resources<<>>`, '') }],
+  },
+  {
+    looks: 'a tiling pattern’s indirect Resources up for each use',
+    page: () => `/Resources<<${CMYK_SHADING}/Pattern<</P1 10 0 R>>>>`,
+    content: (uses: number) => '/Pattern cs /P1 scn 0 0 1 1 re f\n'.repeat(uses),
+    objects: () => [
+      { number: 9, body: '<<>>' },
+      { number: 10, body: streamBody(`${PATTERN}/Resources 9 0 R`, '') },
+    ],
+  },
+] as const;
+
+/** How often a shading scan of `fixture` with `uses` uses reads object 9. */
+const lookupReads = (fixture: (typeof lookupShapes)[number], uses: number): number => {
+  const document = carrierPdf(fixture.page(uses), [SHAPE_GLYPH, ...fixture.objects(uses)], fixture.content(uses));
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('document internals are missing');
+  }
+  const resolve = vi.spyOn(internals.objects, 'resolve');
+  expect(convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent: 'document' }).shadings).toBe(0);
+  return resolve.mock.calls.filter(([number]) => number === 9).length;
+};
+
+describe('objects that a shading scan looks up for text and pattern uses', () => {
+  // An object can be too large for the parsed object cache, which then parses it again for each lookup, so each is looked up once for each conversion rather than once for each use.
+  it.each(lookupShapes)('reads an object as often for four uses as for two when a scan looks $looks', fixture => {
+    expect(lookupReads(fixture, 4)).toBe(lookupReads(fixture, 2));
+  });
+});
+
 /** Form 9 has no Resources and paints Sh1, a direct shading of the page that paints the form after selecting Perceptual. */
 const pageFormShading = {
   page: `/Resources<<${PAGE_SHADING}/XObject<</Fm 9 0 R>>>>`,
