@@ -1488,6 +1488,37 @@ describe('rendering intents of shadings that a shown Type 3 glyph paints with th
   });
 });
 
+/** Type 3 font 5 has glyph A, object 6, which paints Sh1, and glyph B, object 7, which paints none; the page shows B with one intent and A with Perceptual. */
+const twoGlyphFixture = (shownFirst: string) => ({
+  page: '/Resources<</Font<</F 5 0 R>>>>',
+  objects: [
+    SHADING_GLYPH,
+    { number: 7, body: streamBody('', '1000 0 d0 0 0 500 500 re f') },
+    {
+      number: 5,
+      body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A 6 0 R/B 7 0 R>>/Encoding<</Type/Encoding/Differences[65/A/B]>>/FirstChar 65/LastChar 66/Widths[1000 1000]${OWN_SHADING}>>`,
+    },
+  ],
+  content: `/Saturation ri BT /F 12 Tf 10 10 Td (${shownFirst}) Tj ET /Perceptual ri BT /F 12 Tf 10 10 Td (A) Tj ET`,
+  owner: 5,
+  keys: FONT_SHADING,
+});
+
+describe('rendering intents of shadings in one glyph of a Type 3 font that text shows', () => {
+  // ISO 32000-1:2008, 9.6.6.3: a Type 3 font's Encoding maps each character code to the name of the glyph procedure in CharProcs that draws it.
+  it('samples the shading with the intent of the text that shows the glyph painting it, not of text showing another glyph', () => {
+    const fixture = twoGlyphFixture('B');
+    expect(shadingSample(fixture, 'perceptual')).not.toStrictEqual(shadingSample(fixture, 'relativeColorimetric'));
+    expect(shadingSample(fixture, 'document')).toStrictEqual(shadingSample(fixture, 'perceptual'));
+  });
+
+  it('refuses the shading when text shows the glyph painting it with two intents', () => {
+    const fixture = twoGlyphFixture('BA');
+    expect(() => refusedShading(fixture)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(() => refusedShading(fixture)).toThrow(/different rendering intents/u);
+  });
+});
+
 /** Coloured tiling pattern 10 paints Sh1 without selecting an intent of its own; `expected` is the intent its parent content stream starts with. */
 const paintedPatterns = [
   {
