@@ -376,14 +376,16 @@ describe('incremental save', () => {
     expect(lastTrailer(document.save({ mode: 'incremental' }).toBytes())).toMatch(/^\n<<\/Size 60\/Root/u);
   });
 
-  it('keeps a previous Size beyond the Annex C integer range', () => {
-    const text = basePdf().text.replace('<</Size 6/Root', '<</Size 3000000000/Root');
+  it.each(['classic', 'stream'] as const)('keeps a previous Size beyond the range pdfInteger accepts in a %s update that reloads intact', xref => {
+    const text = buildPdf([{ xref, objects: basePdfObjects, trailer: '/Root 1 0 R' }]).text.replace(/\/Size \d+/u, '/Size 3000000000');
     const document = loadDocument(latin1Bytes(text));
     trimBox(document);
-    expect(lastTrailer(document.save({ mode: 'incremental' }).toBytes())).toMatch(/^\n<<\/Size 3000000000\/Root/u);
+    const saved = latin1Text(document.save({ mode: 'incremental' }).toBytes());
+    const reloaded = loadDocument(latin1Bytes(saved));
+    expect([saved.slice(text.length).match(/\/Size \d+/gu), reloaded.structure.status, reloaded.warnings]).toStrictEqual([['/Size 3000000000'], 'intact', []]);
   });
 
-  it('writes integers beyond the Annex C range that an edit copies from the file', () => {
+  it('writes integers beyond the range pdfInteger accepts that an edit copies from the file', () => {
     const document = loadDocument(base({ objects: [...basePdfObjects, { number: 6, body: '<</A 2147483648/B -2147483648/C 9007199254740991>>' }] }));
     const copy = document.object(document.get(pdfReference(6, 0)));
     const reloaded = loadDocument(document.save({ mode: 'incremental' }).toBytes());

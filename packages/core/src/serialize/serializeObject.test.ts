@@ -173,7 +173,7 @@ describe('object serialization', () => {
     ['3000000000', 3_000_000_000],
     ['9007199254740991', Number.MAX_SAFE_INTEGER],
     ['-9007199254740991', -Number.MAX_SAFE_INTEGER],
-  ])('writes back the parsed integer %s beyond the Annex C range', (token, value) => {
+  ])('writes back the parsed integer %s beyond the range pdfInteger accepts', (token, value) => {
     const bytes = Uint8Array.from(`<</X ${token}>>`, character => character.codePointAt(0) ?? 0);
     const parsed = parseObject(new Lexer({ bytes, base: 0, final: true }, 0, { names: new Map(), warn: warning => expect.unreachable(warning.detail) }), 256);
     expect(parsed).toStrictEqual(pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, { kind: 'integer', value }]])));

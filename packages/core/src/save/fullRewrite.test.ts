@@ -291,7 +291,7 @@ describe('full rewrite', () => {
     ]).toStrictEqual([['intact', spanning], 'intact', [], data, spanning]);
   });
 
-  it('writes integers beyond the Annex C range that an edit copies from the file', () => {
+  it('writes integers beyond the range pdfInteger accepts that an edit copies from the file', () => {
     const document = loadDocument(classic([catalog, pages, page, content, { number: 5, body: '<</A 2147483648/B -2147483648/C 9007199254740991>>' }]));
     const copy = document.object(document.get(pdfReference(5, 0)));
     const reloaded = loadDocument(document.save({ mode: 'full' }).toBytes());
