@@ -618,6 +618,25 @@ describe('setting document metadata', () => {
     expect([plain[0] === plain[1], again[1] === plain[1], extra[0] === extra[1], extra[1] === plain[1]]).toStrictEqual([true, true, false, false]);
   });
 
+  // Each edit before a save splices the packet the edit before it wrote, so the rdf:Description that edit inserted is emptied and must not stay behind.
+  it.each([
+    ['a packet whose description holds only managed properties', packet('<xmpMM:InstanceID>uuid:old</xmpMM:InstanceID>')],
+    ['a packet with an unmanaged property', packet('<xmp:Rating>1</xmp:Rating><xmpMM:InstanceID>uuid:old</xmpMM:InstanceID>')],
+    ['an empty packet', packet('')],
+  ])('writes what one edit writes after the same edit repeated before a save, from %s', (_name, body) => {
+    const edited = (times: number): readonly [string, string, number] => {
+      const document = load('/Metadata 4 0 R', [{ number: 4, body: streamBody('/Type/Metadata/Subtype/XML', body) }]);
+      for (let count = 1; count < times; count++) {
+        setMetadata(document, INPUT);
+      }
+      const { instanceId } = setMetadata(document, INPUT);
+      const text = latin1Text(document.save().toBytes());
+      return [instanceId, text, text.split('<rdf:Description').length - 1];
+    };
+    const once = edited(1);
+    expect([edited(2), edited(3)]).toStrictEqual([once, once]);
+  });
+
   it('keeps a caller-supplied InstanceID through later edits and saves', () => {
     const document = load('');
     const change = setMetadata(document, INPUT, { instanceId: 'uuid:given-instance' });

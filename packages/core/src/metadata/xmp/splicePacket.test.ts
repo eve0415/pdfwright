@@ -187,12 +187,61 @@ describe('splicing managed properties into an existing packet', () => {
 
   it.each([
     ['two adjacent attributes', ' pdf:Producer="a" pdf:Keywords="b" pdf:X="c"', ' pdf:X="c"'],
-    ['the only attribute', ' pdf:Producer="a"', ''],
+    ['the last attribute', ' pdf:X="c" pdf:Producer="a"', ' pdf:X="c"'],
   ])('removes %s without leaving white space behind', (_name, attributes, left) => {
     const start = `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:pdf="http://ns.adobe.com/pdf/1.3/"`;
     const result = splice(`${start}${attributes}/></rdf:RDF>`);
     const description = managedDescription(VALUES, { about: '', declareRdf: true, resetLanguage: false });
     expect(new TextDecoder().decode(result?.bytes)).toBe(`${start}${left}/>${description}\n</rdf:RDF>`);
+  });
+
+  describe('an rdf:Description the removal empties', () => {
+    const PDF = 'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"';
+    const start = `<rdf:RDF xmlns:rdf="${RDF}">`;
+    const spliced = (body: string): string => new TextDecoder().decode(splice(`${start}${body}</rdf:RDF>`)?.bytes);
+    const description = managedDescription(VALUES, { about: '', declareRdf: true, resetLanguage: false });
+
+    it.each([
+      ['elements', `<rdf:Description rdf:about="" ${PDF} xml:lang="en">\n  <pdf:Producer>a</pdf:Producer>\n  <pdf:Title>b</pdf:Title>\n</rdf:Description>\n`],
+      ['attributes', `<rdf:Description rdf:about="" ${PDF} pdf:Producer="a" pdf:Keywords="b"/> \t\r\n`],
+      ['elements under an unprefixed about', `<rdf:Description about="" ${PDF}><pdf:Producer>a</pdf:Producer></rdf:Description>`],
+    ])('is removed with the white space after it when it held only managed %s', (_name, body) => {
+      expect(spliced(`\n  ${body}`)).toBe(`${start}\n  ${description}\n</rdf:RDF>`);
+    });
+
+    it('is removed beside a description it leaves as it is', () => {
+      const kept = `<rdf:Description rdf:about="" xmlns:p="urn:p"><p:a>1</p:a></rdf:Description>`;
+      expect(spliced(`${kept}\n<rdf:Description rdf:about="" ${PDF}><pdf:Producer>a</pdf:Producer></rdf:Description>\n`)).toBe(
+        `${start}${kept}\n${description}\n</rdf:RDF>`,
+      );
+    });
+
+    it.each([
+      [
+        'a description that was already empty',
+        `<rdf:Description rdf:about="" ${PDF}></rdf:Description>`,
+        `<rdf:Description rdf:about="" ${PDF}></rdf:Description>`,
+      ],
+      [
+        'a comment',
+        `<rdf:Description rdf:about="" ${PDF}><!-- note --><pdf:Producer>a</pdf:Producer></rdf:Description>`,
+        `<rdf:Description rdf:about="" ${PDF}><!-- note --></rdf:Description>`,
+      ],
+      [
+        'a processing instruction',
+        `<rdf:Description rdf:about="" ${PDF}><?app x?><pdf:Producer>a</pdf:Producer></rdf:Description>`,
+        `<rdf:Description rdf:about="" ${PDF}><?app x?></rdf:Description>`,
+      ],
+      [
+        'character data',
+        `<rdf:Description rdf:about="" ${PDF}>x<pdf:Producer>a</pdf:Producer></rdf:Description>`,
+        `<rdf:Description rdf:about="" ${PDF}>x</rdf:Description>`,
+      ],
+      ['an rdf:ID', `<rdf:Description rdf:ID="d" ${PDF} pdf:Producer="a"/>`, `<rdf:Description rdf:ID="d" ${PDF}/>`],
+      ['an unprefixed attribute other than about', `<rdf:Description id="d" ${PDF} pdf:Producer="a"/>`, `<rdf:Description id="d" ${PDF}/>`],
+    ])('stays when it holds %s', (_name, body, left) => {
+      expect(spliced(body)).toBe(`${start}${left}${description}\n</rdf:RDF>`);
+    });
   });
 
   // XML 1.0, 3.3.3: a tab or line feed in an attribute value reads back as a space unless written as a reference.
@@ -211,6 +260,30 @@ describe('properties', () => {
     .map(characters => characters.join(''));
   const unmanaged = fc.array(fc.tuple(fc.constantFrom('a', 'b', 'c'), text), { maxLength: 6 });
   const managed = fc.subarray(['<pdf:Producer>old</pdf:Producer>', '<pdf:Title>legacy</pdf:Title>', '<pdf:Keywords>k</pdf:Keywords>']);
+
+  it('writes the same packet when it splices its own result again', () => {
+    const description = fc
+      .tuple(unmanaged, managed)
+      .map(([others, ours]) =>
+        [
+          `<rdf:Description rdf:about="" xmlns:p="urn:p" xmlns:pdf="http://ns.adobe.com/pdf/1.3/">`,
+          ...others.map(([name, value]) => `<p:${name}>${escaped(value)}</p:${name}>`),
+          ...ours,
+          '</rdf:Description>',
+        ].join(''),
+      );
+    fc.assert(
+      fc.property(fc.array(description, { maxLength: 3 }), text, (descriptions, title) => {
+        const values = { ...VALUES, title };
+        const spliceWith = (bytes: Uint8Array | undefined): Uint8Array | undefined => {
+          const read = readXmp(bytes ?? new Uint8Array());
+          return read.ok ? splicePacket(read.packet, values).bytes : undefined;
+        };
+        const once = spliceWith(encode(`<rdf:RDF xmlns:rdf="${RDF}">\n${descriptions.join('\n')}\n</rdf:RDF>`));
+        expect([once !== undefined, spliceWith(once)]).toStrictEqual([true, once]);
+      }),
+    );
+  });
 
   it('keeps the unmanaged properties of a packet in order', () => {
     fc.assert(
