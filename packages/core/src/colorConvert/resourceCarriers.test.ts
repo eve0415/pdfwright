@@ -1175,7 +1175,10 @@ const escapedNamePdf = (): LoadedDocument =>
     [
       {
         number: 9,
-        body: streamBody(`${FORM}/Resources<</Shading<</Font#2046#20Sh1 ${SHADING}>>/Font<</F <<${TYPE3}${OWN_SHADING}>>>>>>`, '/Perceptual ri /Font#2046#20Sh1 sh'),
+        body: streamBody(
+          `${FORM}/Resources<</Shading<</Font#2046#20Sh1 ${SHADING}>>/Font<</F <<${TYPE3}${OWN_SHADING}>>>>>>`,
+          '/Perceptual ri /Font#2046#20Sh1 sh',
+        ),
       },
       { number: 6, body: streamBody('', '1000 0 d0 /RelativeColorimetric ri /Sh1 sh') },
     ],
@@ -1318,14 +1321,55 @@ const staleAppearanceSample = (intent: Intent): ReadonlyArray<number> => {
 
 describe('references to another generation that read as null', () => {
   // ISO 32000-1:2008, 7.3.10: a reference to an object that does not exist is a reference to the null object.
-  it.each(staleThenValid)('converts the carrier that a valid reference reaches after a stale one to dictionary 200 $reached', ({ page, objects, owner, keys }) => {
-    const document = carrierPdf(page, objects, '0 0 1 1 re f', STALE);
-    expect(convertIndexedSpaces(document, { sourceRgbProfile: source, outputProfile: destination }).indexed).toBe(1);
-    expectIndexed(at(document, owner, keys));
-  });
+  it.each(staleThenValid)(
+    'converts the carrier that a valid reference reaches after a stale one to dictionary 200 $reached',
+    ({ page, objects, owner, keys }) => {
+      const document = carrierPdf(page, objects, '0 0 1 1 re f', STALE);
+      expect(convertIndexedSpaces(document, { sourceRgbProfile: source, outputProfile: destination }).indexed).toBe(1);
+      expectIndexed(at(document, owner, keys));
+    },
+  );
 
   it('samples a form shading with the intent of the page that paints it when a stale appearance reference names the form', () => {
     expect(staleAppearanceSample('perceptual')).not.toStrictEqual(staleAppearanceSample('relativeColorimetric'));
     expect(staleAppearanceSample('document')).toStrictEqual(staleAppearanceSample('perceptual'));
+  });
+});
+
+/** Forms 10 to 9 + `depth`, each painting the next one twice, so the innermost form, which holds a direct shading, sits on 2^depth paths; the page paints the outermost form, or names only a coloured tiling pattern that paints it. */
+const doublingChains = [
+  { painter: 'the page', page: '/Resources<</XObject<</N 10 0 R>>>>', content: '/N Do', objects: [] },
+  {
+    painter: 'a tiling pattern the page names but never paints',
+    page: '/Resources<</Pattern<</P 9 0 R>>>>',
+    content: '0 0 1 1 re f',
+    objects: [{ number: 9, body: streamBody(`${PATTERN}/Resources<</XObject<</N 10 0 R>>>>`, '/N Do') }],
+  },
+];
+
+describe('forms that a scan reaches on many paths', () => {
+  it.each(doublingChains)('reads the innermost form as often at depth 6 as at depth 3 when the chain starts at $painter', ({ page, content, objects }) => {
+    const innermostReads = (depth: number): number => {
+      const document = carrierPdf(
+        page,
+        [
+          ...objects,
+          ...Array.from({ length: depth }, (_, index) => ({
+            number: 10 + index,
+            body: streamBody(`${FORM}/Resources<</XObject<</N ${String(11 + index)} 0 R>>>>`, '/N Do /N Do'),
+          })),
+          { number: 10 + depth, body: streamBody(`${FORM}${OWN_SHADING}`, '/Sh1 sh') },
+        ],
+        content,
+      );
+      const internals = internalsOf(document);
+      if (internals === undefined) {
+        throw new Error('document internals are missing');
+      }
+      const resolve = vi.spyOn(internals.objects, 'resolve');
+      expect(convertShadings(document, { sourceRgbProfile: source, outputProfile: destination }).shadings).toBe(1);
+      return resolve.mock.calls.filter(([number]) => number === 10 + depth).length;
+    };
+    expect(innermostReads(6)).toBe(innermostReads(3));
   });
 });
