@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { parseNativeLiteral } from '../read/nativeTokenizer.ts';
 
-import { escapeNativeString, escapeXmlIdentifier } from './nativeString.ts';
+import { escapeNativeString, escapeXmlIdentifier, layerXmlIdentifiers } from './nativeString.ts';
 
 const decode = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const hasControl = (value: string): boolean => {
@@ -71,6 +71,10 @@ describe('native strings', () => {
     expect(escapeXmlIdentifier(value)).toBe(expected);
   });
 
+  it('numbers a later layer whose escaped name an earlier, non-adjacent layer uses', () => {
+    expect(layerXmlIdentifiers(['A%', 'B', 'A x25 '])).toStrictEqual(['A_x25_', 'B', 'A_x25__1_']);
+  });
+
   it('keeps a space apart from an underscore and a percent sign apart from its escape text', () => {
     expect(escapeXmlIdentifier('A B')).not.toBe(escapeXmlIdentifier('A_B'));
     expect(escapeXmlIdentifier('A%')).not.toBe(escapeXmlIdentifier('A_x25_'));
@@ -88,6 +92,26 @@ describe('properties', () => {
     fc.assert(
       fc.property(printable, value => {
         expect(parseNativeLiteral(decode(escapeNativeString(value)), 0)).toBe(value);
+      }),
+    );
+  });
+
+  it('gives distinct names distinct XML names, keeping the first layer of each escaped name unchanged', () => {
+    // Five characters spell an escape and its space-delimited lookalike, so collisions and suffix lookalikes are common.
+    const names = fc.uniqueArray(fc.string({ unit: fc.constantFrom(' ', '_', '%', 'x', '2', '5', '1', 'A'), maxLength: 8 }), { maxLength: 8 });
+    fc.assert(
+      fc.property(names, values => {
+        const identifiers = layerXmlIdentifiers(values);
+        const escaped = values.map(value => escapeXmlIdentifier(value));
+        expect(new Set(identifiers).size).toBe(values.length);
+        // Each identifier is its escaped name, unchanged for the first layer with that escaped name and followed by _n_ for every later one.
+        expect(identifiers.map((identifier, index) => identifier.slice(0, escaped[index]?.length))).toStrictEqual(escaped);
+        const suffixes = identifiers.map((identifier, index) => identifier.slice(escaped[index]?.length));
+        const expectedForm = escaped.map((value, index) => (escaped.indexOf(value) === index ? '' : 'numbered'));
+        expect(suffixes.map(suffix => (/^_[1-9]\d*_$/u.test(suffix) ? 'numbered' : suffix))).toStrictEqual(expectedForm);
+        for (const identifier of identifiers.filter(value => value !== '')) {
+          expect(identifier).toMatch(/^[\p{L}_][\p{L}\p{M}\p{N}_.-]*$/u);
+        }
       }),
     );
   });

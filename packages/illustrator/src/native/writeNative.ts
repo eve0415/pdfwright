@@ -7,6 +7,7 @@ import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { prepareDocument } from '../model/prepareDocument.ts';
 
 import { nameBasedUuid } from './nameBasedUuid.ts';
+import { layerXmlIdentifiers } from './nativeString.ts';
 import { createNativeWriter } from './nativeWriter.ts';
 import { writeDocumentData } from './writeDocumentData.ts';
 import { writeHeader } from './writeHeader.ts';
@@ -28,8 +29,9 @@ export const writeNative = (
 ): NativeData => {
   const layerWriter = createNativeWriter();
   const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(document.artboard.height) : 0;
+  const xmlIdentifiers = layerXmlIdentifiers(document.layers.map(layer => layer.name));
   for (const [index, layer] of document.layers.entries()) {
-    writeLayer(layerWriter, layer, { index, yOffset });
+    writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset });
   }
   const layers = layerWriter.finish();
   const artboardUuid = nameBasedUuid('artboard', layers);
