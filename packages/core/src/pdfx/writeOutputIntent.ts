@@ -174,6 +174,12 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   if (destination.header.profileClass !== 'output' || destination.header.colorSpace !== 'CMYK') {
     throw new ValidationError('the output intent needs an output-class CMYK ICC profile', 'color-space');
   }
+  // The caller's text is encoded here, before the profile is written, so that text no text string can hold refuses the call with the document unchanged.
+  for (const text of [options.outputConditionIdentifier, options.info, options.outputCondition, options.registryName]) {
+    if (text !== undefined) {
+      pdfTextString(text);
+    }
+  }
   const condition = registeredPrintingConditions.find(entry => entry.identifier === options.outputConditionIdentifier);
   if (options.outputConditionIdentifier.length === 0 || (condition === undefined && options.info === undefined)) {
     throw new ValidationError('an unregistered output condition needs an identifier and Info', 'output-intent-conflict');
