@@ -50,7 +50,7 @@ interface ShadingUsage {
   readonly indirect: Map<number, RenderingIntent>;
   readonly direct: Map<string, RenderingIntent>;
   readonly activeForms: Set<number>;
-  /** The form, pattern and glyph scans already made, by stream or font, the scope its names resolve in, the page, the intent it starts with, whether that intent is unknown and the font it starts with; another scan with the same key records the same uses, so it is skipped and each stream is scanned a bounded number of times however many paths reach it. */
+  /** The form, pattern and glyph scans already made, by stream, the scope its names resolve in, the intent it starts with, whether that intent is unknown and the Type 3 font it starts with; another scan with the same key records the same uses, so it is skipped. Every part is a resource of the document or one of a few values rather than a name content chooses, so each stream is scanned a number of times bounded by the document's resources however many paths and names reach it. */
   readonly scanned: Set<string>;
   /** Whether any page or carrier names a shading, without which the content of the patterns that content paints with and of the glyphs it shows cannot use one. */
   readonly shaded: boolean;
@@ -173,13 +173,8 @@ interface UsagePage {
 const fontHolderOf = (stream: UsageStream, font: TextFont | undefined): string =>
   font?.kind === 'resource' && font.resources === stream.context.resources ? stream.holder : stream.fontHolder;
 
-/** Text that tells the fonts content can start with apart, for scan keys. */
-const fontText = (stream: UsageStream, font: TextFont | undefined): string => {
-  if (font?.kind === 'resource') {
-    return `${fontHolderOf(stream, font)} ${hex(font.name)}`;
-  }
-  return font?.font.kind === 'reference' ? referenceKey(font.font) : '-';
-};
+/** The Type 3 font content starts with, for scan keys: its identity when it is a font whose glyphs scans follow, and one text for every other font or name, whose text a scan does not follow. */
+const fontKey = (stream: UsageStream, font: TextFont | undefined): string => (font === undefined ? '-' : (shownType3(stream, font)?.identity ?? '-'));
 
 const PAINT_TYPE = pdfName('PaintType').bytes;
 
@@ -215,10 +210,9 @@ const queuePatterns = (stream: UsageStream, names: ReadonlyArray<Uint8Array>): v
       referenceKey(reference),
       'pattern',
       patternScope,
-      stream.page.scope,
       stream.initialState?.intent ?? 'relativeColorimetric',
       String(stream.startUnknown),
-      fontText(stream, stream.initialState?.font),
+      fontKey(stream, stream.initialState?.font),
     ].join(' ');
     if (usage.scanned.has(key)) {
       continue;
@@ -318,7 +312,7 @@ const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void =>
       if (glyph?.kind !== 'reference') {
         continue;
       }
-      const key = [referenceKey(glyph), 'glyph', font.identity, scope, page.scope, use.entry.intent, String(startUnknown)].join(' ');
+      const key = [referenceKey(glyph), 'glyph', font.identity, scope, use.entry.intent, String(startUnknown)].join(' ');
       const procedure = usage.scanned.has(key) ? undefined : internals.objects.deref(glyph);
       usage.scanned.add(key);
       if (procedure?.kind !== 'stream') {
@@ -396,7 +390,7 @@ const scanUsageStream = (stream: UsageStream): void => {
     const resources = own?.kind === 'dictionary' ? own.entries : context.resources;
     const formScope = own?.kind === 'dictionary' ? referenceKey(reference) : resourceScope;
     const inherited = startUnknown && use.inherited;
-    const key = [referenceKey(reference), formScope, stream.page.scope, use.entry.intent, String(inherited), fontText(stream, use.entry.font)].join(' ');
+    const key = [referenceKey(reference), formScope, use.entry.intent, String(inherited), fontKey(stream, use.entry.font)].join(' ');
     if (usage.scanned.has(key)) {
       continue;
     }
