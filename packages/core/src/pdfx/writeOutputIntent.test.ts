@@ -444,6 +444,24 @@ describe('gts pdfx output intent', () => {
       ],
       [8],
     ],
+    [
+      'a profile whose indirect Filter is nested deeper than maxNesting, so that it',
+      '<</S/GTS_PDFA1/DestOutputProfile 5 0 R>>',
+      [
+        { number: 5, body: streamBody('/Filter 6 0 R', 'garbage') },
+        { number: 6, body: `${'['.repeat(300)}${']'.repeat(300)}` },
+      ],
+      [6],
+    ],
+    [
+      'a profile whose indirect DecodeParms are nested deeper than maxNesting, so that they',
+      '<</S/GTS_PDFA1/DestOutputProfile 5 0 R>>',
+      [
+        { number: 5, body: streamBody('/Filter/FlateDecode/DecodeParms 6 0 R', 'garbage') },
+        { number: 6, body: `${'['.repeat(300)}${']'.repeat(300)}` },
+      ],
+      [6],
+    ],
     ['an Info entry that', '<</S/GTS_PDFA1/DestOutputProfile 5 0 R/Info 8 0 R>>', [unreadable, { number: 8, body: '<</Broken (unterminated' }], [8]],
   ])('replaces an intent with %s cannot be parsed, removing that object so that the document saves', (_, intent, objects, unparsed) => {
     const document = withIntents('[4 0 R]', [{ number: 4, body: intent }, ...objects]);
