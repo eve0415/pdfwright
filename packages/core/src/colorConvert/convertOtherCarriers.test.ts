@@ -197,22 +197,19 @@ describe('Type 3 glyphs whose conversion needs a generated resource', () => {
   );
 });
 
-/** A document of `count` pages, each with `page` appended to its dictionary; page `index` is object 100 + 2 × index and its content object 101 + 2 × index. */
-const repeatedPagesPdf = (count: number, page: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+/** A document with one page per entry, each with the entry appended to its dictionary; page `index` is object 100 + 2 × index and its content object 101 + 2 × index. */
+const pagesPdf = (pages: ReadonlyArray<string>, objects: ReadonlyArray<TestObject>): LoadedDocument =>
   loadDocument(
     buildPdf([
       {
         xref: 'classic',
         objects: [
           { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-          {
-            number: 2,
-            body: `<</Type/Pages/Kids[${Array.from({ length: count }, (_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]/Count ${String(count)}>>`,
-          },
-          ...Array.from({ length: count }, (_, index) => [
+          { number: 2, body: `<</Type/Pages/Kids[${pages.map((_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]/Count ${String(pages.length)}>>` },
+          ...pages.flatMap((page, index) => [
             { number: 100 + 2 * index, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents ${String(101 + 2 * index)} 0 R${page}>>` },
             { number: 101 + 2 * index, body: streamBody('', '0 0 1 1 re f') },
-          ]).flat(),
+          ]),
           ...objects,
         ],
         trailer: '/Root 1 0 R',
@@ -242,7 +239,10 @@ const alikePages = [
 describe('a Type 3 glyph that pages define alike', () => {
   it.each(alikePages)('reads its colour space as often for 6 pages as for 3 when $shape', ({ page, objects }) => {
     const colourSpaceReads = (count: number): number => {
-      const document = repeatedPagesPdf(count, page, [...objects, NAMED_GLYPH, { number: 20, body: CAL_RGB }]);
+      const document = pagesPdf(
+        Array.from({ length: count }, () => page),
+        [...objects, NAMED_GLYPH, { number: 20, body: CAL_RGB }],
+      );
       const internals = internalsOf(document);
       if (internals === undefined) {
         throw new Error('document internals are missing');
@@ -253,5 +253,44 @@ describe('a Type 3 glyph that pages define alike', () => {
       return resolve.mock.calls.filter(([number]) => number === 20).length;
     };
     expect(colourSpaceReads(6)).toBe(colourSpaceReads(3));
+  });
+});
+
+/** A glyph that names CS1 and graphics state GS1 and paints DeviceRGB, which ISO 32000-1:2008, 8.6.5.6 has DefaultRGB remap. */
+const RESOURCE_GLYPH = { number: 6, body: streamBody('', '1000 0 d0 /GS1 gs /CS1 cs 1 0 0 sc 0 0 5 5 re f 0 0 1 rg 5 5 5 5 re f') };
+
+/** Direct page Resources for font 5, which has none, with `rest` appended. */
+const pageResources = (rest: string): string => `/Resources<</Font<</F 5 0 R>>/ExtGState<</GS1<</RI/Perceptual>>>>/ColorSpace<</CS1/DeviceRGB${rest}>>>>`;
+
+/** Second pages whose Resources convert glyph 6 differently from a first page with `pageResources('')`, each differing from it in one entry the glyph's conversion reads. */
+const differingPages = [
+  { differs: 'the CS1 it names', second: `/Resources<</Font<</F 5 0 R>>/ExtGState<</GS1<</RI/Perceptual>>>>/ColorSpace<</CS1 ${CAL_RGB}>>>>` },
+  { differs: 'a DefaultRGB beside an alike CS1', second: pageResources(`/DefaultRGB ${CAL_RGB}`) },
+  {
+    differs: 'the intent of the GS1 it names',
+    second: '/Resources<</Font<</F 5 0 R>>/ExtGState<</GS1<</RI/AbsoluteColorimetric>>>>/ColorSpace<</CS1/DeviceRGB>>>>',
+  },
+] as const;
+
+/** The glyph content the pass writes for a one-page document whose page has `page` appended. */
+const singlePageGlyph = (page: string): string => {
+  const document = pagesPdf([page], [RESOURCE_GLYPH, { number: 5, body: type3(6, '') }]);
+  convertOtherCarriers(document, OPTIONS);
+  return streamText(document, 6);
+};
+
+describe('a Type 3 glyph without font Resources that pages define differently', () => {
+  it.each(differingPages)('refuses pages that differ in $differs before writing the glyph', ({ second }) => {
+    expect(singlePageGlyph(pageResources(''))).not.toBe(singlePageGlyph(second));
+    const document = pagesPdf([pageResources(''), second], [RESOURCE_GLYPH, { number: 5, body: type3(6, '') }]);
+    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-operator' }));
+    expect(streamText(document, 6)).toBe('1000 0 d0 /GS1 gs /CS1 cs 1 0 0 sc 0 0 5 5 re f 0 0 1 rg 5 5 5 5 re f');
+  });
+
+  it('converts the glyph for pages whose Resources differ only in entries it does not name', () => {
+    const second = '/Resources<</Font<</F 5 0 R>>/ExtGState<</GS1<</RI/Perceptual>>/GS2<</RI/Saturation>>>>/ColorSpace<</CS1/DeviceRGB/CS2/DeviceGray>>>>';
+    const document = pagesPdf([pageResources(''), second], [RESOURCE_GLYPH, { number: 5, body: type3(6, '') }]);
+    expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
+    expect(streamText(document, 6)).toBe(singlePageGlyph(pageResources('')));
   });
 });
