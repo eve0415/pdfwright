@@ -238,6 +238,111 @@ describe('native art bounds', () => {
     expect(artBounds(strokedDocument(closed, 10)).minX).toBeCloseTo(5 - 5 * Math.SQRT2, 9);
   });
 
+  // A segment whose end and control points all equal its start has no direction, so the join at that corner is taken between the segments on either side of it.
+  // Every row is the triangle with zero-length segments added, so every row keeps the triangle's three miter tips: 60 + 5√2 above the apex, and 5 + 5√2 beyond the base corners, 5 (1 + √2) left of (10, 10) and right of (110, 10).
+  const tipped = { minX: 10 - 5 * (1 + Math.SQRT2), minY: 5, maxX: 110 + 5 * (1 + Math.SQRT2), maxY: 60 + 5 * Math.SQRT2 };
+  const apex: readonly [number, number] = [60, 60];
+  it.each([
+    {
+      case: 'a zero-length line at the apex',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'line', to: apex },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'two zero-length lines at the apex',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'line', to: apex },
+        { kind: 'line', to: apex },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'a zero-length curve at the apex',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'curve', control1: apex, control2: apex, to: apex },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'a zero-length quadratic at the apex',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'quadratic', control: apex, to: apex },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'a zero-length first segment',
+      segments: [
+        { kind: 'line', to: [10, 10] },
+        { kind: 'line', to: apex },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'a zero-length last segment before the closing line',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'line', to: [110, 10] },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'a zero-length segment after an explicit closing line',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'line', to: [110, 10] },
+        { kind: 'line', to: [10, 10] },
+        { kind: 'line', to: [10, 10] },
+      ],
+    },
+  ] as const satisfies Array<{ case: string; segments: Subpath['segments'] }>)('keeps every miter tip of a triangle with $case', ({ segments }) => {
+    const bounds = artBounds(strokedDocument([{ start: [10, 10], segments }], 10));
+    expect([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]).toStrictEqual([
+      expect.closeTo(tipped.minX, 9),
+      expect.closeTo(tipped.minY, 9),
+      expect.closeTo(tipped.maxX, 9),
+      expect.closeTo(tipped.maxY, 9),
+    ]);
+  });
+
+  it('adds no tip for a zero-length segment on a straight edge', () => {
+    const edge: Subpath = {
+      start: [0, 0],
+      segments: [
+        { kind: 'line', to: [50, 0] },
+        { kind: 'line', to: [50, 0] },
+        { kind: 'line', to: [100, 0] },
+        { kind: 'line', to: [100, 50] },
+        { kind: 'line', to: [0, 50] },
+      ],
+    };
+    expect(artBounds(strokedDocument([edge], 10))).toStrictEqual({ minX: -5, minY: -5, maxX: 105, maxY: 55 });
+  });
+
+  it('bevels a corner beyond the miter limit that carries a zero-length segment', () => {
+    // The corner at (60, 60) is the one 'bevels a miter above the default limit of 10' uses; its tip would lie far above 65.
+    const sharp: Subpath = {
+      start: [10, 10],
+      segments: [
+        { kind: 'line', to: [60, 60] },
+        { kind: 'line', to: [60, 60] },
+        { kind: 'line', to: [12, 10] },
+      ],
+    };
+    expect(artBounds(strokedDocument([sharp], 10)).maxY).toBe(65);
+  });
+
+  it('gives a subpath of one repeated point the bounds of its stroke width', () => {
+    const point: Subpath = { start: [10, 10], segments: [{ kind: 'line', to: [10, 10] }] };
+    expect(artBounds(strokedDocument([point], 10))).toStrictEqual({ minX: 5, minY: 5, maxX: 15, maxY: 15 });
+  });
+
   it('takes a miter tip from each subpath of a compound path', () => {
     const inverted: Subpath = {
       start: [10, -10],
