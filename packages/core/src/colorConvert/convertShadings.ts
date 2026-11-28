@@ -861,7 +861,7 @@ const applyDirectCarriers = (document: LoadedDocument, plans: ReadonlyArray<Carr
   return discarded;
 };
 
-/** Converts function, axial and radial shading functions while preserving geometry and stops. ISO 32000-1:2008, 8.7.4.5.2–4 and Tables 79–81 define their domains, coordinates and functions. A direct shading is converted in page resources and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches, but not in a soft-mask group or what only it reaches. */
+/** Converts function, axial and radial shading functions while preserving geometry and stops. ISO 32000-1:2008, 8.7.4.5.2–4 and Tables 79–81 define their domains, coordinates and functions. A direct shading is converted in page resources and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches, but not in a soft-mask group or what only it reaches. With the `document` intent, a shading is sampled with the rendering intent in force where content paints it, where the d0 glyphs of a Type 3 font start with the intent of the text that shows them and a coloured tiling pattern with the intent its parent content stream starts with, and one that content paints with different intents throws ValidationError `color-space`. */
 export const convertShadings = (document: LoadedDocument, options: RewriteColorOptions): ShadingConversionReport => {
   checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
