@@ -39,6 +39,15 @@ describe('CIDFont metrics', () => {
     expect([1, 2, 3, 10, 20, 30].map(cid => widths(cid))).toStrictEqual([500, 1, 1, 700, 1, 1]);
   });
 
+  it('ends the reading of W at a starting CID that is not a non-negative integer', () => {
+    const negative = cidWidths(...cidFont('<</W[1[500] -1[600] 10[700]]/DW 1>>'));
+    const fractional = cidWidths(...cidFont('<</W[1[500] 2.5[600] 10[700]]/DW 1>>'));
+    expect([negative, fractional].map(widths => [1, 2, 10].map(cid => widths(cid)))).toStrictEqual([
+      [500, 1, 1],
+      [500, 1, 1],
+    ]);
+  });
+
   it('drops an incomplete last W2 metric and the rest of an array at a value that is not a number, and reads on', () => {
     const vertical = cidVertical(...cidFont('<</W2[1[-1000 250 772 -900 300] 5[-800 /x 2 -700 3 4] 8[-600 5 6]]>>'));
     expect([1, 2, 5, 6, 8].map(cid => vertical(cid, 600))).toStrictEqual([
