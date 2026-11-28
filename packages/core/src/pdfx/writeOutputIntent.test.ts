@@ -102,6 +102,13 @@ const subtypesOf = (document: LoadedDocument): Array<string | undefined> => {
   });
 };
 
+// A UTF-8 text string from its parts, numbers as bytes (ISO 32000-2:2020 marks it with the bytes 239, 187 and 191).
+const utf8 = (...parts: ReadonlyArray<string | number>): Uint8Array =>
+  Uint8Array.from([0xef, 0xbb, 0xbf, ...parts.flatMap(part => (typeof part === 'number' ? [part] : [...new TextEncoder().encode(part)]))]);
+
+// Two files compared as a length and a flag, since a diff of two files holding a profile takes minutes to print.
+const same = (left: Uint8Array, right: Uint8Array): readonly [number, boolean] => [left.length, left.every((byte, index) => byte === right[index])];
+
 const versionLowered = (document: LoadedDocument): boolean => document.save().warnings.some(warning => warning.code === 'version-lowered');
 
 const compressedIntent = (maxDecodedBytes: number) => {
@@ -253,8 +260,6 @@ describe('gts pdfx output intent', () => {
 
   // ISO 32000-2:2020 adds UTF-8 text strings, and ISO 32000-1:2008, 7.9.2.2 has only PDFDocEncoding and UTF-16BE, so the kept descriptions of a PDF 2.0 intent are re-encoded for the PDF 1.6 file PDF/X-4 writes.
   describe('kept descriptions stored in UTF-8', () => {
-    const utf8 = (...parts: ReadonlyArray<string | number>): Uint8Array =>
-      Uint8Array.from([0xef, 0xbb, 0xbf, ...parts.flatMap(part => (typeof part === 'number' ? [part] : [...new TextEncoder().encode(part)]))]);
     // Info opens with a language escape, U+001B "ja" U+001B, and OutputCondition is an indirect object.
     const info = utf8(0x1b, 'ja', 0x1b, '日本 😀');
     const condition = utf8('Coated');
@@ -363,8 +368,6 @@ describe('gts pdfx output intent', () => {
       expect(write).toThrow(InvalidArgumentError);
       expect(write).toThrow(/U\+001B/u);
     }
-    // Compared as lengths and a flag, since a diff of two files holding the profile takes minutes to print.
-    const same = (left: Uint8Array, right: Uint8Array): readonly [number, boolean] => [left.length, left.every((byte, index) => byte === right[index])];
     expect([same(added.save().toBytes(), untouched), same(reused.document.save().toBytes(), reusedBefore)]).toStrictEqual([
       [untouched.length, true],
       [reusedBefore.length, true],
