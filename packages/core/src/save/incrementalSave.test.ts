@@ -376,6 +376,18 @@ describe('incremental save', () => {
     expect(lastTrailer(document.save({ mode: 'incremental' }).toBytes())).toMatch(/^\n<<\/Size 60\/Root/u);
   });
 
+  it('writes integers beyond the Annex C range that an edit copies from the file', () => {
+    const document = loadDocument(base({ objects: [...basePdfObjects, { number: 6, body: '<</A 2147483648/B -2147483648/C 9007199254740991>>' }] }));
+    const copy = document.object(document.get(pdfReference(6, 0)));
+    const reloaded = loadDocument(document.save({ mode: 'incremental' }).toBytes());
+    const entries = reloaded.get(copy);
+    expect(entries.kind === 'dictionary' ? [...entries.entries.entries()].map(([key, value]) => [latin1Text(key), value]) : []).toStrictEqual([
+      ['A', { kind: 'integer', value: 2_147_483_648 }],
+      ['B', { kind: 'integer', value: -2_147_483_648 }],
+      ['C', { kind: 'integer', value: Number.MAX_SAFE_INTEGER }],
+    ]);
+  });
+
   // ISO 32000-1:2008, 14.4: a source without ID gets none unless the caller supplies one, and a supplied pair is written as given.
   it.each([
     ['derived for a source without ID', 'derive', undefined],

@@ -291,6 +291,18 @@ describe('full rewrite', () => {
     ]).toStrictEqual([['intact', spanning], 'intact', [], data, spanning]);
   });
 
+  it('writes integers beyond the Annex C range that an edit copies from the file', () => {
+    const document = loadDocument(classic([catalog, pages, page, content, { number: 5, body: '<</A 2147483648/B -2147483648/C 9007199254740991>>' }]));
+    const copy = document.object(document.get(pdfReference(5, 0)));
+    const reloaded = loadDocument(document.save({ mode: 'full' }).toBytes());
+    const entries = reloaded.get(copy);
+    expect(entries.kind === 'dictionary' ? [...entries.entries.entries()].map(([key, value]) => [text(key), value]) : []).toStrictEqual([
+      ['A', { kind: 'integer', value: 2_147_483_648 }],
+      ['B', { kind: 'integer', value: -2_147_483_648 }],
+      ['C', { kind: 'integer', value: Number.MAX_SAFE_INTEGER }],
+    ]);
+  });
+
   it('writes changed and repaired objects after the runs and frees deleted ones', () => {
     const source = classic([catalog, pages, page, { number: 4, body: '<</Length 99>>\nstream\n0 0 m 10 10 l S\nendstream' }, { number: 7, body: '(seven)' }]);
     const document = loadDocument(source);

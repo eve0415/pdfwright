@@ -166,6 +166,27 @@ describe('object serialization', () => {
     expect(write(pdfArray([pdfArray([pdfInteger(1)]), pdfDictionary(inner)]))).toBe('[[1] <</A 1>>]');
   });
 
+  // ISO 32000-1:2008, Annex C, C.2: writers "should remain within" Table C.1, yet an integer the lexer accepted from a file is written back as read.
+  it.each([
+    ['2147483648', 2_147_483_648],
+    ['-2147483648', -2_147_483_648],
+    ['3000000000', 3_000_000_000],
+    ['9007199254740991', Number.MAX_SAFE_INTEGER],
+    ['-9007199254740991', -Number.MAX_SAFE_INTEGER],
+  ])('writes back the parsed integer %s beyond the Annex C range', (token, value) => {
+    const bytes = Uint8Array.from(`<</X ${token}>>`, character => character.codePointAt(0) ?? 0);
+    const parsed = parseObject(new Lexer({ bytes, base: 0, final: true }, 0, { names: new Map(), warn: warning => expect.unreachable(warning.detail) }), 256);
+    expect(parsed).toStrictEqual(pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, { kind: 'integer', value }]])));
+    expect(write(parsed)).toBe(`<</X ${token}>>`);
+  });
+
+  it('rejects a hand-built integer that is not a safe integer, and writes negative zero as 0', () => {
+    for (const value of [2 ** 53, -(2 ** 53), 1.5, Number.NaN, Infinity]) {
+      expect(() => write({ kind: 'integer', value })).toThrow(InvalidArgumentError);
+    }
+    expect(write({ kind: 'integer', value: -0 })).toBe('0');
+  });
+
   it('rejects a hand-built reference outside the integer range', () => {
     expect(() => write({ kind: 'reference', objectNumber: 2_147_483_648, generation: 0 })).toThrow(InvalidArgumentError);
     expect(write({ kind: 'reference', objectNumber: 2_147_483_647, generation: 0 })).toBe('2147483647 0 R');
