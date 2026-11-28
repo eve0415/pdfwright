@@ -1,3 +1,4 @@
+import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { PdfDifference } from './pdfDifference.ts';
 
@@ -67,6 +68,12 @@ const unreadable = (entry: string): Uint8Array =>
     { number: 8, body: '<</Type/Font/Subtype [1 2>>' },
   ]);
 
+// The resource differences of two documents, with the place and document of each undecodable one.
+const resourceDifferences = (a: LoadedDocument, b: LoadedDocument): Array<unknown> =>
+  compareDocuments(a, b, { include: ['resources'] }).differences.map(difference =>
+    difference.kind === 'undecodable' ? [difference.kind, difference.where, difference.document] : [difference.kind],
+  );
+
 describe('document comparison: objects that cannot be parsed', () => {
   it.each([
     ['/PieceInfo 8 0 R', [['page', 0, 'PieceInfo']]],
@@ -120,6 +127,18 @@ describe('document comparison: objects that cannot be parsed', () => {
           ]
         : [],
     );
+  });
+
+  // A page without Resources differs from one with them, but Resources that cannot be parsed say nothing about what they hold.
+  it('compares no resources with page Resources that only one document cannot parse, unlike with a page that has none', () => {
+    const damaged = loadDocument(unreadable('/Resources 8 0 R'));
+    const missing = loadDocument(unreadable(''));
+    const present = loadDocument(unreadable('/Resources<</ProcSet[/PDF]>>'));
+    expect([resourceDifferences(damaged, present), resourceDifferences(present, damaged), resourceDifferences(missing, present)]).toStrictEqual([
+      [['undecodable', ['page', 0, 'Resources'], 'a']],
+      [['undecodable', ['page', 0, 'Resources'], 'b']],
+      [['page-resources']],
+    ]);
   });
 });
 
