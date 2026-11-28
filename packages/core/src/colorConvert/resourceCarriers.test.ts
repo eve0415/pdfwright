@@ -1820,3 +1820,29 @@ describe('rendering intents of direct shadings that a form without Resources pai
     expect(shadingSample(pageFormShading, 'document')).toStrictEqual(shadingSample(pageFormShading, 'perceptual'));
   });
 });
+
+/** Forms 10 and 9 share Resources 7, whose direct Font category holds direct Type 3 font F with a direct shading; form 10 selects F and paints form 9 after selecting Perceptual, and form 9 shows text with F, so the glyph paints the shading of form 10's F, while form 9's F is never selected. */
+const sharedHolderSamples = (intent: Intent): ReadonlyArray<ReadonlyArray<number>> => {
+  const document = carrierPdf(
+    '/Resources<</XObject<</A 10 0 R>>>>',
+    [
+      SHADING_GLYPH,
+      { number: 7, body: `<</Font<</F <<${TYPE3}${OWN_SHADING}>>>>/XObject<</Fm 9 0 R>>>>` },
+      { number: 9, body: streamBody(`${FORM}/Resources 7 0 R`, 'BT 10 10 Td (A) Tj ET') },
+      { number: 10, body: streamBody(`${FORM}/Resources 7 0 R`, 'BT /F 12 Tf ET /Perceptual ri /Fm Do') },
+    ],
+    '/A Do',
+  );
+  expect(convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent }).shadings).toBe(2);
+  const keys = ['Resources', 'Font', 'F', 'Resources', 'Shading', 'Sh1'];
+  return [sampled(document, 10, keys), sampled(document, 9, keys)];
+};
+
+describe('rendering intents of a direct Type 3 font that holders sharing one Resources dictionary each hold', () => {
+  it('samples the shading of the font one form selects with the intent of the other form that shows it', () => {
+    const [perceptual] = sharedHolderSamples('perceptual');
+    const [, relative] = sharedHolderSamples('relativeColorimetric');
+    expect(perceptual).not.toStrictEqual(relative);
+    expect(sharedHolderSamples('document')).toStrictEqual([perceptual, relative]);
+  });
+});
