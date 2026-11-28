@@ -38,6 +38,8 @@ const entriesOf = (internals: DocumentInternals, value: PdfDirectObject | undefi
   }
   return resolved?.kind === 'stream' ? resolved.dictionary : undefined;
 };
+// An object number and generation, so that a reference to another generation of an object read before is still read, and refused or read as null, as the loader does (ISO 32000-1:2008, 7.3.10).
+const referenceText = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 const numeric = (value: PdfObject | undefined): number | undefined => {
   if (value?.kind === 'integer') {
     return value.value;
@@ -147,13 +149,13 @@ class TransparencyScan {
   private readonly seen = new Set<number>();
   private readonly procedures = new Set<string>();
   // Fonts are remembered apart from forms, patterns and appearances, so that an object a font selection names is still read when Do, scn or an annotation draws it.
-  private readonly fontObjects = new Set<number>();
+  private readonly fontObjects = new Set<string>();
   private readonly fonts = new Set<PdfDictionaryEntries>();
   private readonly directResources = new Map<string, number>();
   // A glyph procedure is tokenised once per scan, and a CharProcs dictionary is walked once; the names they select are kept, and a font with other Resources looks only those names up.
-  private readonly glyphUses = new Map<number, ReadonlyMap<string, Use>>();
+  private readonly glyphUses = new Map<string, ReadonlyMap<string, Use>>();
   private readonly charProcsUses = new Map<string, ReadonlyArray<Use>>();
-  private readonly reading = new Set<number>();
+  private readonly reading = new Set<string>();
   private steps = 0;
   private depth = 0;
 
@@ -274,7 +276,7 @@ class TransparencyScan {
   }
 
   private font(value: PdfDirectObject | undefined): boolean {
-    if (value?.kind === 'reference' && this.fontObjects.has(value.objectNumber)) {
+    if (value?.kind === 'reference' && this.fontObjects.has(referenceText(value))) {
       return false;
     }
     const font = entriesOf(this.internals, value);
@@ -282,9 +284,9 @@ class TransparencyScan {
     if (font === undefined || this.fonts.has(font)) {
       return false;
     }
-    // An object number is remembered only once its reference names a font, so that a reference to another generation, read as null, does not hide the font itself.
+    // A reference is remembered only once it names a font, so that a reference to another generation, read as null, does not hide the font itself.
     if (value?.kind === 'reference') {
-      this.fontObjects.add(value.objectNumber);
+      this.fontObjects.add(referenceText(value));
     }
     this.fonts.add(font);
     if (nameOf(this.internals.objects.deref(font.get(key('Subtype')))) !== 'Type3') {
@@ -352,8 +354,8 @@ class TransparencyScan {
 
   /** Reads one glyph procedure with the given Resources: true when it uses transparency, else the names it selects, or undefined while they are not all known. */
   private glyph(procedure: PdfReference, resources: PdfDictionaryEntries): true | ReadonlyMap<string, Use> | undefined {
-    const { objectNumber } = procedure;
-    const known = this.glyphUses.get(objectNumber);
+    const glyphKey = referenceText(procedure);
+    const known = this.glyphUses.get(glyphKey);
     if (known !== undefined) {
       this.step(known.size);
       return this.replay(known.values(), resources) || known;
@@ -367,18 +369,18 @@ class TransparencyScan {
       throw new ValidationError(`glyph procedure cannot be read: ${bytes}`, 'unreadable-resource');
     }
     // A glyph that selects another font sharing it is reached again before its first read ends, while the names it selects are not all known.
-    if (this.reading.has(objectNumber)) {
+    if (this.reading.has(glyphKey)) {
       this.step(bytes.length);
       return this.nested(bytes, resources) || undefined;
     }
-    this.reading.add(objectNumber);
+    this.reading.add(glyphKey);
     const uses = new Map<string, Use>();
     const found = this.nested(bytes, resources, uses);
-    this.reading.delete(objectNumber);
+    this.reading.delete(glyphKey);
     if (found) {
       return true;
     }
-    this.glyphUses.set(objectNumber, uses);
+    this.glyphUses.set(glyphKey, uses);
     return uses;
   }
 
