@@ -221,7 +221,7 @@ interface UsageStream {
   readonly fontHolder: string;
   /** The page the content is painted on, whose resources the glyphs of a Type 3 font without Resources name. */
   readonly page: UsagePage;
-  /** The content is a glyph of a Type 3 font without Resources that content whose names do not resolve in the page's resources shows; that content is scanned once for every page that reaches it, so the glyph's names resolve in the resources of a page it was not scanned for. */
+  /** The content is a glyph of a Type 3 font without Resources that content whose names do not resolve in the page's resources shows; that content is scanned once however many pages reach it, so the glyph's names resolve in the resources of pages it was not scanned for. */
   readonly namesOtherPages?: boolean | undefined;
 }
 
