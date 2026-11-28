@@ -15,6 +15,7 @@ import { readContent } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { readDescriptor } from '../font/fontDescriptor.ts';
 import { decodedData } from '../font/fontValues.ts';
@@ -158,6 +159,8 @@ interface UsageStream {
   readonly fontHolder: string;
   /** The page the content is painted on, whose resources the glyphs of a Type 3 font without Resources name. */
   readonly page: UsagePage;
+  /** The content is a glyph of a Type 3 font without Resources that content whose names do not resolve in the page's resources shows; that content is scanned once for every page that reaches it, so the glyph's names resolve in the resources of a page it was not scanned for. */
+  readonly namesOtherPages?: boolean | undefined;
 }
 
 interface UsagePage {
@@ -341,6 +344,7 @@ const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void =>
         holder: own?.kind === 'dictionary' ? font.carrier : page.holder,
         fontHolder: font.holder,
         page,
+        namesOtherPages: own?.kind !== 'dictionary' && stream.resourceScope !== page.scope,
       });
     }
   }
@@ -358,14 +362,21 @@ const scanUsageStream = (stream: UsageStream): void => {
     initialState,
     overprintNames: { off: 'PWOPM0', on: 'PWOPM1' },
   });
-  recordShadingUses({ context, scope, uses: rewritten.shadingUses, startUnknown }, usage);
-  queuePatterns(stream, rewritten.patternUses);
-  queueGlyphs(stream, rewritten.textUses);
+  const { shadingUses, patternUses, formUses, textUses } = rewritten;
+  // A glyph whose names resolve in the resources of whichever page shows it can paint a different shading on each page that reaches the content showing it, which is scanned for one of them.
+  if (stream.namesOtherPages === true && shadingUses.length + patternUses.length + formUses.length + textUses.length > 0) {
+    throw new UnsupportedFeatureError(
+      'a Type 3 glyph that names page resources and paints shadings, patterns, forms or text is shown from content with resources of its own',
+    );
+  }
+  recordShadingUses({ context, scope, uses: shadingUses, startUnknown }, usage);
+  queuePatterns(stream, patternUses);
+  queueGlyphs(stream, textUses);
   const category = internals.objects.deref(context.resources.get(XOBJECT));
   if (category?.kind !== 'dictionary') {
     return;
   }
-  for (const use of rewritten.formUses) {
+  for (const use of formUses) {
     const reference = category.entries.get(use.name);
     if (reference?.kind !== 'reference') {
       continue;
@@ -446,8 +457,7 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
       carriers.push({ carrier, page });
     }
   }
-  const carriersShaded = carriers.some(({ carrier }) => carrier.resources.has(SHADING));
-  const shaded = carriersShaded || pages.some(({ page }) => page.resources.has(SHADING));
+  const shaded = carriers.some(({ carrier }) => carrier.resources.has(SHADING)) || pages.some(({ page }) => page.resources.has(SHADING));
   const usage: ShadingUsage = {
     indirect: new Map(),
     direct: new Map(),
@@ -474,8 +484,8 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
       page,
     });
   }
-  // Carrier content is scanned on its own only when some carrier names a shading, so documents without one do not pay for parsing every glyph, and the patterns and glyphs that content paints with or shows are followed only when a page or carrier names one. Any carrier's content can paint a carrier another page listed, and a later page can add a font to a carrier an earlier page listed, so the check and the scan cover every page's carriers. A carrier is scanned as part of the first page that lists it.
-  if (!carriersShaded) {
+  // Carrier content is scanned on its own, and the patterns and glyphs that content paints with or shows are followed, only when a page or carrier names a shading, so documents without one do not pay for parsing every glyph. A carrier that names none can still reach a page's shading through a glyph of a Type 3 font without Resources. Any carrier's content can paint a carrier another page listed, and a later page can add a font to a carrier an earlier page listed, so the check and the scan cover every page's carriers. A carrier is scanned as part of the first page that lists it.
+  if (!shaded) {
     return usage;
   }
   for (const { carrier, page } of carriers) {
