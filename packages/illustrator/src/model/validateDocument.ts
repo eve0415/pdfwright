@@ -45,7 +45,11 @@ const unitInterval = (value: number, name: string): void => {
   }
 };
 
-const nativeName = (value: string, name: string): void => {
+// A String object would pass the checks below and then compare by identity, so only a primitive string is a name.
+const nativeName = (value: unknown, name: string): void => {
+  if (typeof value !== 'string') {
+    throw new ValidationError(`${name} must be a string`, 'illustrator-model');
+  }
   if (value.length === 0) {
     throw new ValidationError(`${name} cannot be empty`, 'illustrator-model');
   }
