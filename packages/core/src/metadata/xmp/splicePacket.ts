@@ -99,10 +99,12 @@ const withSpaceAfter = (text: string, end: number): number => {
 };
 
 // A description that held properties and loses every one of them holds nothing once they are gone, so it goes too; otherwise each edit made before a save would leave the description the previous edit inserted. Both lists are in text order, so one pass counts the removed properties inside each description.
-const emptiedDescriptions = (text: string, descriptions: ReadonlyArray<ReadDescription>, removed: ReadonlyArray<ReadProperty>): Array<XmlSpan> => {
-  const emptied: Array<XmlSpan> = [];
+// The first subject a description names is the packet's, which the new description takes, so in a packet that names several the description naming it stays when removing it would leave another subject first.
+const emptiedDescriptions = (packet: ReadPacket, text: string, removed: ReadonlyArray<ReadProperty>): Array<XmlSpan> => {
+  const emptied = new Set<ReadDescription>();
   let next = 0;
-  for (const { textSpan, properties, bare } of descriptions) {
+  for (const description of packet.descriptions) {
+    const { textSpan, properties, bare } = description;
     while ((removed[next]?.textSpan.start ?? Infinity) < textSpan.start) {
       next++;
     }
@@ -112,10 +114,15 @@ const emptiedDescriptions = (text: string, descriptions: ReadonlyArray<ReadDescr
       next++;
     }
     if (bare && properties > 0 && inside === properties) {
-      emptied.push({ start: textSpan.start, end: withSpaceAfter(text, textSpan.end) });
+      emptied.add(description);
     }
   }
-  return emptied;
+  const first = packet.descriptions.find(description => !emptied.has(description) && description.about !== '');
+  const naming = packet.descriptions.find(description => description.about === packet.subject);
+  if (first !== undefined && first.about !== packet.subject && naming !== undefined) {
+    emptied.delete(naming);
+  }
+  return [...emptied].map(({ textSpan }) => ({ start: textSpan.start, end: withSpaceAfter(text, textSpan.end) }));
 };
 
 // A splice defect must not ship a packet that disagrees with Info, so the result is read back and each managed property compared with its value.
@@ -151,7 +158,7 @@ const readsBack = (bytes: Uint8Array, expected: ReadonlyMap<string, XmpValue | u
 /**
  * Replaces the managed properties of a readable packet: every managed and legacy property is removed wherever it occurs, as an element or an attribute of any top-level rdf:Description, and one new rdf:Description holding the managed values is inserted before the rdf:RDF end tag.
  * The properties of the `kept` keys, which the values leave out, stay as they are.
- * A top-level rdf:Description whose properties were all removed and that holds nothing else is removed with the white space after it, so that splicing the result again with the same values and no kept keys writes the same bytes.
+ * A top-level rdf:Description whose properties were all removed and that holds nothing else is removed with the white space after it, so that splicing the result again with the same values and no kept keys writes the same bytes; it stays when it names the packet's subject and another description would name a different one first without it.
  * Every other byte of the packet is copied unchanged: other properties and namespaces, the wrapper, x:xmpmeta and its attributes, comments and padding.
  * The new element takes the packet's subject as rdf:about (XMP Part 1 7.4), declares rdf itself, and resets xml:lang when an enclosing element sets one.
  * Throws ValidationError xmp-unreadable when the result does not read back with exactly the managed values.
@@ -177,7 +184,7 @@ export const splicePacket = (
       : packet.text;
   // A description's range covers the properties inside it, which the loop then skips.
   const ranges = [
-    ...emptiedDescriptions(text, packet.descriptions, removed),
+    ...emptiedDescriptions(packet, text, removed),
     ...removed.map(property => ({ start: withSpaceBefore(text, property.textSpan.start), end: property.textSpan.end })),
   ].toSorted((left, right) => left.start - right.start);
   let result = '';

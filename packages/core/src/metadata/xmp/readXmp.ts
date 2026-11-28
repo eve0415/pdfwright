@@ -60,6 +60,8 @@ export interface ReadProperty extends XmpProperty {
 export interface ReadDescription {
   /** The element in the decoded text, from its start tag through its end tag. */
   readonly textSpan: XmlSpan;
+  /** The subject its about attribute names, or an empty string when it names none. */
+  readonly about: string;
   /** How many top-level properties it holds, as elements or attributes. */
   readonly properties: number;
   /** Whether it holds nothing but its properties, white space, namespace declarations, xml: attributes other than xml:id and its about attribute: no character data, comment, processing instruction or other attribute. */
@@ -476,11 +478,16 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPac
     throw new UnreadableError('not-xmp');
   }
   const subjects: Subjects = { values: [], unprefixed: false };
-  const perDescription = rdf.children.map(description => descriptionProperties(description, subjects));
-  const found = perDescription.flat();
+  const perDescription = rdf.children.map(description => {
+    const named = subjects.values.length;
+    const properties = descriptionProperties(description, subjects);
+    return { properties, about: subjects.values.slice(named).find(value => value !== '') ?? '' };
+  });
+  const found = perDescription.flatMap(({ properties }) => properties);
   const descriptions = rdf.children.map((description, index) => ({
     textSpan: { start: description.span.start, end: description.span.end },
-    properties: perDescription[index]?.length ?? 0,
+    properties: perDescription[index]?.properties.length ?? 0,
+    about: perDescription[index]?.about ?? '',
     bare: isBlank(description) && description.markup !== true && description.attributes.every(attribute => !isOtherAttribute(attribute)),
   }));
   const offsets = byteOffsets(
