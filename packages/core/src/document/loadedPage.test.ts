@@ -3,6 +3,7 @@ import type { LoadedDocument } from './loadDocument.ts';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { mm } from '../length/length.ts';
@@ -154,6 +155,12 @@ describe('page resources', () => {
     const document = withResources(parent, page, objects);
     expect([document.pageCount, document.warnings.map(warning => warning.code)]).toStrictEqual([1, []]);
     expect(() => document.page(0).resources()).toThrow(ParseError);
+  });
+
+  it('loads a page whose Resources refers to another generation, and throws the mismatch when its resources are read', () => {
+    const document = withResources('', '/Resources 9 1 R', [{ number: 9, body: '<<>>' }]);
+    expect(document.warnings).toStrictEqual([]);
+    expect(() => document.page(0).resources()).toThrow(GenerationMismatchError);
   });
 
   it('reads the own Resources of a page whose ancestor holds a Resources that does not parse', () => {
