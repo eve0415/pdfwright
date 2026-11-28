@@ -104,6 +104,9 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 
 const nameIs = (value: PdfObject | undefined, text: string): boolean => value?.kind === 'name' && new TextDecoder('latin1').decode(value.bytes) === text;
 
+// A reference that reads as null, such as one to another generation under `generationMismatch: 'null'`, names nothing, so the walk records no object number for it; recording one would hide a valid reference to the same object.
+const readsAsNull = (internals: DocumentInternals, value: PdfReference): boolean => internals.objects.deref(value)?.kind === 'null';
+
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 const holderKey = (holder: CarrierHolder): string => (holder.kind === 'page' ? `page ${String(holder.index)}` : holder.key);
@@ -145,15 +148,18 @@ class CarrierWalk {
     if (value?.kind !== 'reference') {
       return;
     }
-    if (appearance) {
-      this.seen.appearances.add(value.objectNumber);
-    }
     if (this.seen.objects.has(value.objectNumber)) {
+      if (appearance && !readsAsNull(this.internals, value)) {
+        this.seen.appearances.add(value.objectNumber);
+      }
       return;
     }
     const object = this.internals.objects.deref(value);
-    if (object === undefined) {
+    if (object === undefined || object.kind === 'null') {
       return;
+    }
+    if (appearance) {
+      this.seen.appearances.add(value.objectNumber);
     }
     const role = appearance ? (object.kind === 'stream' ? 'appearance' : undefined) : carrierRole(this.internals, object);
     if (role === undefined) {
@@ -169,6 +175,9 @@ class CarrierWalk {
       return;
     }
     const resources = entriesOf(font)?.get(RESOURCES);
+    if (resources?.kind === 'reference' && readsAsNull(this.internals, resources)) {
+      return;
+    }
     if (resources?.kind === 'reference') {
       const sharing = this.seen.fonts.get(resources.objectNumber);
       if (sharing !== undefined) {
@@ -216,7 +225,7 @@ class CarrierWalk {
       return true;
     }
     const key = `${String(value.objectNumber)} ${reading}`;
-    if (this.seen.expanded.has(key)) {
+    if (this.seen.expanded.has(key) || readsAsNull(this.internals, value)) {
       return false;
     }
     this.seen.expanded.add(key);
@@ -227,6 +236,9 @@ class CarrierWalk {
   private fontSlot(value: PdfDirectObject | undefined, holder: CarrierHolder): FontSlot | undefined {
     if (value?.kind !== 'reference') {
       return { kind: 'holder', holder };
+    }
+    if (readsAsNull(this.internals, value)) {
+      return undefined;
     }
     const holders = this.seen.categories.get(value.objectNumber);
     if (holders !== undefined) {
