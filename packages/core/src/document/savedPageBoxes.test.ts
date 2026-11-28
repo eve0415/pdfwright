@@ -13,16 +13,18 @@ import { buildPdf, latin1Text } from '../testing/pdfBuilder.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
 
-const loadPage = (media: 'own' | 'inherited' | 'indirect' = 'own', boxes = '') => {
+const loadPage = (media: 'own' | 'inherited' | 'indirect' | 'indirect over inherited' = 'own', boxes = '') => {
+  const indirect = media === 'indirect' || media === 'indirect over inherited';
+  const ancestor = { own: '', indirect: '', inherited: '/MediaBox[0 0 100.6 100.6]', 'indirect over inherited': '/MediaBox[0 0 50 50]' }[media];
   const objects: Array<TestObject> = [
     { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-    { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1${media === 'inherited' ? '/MediaBox[0 0 100.6 100.6]' : ''}>>` },
+    { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1${ancestor}>>` },
     {
       number: 3,
-      body: `<</Type/Page/Parent 2 0 R/Resources<<>>${media === 'own' ? '/MediaBox[0 0 100.6 100.6]' : ''}${media === 'indirect' ? '/MediaBox 4 0 R' : ''}${boxes}>>`,
+      body: `<</Type/Page/Parent 2 0 R/Resources<<>>${media === 'own' ? '/MediaBox[0 0 100.6 100.6]' : ''}${indirect ? '/MediaBox 4 0 R' : ''}${boxes}>>`,
     },
   ];
-  if (media === 'indirect') {
+  if (indirect) {
     objects.push({ number: 4, body: '[0 0 5 0 R 5 0 R]' }, { number: 5, body: '100.6' });
   }
   return loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes);
@@ -70,6 +72,21 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
     }
     expect(() => document.save({ mode })).toThrow(ParseError);
     expect(() => document.save({ mode })).toThrow(message);
+  });
+
+  // ISO 32000-1:2008, 7.3.7: an entry whose value is null "shall be treated the same as if the entry does not exist", so the page inherits its ancestor's MediaBox (7.7.3.4).
+  it('checks and saves against the inherited MediaBox once the indirect MediaBox object is deleted', () => {
+    const document = loadPage('indirect over inherited');
+    document.delete(pdfReference(4, 0));
+    document.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(80), pt(80)));
+    expect(() => document.save({ mode })).toThrow(ValidationError);
+    expect(() => document.save({ mode })).toThrow(/extends beyond the MediaBox/u);
+    document.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(40), pt(40)));
+    const reloaded = loadDocument(document.save({ mode }).chunks);
+    expect(reloaded.page(0).boxes()).toMatchObject({
+      MediaBox: { rect: [0, 0, 50, 50], inheritedFrom: pdfReference(2, 0) },
+      TrimBox: { rect: [1, 1, 40, 40] },
+    });
   });
 
   it.each(boxNames)('rejects a %s that loses its area at the save precision', name => {
