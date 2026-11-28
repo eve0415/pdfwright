@@ -4,6 +4,7 @@ import type { BoxName, LoadedPage } from './loadedPage.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { formatLength, pt } from '../length/length.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
@@ -41,6 +42,19 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
       MediaBox: { rect: [0, 0, 100.6, 100.6] },
       TrimBox: { rect: [0.2, 0.2, 100.6, 100.6] },
     });
+  });
+
+  // A low-level delete is not validated: ISO 32000-1:2008, 7.3.10 reads a reference to an undefined object as null, so the page keeps a MediaBox entry that reads as no box.
+  it('saves a page whose indirect MediaBox object was deleted, leaving the reference to read as null', () => {
+    const document = loadPage('indirect');
+    document.delete(pdfReference(4, 0));
+    const reloaded = loadDocument(document.save({ mode }).chunks);
+    const page = reloaded.get(reloaded.page(0).reference);
+    expect([page.kind === 'dictionary' ? page.entries.get(pdfName('MediaBox').bytes) : page, reloaded.get(pdfReference(4, 0))]).toStrictEqual([
+      pdfReference(4, 0),
+      { kind: 'null' },
+    ]);
+    expect(() => reloaded.page(0).boxes()).toThrow(ParseError);
   });
 
   it.each(boxNames)('rejects a %s that loses its area at the save precision', name => {
