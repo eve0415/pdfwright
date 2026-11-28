@@ -142,7 +142,7 @@ export const preservePagePieceData = (): PieceInfoExample => {
 ## Editing an existing file
 
 `loadDocument` reads a file without copying it and parses objects when they are used; encrypted files throw `EncryptedDocumentError`.
-A page whose `Resources` cannot be parsed or is not a dictionary still loads, and `page(index).resources()` throws `ParseError`; `listFonts`, `listColorants` and `extractText` report one that cannot be parsed or is neither a dictionary nor a stream on that page, and `compareDocuments` reports one that cannot be parsed as an `undecodable` difference.
+A page whose `Resources` cannot be parsed or is not a dictionary still loads, and `page(index).resources()` throws `ParseError`; `listFonts`, `listColorants` and `extractText` report one that cannot be parsed or is neither a dictionary nor a stream on that page, and `compareDocuments` reports one that cannot be parsed as an `undecodable` difference, compares no resources on that page, and compares its fonts as if that page had none.
 Its `maxPageTreeDepth` load option limits page tree levels from the root through a page to 256 by default and throws `ResourceLimitError` when exceeded.
 Edits change only the objects they touch: this example sets a trim box and adds a Varnish plate to the first page.
 `save({ fractionDigits })` validates changed page boxes using the coordinates it will write and throws `ValidationError` if a changed box has zero area or extends outside MediaBox; unchanged input boxes are preserved without validation.
