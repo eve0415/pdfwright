@@ -114,7 +114,7 @@ describe('illustrator document validation', () => {
     expect(validates({ ...document, layers: [{ name: 'Bad\nname', items: [path] }] })).toThrow(ValidationError);
   });
 
-  it('keeps layer XML identifiers unique and rejects lone surrogates', () => {
+  it('accepts distinct layer names whose XML identifiers collide and rejects lone surrogates', () => {
     expect(
       validates({
         ...document,
@@ -134,7 +134,7 @@ describe('illustrator document validation', () => {
         { name: 'A x5f ', items: [] },
       ],
     };
-    expect(outcomeOf(colliding)).toBe('model');
+    expect(validates(colliding)).not.toThrow();
     expect(validates({ ...document, layers: [{ name: '\uD800', items: [] }] })).toThrow(ValidationError);
   });
 

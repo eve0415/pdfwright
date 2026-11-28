@@ -47,6 +47,42 @@ const document: IllustratorDocument = {
   lastModified: date,
 };
 
+const xmlIdentifiers = (bytes: Uint8Array): Array<string> =>
+  [...new TextDecoder().decode(bytes).matchAll(/%_\/XMLUID : \((.*?)\) ; \(AI10_ArtUID\) ,\r/gu)].map(match => match[1] ?? '');
+const namedLayers = (names: ReadonlyArray<string>): IllustratorDocument => ({ ...document, layers: names.map(name => ({ name, items: [] })) });
+
+describe('layer XML identifiers', () => {
+  it('writes the escaped name of each layer whose escaped name no other layer shares', () => {
+    expect(xmlIdentifiers(writeNative(namedLayers(['Base 30%', 'Die (outer)', 'A_B'])).bytes)).toStrictEqual([
+      'Base_30_x25_',
+      'Die__x28_outer_x29_',
+      'A_x5f_B',
+    ]);
+  });
+
+  it.each([
+    // A percent sign and the space-delimited text of its escape both escape to A_x25_.
+    { case: 'two names whose escaped names agree', names: ['A%', 'A x25 '], expected: ['A_x25_', 'A_x25__1_'] },
+    { case: 'the same two names in the other order', names: ['A x25 ', 'A%'], expected: ['A_x25_', 'A_x25__1_'] },
+    // The third name escapes to A_x25__1_, the identifier the first suffix would give, so the second layer takes the next number.
+    { case: 'a suffix that another layer escapes to', names: ['A%', 'A x25 ', 'A x25  1 '], expected: ['A_x25_', 'A_x25__2_', 'A_x25__1_'] },
+    {
+      case: 'four names whose escaped names agree',
+      names: ['A%%', 'A x25 %', 'A% x25 ', 'A x25  x25 '],
+      expected: ['A_x25__x25_', 'A_x25__x25__1_', 'A_x25__x25__2_', 'A_x25__x25__3_'],
+    },
+  ])('numbers the later layers of $case', ({ names, expected }) => {
+    const { bytes } = writeNative(namedLayers(names));
+    expect(xmlIdentifiers(bytes)).toStrictEqual(expected);
+    expect(readNative(bytes, date).document.layers.map(layer => layer.name)).toStrictEqual(names);
+  });
+
+  it('still refuses two layers with the same name', () => {
+    expect(() => writeNative(namedLayers(['A%', 'A%']))).toThrow(ValidationError);
+    expect(() => writeNative(namedLayers(['A%', 'A%']))).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+  });
+});
+
 describe('native data assembly', () => {
   it('writes the metadata prefix, setup, layer order and transparency trailers', () => {
     const result = writeNative(document);
