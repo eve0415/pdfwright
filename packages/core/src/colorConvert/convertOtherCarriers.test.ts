@@ -52,25 +52,54 @@ const streamText = (document: LoadedDocument, number: number): string => {
   return latin1Text(data);
 };
 
-/** How the page selects Type 3 font 5: from its Font resources, or only through a graphics state's Font entry (ISO 32000-1:2008, Table 58). */
+/** How a resource dictionary selects Type 3 font 5: from its Font category, or only through a graphics state's Font entry (ISO 32000-1:2008, Table 58). */
 const routes = [
-  { route: 'its Font resources', page: '/Resources<</Font<</F 5 0 R>>>>', objects: [] },
-  { route: 'a graphics state', page: '/Resources<</ExtGState<</GS1 8 0 R>>>>', objects: [{ number: 8, body: '<</Type/ExtGState/Font[5 0 R 12]>>' }] },
+  { route: 'its Font resources', select: '/Font<</F 5 0 R>>', objects: [] },
+  { route: 'a graphics state', select: '/ExtGState<</GS1 8 0 R>>', objects: [{ number: 8, body: '<</Type/ExtGState/Font[5 0 R 12]>>' }] },
 ] as const;
 
 const RED_GLYPH = { number: 6, body: streamBody('', '1000 0 d0 1 0 0 rg 0 0 5 5 re f') };
 
-/** The glyph content the pass writes for font 5 with `subtype`, reached through `page`. */
-const convertedGlyph = (page: string, objects: ReadonlyArray<TestObject>, subtype: string): { glyphs: number; content: string } => {
-  const document = carrierPdf(page, [...objects, RED_GLYPH, { number: 5, body: type3(6, '/Resources<<>>', subtype) }, { number: 13, body: '/Type3' }]);
+/** The glyph content the pass writes for font 5 with `subtype`, which the page selects through `select`. */
+const convertedGlyph = (select: string, objects: ReadonlyArray<TestObject>, subtype: string) => {
+  const document = carrierPdf(`/Resources<<${select}>>`, [...objects, RED_GLYPH, { number: 5, body: type3(6, '/Resources<<>>', subtype) }, { number: 13, body: '/Type3' }]);
   const { glyphs } = convertOtherCarriers(document, OPTIONS);
   return { glyphs, content: streamText(document, 6) };
 };
 
 describe('Type 3 fonts whose Subtype is an indirect name', () => {
-  it.each(routes)('converts the glyph colours of a font reached through $route', ({ page, objects }) => {
-    const direct = convertedGlyph(page, objects, '/Subtype/Type3');
+  it.each(routes)('converts the glyph colours of a font reached through $route', ({ select, objects }) => {
+    const direct = convertedGlyph(select, objects, '/Subtype/Type3');
     expect(direct.content).not.toBe('1000 0 d0 1 0 0 rg 0 0 5 5 re f');
-    expect(convertedGlyph(page, objects, '/Subtype 13 0 R')).toStrictEqual({ glyphs: 1, content: direct.content });
+    expect(convertedGlyph(select, objects, '/Subtype 13 0 R')).toStrictEqual({ glyphs: 1, content: direct.content });
+  });
+});
+
+const CAL_RGB = '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]/Matrix[0.4497 0.2446 0.0252 0.3163 0.672 0.1412 0.1845 0.0833 0.9227]>>]';
+const NAMED_GLYPH = { number: 6, body: streamBody('', '1000 0 d0 /CS1 cs 1 0 0 sc 0 0 5 5 re f') };
+
+/** The glyph content the pass writes for font 5 when the font's own Resources defines CS1 as `space`. */
+const ownSpaceGlyph = (space: string): string => {
+  const document = carrierPdf('/Resources<</Font<</F 5 0 R>>>>', [NAMED_GLYPH, { number: 5, body: type3(6, `/Resources<</ColorSpace<</CS1 ${space}>>>>`) }]);
+  convertOtherCarriers(document, OPTIONS);
+  return streamText(document, 6);
+};
+
+describe('Type 3 fonts without Resources that a form selects', () => {
+  // ISO 32000-1:2008, Table 112: when a Type 3 font has no Resources, its glyph descriptions look names up in the resource dictionary of the page on which the font is used.
+  it.each(routes)('converts a glyph with the colour space the page names when the form selects the font through $route', ({ select, objects }) => {
+    const document = carrierPdf(
+      '/Resources<</ColorSpace<</CS1/DeviceRGB>>/XObject<</Fm 9 0 R>>>>',
+      [
+        ...objects,
+        NAMED_GLYPH,
+        { number: 5, body: type3(6, '') },
+        { number: 9, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1 ${CAL_RGB}>>${select}>>`, '') },
+      ],
+      '/Fm Do',
+    );
+    convertOtherCarriers(document, OPTIONS);
+    expect(ownSpaceGlyph('/DeviceRGB')).not.toBe(ownSpaceGlyph(CAL_RGB));
+    expect(streamText(document, 6)).toBe(ownSpaceGlyph('/DeviceRGB'));
   });
 });
