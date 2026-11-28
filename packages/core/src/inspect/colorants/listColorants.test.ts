@@ -377,15 +377,22 @@ describe('colorant names and kinds', () => {
     ['neither selected, the Separation named first in the resources', '', `/S ${separation('R')}/N ${NCHANNEL}`, ''],
     ['neither selected, the NChannel space named first in the resources', '', `/N ${NCHANNEL}/S ${separation('R')}`, ''],
     ['the NChannel space painted and the Separation only in the resources', '/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}/S ${separation('R')}`, ''],
-    [
-      'the NChannel space painted and R the device colorant of SeparationInfo',
-      '/N cs 1 1 scn 0 0 1 1 re f',
-      `/N ${NCHANNEL}`,
-      '/SeparationInfo<</Pages[3 0 R]/DeviceColorant/R>>',
-    ],
   ])('gives a name used as a spot and as a process component the kind spot: %s', (_, content, spaces, entries) => {
     expect(kindsOfR(content, spaces, entries)).toStrictEqual(['spot']);
   });
+
+  it.each([
+    ['the NChannel space painted', '/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`, '', 'process'],
+    ['the NChannel space only in the resources', '', `/N ${NCHANNEL}`, '', 'process'],
+    ['the NChannel space the ColorSpace of SeparationInfo', '', '', `/ColorSpace ${NCHANNEL}`, 'process'],
+    ['the NChannel space painted beside a Separation space for R', '/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}/S ${separation('R')}`, '', 'spot'],
+    ['no colour space naming R', '', '', '', 'spot'],
+  ])(
+    'takes the kind of a SeparationInfo device colorant from the colour spaces that name it, and from its name where none does: %s',
+    (_, content, spaces, info, kind) => {
+      expect(kindsOfR(content, spaces, `/SeparationInfo<</Pages[3 0 R]/DeviceColorant/R${info}>>`)).toStrictEqual([kind]);
+    },
+  );
 
   it('gives a process component the kind process when no space uses its name as a spot', () => {
     expect(kindsOfR('/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`)).toStrictEqual(['process']);
