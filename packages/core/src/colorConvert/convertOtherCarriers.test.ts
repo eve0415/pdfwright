@@ -12,7 +12,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertOtherCarriers } from './convertOtherCarriers.ts';
@@ -420,5 +420,36 @@ describe('the limit on converting a shared Type 3 glyph again', () => {
     const document = threeFontsPdf([50, 50, 50], 2 * GLYPH_LENGTH - 1);
     expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
     expect(streamText(document, 6)).toBe(oneFontGlyph());
+  });
+});
+
+const STATE_GLYPH = { number: 6, body: streamBody('', '1000 0 d0 /GS1 gs 1 0 0 rg 0 0 5 5 re f') };
+
+/** How often converting `count` Type 3 fonts, which share glyph 6 and whose own Resources all name ColorSpace category 50, reads the entries of the dictionary that category holds under GS1, a name the glyph uses only for a graphics state. */
+const sharedValueReads = (count: number): number => {
+  const fonts = Array.from({ length: count }, (_, index) => ({ number: 100 + index, body: type3(6, '/Resources<</ColorSpace 50 0 R>>') }));
+  const document = carrierPdf(`/Resources<</Font<<${fonts.map(({ number }) => `/F${String(number)} ${String(number)} 0 R`).join('')}>>>>`, [
+    STATE_GLYPH,
+    { number: 50, body: '<</GS1<</A 1/B 2/C 3>>>>' },
+    ...fonts,
+  ]);
+  const category = internalsOf(document)?.objects.deref(pdfReference(50, 0));
+  const value = category?.kind === 'dictionary' ? category.entries.get(pdfName('GS1').bytes) : undefined;
+  if (value?.kind !== 'dictionary') {
+    throw new Error('the GS1 dictionary is missing');
+  }
+  const reads = vi.spyOn(PdfDictionaryEntries.prototype, 'entries');
+  try {
+    expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
+    return reads.mock.contexts.filter(context => context === value.entries).length;
+  } finally {
+    reads.mockRestore();
+  }
+};
+
+describe('a value that the resources of fonts sharing a Type 3 glyph hold', () => {
+  // Comparing the fonts' resources reads each value once, so a large value that many fonts share costs its size once rather than once for each font.
+  it('is read as often for four fonts as for two', () => {
+    expect(sharedValueReads(4)).toBe(sharedValueReads(2));
   });
 });
