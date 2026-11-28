@@ -120,7 +120,6 @@ interface Use {
 
 /** The resource subdictionaries that the operators of a Use look a name up in. */
 interface Lookup {
-  readonly resources: PdfDictionaryEntries;
   readonly states: PdfDictionaryEntries | undefined;
   readonly xobjects: PdfDictionaryEntries | undefined;
   readonly patterns: PdfDictionaryEntries | undefined;
@@ -202,7 +201,7 @@ class TransparencyScan {
     return found;
   }
 
-  private xobject(value: PdfDirectObject | undefined, inherited: PdfDictionaryEntries): boolean {
+  private xobject(value: PdfDirectObject | undefined): boolean {
     if (value?.kind !== 'reference' || this.seen.has(value.objectNumber)) {
       return false;
     }
@@ -224,7 +223,8 @@ class TransparencyScan {
     if (nameOf(groupSubtype) === 'Transparency') {
       return true;
     }
-    const resources = entriesOf(this.internals, object.dictionary.get(key('Resources'))) ?? inherited;
+    // ISO 32000-1:2008, 7.8.3: a form written without Resources takes its resources from "the resource dictionary of the page on which they are used".
+    const resources = entriesOf(this.internals, object.dictionary.get(key('Resources'))) ?? this.page;
     const bytes = decodedData(this.internals, object);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be read: ${bytes}`, 'unreadable-resource');
@@ -232,7 +232,7 @@ class TransparencyScan {
     return this.nested(bytes, resources);
   }
 
-  private pattern(value: PdfDirectObject | undefined, inherited: PdfDictionaryEntries): boolean {
+  private pattern(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
       if (this.seen.has(value.objectNumber)) {
         return false;
@@ -251,7 +251,8 @@ class TransparencyScan {
     if (pattern.kind !== 'stream') {
       return false;
     }
-    const resources = entriesOf(this.internals, entries.get(key('Resources'))) ?? inherited;
+    // A tiling pattern written without Resources is read with the page's, as a form is, so that what it finds does not depend on which content stream paints it first.
+    const resources = entriesOf(this.internals, entries.get(key('Resources'))) ?? this.page;
     const bytes = decodedData(this.internals, pattern);
     if (typeof bytes === 'string') {
       throw new ValidationError(`pattern content cannot be read: ${bytes}`, 'unreadable-resource');
@@ -381,14 +382,14 @@ class TransparencyScan {
     return uses;
   }
 
-  private appearance(value: PdfDirectObject | undefined, resources: PdfDictionaryEntries): boolean {
+  private appearance(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
       if (this.seen.has(value.objectNumber)) {
         return false;
       }
       const resolved = this.internals.objects.deref(value);
       if (resolved?.kind === 'stream') {
-        return this.xobject(value, resources);
+        return this.xobject(value);
       }
       this.seen.add(value.objectNumber);
     }
@@ -399,7 +400,7 @@ class TransparencyScan {
     this.enter();
     let found = false;
     for (const [, child] of object.entries.entries()) {
-      if (this.appearance(child, resources)) {
+      if (this.appearance(child)) {
         found = true;
         break;
       }
@@ -408,7 +409,7 @@ class TransparencyScan {
     return found;
   }
 
-  annotations(value: PdfDirectObject | undefined, resources: PdfDictionaryEntries): boolean {
+  annotations(value: PdfDirectObject | undefined): boolean {
     const annots = this.internals.objects.deref(value);
     if (annots?.kind !== 'array') {
       return false;
@@ -416,7 +417,7 @@ class TransparencyScan {
     for (const item of annots.items) {
       const annotation = entriesOf(this.internals, item);
       const appearances = entriesOf(this.internals, annotation?.get(key('AP')));
-      if (appearances !== undefined && this.appearance(appearances.get(key('N')), resources)) {
+      if (appearances !== undefined && this.appearance(appearances.get(key('N')))) {
         return true;
       }
     }
@@ -425,7 +426,6 @@ class TransparencyScan {
 
   private lookup(resources: PdfDictionaryEntries): Lookup {
     return {
-      resources,
       states: entriesOf(this.internals, resources.get(key('ExtGState'))),
       xobjects: entriesOf(this.internals, resources.get(key('XObject'))),
       patterns: entriesOf(this.internals, resources.get(key('Pattern'))),
@@ -436,7 +436,7 @@ class TransparencyScan {
   private use({ operator, name }: Use, lookup: Lookup): boolean {
     switch (operator) {
       case 'scn':
-        return this.pattern(lookup.patterns?.get(name), lookup.resources);
+        return this.pattern(lookup.patterns?.get(name));
       case 'gs': {
         const state = entriesOf(this.internals, lookup.states?.get(name));
         if (state !== undefined && transparentState(this.internals, state)) {
@@ -447,7 +447,7 @@ class TransparencyScan {
         return selected?.kind === 'array' && this.font(selected.items[0]);
       }
       case 'Do':
-        return this.xobject(lookup.xobjects?.get(name), lookup.resources);
+        return this.xobject(lookup.xobjects?.get(name));
       case 'Tf':
         return this.font(lookup.fonts?.get(name));
     }
@@ -492,7 +492,7 @@ const pageUsesTransparency = (document: LoadedDocument, internals: DocumentInter
   }
   const resources = page.resources();
   const scan = new TransparencyScan(internals, resources);
-  return scan.operations(content.streams, resources) || scan.annotations(object.entries.get(key('Annots')), resources);
+  return scan.operations(content.streams, resources) || scan.annotations(object.entries.get(key('Annots')));
 };
 
 const scale = 10 ** DEFAULT_FRACTION_DIGITS;

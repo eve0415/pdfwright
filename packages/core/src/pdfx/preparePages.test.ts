@@ -347,7 +347,7 @@ describe('pdfx page preparation', () => {
     ['a form whose own resources set ca 0.5', '/Resources<</ExtGState<</GS2 7 0 R>>>>', '/GS2 gs', [0]],
     ['a form without resources that uses the page ExtGState', '', '/GS1 gs', [0]],
   ])('reads %s drawn by the page', (_, dictionary, content, groups) => {
-    // ISO 32000-1:2008, 7.8.3: a form without Resources uses the resources of the content stream that draws it.
+    // ISO 32000-1:2008, 7.8.3: a form without Resources uses the resources of the page on which it is used.
     const document = single('<</XObject<</X1 5 0 R>>/ExtGState<</GS1 6 0 R>>>>', streamBody('', '/X1 Do'), [
       { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]${dictionary}`, content) },
       { number: 6, body: '<</ca 0.5>>' },
