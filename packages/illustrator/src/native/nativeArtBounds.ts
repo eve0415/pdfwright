@@ -64,4 +64,4 @@ const storedItem = (item: Item, yOffset: number): Item => {
  * Returns `undefined` when no visible object contributes bounds.
  */
 export const nativeArtBounds = (layers: ReadonlyArray<Layer>, yOffset: number): Bounds | undefined =>
-  visibleArtBounds(layers.map(layer => ({ ...layer, items: layer.items.map(item => storedItem(item, yOffset)) })));
+  visibleArtBounds(layers.filter(layer => layer.visible !== false).map(layer => ({ ...layer, items: layer.items.map(item => storedItem(item, yOffset)) })));
