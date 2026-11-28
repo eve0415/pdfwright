@@ -812,6 +812,45 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(document)).toStrictEqual([0]);
   });
 
+  it.each<[string, string]>([
+    ['A, then B', 'BT /A 1 Tf /B 1 Tf ET'],
+    ['B, then A', 'BT /B 1 Tf /A 1 Tf ET'],
+  ])('reads a glyph procedure reference to another generation as the loader does after reading the glyph, selecting %s', (_, content) => {
+    // A lists glyph 6 0 R under an opaque GS, and B lists 6 1 R under a transparent one.
+    const glyphs = (options: LoadOptions) =>
+      single(
+        `<</Font<</A ${type3Font('<</a 6 0 R>>', '<</ExtGState<</GS 9 0 R>>>>')}/B ${type3Font('<</a 6 1 R>>', '<</ExtGState<</GS 7 0 R>>>>')}>>>>`,
+        streamBody('', content),
+        [
+          { number: 6, body: streamBody('', '0 0 d0 /GS gs 0 0 1 1 re f') },
+          { number: 7, body: '<</ca 0.5>>' },
+          { number: 9, body: '<</ca 1>>' },
+        ],
+        '',
+        options,
+      );
+    const prepare = () => preparePdfX4Pages(glyphs({}));
+    expect(prepare).toThrow(GenerationMismatchError);
+    expect(prepare).toThrow(/reference 6 1 R/u);
+    expect(addedGroups(glyphs({ generationMismatch: 'null' }))).toStrictEqual([]);
+  });
+
+  it.each<[string, string]>([
+    ['A, then B', 'BT /A 1 Tf /B 1 Tf ET'],
+    ['B, then A', 'BT /B 1 Tf /A 1 Tf ET'],
+  ])('refuses a font reference to another generation after reading the font, selecting %s', (_, content) => {
+    const prepare = () =>
+      preparePdfX4Pages(
+        single('<</Font<</A 5 0 R/B 5 1 R>>/ExtGState<</GS 9 0 R>>>>', streamBody('', content), [
+          { number: 5, body: shownType3('<</a 6 0 R>>') },
+          { number: 6, body: streamBody('', '0 0 d0 /GS gs 0 0 1 1 re f') },
+          { number: 9, body: '<</ca 1>>' },
+        ]),
+      );
+    expect(prepare).toThrow(GenerationMismatchError);
+    expect(prepare).toThrow(/reference 5 1 R/u);
+  });
+
   it('reads a glyph procedure once for two direct Type 3 fonts whose direct CharProcs and Resources have the same entries', () => {
     const font = type3Font('<</a 6 0 R>>', '<</ExtGState<</GS 9 0 R>>>>');
     const document = single(`<</Font<</A ${font}/B ${font}>>>>`, streamBody('', 'BT /A 12 Tf (a) Tj /B 12 Tf (a) Tj ET'), [
