@@ -1126,3 +1126,35 @@ describe('the annotations of the carrier walk', () => {
     expect(walkBoth).toThrow(new RegExp(`more than ${String(steps - 1)} steps`, 'u'));
   });
 });
+
+/** Form 9 paints its direct shading `/Font#2046#20Sh1`, whose name decodes to "Font 46 Sh1", after selecting Perceptual, and the glyph of its direct Type 3 font F paints the font's own direct shading Sh1 after selecting RelativeColorimetric. */
+const escapedNamePdf = (): LoadedDocument =>
+  carrierPdf(
+    '/Resources<</XObject<</Fm 9 0 R>>>>',
+    [
+      {
+        number: 9,
+        body: streamBody(`${FORM}/Resources<</Shading<</Font#2046#20Sh1 ${SHADING}>>/Font<</F <<${TYPE3}${OWN_SHADING}>>>>>>`, '/Perceptual ri /Font#2046#20Sh1 sh'),
+      },
+      { number: 6, body: streamBody('', '1000 0 d0 /RelativeColorimetric ri /Sh1 sh') },
+    ],
+    '/Fm Do',
+  );
+
+const escapedNameSamples = (intent: Intent): ReadonlyArray<ReadonlyArray<number>> => {
+  const document = escapedNamePdf();
+  convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent });
+  // The name's escaped spaces make it unrepresentable as a pdfName, so its decoded bytes are looked up directly.
+  const formShading = deref(document, entriesOf(at(document, 9, ['Resources', 'Shading']))?.get(new TextEncoder().encode('Font 46 Sh1')));
+  const formSample = functionOf(document, formShading?.kind === 'dictionary' ? formShading.entries.get(pdfName('Function').bytes) : undefined)([0.5]);
+  return [formSample, sampled(document, 9, ['Resources', 'Font', 'F', 'Resources', 'Shading', 'Sh1'])];
+};
+
+describe('rendering intents of direct shadings whose names contain spaces', () => {
+  it('samples a form shading and a shading of the form’s direct Type 3 font with the intents their own content selects', () => {
+    const [perceptual] = escapedNameSamples('perceptual');
+    const [, relative] = escapedNameSamples('relativeColorimetric');
+    expect(perceptual).not.toStrictEqual(escapedNameSamples('relativeColorimetric')[0]);
+    expect(escapedNameSamples('document')).toStrictEqual([perceptual, relative]);
+  });
+});
