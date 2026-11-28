@@ -231,9 +231,8 @@ interface UsagePage {
   readonly holder: string;
 }
 
-/** The holder of the resource dictionary in which Tf selected `font`, for content scanned as `stream`: its own when Tf named a font in its resources, else the one it started with. */
-const fontHolderOf = (stream: UsageStream, font: TextFont | undefined): string =>
-  font?.kind === 'resource' && font.resources === stream.context.resources ? stream.holder : stream.fontHolder;
+/** The holder of the resource dictionary in which Tf selected `font`, for content scanned as `stream`: the one it started with when `font` is the font it started with, else its own, because the content selected it. Holders that share one indirect Resources share its dictionary, so the dictionary does not tell them apart. */
+const fontHolderOf = (stream: UsageStream, font: TextFont | undefined): string => (font === stream.initialState?.font ? stream.fontHolder : stream.holder);
 
 /** The Type 3 font content starts with, for scan keys: its identity when it is a font whose glyphs scans follow, and one text for every other font or name, whose text a scan does not follow. */
 const fontKey = (stream: UsageStream, font: TextFont | undefined): string => (font === undefined ? '-' : (shownType3(stream, font)?.identity ?? '-'));
