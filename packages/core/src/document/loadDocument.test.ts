@@ -35,6 +35,40 @@ const offsetOf = (objectNumber: number): number => base.offsets.get(objectNumber
 
 const summary = (document: LoadedDocument): Array<string | Array<string>> => [document.structure.status, document.warnings.map(warning => warning.code)];
 
+// A cross-reference stream entry with fields of 1, 4 and 5 bytes, each written high-order byte first (ISO 32000-1:2008, 7.5.8.3).
+const xrefRow = (...fields: readonly [number, number, number]): string =>
+  fields
+    .map((value, field) => {
+      const width = [1, 4, 5][field] ?? 0;
+      return String.fromCodePoint(...Array.from({ length: width }, (_, byte) => Math.floor(value / 256 ** (width - 1 - byte)) % 256));
+    })
+    .join('');
+
+// Object 3 is member `memberIndex` of object stream 4 in the original section; with `update`, a later stream section gives object 3 a new copy in the file.
+const compressedMemberFile = (memberIndex: number, update: boolean): Uint8Array => {
+  let text = '%PDF-1.7\n';
+  const offsets = new Map<number, number>();
+  const add = (number: number, body: string): void => {
+    offsets.set(number, text.length);
+    text += `${String(number)} 0 obj\n${body}\nendobj\n`;
+  };
+  const at = (number: number): number => offsets.get(number) ?? 0;
+  add(1, catalog.body);
+  add(2, pages.body);
+  add(4, streamBody('/Type/ObjStm/N 1/First 5', '3 0 \n(old)'));
+  const original = text.length;
+  const rows = [xrefRow(0, 0, 65_535), xrefRow(1, at(1), 0), xrefRow(1, at(2), 0), xrefRow(2, 4, memberIndex), xrefRow(1, at(4), 0), xrefRow(1, original, 0)];
+  add(5, streamBody('/Type/XRef/Size 6/W[1 4 5]/Root 1 0 R', rows.join('')));
+  text += `startxref\n${String(original)}\n%%EOF\n`;
+  if (update) {
+    add(3, '(new)');
+    const updated = text.length;
+    add(6, streamBody(`/Type/XRef/Size 7/W[1 4 5]/Index[3 1 6 1]/Prev ${String(original)}/Root 1 0 R`, xrefRow(1, at(3), 0) + xrefRow(1, updated, 0)));
+    text += `startxref\n${String(updated)}\n%%EOF\n`;
+  }
+  return latin1Bytes(text);
+};
+
 // Object 3 and the warnings, as a document loaded from the input reads them.
 const streamAndWarnings = (input: Uint8Array | ReadonlyArray<Uint8Array>): Array<unknown> => {
   const document = loadDocument(input);
@@ -141,6 +175,22 @@ describe('loading documents', () => {
       },
     ]);
     expect(() => loadDocument(pdf.bytes)).toThrow(ParseError);
+  });
+
+  // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed from the file", so the index an update replaces is never used; Table 18 bounds no index, and pdfwright holds at most 2^32 - 1.
+  it('reads an update that replaces an object stream member indexed at 2^32, and reconstructs a file that uses that index', () => {
+    const replaced = loadDocument(compressedMemberFile(2 ** 32, true));
+    const used = loadDocument(compressedMemberFile(2 ** 32, false));
+    const usable = loadDocument(compressedMemberFile(0, false));
+    expect([
+      [summary(replaced), replaced.get(pdfReference(3, 0))],
+      [summary(used), used.get(pdfReference(3, 0))],
+      [summary(usable), usable.get(pdfReference(3, 0))],
+    ]).toStrictEqual([
+      [['intact', []], { kind: 'string', bytes: latin1Bytes('new'), encoding: 'literal' }],
+      [['reconstructed', ['xref-reconstructed']], { kind: 'string', bytes: latin1Bytes('old'), encoding: 'literal' }],
+      [['intact', []], { kind: 'string', bytes: latin1Bytes('old'), encoding: 'literal' }],
+    ]);
   });
 
   it('frees in-use entries at offset 0 and reports mixed chains', () => {
