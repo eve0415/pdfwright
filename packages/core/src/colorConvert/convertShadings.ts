@@ -126,7 +126,7 @@ const readStream = (usage: ShadingUsage, internals: DocumentInternals, reference
 
 /** The content of glyph procedure `glyph` when it starts with d0, or undefined. */
 const glyphContent = (usage: ShadingUsage, internals: DocumentInternals, glyph: PdfDirectObject | undefined): Uint8Array | undefined => {
-  const procedure = glyph?.kind !== 'reference' || usage.shapes.has(glyph.objectNumber) ? undefined : lookUp(usage, internals, glyph);
+  const procedure = glyph?.kind !== 'reference' || usage.shapes.has(glyph.objectNumber) ? undefined : internals.objects.deref(glyph);
   if (glyph?.kind !== 'reference' || procedure?.kind !== 'stream') {
     return undefined;
   }
