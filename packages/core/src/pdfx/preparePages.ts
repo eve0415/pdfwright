@@ -504,18 +504,22 @@ class TransparencyScan {
     });
   }
 
-  private appearance(value: PdfDirectObject | undefined): boolean {
-    if (value?.kind === 'reference') {
-      if (this.seen.has(value.objectNumber)) {
-        return false;
-      }
-      const resolved = this.internals.objects.deref(value);
-      if (resolved?.kind === 'stream') {
-        return this.xobject(value, true);
-      }
-      this.seen.add(value.objectNumber);
+  private appearance(value: PdfDirectObject | undefined, state?: Uint8Array): boolean {
+    if (value?.kind === 'reference' && this.seen.has(value.objectNumber)) {
+      return false;
     }
     const object = this.internals.objects.deref(value);
+    if (object?.kind === 'stream') {
+      return this.xobject(value, true);
+    }
+    // ISO 32000-1:2008, Table 164, AS: the appearance state "selects the applicable appearance stream from an appearance subdictionary", so only that state is read when AS names one; a subdictionary another annotation shares is not marked read, since that annotation can select another state.
+    const selected = object?.kind === 'dictionary' && state !== undefined ? object.entries.get(state) : undefined;
+    if (selected !== undefined) {
+      return this.appearance(selected);
+    }
+    if (value?.kind === 'reference') {
+      this.seen.add(value.objectNumber);
+    }
     if (object?.kind !== 'dictionary') {
       return false;
     }
@@ -532,7 +536,8 @@ class TransparencyScan {
     for (const item of annots.items) {
       const annotation = entriesOf(this.internals, item);
       const appearances = entriesOf(this.internals, annotation?.get(key('AP')));
-      if (appearances !== undefined && (this.appearance(appearances.get(key('N'))) || this.run())) {
+      const state = this.internals.objects.deref(annotation?.get(key('AS')));
+      if (appearances !== undefined && (this.appearance(appearances.get(key('N')), state?.kind === 'name' ? state.bytes : undefined) || this.run())) {
         return true;
       }
     }
