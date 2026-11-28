@@ -26,6 +26,16 @@ export interface SourceSpaceOptions {
   readonly iccGray?: 'convert' | 'keep';
 }
 
+/** The ICCBased spaces and Indexed lookups that resolving colour spaces decoded, by the reference of the stream that holds them, so that one conversion decodes and parses each stream once however many operators and resource dictionaries name it. */
+export interface SpaceCache {
+  readonly profiles: Map<string, SourceSpace>;
+  readonly lookups: Map<string, Uint8Array>;
+  /** The key `spaceKey` gave each resolved space. */
+  readonly keys: WeakMap<SourceSpace, string>;
+}
+
+export const spaceCache = (): SpaceCache => ({ profiles: new Map(), lookups: new Map(), keys: new WeakMap() });
+
 interface ResolveContext {
   readonly document: LoadedDocument;
   readonly resources: PdfDictionaryEntries;
@@ -33,6 +43,7 @@ interface ResolveContext {
   readonly options: SourceSpaceOptions;
   readonly depth: number;
   readonly allowDefault: boolean;
+  readonly cache: SpaceCache | undefined;
 }
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
@@ -118,7 +129,23 @@ const calibrated = (context: ResolveContext, family: 'CalRGB' | 'CalGray', param
   };
 };
 
+const cacheKey = (value: PdfDirectObject | undefined, detail: string): string | undefined =>
+  value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} ${detail}` : undefined;
+
 const icc = (context: ResolveContext, reference: PdfDirectObject | undefined): SourceSpace => {
+  const key = cacheKey(reference, context.options.iccGray ?? 'convert');
+  const known = key === undefined ? undefined : context.cache?.profiles.get(key);
+  if (known !== undefined) {
+    return known;
+  }
+  const space = iccSpace(context, reference);
+  if (key !== undefined) {
+    context.cache?.profiles.set(key, space);
+  }
+  return space;
+};
+
+const iccSpace = (context: ResolveContext, reference: PdfDirectObject | undefined): SourceSpace => {
   // ISO 32000-1:2008, 8.6.5.5, Table 66: N gives the profile's number of colour components.
   const internals = internalsOf(context.document);
   if (internals === undefined) {
@@ -177,6 +204,19 @@ const named = (context: ResolveContext, name: Uint8Array, visitSpace: Resolver):
 };
 
 const lookupBytes = (context: ResolveContext, value: PdfDirectObject | undefined): Uint8Array => {
+  const key = cacheKey(value, 'lookup');
+  const known = key === undefined ? undefined : context.cache?.lookups.get(key);
+  if (known !== undefined) {
+    return known;
+  }
+  const bytes = readLookup(context, value);
+  if (key !== undefined) {
+    context.cache?.lookups.set(key, bytes);
+  }
+  return bytes;
+};
+
+const readLookup = (context: ResolveContext, value: PdfDirectObject | undefined): Uint8Array => {
   const lookup = deref(context, value);
   if (lookup?.kind === 'string') {
     return Uint8Array.from(lookup.bytes);
@@ -283,6 +323,44 @@ const resolve: Resolver = (context, value) => {
 export const resolveSourceSpace = (
   document: LoadedDocument,
   value: PdfDirectObject,
-  config: { readonly resources: PdfDictionaryEntries; readonly sourceRgbProfile: IccProfile; readonly options?: SourceSpaceOptions | undefined },
+  config: {
+    readonly resources: PdfDictionaryEntries;
+    readonly sourceRgbProfile: IccProfile;
+    readonly options?: SourceSpaceOptions | undefined;
+    readonly cache?: SpaceCache | undefined;
+  },
 ): SourceSpace =>
-  resolve({ document, resources: config.resources, fallback: config.sourceRgbProfile, options: config.options ?? {}, depth: 0, allowDefault: true }, value);
+  resolve(
+    { document, resources: config.resources, fallback: config.sourceRgbProfile, options: config.options ?? {}, depth: 0, allowDefault: true, cache: config.cache },
+    value,
+  );
+
+const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+const computeSpaceKey = (space: SourceSpace, cache: SpaceCache | undefined): string => {
+  if (space.kind === 'rgb' || space.kind === 'gray') {
+    const { source } = space;
+    return `${space.kind}:${source.kind === 'icc' ? bytesKey(source.profile.identity) : JSON.stringify(source)}`;
+  }
+  if (space.kind === 'indexed') {
+    return `indexed:${spaceKey(space.base, cache)}:${String(space.hival)}:${bytesKey(space.lookup)}`;
+  }
+  if (space.kind === 'separation' || space.kind === 'deviceN') {
+    return `${space.kind}:${space.names.map(name => bytesKey(name)).join(',')}:${spaceKey(space.alternate, cache)}`;
+  }
+  if (space.kind === 'pattern') {
+    return `pattern:${space.underlying === undefined ? '' : spaceKey(space.underlying, cache)}`;
+  }
+  return space.kind;
+};
+
+/** Text that two resolved spaces share exactly when converting content colours, inline images and Indexed lookups in them gives the same result; a key computed once is kept in `cache`. */
+export const spaceKey = (space: SourceSpace, cache?: SpaceCache): string => {
+  const known = cache?.keys.get(space);
+  if (known !== undefined) {
+    return known;
+  }
+  const key = computeSpaceKey(space, cache);
+  cache?.keys.set(space, key);
+  return key;
+};

@@ -4,7 +4,6 @@ import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
-import type { SourceSpace } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { readContentSpans } from '../content/contentOperations.ts';
@@ -24,6 +23,7 @@ import { addInlineXObjects } from './inlineResources.ts';
 import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
+import { spaceKey } from './sourceSpace.ts';
 
 export interface FormConversionReport {
   readonly forms: number;
@@ -91,23 +91,6 @@ const AP = pdfName('AP').bytes;
 
 const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)}:${String(reference.generation)}`;
-
-const spaceKey = (space: SourceSpace): string => {
-  if (space.kind === 'rgb' || space.kind === 'gray') {
-    const { source } = space;
-    return `${space.kind}:${source.kind === 'icc' ? bytesKey(source.profile.identity) : JSON.stringify(source)}`;
-  }
-  if (space.kind === 'indexed') {
-    return `indexed:${spaceKey(space.base)}:${String(space.hival)}:${bytesKey(space.lookup)}`;
-  }
-  if (space.kind === 'separation' || space.kind === 'deviceN') {
-    return `${space.kind}:${space.names.map(name => bytesKey(name)).join(',')}:${spaceKey(space.alternate)}`;
-  }
-  if (space.kind === 'pattern') {
-    return `pattern:${space.underlying === undefined ? '' : spaceKey(space.underlying)}`;
-  }
-  return space.kind;
-};
 
 const stateKey = (state: ColorEntryState): string =>
   JSON.stringify([
