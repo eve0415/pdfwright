@@ -60,7 +60,7 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
   });
 
   it.each([
-    { deleted: 'the Pages node', number: 2, setTrimBox: false, message: /page tree object 2 0 R/u },
+    { deleted: 'the Pages node a CropBox lookup reaches', number: 2, setTrimBox: false, message: /page tree object 2 0 R/u },
     { deleted: 'the page', number: 3, setTrimBox: false, message: /page tree object 3 0 R/u },
     { deleted: 'a MediaBox coordinate', number: 5, setTrimBox: false, message: /MediaBox\[2\]/u },
     { deleted: 'the MediaBox object before a TrimBox edit', number: 4, setTrimBox: true, message: /MediaBox/u },
@@ -87,6 +87,16 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
       MediaBox: { rect: [0, 0, 50, 50], inheritedFrom: pdfReference(2, 0) },
       TrimBox: { rect: [1, 1, 40, 40] },
     });
+  });
+
+  // Saving reads the pages found at load and their ancestors only as far as a box lookup needs, so it does not walk the page tree again.
+  it('saves after a delete of the Pages node of a page that sets both inheritable boxes, writing a file that does not load', () => {
+    const document = loadPage('own', '/CropBox[0 0 90 90]');
+    document.delete(pdfReference(2, 0));
+    document.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(40), pt(40)));
+    const saved = document.save({ mode });
+    expect(() => loadDocument(saved.chunks)).toThrow(ParseError);
+    expect(() => loadDocument(saved.chunks)).toThrow(/2 0 R/u);
   });
 
   it.each(boxNames)('rejects a %s that loses its area at the save precision', name => {
