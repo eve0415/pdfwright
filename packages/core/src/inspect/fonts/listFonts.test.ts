@@ -520,6 +520,14 @@ describe('font inventory', () => {
     const result = listFonts(loadDocument(textPdfBytes(pdf)));
     expect(result.unreadable.map(entry => [entry.page, reason.test(entry.reason)])).toStrictEqual([[page, true]]);
   });
+
+  it.each([
+    ['cannot be read', DAMAGED, /Resources.*unexpected/u],
+    ['is not a dictionary', { number: 150, body: '[1 2]' }, /Resources.*not a dictionary/u],
+  ])('reports page Resources that %s without reading content', (_, object: TestObject, reason) => {
+    const result = listFonts(loadDocument(textPdfBytes({ pages: [{ entries: '/Resources 150 0 R' }, {}], objects: [object] })), { shownOn: false });
+    expect(result.unreadable.map(entry => [entry.page, reason.test(entry.reason)])).toStrictEqual([[0, true]]);
+  });
 });
 
 const shown = (pages: ReadonlyArray<TestPage>, objects: ReadonlyArray<TestObject> = [], options: ListFontsOptions = {}): Array<Array<string>> =>
