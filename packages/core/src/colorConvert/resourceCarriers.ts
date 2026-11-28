@@ -248,7 +248,7 @@ class CarrierWalk {
     for (const key of fresh ? [XOBJECT, PATTERN] : []) {
       const category = this.expand(resources.get(key), 'category') ? this.internals.objects.deref(resources.get(key)) : undefined;
       for (const [, value] of category?.kind === 'dictionary' ? category.entries.entries() : []) {
-        found.push({ kind: 'owner', value, appearance: false, depth });
+        this.found(found, { kind: 'owner', value, appearance: false, depth });
       }
     }
     const slot = this.fontSlot(resources.get(FONT), holder);
@@ -256,12 +256,13 @@ class CarrierWalk {
       this.fonts(resources, reference, { slot, found, depth });
     } else if (slot !== undefined && reference?.kind === 'reference') {
       for (const [name, font] of this.seen.directFonts.get(reference.objectNumber) ?? []) {
-        found.push({ kind: 'font', slot, name, font, depth });
+        this.found(found, { kind: 'font', slot, name, font, depth });
       }
     }
     // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary.
     const states = fresh && this.expand(resources.get(EXT_G_STATE), 'states') ? this.internals.objects.deref(resources.get(EXT_G_STATE)) : undefined;
     for (const [, value] of states?.kind === 'dictionary' ? states.entries.entries() : []) {
+      this.step();
       const font = this.internals.objects.deref(entriesOf(this.internals.objects.deref(value))?.get(FONT));
       found.push({ kind: 'owner', value: font?.kind === 'array' ? font.items[0] : undefined, appearance: false, depth });
     }
@@ -285,9 +286,9 @@ class CarrierWalk {
     for (const [name, value] of fonts?.kind === 'dictionary' ? fonts.entries.entries() : []) {
       if (value.kind === 'dictionary') {
         direct.push([name, value]);
-        found.push({ kind: 'font', slot, name, font: value, depth });
+        this.found(found, { kind: 'font', slot, name, font: value, depth });
       } else {
-        found.push({ kind: 'owner', value, appearance: false, depth });
+        this.found(found, { kind: 'owner', value, appearance: false, depth });
       }
     }
     if (reference?.kind === 'reference') {
@@ -311,9 +312,14 @@ class CarrierWalk {
     }
   }
 
+  // An entry costs its step when it is examined, before it is buffered, so a category larger than the steps left is not examined whole.
+  private found(found: Array<PendingCarrier>, item: PendingCarrier): void {
+    this.step();
+    found.push(item);
+  }
+
   private drain(): void {
     for (let item = this.pending.pop(); item !== undefined; item = this.pending.pop()) {
-      this.step();
       if (item.kind === 'font') {
         this.directFont(item.slot, item.name, item.font, item.depth);
       } else {
@@ -343,10 +349,12 @@ class CarrierWalk {
         const variants = this.internals.objects.deref(entry);
         if (variants?.kind === 'dictionary') {
           for (const [, value] of variants.entries.entries()) {
+            this.step();
             this.queue({ kind: 'owner', value, appearance: true, depth: 1 });
             this.drain();
           }
         } else {
+          this.step();
           this.queue({ kind: 'owner', value: entry, appearance: true, depth: 1 });
           this.drain();
         }
