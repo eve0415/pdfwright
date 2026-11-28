@@ -26,7 +26,7 @@ export interface OutputIntentOptions {
   readonly outputProfile: Uint8Array;
   /** Identifier of the intended printing condition. */
   readonly outputConditionIdentifier: string;
-  /** Description required for an unregistered condition. */
+  /** Description required for an unregistered condition, where an empty string is refused as an absent one is. */
   readonly info?: string;
   /** Human-readable condition, defaulting from the registry when known. */
   readonly outputCondition?: string;
@@ -175,7 +175,8 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
     throw new ValidationError('the output intent needs an output-class CMYK ICC profile', 'color-space');
   }
   const condition = registeredPrintingConditions.find(entry => entry.identifier === options.outputConditionIdentifier);
-  if (options.outputConditionIdentifier.length === 0 || (condition === undefined && options.info === undefined)) {
+  // ISO 32000-1:2008, 14.11.5, Table 365: Info is required for a condition that is not a recognized standard, and "shall be used for further human-readable identification", so an empty one is refused as an absent one is.
+  if (options.outputConditionIdentifier.length === 0 || (condition === undefined && (options.info === undefined || options.info.length === 0))) {
     throw new ValidationError('an unregistered output condition needs an identifier and Info', 'output-intent-conflict');
   }
   const root = internals.structure.trailer.get(key('Root'));
