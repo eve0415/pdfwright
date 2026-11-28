@@ -540,6 +540,19 @@ describe('jpeg header segments', () => {
     expect(failure(() => decodeJpeg(Uint8Array.from([...head, 0xff, 0xdc, 0, 4, 0])))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
   });
 
+  // ITU-T T.81 (1992), B.2.1: the interchange format "shall end with an EOI marker", and a DNL segment is followed by the next scan or by EOI.
+  it('reports data that ends right after a complete DNL segment as truncated', () => {
+    const dnl = segment(0xdc, [0, 8]);
+    const gray = [0xff, 0xd8, ...Q_ONE, ...DC_ZERO, ...AC_EOB, ...GRAY_FRAME, ...GRAY_SCAN, 0x3f, ...dnl];
+    const zeroHeight = [0xff, 0xd8, ...Q_ONE, ...DC_ZERO, ...AC_EOB, ...ZERO_HEIGHT_FRAME, ...GRAY_SCAN, 0x3f, ...dnl];
+    expect(failure(() => decodeJpeg(Uint8Array.from(gray)))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
+    expect(failure(() => decodeJpeg(Uint8Array.from(zeroHeight)))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
+  });
+
+  it('refuses a DNL segment followed by a byte that starts no marker as invalid', () => {
+    expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...segment(0xdc, [0, 8]), 0x00])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+  });
+
   it('decodes a frame of height 1', () => {
     expect(decodedRows(jpeg([Q_ONE, DC_ZERO, AC_EOB, sof({ height: 1, width: 8, components: [[1, 0x11, 0]] }), GRAY_SCAN], [0x3f]))).toStrictEqual(
       filled(8, 1, 128),
