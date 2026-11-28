@@ -90,7 +90,7 @@ describe('colorants of colour spaces', () => {
     ]);
   });
 
-  // ISO 32000-1:2008, Table 71: Colorants is optional for either Subtype, while the process rules of 8.6.6.5 apply to NChannel spaces only.
+  // ISO 32000-1:2008, Table 71: the attributes may have a Colorants dictionary whatever the Subtype, while the process rules of 8.6.6.5 apply to NChannel spaces only.
   it.each([
     ['no Subtype', ''],
     ['the Subtype DeviceN', '/Subtype/DeviceN'],

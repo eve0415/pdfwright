@@ -173,7 +173,7 @@ class Reader {
     this.colorants.push({ name: name.bytes, kind, component, alternate: this.alternate(alternate, tint) });
   }
 
-  // Table 71: Colorants is optional whatever the Subtype, and 8.6.6.5 gives the process rules "For colour spaces that have a value of NChannel for the Subtype entry".
+  // Table 71: a Colorants dictionary may be present whatever the Subtype, and is required for an NChannel space with spot colorants; 8.6.6.5 gives the process rules "For colour spaces that have a value of NChannel for the Subtype entry".
   private attributes(attributes: PdfObject | undefined): DeviceNAttributes {
     const dictionary = dictionaryOf(attributes);
     const subtype = this.deref(dictionary?.get(SUBTYPE));
