@@ -128,6 +128,13 @@ const planStream = (
   if (rewritten.bytes.length > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError(`converted ${kind} exceeds maxDecodedBytes`);
   }
+  // ISO 32000-1:2008, Table 112: glyph descriptions look names up in the font's Resources, or the page's when the font has none, never in the glyph stream, so a glyph cannot name the overprint states or image XObjects its conversion would add.
+  if (kind === 'glyph' && rewritten.overprintAdjustments > 0) {
+    throw new ValidationError('a converted Type 3 glyph would need overprint states that its font cannot name', 'overprint-mode-change');
+  }
+  if (kind === 'glyph' && rewritten.newInlineImages.length > 0) {
+    throw new ValidationError('a converted Type 3 glyph would need an image XObject that its font cannot name', 'color-operator');
+  }
   // One glyph stream can be written only once, so fonts whose resources convert it differently are refused before anything is written.
   if (earlier !== undefined) {
     if (!sameBytes(earlier.bytes, rewritten.bytes)) {
