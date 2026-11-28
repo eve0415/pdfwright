@@ -325,6 +325,18 @@ describe('a Type 3 glyph without font Resources that pages define differently', 
     expect(streamText(document, 6)).toBe('1000 0 d0 /GS1 gs /CS1 cs 1 0 0 sc 0 0 5 5 re f 0 0 1 rg 5 5 5 5 re f');
   });
 
+  // The base of an Indexed space, the alternate of a Separation space and the underlying space of a Pattern space are colour spaces that may be resource names.
+  it.each(['[/Indexed/Base 0 <ff0000>]', '[/Separation/Spot/Base<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]', '[/Pattern/Base]'])(
+    'refuses a second page without the Base that CS1 %s names',
+    space => {
+      const first = pageResources(`/CS1 ${space}/Base/DeviceRGB`);
+      expect(() => singlePageGlyph(first)).not.toThrow();
+      const document = pagesPdf([first, pageResources(`/CS1 ${space}`)], DIFFERING_OBJECTS);
+      expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+      expect(streamText(document, 6)).toBe('1000 0 d0 /GS1 gs /CS1 cs 1 0 0 sc 0 0 5 5 re f 0 0 1 rg 5 5 5 5 re f');
+    },
+  );
+
   it('converts the glyph for pages whose Resources differ only in entries it does not name', () => {
     const second = '/Resources<</Font<</F 5 0 R>>/ExtGState<</GS1<</RI/Perceptual>>/GS2<</RI/Saturation>>>>/ColorSpace<</CS1/DeviceRGB/CS2/DeviceGray>>>>';
     const document = pagesPdf([pageResources('/CS1/DeviceRGB'), second], DIFFERING_OBJECTS);
