@@ -135,7 +135,8 @@ const segmentTangents = (subpath: Subpath): Array<SegmentTangents> => {
 const miterBounds = (subpath: Subpath, radius: number): Bounds => {
   const [startX, startY] = xy(subpath.start);
   let stroked: Bounds = { minX: startX, minY: startY, maxX: startX, maxY: startY };
-  const segments = segmentTangents(subpath);
+  // A segment whose points all coincide has no direction, and ISO 32000-1:2008, 8.5.3.2 speaks only of whole degenerate subpaths, so the join there is taken between the segments with a direction on either side; a renderer that bevels there instead stays inside that miter tip.
+  const segments = segmentTangents(subpath).filter(segment => segment.leaving !== undefined);
   for (let index = 0; index < segments.length; index++) {
     const previous = segments[(index + segments.length - 1) % segments.length];
     const next = segments[index];
