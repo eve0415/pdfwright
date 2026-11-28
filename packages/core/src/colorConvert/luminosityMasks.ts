@@ -966,6 +966,10 @@ const grayShadings = (
     const object = plan.data === undefined ? pdfDictionary(dictionary) : { kind: 'stream' as const, dictionary, data: plan.data };
     shadings.set(plan.name, scan.document.object(object));
   }
+  const oldCategory = resources.get(SHADING);
+  if (oldCategory?.kind === 'reference') {
+    discarded.push(oldCategory);
+  }
   const mapped = new Entries(resources.entries());
   mapped.set(SHADING, pdfDictionary(shadings));
   return mapped;
@@ -999,12 +1003,20 @@ const grayXObjects = (
       if (plan.shadings.length > 0) {
         mapped = grayShadings(scan, mapped, plan.shadings, discarded);
       }
+      const oldResources = dictionary.get(RESOURCES);
+      if (oldResources?.kind === 'reference') {
+        discarded.push(oldResources);
+      }
       dictionary.set(RESOURCES, pdfDictionary(mapped));
     }
     if (plan.stencil !== undefined) {
       dictionary.set(COLOR_KEY, scan.document.object(plan.stencil));
     }
     xobjects.set(plan.name, scan.document.object({ kind: 'stream', dictionary, data: plan.stream.data }));
+  }
+  const oldCategory = resources.get(XOBJECT);
+  if (oldCategory?.kind === 'reference') {
+    discarded.push(oldCategory);
   }
   const mapped = new Entries(resources.entries());
   mapped.set(XOBJECT, pdfDictionary(xobjects));
