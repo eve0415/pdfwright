@@ -44,6 +44,8 @@ interface ShadingUsage {
   readonly indirect: Map<number, RenderingIntent>;
   readonly direct: Map<string, RenderingIntent>;
   readonly activeForms: Set<number>;
+  /** The form scans already made, by form, the scope its names resolve in, the intent it starts with and whether it starts with the intent of a text-showing operator; another scan with the same key records the same uses, so it is skipped and each form is scanned a bounded number of times however many paths reach it. */
+  readonly scanned: Set<string>;
 }
 
 interface ShadingPlan {
@@ -126,6 +128,8 @@ const recordShadingUses = (input: { context: ShadingContext; scope: string; uses
 interface UsageStream {
   readonly context: ShadingContext;
   readonly scope: string;
+  /** Which resource dictionary the content's names resolve in: the scope of the page, carrier or form whose own Resources `context.resources` is. */
+  readonly resourceScope: string;
   readonly bytes: Uint8Array;
   readonly usage: ShadingUsage;
   readonly initialState?: ColorEntryState | undefined;
@@ -134,7 +138,7 @@ interface UsageStream {
 }
 
 const scanUsageStream = (stream: UsageStream): void => {
-  const { context, scope, bytes, usage, initialState, glyph } = stream;
+  const { context, scope, resourceScope, bytes, usage, initialState, glyph } = stream;
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -168,6 +172,13 @@ const scanUsageStream = (stream: UsageStream): void => {
     }
     const own = internals.objects.deref(form.dictionary.get(RESOURCES));
     const resources = own?.kind === 'dictionary' ? own.entries : context.resources;
+    const formScope = own?.kind === 'dictionary' ? referenceKey(reference) : resourceScope;
+    const inherited = glyph && use.inherited;
+    const key = `${referenceKey(reference)} ${formScope} ${use.entry.intent} ${String(inherited)}`;
+    if (usage.scanned.has(key)) {
+      continue;
+    }
+    usage.scanned.add(key);
     const data = decodedData(internals, form);
     if (typeof data === 'string') {
       return invalid(`form content cannot be read: ${data}`);
@@ -177,10 +188,11 @@ const scanUsageStream = (stream: UsageStream): void => {
       scanUsageStream({
         context: { document: context.document, resources, options: context.options },
         scope: referenceKey(reference),
+        resourceScope: formScope,
         bytes: data,
         initialState: use.entry,
         usage,
-        glyph: glyph && use.inherited,
+        glyph: inherited,
       });
     } finally {
       usage.activeForms.delete(reference.objectNumber);
@@ -189,7 +201,7 @@ const scanUsageStream = (stream: UsageStream): void => {
 };
 
 const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): ShadingUsage => {
-  const usage: ShadingUsage = { indirect: new Map(), direct: new Map(), activeForms: new Set() };
+  const usage: ShadingUsage = { indirect: new Map(), direct: new Map(), activeForms: new Set(), scanned: new Set() };
   if (options.intent !== undefined && options.intent !== 'document') {
     return usage;
   }
@@ -211,6 +223,7 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
     scanUsageStream({
       context: { document, resources: document.page(page).resources(), options },
       scope: referenceKey(entry.reference),
+      resourceScope: referenceKey(entry.reference),
       bytes: combineContentStreams(content.streams),
       usage,
       glyph: false,
@@ -226,7 +239,14 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
   }
   for (const carrier of carriers) {
     for (const bytes of carrierContent(internals, carrier, seenCarriers)) {
-      scanUsageStream({ context: { document, resources: carrier.resources, options }, scope: carrier.key, bytes, usage, glyph: carrier.role === 'type3' });
+      scanUsageStream({
+        context: { document, resources: carrier.resources, options },
+        scope: carrier.key,
+        resourceScope: carrier.key,
+        bytes,
+        usage,
+        glyph: carrier.role === 'type3',
+      });
     }
   }
   return usage;
@@ -654,7 +674,11 @@ export const convertShadings = (document: LoadedDocument, options: RewriteColorO
     for (const plan of directPagePlans({ document, resources: effective, options }, entry.reference, usage)) {
       direct.push(plan);
     }
-    for (const plan of carrierShadingPlans({ document, resources: effective, options }, { index: page, reference: entry.reference }, { seen: seenCarriers, usage })) {
+    for (const plan of carrierShadingPlans(
+      { document, resources: effective, options },
+      { index: page, reference: entry.reference },
+      { seen: seenCarriers, usage },
+    )) {
       carrierDirect.push(plan);
     }
     const resources: PdfDirectObject = { kind: 'dictionary', entries: effective };
