@@ -792,13 +792,13 @@ describe('transparency group conversion', () => {
     expect(groupSpace(document, pdfReference(6, 0))).toBe('DeviceGray');
   });
 
-  it('converts a nested form in a luminosity group without changing the original form', () => {
+  it('converts a nested form in a luminosity group into a separate gray form and removes the original nothing else draws', () => {
     const document = loadDocument(nestedFormMaskPdf.bytes);
     convertTransparencyGroups(document, { sourceRgbProfile: source, outputProfile: destination });
     const converted = maskXObject(document, 'Fm');
     expect(converted.objectNumber).not.toBe(9);
     expect(contentAt(document, converted.objectNumber)).toContain('0.3 g');
-    expect(contentAt(document, 9)).toContain('1 0 0 rg');
+    expect(document.get(pdfReference(9, 0))).toStrictEqual({ kind: 'null' });
   });
 
   it('converts an inline RGB image in a luminosity group to gray', () => {

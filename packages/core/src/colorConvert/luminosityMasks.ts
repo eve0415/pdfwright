@@ -25,7 +25,7 @@ import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { stencilRow } from './convertImages.ts';
-import { deleteDiscarded } from './discardedObjects.ts';
+import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { readImageSample } from './imageRows.ts';
 import { addInlineXObjects } from './inlineResources.ts';
 import { jpxHasRgbColor } from './jpxColor.ts';
@@ -123,6 +123,7 @@ const BACKDROP = pdfName('BC').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const COLOR_SPACE_ENTRY = pdfName('ColorSpace').bytes;
+const FUNCTION = pdfName('Function').bytes;
 const SHADING = pdfName('Shading').bytes;
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;
@@ -910,13 +911,29 @@ const writeGrayFunction = (scan: MaskScan, plan: GrayFunctionPlan): PdfReference
   return scan.document.object(pdfDictionary(dictionary));
 };
 
-const grayShadings = (scan: MaskScan, resources: PdfDictionaryEntries, plans: ReadonlyArray<GrayShadingPlan>): PdfDictionaryEntries => {
+// Each replaced resource is discarded, and deleteDiscarded keeps the ones that other content still uses.
+const grayShadings = (
+  scan: MaskScan,
+  resources: PdfDictionaryEntries,
+  plans: ReadonlyArray<GrayShadingPlan>,
+  discarded: Array<PdfReference>,
+): PdfDictionaryEntries => {
   const original = scan.internals.objects.deref(resources.get(SHADING));
   if (original?.kind !== 'dictionary') {
     throw new ValidationError('luminosity Shading resources are missing', 'color-space');
   }
   const shadings = new Entries(original.entries.entries());
   for (const plan of plans) {
+    const replaced = original.entries.get(plan.name);
+    if (replaced?.kind === 'reference') {
+      discarded.push(replaced);
+    }
+    const shading = scan.internals.objects.deref(replaced);
+    const functionValue =
+      shading?.kind === 'dictionary' ? shading.entries.get(FUNCTION) : shading?.kind === 'stream' ? shading.dictionary.get(FUNCTION) : undefined;
+    if (functionValue !== undefined) {
+      discarded.push(...discardedFunctionObjects(scan.internals, functionValue));
+    }
     const dictionary = new Entries(plan.dictionary.entries());
     if (plan.functionPlan !== undefined) {
       dictionary.set(pdfName('Function').bytes, writeGrayFunction(scan, plan.functionPlan));
@@ -929,13 +946,22 @@ const grayShadings = (scan: MaskScan, resources: PdfDictionaryEntries, plans: Re
   return mapped;
 };
 
-const grayXObjects = (scan: MaskScan, resources: PdfDictionaryEntries, plans: ReadonlyArray<GrayXObjectPlan>): PdfDictionaryEntries => {
+const grayXObjects = (
+  scan: MaskScan,
+  resources: PdfDictionaryEntries,
+  plans: ReadonlyArray<GrayXObjectPlan>,
+  discarded: Array<PdfReference>,
+): PdfDictionaryEntries => {
   const original = scan.internals.objects.deref(resources.get(XOBJECT));
   if (original?.kind !== 'dictionary') {
     throw new ValidationError('luminosity XObjects are missing', 'color-space');
   }
   const xobjects = new Entries(original.entries.entries());
   for (const plan of plans) {
+    const replaced = original.entries.get(plan.name);
+    if (replaced?.kind === 'reference') {
+      discarded.push(replaced);
+    }
     const dictionary = new Entries(plan.stream.dictionary.entries());
     if (plan.children.length > 0 || plan.shadings.length > 0) {
       if (plan.resources === undefined) {
@@ -943,10 +969,10 @@ const grayXObjects = (scan: MaskScan, resources: PdfDictionaryEntries, plans: Re
       }
       let mapped = plan.resources;
       if (plan.children.length > 0) {
-        mapped = grayXObjects(scan, mapped, plan.children);
+        mapped = grayXObjects(scan, mapped, plan.children, discarded);
       }
       if (plan.shadings.length > 0) {
-        mapped = grayShadings(scan, mapped, plan.shadings);
+        mapped = grayShadings(scan, mapped, plan.shadings, discarded);
       }
       dictionary.set(RESOURCES, pdfDictionary(mapped));
     }
@@ -981,7 +1007,7 @@ const applyGroups = (scan: MaskScan, shared: ReadonlySet<number>, discarded: Arr
       }
       addInlineXObjects(scan.document, resources, plan.newInlineImages ?? []);
       if (plan.grayXObjects !== undefined && plan.grayXObjects.length > 0) {
-        const mapped = grayXObjects(scan, resources, plan.grayXObjects);
+        const mapped = grayXObjects(scan, resources, plan.grayXObjects, discarded);
         const xobjects = mapped.get(XOBJECT);
         if (xobjects === undefined) {
           throw new ValidationError('luminosity XObjects are missing', 'color-space');
@@ -989,7 +1015,7 @@ const applyGroups = (scan: MaskScan, shared: ReadonlySet<number>, discarded: Arr
         resources.set(XOBJECT, xobjects);
       }
       if (plan.grayShadings !== undefined && plan.grayShadings.length > 0) {
-        const mapped = grayShadings(scan, resources, plan.grayShadings);
+        const mapped = grayShadings(scan, resources, plan.grayShadings, discarded);
         const shadings = mapped.get(SHADING);
         if (shadings === undefined) {
           throw new ValidationError('luminosity Shading resources are missing', 'color-space');
