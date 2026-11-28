@@ -56,12 +56,24 @@ export interface ReadProperty extends XmpProperty {
   readonly textSpan: XmlSpan;
 }
 
+/** A top-level rdf:Description, for an edit that may empty it. */
+export interface ReadDescription {
+  /** The element in the decoded text, from its start tag through its end tag. */
+  readonly textSpan: XmlSpan;
+  /** How many top-level properties it holds, as elements or attributes. */
+  readonly properties: number;
+  /** Whether it holds nothing but its properties, white space, namespace declarations, xml: attributes and its about attribute: no character data, comment, processing instruction or other attribute. */
+  readonly bare: boolean;
+}
+
 /** A packet as read, with what an edit of it needs: the decoded text and where the rdf:RDF element ends. */
 export interface ReadPacket extends XmpPacket {
   readonly text: string;
   /** Text offset just after the first xpacket trailer, when one is present. */
   readonly packetEnd: number | undefined;
   readonly properties: ReadonlyArray<ReadProperty>;
+  /** The top-level rdf:Description elements in document order. */
+  readonly descriptions: ReadonlyArray<ReadDescription>;
   /** Offset of the rdf:RDF end tag in the text, or of the "/>" that closes it when it is an empty-element tag. */
   readonly rdfEnd: number;
   /** The qualified name of rdf:RDF as written when it is an empty-element tag, else undefined. */
@@ -94,6 +106,8 @@ interface XmlElement {
   /** Array items are collected when each rdf:li closes, so the tree does not retain a node for every item. */
   arrayItems?: Array<XmpArrayItem>;
   arrayInvalid?: boolean;
+  /** Whether a comment, processing instruction or CDATA section lies directly inside the element. */
+  markup?: boolean;
   readonly span: { start: number; end: number };
   endTagStart: number;
 }
@@ -283,10 +297,16 @@ const createTreeBuilder = (): BuiltTree => {
       collectArrayItem(stack.at(-1)?.element, parent.element);
     } else if ((token.kind === 'text' || token.kind === 'cdata') && parent !== undefined) {
       parent.element.text.push(token.text);
-    } else if (token.kind === 'pi' && token.target === 'xpacket') {
-      instructions.push(token.content);
-      if (token.content.startsWith('end=')) {
-        packetEnd = token.span.end;
+      parent.element.markup ||= token.kind === 'cdata';
+    } else if (token.kind === 'comment' || token.kind === 'pi') {
+      if (parent !== undefined) {
+        parent.element.markup = true;
+      }
+      if (token.kind === 'pi' && token.target === 'xpacket') {
+        instructions.push(token.content);
+        if (token.content.startsWith('end=')) {
+          packetEnd = token.span.end;
+        }
       }
     }
   };
@@ -329,6 +349,14 @@ interface Subjects {
   readonly values: Array<string>;
   unprefixed: boolean;
 }
+
+// An attribute of an rdf:Description that is neither a property, a namespace declaration, an xml: attribute nor its about attribute, such as rdf:ID or rdf:nodeID.
+const isOtherAttribute = (attribute: Attribute): boolean => {
+  if (isDeclaration(attribute) || attribute.namespace === XML_NAMESPACE) {
+    return false;
+  }
+  return (attribute.namespace === undefined || attribute.namespace === RDF_NAMESPACE) && attribute.localName !== 'about';
+};
 
 const descriptionProperties = (description: XmlElement, subjects: Subjects): Array<Omit<ReadProperty, 'span'>> => {
   const properties: Array<Omit<ReadProperty, 'span'>> = [];
@@ -444,7 +472,13 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPac
     throw new UnreadableError('not-xmp');
   }
   const subjects: Subjects = { values: [], unprefixed: false };
-  const found = rdf.children.flatMap(description => descriptionProperties(description, subjects));
+  const perDescription = rdf.children.map(description => descriptionProperties(description, subjects));
+  const found = perDescription.flat();
+  const descriptions = rdf.children.map((description, index) => ({
+    textSpan: { start: description.span.start, end: description.span.end },
+    properties: perDescription[index]?.length ?? 0,
+    bare: isBlank(description) && description.markup !== true && description.attributes.every(attribute => !isOtherAttribute(attribute)),
+  }));
   const offsets = byteOffsets(
     text,
     encoding,
@@ -467,6 +501,7 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPac
     findings,
     text,
     packetEnd,
+    descriptions,
     rdfEnd: rdf.selfClosing ? rdf.span.end - 2 : rdf.endTagStart,
     rdfEmptyTag: rdf.selfClosing ? rdf.name : undefined,
     rdfLanguage: rdf.language,

@@ -1,6 +1,7 @@
 import type { MappedKey } from '../mapping.ts';
-import type { ReadPacket, XmpValue } from './readXmp.ts';
+import type { ReadDescription, ReadPacket, ReadProperty, XmpValue } from './readXmp.ts';
 import type { ManagedValues } from './writeXmp.ts';
+import type { XmlSpan } from './xmlTokenizer.ts';
 
 import { ValidationError } from '../../error/validationError.ts';
 import { MAPPED_ROWS, PDFX_ID_NAMESPACE, XMP_MM_NAMESPACE, XMP_NAMESPACE } from '../mapping.ts';
@@ -88,6 +89,35 @@ const withSpaceBefore = (text: string, start: number): number => {
   return at;
 };
 
+// The white space after a description goes with it, as the line break after the description a splice inserts, so that splicing a packet's own result removes exactly what the earlier splice added.
+const withSpaceAfter = (text: string, end: number): number => {
+  let at = end;
+  while (at < text.length && ' \t\r\n'.includes(text[at] ?? '')) {
+    at++;
+  }
+  return at;
+};
+
+// A description that held properties and loses every one of them holds nothing once they are gone, so it goes too; otherwise each edit made before a save would leave the description the previous edit inserted. Both lists are in text order, so one pass counts the removed properties inside each description.
+const emptiedDescriptions = (text: string, descriptions: ReadonlyArray<ReadDescription>, removed: ReadonlyArray<ReadProperty>): Array<XmlSpan> => {
+  const emptied: Array<XmlSpan> = [];
+  let next = 0;
+  for (const { textSpan, properties, bare } of descriptions) {
+    while ((removed[next]?.textSpan.start ?? Infinity) < textSpan.start) {
+      next++;
+    }
+    let inside = 0;
+    while ((removed[next]?.textSpan.end ?? Infinity) <= textSpan.end) {
+      inside++;
+      next++;
+    }
+    if (bare && properties > 0 && inside === properties) {
+      emptied.push({ start: textSpan.start, end: withSpaceAfter(text, textSpan.end) });
+    }
+  }
+  return emptied;
+};
+
 // A splice defect must not ship a packet that disagrees with Info, so the result is read back and each managed property compared with its value.
 const readsBack = (bytes: Uint8Array, expected: ReadonlyMap<string, XmpValue | undefined>, maxTokens: number): boolean => {
   const read = readXmp(bytes, maxTokens);
@@ -144,15 +174,19 @@ export const splicePacket = (
     packet.packetEnd !== undefined && packet.findings.some(finding => finding.code === 'extra-xmp-packet')
       ? packet.text.slice(0, packet.packetEnd)
       : packet.text;
+  // A description's range covers the properties inside it, which the loop then skips.
+  const ranges = [
+    ...emptiedDescriptions(text, packet.descriptions, removed),
+    ...removed.map(property => ({ start: withSpaceBefore(text, property.textSpan.start), end: property.textSpan.end })),
+  ].toSorted((left, right) => left.start - right.start);
   let result = '';
   let from = 0;
-  for (const property of removed) {
-    const start = withSpaceBefore(text, property.textSpan.start);
-    if (start < from) {
+  for (const range of ranges) {
+    if (range.start < from) {
       continue;
     }
-    result += text.slice(from, start);
-    from = property.textSpan.end;
+    result += text.slice(from, range.start);
+    from = range.end;
   }
   const description = managedDescription(values, {
     about: packet.subject,
