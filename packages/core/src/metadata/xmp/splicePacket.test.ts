@@ -214,16 +214,16 @@ describe('splicing managed properties into an existing packet', () => {
       expect(new TextDecoder().decode(splice(created)?.bytes)).toBe(new TextDecoder().decode(created));
     });
 
+    const subjectAndBytes = (body: string): readonly [string | undefined, string, string] => {
+      const once = splice(`${start}\n${body}\n</rdf:RDF>`)?.bytes;
+      const read = readXmp(once ?? new Uint8Array());
+      return [read.ok ? read.packet.subject : undefined, new TextDecoder().decode(once), new TextDecoder().decode(splice(once ?? new Uint8Array())?.bytes)];
+    };
+
     // XMP Part 1 7.4 gives every top-level rdf:Description one subject, and of a packet that names several, the first is the one the managed values take.
     describe('in a packet that names two subjects', () => {
       const first = `<rdf:Description rdf:about="urn:first" ${PDF}><pdf:Producer>a</pdf:Producer></rdf:Description>`;
       const second = `<rdf:Description rdf:about="urn:second" xmlns:p="urn:p"><p:a>1</p:a></rdf:Description>`;
-      const subjectAndBytes = (body: string): readonly [string | undefined, string, string] => {
-        const once = splice(`${start}\n${body}\n</rdf:RDF>`)?.bytes;
-        const read = readXmp(once ?? new Uint8Array());
-        return [read.ok ? read.packet.subject : undefined, new TextDecoder().decode(once), new TextDecoder().decode(splice(once ?? new Uint8Array())?.bytes)];
-      };
-
       it('stays when it names the subject the managed values take', () => {
         const [subject, once, twice] = subjectAndBytes(`${first}\n${second}`);
         expect([subject, once, twice]).toStrictEqual([
