@@ -553,6 +553,33 @@ describe('jpeg header segments', () => {
     expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...segment(0xdc, [0, 8]), 0x00])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
   });
 
+  describe('a three-component frame of height 0 whose first scan holds one component', () => {
+    const header = [Q_ONE, DC_ZERO, AC_EOB, sof({ height: 0, width: 8, components: [[1, 0x11, 0], [2, 0x11, 0], [3, 0x11, 0]] }), sos([[1, 0x00]])];
+
+    // ITU-T T.81 (1992), B.2.1 and B.2.5: the DNL segment is mandatory after the first scan whichever components that scan holds.
+    it.each([
+      ['the end of the image', [0x3f]],
+      ['a second scan', [0x3f, ...sos([[2, 0x00]]), 0x3f]],
+      ['a DNL segment of 0 lines', [0x3f, ...segment(0xdc, [0, 0])]],
+      ['a DNL segment of 5 bytes', [0x3f, ...segment(0xdc, [0, 8, 0])]],
+    ])('refuses a first scan followed by %s as invalid', (_, entropy) => {
+      expect(failure(() => decodeJpeg(jpeg(header, entropy)))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    });
+
+    it('reports data that ends right after the DNL segment as truncated', () => {
+      expect(failure(() => decodeJpeg(Uint8Array.from([0xff, 0xd8, ...header.flat(), 0x3f, ...segment(0xdc, [0, 8])])))).toStrictEqual({
+        type: 'parse',
+        reason: 'image-truncated',
+      });
+    });
+
+    // The scan header comes before the DNL segment, so the separate scans are the feature reported.
+    it('refuses a first scan followed by a valid DNL segment and the remaining scans as jpeg-multi-scan', () => {
+      const entropy = [0x3f, ...segment(0xdc, [0, 8]), ...sos([[2, 0x00]]), 0x3f, ...sos([[3, 0x00]]), 0x3f];
+      expect(failure(() => decodeJpeg(jpeg(header, entropy)))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-multi-scan' });
+    });
+  });
+
   it('decodes a frame of height 1', () => {
     expect(decodedRows(jpeg([Q_ONE, DC_ZERO, AC_EOB, sof({ height: 1, width: 8, components: [[1, 0x11, 0]] }), GRAY_SCAN], [0x3f]))).toStrictEqual(
       filled(8, 1, 128),
