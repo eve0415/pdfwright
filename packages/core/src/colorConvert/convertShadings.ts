@@ -16,9 +16,11 @@ import { createColorTransform } from '../color/createColorTransform.ts';
 import { readContent } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { decodeStream } from '../filter/decodeStream.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { createPdfFunctionReader } from '../function/pdfFunction.ts';
@@ -115,8 +117,26 @@ const readAgain = (usage: ShadingUsage, read: number | PdfObject, steps: number)
   usage.read.add(read);
 };
 
+/** The decoded data of `stream`, with its Filter and DecodeParms looked up once for the conversion, or the reason it cannot be decoded, as `decodedData` gives it. */
+const scanData = (usage: ShadingUsage, internals: DocumentInternals, stream: PdfStream): Uint8Array | string => {
+  try {
+    return decodeStream(stream, {
+      maxDecodedBytes: internals.maxDecodedBytes,
+      warn: (): void => {
+        // Flate trailer warnings leave the decoded data usable; the scan of the data reports what it lacks.
+      },
+      deref: value => lookUp(usage, internals, value),
+    });
+  } catch (error) {
+    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+      return error.message;
+    }
+    throw error;
+  }
+};
+
 const readStream = (usage: ShadingUsage, internals: DocumentInternals, reference: PdfReference, stream: PdfStream, what: string): Uint8Array => {
-  const data = decodedData(internals, stream);
+  const data = scanData(usage, internals, stream);
   if (typeof data === 'string') {
     throw new ValidationError(`${what} cannot be read: ${data}`, 'color-operator');
   }
@@ -522,7 +542,7 @@ const scanUsageStream = (stream: UsageStream): void => {
       continue;
     }
     usage.scanned.add(key);
-    const data = decodedData(internals, form);
+    const data = scanData(usage, internals, form);
     if (typeof data === 'string') {
       return invalid(`form content cannot be read: ${data}`);
     }
