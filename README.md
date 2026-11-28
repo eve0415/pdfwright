@@ -221,7 +221,7 @@ Entries that share a `descriptor` are parts of one font, such as Type 3 fonts th
 A colorant is `painted` when a painting operator reaches it in content, forms, patterns, Type 3 glyphs, images, shadings or printable annotation appearances; `selected` when executed content sets its colour space without a visible mark; and `declared`, with each reason that applies, when it is named where its colour does not print: in resources, a soft mask's group, a `d1` glyph procedure or an uncoloured pattern cell, annotations that do not print, the `Colorants` dictionary of a DeviceN space's attributes (whatever its `Subtype`) for a colorant that is not a component of the space, or `SeparationInfo`; a painted or selected colorant also lists every such reason except `resources`.
 `painted` is what separations print.
 Tints and geometry are not considered: a colorant painted at tint 0, outside the CropBox or wholly clipped away is painted.
-`All` and `None` have the kinds `all` and `none`, Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`, and `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
+`All` and `None` have the kinds `all` and `none`, Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`, a name the page uses as a spot anywhere is `spot` even where an NChannel space's `Process` dictionary also lists it, and `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
 
 ### Text
 
