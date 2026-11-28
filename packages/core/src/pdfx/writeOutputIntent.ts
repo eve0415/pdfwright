@@ -165,6 +165,12 @@ interface Prepared {
   readonly existing: ReadonlyArray<ExistingIntent>;
 }
 
+// ISO 32000-1:2008, 7.9.2.2: a language escape is removed when a text string is read, so Info is measured as it reads back once written.
+const writtenText = (value: string): string => {
+  const written = pdfTextString(value);
+  return written.kind === 'string' ? readTextString(written.bytes).text : value;
+};
+
 const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepared => {
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -176,7 +182,7 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   }
   const condition = registeredPrintingConditions.find(entry => entry.identifier === options.outputConditionIdentifier);
   // ISO 32000-1:2008, 14.11.5, Table 365: Info is required for a condition that is not a recognized standard, and "shall be used for further human-readable identification", so an empty one is refused as an absent one is.
-  if (options.outputConditionIdentifier.length === 0 || (condition === undefined && (options.info === undefined || options.info.length === 0))) {
+  if (options.outputConditionIdentifier.length === 0 || (condition === undefined && (options.info === undefined || writtenText(options.info).length === 0))) {
     throw new ValidationError('an unregistered output condition needs an identifier and Info', 'output-intent-conflict');
   }
   const root = internals.structure.trailer.get(key('Root'));
