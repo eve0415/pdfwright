@@ -48,7 +48,7 @@ export const writePrintPage = (): SavedPdf => {
 
 ## Colorant names and overprint
 
-A colorant name can be supplied as raw PDF name bytes, so its original byte spelling survives the save. `/All` and `/None` require matching `allow` values. Painting zero DeviceCMYK under fill overprint mode 1 raises `ValidationError` with reason `invisible-overprint` unless the caller acknowledges it by passing `acknowledgeInvisibleOverprint: true` to `fill`, `stroke`, `fillAndStroke`, `group` or `image`. A stencil image paints with the current fill colour, so `image` checks it as a fill; an image with its own colour space is not checked.
+A colorant name can be supplied as raw PDF name bytes, so its original byte spelling survives the save. `/All` and `/None` require matching `allow` values. Painting all-zero DeviceCMYK under overprint mode 1 raises `ValidationError` with reason `invisible-overprint` when the overprint flag of that paint is on: `overprintFill` for `fill`, the fill of `fillAndStroke` and a stencil `image`, and `overprintStroke` for `stroke` and the stroke of `fillAndStroke`. `group` checks the paints inside the group against the overprint state where it is placed. Passing `acknowledgeInvisibleOverprint: true` to that call acknowledges the paint. A stencil image paints with the current fill colour, so `image` checks it as a fill; an image with its own colour space is not checked.
 
 ```ts
 import type { PageColorants, SavedPdf } from '@pdfwright/core';
