@@ -493,3 +493,35 @@ describe('an indirect category that the resources of fonts sharing a Type 3 glyp
     expect(sharedCategoryReads(4)).toBe(sharedCategoryReads(2));
   });
 });
+
+/** How often converting `count` Type 3 fonts, which share glyph 6 and ExtGState category 70 and name CS1 as distinct objects holding one CalRGB space, so that the glyph is converted for each, asks category 70 whether a name is taken. */
+const overprintNameChecks = (count: number): number => {
+  const fonts = Array.from({ length: count }, (_, index) => ({
+    number: 100 + index,
+    body: type3(6, `/Resources<</ExtGState 70 0 R/ColorSpace<</CS1 ${String(200 + index)} 0 R>>>>`),
+  }));
+  const document = carrierPdf(`/Resources<</Font<<${fonts.map(({ number }) => `/F${String(number)} ${String(number)} 0 R`).join('')}>>>>`, [
+    NAMED_GLYPH,
+    { number: 70, body: '<</PWOPM0<</OPM 0>>/PWOPM1<</OPM 1>>>>' },
+    ...fonts,
+    ...fonts.map((_, index) => ({ number: 200 + index, body: CAL_RGB })),
+  ]);
+  const category = internalsOf(document)?.objects.deref(pdfReference(70, 0));
+  if (category?.kind !== 'dictionary') {
+    throw new Error('the ExtGState category is missing');
+  }
+  const checks = vi.spyOn(PdfDictionaryEntries.prototype, 'has');
+  try {
+    expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
+    return checks.mock.contexts.filter(context => context === category.entries).length;
+  } finally {
+    checks.mockRestore();
+  }
+};
+
+describe('the overprint state names of a shared Type 3 glyph converted again', () => {
+  // A converted glyph that needs overprint states is refused, so its conversion does not look for names that new states could take.
+  it('are looked for as often for four fonts as for two', () => {
+    expect(overprintNameChecks(4)).toBe(overprintNameChecks(2));
+  });
+});
