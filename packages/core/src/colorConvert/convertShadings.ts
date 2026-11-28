@@ -474,7 +474,7 @@ const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): S
       page,
     });
   }
-  // Carrier content is scanned only when some carrier names a shading, so documents without one do not pay for parsing every glyph. Any carrier's content can paint a carrier another page listed, and a later page can add a font to a carrier an earlier page listed, so the check and the scan cover every page's carriers. A carrier is scanned as part of the first page that lists it.
+  // Carrier content is scanned on its own only when some carrier names a shading, so documents without one do not pay for parsing every glyph, and the patterns and glyphs that content paints with or shows are followed only when a page or carrier names one. Any carrier's content can paint a carrier another page listed, and a later page can add a font to a carrier an earlier page listed, so the check and the scan cover every page's carriers. A carrier is scanned as part of the first page that lists it.
   if (!carriersShaded) {
     return usage;
   }
