@@ -56,20 +56,14 @@ interface GlyphResult {
   readonly resources: Array<PdfDictionaryEntries>;
 }
 
-/** The names a value holds in its arrays and in the values of its dictionaries, and the references it holds there. */
-interface HeldNames {
-  readonly names: Array<Uint8Array>;
-  readonly references: Array<PdfReference>;
-}
-
 interface Scan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
   readonly streams: Map<number, StreamPlan>;
   readonly glyphs: Map<number, GlyphResult>;
-  /** The names each object holds, by `referenceKey`. */
-  readonly heldNames: Map<string, HeldNames>;
+  /** The names each colour space object looks up, by `referenceKey`, as `spaceNames` gives them. */
+  readonly spaceNames: Map<string, ReadonlyArray<Uint8Array> | undefined>;
   readonly annotations: Array<AnnotationPlan>;
 }
 
@@ -113,45 +107,62 @@ const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length 
 const sameValue = (left: PdfDirectObject | undefined, right: PdfDirectObject | undefined): boolean =>
   left === undefined || right === undefined ? left === right : deepEqual(left, right, 'strict');
 
-const holdNames = (value: ContentOperand | PdfObject, held: HeldNames): void => {
+const sameReference = (left: PdfDirectObject | undefined, right: PdfDirectObject | undefined): boolean =>
+  left === right ||
+  (left?.kind === 'reference' && right?.kind === 'reference' && left.objectNumber === right.objectNumber && left.generation === right.generation);
+
+const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
+
+const collectNames = (value: ContentOperand, names: Map<string, Uint8Array>): void => {
   if (value.kind === 'name') {
-    held.names.push(value.bytes);
-  } else if (value.kind === 'reference') {
-    held.references.push(value);
+    names.set(latin1(value.bytes), value.bytes);
   } else if (value.kind === 'array') {
     for (const item of value.items) {
-      holdNames(item, held);
+      collectNames(item, names);
     }
-  } else if (value.kind === 'dictionary' || value.kind === 'stream') {
-    for (const [, item] of (value.kind === 'stream' ? value.dictionary : value.entries).entries()) {
-      holdNames(item, held);
+  } else if (value.kind === 'dictionary') {
+    for (const [, item] of value.entries.entries()) {
+      collectNames(item, names);
     }
   }
 };
 
-const objectNames = (scan: Scan, reference: PdfReference): HeldNames => {
-  const key = referenceKey(reference);
-  const known = scan.heldNames.get(key);
-  if (known !== undefined) {
-    return known;
-  }
-  const held: HeldNames = { names: [], references: [] };
-  const value = scan.internals.objects.deref(reference);
-  if (value !== undefined) {
-    holdNames(value, held);
-  }
-  scan.heldNames.set(key, held);
-  return held;
-};
-
+/** Each name that a glyph's operands and inline image parameters hold, once. */
 const contentNames = (scan: Scan, bytes: Uint8Array): ReadonlyArray<Uint8Array> => {
-  const held: HeldNames = { names: [], references: [] };
+  const names = new Map<string, Uint8Array>();
   for (const operation of readContent(bytes, scan.internals.maxNesting)) {
     for (const operand of [...operation.operands, ...(operation.inlineImage?.parameters ?? [])]) {
-      holdNames(operand, held);
+      collectNames(operand, names);
     }
   }
-  return held.names;
+  return [...names.values()];
+};
+
+/** The names that resolving colour space `value` looks up in the ColorSpace category, following the positions `resolveSourceSpace` reads: the value itself when it is a name, and the base, alternate or underlying space of an Indexed, Separation, DeviceN or Pattern array. Undefined past the resolver's nesting limit. */
+const spaceNames = (scan: Scan, value: PdfObject | undefined, depth: number): ReadonlyArray<Uint8Array> | undefined => {
+  if (depth > 32) {
+    return undefined;
+  }
+  if (value?.kind === 'reference') {
+    const key = referenceKey(value);
+    if (scan.spaceNames.has(key)) {
+      return scan.spaceNames.get(key);
+    }
+    const names = spaceNames(scan, scan.internals.objects.deref(value), depth + 1);
+    scan.spaceNames.set(key, names);
+    return names;
+  }
+  if (value?.kind === 'name') {
+    return [value.bytes];
+  }
+  if (value?.kind !== 'array') {
+    return [];
+  }
+  const family = nameOf(scan.internals.objects.deref(value.items[0]));
+  if (family === 'Indexed' || family === 'I' || family === 'Pattern') {
+    return spaceNames(scan, value.items[1], depth + 1);
+  }
+  return family === 'Separation' || family === 'DeviceN' ? spaceNames(scan, value.items[2], depth + 1) : [];
 };
 
 const categoryOf = (scan: Scan, resources: PdfDictionaryEntries, key: Uint8Array): PdfDictionaryEntries | undefined => {
@@ -159,22 +170,21 @@ const categoryOf = (scan: Scan, resources: PdfDictionaryEntries, key: Uint8Array
   return category?.kind === 'dictionary' ? category.entries : undefined;
 };
 
-/** Whether `left` and `right` hold equal values, compared without following references, for `names` in category `key`, and, when `nested`, for the names those values hold, at any depth of references, which a colour space looks up in the same category. */
+/** Whether `left` and `right` hold equal values, compared without following references, for `names` in category `key`, and, when `nested`, for the names that those values as colour spaces look up in the same category. */
 const resolveAlike = (
   scan: Scan,
   input: { left: PdfDictionaryEntries; right: PdfDictionaryEntries; key: Uint8Array; names: ReadonlyArray<Uint8Array>; nested: boolean },
 ): boolean => {
   const { left, right, key, nested } = input;
-  if (sameValue(left.get(key), right.get(key))) {
+  if (sameReference(left.get(key), right.get(key))) {
     return true;
   }
   const leftCategory = categoryOf(scan, left, key);
   const rightCategory = categoryOf(scan, right, key);
-  const pending: HeldNames = { names: [...input.names], references: [] };
+  const pending = [...input.names];
   const compared = new Set<string>();
-  const followed = new Set<string>();
-  for (let name = pending.names.pop(); name !== undefined; name = pending.names.pop()) {
-    const text = new TextDecoder('latin1').decode(name);
+  for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
+    const text = latin1(name);
     if (compared.has(text)) {
       continue;
     }
@@ -183,22 +193,15 @@ const resolveAlike = (
     if (!sameValue(value, rightCategory?.get(name))) {
       return false;
     }
-    if (!nested || value === undefined) {
+    if (!nested) {
       continue;
     }
-    holdNames(value, pending);
-    for (let reference = pending.references.pop(); reference !== undefined; reference = pending.references.pop()) {
-      if (followed.has(referenceKey(reference))) {
-        continue;
-      }
-      followed.add(referenceKey(reference));
-      const held = objectNames(scan, reference);
-      for (const inner of held.names) {
-        pending.names.push(inner);
-      }
-      for (const inner of held.references) {
-        pending.references.push(inner);
-      }
+    const inner = spaceNames(scan, value, 0);
+    if (inner === undefined) {
+      return false;
+    }
+    for (const innerName of inner) {
+      pending.push(innerName);
     }
   }
   return true;
@@ -483,7 +486,7 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const scan: Scan = { document, internals, options, streams: new Map(), glyphs: new Map(), heldNames: new Map(), annotations: [] };
+  const scan: Scan = { document, internals, options, streams: new Map(), glyphs: new Map(), spaceNames: new Map(), annotations: [] };
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
     if (entry === undefined) {
