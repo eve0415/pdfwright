@@ -84,6 +84,7 @@ const EXT_G_STATE = pdfName('ExtGState').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const DEFAULT_SPACES = ['DefaultRGB', 'DefaultGray', 'DefaultCMYK'].map(name => pdfName(name).bytes);
+const GLYPH_OVERPRINT_NAMES = { off: 'PWOPM0', on: 'PWOPM1' } as const satisfies OverprintNames;
 const CHAR_PROCS = pdfName('CharProcs').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const AP = pdfName('AP').bytes;
@@ -309,7 +310,8 @@ const planStream = (scan: Scan, input: { reference: PdfReference; resources: Pdf
   if (typeof bytes === 'string') {
     throw new ValidationError(`${kind} content cannot be read: ${bytes}`, 'color-operator');
   }
-  const names = chooseOverprintNames(scan.document, effective);
+  // A converted glyph that needs overprint states is refused below, so the names those states would take never reach its content and are not looked for.
+  const names = kind === 'glyph' ? GLYPH_OVERPRINT_NAMES : chooseOverprintNames(scan.document, effective);
   const rewritten = rewriteContentColors(scan.document, bytes, { resources: effective, options: scan.options, overprintNames: names });
   if (rewritten.bytes.length > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError(`converted ${kind} exceeds maxDecodedBytes`);
