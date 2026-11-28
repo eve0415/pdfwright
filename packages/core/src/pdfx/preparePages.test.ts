@@ -1117,7 +1117,7 @@ describe('pdfx page preparation', () => {
       [],
     ],
   ])('reads transparency in %s', (_, resources, content, appearance, dictionary, groups) => {
-    // ISO 32000-1:2008, 12.5.5: "Each appearance stream is a form XObject", so an appearance is read as one whatever its own Subtype says; Do draws an XObject by its Subtype (8.8, Table 95).
+    // ISO 32000-1:2008, 12.5.5: "Each appearance stream is a form XObject", so an appearance is read as one whatever its own Subtype says; "The effect of Do depends on the value of the XObject's Subtype entry" (8.8.1, Table 87).
     const document = single(
       resources,
       streamBody('', content),
