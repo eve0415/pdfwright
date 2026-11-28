@@ -231,7 +231,7 @@ describe('properties', () => {
     value: fc.oneof(
       { depthSize: 'small', maxDepth: 5 },
       fc.constantFrom<PdfDirectObject>({ kind: 'null' }, { kind: 'boolean', value: true }, { kind: 'boolean', value: false }),
-      fc.integer({ min: -2_147_483_647, max: 2_147_483_647 }).map((number): PdfDirectObject => ({ kind: 'integer', value: number })),
+      fc.maxSafeInteger().map((number): PdfDirectObject => ({ kind: 'integer', value: number })),
       real,
       name.map((bytes): PdfDirectObject => ({ kind: 'name', bytes })),
       fc

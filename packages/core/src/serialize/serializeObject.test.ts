@@ -258,7 +258,7 @@ describe('properties', () => {
     object: fc.oneof(
       { depthSize: 'small', withCrossShrink: true },
       fc.boolean().map(value => ({ kind: 'boolean', value }) as const),
-      fc.integer({ min: -2_147_483_647, max: 2_147_483_647 }).map(value => pdfInteger(value)),
+      fc.maxSafeInteger().map(value => ({ kind: 'integer', value }) as const),
       name,
       fc
         .tuple(fc.array(fc.oneof(escaped, fc.integer({ min: 0, max: 255 })), { maxLength: 40 }), fc.constantFrom('literal', 'hex'))
