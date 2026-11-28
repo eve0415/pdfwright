@@ -97,6 +97,30 @@ describe('document comparison: objects that cannot be parsed', () => {
     ]);
     expect(differences).toMatchObject(expected);
   });
+
+  // The page resources are read only for the areas that use them: resources, the fonts they reach, and the forms whose PieceInfo and LastModified are compared.
+  it.each([
+    ['pages', false],
+    ['boxes', false],
+    ['content', false],
+    ['pageAttributes', false],
+    ['documentAttributes', false],
+    ['resources', true],
+    ['fonts', true],
+    ['pieceInfo', true],
+    ['lastModified', true],
+  ] as const)('reads page Resources that cannot be parsed when comparing %s only if that area uses them', (area, reads) => {
+    const bytes = unreadable('/Resources 8 0 R');
+    const { differences } = compareDocuments(loadDocument(bytes), loadDocument(Uint8Array.from(bytes)), { include: [area] });
+    expect(differences.map(difference => (difference.kind === 'undecodable' ? [difference.where, difference.document] : difference.kind))).toStrictEqual(
+      reads
+        ? [
+            [['page', 0, 'Resources'], 'a'],
+            [['page', 0, 'Resources'], 'b'],
+          ]
+        : [],
+    );
+  });
 });
 
 const duplicated = (resources: string): Uint8Array =>
