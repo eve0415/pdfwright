@@ -246,6 +246,25 @@ const alikePages = [
   },
 ] as const;
 
+/** Direct page Resources for font 5, which has none, whose CS1 holds object 30 in an entry colour conversion ignores, beside a colour space of the page's own. */
+const unrelatedEntryPage = (index: number): string =>
+  `/Resources<</ColorSpace<</CS1[/CalRGB<</WhitePoint[0.9505 1 1.089]/Extra 30 0 R>>]/CS${String(index + 2)}/DeviceGray>>/Font<</F 5 0 R>>>>`;
+
+/** How often converting `count` pages of `unrelatedEntryPage` reads object 30. */
+const unrelatedEntryReads = (count: number): number => {
+  const document = pagesPdf(
+    Array.from({ length: count }, (_, index) => unrelatedEntryPage(index)),
+    [NAMED_GLYPH, { number: 5, body: type3(6, '') }, { number: 30, body: '<</Unrelated 2 0 R>>' }],
+  );
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('document internals are missing');
+  }
+  const resolve = vi.spyOn(internals.objects, 'resolve');
+  expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
+  return resolve.mock.calls.filter(([number]) => number === 30).length;
+};
+
 describe('a Type 3 glyph that pages define alike', () => {
   it.each(alikePages)('reads its colour space as often for 6 pages as for 3 when $shape', ({ page, objects }) => {
     const colourSpaceReads = (count: number): number => {
@@ -263,6 +282,10 @@ describe('a Type 3 glyph that pages define alike', () => {
       return resolve.mock.calls.filter(([number]) => number === 20).length;
     };
     expect(colourSpaceReads(6)).toBe(colourSpaceReads(3));
+  });
+
+  it('reads an object that only an entry of its colour space that conversion ignores holds as often for two pages as for one', () => {
+    expect(unrelatedEntryReads(2)).toBe(unrelatedEntryReads(1));
   });
 });
 
