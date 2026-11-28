@@ -1,10 +1,11 @@
 import type { IllustratorDocument, Paint, PathGeometry, PathItem, Subpath } from '../model/illustratorDocument.ts';
 
-import { mm, pdfDate } from '@pdfwright/core';
+import { loadDocument, mm, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from '../native/writeNative.ts';
+import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { artBounds, integerBounds, pathBounds } from './bounds.ts';
 
@@ -341,6 +342,25 @@ describe('native art bounds', () => {
   it('gives a subpath of one repeated point the bounds of its stroke width', () => {
     const point: Subpath = { start: [10, 10], segments: [{ kind: 'line', to: [10, 10] }] };
     expect(artBounds(strokedDocument([point], 10))).toStrictEqual({ minX: 5, minY: 5, maxX: 15, maxY: 15 });
+  });
+
+  // The segment from (60, 60) to (60 + 1e-7, 60) has a direction in the model, but the page writes both ends as 60 60 at five fractional digits, so the page strokes the apex with its miter tip at 60 + 5√2 ≈ 67.07107.
+  // At ten digits the page keeps the segment, whose 45° joins stay below 65, and the native copy, which keeps 60.0000001, bounds it that way at either page precision.
+  it.each([
+    { precision: 'the default five', fractionDigits: undefined, top: 67.071_07 },
+    { precision: 'ten', fractionDigits: 10, top: 65 },
+  ])('bounds the page by the segments it writes at $precision fractional digits', ({ fractionDigits, top }) => {
+    const nearly: Subpath = {
+      start: [10, 10],
+      segments: [
+        { kind: 'line', to: [60, 60] },
+        { kind: 'line', to: [60 + 1e-7, 60] },
+        { kind: 'line', to: [110, 10] },
+      ],
+    };
+    const bytes = writeIllustratorPdf(strokedDocument([nearly], 10), fractionDigits === undefined ? {} : { fractionDigits });
+    expect(loadDocument(bytes).page(0).boxes().ArtBox.rect).toStrictEqual([0, 5, 120, top]);
+    expect(new TextDecoder().decode(writeNative(strokedDocument([nearly], 10)).bytes)).toMatch(/%%BoundingBox: -3 5 123 65\r/u);
   });
 
   it('takes a miter tip from each subpath of a compound path', () => {
