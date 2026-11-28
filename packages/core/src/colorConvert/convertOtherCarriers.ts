@@ -64,6 +64,9 @@ interface Scan {
   readonly glyphs: Map<number, GlyphResult>;
   /** The names each colour space object looks up, by `referenceKey`, as `spaceNames` gives them. */
   readonly spaceNames: Map<string, ReadonlyArray<Uint8Array> | undefined>;
+  /** A number for each distinct `valueText` that comparing resources has read, and the number of each value read, as `valueNumber` gives them. */
+  readonly valueNumbers: Map<string, number>;
+  readonly numberedValues: WeakMap<PdfDirectObject, number>;
   readonly annotations: Array<AnnotationPlan>;
   /** Steps that converting glyphs again has taken, a step for each byte of a glyph converted after its first conversion. */
   reconverted: number;
@@ -209,6 +212,22 @@ const valueText = (value: PdfDirectObject | undefined): string => {
   }
 };
 
+/** Text that two values share exactly when their `valueText` is the same, read once for each value: the document's objects are parsed once and kept, and a value parsed again as part of an object that was dropped from that cache is read again once, which costs no more than parsing it did. */
+const valueNumber = (scan: Scan, value: PdfDirectObject | undefined): string => {
+  if (value === undefined) {
+    return '-';
+  }
+  const known = scan.numberedValues.get(value);
+  if (known !== undefined) {
+    return String(known);
+  }
+  const text = valueText(value);
+  const number = scan.valueNumbers.get(text) ?? scan.valueNumbers.size;
+  scan.valueNumbers.set(text, number);
+  scan.numberedValues.set(value, number);
+  return String(number);
+};
+
 // Converting a glyph reads two categories of its resources: ColorSpace, where the colour spaces its operators and inline images name, the DeviceRGB default, and the names inside those colour spaces resolve, and ExtGState, where the states that gs selects resolve. Its XObject names only name generated image XObjects, which a glyph is refused for. Dictionaries that hold equal values for every such name therefore convert the glyph alike.
 /** Text that two resource dictionaries share exactly when they hold equal values, compared without following references, for every name converting `glyph` reads in them; undefined past the colour space resolver's nesting limit, where no two dictionaries are taken to convert it alike. */
 const resourcesText = (scan: Scan, glyph: Omit<GlyphResult, 'converted'>, resources: PdfDictionaryEntries): string | undefined => {
@@ -223,7 +242,7 @@ const resourcesText = (scan: Scan, glyph: Omit<GlyphResult, 'converted'>, resour
     }
     read.add(key);
     const value = spaces?.get(name);
-    parts.push(`${key}:${valueText(value)}`);
+    parts.push(`${key}:${valueNumber(scan, value)}`);
     const inner = spaceNames(scan, value, 0);
     if (inner === undefined) {
       return undefined;
@@ -235,7 +254,7 @@ const resourcesText = (scan: Scan, glyph: Omit<GlyphResult, 'converted'>, resour
   const states = categoryOf(scan, resources, EXT_G_STATE);
   parts.push('|');
   for (const name of glyph.names) {
-    parts.push(`${hex(name)}:${valueText(states?.get(name))}`);
+    parts.push(`${hex(name)}:${valueNumber(scan, states?.get(name))}`);
   }
   return parts.join(',');
 };
@@ -526,7 +545,18 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const scan: Scan = { document, internals, options, streams: new Map(), glyphs: new Map(), spaceNames: new Map(), annotations: [], reconverted: 0 };
+  const scan: Scan = {
+    document,
+    internals,
+    options,
+    streams: new Map(),
+    glyphs: new Map(),
+    spaceNames: new Map(),
+    valueNumbers: new Map(),
+    numberedValues: new WeakMap(),
+    annotations: [],
+    reconverted: 0,
+  };
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
     if (entry === undefined) {
