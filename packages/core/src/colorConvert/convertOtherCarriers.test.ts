@@ -269,38 +269,43 @@ describe('a Type 3 glyph that pages define alike', () => {
 /** A glyph that names CS1 and graphics state GS1 and paints DeviceRGB, which ISO 32000-1:2008, 8.6.5.6 has DefaultRGB remap. */
 const RESOURCE_GLYPH = { number: 6, body: streamBody('', '1000 0 d0 /GS1 gs /CS1 cs 1 0 0 sc 0 0 5 5 re f 0 0 1 rg 5 5 5 5 re f') };
 
-/** Direct page Resources for font 5, which has none, with `rest` appended. */
-const pageResources = (rest: string): string => `/Resources<</Font<</F 5 0 R>>/ExtGState<</GS1<</RI/Perceptual>>>>/ColorSpace<</CS1/DeviceRGB${rest}>>>>`;
+/** Direct page Resources for font 5, which has none, whose ColorSpace category holds `colorSpaces` and whose GS1 selects `intent`. */
+const pageResources = (colorSpaces: string, intent = '/Perceptual'): string =>
+  `/Resources<</Font<</F 5 0 R>>/ExtGState<</GS1<</RI${intent}>>>>/ColorSpace<<${colorSpaces}>>>>`;
 
-/** Second pages whose Resources convert glyph 6 differently from a first page with `pageResources('')`, each differing from it in one entry the glyph's conversion reads. */
+/** Pairs of pages whose Resources convert glyph 6 differently, each differing in one entry the glyph's conversion reads; object 21 is the name Cal. */
 const differingPages = [
-  { differs: 'the CS1 it names', second: `/Resources<</Font<</F 5 0 R>>/ExtGState<</GS1<</RI/Perceptual>>>>/ColorSpace<</CS1 ${CAL_RGB}>>>>` },
-  { differs: 'a DefaultRGB beside an alike CS1', second: pageResources(`/DefaultRGB ${CAL_RGB}`) },
+  { differs: 'the CS1 it names', first: pageResources('/CS1/DeviceRGB'), second: pageResources(`/CS1 ${CAL_RGB}`) },
+  { differs: 'a DefaultRGB beside an alike CS1', first: pageResources('/CS1/DeviceRGB'), second: pageResources(`/CS1/DeviceRGB/DefaultRGB ${CAL_RGB}`) },
+  { differs: 'the intent of the GS1 it names', first: pageResources('/CS1/DeviceRGB'), second: pageResources('/CS1/DeviceRGB', '/AbsoluteColorimetric') },
   {
-    differs: 'the intent of the GS1 it names',
-    second: '/Resources<</Font<</F 5 0 R>>/ExtGState<</GS1<</RI/AbsoluteColorimetric>>>>/ColorSpace<</CS1/DeviceRGB>>>>',
+    differs: 'the colour space named by the object that CS1 names',
+    first: pageResources('/CS1 21 0 R/Cal/DeviceRGB'),
+    second: pageResources(`/CS1 21 0 R/Cal ${CAL_RGB}`),
   },
 ] as const;
 
+const DIFFERING_OBJECTS = [RESOURCE_GLYPH, { number: 5, body: type3(6, '') }, { number: 21, body: '/Cal' }] as const;
+
 /** The glyph content the pass writes for a one-page document whose page has `page` appended. */
 const singlePageGlyph = (page: string): string => {
-  const document = pagesPdf([page], [RESOURCE_GLYPH, { number: 5, body: type3(6, '') }]);
+  const document = pagesPdf([page], DIFFERING_OBJECTS);
   convertOtherCarriers(document, OPTIONS);
   return streamText(document, 6);
 };
 
 describe('a Type 3 glyph without font Resources that pages define differently', () => {
-  it.each(differingPages)('refuses pages that differ in $differs before writing the glyph', ({ second }) => {
-    expect(singlePageGlyph(pageResources(''))).not.toBe(singlePageGlyph(second));
-    const document = pagesPdf([pageResources(''), second], [RESOURCE_GLYPH, { number: 5, body: type3(6, '') }]);
+  it.each(differingPages)('refuses pages that differ in $differs before writing the glyph', ({ first, second }) => {
+    expect(singlePageGlyph(first)).not.toBe(singlePageGlyph(second));
+    const document = pagesPdf([first, second], DIFFERING_OBJECTS);
     expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-operator' }));
     expect(streamText(document, 6)).toBe('1000 0 d0 /GS1 gs /CS1 cs 1 0 0 sc 0 0 5 5 re f 0 0 1 rg 5 5 5 5 re f');
   });
 
   it('converts the glyph for pages whose Resources differ only in entries it does not name', () => {
     const second = '/Resources<</Font<</F 5 0 R>>/ExtGState<</GS1<</RI/Perceptual>>/GS2<</RI/Saturation>>>>/ColorSpace<</CS1/DeviceRGB/CS2/DeviceGray>>>>';
-    const document = pagesPdf([pageResources(''), second], [RESOURCE_GLYPH, { number: 5, body: type3(6, '') }]);
+    const document = pagesPdf([pageResources('/CS1/DeviceRGB'), second], DIFFERING_OBJECTS);
     expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
-    expect(streamText(document, 6)).toBe(singlePageGlyph(pageResources('')));
+    expect(streamText(document, 6)).toBe(singlePageGlyph(pageResources('/CS1/DeviceRGB')));
   });
 });
