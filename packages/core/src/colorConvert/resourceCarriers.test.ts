@@ -1929,6 +1929,29 @@ const lookupShapes = [
     ],
   },
   {
+    looks: 'an Encoding that the fonts share up for each font',
+    page: (uses: number) =>
+      `/Resources<<${CMYK_SHADING}/Font<<${Array.from({ length: uses }, (_, index) => `/T${String(index)} ${String(20 + index)} 0 R`).join('')}>>>>`,
+    content: (uses: number) => Array.from({ length: uses }, (_, index) => `BT /T${String(index)} 1 Tf (A) Tj ET`).join('\n'),
+    objects: (uses: number) => [
+      { number: 9, body: '<</Differences[65/A]>>' },
+      ...Array.from({ length: uses }, (_, index) => ({
+        number: 20 + index,
+        body: lookupFont(DIRECT_CHAR_PROCS).replace('/Encoding<</Differences[65/A]>>', '/Encoding 9 0 R'),
+      })),
+    ],
+  },
+  {
+    looks: 'the name that an item of the fonts’ Differences arrays refers to up for each font',
+    page: (uses: number) =>
+      `/Resources<<${CMYK_SHADING}/Font<<${Array.from({ length: uses }, (_, index) => `/T${String(index)} ${String(20 + index)} 0 R`).join('')}>>>>`,
+    content: (uses: number) => Array.from({ length: uses }, (_, index) => `BT /T${String(index)} 1 Tf (A) Tj ET`).join('\n'),
+    objects: (uses: number) => [
+      { number: 9, body: '/A' },
+      ...Array.from({ length: uses }, (_, index) => ({ number: 20 + index, body: lookupFont(DIRECT_CHAR_PROCS).replace('[65/A]', '[65 9 0 R]') })),
+    ],
+  },
+  {
     looks: 'a coloured tiling pattern up for each use',
     page: () => `/Resources<<${CMYK_SHADING}/Pattern<</P1 9 0 R>>>>`,
     content: (uses: number) => '/Pattern cs /P1 scn 0 0 1 1 re f\n'.repeat(uses),
