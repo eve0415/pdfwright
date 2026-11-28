@@ -524,6 +524,17 @@ describe('font inventory', () => {
   it.each([
     ['cannot be read', DAMAGED, /Resources.*unexpected/u],
     ['is not a dictionary', { number: 150, body: '[1 2]' }, /Resources.*not a dictionary/u],
+  ])('reports page Resources that %s once, beside the font that the content then cannot find', (_, object: TestObject, reason) => {
+    const result = listFonts(loadDocument(textPdfBytes({ pages: [{ entries: '/Resources 150 0 R', content: 'BT /F1 12 Tf ET' }], objects: [object] })));
+    expect(result.unreadable.map(entry => [entry.page, reason.test(entry.reason), /F1/u.test(entry.reason)])).toStrictEqual([
+      [0, true, false],
+      [0, false, true],
+    ]);
+  });
+
+  it.each([
+    ['cannot be read', DAMAGED, /Resources.*unexpected/u],
+    ['is not a dictionary', { number: 150, body: '[1 2]' }, /Resources.*not a dictionary/u],
   ])('reports page Resources that %s without reading content', (_, object: TestObject, reason) => {
     const result = listFonts(loadDocument(textPdfBytes({ pages: [{ entries: '/Resources 150 0 R' }, {}], objects: [object] })), { shownOn: false });
     expect(result.unreadable.map(entry => [entry.page, reason.test(entry.reason)])).toStrictEqual([[0, true]]);
