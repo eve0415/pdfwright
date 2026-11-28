@@ -139,7 +139,7 @@ describe('reading text strings', () => {
     expect(readTextString(bytes)).toStrictEqual({ text: '山A', encoding: 'utf-16be', languages: ['ja', 'en-US'], replaced: 0 });
   });
 
-  // ISO 32000-2:2020, 7.9.2.2.1: a text string may be PDFDocEncoding, UTF-16BE or UTF-8, and NOTE 4 says the UTF-8 marker "precludes beginning a string using PDFDocEncoding" with the characters ï»¿.
+  // ISO 32000-2:2020, Table 35: a text string is "encoded as either PDFDocEncoding, UTF-16BE, or UTF-8", and 7.9.2.2.1, NOTE 4 says the UTF-8 marker "precludes beginning a string using PDFDocEncoding" with the characters ï»¿.
   it.each([
     ['an ASCII letter', [0x41], { text: 'A', replaced: 0 }],
     ['the marker alone', [], { text: '', replaced: 0 }],
@@ -166,7 +166,7 @@ describe('reading text strings', () => {
     expect(readTextString(Uint8Array.from(bytes))).toStrictEqual({ text, encoding: 'pdfdoc', languages: [], replaced: 0 });
   });
 
-  // ISO 32000-2:2020, 7.9.2.2.2: the escape opens and closes with U+001B, "for strings encoded in UTF-8 the byte value 27", around a 2-byte language code and an optional 2-byte country code.
+  // ISO 32000-2:2020, 7.9.2.2.2 writes U+001B "for strings encoded in UTF-8 the byte value 27"; the codes between two of them are read as in UTF-16BE, a 2-letter language code and an optional 2-letter country code.
   it.each([
     [
       'a language and a country code',
@@ -207,6 +207,7 @@ describe('writing text strings', () => {
   it.each([['\u001B'], ['a\u001Bb'], ['\u001B橡\u001BA'], ['日本\u001B']])('refuses the U+001B in %j', text => {
     expect(() => pdfTextString(text)).toThrow(InvalidArgumentError);
     expect(() => pdfTextString(text)).toThrow(expect.objectContaining({ code: 'invalid-argument', reason: undefined }));
+    expect(() => pdfTextString(text)).toThrow(/U\+001B/u);
   });
 
   it.each([['\u001A'], ['\u001C'], ['˙']])('writes the neighbour %j of U+001B', text => {
