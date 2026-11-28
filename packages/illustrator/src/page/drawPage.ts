@@ -1,9 +1,10 @@
+import type { WrittenNumbers } from '../geometry/bounds.ts';
 import type { Artboard, Coordinate, IllustratorDocument, Item, Paint, PathGeometry, PathItem, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { ImageRegistry } from './imageRegistry.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfPage, PdfRect, Separation } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, add, cmyk, negate, pt, rect } from '@pdfwright/core';
+import { DEFAULT_FRACTION_DIGITS, UnsupportedFeatureError, add, cmyk, formatLength, formatNumber, negate, pt, rect } from '@pdfwright/core';
 
 import { artBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
@@ -26,6 +27,21 @@ const bleedSides = (artboard: Artboard) => {
   const bleed = artboard.bleed ?? 0;
   return typeof bleed === 'number' || 'numerator' in bleed ? { top: bleed, right: bleed, bottom: bleed, left: bleed } : bleed;
 };
+
+const written = (value: Coordinate, fractionDigits: number): number =>
+  Number(typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
+
+// The content operators write every number with the document's fraction digits, so the ArtBox is taken from the numbers a renderer strokes and fills.
+const pageNumbers = (fractionDigits: number): WrittenNumbers => ({
+  point: ([x, y]) => [written(x, fractionDigits), written(y, fractionDigits)],
+  width: width => written(width, fractionDigits),
+  raster: ({ bounds }) => ({
+    x: written(bounds.x, fractionDigits),
+    y: written(bounds.y, fractionDigits),
+    width: written(bounds.width, fractionDigits),
+    height: written(bounds.height, fractionDigits),
+  }),
+});
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -163,8 +179,13 @@ const drawItem = (content: ContentBuilder, item: Item, resources: PageResources)
   }
 };
 
-/** Draws visible paths and clipping groups into a PDF 1.7 CMYK page. */
-export const drawPage = (document: PdfDocument, model: IllustratorDocument, prepared?: PreparedDocument): PdfPage => {
+/** Draws visible paths and clipping groups into a PDF 1.7 CMYK page whose document writes reals with `fractionDigits` fractional digits. */
+export const drawPage = (
+  document: PdfDocument,
+  model: IllustratorDocument,
+  prepared?: PreparedDocument,
+  fractionDigits: number = DEFAULT_FRACTION_DIGITS,
+): PdfPage => {
   if (prepared === undefined) {
     validateDocument(model);
   }
@@ -174,7 +195,7 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
   const mediaWidth = add(add(length(left), width), length(right));
   const mediaHeight = add(add(length(bottom), height), length(top));
   const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
-  const art = prepared?.bounds ?? artBounds(model);
+  const art = artBounds(model, pageNumbers(fractionDigits));
   const x0 = Math.max(0, number(left) + art.minX);
   const y0 = Math.max(0, number(bottom) + art.minY);
   const x1 = Math.min(number(mediaWidth), number(left) + art.maxX);

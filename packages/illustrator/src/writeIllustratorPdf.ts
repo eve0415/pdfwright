@@ -65,7 +65,7 @@ export const writeIllustratorPdf = (model: IllustratorDocument, options: WriteIl
   const prepared = prepareDocument(model);
   const native = writeNative(model, nativeOptions(options), prepared);
   const document = createDocument(documentOptions(model, options));
-  const page = drawPage(document, model, prepared);
+  const page = drawPage(document, model, prepared, options.fractionDigits);
   attachPrivateData(document, page, { native, lastModified: model.lastModified, options: { compression: options.compression ?? 'zstandard' } });
   return document.save().toBytes();
 };
