@@ -98,6 +98,38 @@ const subtypeOf = (internals: DocumentInternals, value: PdfDirectObject | undefi
   }
 };
 
+// A full rewrite parses every object in use, so an object that cannot be parsed stops it. The objects that removed intents reference, directly or through other objects, are walked with a work list, each once, and those that cannot be parsed are listed for removal.
+const unparsedBehind = (internals: DocumentInternals, intents: ReadonlyArray<ExistingIntent>): Array<PdfReference> => {
+  const { objects } = internals;
+  const seen = new Set<number>();
+  const unparsed: Array<PdfReference> = [];
+  const work: Array<PdfObject> = intents.map(intent => pdfDictionary(intent.entries));
+  for (let value = work.pop(); value !== undefined; value = work.pop()) {
+    if (value.kind === 'array') {
+      // Pushed one by one: spreading a large array into push can exceed the engine's argument limit.
+      for (const item of value.items) {
+        work.push(item);
+      }
+    } else if (value.kind === 'dictionary' || value.kind === 'stream') {
+      for (const [, item] of (value.kind === 'stream' ? value.dictionary : value.entries).entries()) {
+        work.push(item);
+      }
+    } else if (value.kind === 'reference' && !seen.has(value.objectNumber) && objects.generationOf(value.objectNumber) === value.generation) {
+      seen.add(value.objectNumber);
+      try {
+        work.push(objects.resolve(value.objectNumber, value.generation));
+      } catch (error: unknown) {
+        if (error instanceof ParseError) {
+          unparsed.push(value);
+        } else if (!(error instanceof PdfwrightError)) {
+          throw error;
+        }
+      }
+    }
+  }
+  return unparsed;
+};
+
 const readExisting = ({ internals, catalog, destination, replacement }: ReadExistingInput): Array<ExistingIntent> => {
   const { objects } = internals;
   const intents = objects.deref(catalog.get(key('OutputIntents')));
@@ -206,6 +238,10 @@ interface PlaceInput {
 
 const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): boolean => {
   const { catalog, root, existing, internals, condition } = prepared;
+  const unparsed = unparsedBehind(
+    internals,
+    existing.filter(intent => !intent.matches),
+  );
   const entries = newEntries({ options, condition, sameGts, profile });
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
@@ -247,10 +283,15 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
       remove(intent.profile);
     }
   }
+  for (const reference of unparsed) {
+    if (!reachable.has(reference.objectNumber)) {
+      remove(reference);
+    }
+  }
   return catalogLowered;
 };
 
-/** Writes a GTS_PDFX output intent (ISO 32000-1:2008, 14.11.5, Table 365) whose DestOutputProfile is the caller's output-class CMYK profile; an existing intent with a different profile throws ValidationError `output-intent-conflict`, and one whose profile cannot be read throws, unless `existing` is `replace`, which removes both, keeping a profile object that other content uses or that is an object stream holding objects in use. */
+/** Writes a GTS_PDFX output intent (ISO 32000-1:2008, 14.11.5, Table 365) whose DestOutputProfile is the caller's output-class CMYK profile; an existing intent with a different profile throws ValidationError `output-intent-conflict`, and one whose profile cannot be read throws, unless `existing` is `replace`, which removes both, keeping a profile object that other content uses or that is an object stream holding objects in use, and also removes each object that the removed intents reach, that cannot be parsed and that nothing else references, so that the document can still be saved. */
 export const writeGtsPdfxOutputIntent = (document: LoadedDocument, options: OutputIntentOptions): OutputIntentChange => {
   const prepared = prepare(document, options);
   const { existing, internals } = prepared;
