@@ -482,17 +482,12 @@ describe('simple font encodings and widths', () => {
       { encoding: '<</BaseEncoding/StandardEncoding>>', flags: 4 },
       { encoding: '/MacRomanEncoding', flags: 4 },
     ].map(({ encoding, flags }) => fontOf(`<</Type/Font/Subtype/Type1/BaseFont/Test/Encoding${encoding}${SIMPLE_WIDTHS}>>`, [descriptorObject(flags)]));
-    expect(
-      fonts.map(font => [
-        font.encoding.kind === 'named' ? font.encoding.name : font.encoding.kind,
-        pick(glyphsOf(font, "'A"), 'glyphName'),
-        warningCodes(font),
-      ]),
-    ).toStrictEqual([
-      ['other', [undefined, undefined], ['font-unreadable']],
-      ['other', ['quoteright', 'A'], ['font-unreadable']],
-      ['differences', [undefined, undefined], ['font-unreadable']],
-      ['MacRomanEncoding', ['quotesingle', 'A'], []],
+    const standard = { kind: 'named', name: 'other', bytes: latin1Bytes('StandardEncoding') };
+    expect(fonts.map(font => [font.encoding, pick(glyphsOf(font, "'A"), 'glyphName'), warningCodes(font)])).toStrictEqual([
+      [standard, [undefined, undefined], ['font-unreadable']],
+      [standard, ['quoteright', 'A'], ['font-unreadable']],
+      [{ kind: 'differences', base: latin1Bytes('StandardEncoding'), differences: 0 }, [undefined, undefined], ['font-unreadable']],
+      [{ kind: 'named', name: 'MacRomanEncoding', bytes: latin1Bytes('MacRomanEncoding') }, ['quotesingle', 'A'], []],
     ]);
   });
 
