@@ -4,6 +4,7 @@ import type { XrefEntry, XrefSection } from './xrefSection.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { ParseError } from '../error/parseError.ts';
 import { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
@@ -152,6 +153,22 @@ describe('object index', () => {
     // An object numbered 5,000 makes the numbering sparse.
     const sparse = ObjectIndex.fromSections([newest, section([...oldest.entries, entry(5000, 'file', [40, 0])])], 4);
     expect([sparse.dense, views(sparse), sparse.get(5000)]).toStrictEqual([false, expected, { type: IN_FILE, location: 44, generation: 0 }]);
+  });
+
+  // ISO 32000-1:2008, 7.5.6: only the most recent copy is accessed, so an index slot, which holds at most 2^32 - 1, refuses an object-stream index beyond it only on the entry that wins.
+  it.each([
+    ['dense', 10],
+    ['sparse', 50_000],
+  ])('keeps an object-stream index of 2^32 - 1, refuses 2^32 on the winning entry and ignores it on a replaced one, %s', (_, high) => {
+    const others = section([entry(high, 'file', [60, 0])]);
+    const highest = ObjectIndex.fromSections([section([entry(2, 'compressed', [9, 4_294_967_295])]), others]);
+    const replaced = ObjectIndex.fromSections([section([entry(2, 'file', [30, 0])]), section([entry(2, 'compressed', [9, 4_294_967_296])]), others]);
+    expect([highest.dense, highest.get(2), replaced.get(2)]).toStrictEqual([
+      high === 10,
+      { type: COMPRESSED, location: 9, generation: 4_294_967_295 },
+      { type: IN_FILE, location: 30, generation: 0 },
+    ]);
+    expect(() => ObjectIndex.fromSections([section([entry(2, 'compressed', [9, 4_294_967_296])]), others])).toThrow(ParseError);
   });
 
   it('switches to sparse numbering above four slots per entry plus 1,024', () => {
