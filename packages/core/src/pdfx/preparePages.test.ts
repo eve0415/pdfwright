@@ -109,7 +109,7 @@ const shownType3 = (procedures: string) =>
 type Nesting = 'form' | 'pattern' | 'Type 3 font';
 
 /** A page whose content reaches the given number of nested forms, tiling patterns or Type 3 glyph procedures, numbered from 10, the deepest of which applies the transparent state in object 5. */
-const nested = (kind: Nesting, levels: number) => {
+const nested = (kind: Nesting, levels: number, options: LoadOptions = {}) => {
   const objects: Array<TestObject> = [{ number: 5, body: '<</ca 0.5>>' }];
   const pattern = '/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1';
   const font = '/Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]';
@@ -141,11 +141,11 @@ const nested = (kind: Nesting, levels: number) => {
     }
   }
   const page = uses(1);
-  return single(`<<${page.resources}>>`, streamBody('', page.operators), objects);
+  return single(`<<${page.resources}>>`, streamBody('', page.operators), objects, '', options);
 };
 
 /** A page with an annotation whose N appearance leads through the given number of indirect subdictionaries, numbered from 10, to a transparency group form. */
-const chained = (levels: number) =>
+const chained = (levels: number, options: LoadOptions = {}) =>
   single(
     '<<>>',
     streamBody('', ''),
@@ -154,6 +154,7 @@ const chained = (levels: number) =>
       { number: 10 + levels, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Group<</S/Transparency>>', '') },
     ],
     '/Annots[<</Type/Annot/Subtype/Stamp/Rect[0 0 1 1]/AP<</N 10 0 R>>>>]',
+    options,
   );
 
 /** A form, numbered from 10, that paints opaquely unless it is the transparency group drawn last. */
@@ -519,6 +520,18 @@ describe('pdfx page preparation', () => {
   ])('stops at %s', (_, resources, content, extra, page) => {
     expect(addedGroups(single(resources, streamBody('', content), extra, page))).toStrictEqual([]);
   });
+
+  it.each<Nesting | 'annotation appearance'>(['form', 'pattern', 'Type 3 font', 'annotation appearance'])(
+    'reads %s levels as deep as a raised maxNesting of 4000 and refuses one more, whatever the size of the call stack',
+    kind => {
+      const options = { maxNesting: 4000 };
+      const document = (levels: number) => (kind === 'annotation appearance' ? chained(levels, options) : nested(kind, levels, options));
+      expect(addedGroups(document(4000))).toStrictEqual([0]);
+      const prepare = () => preparePdfX4Pages(document(4001));
+      expect(prepare).toThrow(ResourceLimitError);
+      expect(prepare).toThrow(/maxNesting \(4000\)/u);
+    },
+  );
 
   it('reads annotation appearance subdictionaries as deep as maxNesting and refuses one more', () => {
     expect(addedGroups(chained(256))).toStrictEqual([0]);
