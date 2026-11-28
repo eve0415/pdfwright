@@ -98,7 +98,7 @@ const subtypeOf = (internals: DocumentInternals, value: PdfDirectObject | undefi
   }
 };
 
-// A full rewrite parses every object in use, so an object that cannot be parsed stops it. The objects that removed intents reference, directly or through other objects, are walked with a work list, each once, and those that cannot be parsed, including within the limits, are listed for removal.
+// A full rewrite parses every object in use, so an object that cannot be parsed stops it. The objects that removed intents reference, directly or through other objects, are walked with a work list, each once, and those that cannot be parsed, or cannot be parsed within the limits, are listed for removal.
 const unparsedBehind = (internals: DocumentInternals, intents: ReadonlyArray<ExistingIntent>): Array<PdfReference> => {
   const { objects } = internals;
   const seen = new Set<number>();
