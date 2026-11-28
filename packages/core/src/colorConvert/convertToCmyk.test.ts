@@ -500,6 +500,33 @@ describe('forms drawn from converted pages', () => {
     expect(forms[0]).not.toBe(forms[1]);
   });
 
+  // ISO 32000-1:2008, 7.7.3.3, Table 30: Contents is a stream or an array of streams, here an indirect array, which the converted page replaces with one stream.
+  it('deletes the streams of an indirect Contents array when the page renames a form copy, keeping one another page uses', () => {
+    const { bytes } = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>' },
+          {
+            number: 3,
+            body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<</CR[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>/XObject<</Fm 5 0 R>>>>/Contents 7 0 R>>',
+          },
+          { number: 4, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>/Contents 9 0 R>>' },
+          { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0.9 0.5 0.1 sc 0 0 10 10 re f') },
+          { number: 7, body: '[8 0 R 9 0 R]' },
+          { number: 8, body: streamBody('', '/CR cs 0.1 0.2 0.3 sc /Fm Do 0.2 0.4 0.6 rg /Fm Do') },
+          { number: 9, body: streamBody('', '0 0 10 10 re n') },
+        ],
+      },
+    ]);
+    const document = loadDocument(bytes);
+    expect(convertToCmyk(document, cmykOptions).forms).toStrictEqual({ forms: 2, clones: 1 });
+    const reloaded = loadDocument(document.save().toBytes());
+    expect([7, 8, 9].map(number => reloaded.get(pdfReference(number, 0)).kind)).toStrictEqual(['null', 'null', 'stream']);
+  });
+
   it('names the second copy of a form apart from an image in an indirect XObject dictionary', () => {
     const document = loadDocument(
       documentBytes(
