@@ -125,7 +125,8 @@ interface Lookup {
   readonly states: PdfDictionaryEntries | undefined;
   readonly xobjects: PdfDictionaryEntries | undefined;
   readonly patterns: PdfDictionaryEntries | undefined;
-  readonly fonts: PdfDictionaryEntries | undefined;
+  /** Resolves the Font subdictionary at the first Tf, so that content that selects no font with Tf does not read it. */
+  readonly fonts: () => PdfDictionaryEntries | undefined;
 }
 
 function* usesOf(bytes: Uint8Array | ReadonlyArray<Uint8Array>, maxNesting: number): Generator<Use> {
@@ -427,11 +428,15 @@ class TransparencyScan {
   }
 
   private lookup(resources: PdfDictionaryEntries): Lookup {
+    let fonts: { readonly entries: PdfDictionaryEntries | undefined } | undefined;
     return {
       states: entriesOf(this.internals, resources.get(key('ExtGState'))),
       xobjects: entriesOf(this.internals, resources.get(key('XObject'))),
       patterns: entriesOf(this.internals, resources.get(key('Pattern'))),
-      fonts: entriesOf(this.internals, resources.get(key('Font'))),
+      fonts: () => {
+        fonts ??= { entries: entriesOf(this.internals, resources.get(key('Font'))) };
+        return fonts.entries;
+      },
     };
   }
 
@@ -451,7 +456,7 @@ class TransparencyScan {
       case 'Do':
         return this.xobject(lookup.xobjects?.get(name));
       case 'Tf':
-        return this.font(lookup.fonts?.get(name));
+        return this.font(lookup.fonts()?.get(name));
     }
   }
 
