@@ -200,6 +200,8 @@ class TransparencyScan {
   private readonly page: PdfDictionaryEntries;
   private readonly stack: Array<Frame> = [];
   private readonly seen = new Set<number>();
+  // Streams that Do skipped, kept apart from the ones read, so that Do looks each up once while an annotation naming one as its appearance still reads it.
+  private readonly skipped = new Set<number>();
   private readonly procedures = new Set<string>();
   // Fonts are remembered apart from forms, patterns and appearances, so that an object a font selection names is still read when Do, scn or an annotation draws it.
   private readonly fontObjects = new Set<string>();
@@ -327,7 +329,7 @@ class TransparencyScan {
 
   // ISO 32000-1:2008, 12.5.5: "Each appearance stream is a form XObject", so an annotation appearance is read as a form whatever its Subtype says, apart from one marked as an image; the effect of Do "depends on the value of the XObject's Subtype entry" (8.8.1, Table 87), so Do draws a stream as a form only when its Subtype is Form.
   private xobject(value: PdfDirectObject | undefined, appearance = false): boolean {
-    if (value?.kind !== 'reference' || this.seen.has(value.objectNumber)) {
+    if (value?.kind !== 'reference' || this.seen.has(value.objectNumber) || (!appearance && this.skipped.has(value.objectNumber))) {
       return false;
     }
     const object = this.internals.objects.deref(value);
@@ -341,8 +343,8 @@ class TransparencyScan {
       this.seen.add(value.objectNumber);
       return object.dictionary.has(key('SMask')) || object.dictionary.has(key('Mask'));
     }
-    // A stream that Do skips is not marked as read, so that an annotation naming it as its appearance still reads it.
     if (subtype !== 'Form' && !appearance) {
+      this.skipped.add(value.objectNumber);
       return false;
     }
     this.seen.add(value.objectNumber);
