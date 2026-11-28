@@ -468,13 +468,19 @@ describe('a value that the resources of fonts sharing a Type 3 glyph hold', () =
   });
 });
 
-/** How often converting `count` Type 3 fonts, which share glyph 6 and Resources dictionary 60, whose ColorSpace category is object 50, reads that category; checking the document reads Resources 60 once however many fonts name it. */
-const sharedCategoryReads = (count: number): number => {
+/** Resources dictionaries 60 that fonts sharing glyph 6 all name, whose ColorSpace category is object 50, beside an ExtGState category stored in one of two ways; checking the document reads Resources 60 once however many fonts name it. */
+const sharedCategories = [
+  { states: 'no ExtGState category', resources: '<</ColorSpace 50 0 R>>' },
+  { states: 'a direct ExtGState category', resources: '<</ColorSpace 50 0 R/ExtGState<</GS9<</LW 1>>>>>>' },
+] as const;
+
+/** How often converting `count` Type 3 fonts that share glyph 6 and Resources 60 as `fixture` gives it reads ColorSpace category 50. */
+const sharedCategoryReads = (fixture: (typeof sharedCategories)[number], count: number): number => {
   const fonts = Array.from({ length: count }, (_, index) => ({ number: 100 + index, body: type3(6, '/Resources 60 0 R') }));
   const document = carrierPdf(`/Resources<</Font<<${fonts.map(({ number }) => `/F${String(number)} ${String(number)} 0 R`).join('')}>>>>`, [
     NAMED_GLYPH,
     { number: 50, body: '<</CS1/DeviceRGB>>' },
-    { number: 60, body: '<</ColorSpace 50 0 R>>' },
+    { number: 60, body: fixture.resources },
     ...fonts,
   ]);
   const internals = internalsOf(document);
@@ -489,8 +495,8 @@ const sharedCategoryReads = (count: number): number => {
 
 describe('an indirect category that the resources of fonts sharing a Type 3 glyph name', () => {
   // An object reads alike wherever it is named, so comparing the fonts' resources reads it once for each glyph, which keeps a category too large for the parsed object cache from being parsed again for each font.
-  it('is read as often for four fonts as for two', () => {
-    expect(sharedCategoryReads(4)).toBe(sharedCategoryReads(2));
+  it.each(sharedCategories)('is read as often for four fonts as for two beside $states', fixture => {
+    expect(sharedCategoryReads(fixture, 4)).toBe(sharedCategoryReads(fixture, 2));
   });
 });
 
