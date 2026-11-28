@@ -177,16 +177,6 @@ describe('NumBlock', () => {
   const pieces = chunks(zstandardWrapped(rawZstandardFrame(content, 0x60)), [100, 100]);
   const blockStreams = (indices: ReadonlyArray<string>): ShapedPdfInput['streams'] =>
     indices.map(index => ({ key: `AIPDFPrivateData${index}`, stored: pieces[Number(index) - 1] ?? new Uint8Array() }));
-  const counted = (): { readonly calls: Array<Uint8Array>; readonly zstandard: (frame: Uint8Array) => Uint8Array } => {
-    const calls: Array<Uint8Array> = [];
-    return {
-      calls,
-      zstandard: frame => {
-        calls.push(frame);
-        return decompress(frame);
-      },
-    };
-  };
 
   it.each([
     { name: 'three blocks', indices: ['1', '2', '3'], numBlock: '3' },
@@ -211,7 +201,11 @@ describe('NumBlock', () => {
     { name: 'a NumBlock of 2^53 − 1 for one block', indices: ['1'], numBlock: '9007199254740991' },
   ])('refuses $name before decoding', ({ indices, numBlock }) => {
     const pdf = illustratorShapedPdf({ streams: blockStreams(indices), privateEntries: `/NumBlock ${numBlock}` });
-    const { calls, zstandard } = counted();
+    const calls: Array<Uint8Array> = [];
+    const zstandard = (frame: Uint8Array): Uint8Array => {
+      calls.push(frame);
+      return decompress(frame);
+    };
     expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
     expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(/NumBlock/u);
     expect(calls).toHaveLength(0);
