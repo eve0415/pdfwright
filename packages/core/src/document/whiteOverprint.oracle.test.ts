@@ -41,7 +41,6 @@ const makeStencilPdf = (mode: 0 | 1): Uint8Array => {
     content.fill('nonzero');
     content.graphicsState({ overprintFill: true, overprintMode: mode });
     content.fillColor(cmyk(0, 0, 0, 0));
-    // @ts-expect-error image takes no PaintOptions yet.
     content.image(stencil, [20, 0, 0, 20, 10, 0], { acknowledgeInvisibleOverprint: mode === 1 });
   });
   return document.save().toBytes();

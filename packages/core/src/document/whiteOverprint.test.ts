@@ -132,14 +132,11 @@ describe('white overprint guard', () => {
         content.image(stencil, [20, 0, 0, 20, 0, 0]);
       }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
       expect(() => {
-        // @ts-expect-error image takes no PaintOptions yet.
         content.image(stencil, [20, 0, 0, 20, 0, 0], {});
       }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
       expect(() => {
-        // @ts-expect-error image takes no PaintOptions yet.
         content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: false });
       }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
-      // @ts-expect-error image takes no PaintOptions yet.
       content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: true });
       expect(() => {
         fillBox(content);
@@ -154,7 +151,6 @@ describe('white overprint guard', () => {
     const stencil = document.image({ width: 1, height: 1, colorSpace: 'ImageMask', bitsPerComponent: 1, samples: Uint8Array.of(0x80) });
     const acknowledged = document.group({ bbox: BOX }, content => {
       content.fillColor(cmyk(0, 0, 0, 0));
-      // @ts-expect-error image takes no PaintOptions yet.
       content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: true });
     });
     const unacknowledged = document.group({ bbox: BOX }, content => {
