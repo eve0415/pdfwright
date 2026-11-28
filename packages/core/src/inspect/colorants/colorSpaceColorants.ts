@@ -222,8 +222,10 @@ class Reader {
       this.colorants.push({ name: name.bytes, kind, component: true, alternate: this.colorantAlternate(colorants, name.bytes) });
     }
     // Table 71, Colorants: "This dictionary may also include additional colorants not used by this colour space."
+    // 8.6.6.5: a definition of a process colorant in the colorants dictionary "shall be ignored if the colorant is also present in the process dictionary".
     for (const [key, value] of colorants?.entries() ?? []) {
-      if (listed.has(latin1(key))) {
+      const text = latin1(key);
+      if (listed.has(text) || process.has(text)) {
         continue;
       }
       const separation = this.deref(value);
