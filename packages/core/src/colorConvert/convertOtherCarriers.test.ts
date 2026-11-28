@@ -10,6 +10,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -286,6 +287,27 @@ describe('a Type 3 glyph that pages define alike', () => {
 
   it('reads an object that only an entry of its colour space that conversion ignores holds as often for two pages as for one', () => {
     expect(unrelatedEntryReads(2)).toBe(unrelatedEntryReads(1));
+  });
+});
+
+/** How many resource dictionary lookups converting `count` pages takes, where page `index` names its CS1 as object 1000 + index and every such object holds the same CalRGB space. */
+const equalSpaceLookups = (count: number): number => {
+  const document = pagesPdf(
+    Array.from({ length: count }, (_, index) => `/Resources<</ColorSpace<</CS1 ${String(1000 + index)} 0 R>>/Font<</F 5 0 R>>>>`),
+    [NAMED_GLYPH, { number: 5, body: type3(6, '') }, ...Array.from({ length: count }, (_, index) => ({ number: 1000 + index, body: CAL_RGB }))],
+  );
+  const lookups = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
+  try {
+    expect(convertOtherCarriers(document, OPTIONS).glyphs).toBe(1);
+    return lookups.mock.calls.length;
+  } finally {
+    lookups.mockRestore();
+  }
+};
+
+describe('a Type 3 glyph whose pages name equal colour spaces through different objects', () => {
+  it('takes at most twice the lookups for twice the pages', () => {
+    expect(equalSpaceLookups(120)).toBeLessThanOrEqual(2 * equalSpaceLookups(60));
   });
 });
 
