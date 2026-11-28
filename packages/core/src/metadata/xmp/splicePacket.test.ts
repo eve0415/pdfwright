@@ -243,6 +243,7 @@ describe('splicing managed properties into an existing packet', () => {
         `<rdf:Description rdf:about="" ${PDF}>x</rdf:Description>`,
       ],
       ['an rdf:ID', `<rdf:Description rdf:ID="d" ${PDF} pdf:Producer="a"/>`, `<rdf:Description rdf:ID="d" ${PDF}/>`],
+      ['an xml:id', `<rdf:Description rdf:about="" xml:id="d" ${PDF} pdf:Producer="a"/>`, `<rdf:Description rdf:about="" xml:id="d" ${PDF}/>`],
       ['an unprefixed attribute other than about', `<rdf:Description id="d" ${PDF} pdf:Producer="a"/>`, `<rdf:Description id="d" ${PDF}/>`],
     ])('stays when it holds %s', (_name, body, left) => {
       expect(spliced(body)).toBe(`${start}${left}${description}\n</rdf:RDF>`);
