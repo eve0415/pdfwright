@@ -29,6 +29,10 @@ const reconstruct = (text: string, maxObjectStreamMembers = 100, maxDecodedBytes
   return { reconstruction: reconstructIndex(new ByteSource(latin1Bytes(text)), context), warnings };
 };
 
+// The object numbers of the streams reported for an Extends cycle, failing on any other warning.
+const cycleWarnings = (text: string): Array<number | string | undefined> =>
+  reconstruct(text).warnings.map(warning => (warning.code === 'objstm-extends-cycle' ? warning.objectNumber : warning.code));
+
 const located = (reconstruction: Reconstruction): Array<Array<number | string>> =>
   [...reconstruction.index.inUse()].map(number => {
     const entry = reconstruction.index.get(number);
@@ -216,17 +220,19 @@ describe('cross-reference reconstruction', () => {
         ],
       },
     ]);
-    expect(reconstruct(pdf.text).warnings.map(warning => warning.code)).toStrictEqual(['objstm-extends-cycle', 'objstm-extends-cycle']);
+    expect(cycleWarnings(pdf.text)).toStrictEqual([4, 5]);
     expect(() => reconstruct(pdf.text, 0)).toThrow(ResourceLimitError);
   });
 
-  // ISO 32000-1:2008, 7.5.7, Table 16, Extends: the links "form a directed acyclic graph".
+  // ISO 32000-1:2008, 7.5.7, Table 16, Extends: the links "form a directed acyclic graph". Only a stream on a cycle is reported, not one whose links lead into it.
   it.each([
-    ['an acyclic chain', '/Extends 5 0 R', '', []],
-    ['a stream that extends itself', '/Extends 4 0 R', '', ['objstm-extends-cycle']],
-    ['a stream that extends one that was never decoded', '/Extends 9 0 R', '', []],
-    ['a second stream that extends itself', '', '/Extends 5 0 R', ['objstm-extends-cycle']],
-  ])('reports Extends cycles as expected for %s', (_, first, second, codes) => {
+    ['an acyclic chain', '/Extends 5 0 R', '', '', []],
+    ['a stream that extends itself', '/Extends 4 0 R', '', '', [4]],
+    ['a stream that extends one that was never decoded', '/Extends 9 0 R', '', '', []],
+    ['a second stream that extends itself', '', '/Extends 5 0 R', '', [5]],
+    ['a stream that leads into one that extends itself', '/Extends 5 0 R', '/Extends 5 0 R', '', [5]],
+    ['a stream that leads into a cycle of two', '/Extends 5 0 R', '/Extends 4 0 R', '/Extends 4 0 R', [4, 5]],
+  ])('reports Extends cycles as expected for %s', (_, first, second, third, numbers) => {
     const pdf = buildPdf([
       {
         xref: 'stream',
@@ -234,10 +240,11 @@ describe('cross-reference reconstruction', () => {
         objectStreams: [
           { number: 4, members: [{ number: 2, body: '1' }], dictionary: first },
           { number: 5, members: [{ number: 3, body: '2' }], dictionary: second },
+          { number: 6, members: [{ number: 7, body: '3' }], dictionary: third },
         ],
       },
     ]);
-    expect(reconstruct(pdf.text).warnings.map(warning => warning.code)).toStrictEqual(codes);
+    expect(cycleWarnings(pdf.text)).toStrictEqual(numbers);
   });
 
   it.each([
