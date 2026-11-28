@@ -1487,3 +1487,54 @@ describe('rendering intents of shadings that a shown Type 3 glyph paints with th
     expect(() => refusedShading(twice)).toThrow(/different rendering intents/u);
   });
 });
+
+/** Coloured tiling pattern 10 paints Sh1 without selecting an intent of its own; `expected` is the intent its parent content stream starts with. */
+const paintedPatterns = [
+  {
+    painter: 'a form that the page paints after Perceptual',
+    page: '/Resources<</XObject<</Fm 9 0 R>>>>',
+    objects: [{ number: 9, body: streamBody(`${FORM}/Resources<</Pattern<</P 10 0 R>>>>`, '/Pattern cs /P scn 0 0 5 5 re f') }],
+    content: '/Perceptual ri /Fm Do',
+    expected: 'perceptual',
+  },
+  {
+    painter: 'a Type 3 glyph that text shows after Perceptual',
+    page: '/Resources<</Font<</F 5 0 R>>>>',
+    objects: [
+      { number: 5, body: `<<${TYPE3}/Resources<</Pattern<</P 10 0 R>>>>>>` },
+      { number: 6, body: streamBody('', '1000 0 d0 /Pattern cs /P scn 0 0 5 5 re f') },
+    ],
+    content: '/Perceptual ri BT /F 12 Tf 10 10 Td (A) Tj ET',
+    expected: 'perceptual',
+  },
+  {
+    painter: 'the page after it selects Perceptual',
+    page: '/Resources<</Pattern<</P 10 0 R>>>>',
+    objects: [],
+    content: '/Perceptual ri /Pattern cs /P scn 0 0 5 5 re f',
+    expected: 'relativeColorimetric',
+  },
+] as const;
+
+const patternFixture = ({ page, objects, content }: (typeof paintedPatterns)[number]) => ({
+  page,
+  objects: [...objects, { number: 10, body: streamBody(`${PATTERN}${OWN_SHADING}`, '/Sh1 sh') }],
+  content,
+  owner: 10,
+  keys: FONT_SHADING,
+});
+
+describe('rendering intents of shadings that a tiling pattern paints with the intent it inherits', () => {
+  // A tiling pattern's content starts in the graphics state that its parent content stream, which paints with the pattern, started in.
+  it.each(paintedPatterns)('samples the shading with the intent that $painter starts with', item => {
+    const fixture = patternFixture(item);
+    expect(shadingSample(fixture, 'perceptual')).not.toStrictEqual(shadingSample(fixture, 'relativeColorimetric'));
+    expect(shadingSample(fixture, 'document')).toStrictEqual(shadingSample(fixture, item.expected));
+  });
+
+  it('refuses the shading when the page paints the form that uses the pattern with two intents', () => {
+    const fixture = { ...patternFixture(paintedPatterns[0]), content: '/Perceptual ri /Fm Do /Saturation ri /Fm Do' };
+    expect(() => refusedShading(fixture)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(() => refusedShading(fixture)).toThrow(/different rendering intents/u);
+  });
+});
