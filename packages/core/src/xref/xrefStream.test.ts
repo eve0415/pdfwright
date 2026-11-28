@@ -11,6 +11,7 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { fieldWidths, indexRuns, streamData } from '../save/xrefWriter.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
+import { COMPRESSED, ObjectIndex } from './objectIndex.ts';
 import { readXrefStream } from './xrefStream.ts';
 
 // The offset a ParseError reports, or a description of the other outcome, so that one equality checks both the class and the offset.
@@ -151,6 +152,8 @@ describe('cross-reference streams', () => {
     // ISO 32000-1:2008, 7.5.8.3: a field holds an unsigned integer; 2^53 has no exact number.
     ['a second field of 2^53', '/Type/XRef/Size 1/W[1 8 1]', Uint8Array.of(1, 0, 0x20, 0, 0, 0, 0, 0, 0, 0)],
     ['an in-use generation of 2^32', '/Type/XRef/Size 1/W[1 1 5]', Uint8Array.of(1, 9, 1, 0, 0, 0, 0)],
+    // The index within an object stream has no bound in Table 18; an index slot holds at most 2^32 - 1.
+    ['an object-stream index of 2^32', '/Type/XRef/Size 1/W[1 1 5]', Uint8Array.of(2, 9, 1, 0, 0, 0, 0)],
   ])('rejects %s at the object header', (_, dictionary, data) => {
     expect(parseErrorOffset(() => read(dictionary, data, 'junk '))).toStrictEqual({ offset: 5 });
   });
@@ -158,10 +161,13 @@ describe('cross-reference streams', () => {
   it('reads fields at the widest width, the exact range and the highest generation', () => {
     const wide = read('/Type/XRef/Size 1/W[1 8 1]', Uint8Array.of(1, 0, 0x1f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0)).section;
     const generation = read('/Type/XRef/Size 1/W[1 1 5]', Uint8Array.of(1, 9, 0, 0xff, 0xff, 0xff, 0xff)).section;
+    const memberIndex = read('/Type/XRef/Size 1/W[1 1 5]', Uint8Array.of(2, 9, 0, 0xff, 0xff, 0xff, 0xff)).section;
     const last = read('/Type/XRef/Size 1/W[1 1 1]/Index[2147483647 1]', Uint8Array.of(1, 9, 0)).section;
-    expect([entries(wide), entries(generation), entries(last)]).toStrictEqual([
+    expect([entries(wide), entries(generation), entries(memberIndex), ObjectIndex.fromSections([memberIndex]).get(0), entries(last)]).toStrictEqual([
       [[0, 'file', 9_007_199_254_740_991, 0]],
       [[0, 'file', 9, 4_294_967_295]],
+      [[0, 'compressed', 9, 4_294_967_295]],
+      { type: COMPRESSED, location: 9, generation: 4_294_967_295 },
       [[2_147_483_647, 'file', 9, 0]],
     ]);
   });
