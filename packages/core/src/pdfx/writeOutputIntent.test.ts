@@ -3,11 +3,12 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { OutputIntentOptions } from './writeOutputIntent.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgb from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import other from '../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
+import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
@@ -420,6 +421,62 @@ describe('gts pdfx output intent', () => {
     expect([result.action, result.removedSubtypes, subtypesOf(document)]).toStrictEqual(['replaced', ['GTS_PDFA1'], ['GTS_PDFX']]);
     expect([document.get(pdfReference(4, 0)).kind, document.get(pdfReference(5, 0)).kind]).toStrictEqual(['null', kept]);
     expect(loadDocument(document.save().toBytes()).catalog().has(pdfName('OutputIntents').bytes)).toBe(true);
+  });
+
+  it.each<[string, string, ReadonlyArray<TestObject>, Array<number>]>([
+    [
+      'a profile whose indirect Filter',
+      '<</S/GTS_PDFA1/DestOutputProfile 5 0 R>>',
+      [
+        { number: 5, body: streamBody('/Filter 6 0 R', 'garbage') },
+        { number: 6, body: '<</Broken (unterminated' },
+      ],
+      [6],
+    ],
+    [
+      'a profile whose DecodeParms lead, through a cycle, to an object that',
+      '<</S/GTS_PDFA1/DestOutputProfile 5 0 R>>',
+      [
+        { number: 5, body: streamBody('/Filter/FlateDecode/DecodeParms 6 0 R', 'garbage') },
+        { number: 6, body: '<</Next 7 0 R>>' },
+        { number: 7, body: '<</Back 6 0 R/Next 8 0 R>>' },
+        { number: 8, body: '<</Broken (unterminated' },
+      ],
+      [8],
+    ],
+    ['an Info entry that', '<</S/GTS_PDFA1/DestOutputProfile 5 0 R/Info 8 0 R>>', [unreadable, { number: 8, body: '<</Broken (unterminated' }], [8]],
+  ])('replaces an intent with %s cannot be parsed, removing that object so that the document saves', (_, intent, objects, unparsed) => {
+    const document = withIntents('[4 0 R]', [{ number: 4, body: intent }, ...objects]);
+    const result = writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', existing: 'replace' });
+    expect([result.action, result.removedSubtypes]).toStrictEqual(['replaced', ['GTS_PDFA1']]);
+    expect(unparsed.map(number => document.get(pdfReference(number, 0)))).toStrictEqual(unparsed.map(() => ({ kind: 'null' })));
+    expect(subtypesOf(loadDocument(document.save().toBytes()))).toStrictEqual(['GTS_PDFX']);
+  });
+
+  it('keeps an object that cannot be parsed while the catalog still references it', () => {
+    const document = withIntents('[4 0 R]/Extra 8 0 R', [
+      { number: 4, body: '<</S/GTS_PDFA1/DestOutputProfile 5 0 R/Info 8 0 R>>' },
+      unreadable,
+      { number: 8, body: '<</Broken (unterminated' },
+    ]);
+    expect(writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', existing: 'replace' }).action).toBe('replaced');
+    expect(() => document.get(pdfReference(8, 0))).toThrow(ParseError);
+  });
+
+  it('reads each object that a replaced intent references once, through a cycle', () => {
+    const document = withIntents('[4 0 R]', [
+      { number: 4, body: '<</S/GTS_PDFA1/DestOutputProfile 5 0 R/Info 6 0 R>>' },
+      unreadable,
+      { number: 6, body: '<</Next 7 0 R>>' },
+      { number: 7, body: '<</Back 6 0 R>>' },
+    ]);
+    const parts = internalsOf(document);
+    if (parts === undefined) {
+      throw new Error('document internals are unavailable');
+    }
+    const resolve = vi.spyOn(parts.objects, 'resolve');
+    expect(writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', existing: 'replace' }).action).toBe('replaced');
+    expect(resolve.mock.calls.filter(([objectNumber]) => objectNumber === 7)).toHaveLength(1);
   });
 
   it('replaces an intent whose profile reference names an object stream, keeping the stream its objects need', () => {
