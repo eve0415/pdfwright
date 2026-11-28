@@ -113,6 +113,8 @@ const GRAY_FRAME = sof({ height: 8, width: 8, components: [[1, 0x11, 0]] });
 const GRAY_SCAN = sos([[1, 0x00]]);
 
 const grayJpeg = (entropy: ReadonlyArray<number>): Uint8Array => jpeg([Q_ONE, DC_ZERO, AC_EOB, GRAY_FRAME, GRAY_SCAN], entropy);
+const ZERO_HEIGHT_FRAME = sof({ height: 0, width: 8, components: [[1, 0x11, 0]] });
+const zeroHeightJpeg = (entropy: ReadonlyArray<number>): Uint8Array => jpeg([Q_ONE, DC_ZERO, AC_EOB, ZERO_HEIGHT_FRAME, GRAY_SCAN], entropy);
 
 // ITU-T T.81 (1992), F.1.2.1.1: a DC difference is its category's code followed by the category's count of magnitude bits, negative values in ones' complement.
 const dcBits = (difference: number): string => {
@@ -404,6 +406,7 @@ describe('jpeg header segments', () => {
     // ITU-T T.81 (1992), B.2.1: a DNL segment immediately follows the first scan and nowhere else.
     ['a DNL segment before the frame', [Q_ONE, DC_ZERO, AC_EOB, segment(0xdc, [0, 8]), GRAY_FRAME, GRAY_SCAN]],
     ['a DNL segment between the frame and the scan', [Q_ONE, DC_ZERO, AC_EOB, GRAY_FRAME, segment(0xdc, [0, 8]), GRAY_SCAN]],
+    ['a DNL segment between a frame of height 0 and its scan', [Q_ONE, DC_ZERO, AC_EOB, ZERO_HEIGHT_FRAME, segment(0xdc, [0, 8]), GRAY_SCAN]],
   ])('refuses %s as invalid', (_, headers) => {
     expect(failure(() => decodeJpeg(jpeg(headers, [0x3f])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
   });
@@ -497,14 +500,21 @@ describe('jpeg header segments', () => {
   });
 
   // ITU-T T.81 (1992), B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment at the end of the first scan, which may also redefine a nonzero Y.
-  it('refuses a frame of height 0 as jpeg-process', () => {
-    const zeroHeight = sof({ height: 0, width: 8, components: [[1, 0x11, 0]] });
-    expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, AC_EOB, zeroHeight, GRAY_SCAN], [0x3f, ...segment(0xdc, [0, 8])])))).toStrictEqual({
-      type: 'unsupported',
-      reason: 'jpeg-process',
-    });
-    // With no scan after the frame, a parser that accepted the frame would report a missing scan instead.
-    expect(failure(() => decodeJpeg(Uint8Array.from([0xff, 0xd8, ...zeroHeight])))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-process' });
+  it('refuses a frame of height 0 whose first scan ends with a DNL segment as jpeg-process', () => {
+    expect(failure(() => decodeJpeg(zeroHeightJpeg([0x3f, ...segment(0xdc, [0, 8])])))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-process' });
+  });
+
+  // ITU-T T.81 (1992), B.2.1 and B.2.5: with Y = 0 the DNL segment is mandatory and immediately follows the first scan.
+  it.each([
+    ['the end of the image', [0x3f]],
+    ['a second scan', [0x3f, ...GRAY_SCAN, 0x3f]],
+  ])('refuses a frame of height 0 whose first scan is followed by %s as invalid', (_, entropy) => {
+    expect(failure(() => decodeJpeg(zeroHeightJpeg(entropy)))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+  });
+
+  it('reports a frame of height 0 with no scan after it as truncated', () => {
+    // The frame header accepts Y = 0, so what is missing is the scan.
+    expect(failure(() => decodeJpeg(Uint8Array.from([0xff, 0xd8, ...ZERO_HEIGHT_FRAME])))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
   });
 
   it('refuses a DNL segment after the entropy data of a frame of height 8 as jpeg-process', () => {
