@@ -909,6 +909,44 @@ describe('luminosity soft masks', () => {
     ]);
   });
 
+  // A group listed under XObject but never drawn with Do only supplies mask values, so it is converted in place, while one that a drawn form draws keeps its page colour and the mask gets a copy.
+  it.each([
+    { name: 'listed in the page resources but never drawn', resources: '/XObject<</Fx 6 0 R>>', content: '', objects: [], copied: false },
+    {
+      name: 'listed by a form the page lists but never draws',
+      resources: '/XObject<</Fm 9 0 R>>',
+      content: '',
+      objects: [{ number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</Fx 6 0 R>>>>', '/Fx Do') }],
+      copied: false,
+    },
+    {
+      name: 'drawn by a form the page draws',
+      resources: '/XObject<</Fm 9 0 R>>',
+      content: ' /Fm Do',
+      objects: [{ number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</Fx 6 0 R>>>>', '/Fx Do') }],
+      copied: true,
+    },
+  ])('converts a luminosity group $name', ({ resources, content, objects, copied }) => {
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: `${maskPage.resources}${resources}`, content: `${maskPage.content}${content}` }],
+        [maskGroup('', '0 1 0 rg 0 0 10 10 re f'), ...objects],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const states = resolved(document, document.page(0).resources().get(pdfName('ExtGState').bytes));
+    const state = states?.kind === 'dictionary' ? resolved(document, states.entries.get(pdfName('GS').bytes)) : undefined;
+    const softMask = state?.kind === 'dictionary' ? resolved(document, state.entries.get(pdfName('SMask').bytes)) : undefined;
+    const group = softMask?.kind === 'dictionary' ? softMask.entries.get(pdfName('G').bytes) : undefined;
+    if (group?.kind !== 'reference') {
+      throw new Error('the soft mask has no group reference');
+    }
+    expect([group.objectNumber !== 6, streamText(document, group.objectNumber)]).toStrictEqual([copied, '0.59 g 0 0 10 10 re f']);
+    expect([streamText(document, 6), maskGroupSpace(document)]).toStrictEqual(
+      copied ? [`${pageCmyk('rg', '0 1 0')}k 0 0 10 10 re f`, pdfName('DeviceCMYK')] : ['0.59 g 0 0 10 10 re f', pdfName('DeviceGray')],
+    );
+  });
+
   it('converts a form the page and the mask both draw into CMYK for the page and gray for the mask', () => {
     const document = loadDocument(
       documentBytes(
