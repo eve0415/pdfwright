@@ -292,13 +292,13 @@ describe('native header bounds from stored numbers', () => {
       topLeft: ['%%BoundingBox: 0 -100 1 -99', '%%HiResBoundingBox: 0 -100 0.9999999999 -99'],
     },
     {
-      // A stroke width of 1e-323 is stored as 0, so the stroke adds nothing to the bounds of the point it strokes.
+      // A stroke width of 4e-11 is stored as 0, so the stroke adds nothing to the bounds of the line it strokes, where the unrounded width would put the integer box one point beyond it on every side.
       case: 'a stroke narrower than the stored precision',
       model: board([
-        { kind: 'path', geometry: { subpaths: [{ start: [0, 0], segments: [{ kind: 'line', to: [0, 0] }] }] }, stroke: { paint: black, width: 1e-323 } },
+        { kind: 'path', geometry: { subpaths: [{ start: [10, 10], segments: [{ kind: 'line', to: [20, 10] }] }] }, stroke: { paint: black, width: 4e-11 } },
       ]),
-      bottomLeft: ['%%BoundingBox: 0 0 0 0', '%%HiResBoundingBox: 0 0 0 0'],
-      topLeft: ['%%BoundingBox: 0 -100 0 -100', '%%HiResBoundingBox: 0 -100 0 -100'],
+      bottomLeft: ['%%BoundingBox: 10 10 20 10', '%%HiResBoundingBox: 10 10 20 10'],
+      topLeft: ['%%BoundingBox: 10 -90 20 -90', '%%HiResBoundingBox: 10 -90 20 -90'],
     },
     {
       // The quadratic is written as a cubic whose controls, two thirds of the way from each end to the quadratic's control, are stored as (0, 22.2122395833) and (0, 25.5026041667); the top of that stored cubic lies at 19.55607943085.
