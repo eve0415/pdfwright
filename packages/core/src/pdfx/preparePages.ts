@@ -38,6 +38,8 @@ const entriesOf = (internals: DocumentInternals, value: PdfDirectObject | undefi
   }
   return resolved?.kind === 'stream' ? resolved.dictionary : undefined;
 };
+// An object number and generation, so that a reference to another generation of an object read before is still read, and refused or read as null, as the loader does (ISO 32000-1:2008, 7.3.10).
+const referenceText = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 const numeric = (value: PdfObject | undefined): number | undefined => {
   if (value?.kind === 'integer') {
     return value.value;
@@ -120,11 +122,11 @@ interface Use {
 
 /** The resource subdictionaries that the operators of a Use look a name up in. */
 interface Lookup {
-  readonly resources: PdfDictionaryEntries;
   readonly states: PdfDictionaryEntries | undefined;
   readonly xobjects: PdfDictionaryEntries | undefined;
   readonly patterns: PdfDictionaryEntries | undefined;
-  readonly fonts: PdfDictionaryEntries | undefined;
+  /** Resolves the Font subdictionary at the first Tf, so that content that selects no font with Tf does not read it. */
+  readonly fonts: () => PdfDictionaryEntries | undefined;
 }
 
 function* usesOf(bytes: Uint8Array | ReadonlyArray<Uint8Array>, maxNesting: number): Generator<Use> {
@@ -142,19 +144,71 @@ function* usesOf(bytes: Uint8Array | ReadonlyArray<Uint8Array>, maxNesting: numb
   }
 }
 
+/** Content being read: a form's, pattern's or glyph procedure's, which counts towards maxNesting, or the page's own, which does not. */
+interface ContentFrame {
+  readonly kind: 'content';
+  readonly uses: Iterator<Use>;
+  readonly lookup: Lookup;
+  // Keeps each distinct name the content selects, in the order it first selects it.
+  readonly record: Map<string, Use> | undefined;
+  readonly nests: boolean;
+  readonly done: (() => void) | undefined;
+}
+
+/** The names that a glyph procedure or a CharProcs dictionary selected when it was read before, looked up again with another font's Resources. */
+interface ReplayFrame {
+  readonly kind: 'replay';
+  readonly uses: Iterator<Use>;
+  readonly lookup: Lookup;
+  readonly nests: true;
+  readonly done: (() => void) | undefined;
+}
+
+/** The walk of a CharProcs dictionary, which collects the names its glyph procedures select. */
+interface CharProcsFrame {
+  readonly kind: 'charProcs';
+  readonly procedures: Iterator<[Uint8Array, PdfDirectObject]>;
+  readonly resources: PdfDictionaryEntries;
+  readonly key: string;
+  readonly uses: Map<string, Use>;
+  complete: boolean;
+  readonly nests: false;
+  readonly done: undefined;
+}
+
+/** The entries of an annotation appearance subdictionary. */
+interface AppearanceFrame {
+  readonly kind: 'appearance';
+  readonly children: Iterator<[Uint8Array, PdfDirectObject]>;
+  readonly nests: true;
+  readonly done: undefined;
+}
+
+type Frame = ContentFrame | ReplayFrame | CharProcsFrame | AppearanceFrame;
+
+const merge = (frame: CharProcsFrame, uses: ReadonlyMap<string, Use>): void => {
+  for (const [text, use] of uses) {
+    if (!frame.uses.has(text)) {
+      frame.uses.set(text, use);
+    }
+  }
+};
+
+// Each form, pattern, glyph procedure or appearance subdictionary is read inside the one that uses it, in a frame on an explicit stack rather than in a nested call, so that a chain of distinct objects is bounded by maxNesting rather than by the call stack. Transparency found in any frame ends the whole scan.
 class TransparencyScan {
   private readonly internals: DocumentInternals;
   private readonly page: PdfDictionaryEntries;
+  private readonly stack: Array<Frame> = [];
   private readonly seen = new Set<number>();
   private readonly procedures = new Set<string>();
   // Fonts are remembered apart from forms, patterns and appearances, so that an object a font selection names is still read when Do, scn or an annotation draws it.
-  private readonly fontObjects = new Set<number>();
+  private readonly fontObjects = new Set<string>();
   private readonly fonts = new Set<PdfDictionaryEntries>();
   private readonly directResources = new Map<string, number>();
   // A glyph procedure is tokenised once per scan, and a CharProcs dictionary is walked once; the names they select are kept, and a font with other Resources looks only those names up.
-  private readonly glyphUses = new Map<number, ReadonlyMap<string, Use>>();
+  private readonly glyphUses = new Map<string, ReadonlyMap<string, Use>>();
   private readonly charProcsUses = new Map<string, ReadonlyArray<Use>>();
-  private readonly reading = new Set<number>();
+  private readonly reading = new Set<string>();
   private steps = 0;
   private depth = 0;
 
@@ -163,7 +217,6 @@ class TransparencyScan {
     this.page = page;
   }
 
-  // Each form, pattern, glyph procedure or appearance subdictionary is read inside the one that uses it, so a chain of distinct objects is bounded by maxNesting rather than by the call stack.
   private enter(): void {
     if (this.depth >= this.internals.maxNesting) {
       throw new ResourceLimitError(`content streams and appearance subdictionaries nest deeper than maxNesting (${String(this.internals.maxNesting)})`);
@@ -181,28 +234,98 @@ class TransparencyScan {
     }
   }
 
-  private nested(bytes: Uint8Array | ReadonlyArray<Uint8Array>, resources: PdfDictionaryEntries, record?: Map<string, Use>): boolean {
-    this.enter();
-    const found = this.operations(bytes, resources, record);
-    this.depth--;
-    return found;
+  private content(
+    bytes: Uint8Array | ReadonlyArray<Uint8Array>,
+    resources: PdfDictionaryEntries,
+    nests: boolean,
+    record?: Map<string, Use>,
+    done?: () => void,
+  ): void {
+    if (nests) {
+      this.enter();
+    }
+    this.stack.push({ kind: 'content', uses: usesOf(bytes, this.internals.maxNesting), lookup: this.lookup(resources), record, nests, done });
   }
 
-  private replay(uses: Iterable<Use>, resources: PdfDictionaryEntries): boolean {
+  // Each name looked up again takes one step, counted before the lookup, so a font that finds transparency at a name is not charged for the names after it.
+  private replay(uses: Iterator<Use>, resources: PdfDictionaryEntries, done?: () => void): void {
     this.enter();
-    const lookup = this.lookup(resources);
-    let found = false;
-    for (const use of uses) {
-      if (this.use(use, lookup)) {
-        found = true;
-        break;
+    this.stack.push({ kind: 'replay', uses, lookup: this.lookup(resources), nests: true, done });
+  }
+
+  /** Reads the frames on the stack until none is left, or until one finds transparency. */
+  private run(): boolean {
+    for (let frame = this.stack.at(-1); frame !== undefined; frame = this.stack.at(-1)) {
+      if (this.advance(frame)) {
+        return true;
       }
     }
-    this.depth--;
-    return found;
+    return false;
   }
 
-  private xobject(value: PdfDirectObject | undefined, inherited: PdfDictionaryEntries): boolean {
+  private end(frame: Frame): void {
+    this.stack.pop();
+    if (frame.nests) {
+      this.depth--;
+    }
+    frame.done?.();
+  }
+
+  /** Takes the next name, CharProcs entry or appearance entry of the frame, or ends the frame when none is left; true when that finds transparency. */
+  private advance(frame: Frame): boolean {
+    switch (frame.kind) {
+      case 'content': {
+        const next = frame.uses.next();
+        if (next.done === true) {
+          this.end(frame);
+          return false;
+        }
+        const use = next.value;
+        if (frame.record !== undefined) {
+          const text = `${use.operator} ${latin1.decode(use.name)}`;
+          if (!frame.record.has(text)) {
+            frame.record.set(text, use);
+          }
+        }
+        return this.use(use, frame.lookup);
+      }
+      case 'replay': {
+        const next = frame.uses.next();
+        if (next.done === true) {
+          this.end(frame);
+          return false;
+        }
+        this.step(1);
+        return this.use(next.value, frame.lookup);
+      }
+      case 'charProcs': {
+        const next = frame.procedures.next();
+        if (next.done === true) {
+          this.end(frame);
+          if (frame.complete) {
+            this.charProcsUses.set(frame.key, [...frame.uses.values()]);
+          }
+          return false;
+        }
+        this.step(1);
+        const [, procedure] = next.value;
+        if (procedure.kind === 'reference') {
+          this.glyph(procedure, frame);
+        }
+        return false;
+      }
+      case 'appearance': {
+        const next = frame.children.next();
+        if (next.done === true) {
+          this.end(frame);
+          return false;
+        }
+        return this.appearance(next.value[1]);
+      }
+    }
+  }
+
+  private xobject(value: PdfDirectObject | undefined): boolean {
     if (value?.kind !== 'reference' || this.seen.has(value.objectNumber)) {
       return false;
     }
@@ -224,15 +347,17 @@ class TransparencyScan {
     if (nameOf(groupSubtype) === 'Transparency') {
       return true;
     }
-    const resources = entriesOf(this.internals, object.dictionary.get(key('Resources'))) ?? inherited;
+    // ISO 32000-1:2008, 7.8.3: a form written without Resources takes its resources from "the resource dictionary of the page on which they are used".
+    const resources = entriesOf(this.internals, object.dictionary.get(key('Resources'))) ?? this.page;
     const bytes = decodedData(this.internals, object);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be read: ${bytes}`, 'unreadable-resource');
     }
-    return this.nested(bytes, resources);
+    this.content(bytes, resources, true);
+    return false;
   }
 
-  private pattern(value: PdfDirectObject | undefined, inherited: PdfDictionaryEntries): boolean {
+  private pattern(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
       if (this.seen.has(value.objectNumber)) {
         return false;
@@ -251,12 +376,14 @@ class TransparencyScan {
     if (pattern.kind !== 'stream') {
       return false;
     }
-    const resources = entriesOf(this.internals, entries.get(key('Resources'))) ?? inherited;
+    // A tiling pattern written without Resources is read with the page's, as a form is, so that what it finds does not depend on which content stream paints it first.
+    const resources = entriesOf(this.internals, entries.get(key('Resources'))) ?? this.page;
     const bytes = decodedData(this.internals, pattern);
     if (typeof bytes === 'string') {
       throw new ValidationError(`pattern content cannot be read: ${bytes}`, 'unreadable-resource');
     }
-    return this.nested(bytes, resources);
+    this.content(bytes, resources, true);
+    return false;
   }
 
   private directScope(value: PdfDirectObject): number {
@@ -273,7 +400,7 @@ class TransparencyScan {
   }
 
   private font(value: PdfDirectObject | undefined): boolean {
-    if (value?.kind === 'reference' && this.fontObjects.has(value.objectNumber)) {
+    if (value?.kind === 'reference' && this.fontObjects.has(referenceText(value))) {
       return false;
     }
     const font = entriesOf(this.internals, value);
@@ -281,9 +408,9 @@ class TransparencyScan {
     if (font === undefined || this.fonts.has(font)) {
       return false;
     }
-    // An object number is remembered only once its reference names a font, so that a reference to another generation, read as null, does not hide the font itself.
+    // A reference is remembered only once it names a font, so that a reference to another generation, read as null, does not hide the font itself.
     if (value?.kind === 'reference') {
-      this.fontObjects.add(value.objectNumber);
+      this.fontObjects.add(referenceText(value));
     }
     this.fonts.add(font);
     if (nameOf(this.internals.objects.deref(font.get(key('Subtype')))) !== 'Type3') {
@@ -318,77 +445,67 @@ class TransparencyScan {
     }
     this.procedures.add(read);
     const known = this.charProcsUses.get(charProcs);
-    if (known !== undefined) {
-      this.step(1 + known.length);
-      return this.replay(known, resources);
-    }
-    const uses = new Map<string, Use>();
-    let complete = true;
-    for (const [, procedure] of procedures.entries()) {
+    if (known === undefined) {
+      this.stack.push({
+        kind: 'charProcs',
+        procedures: procedures.entries(),
+        resources,
+        key: charProcs,
+        uses: new Map(),
+        complete: true,
+        nests: false,
+        done: undefined,
+      });
+    } else {
       this.step(1);
-      if (procedure.kind !== 'reference') {
-        continue;
-      }
-      const glyph = this.glyph(procedure, resources);
-      if (glyph === true) {
-        return true;
-      }
-      if (glyph === undefined) {
-        complete = false;
-        continue;
-      }
-      for (const [text, use] of glyph) {
-        if (!uses.has(text)) {
-          uses.set(text, use);
-        }
-      }
-    }
-    if (complete) {
-      this.charProcsUses.set(charProcs, [...uses.values()]);
+      this.replay(known.values(), resources);
     }
     return false;
   }
 
-  /** Reads one glyph procedure with the given Resources: true when it uses transparency, else the names it selects, or undefined while they are not all known. */
-  private glyph(procedure: PdfReference, resources: PdfDictionaryEntries): true | ReadonlyMap<string, Use> | undefined {
-    const { objectNumber } = procedure;
-    const known = this.glyphUses.get(objectNumber);
+  /** Reads one glyph procedure of a CharProcs walk with the walk's Resources, adding the names it selects to the walk's once they are all known. */
+  private glyph(procedure: PdfReference, walk: CharProcsFrame): void {
+    const glyphKey = referenceText(procedure);
+    const known = this.glyphUses.get(glyphKey);
     if (known !== undefined) {
-      this.step(known.size);
-      return this.replay(known.values(), resources) || known;
+      this.replay(known.values(), walk.resources, () => {
+        merge(walk, known);
+      });
+      return;
     }
     const stream = this.internals.objects.deref(procedure);
     if (stream?.kind !== 'stream') {
-      return new Map();
+      return;
     }
     const bytes = decodedData(this.internals, stream);
     if (typeof bytes === 'string') {
       throw new ValidationError(`glyph procedure cannot be read: ${bytes}`, 'unreadable-resource');
     }
     // A glyph that selects another font sharing it is reached again before its first read ends, while the names it selects are not all known.
-    if (this.reading.has(objectNumber)) {
+    if (this.reading.has(glyphKey)) {
       this.step(bytes.length);
-      return this.nested(bytes, resources) || undefined;
+      this.content(bytes, walk.resources, true, undefined, () => {
+        walk.complete = false;
+      });
+      return;
     }
-    this.reading.add(objectNumber);
+    this.reading.add(glyphKey);
     const uses = new Map<string, Use>();
-    const found = this.nested(bytes, resources, uses);
-    this.reading.delete(objectNumber);
-    if (found) {
-      return true;
-    }
-    this.glyphUses.set(objectNumber, uses);
-    return uses;
+    this.content(bytes, walk.resources, true, uses, () => {
+      this.reading.delete(glyphKey);
+      this.glyphUses.set(glyphKey, uses);
+      merge(walk, uses);
+    });
   }
 
-  private appearance(value: PdfDirectObject | undefined, resources: PdfDictionaryEntries): boolean {
+  private appearance(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
       if (this.seen.has(value.objectNumber)) {
         return false;
       }
       const resolved = this.internals.objects.deref(value);
       if (resolved?.kind === 'stream') {
-        return this.xobject(value, resources);
+        return this.xobject(value);
       }
       this.seen.add(value.objectNumber);
     }
@@ -397,18 +514,11 @@ class TransparencyScan {
       return false;
     }
     this.enter();
-    let found = false;
-    for (const [, child] of object.entries.entries()) {
-      if (this.appearance(child, resources)) {
-        found = true;
-        break;
-      }
-    }
-    this.depth--;
-    return found;
+    this.stack.push({ kind: 'appearance', children: object.entries.entries(), nests: true, done: undefined });
+    return false;
   }
 
-  annotations(value: PdfDirectObject | undefined, resources: PdfDictionaryEntries): boolean {
+  annotations(value: PdfDirectObject | undefined): boolean {
     const annots = this.internals.objects.deref(value);
     if (annots?.kind !== 'array') {
       return false;
@@ -416,7 +526,7 @@ class TransparencyScan {
     for (const item of annots.items) {
       const annotation = entriesOf(this.internals, item);
       const appearances = entriesOf(this.internals, annotation?.get(key('AP')));
-      if (appearances !== undefined && this.appearance(appearances.get(key('N')), resources)) {
+      if (appearances !== undefined && (this.appearance(appearances.get(key('N'))) || this.run())) {
         return true;
       }
     }
@@ -424,19 +534,22 @@ class TransparencyScan {
   }
 
   private lookup(resources: PdfDictionaryEntries): Lookup {
+    let fonts: { readonly entries: PdfDictionaryEntries | undefined } | undefined;
     return {
-      resources,
       states: entriesOf(this.internals, resources.get(key('ExtGState'))),
       xobjects: entriesOf(this.internals, resources.get(key('XObject'))),
       patterns: entriesOf(this.internals, resources.get(key('Pattern'))),
-      fonts: entriesOf(this.internals, resources.get(key('Font'))),
+      fonts: () => {
+        fonts ??= { entries: entriesOf(this.internals, resources.get(key('Font'))) };
+        return fonts.entries;
+      },
     };
   }
 
   private use({ operator, name }: Use, lookup: Lookup): boolean {
     switch (operator) {
       case 'scn':
-        return this.pattern(lookup.patterns?.get(name), lookup.resources);
+        return this.pattern(lookup.patterns?.get(name));
       case 'gs': {
         const state = entriesOf(this.internals, lookup.states?.get(name));
         if (state !== undefined && transparentState(this.internals, state)) {
@@ -447,27 +560,16 @@ class TransparencyScan {
         return selected?.kind === 'array' && this.font(selected.items[0]);
       }
       case 'Do':
-        return this.xobject(lookup.xobjects?.get(name), lookup.resources);
+        return this.xobject(lookup.xobjects?.get(name));
       case 'Tf':
-        return this.font(lookup.fonts?.get(name));
+        return this.font(lookup.fonts()?.get(name));
     }
   }
 
-  // `record` keeps each distinct name the content selects, in the order it first selects it.
-  operations(bytes: Uint8Array | ReadonlyArray<Uint8Array>, resources: PdfDictionaryEntries, record?: Map<string, Use>): boolean {
-    const lookup = this.lookup(resources);
-    for (const use of usesOf(bytes, this.internals.maxNesting)) {
-      if (record !== undefined) {
-        const text = `${use.operator} ${latin1.decode(use.name)}`;
-        if (!record.has(text)) {
-          record.set(text, use);
-        }
-      }
-      if (this.use(use, lookup)) {
-        return true;
-      }
-    }
-    return false;
+  /** Reads the page's content streams and everything they use. */
+  operations(bytes: ReadonlyArray<Uint8Array>, resources: PdfDictionaryEntries): boolean {
+    this.content(bytes, resources, false);
+    return this.run();
   }
 }
 
@@ -492,7 +594,7 @@ const pageUsesTransparency = (document: LoadedDocument, internals: DocumentInter
   }
   const resources = page.resources();
   const scan = new TransparencyScan(internals, resources);
-  return scan.operations(content.streams, resources) || scan.annotations(object.entries.get(key('Annots')), resources);
+  return scan.operations(content.streams, resources) || scan.annotations(object.entries.get(key('Annots')));
 };
 
 const scale = 10 ** DEFAULT_FRACTION_DIGITS;
@@ -524,7 +626,7 @@ const defaultTrim = (boxes: EffectiveBoxes, index: number): readonly [number, nu
   return [left, bottom, right, top];
 };
 
-/** Adds a TrimBox equal to the CropBox, reduced to the MediaBox and to an explicit BleedBox, to each page that sets neither TrimBox nor ArtBox (ISO 32000-1:2008, Table 30), and an isolated DeviceCMYK transparency group (11.4.7; 11.6.6, Table 147) to each page without a Group entry whose content uses transparency. A Type 3 font that the content selects, with Tf or a graphics state Font entry, uses transparency when any of its glyph procedures does, whichever glyphs are shown, and one that cannot be decoded throws ValidationError `unreadable-resource`. A selected font, or its CharProcs, glyph procedure or Resources, that the loader refuses to read, such as a reference to another generation without `generationMismatch: 'null'`, throws the loader's error, as a form, pattern or graphics state does. Forms, patterns, glyph procedures and annotation appearance subdictionaries nested more than the document's maxNesting levels deep throw ResourceLimitError. A glyph procedure is read with the Resources of each font that shows it, and ResourceLimitError is also thrown when that takes a page more than maxDecodedBytes steps: one for each entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends, and one for each name that the glyph procedure of an entry selects when that glyph was read before; one for each later font that reads a walked CharProcs dictionary with other Resources, and one for each resource name that font looks up again; and one for each byte of a glyph procedure read again before its first read ends. */
+/** Adds a TrimBox equal to the CropBox, reduced to the MediaBox and to an explicit BleedBox, to each page that sets neither TrimBox nor ArtBox (ISO 32000-1:2008, Table 30), and an isolated DeviceCMYK transparency group (11.4.7; 11.6.6, Table 147) to each page without a Group entry whose content uses transparency. A Type 3 font that the content selects, with Tf or a graphics state Font entry, uses transparency when any of its glyph procedures does, whichever glyphs are shown, and one that cannot be decoded throws ValidationError `unreadable-resource`. A selected font, or its CharProcs, glyph procedure or Resources, that the loader refuses to read, such as a reference to another generation without `generationMismatch: 'null'`, throws the loader's error, as a form, pattern or graphics state does. Forms, patterns, glyph procedures and annotation appearance subdictionaries nested more than the document's maxNesting levels deep throw ResourceLimitError. A glyph procedure is read with the Resources of each font that shows it, and ResourceLimitError is also thrown when that takes a page more than maxDecodedBytes steps: one for each entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends, and one for each name that the glyph procedure of an entry selects and that is looked up again when that glyph was read before; one for each later font that reads a walked CharProcs dictionary with other Resources, and one for each resource name that font looks up again, up to the first that uses transparency; and one for each byte of a glyph procedure read again before its first read ends. */
 export const preparePdfX4Pages = (document: LoadedDocument, options: PdfX4PageOptions = {}): PdfX4PageChange => {
   const internals = internalsOf(document);
   if (internals === undefined) {

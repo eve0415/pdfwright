@@ -109,7 +109,7 @@ const shownType3 = (procedures: string) =>
 type Nesting = 'form' | 'pattern' | 'Type 3 font';
 
 /** A page whose content reaches the given number of nested forms, tiling patterns or Type 3 glyph procedures, numbered from 10, the deepest of which applies the transparent state in object 5. */
-const nested = (kind: Nesting, levels: number) => {
+const nested = (kind: Nesting, levels: number, options: LoadOptions = {}) => {
   const objects: Array<TestObject> = [{ number: 5, body: '<</ca 0.5>>' }];
   const pattern = '/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1';
   const font = '/Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]';
@@ -141,11 +141,11 @@ const nested = (kind: Nesting, levels: number) => {
     }
   }
   const page = uses(1);
-  return single(`<<${page.resources}>>`, streamBody('', page.operators), objects);
+  return single(`<<${page.resources}>>`, streamBody('', page.operators), objects, '', options);
 };
 
 /** A page with an annotation whose N appearance leads through the given number of indirect subdictionaries, numbered from 10, to a transparency group form. */
-const chained = (levels: number) =>
+const chained = (levels: number, options: LoadOptions = {}) =>
   single(
     '<<>>',
     streamBody('', ''),
@@ -154,6 +154,7 @@ const chained = (levels: number) =>
       { number: 10 + levels, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Group<</S/Transparency>>', '') },
     ],
     '/Annots[<</Type/Annot/Subtype/Stamp/Rect[0 0 1 1]/AP<</N 10 0 R>>>>]',
+    options,
   );
 
 /** A form, numbered from 10, that paints opaquely unless it is the transparency group drawn last. */
@@ -163,15 +164,22 @@ const siblingForm = (index: number, count: number): TestObject => ({
 });
 
 /**
- * `fonts` Type 3 fonts, objects 10 on, share `glyphs` glyph procedures, objects 100 on, the last of which applies `names` graphics states; each font names its states opaque, except that the last font names the last state transparent.
+ * `fonts` Type 3 fonts, objects 10 on, share `glyphs` glyph procedures, objects 100 on, the last of which applies `names` graphics states; each font names its states opaque, except that the last font names state `transparent`, by default the last, transparent.
  * With `shared` CharProcs the fonts list the glyphs in CharProcs object 5, and with `own` each font lists them in its own CharProcs object, 50 on.
  * The scan takes one step for each entry of a CharProcs dictionary each time it walks it, which for `shared` is only the first time, one for each later font that reads the walked `shared` dictionary with other Resources, and one for each name a later font looks up again.
- * So for `shared` it finds the transparent state at step glyphs + (fonts - 1) * (1 + names), and for `own` with one glyph at the same step, since each later font walks its own one-entry dictionary.
+ * So for `shared` it finds the transparent state at step glyphs + (fonts - 1) * (1 + names), and for `own` with one glyph at the same step, since each later font walks its own one-entry dictionary. A font that finds the transparent state looks no further name up.
  */
-const sharedGlyphs = (fonts: number, glyphs: number, names: number, maxDecodedBytes: number, charProcs: 'shared' | 'own' = 'shared') => {
+const sharedGlyphs = (
+  fonts: number,
+  glyphs: number,
+  names: number,
+  maxDecodedBytes: number,
+  charProcs: 'shared' | 'own' = 'shared',
+  transparent = names - 1,
+) => {
   const states = Array.from({ length: names }, (_, index) => `/G${String(index)}`);
   const fontObjects = Array.from({ length: fonts }, (_, font) => {
-    const ext = states.map((name, index) => `${name} ${font === fonts - 1 && index === names - 1 ? '7' : '9'} 0 R`).join('');
+    const ext = states.map((name, index) => `${name} ${font === fonts - 1 && index === transparent ? '7' : '9'} 0 R`).join('');
     return {
       number: 10 + font,
       body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs ${charProcs === 'shared' ? '5' : String(50 + font)} 0 R/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]/Resources<</ExtGState<<${ext}/X${String(font)} 9 0 R>>>>>>`,
@@ -208,6 +216,13 @@ const fontChain = (fonts: number) =>
       number: 11 + index,
       body: type3Font('5 0 R', index === fonts - 1 ? '<</ExtGState<</GS 7 0 R>>>>' : `<</Font<</N ${String(12 + index)} 0 R>>>>`),
     })),
+  ]);
+
+/** A page with the given content whose Font resource dictionary reference, 8 1 R, names another generation, and whose GS is transparent. */
+const otherGenerationFonts = (content: string) =>
+  single('<</Font 8 1 R/ExtGState<</GS 7 0 R>>>>', streamBody('', content), [
+    { number: 7, body: '<</ca 0.5>>' },
+    { number: 8, body: '<</T 5 0 R>>' },
   ]);
 
 const grow = ([left, bottom, right, top]: readonly [number, number, number, number], [dl, db, dr, dt]: readonly [number, number, number, number]) =>
@@ -347,11 +362,39 @@ describe('pdfx page preparation', () => {
     ['a form whose own resources set ca 0.5', '/Resources<</ExtGState<</GS2 7 0 R>>>>', '/GS2 gs', [0]],
     ['a form without resources that uses the page ExtGState', '', '/GS1 gs', [0]],
   ])('reads %s drawn by the page', (_, dictionary, content, groups) => {
-    // ISO 32000-1:2008, 7.8.3: a form without Resources uses the resources of the content stream that draws it.
+    // ISO 32000-1:2008, 7.8.3: a form without Resources uses the resources of the page on which it is used.
     const document = single('<</XObject<</X1 5 0 R>>/ExtGState<</GS1 6 0 R>>>>', streamBody('', '/X1 Do'), [
       { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]${dictionary}`, content) },
       { number: 6, body: '<</ca 0.5>>' },
       { number: 7, body: '<</ca 0.5>>' },
+    ]);
+    expect(addedGroups(document)).toStrictEqual(groups);
+  });
+
+  it.each<[string, 'form' | 'pattern', string, number, number, Array<number>]>([
+    ['a form that a glyph draws before the page does', 'form', 'BT /F 1 Tf ET DRAW', 7, 9, [0]],
+    ['a form that the page draws before a glyph does', 'form', 'DRAW BT /F 1 Tf ET', 7, 9, [0]],
+    ['a form that only a glyph draws', 'form', 'BT /F 1 Tf ET', 9, 7, []],
+    ['a form that only another form draws, under a transparent page GS', 'form', '/Y Do', 7, 9, [0]],
+    ['a form that only another form draws, under an opaque page GS', 'form', '/Y Do', 9, 7, []],
+    ['a tiling pattern that a glyph paints before the page does', 'pattern', 'BT /F 1 Tf ET DRAW', 7, 9, [0]],
+    ['a tiling pattern that only a glyph paints', 'pattern', 'BT /F 1 Tf ET', 9, 7, []],
+    ['a tiling pattern that only a form paints', 'pattern', '/Y Do', 9, 7, []],
+  ])('reads a stream without Resources of its own with the page resources: %s', (_, kind, content, pageState, drawerState, groups) => {
+    // Object 20 has no Resources and applies GS. The page names GS for object pageState; Type 3 font 10, whose glyph draws 20, and form 21 name it for drawerState. Object 7 is transparent and 9 opaque.
+    const category = kind === 'form' ? 'XObject' : 'Pattern';
+    const draw = kind === 'form' ? '/X Do' : '/Pattern cs /X scn 0 0 1 1 re f';
+    const dictionary =
+      kind === 'form' ? '/Type/XObject/Subtype/Form/BBox[0 0 1 1]' : '/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1';
+    const drawer = `<</${category}<</X 20 0 R>>/ExtGState<</GS ${String(drawerState)} 0 R>>>>`;
+    const pageObjects = kind === 'form' ? '/XObject<</X 20 0 R/Y 21 0 R>>' : '/Pattern<</X 20 0 R>>/XObject<</Y 21 0 R>>';
+    const document = single(`<<${pageObjects}/Font<</F 10 0 R>>/ExtGState<</GS ${String(pageState)} 0 R>>>>`, streamBody('', content.replace('DRAW', draw)), [
+      { number: 6, body: streamBody('', `0 0 d0 ${draw}`) },
+      { number: 7, body: '<</ca 0.5>>' },
+      { number: 9, body: '<</ca 1>>' },
+      { number: 10, body: type3Font('<</a 6 0 R>>', drawer) },
+      { number: 20, body: streamBody(dictionary, '/GS gs 0 0 1 1 re f') },
+      { number: 21, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources${drawer}`, draw) },
     ]);
     expect(addedGroups(document)).toStrictEqual(groups);
   });
@@ -484,6 +527,18 @@ describe('pdfx page preparation', () => {
   ])('stops at %s', (_, resources, content, extra, page) => {
     expect(addedGroups(single(resources, streamBody('', content), extra, page))).toStrictEqual([]);
   });
+
+  it.each<Nesting | 'annotation appearance'>(['form', 'pattern', 'Type 3 font', 'annotation appearance'])(
+    'reads %s levels as deep as a raised maxNesting of 4000 and refuses one more, whatever the size of the call stack',
+    kind => {
+      const options = { maxNesting: 4000 };
+      const document = (levels: number) => (kind === 'annotation appearance' ? chained(levels, options) : nested(kind, levels, options));
+      expect(addedGroups(document(4000))).toStrictEqual([0]);
+      const prepare = () => preparePdfX4Pages(document(4001));
+      expect(prepare).toThrow(ResourceLimitError);
+      expect(prepare).toThrow(/maxNesting \(4000\)/u);
+    },
+  );
 
   it('reads annotation appearance subdictionaries as deep as maxNesting and refuses one more', () => {
     expect(addedGroups(chained(256))).toStrictEqual([0]);
@@ -628,6 +683,21 @@ describe('pdfx page preparation', () => {
     (_, fonts, glyphs, names, steps, charProcs) => {
       expect(addedGroups(sharedGlyphs(fonts, glyphs, names, steps, charProcs))).toStrictEqual([0]);
       const prepare = () => preparePdfX4Pages(sharedGlyphs(fonts, glyphs, names, steps - 1, charProcs));
+      expect(prepare).toThrow(ResourceLimitError);
+      expect(prepare).toThrow(new RegExp(`glyph procedures .*maxDecodedBytes \\(${String(steps - 1)}\\)`, 'u'));
+    },
+  );
+
+  it.each<[string, number, 'shared' | 'own', number]>([
+    // A CharProcs walk takes one step per glyph, and the second font one more, then one per name until the transparent one. The glyph counts keep each step count above the 249 bytes of the glyph that applies the states, so that a limit one step lower still decodes it.
+    ['a CharProcs dictionary that another font walked', 248, 'shared', 250],
+    ['a glyph procedure that another font read', 125, 'own', 251],
+  ])(
+    'counts only the names that a font looks up again until it finds a transparent one, reading %s, for as many steps as maxDecodedBytes and refuses one more',
+    (_, glyphs, charProcs, steps) => {
+      // The second of two fonts names the first of 30 states transparent, so it looks one name up again.
+      expect(addedGroups(sharedGlyphs(2, glyphs, 30, steps, charProcs, 0))).toStrictEqual([0]);
+      const prepare = () => preparePdfX4Pages(sharedGlyphs(2, glyphs, 30, steps - 1, charProcs, 0));
       expect(prepare).toThrow(ResourceLimitError);
       expect(prepare).toThrow(new RegExp(`glyph procedures .*maxDecodedBytes \\(${String(steps - 1)}\\)`, 'u'));
     },
@@ -784,6 +854,45 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(document)).toStrictEqual([0]);
   });
 
+  it.each<[string, string]>([
+    ['A, then B', 'BT /A 1 Tf /B 1 Tf ET'],
+    ['B, then A', 'BT /B 1 Tf /A 1 Tf ET'],
+  ])('reads a glyph procedure reference to another generation as the loader does after reading the glyph, selecting %s', (_, content) => {
+    // A lists glyph 6 0 R under an opaque GS, and B lists 6 1 R under a transparent one.
+    const glyphs = (options: LoadOptions) =>
+      single(
+        `<</Font<</A ${type3Font('<</a 6 0 R>>', '<</ExtGState<</GS 9 0 R>>>>')}/B ${type3Font('<</a 6 1 R>>', '<</ExtGState<</GS 7 0 R>>>>')}>>>>`,
+        streamBody('', content),
+        [
+          { number: 6, body: streamBody('', '0 0 d0 /GS gs 0 0 1 1 re f') },
+          { number: 7, body: '<</ca 0.5>>' },
+          { number: 9, body: '<</ca 1>>' },
+        ],
+        '',
+        options,
+      );
+    const prepare = () => preparePdfX4Pages(glyphs({}));
+    expect(prepare).toThrow(GenerationMismatchError);
+    expect(prepare).toThrow(/reference 6 1 R/u);
+    expect(addedGroups(glyphs({ generationMismatch: 'null' }))).toStrictEqual([]);
+  });
+
+  it.each<[string, string]>([
+    ['A, then B', 'BT /A 1 Tf /B 1 Tf ET'],
+    ['B, then A', 'BT /B 1 Tf /A 1 Tf ET'],
+  ])('refuses a font reference to another generation after reading the font, selecting %s', (_, content) => {
+    const prepare = () =>
+      preparePdfX4Pages(
+        single('<</Font<</A 5 0 R/B 5 1 R>>/ExtGState<</GS 9 0 R>>>>', streamBody('', content), [
+          { number: 5, body: shownType3('<</a 6 0 R>>') },
+          { number: 6, body: streamBody('', '0 0 d0 /GS gs 0 0 1 1 re f') },
+          { number: 9, body: '<</ca 1>>' },
+        ]),
+      );
+    expect(prepare).toThrow(GenerationMismatchError);
+    expect(prepare).toThrow(/reference 5 1 R/u);
+  });
+
   it('reads a glyph procedure once for two direct Type 3 fonts whose direct CharProcs and Resources have the same entries', () => {
     const font = type3Font('<</a 6 0 R>>', '<</ExtGState<</GS 9 0 R>>>>');
     const document = single(`<</Font<</A ${font}/B ${font}>>>>`, streamBody('', 'BT /A 12 Tf (a) Tj /B 12 Tf (a) Tj ET'), [
@@ -879,6 +988,13 @@ describe('pdfx page preparation', () => {
     expect(prepare).toThrow(GenerationMismatchError);
     expect(prepare).toThrow(new RegExp(`reference ${reference}`, 'u'));
     expect(addedGroups(single(resources, streamBody('', content), objects, '', { generationMismatch: 'null' }))).toStrictEqual([]);
+  });
+
+  it('reads a Font resource dictionary that names another generation only when Tf selects a font from it', () => {
+    expect(addedGroups(otherGenerationFonts('/GS gs 0 0 1 1 re f'))).toStrictEqual([0]);
+    const prepare = () => preparePdfX4Pages(otherGenerationFonts('BT /T 12 Tf ET /GS gs 0 0 1 1 re f'));
+    expect(prepare).toThrow(GenerationMismatchError);
+    expect(prepare).toThrow(/reference 8 1 R/u);
   });
 
   it('reads a shared glyph procedure with the Resources of a font after another font whose Resources reference names another generation of them', () => {
