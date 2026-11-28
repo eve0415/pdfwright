@@ -30,9 +30,11 @@ const union = (left: Bounds | undefined, right: Bounds): Bounds =>
         maxY: Math.max(left.maxY, right.maxY),
       };
 
+// A cubic Bézier curve lies within the convex hull of its control points, so the value is clamped to their range, which rounding near a double root at an end could otherwise leave.
 const cubic = ([p0, p1, p2, p3]: readonly [number, number, number, number], t: number): number => {
   const reverse = 1 - t;
-  return reverse ** 3 * p0 + 3 * reverse ** 2 * t * p1 + 3 * reverse * t ** 2 * p2 + t ** 3 * p3;
+  const value = reverse ** 3 * p0 + 3 * reverse ** 2 * t * p1 + 3 * reverse * t ** 2 * p2 + t ** 3 * p3;
+  return Math.min(Math.max(p0, p1, p2, p3), Math.max(Math.min(p0, p1, p2, p3), value));
 };
 
 // Solves the derivative 3a t² + 2b t + c = 0 in the form that never subtracts nearly equal terms: q = −(b + sgn(b) √(b² − 3ac)), with roots q / 3a and c / q.
