@@ -89,8 +89,8 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-// A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`.
-const useKey = (scope: string, name: Uint8Array): string => `${scope} ${new TextDecoder('latin1').decode(name)}`;
+// A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`. Scopes and names can both contain spaces, so the name is written in hexadecimal, which has none, and the key's last space separates the two.
+const useKey = (scope: string, name: Uint8Array): string => `${scope} ${[...name].map(byte => byte.toString(16).padStart(2, '0')).join('')}`;
 
 const rememberIntent = <Key>(values: Map<Key, RenderingIntent>, key: Key, intent: RenderingIntent): void => {
   const previous = values.get(key);
