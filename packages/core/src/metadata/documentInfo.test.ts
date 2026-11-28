@@ -242,6 +242,28 @@ describe('properties', () => {
   // U+001B is left out because in UTF-16BE it opens a language escape (ISO 32000-1:2008, 7.9.2.2), which the writer does not escape.
   const text = fc.string({ unit: 'binary', maxLength: 64 }).filter(value => !value.includes('\u001B'));
 
+  // The platform's UTF-8 decoder follows the same WHATWG algorithm, so it replaces the same subsequences; bytes 27 are left out because they may open a language escape.
+  it('decodes any UTF-8 bytes without the byte 27 as the platform decoder does', () => {
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    // The bytes at the edges of each lead and continuation range, so that the boundaries are met often.
+    const edges = fc.constantFrom(0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xed, 0xef, 0xf0, 0xf4, 0xf5, 0xff);
+    const byte = fc.oneof(edges, fc.integer({ min: 0, max: 255 }).filter(value => value !== 0x1b));
+    fc.assert(
+      fc.property(fc.array(byte, { maxLength: 24 }), bytes => {
+        const read = readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes));
+        expect([read.text, read.encoding, read.languages]).toStrictEqual([decoder.decode(Uint8Array.from(bytes)), 'utf-8', []]);
+      }),
+    );
+  });
+
+  it('decodes the UTF-8 of any text without U+001B to that text with nothing replaced', () => {
+    fc.assert(
+      fc.property(text, value => {
+        expect(readTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...new TextEncoder().encode(value)))).toStrictEqual({ text: value, encoding: 'utf-8', languages: [], replaced: 0 });
+      }),
+    );
+  });
+
   it('reads back every string of Unicode scalar values the writer produces', () => {
     fc.assert(
       fc.property(text, value => {
