@@ -308,6 +308,31 @@ describe('gts pdfx output intent', () => {
     expect([textOf(intentOf(document), 'Info'), entries?.status]).toStrictEqual([text, 'passed']);
   });
 
+  it.each<[string, string | undefined, string]>([
+    ['an empty Info', '', ''],
+    ['no Info', undefined, 'FOGRA39'],
+  ])('writes %s for a registered identifier after a language escape, which the checker accepts', (_, info, text) => {
+    // ISO 32000-1:2008, 7.9.2.2: the language escape is removed when the identifier is read, so it reads as the registered FOGRA39.
+    const document = loadDocument(base().bytes);
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: '\u001B敮\u001BFOGRA39', ...(info === undefined ? {} : { info }) });
+    const entries = checkPdfX4(document).findings.find(finding => finding.rule === 'X4-OI-ENTRIES');
+    expect([
+      textOf(intentOf(document), 'OutputConditionIdentifier'),
+      textOf(intentOf(document), 'Info'),
+      textOf(intentOf(document), 'RegistryName'),
+      entries?.status,
+    ]).toStrictEqual(['FOGRA39', text, 'http://www.color.org', 'passed']);
+  });
+
+  it('refuses an empty Info for an unregistered identifier after a language escape', () => {
+    const { bytes } = base();
+    const document = loadDocument(bytes);
+    const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: '\u001B敮\u001BCustom', info: '' });
+    expect(write).toThrow(ValidationError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'output-intent-conflict' }));
+    expect(document.save().toBytes()).toStrictEqual(bytes);
+  });
+
   it('refuses an empty identifier even with Info', () => {
     const document = loadDocument(base().bytes);
     const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: '', info: 'x' });
