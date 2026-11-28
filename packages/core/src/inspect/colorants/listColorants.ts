@@ -118,6 +118,8 @@ const PROCESS_NAMES = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
 interface Use {
   readonly name: Uint8Array;
   kind: ColorantKind;
+  /** The kind was taken from the name alone, as for a SeparationInfo device colorant, so the kind a colour space gives replaces it. */
+  guessed: boolean;
   readonly painted: Set<PaintedBy>;
   readonly selected: Set<SelectedBy>;
   readonly declared: Set<DeclaredOnlyReason>;
@@ -264,15 +266,16 @@ class PageScan {
     return colorants;
   }
 
-  // ISO 32000-1:2008, Table 72: the names of process components "may be arbitrary", so a name is process only in the NChannel spaces whose Process dictionary lists it; a spot use anywhere on the page makes it spot, whatever the order the uses are met in.
-  private use(name: Uint8Array, kind: ColorantKind): Use {
+  // ISO 32000-1:2008, Table 72: the names of process components "may be arbitrary", so a name is process only in the NChannel spaces whose Process dictionary lists it; a spot use in any colour space on the page makes it spot, whatever the order the uses are met in.
+  private use(name: Uint8Array, kind: ColorantKind, guessed = false): Use {
     const key = hex(name);
     let use = this.uses.get(key);
     if (use === undefined) {
-      use = { name, kind, painted: new Set(), selected: new Set(), declared: new Set(), alternates: new Map(), chosen: false, inResources: false };
+      use = { name, kind, guessed, painted: new Set(), selected: new Set(), declared: new Set(), alternates: new Map(), chosen: false, inResources: false };
       this.uses.set(key, use);
-    } else if (kind === 'spot' && use.kind === 'process') {
-      use.kind = 'spot';
+    } else if (!guessed && (use.guessed || (kind === 'spot' && use.kind === 'process'))) {
+      use.kind = kind;
+      use.guessed = false;
     }
     return use;
   }
@@ -411,7 +414,7 @@ class PageScan {
     }
   }
 
-  // 14.11.4, Table 364: DeviceColorant is "The name of the device colorant to be used in rendering this separation", a name or a string; ColorSpace "An array defining a Separation or DeviceN colour space".
+  // 14.11.4, Table 364: DeviceColorant is "The name of the device colorant to be used in rendering this separation", a name or a string; ColorSpace "An array defining a Separation or DeviceN colour space". The name gives no kind, so the kind guessed from it gives way to that of any colour space naming the colorant.
   separationInfo(page: PdfDictionaryEntries | undefined): void {
     const { objects } = this.document;
     const info = dictionaryOf(objects.deref(page?.get(SEPARATION_INFO)));
@@ -427,7 +430,7 @@ class PageScan {
       } else if (text === 'None') {
         kind = 'none';
       }
-      this.use(colorant.bytes, kind).declared.add('separation-info');
+      this.use(colorant.bytes, kind, true).declared.add('separation-info');
     }
     this.each(objects.deref(info.get(COLOR_SPACE)), use => {
       use.declared.add('separation-info');
