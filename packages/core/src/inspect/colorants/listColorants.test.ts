@@ -338,6 +338,15 @@ describe('declared colorants', () => {
   });
 });
 
+// An NChannel space whose Process dictionary names its first component R, beside a spot Gold.
+const NCHANNEL = `[/DeviceN[/R/Gold]/DeviceRGB ${TINT}<</Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</Gold ${separation('Gold')}>>>>]`;
+
+// The kinds the first page lists for the name R.
+const kindsOfR = (content: string, spaces: string, entries = ''): Array<string> | undefined =>
+  pagesOf([{ content, resources: `/ColorSpace<<${spaces}>>`, entries }])[0]
+    ?.colorants.filter(use => latin1Text(use.name) === 'R')
+    .map(use => use.kind);
+
 describe('colorant names and kinds', () => {
   it('reports All, None and process separations with their kinds, and keeps escaped names as bytes', () => {
     const resources = `/ColorSpace<</A ${separation('All')}/N ${separation('None')}/C ${separation('Cyan')}/J ${separation('#E7#89#B9')}>>`;
@@ -360,6 +369,26 @@ describe('colorant names and kinds', () => {
     const resources = `/ColorSpace<</A ${separation('GoldX')}/B ${separation('#E7')}/C ${separation('Gold')}>>`;
     const [page] = pagesOf([{ content: '/A cs /B cs /C cs', resources }]);
     expect(page?.colorants.map(use => [...use.name])).toStrictEqual([[...latin1Bytes('Gold')], [...latin1Bytes('GoldX')], [0xe7]]);
+  });
+
+  it.each([
+    ['the Separation selected first', '/S cs /N cs', `/S ${separation('R')}/N ${NCHANNEL}`, ''],
+    ['the NChannel space selected first', '/N cs /S cs', `/S ${separation('R')}/N ${NCHANNEL}`, ''],
+    ['neither selected, the Separation named first in the resources', '', `/S ${separation('R')}/N ${NCHANNEL}`, ''],
+    ['neither selected, the NChannel space named first in the resources', '', `/N ${NCHANNEL}/S ${separation('R')}`, ''],
+    ['the NChannel space painted and the Separation only in the resources', '/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}/S ${separation('R')}`, ''],
+    [
+      'the NChannel space painted and R the device colorant of SeparationInfo',
+      '/N cs 1 1 scn 0 0 1 1 re f',
+      `/N ${NCHANNEL}`,
+      '/SeparationInfo<</Pages[3 0 R]/DeviceColorant/R>>',
+    ],
+  ])('gives a name used as a spot and as a process component the kind spot: %s', (_, content, spaces, entries) => {
+    expect(kindsOfR(content, spaces, entries)).toStrictEqual(['spot']);
+  });
+
+  it('gives a process component the kind process when no space uses its name as a spot', () => {
+    expect(kindsOfR('/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`)).toStrictEqual(['process']);
   });
 });
 
