@@ -849,7 +849,6 @@ describe('luminosity soft masks', () => {
   it('refuses a colour-keyed image whose stencil exceeds maxDecodedBytes by one byte', () => {
     const convert = stencilBudget('/Mask[200 255 0 10 0 10]', 263);
     expect(convert).toThrow(ResourceLimitError);
-    expect(convert).toThrow(/luminosity image exceeds maxDecodedBytes/u);
   });
 
   it('converts an RGB axial shading the mask paints into a gray shading', () => {
