@@ -1691,12 +1691,12 @@ describe('scans of a form that content paints in many states', () => {
 const padded = (content: string, length: number): string => `${content}\n%${'x'.repeat(length - content.length - 2)}`;
 
 const READ_LENGTH = 200;
-const PADDED_FORM = { number: 9, body: streamBody(FORM, padded('0 0 1 1 re f', READ_LENGTH)) };
+const paddedForm = (resources: string): TestObject => ({ number: 9, body: streamBody(`${FORM}${resources}`, padded('0 0 1 1 re f', READ_LENGTH)) });
 const CMYK_SHADING =
   '/Shading<</Sh1<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>>>>>>';
 
-/** Converts, with the document intent and `maxDecodedBytes`, pages that each paint form 9, whose content is READ_LENGTH bytes long, with `content`. */
-const convertRereads = (pages: number, content: string, maxDecodedBytes: number): ShadingConversionReport =>
+/** Converts, with the document intent and `maxDecodedBytes`, pages that each paint form 9, whose content is READ_LENGTH bytes long and whose own resources are `resources`, with `content`. */
+const convertRereads = (pages: number, content: string, maxDecodedBytes: number, resources = '/Resources<<>>'): ShadingConversionReport =>
   convertShadings(
     loadDocument(
       buildPdf([
@@ -1715,7 +1715,7 @@ const convertRereads = (pages: number, content: string, maxDecodedBytes: number)
               },
               { number: 21 + 2 * index, body: streamBody('', content) },
             ]).flat(),
-            PADDED_FORM,
+            paddedForm(resources),
           ],
           trailer: '/Root 1 0 R',
         },
@@ -1782,6 +1782,13 @@ describe('the limit on reading content again for shading scans', () => {
 
   it('converts a form that eight pages paint with one intent when maxDecodedBytes is the form’s length', () => {
     expect(convertRereads(8, '/Fm Do', READ_LENGTH).shadings).toBe(0);
+  });
+
+  // A form without Resources names the resources of the page that paints it, so it is scanned once for each page.
+  it('converts and refuses a form without Resources that eight pages paint at the limit and one step past it', () => {
+    expect(convertRereads(8, '/Fm Do', 7 * READ_LENGTH, '').shadings).toBe(0);
+    expect(() => convertRereads(8, '/Fm Do', 7 * READ_LENGTH - 1, '')).toThrow(ResourceLimitError);
+    expect(() => convertRereads(8, '/Fm Do', 7 * READ_LENGTH - 1, '')).toThrow(rereadLimit(7 * READ_LENGTH - 1));
   });
 
   it('converts and refuses a glyph that three fonts with Resources of their own share at the limit and one step past it', () => {
