@@ -59,7 +59,8 @@ export interface MetricFormat<T> {
 
 /**
  * Reads the groups of a W or W2 array (ISO 32000-1:2008, 9.7.4.3): `c [m1 m2 …]`, consecutive CIDs from c each taking `size` numbers, or `cfirst clast m`, one metric of `size` numbers for a range.
- * Malformed groups end the reading; the groups before them are kept.
+ * The clause says nothing of malformed groups, which are read as follows. In a `c [ … ]` group, a value that is not a number ends that group: the metrics before it are kept, the rest of its array is dropped, and reading goes on with the next group. Numbers left over after the last complete metric of such an array are dropped.
+ * A starting CID that is not a non-negative integer, or a `cfirst clast m` range that is not well formed, ends the whole reading; the groups before it are kept.
  */
 export const cidMetrics = <T>(source: FontSource, value: PdfDirectObject | undefined, { size, make }: MetricFormat<T>): MappingTable<CidMetric<T>> => {
   const array = source.objects.deref(value);
