@@ -16,6 +16,7 @@ import { Lexer } from '../parse/lexer.ts';
 import { parseAnnotated } from '../parse/parseObject.ts';
 import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
 import { FREE } from '../xref/objectIndex.ts';
+import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { PdfEmitter, emittedChunks } from './emitter.ts';
 import { mergeSerialize } from './mergeSerialize.ts';
@@ -268,6 +269,13 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const appendStart = emitter.offset;
   const written = writeObjects(emitter, input, warn);
   const entries = [...written.entries, ...freeEntries(store, written.freed)].toSorted((left, right) => left.objectNumber - right.objectNumber);
+  // New objects, and a cross-reference stream, are numbered above every number the source uses; one past the largest number a reference holds would get an entry no reader accepts.
+  const highest = structure.lastSectionKind === 'stream' ? input.size : (entries.at(-1)?.objectNumber ?? 0);
+  if (highest > MAX_OBJECT_NUMBER) {
+    throw new InvalidArgumentError(
+      `the update would write object ${String(highest)}, above ${String(MAX_OBJECT_NUMBER)}, the largest object number a reference holds`,
+    );
+  }
   const request = { appendStart, previousSection: newest.offset, entries, warn };
   const xrefOffset = structure.lastSectionKind === 'stream' ? writeStreamSection(emitter, input, request) : writeClassicSection(emitter, input, request);
   // 7.5.5: the file ends with startxref, the offset of the last cross-reference section, and %%EOF.
