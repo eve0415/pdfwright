@@ -362,6 +362,8 @@ const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void =>
     const resources = own?.kind === 'dictionary' ? own.entries : page.resources;
     const scope = own?.kind === 'dictionary' ? font.carrier : page.scope;
     const startUnknown = stream.startUnknown && use.inherited;
+    // A scan of the page's own content and one of content shared by pages read the same page resources, but only the second can stand for other pages, so they are keyed apart.
+    const namesOtherPages = own?.kind !== 'dictionary' && stream.resourceScope !== page.scope;
     const names = glyphNamesOf(stream, font);
     for (let code = 0; code < 256; code++) {
       const name = ((use.codes[code >> 3] ?? 0) & (1 << (code % 8))) === 0 ? undefined : names[code];
@@ -369,7 +371,7 @@ const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void =>
       if (glyph?.kind !== 'reference') {
         continue;
       }
-      const key = [referenceKey(glyph), 'glyph', font.identity, scope, use.entry.intent, String(startUnknown)].join(' ');
+      const key = [referenceKey(glyph), 'glyph', font.identity, scope, use.entry.intent, String(startUnknown), String(namesOtherPages)].join(' ');
       const data = usage.scanned.has(key) ? undefined : glyphContent(usage, internals, glyph);
       usage.scanned.add(key);
       if (data === undefined) {
@@ -385,7 +387,7 @@ const queueGlyphs = (stream: UsageStream, uses: ReadonlyArray<TextUse>): void =>
         holder: own?.kind === 'dictionary' ? font.carrier : page.holder,
         fontHolder: font.holder,
         page,
-        namesOtherPages: own?.kind !== 'dictionary' && stream.resourceScope !== page.scope,
+        namesOtherPages,
       });
     }
   }
