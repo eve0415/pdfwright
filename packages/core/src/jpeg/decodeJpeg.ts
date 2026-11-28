@@ -228,7 +228,7 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
   if (count !== 1 && count !== 3) {
     return unsupported('jpeg-sampling');
   }
-  if (height === 0 || width === 0 || end - start !== 6 + count * 3) {
+  if (width === 0 || end - start !== 6 + count * 3) {
     return invalid(start, 'frame geometry is invalid');
   }
   const components: Array<Component> = [];
@@ -239,6 +239,10 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
       return invalid(position, 'duplicate component identifier');
     }
     components.push(component);
+  }
+  // ITU-T T.81 (1992), B.2.2: Y = 0 means the number of lines is defined by a DNL segment at the end of the first scan.
+  if (height === 0) {
+    return unsupported('jpeg-process');
   }
   const maxHorizontal = Math.max(...components.map(component => component.horizontal));
   const maxVertical = Math.max(...components.map(component => component.vertical));
@@ -395,6 +399,10 @@ const scanEnd = (data: Uint8Array, start: number): number => {
     }
     if (marker === 0xda) {
       return unsupported('jpeg-multi-scan');
+    }
+    // ITU-T T.81 (1992), B.2.5: a DNL segment at the end of the first scan defines or redefines the number of lines.
+    if (marker === 0xdc) {
+      return unsupported('jpeg-process');
     }
     return invalid(position, 'unexpected marker after entropy data');
   }
@@ -755,7 +763,7 @@ const checkFrameMarker = (marker: number): void => {
 
 /**
  * Reads a baseline or extended sequential 8-bit Huffman JPEG with one interleaved scan (ITU-T T.81 (1992), B.2 and Annex F), grey or three-component, and returns its headers with a row decoder.
- * Progressive, lossless, arithmetic-coded, 12-bit, four-component and multi-scan files throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
+ * Progressive, lossless, arithmetic-coded, 12-bit, four-component and multi-scan files, and files whose number of lines a DNL segment defines, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): DecodedJpeg => {
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {

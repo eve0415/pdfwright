@@ -1,6 +1,6 @@
 import { PdfwrightError } from './pdfwrightError.ts';
 
-/** Typed reasons for unsupported ICC, compressed image, JPEG process, PNG chunk, and DeviceN or NChannel behaviour; `jpeg-*` reasons follow ITU-T T.81:1992, Annex B process markers, and `png-critical-chunk` is an unknown critical chunk under PNG Third Edition, 5.4. */
+/** Typed reasons for unsupported ICC, compressed image, JPEG process, PNG chunk, and DeviceN or NChannel behaviour; `jpeg-*` reasons follow ITU-T T.81:1992, Annex B process markers, with `jpeg-process` also covering a number of lines defined by a DNL segment (B.2.5), and `png-critical-chunk` is an unknown critical chunk under PNG Third Edition, 5.4. */
 export type UnsupportedFeatureReason =
   | 'png-critical-chunk'
   | 'icc-version-5'
