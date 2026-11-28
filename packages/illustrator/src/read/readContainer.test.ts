@@ -210,6 +210,14 @@ describe('NumBlock', () => {
     expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(/NumBlock/u);
     expect(calls).toHaveLength(0);
   });
+
+  it('refuses a miscounted block before reading a block it cannot read', () => {
+    // Reading block 3 would raise UnsupportedFeatureError for its filter, so a ParseError shows the count was checked first.
+    const streams = [...blockStreams(['1']), { key: 'AIPDFPrivateData3', stored: pieces[2] ?? new Uint8Array(), filter: 'LZWDecode' }];
+    const pdf = illustratorShapedPdf({ streams, privateEntries: '/NumBlock 3' });
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(/NumBlock/u);
+  });
 });
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
