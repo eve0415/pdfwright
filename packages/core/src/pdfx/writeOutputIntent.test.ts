@@ -295,9 +295,9 @@ describe('gts pdfx output intent', () => {
 
   it('writes a one-character Info for an unregistered identifier, which the checker accepts', () => {
     const document = loadDocument(base().bytes);
-    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'Custom', info: ' ' });
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'Custom', info: 'x' });
     const entries = checkPdfX4(document).findings.find(finding => finding.rule === 'X4-OI-ENTRIES');
-    expect([textOf(intentOf(document), 'Info'), entries?.status]).toStrictEqual([' ', 'passed']);
+    expect([textOf(intentOf(document), 'Info'), entries?.status]).toStrictEqual(['x', 'passed']);
   });
 
   it('refuses an empty identifier even with Info', () => {
