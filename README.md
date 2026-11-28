@@ -103,7 +103,7 @@ export const writeColorants = (): ColorantExample => {
 
 ## Page-piece data
 
-A page-piece entry carries a caller-supplied LastModified date and opaque private data. Editing the page box leaves that application data intact.
+A page-piece entry carries a caller-supplied LastModified date and opaque private data. Editing the page box leaves that application data intact. An application name is given as a string, written as UTF-8, or as raw name bytes, and two names with the same bytes, such as `'App'` and `new TextEncoder().encode('App')`, raise `InvalidArgumentError`.
 
 ```ts
 import type { SavedPdf } from '@pdfwright/core';
