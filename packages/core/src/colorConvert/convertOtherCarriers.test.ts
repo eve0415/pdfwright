@@ -1,4 +1,5 @@
 import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
+import type { PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -425,16 +426,29 @@ describe('the limit on converting a shared Type 3 glyph again', () => {
 
 const STATE_GLYPH = { number: 6, body: streamBody('', '1000 0 d0 /GS1 gs 1 0 0 rg 0 0 5 5 re f') };
 
-/** How often converting `count` Type 3 fonts, which share glyph 6 and whose own Resources all name ColorSpace category 50, reads the entries of the dictionary that category holds under GS1, a name the glyph uses only for a graphics state. */
-const sharedValueReads = (count: number): number => {
-  const fonts = Array.from({ length: count }, (_, index) => ({ number: 100 + index, body: type3(6, '/Resources<</ColorSpace 50 0 R>>') }));
+/** Ways for fonts to share the dictionary that a ColorSpace category holds under GS1, a name glyph 6 uses only for a graphics state, with the path to that dictionary from object 50. */
+const sharedValues = [
+  { shape: 'name one indirect ColorSpace category', resources: '/Resources<</ColorSpace 50 0 R>>', holder: '<</GS1<</A 1/B 2/C 3>>>>', path: ['GS1'] },
+  {
+    shape: 'name one indirect Resources dictionary with a direct ColorSpace category',
+    resources: '/Resources 50 0 R',
+    holder: '<</ColorSpace<</GS1<</A 1/B 2/C 3>>>>>>',
+    path: ['ColorSpace', 'GS1'],
+  },
+] as const;
+
+/** How often converting `count` Type 3 fonts that share glyph 6 and whose Resources share a dictionary as `fixture` describes reads the entries of that dictionary. */
+const sharedValueReads = (fixture: (typeof sharedValues)[number], count: number): number => {
+  const fonts = Array.from({ length: count }, (_, index) => ({ number: 100 + index, body: type3(6, fixture.resources) }));
   const document = carrierPdf(`/Resources<</Font<<${fonts.map(({ number }) => `/F${String(number)} ${String(number)} 0 R`).join('')}>>>>`, [
     STATE_GLYPH,
-    { number: 50, body: '<</GS1<</A 1/B 2/C 3>>>>' },
+    { number: 50, body: fixture.holder },
     ...fonts,
   ]);
-  const category = internalsOf(document)?.objects.deref(pdfReference(50, 0));
-  const value = category?.kind === 'dictionary' ? category.entries.get(pdfName('GS1').bytes) : undefined;
+  const value = fixture.path.reduce<PdfObject | undefined>(
+    (object, key) => (object?.kind === 'dictionary' ? internalsOf(document)?.objects.deref(object.entries.get(pdfName(key).bytes)) : undefined),
+    internalsOf(document)?.objects.deref(pdfReference(50, 0)),
+  );
   if (value?.kind !== 'dictionary') {
     throw new Error('the GS1 dictionary is missing');
   }
@@ -449,7 +463,7 @@ const sharedValueReads = (count: number): number => {
 
 describe('a value that the resources of fonts sharing a Type 3 glyph hold', () => {
   // Comparing the fonts' resources reads each value once, so a large value that many fonts share costs its size once rather than once for each font.
-  it('is read as often for four fonts as for two', () => {
-    expect(sharedValueReads(4)).toBe(sharedValueReads(2));
+  it.each(sharedValues)('is read as often for four fonts as for two when the fonts $shape', fixture => {
+    expect(sharedValueReads(fixture, 4)).toBe(sharedValueReads(fixture, 2));
   });
 });
