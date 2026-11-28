@@ -172,6 +172,6 @@ In Illustrator 30.8.2, package output opened as editable layers with the artboar
 - RGB documents, text, gradients, open paths, and custom stroke caps, joins and dashes are outside `IllustratorDocument`. TypeScript rejects these fields in document literals; `UnsupportedFeatureError` rejects extra fields if they reach runtime.
 - Page colorant names default to UTF-8. Illustrator on a Japanese system writes Shift_JIS bytes for some names; pass `SpotColor.nameBytes` to choose the bytes on the visible page. Native names remain UTF-8.
 - Group and clipping-group nesting is limited to 128 levels; deeper artwork raises `ValidationError` when written, and deeper native data raises `ResourceLimitError` when read.
-- The default Zstandard encoder uses raw literals and predefined FSE sequence tables. On two inspected 30.8.2 native payloads, its frames measured about 1.1 and 1.3 times the size of Illustrator's frames. A caller-supplied compressor's frame header is normalized; compressed payload corruption is not detected by this package.
+- The default Zstandard encoder uses raw literals and predefined FSE sequence tables. On two inspected 30.8.2 native payloads, its frames measured about 1.1 and 1.3 times the size of Illustrator's frames. A caller-supplied compressor must return a `Uint8Array`, and any other value raises `InvalidArgumentError`; its frame header is normalized, and compressed payload corruption is not detected by this package.
 
 Licensed under MIT OR Apache-2.0.
