@@ -1643,17 +1643,17 @@ describe('Type 3 glyphs that name the resources of the page on which they are us
 
 const SCAN_FONTS = '/Font<</A 5 0 R/B 5 0 R/C 7 0 R/D 8 0 R>>';
 
-/** Form 9 sets colour space CS1, indirect object 30, which only a scan of the form reads; fonts 5 and 7 are Type 3 fonts, and font 8 is not. */
+/** Form 9 sets colour space CS1, indirect object 300, which only a scan of the form reads; fonts 5 and 7 are Type 3 fonts, and font 8 is not. */
 const scanCountObjects = [
   { number: 5, body: `<<${TYPE3}${OWN_SHADING}>>` },
   GLYPH,
   { number: 7, body: `<<${TYPE3}${OWN_SHADING}>>` },
   { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
-  { number: 9, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1 30 0 R>>>>`, '/CS1 cs 0 0 0 1 sc 0 0 1 1 re f') },
-  { number: 30, body: '/DeviceCMYK' },
+  { number: 9, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1 300 0 R>>>>`, '/CS1 cs 0 0 0 1 sc 0 0 1 1 re f') },
+  { number: 300, body: '/DeviceCMYK' },
 ];
 
-/** The times converting `document` with the document intent reads object 30. */
+/** The times converting `document` with the document intent reads object 300. */
 const colorSpaceReads = (document: LoadedDocument): number => {
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -1661,7 +1661,7 @@ const colorSpaceReads = (document: LoadedDocument): number => {
   }
   const resolve = vi.spyOn(internals.objects, 'resolve');
   convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent: 'document' });
-  return resolve.mock.calls.filter(([number]) => number === 30).length;
+  return resolve.mock.calls.filter(([number]) => number === 300).length;
 };
 
 const scanPage = (content: string) => ({ page: `/Resources<<${PAGE_SHADING}${SCAN_FONTS}/XObject<</Fm 9 0 R>>>>`, content });
