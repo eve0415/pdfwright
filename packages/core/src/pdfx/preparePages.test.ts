@@ -218,6 +218,13 @@ const fontChain = (fonts: number) =>
     })),
   ]);
 
+/** A page with the given content whose Font resource dictionary reference, 8 1 R, names another generation, and whose GS is transparent. */
+const otherGenerationFonts = (content: string) =>
+  single('<</Font 8 1 R/ExtGState<</GS 7 0 R>>>>', streamBody('', content), [
+    { number: 7, body: '<</ca 0.5>>' },
+    { number: 8, body: '<</T 5 0 R>>' },
+  ]);
+
 const grow = ([left, bottom, right, top]: readonly [number, number, number, number], [dl, db, dr, dt]: readonly [number, number, number, number]) =>
   [left - dl, bottom - db, right + dr, top + dt] as const;
 
@@ -984,13 +991,8 @@ describe('pdfx page preparation', () => {
   });
 
   it('reads a Font resource dictionary that names another generation only when Tf selects a font from it', () => {
-    const page = (content: string) =>
-      single('<</Font 8 1 R/ExtGState<</GS 7 0 R>>>>', streamBody('', content), [
-        { number: 7, body: '<</ca 0.5>>' },
-        { number: 8, body: '<</T 5 0 R>>' },
-      ]);
-    expect(addedGroups(page('/GS gs 0 0 1 1 re f'))).toStrictEqual([0]);
-    const prepare = () => preparePdfX4Pages(page('BT /T 12 Tf ET /GS gs 0 0 1 1 re f'));
+    expect(addedGroups(otherGenerationFonts('/GS gs 0 0 1 1 re f'))).toStrictEqual([0]);
+    const prepare = () => preparePdfX4Pages(otherGenerationFonts('BT /T 12 Tf ET /GS gs 0 0 1 1 re f'));
     expect(prepare).toThrow(GenerationMismatchError);
     expect(prepare).toThrow(/reference 8 1 R/u);
   });
