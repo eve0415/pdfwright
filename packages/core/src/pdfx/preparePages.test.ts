@@ -163,15 +163,22 @@ const siblingForm = (index: number, count: number): TestObject => ({
 });
 
 /**
- * `fonts` Type 3 fonts, objects 10 on, share `glyphs` glyph procedures, objects 100 on, the last of which applies `names` graphics states; each font names its states opaque, except that the last font names the last state transparent.
+ * `fonts` Type 3 fonts, objects 10 on, share `glyphs` glyph procedures, objects 100 on, the last of which applies `names` graphics states; each font names its states opaque, except that the last font names state `transparent`, by default the last, transparent.
  * With `shared` CharProcs the fonts list the glyphs in CharProcs object 5, and with `own` each font lists them in its own CharProcs object, 50 on.
  * The scan takes one step for each entry of a CharProcs dictionary each time it walks it, which for `shared` is only the first time, one for each later font that reads the walked `shared` dictionary with other Resources, and one for each name a later font looks up again.
- * So for `shared` it finds the transparent state at step glyphs + (fonts - 1) * (1 + names), and for `own` with one glyph at the same step, since each later font walks its own one-entry dictionary.
+ * So for `shared` it finds the transparent state at step glyphs + (fonts - 1) * (1 + names), and for `own` with one glyph at the same step, since each later font walks its own one-entry dictionary. A font that finds the transparent state looks no further name up.
  */
-const sharedGlyphs = (fonts: number, glyphs: number, names: number, maxDecodedBytes: number, charProcs: 'shared' | 'own' = 'shared') => {
+const sharedGlyphs = (
+  fonts: number,
+  glyphs: number,
+  names: number,
+  maxDecodedBytes: number,
+  charProcs: 'shared' | 'own' = 'shared',
+  transparent = names - 1,
+) => {
   const states = Array.from({ length: names }, (_, index) => `/G${String(index)}`);
   const fontObjects = Array.from({ length: fonts }, (_, font) => {
-    const ext = states.map((name, index) => `${name} ${font === fonts - 1 && index === names - 1 ? '7' : '9'} 0 R`).join('');
+    const ext = states.map((name, index) => `${name} ${font === fonts - 1 && index === transparent ? '7' : '9'} 0 R`).join('');
     return {
       number: 10 + font,
       body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs ${charProcs === 'shared' ? '5' : String(50 + font)} 0 R/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]/Resources<</ExtGState<<${ext}/X${String(font)} 9 0 R>>>>>>`,
@@ -656,6 +663,21 @@ describe('pdfx page preparation', () => {
     (_, fonts, glyphs, names, steps, charProcs) => {
       expect(addedGroups(sharedGlyphs(fonts, glyphs, names, steps, charProcs))).toStrictEqual([0]);
       const prepare = () => preparePdfX4Pages(sharedGlyphs(fonts, glyphs, names, steps - 1, charProcs));
+      expect(prepare).toThrow(ResourceLimitError);
+      expect(prepare).toThrow(new RegExp(`glyph procedures .*maxDecodedBytes \\(${String(steps - 1)}\\)`, 'u'));
+    },
+  );
+
+  it.each<[string, number, 'shared' | 'own', number]>([
+    // A CharProcs walk takes one step per glyph, and the second font one more, then one per name until the transparent one. The glyph counts keep each step count above the 249 bytes of the glyph that applies the states, so that a limit one step lower still decodes it.
+    ['a CharProcs dictionary that another font walked', 248, 'shared', 250],
+    ['a glyph procedure that another font read', 125, 'own', 251],
+  ])(
+    'counts only the names that a font looks up again until it finds a transparent one, reading %s, for as many steps as maxDecodedBytes and refuses one more',
+    (_, glyphs, charProcs, steps) => {
+      // The second of two fonts names the first of 30 states transparent, so it looks one name up again.
+      expect(addedGroups(sharedGlyphs(2, glyphs, 30, steps, charProcs, 0))).toStrictEqual([0]);
+      const prepare = () => preparePdfX4Pages(sharedGlyphs(2, glyphs, 30, steps - 1, charProcs, 0));
       expect(prepare).toThrow(ResourceLimitError);
       expect(prepare).toThrow(new RegExp(`glyph procedures .*maxDecodedBytes \\(${String(steps - 1)}\\)`, 'u'));
     },
