@@ -347,7 +347,7 @@ describe('native art bounds', () => {
   // The segment from (60, 60) to (60 + 1e-7, 60) has a direction in the model, but the page writes both ends as 60 60 at five fractional digits, so the page strokes the apex with its miter tip at 60 + 5√2 ≈ 67.07107.
   // At ten digits the page keeps the segment, whose 45° joins stay below 65, and the native copy, which keeps 60.0000001, bounds it that way at either page precision.
   it.each([
-    { precision: 'the default five', fractionDigits: undefined, top: 67.071_07 },
+    { precision: 'the default five', fractionDigits: undefined, top: 67.07107 },
     { precision: 'ten', fractionDigits: 10, top: 65 },
   ])('bounds the page by the segments it writes at $precision fractional digits', ({ fractionDigits, top }) => {
     const nearly: Subpath = {
