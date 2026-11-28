@@ -146,6 +146,18 @@ describe('white overprint guard', () => {
     expect(pageContent(reload(document.save()), 0)).toBe('q\n/GS1 gs\n0 0 0 0 k\nq\n20 0 0 20 0 0 cm\n/Im1 Do\nQ\nQ\n');
   });
 
+  it('still refuses a white fill after an acknowledged stencil', () => {
+    const document = createDocument();
+    const stencil = document.image({ width: 1, height: 1, colorSpace: 'ImageMask', bitsPerComponent: 1, samples: Uint8Array.of(0x80) });
+    overprintPage(document)(content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: true });
+      expect(() => {
+        fillBox(content);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    });
+  });
+
   it('leaves no requirement from an acknowledged stencil inside a group', () => {
     const document = createDocument();
     const stencil = document.image({ width: 1, height: 1, colorSpace: 'ImageMask', bitsPerComponent: 1, samples: Uint8Array.of(0x80) });
