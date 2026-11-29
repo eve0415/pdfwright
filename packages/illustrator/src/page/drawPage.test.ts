@@ -185,36 +185,49 @@ describe('visible Illustrator page', () => {
     expect({ rect, explicit }).toStrictEqual(art);
   });
 
-  // The page writes every number with no fractional digits, so the half-point bleed translates the content by 0, and the rectangle is drawn from x = 11 to 21.
-  it('bounds the art by the bleed translation the page writes', () => {
-    const rectangle: Subpath = {
+  // The page writes every number with no fractional digits, so a half-point bleed translates the content by 0, and the rectangle is drawn from 11 to 21 across the bleed's axis.
+  it.each([
+    {
+      case: 'left',
+      bleed: { top: 0, right: 0, bottom: 0, left: 0.5 },
       start: [10.6, 10],
-      segments: [
-        { kind: 'line', to: [21.4, 10] },
-        { kind: 'line', to: [21.4, 20] },
-        { kind: 'line', to: [10.6, 20] },
+      corners: [
+        [21.4, 10],
+        [21.4, 20],
+        [10.6, 20],
       ],
-    };
+      rect: [11, 10, 21, 20],
+    },
+    {
+      case: 'bottom',
+      bleed: { top: 0, right: 0, bottom: 0.5, left: 0 },
+      start: [10, 10.6],
+      corners: [
+        [20, 10.6],
+        [20, 21.4],
+        [10, 21.4],
+      ],
+      rect: [10, 11, 20, 21],
+    },
+  ] as const)('bounds the art by the $case bleed translation the page writes', ({ bleed, start, corners, rect }) => {
+    const rectangle: Subpath = { start, segments: corners.map(to => ({ kind: 'line', to })) };
     const loaded = renderAt(
-      model([{ name: 'Art', items: [{ kind: 'path', geometry: { subpaths: [rectangle] }, fill }] }], {
-        width: 100,
-        height: 100,
-        bleed: { top: 0, right: 0, bottom: 0, left: 0.5 },
-      }),
+      model([{ name: 'Art', items: [{ kind: 'path', geometry: { subpaths: [rectangle] }, fill }] }], { width: 100, height: 100, bleed }),
       0,
     );
     expect(pageContent(loaded).startsWith('q\n1 0 0 1 0 0 cm\n')).toBe(true);
-    expect(loaded.page(0).boxes().ArtBox.rect).toStrictEqual([11, 10, 21, 20]);
+    expect(loaded.page(0).boxes().ArtBox.rect).toStrictEqual(rect);
   });
 
-  // Each row strokes a vertical line from (x, 10) to (x, 20), and the page writes x and the width at its precision before the stroke reaches half the width either side.
+  // Each row strokes a line from `from` to `to`, and the page writes its points and width at its precision before the stroke reaches half the width either side.
   it.each([
     {
       // Written as x = 102 and width 1, the stroke reaches from x = 101.5 to the media box's edge at 102, and from y = 9.5 to 20.5.
       case: 'rounds the ArtBox away from a stroke that ends between whole points',
       fractionDigits: 0,
       artboard: { width: 102, height: 100 },
-      x: 101.6,
+      from: [101.6, 10],
+      to: [101.6, 20],
       width: 0.6,
       art: { rect: [101, 9, 102, 21], explicit: true },
     },
@@ -223,7 +236,8 @@ describe('visible Illustrator page', () => {
       case: 'keeps an ArtBox edge that the written numbers reach exactly',
       fractionDigits: 1,
       artboard: { width: 100, height: 100 },
-      x: 10.6,
+      from: [10.6, 10],
+      to: [10.6, 20],
       width: 0.6,
       art: { rect: [10.3, 9.7, 10.9, 20.3], explicit: true },
     },
@@ -232,7 +246,8 @@ describe('visible Illustrator page', () => {
       case: 'rounds the ArtBox away from a stroke half a written unit wide either side',
       fractionDigits: 10,
       artboard: { width: 100, height: 100 },
-      x: 10,
+      from: [10, 10],
+      to: [10, 20],
       width: 1.3e-10,
       art: { rect: [9.9999999999, 9.9999999999, 10.0000000001, 20.0000000001], explicit: true },
     },
@@ -241,14 +256,25 @@ describe('visible Illustrator page', () => {
       case: 'leaves out the ArtBox of a stroke beyond the media box as the page writes it',
       fractionDigits: 1,
       artboard: { width: 100.44, height: 100 },
-      x: 100.5,
+      from: [100.5, 10],
+      to: [100.5, 20],
       width: 0.1,
       art: { rect: [0, 0, 100.4, 100], explicit: false },
     },
-  ])('$case', ({ fractionDigits, artboard, x, width, art }) => {
+    {
+      // The media box is written 100.4 high, and the stroke from y = 100.45 to 100.55 lies beyond it.
+      case: 'leaves out the ArtBox of a stroke above the media box as the page writes it',
+      fractionDigits: 1,
+      artboard: { width: 100, height: 100.44 },
+      from: [10, 100.5],
+      to: [20, 100.5],
+      width: 0.1,
+      art: { rect: [0, 0, 100, 100.4], explicit: false },
+    },
+  ] as const)('$case', ({ fractionDigits, artboard, from, to, width, art }) => {
     const line: Item = {
       kind: 'path',
-      geometry: { subpaths: [{ start: [x, 10], segments: [{ kind: 'line', to: [x, 20] }] }] },
+      geometry: { subpaths: [{ start: from, segments: [{ kind: 'line', to }] }] },
       stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width },
     };
     const { rect, explicit } = renderAt(model([{ name: 'Art', items: [line] }], artboard), fractionDigits)
