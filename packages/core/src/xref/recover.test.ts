@@ -12,7 +12,7 @@ import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 
 import { locateStartxref } from './locate.ts';
 import { ABSENT, COMPRESSED, IN_FILE, ObjectIndex } from './objectIndex.ts';
-import { reconstructIndex } from './recover.ts';
+import { extendsCycles, reconstructIndex } from './recover.ts';
 import { readSectionChain, searchOrder } from './sectionChain.ts';
 
 interface Result {
@@ -28,6 +28,20 @@ const reconstruct = (text: string, maxObjectStreamMembers = 100, maxDecodedBytes
   const context = { warn, names: new Map(), maxNesting: 256, maxDecodedBytes, maxObjectStreamMembers };
   return { reconstruction: reconstructIndex(new ByteSource(latin1Bytes(text)), context), warnings };
 };
+
+// The object numbers of the streams reported for an Extends cycle, failing on any other warning.
+const cycleWarnings = (text: string): Array<number | string | undefined> =>
+  reconstruct(text).warnings.map(warning => (warning.code === 'objstm-extends-cycle' ? warning.objectNumber : warning.code));
+
+// Counts the lookups made through it, the steps of a walk along the links it holds.
+class CountingMap extends Map<number, number | undefined> {
+  lookups = 0;
+
+  override get(key: number): number | undefined {
+    this.lookups++;
+    return super.get(key);
+  }
+}
 
 const located = (reconstruction: Reconstruction): Array<Array<number | string>> =>
   [...reconstruction.index.inUse()].map(number => {
@@ -216,17 +230,19 @@ describe('cross-reference reconstruction', () => {
         ],
       },
     ]);
-    expect(reconstruct(pdf.text).warnings.map(warning => warning.code)).toStrictEqual(['objstm-extends-cycle', 'objstm-extends-cycle']);
+    expect(cycleWarnings(pdf.text)).toStrictEqual([4, 5]);
     expect(() => reconstruct(pdf.text, 0)).toThrow(ResourceLimitError);
   });
 
-  // ISO 32000-1:2008, 7.5.7, Table 16, Extends: the links "form a directed acyclic graph".
+  // ISO 32000-1:2008, 7.5.7, Table 16, Extends: the links "form a directed acyclic graph". Only a stream on a cycle is reported, not one whose links lead into it.
   it.each([
-    ['an acyclic chain', '/Extends 5 0 R', '', []],
-    ['a stream that extends itself', '/Extends 4 0 R', '', ['objstm-extends-cycle']],
-    ['a stream that extends one that was never decoded', '/Extends 9 0 R', '', []],
-    ['a second stream that extends itself', '', '/Extends 5 0 R', ['objstm-extends-cycle']],
-  ])('reports Extends cycles as expected for %s', (_, first, second, codes) => {
+    ['an acyclic chain', '/Extends 5 0 R', '', '', []],
+    ['a stream that extends itself', '/Extends 4 0 R', '', '', [4]],
+    ['a stream that extends one that was never decoded', '/Extends 9 0 R', '', '', []],
+    ['a second stream that extends itself', '', '/Extends 5 0 R', '', [5]],
+    ['a stream that leads into one that extends itself', '/Extends 5 0 R', '/Extends 5 0 R', '', [5]],
+    ['a stream that leads into a cycle of two', '/Extends 5 0 R', '/Extends 4 0 R', '/Extends 4 0 R', [4, 5]],
+  ])('reports Extends cycles as expected for %s', (_, first, second, third, numbers) => {
     const pdf = buildPdf([
       {
         xref: 'stream',
@@ -234,10 +250,24 @@ describe('cross-reference reconstruction', () => {
         objectStreams: [
           { number: 4, members: [{ number: 2, body: '1' }], dictionary: first },
           { number: 5, members: [{ number: 3, body: '2' }], dictionary: second },
+          { number: 6, members: [{ number: 7, body: '3' }], dictionary: third },
         ],
       },
     ]);
-    expect(reconstruct(pdf.text).warnings.map(warning => warning.code)).toStrictEqual(codes);
+    expect(cycleWarnings(pdf.text)).toStrictEqual(numbers);
+  });
+
+  // Each stream is followed once however many streams lead through it, so a long chain costs one lookup per stream rather than one per pair.
+  it('finds the cycle at the end of a long Extends chain with one lookup per stream', () => {
+    const length = 2000;
+    const links = new CountingMap([
+      ...Array.from({ length }, (_, index) => [index + 1, index + 2] as const),
+      [length + 1, length + 2],
+      [length + 2, length + 1],
+      ...Array.from({ length }, (_, index) => [length + 3 + index, 1] as const),
+    ]);
+    expect([...extendsCycles(links)]).toStrictEqual([length + 1, length + 2]);
+    expect(links.lookups).toBeLessThanOrEqual(links.size);
   });
 
   it.each([

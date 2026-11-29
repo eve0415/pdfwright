@@ -155,13 +155,16 @@ describe('cross-reference streams', () => {
     expect(parseErrorOffset(() => read(dictionary, data, 'junk '))).toStrictEqual({ offset: 5 });
   });
 
-  it('reads fields at the widest width, the exact range and the highest generation', () => {
+  // Table 18 bounds no index within an object stream, so the section keeps one of 2^32 as written; the object index decides whether it is used.
+  it('reads fields at the widest width, the exact range, the highest generation and an object-stream index of 2^32', () => {
     const wide = read('/Type/XRef/Size 1/W[1 8 1]', Uint8Array.of(1, 0, 0x1f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0)).section;
     const generation = read('/Type/XRef/Size 1/W[1 1 5]', Uint8Array.of(1, 9, 0, 0xff, 0xff, 0xff, 0xff)).section;
+    const memberIndex = read('/Type/XRef/Size 1/W[1 1 5]', Uint8Array.of(2, 9, 1, 0, 0, 0, 0)).section;
     const last = read('/Type/XRef/Size 1/W[1 1 1]/Index[2147483647 1]', Uint8Array.of(1, 9, 0)).section;
-    expect([entries(wide), entries(generation), entries(last)]).toStrictEqual([
+    expect([entries(wide), entries(generation), entries(memberIndex), entries(last)]).toStrictEqual([
       [[0, 'file', 9_007_199_254_740_991, 0]],
       [[0, 'file', 9, 4_294_967_295]],
+      [[0, 'compressed', 9, 4_294_967_296]],
       [[2_147_483_647, 'file', 9, 0]],
     ]);
   });

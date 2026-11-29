@@ -345,21 +345,43 @@ class Scanner {
   }
 }
 
-const reportExtendsCycles = (streams: ReadonlyArray<DecodedObjectStream>, context: ObjectStreamContext): void => {
-  const extending = new Map(streams.map(stream => [stream.objectNumber, stream.extends]));
-  for (const stream of streams) {
-    const seen = new Set<number>();
-    for (let current: number | undefined = stream.objectNumber; current !== undefined; current = extending.get(current)) {
-      // ISO 32000-1:2008, 7.5.7, Table 16, Extends: "A given collection consists of a set of streams whose Extends links form a directed acyclic graph."
-      if (seen.has(current)) {
-        context.warn({
-          code: 'objstm-extends-cycle',
-          detail: `the Extends links of object stream ${String(stream.objectNumber)} form a cycle`,
-          objectNumber: stream.objectNumber,
-        });
-        break;
+/** The object streams whose Extends links, given as each stream's object number and the stream it extends, lead back to the stream itself. */
+export const extendsCycles = (extending: ReadonlyMap<number, number | undefined>): ReadonlySet<number> => {
+  const cycles = new Set<number>();
+  // Each stream is walked once: a walk stops at a stream an earlier walk finished, whose place on or off a cycle is already known.
+  const finished = new Set<number>();
+  for (const start of extending.keys()) {
+    const walk: Array<number> = [];
+    const onWalk = new Set<number>();
+    let current: number | undefined = start;
+    while (current !== undefined && !finished.has(current) && !onWalk.has(current)) {
+      walk.push(current);
+      onWalk.add(current);
+      current = extending.get(current);
+    }
+    // ISO 32000-1:2008, 7.5.7, Table 16, Extends: "A given collection consists of a set of streams whose Extends links form a directed acyclic graph."
+    // A walk that returns to one of its own streams closed a cycle from that stream on; the streams before it only lead into the cycle.
+    if (current !== undefined && onWalk.has(current)) {
+      for (const number of walk.slice(walk.indexOf(current))) {
+        cycles.add(number);
       }
-      seen.add(current);
+    }
+    for (const number of walk) {
+      finished.add(number);
+    }
+  }
+  return cycles;
+};
+
+const reportExtendsCycles = (streams: ReadonlyArray<DecodedObjectStream>, context: ObjectStreamContext): void => {
+  const cycles = extendsCycles(new Map(streams.map(stream => [stream.objectNumber, stream.extends])));
+  for (const stream of streams) {
+    if (cycles.has(stream.objectNumber)) {
+      context.warn({
+        code: 'objstm-extends-cycle',
+        detail: `the Extends links of object stream ${String(stream.objectNumber)} form a cycle`,
+        objectNumber: stream.objectNumber,
+      });
     }
   }
 };

@@ -168,10 +168,10 @@ interface Prepared {
   readonly existing: ReadonlyArray<ExistingIntent>;
 }
 
-// A language escape marks the language of the text after it (ISO 32000-1:2008, 7.9.2.2), and readTextString drops it, so text is compared as it reads back once written, as checkPdfX4 reads it.
+// pdfTextString writes ASCII or UTF-16BE, which every PDF version reads alike, so text is compared as it reads back once written, as checkPdfX4 reads it.
 const writtenText = (value: string): string => {
   const written = pdfTextString(value);
-  return written.kind === 'string' ? readTextString(written.bytes).text : value;
+  return written.kind === 'string' ? readTextString(written.bytes, 17).text : value;
 };
 
 const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepared => {

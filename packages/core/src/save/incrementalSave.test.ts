@@ -5,14 +5,16 @@ import type { TestPdf, TestSection } from '../testing/pdfBuilder.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { rect } from '../document/rect.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { pt } from '../length/length.ts';
+import { setMetadata } from '../metadata/setMetadata.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -49,6 +51,29 @@ const linearized = (): Uint8Array =>
 
 const trimBox = (document: LoadedDocument): void => {
   document.page(0).setBox('TrimBox', rect(pt(10), pt(10), pt(600), pt(780)));
+};
+
+// A file whose newest section adds object `highest`, with any cross-reference stream numbered low so that the source itself stays readable.
+const highestAt = (xref: 'classic' | 'stream', highest: number): Uint8Array => {
+  const sections: Array<TestSection> = [
+    { xref, objects: basePdfObjects, trailer: '/Root 1 0 R' },
+    { xref, objects: [{ number: highest, body: '(highest)' }], trailer: '/Root 1 0 R' },
+  ];
+  return buildPdf(xref === 'stream' ? sections.map((section, index) => ({ ...section, xrefStreamNumber: 6 + index })) : sections).bytes;
+};
+
+const edited = pdfString(latin1Bytes('edited'));
+
+const MODIFIED = pdfDate({ year: 2024, month: 3, day: 1, hour: 12, minute: 0, second: 0, offset: { sign: '+', hours: 9, minutes: 0 } });
+
+// One save, so that the class and the reason are read from the same error.
+const refusalOf = (document: LoadedDocument, mode: 'incremental' | 'full' | undefined): string => {
+  try {
+    document.save(mode === undefined ? {} : { mode });
+  } catch (error: unknown) {
+    return error instanceof InvalidArgumentError ? `InvalidArgumentError ${String(error.reason)}` : String(error);
+  }
+  return 'no error';
 };
 
 const keyNames = (entries: PdfDictionaryEntries): ReadonlyArray<string> => [...entries.entries()].map(([key]) => latin1Text(key));
@@ -374,6 +399,124 @@ describe('incremental save', () => {
     const document = loadDocument(latin1Bytes(text));
     trimBox(document);
     expect(lastTrailer(document.save({ mode: 'incremental' }).toBytes())).toMatch(/^\n<<\/Size 60\/Root/u);
+  });
+
+  it.each(['classic', 'stream'] as const)('keeps a previous Size beyond the range pdfInteger accepts in a %s update that reloads intact', xref => {
+    const text = buildPdf([{ xref, objects: basePdfObjects, trailer: '/Root 1 0 R' }]).text.replace(/\/Size \d+/u, '/Size 3000000000');
+    const document = loadDocument(latin1Bytes(text));
+    trimBox(document);
+    const saved = latin1Text(document.save({ mode: 'incremental' }).toBytes());
+    const reloaded = loadDocument(latin1Bytes(saved));
+    expect([saved.slice(text.length).match(/\/Size \d+/gu), reloaded.structure.status, reloaded.warnings]).toStrictEqual([['/Size 3000000000'], 'intact', []]);
+  });
+
+  // The largest object number a reference holds is 2,147,483,647; an update numbers its new objects, and its cross-reference stream, above every number the source uses.
+  it.each([
+    ['classic', 'adds an object', 2_147_483_646],
+    ['classic', 'only edits', 2_147_483_647],
+    ['stream', 'only edits', 2_147_483_646],
+  ] as const)('saves a %s update that %s to a file whose highest object number is %d and reloads it intact', (xref, change, highest) => {
+    const document = loadDocument(highestAt(xref, highest));
+    document.set(pdfReference(highest, 0), edited);
+    const added = change === 'adds an object' ? document.object(edited) : undefined;
+    const reloaded = loadDocument(document.save({ mode: 'incremental' }).toBytes());
+    expect([
+      reloaded.structure.status,
+      reloaded.warnings,
+      reloaded.get(pdfReference(highest, 0)),
+      added === undefined ? edited : reloaded.get(added),
+    ]).toStrictEqual(['intact', [], edited, edited]);
+  });
+
+  it.each([
+    ['classic', 'adds an object'],
+    ['stream', 'only edits'],
+  ] as const)('refuses a %s update that %s to a file that uses object number 2147483647, which would write object 2147483648', (xref, change) => {
+    const document = loadDocument(highestAt(xref, 2_147_483_647));
+    document.set(pdfReference(2_147_483_647, 0), edited);
+    if (change === 'adds an object') {
+      document.object(edited);
+    }
+    expect(refusalOf(document, 'incremental')).toBe('InvalidArgumentError object-number-limit');
+  });
+
+  // A new object is normally referenced from an edit, and a produced stream's Length object is numbered after every new object, so the refusal has to come before any reference is written, including the ones the metadata save hook and the page box check serialize before the writer runs.
+  const referencing: Record<'set' | 'appendContent' | 'produced' | 'metadata' | 'pageBox', (document: LoadedDocument, highest: number) => void> = {
+    set: (document, highest) => {
+      document.set(pdfReference(highest, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, document.object(edited)]])));
+    },
+    appendContent: document => {
+      document.page(0).appendContent(latin1Bytes('q Q'));
+    },
+    produced: (document, highest) => {
+      const added = internalsOf(document)?.objects.addProduced(new PdfDictionaryEntries(), function* () {
+        yield latin1Bytes('produced');
+      });
+      if (added === undefined) {
+        throw new Error('missing document internals');
+      }
+      document.set(pdfReference(highest, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, added]])));
+    },
+    metadata: (document, highest) => {
+      setMetadata(document, { title: 'edited', modificationDate: MODIFIED }, { revisions: 'keep', documentId: { value: 'uuid:edited' } });
+      document.set(pdfReference(highest, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, document.object(edited)]])));
+    },
+    pageBox: document => {
+      trimBox(document);
+      document.page(0).appendContent(latin1Bytes('q Q'));
+    },
+  };
+
+  it.each([
+    ['classic', 'set', 2_147_483_647],
+    ['stream', 'set', 2_147_483_647],
+    ['classic', 'appendContent', 2_147_483_647],
+    ['stream', 'appendContent', 2_147_483_647],
+    ['classic', 'produced', 2_147_483_646],
+    ['stream', 'produced', 2_147_483_646],
+    ['stream', 'produced', 2_147_483_645],
+    ['classic', 'metadata', 2_147_483_645],
+    ['stream', 'metadata', 2_147_483_645],
+    ['classic', 'pageBox', 2_147_483_647],
+    ['stream', 'pageBox', 2_147_483_647],
+  ] as const)('refuses a %s save that references an object it numbers above the limit through %s from highest object %d', (xref, edit, highest) => {
+    for (const mode of ['incremental', undefined, 'full'] as const) {
+      const document = loadDocument(highestAt(xref, highest));
+      referencing[edit](document, highest);
+      expect([mode, refusalOf(document, mode)]).toStrictEqual([mode, 'InvalidArgumentError object-number-limit']);
+    }
+  });
+
+  it.each([
+    ['classic', 'set', 2_147_483_646],
+    ['stream', 'set', 2_147_483_645],
+    ['classic', 'produced', 2_147_483_645],
+    ['stream', 'produced', 2_147_483_644],
+  ] as const)('saves a %s update that references a new object through %s from highest object %d and reloads it intact', (xref, edit, highest) => {
+    const document = loadDocument(highestAt(xref, highest));
+    referencing[edit](document, highest);
+    const reloaded = loadDocument(document.save({ mode: 'incremental' }).toBytes());
+    const value = reloaded.get(pdfReference(highest, 0));
+    const added = value.kind === 'dictionary' ? value.entries.get(pdfName('X').bytes) : undefined;
+    const object = added?.kind === 'reference' ? reloaded.get(added) : undefined;
+    expect([reloaded.structure.status, reloaded.warnings, added, object?.kind === 'stream' ? latin1Text(object.data) : object]).toStrictEqual([
+      'intact',
+      [],
+      pdfReference(highest + 1, 0),
+      edit === 'set' ? edited : 'produced',
+    ]);
+  });
+
+  it('writes integers beyond the range pdfInteger accepts that an edit copies from the file', () => {
+    const document = loadDocument(base({ objects: [...basePdfObjects, { number: 6, body: '<</A 2147483648/B -2147483648/C 9007199254740991>>' }] }));
+    const copy = document.object(document.get(pdfReference(6, 0)));
+    const reloaded = loadDocument(document.save({ mode: 'incremental' }).toBytes());
+    const entries = reloaded.get(copy);
+    expect(entries.kind === 'dictionary' ? [...entries.entries.entries()].map(([key, value]) => [latin1Text(key), value]) : []).toStrictEqual([
+      ['A', { kind: 'integer', value: 2_147_483_648 }],
+      ['B', { kind: 'integer', value: -2_147_483_648 }],
+      ['C', { kind: 'integer', value: Number.MAX_SAFE_INTEGER }],
+    ]);
   });
 
   // ISO 32000-1:2008, 14.4: a source without ID gets none unless the caller supplies one, and a supplied pair is written as given.

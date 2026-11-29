@@ -18,6 +18,7 @@ import { locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 
 import { PdfEmitter, emittedChunks } from './emitter.ts';
+import { refuseObjectNumber } from './incrementalSave.ts';
 import { mergeSerialize } from './mergeSerialize.ts';
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
@@ -419,6 +420,9 @@ class FullRewriter {
       highest = Math.max(highest, number + 1);
     }
     const xrefNumber = this.writesStream() ? highest : undefined;
+    if (xrefNumber !== undefined) {
+      refuseObjectNumber(xrefNumber);
+    }
     const size = xrefNumber === undefined ? highest : highest + 1;
     const unused = size - this.entries.size - (xrefNumber === undefined ? 0 : 1);
     const [limit, limitName, section] =

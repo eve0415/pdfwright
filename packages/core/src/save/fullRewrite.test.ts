@@ -8,6 +8,7 @@ import { describe, expect, inject, it } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { rect } from '../document/rect.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pt } from '../length/length.ts';
@@ -180,7 +181,7 @@ describe('full rewrite', () => {
 
   it('refuses a cross-reference stream that would hold more entries for unused numbers than the limit allows', () => {
     const start = performance.now();
-    expect(() => loadDocument(highStream(2_147_483_647)).save({ mode: 'full' })).toThrow(ResourceLimitError);
+    expect(() => loadDocument(highStream(2_147_483_646)).save({ mode: 'full' })).toThrow(ResourceLimitError);
     expect(performance.now() - start).toBeLessThan(1000);
     // highStream(1000) uses the numbers 0 to 4 and 1000, and the rewrite numbers its cross-reference stream 1001, so 995 numbers are unused.
     const overLimit = (): void => {
@@ -190,6 +191,15 @@ describe('full rewrite', () => {
     expect(overLimit).toThrow(/ 995 entries .*maxGeneratedXrefEntries \(994\)/u);
     const raised = loadDocument(highStream(1000)).save({ mode: 'full', maxGeneratedXrefEntries: 995 });
     expect(loadDocument(raised.chunks).get(pdfReference(1000, 0))).toStrictEqual({ kind: 'string', bytes: latin1Bytes('high'), encoding: 'literal' });
+  });
+
+  // The rewrite numbers its cross-reference stream one above the highest number it writes, so a file that uses object 2147483647 would need object 2147483648; the source's own cross-reference streams are left out and take no number.
+  it('refuses a cross-reference stream numbered above 2147483647 and rewrites a file whose own cross-reference stream has that number', () => {
+    expect(() => loadDocument(highStream(2_147_483_647)).save({ mode: 'full' })).toThrow(InvalidArgumentError);
+    expect(() => loadDocument(highStream(2_147_483_647)).save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'object-number-limit' }));
+    const own = buildPdf([{ xref: 'stream', objects: [catalog, pages, page, content], trailer: '/Root 1 0 R', xrefStreamNumber: 2_147_483_647 }]);
+    const reloaded = loadDocument(loadDocument(own.bytes).save({ mode: 'full' }).toBytes());
+    expect([reloaded.structure.status, reloaded.warnings, reloaded.structure.trailer.get(pdfName('Size').bytes)]).toStrictEqual(['intact', [], pdfInteger(6)]);
   });
 
   it.runIf(inject('runtime') === 'node')(
@@ -289,6 +299,18 @@ describe('full rewrite', () => {
       seventh.kind === 'stream' ? latin1Text(seventh.data) : seventh.kind,
       reloaded.get(pdfReference(8, 0)),
     ]).toStrictEqual([['intact', spanning], 'intact', [], data, spanning]);
+  });
+
+  it('writes integers beyond the range pdfInteger accepts that an edit copies from the file', () => {
+    const document = loadDocument(classic([catalog, pages, page, content, { number: 5, body: '<</A 2147483648/B -2147483648/C 9007199254740991>>' }]));
+    const copy = document.object(document.get(pdfReference(5, 0)));
+    const reloaded = loadDocument(document.save({ mode: 'full' }).toBytes());
+    const entries = reloaded.get(copy);
+    expect(entries.kind === 'dictionary' ? [...entries.entries.entries()].map(([key, value]) => [text(key), value]) : []).toStrictEqual([
+      ['A', { kind: 'integer', value: 2_147_483_648 }],
+      ['B', { kind: 'integer', value: -2_147_483_648 }],
+      ['C', { kind: 'integer', value: Number.MAX_SAFE_INTEGER }],
+    ]);
   });
 
   it('writes changed and repaired objects after the runs and frees deleted ones', () => {

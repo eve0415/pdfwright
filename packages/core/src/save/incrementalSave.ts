@@ -16,6 +16,7 @@ import { Lexer } from '../parse/lexer.ts';
 import { parseAnnotated } from '../parse/parseObject.ts';
 import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
 import { FREE } from '../xref/objectIndex.ts';
+import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { PdfEmitter, emittedChunks } from './emitter.ts';
 import { mergeSerialize } from './mergeSerialize.ts';
@@ -133,12 +134,23 @@ interface SectionRequest {
   readonly warn: (warning: SaveWarning) => void;
 }
 
+/** Refuses a save that would number an object above the largest object number a reference holds, which pdfwright itself would not read back. */
+export const refuseObjectNumber = (objectNumber: number): void => {
+  if (objectNumber > MAX_OBJECT_NUMBER) {
+    throw new InvalidArgumentError(
+      `the save would write object ${String(objectNumber)}, above ${String(MAX_OBJECT_NUMBER)}, the largest object number a reference holds`,
+      'object-number-limit',
+    );
+  }
+};
+
 // ISO 32000-1:2008, 7.5.6: "The added trailer shall contain all the entries except the Prev entry (if present) from the previous trailer, whether modified or not. In addition, the added trailer dictionary shall contain a Prev entry".
 const trailerEntries = (input: SaveInput, request: SectionRequest, size: number): PdfDictionaryEntries => {
   const { structure } = input;
   const trailer = withTrailerChanges(copiedTrailerEntries(structure.trailer, structure.lastSectionKind ?? 'classic'), input.trailerChanges);
   const previousSize = structure.trailer.get(TRAILER_KEYS.size);
-  trailer.set(TRAILER_KEYS.size, pdfInteger(Math.max(previousSize?.kind === 'integer' ? previousSize.value : 0, size)));
+  // A previous Size is a parsed integer, written back as read even beyond the Annex C range that pdfInteger enforces for new values.
+  trailer.set(TRAILER_KEYS.size, { kind: 'integer', value: Math.max(previousSize?.kind === 'integer' ? previousSize.value : 0, size) });
   trailer.set(TRAILER_KEYS.prev, pdfInteger(request.previousSection - (input.base?.shift ?? 0)));
   trailer.delete(TRAILER_KEYS.id);
   return trailer;
@@ -251,6 +263,10 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   // Without changes the source is the update; a caller who supplies a file identifier gets an update section that carries it.
   if (input.changes.size === 0 && input.trailerChanges.length === 0 && input.fileIdentifier === 'derive') {
     return savedPdf(store.source.segments, { mode: 'incremental', warnings });
+  }
+  // The update's cross-reference stream takes the number Size, above every object it writes.
+  if (structure.lastSectionKind === 'stream') {
+    refuseObjectNumber(input.size);
   }
   // Annex F, Table F.1, L: "A mismatch indicates that the file is not linearized and shall be treated as ordinary PDF, ignoring linearization information."
   if (structure.linearized) {
