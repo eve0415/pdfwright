@@ -2514,6 +2514,8 @@ const spotPagesPdf = (options: LoadOptions): LoadedDocument =>
 const OVERPRINT_PAGES = 8;
 /** Walking an `overprintWidth` state the first time costs a step for each of its five entries and for each byte of its keys and of the name ExtGState. */
 const OVERPRINT_WALK = 5 + 'TypeOPopOPMLW'.length + 'ExtGState'.length;
+/** Comparing what a name of a form names walks that form's dictionary once: a step for each entry and each byte of its keys `keys`, the bytes of the names XObject and Form, and a step for each of the four numbers of its BBox. */
+const formWalk = (keys: ReadonlyArray<string>): number => keys.length + keys.join('').length + 'XObjectForm'.length + 4;
 const OVERPRINT_FORM = `/GS1 gs 0 0 0 rg 0 0 1 1 re f %${'x'.repeat(2000)}`;
 
 /** Pages with resource dictionaries of their own that each name, as GS1, an overprint state of their own that differs from the others only in its line width, and paint form 8, which has no Resources and selects GS1. */
@@ -2843,12 +2845,19 @@ describe('the limit on repeated work of the carrier scan', () => {
   it('charges each copy after the first of a filtered form without Resources the content it converts and writes, which it decodes once for every copy', () => {
     // The first page resolves the free overprint state names again in form 8's resources (one step), reaches form 8 again under its second intent (one step and its two reads, DefaultRGB and the free overprint state names) and converts it again (its unfiltered length twice).
     // Each page after the first reaches form 9 again (one step and its two reads, GS and the free overprint state names), resolves both in its own resources (one step each), resolves its Do again (one step and the name G), reaches form 8 again from it and from the page (one step and its two reads each time) and looks up again the objects that form 9's two names, GS and G, name; each copy of form 9 after the first costs the content it converts and writes, which names form 8's copy by a generated name.
-    // Comparing what GS names walks each page's state once: a step for each of its two entries and each byte of its keys and of the name ExtGState.
+    // Comparing what GS names walks each page's state once: a step for each of its two entries and each byte of its keys and of the name ExtGState; comparing what G names walks form 8 once, and resolves DeviceRGB again in each page's resources (one step each), as what a form paints converts in the DefaultRGB of the dictionary that names it.
     const padding = ' '.repeat(1000);
     const decoded = `/GS gs /G Do${padding}`.length;
     const written = `/GS gs /PWFORM0 Do${padding}`.length;
     const walk = 2 + 'TypeLW'.length + 'ExtGState'.length;
-    const limit = 1 + 3 + 2 * RED.length + COPY_PAGES * walk + (COPY_PAGES - 1) * (3 + 2 + 2 + 3 + 3 + 2 + decoded + written);
+    const limit =
+      1 +
+      3 +
+      2 * RED.length +
+      COPY_PAGES * walk +
+      formWalk(['Type', 'Subtype', 'BBox', 'Resources', 'Length']) +
+      COPY_PAGES +
+      (COPY_PAGES - 1) * (3 + 2 + 2 + 3 + 3 + 2 + decoded + written);
     const runs = limitRuns(options => hexCopiesPdf(COPY_PAGES, options, padding), limit);
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
@@ -2888,11 +2897,25 @@ describe('the limit on repeated work of the carrier scan', () => {
 
   it('charges keying every reach again when copying one form without Resources makes the form that paints it take copies too', () => {
     // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7), resolves the three distinct names they read, the free overprint state names, GS1 and DefaultRGB, in its own resources (one step each) and resolves form 8's Do again (one step and the name Fm2); form 7 takes a copy for each page because it adds overprint states and the pages name different objects as GS1, so form 8 does too, which a further pass over the six reaches finds; looking up again the objects each form names costs form 7 its two names, GS1 and DefaultRGB, and form 8 its one name and form 7; each second copy costs the content it converts and writes, which for form 8 names form 7's copy by a generated name, as form 8 looks Fm2 up in the page's resources.
-    // Comparing what GS1 names walks each page's state once.
+    // Comparing what GS1 names walks each page's state once, and comparing what Fm2 names walks form 7 once.
     const written = '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs';
     const runs = limitRuns(
       cascadePdf,
-      1 + 1 + (1 + 3) + 1 + 3 + 3 + 6 + 2 + (1 + 1) + CASCADE_OUTER.length + '/PWFORM0 Do'.length + CASCADE_INNER.length + written.length + 2 * OVERPRINT_WALK,
+      1 +
+        1 +
+        (1 + 3) +
+        1 +
+        3 +
+        3 +
+        6 +
+        2 +
+        (1 + 1) +
+        CASCADE_OUTER.length +
+        '/PWFORM0 Do'.length +
+        CASCADE_INNER.length +
+        written.length +
+        2 * OVERPRINT_WALK +
+        formWalk(['Type', 'Subtype', 'BBox', 'Length']),
     );
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
@@ -2916,8 +2939,9 @@ describe('the limit on repeated work of the carrier scan', () => {
         '/PWFORM0 Do q /PWIM0 Do Q'.length +
         CASCADE_INNER.length +
         written.length +
-        // Comparing what GS1 names walks each page's state once.
-        2 * OVERPRINT_WALK,
+        // Comparing what GS1 names walks each page's state once, and comparing what Fm2 names walks form 7 once.
+        2 * OVERPRINT_WALK +
+        formWalk(['Type', 'Subtype', 'BBox', 'Length']),
     );
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);

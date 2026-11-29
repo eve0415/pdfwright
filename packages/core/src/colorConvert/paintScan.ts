@@ -300,6 +300,8 @@ interface Reach {
   readonly dos: Array<{ readonly use: FormUse; readonly child: Reach }>;
   /** The forms and patterns without Resources of their own that its content paints, which look their names up in its scope, from its first visit. */
   readonly inheriting: Array<Reach>;
+  /** The coloured tiling patterns its content paints with, by the name, in hexadecimal, that selects each, from its first visit. */
+  readonly patterns: Array<{ readonly name: string; readonly child: Reach }>;
   /** As `PaintScan.footprint` computed it. */
   footprint: number | undefined;
   /** The page bindings it was visited for, as `binding` gives them. */
@@ -327,6 +329,8 @@ interface Child {
   readonly invocation: Invocation;
   readonly edge: Edge;
   readonly use?: FormUse | undefined;
+  /** For a pattern, the name the content selects it by. */
+  readonly name?: Uint8Array | undefined;
   /** The Do or text-showing operator of the content that paints it, by its index among the content's form uses followed by its text uses. */
   readonly site?: number | undefined;
 }
@@ -814,17 +818,17 @@ class PaintScan {
   }
 
   /**
-   * The small integer of the canonical text of the entry that `lookup` names in `scope`, found once for each category, and for an XObject once for each pair of XObject and ColorSpace categories.
-   * Colour spaces, graphics states, images and fonts other than Type 3 fonts are compared by content: they paint alike wherever equal ones are named, as the later passes convert an image from its content, the colour space its ColorSpace entry takes in the dictionary that names it (ISO 32000-1:2008, 8.6.5.6) and the intent at the Do that paints it, which `footprint` adds, and no pass converts a font other than a Type 3 font.
-   * Other entries are compared as references, because a pass converts what they name by its identity, a form by the reaches the plan finds for it and a Type 3 glyph by the text that shows it, or because the identity means something itself, as that of an optional content group does.
+   * The small integer of the canonical text of the entry that `lookup` names in `scope`, found once for each category, and for an XObject, shading or pattern once for each pair of that category and the ColorSpace category.
+   * Colour spaces, graphics states, images, fonts other than Type 3 fonts, forms, shadings and patterns are compared by content: they paint alike wherever equal ones are named, as the later passes convert an image from its content, the colour space its ColorSpace entry takes in the dictionary that names it (ISO 32000-1:2008, 8.6.5.6) and the intent at the Do that paints it, which `footprint` adds, convert a shading in the DefaultRGB of the dictionary that names it, which is added for forms, shadings and patterns, no pass converts a font other than a Type 3 font, and a form or pattern converts from its content where it is painted, which the plan compares where it decides to write Resources from one scope for several.
+   * Type 3 fonts and PostScript XObjects are compared as references, because a pass converts a Type 3 glyph by the text that shows it, and so are property lists, whose identity means something itself, as that of an optional content group does.
    */
   private entryValue(scope: Scope, lookup: Lookup): EntryValue {
     const xobject = sameBytes(lookup.category, XOBJECT);
-    const key = `${this.categoryId(scope, lookup.category)}|${xobject ? this.categoryId(scope, COLOR_SPACE) : ''}|${String(lookup.slot)}`;
+    const spaced = xobject || sameBytes(lookup.category, SHADING) || sameBytes(lookup.category, PATTERN);
+    const key = `${this.categoryId(scope, lookup.category)}|${spaced ? this.categoryId(scope, COLOR_SPACE) : ''}|${String(lookup.slot)}`;
     let value = this.entryValues.get(key);
     if (value === undefined) {
       const entry = this.dictionary(scope.entries.get(lookup.category))?.get(lookup.name);
-      const content = !sameBytes(lookup.category, PROPERTIES) && !sameBytes(lookup.category, PATTERN) && !sameBytes(lookup.category, SHADING);
       const image = xobject ? this.paintedImage(entry, scope) : undefined;
       // An image named again in another resource dictionary takes its colour space there again, which costs what resolving it reads.
       if (image !== undefined && this.resolvedImages.has(lookup.slot)) {
@@ -833,8 +837,17 @@ class PaintScan {
       if (image !== undefined) {
         this.resolvedImages.add(lookup.slot);
       }
+      const named = this.lookUp(entry);
+      const form = xobject && named?.kind === 'stream' && nameIs(this.lookUp(named.dictionary.get(SUBTYPE)), 'Form') ? named : undefined;
+      let text = entry === undefined ? '-' : this.canonical(entry, !sameBytes(lookup.category, PROPERTIES));
+      if (form !== undefined) {
+        // A form is compared by its dictionary and data, though a reference to one that a value holds stands for its identity.
+        text = `F${this.canonical({ kind: 'dictionary', entries: form.dictionary }, true)}|${String(this.dataId(form.data))}`;
+      }
+      const defaults =
+        form !== undefined || (spaced && !xobject) ? `|${String(this.value(scope, { kind: 'default-rgb', slot: this.intern('default-rgb') }))}` : '';
       value = {
-        id: this.intern(`entry ${entry === undefined ? '-' : this.canonical(entry, content)}|${image?.space ?? ''}`),
+        id: this.intern(`entry ${text}|${image?.space ?? ''}${defaults}`),
         image: image?.intent === true,
       };
       this.entryValues.set(key, value);
@@ -1569,6 +1582,7 @@ class PaintScan {
         const own = this.resourcesScope(pattern.dictionary.get(RESOURCES), referenceKey(value));
         children.push({
           edge: 'pattern',
+          name,
           invocation: this.child(invocation, {
             kind: 'pattern',
             reference: value,
@@ -1768,6 +1782,7 @@ class PaintScan {
       interpretation,
       dos: [],
       inheriting: [],
+      patterns: [],
       footprint: undefined,
       pages: new Set(),
       pageDependent: false,
@@ -1856,6 +1871,9 @@ class PaintScan {
       const { reach } = reached;
       if (frame.first && child.edge === 'do' && child.use !== undefined) {
         frame.reach.dos.push({ use: child.use, child: reach });
+      }
+      if (frame.first && child.edge === 'pattern' && child.name !== undefined) {
+        frame.reach.patterns.push({ name: hex(child.name), child: reach });
       }
       // A tiling pattern without Resources, which this scan accepts although ISO 32000-1:2008, Table 75 requires them, looks its names up in the scope of the content that paints it, and so does a form without them where that scope is the page's (7.8.3).
       if (
@@ -2416,6 +2434,9 @@ class Planner {
   private readonly originals = new Map<string, number>();
   private readonly planned = new Map<string, PlannedForm>();
   private readonly written = new Set<Interpretation>();
+  /** As `deep` gives them. */
+  private readonly deeps = new Map<Reach, number>();
+  private readonly deepIds = new Map<string, number>();
 
   constructor(scan: PaintScan) {
     this.scan = scan;
@@ -2470,8 +2491,15 @@ class Planner {
       }
       pending.pop();
       const { invocation, interpretation, dos } = top.reach;
-      const children = dos.map(({ child }) => `${child.invocation.id}:${this.toOriginal(child) ? 'original' : String(this.keys.get(child) ?? -1)}`).join(',');
-      const pin = this.pinned.has(invocation.id) && this.spansScopes(invocation.id) ? String(this.scan.footprint(top.reach)) : '';
+      const written = this.pinned.has(invocation.id) && this.spansScopes(invocation.id);
+      // A form that writes Resources made from one scope for every scope it is painted in paints, through them, the forms of that scope, so those are told apart by their conversions alone.
+      const children = dos
+        .map(({ child }) => {
+          const key = this.toOriginal(child) ? 'original' : String(this.keys.get(child) ?? -1);
+          return written && key !== 'original' ? key : `${child.invocation.id}:${key}`;
+        })
+        .join(',');
+      const pin = written ? String(this.scan.footprint(top.reach)) : '';
       const text = `${String(interpretation.output?.id ?? -1)}|${children}|${pin}`;
       let id = this.keyIds.get(text);
       if (id === undefined) {
@@ -2686,12 +2714,71 @@ class Planner {
       return first;
     }
     const output = first.interpretation.output;
-    // Overprint states and image XObjects that conversion adds are written into Resources of the carrier's own, made from the scope of the reach it keeps.
+    // Overprint states and image XObjects that conversion adds are written into Resources of the carrier's own, made from the scope of the reach it keeps, and so is a Do renamed to name a copy.
     const writesResources = (output?.overprintAdjustments ?? 0) > 0 || (output?.newInlineImages.length ?? 0) > 0;
-    if (new Set(reaches.map(reach => this.carrierKey(reach))).size > 1 || (first.invocation.kind !== 'glyph' && writesResources && !this.takesResources(id))) {
+    const carrier = first.invocation.kind !== 'glyph';
+    if (carrier && writesResources && !this.takesResources(id)) {
+      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently');
+    }
+    const renamed = this.renamable(id) && first.dos.some(({ child }) => this.copied(child));
+    // Through such Resources every reach paints the forms and patterns of the first reach's scope, which must then paint what its own would.
+    const written = carrier && !first.invocation.ownResources && this.spansScopes(id) && (writesResources || renamed);
+    if (new Set(reaches.map(reach => (written ? String(this.deep(reach)) : this.carrierKey(reach)))).size > 1) {
       throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently');
     }
     return first;
+  }
+
+  /** Whether a Do operator that reaches `child` paints a copy of the form, which takes a new name. */
+  private copied(child: Reach): boolean {
+    const target = this.target(child);
+    return this.key(target) !== this.originals.get(target.invocation.id);
+  }
+
+  /**
+   * A small integer that two reaches share when everything their content paints is written alike: the output of their interpretation, the conversion of each form their Do operators paint, by its key, and what each coloured tiling pattern they paint with, by the name that selects it, writes, down to what those paint in turn.
+   * A reach whose content paints content that paints it again stands for its place in the scan where that content meets it, which only it shares.
+   */
+  private deep(root: Reach): number {
+    const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach: root, expanded: false }];
+    const active = new Set<Reach>();
+    const children = (reach: Reach): Array<Reach> => [...reach.dos.map(({ child }) => this.target(child)), ...reach.patterns.map(({ child }) => child)];
+    while (pending.length > 0) {
+      const top = pending.at(-1);
+      if (top === undefined) {
+        break;
+      }
+      if (this.deeps.has(top.reach)) {
+        pending.pop();
+        continue;
+      }
+      if (!top.expanded) {
+        top.expanded = true;
+        active.add(top.reach);
+        for (const child of children(top.reach)) {
+          if (!this.deeps.has(child) && !active.has(child)) {
+            pending.push({ reach: child, expanded: false });
+          }
+        }
+        continue;
+      }
+      pending.pop();
+      active.delete(top.reach);
+      const token = (reach: Reach): string => String(this.deeps.get(reach) ?? `@${String(reach.index)}`);
+      const dos = top.reach.dos.map(({ child }) => {
+        const target = this.target(child);
+        return `${String(this.key(target))}:${token(target)}`;
+      });
+      const patterns = top.reach.patterns.map(({ name, child }) => `${name}=${token(child)}`).toSorted();
+      const text = `${String(top.reach.interpretation.output?.id ?? -1)}|${dos.join(',')}|${patterns.join(',')}`;
+      let id = this.deepIds.get(text);
+      if (id === undefined) {
+        id = this.deepIds.size;
+        this.deepIds.set(text, id);
+      }
+      this.deeps.set(top.reach, id);
+    }
+    return this.deeps.get(root) ?? -1;
   }
 
   /**
