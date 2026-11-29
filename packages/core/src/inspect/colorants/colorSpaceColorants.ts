@@ -1,7 +1,7 @@
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { ObjectResolver } from '../../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
-import type { PdfObject } from '../../object/pdfObject.ts';
+import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
 
 import { unreadable } from '../../content/unreadable.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
@@ -82,13 +82,21 @@ const canonical = (resolver: ObjectResolver, value: PdfObject | undefined, depth
   return object.kind;
 };
 
+/** A Colorants dictionary, and what finds what has been read of it again: the indirect object that holds it, itself or as the attributes dictionary, so that a copy parsed again after the parsed-object cache drops it is the same dictionary; otherwise the dictionary read. */
+interface ColorantDictionary {
+  readonly entries: PdfDictionaryEntries;
+  readonly key: string | PdfDictionaryEntries;
+}
+
 // What the attributes dictionary of a DeviceN space says about its colorants.
 interface DeviceNAttributes {
   /** The names an NChannel space's Process dictionary gives its process components; empty for any other Subtype. */
   readonly process: ReadonlySet<string>;
   /** The Colorants dictionary, whatever the Subtype. */
-  readonly colorants: PdfDictionaryEntries | undefined;
+  readonly colorants: ColorantDictionary | undefined;
 }
+
+const referenceText = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)} R`;
 
 const latin1Bytes = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
@@ -105,13 +113,13 @@ export interface ColorantDictionaryState {
  * Each entry's alternate is summarised once, and each entry is listed once as a colorant that is not a component, by the first space read that neither has it as a component nor, in an NChannel space, names it in its Process dictionary; spaces that share a dictionary then cost what it holds once, not once for each space.
  */
 export class ColorantDictionaries {
-  private readonly states = new Map<PdfDictionaryEntries, ColorantDictionaryState>();
+  private readonly states = new Map<string | PdfDictionaryEntries, ColorantDictionaryState>();
 
-  state(dictionary: PdfDictionaryEntries): ColorantDictionaryState {
-    let state = this.states.get(dictionary);
+  state({ entries, key }: ColorantDictionary): ColorantDictionaryState {
+    let state = this.states.get(key);
     if (state === undefined) {
-      state = { alternates: new Map(), pending: new Map([...dictionary.entries()].map(([key]) => [latin1(key), key])) };
-      this.states.set(dictionary, state);
+      state = { alternates: new Map(), pending: new Map([...entries.entries()].map(([name]) => [latin1(name), name])) };
+      this.states.set(key, state);
     }
     return state;
   }
@@ -171,7 +179,7 @@ class Reader {
     if (familyName === 'Separation') {
       this.separation(this.deref(first), () => this.alternate(second, third), true);
     } else if (familyName === 'DeviceN') {
-      this.deviceN(this.deref(first), { alternate: second, tint: third, attributes: this.deref(fourth) });
+      this.deviceN(this.deref(first), { alternate: second, tint: third, attributes: fourth });
     }
     // 8.6.6.3: an Indexed space's base may be "(PDF 1.3) a Separation or DeviceN space"; 8.7.3.3: an uncoloured pattern paints in the Pattern space's underlying space.
     else if (familyName === 'Indexed' || familyName === 'Pattern') {
@@ -199,7 +207,7 @@ class Reader {
 
   // Table 71: a Colorants dictionary may be present whatever the Subtype, and is required for an NChannel space with spot colorants; 8.6.6.5 gives the process rules "For colour spaces that have a value of NChannel for the Subtype entry".
   private attributes(attributes: PdfObject | undefined): DeviceNAttributes {
-    const dictionary = dictionaryOf(attributes);
+    const dictionary = dictionaryOf(this.deref(attributes));
     const subtype = this.deref(dictionary?.get(SUBTYPE));
     const names = new Set<string>();
     if (subtype?.kind === 'name' && latin1(subtype.bytes) === 'NChannel') {
@@ -212,7 +220,18 @@ class Reader {
         }
       }
     }
-    return { process: names, colorants: dictionaryOf(this.deref(dictionary?.get(COLORANTS))) };
+    const value = dictionary?.get(COLORANTS);
+    const entries = dictionaryOf(this.deref(value));
+    if (entries === undefined) {
+      return { process: names, colorants: undefined };
+    }
+    let key: string | PdfDictionaryEntries = entries;
+    if (value?.kind === 'reference') {
+      key = referenceText(value);
+    } else if (attributes?.kind === 'reference') {
+      key = `${referenceText(attributes)} Colorants`;
+    }
+    return { process: names, colorants: { entries, key } };
   }
 
   // 8.6.6.5: "The special name All, used by Separation colour spaces, shall not be used"; a None component "shall never be painted on the page"; for NChannel spaces, "Any component not specified in the process dictionary shall be considered to be a spot colorant" and "The reserved names Cyan, Magenta, Yellow, and Black shall always be considered to be process colours".
@@ -262,7 +281,7 @@ class Reader {
   }
 
   // Table 71, Colorants: each value is "an array defining a Separation colour space for that colorant", and "The key shall match the colorant name given in that colour space"; any other value defines nothing and is reported.
-  private colorantAlternate(colorants: PdfDictionaryEntries | undefined, name: Uint8Array): AlternateSummary | undefined {
+  private colorantAlternate(colorants: ColorantDictionary | undefined, name: Uint8Array): AlternateSummary | undefined {
     if (colorants === undefined) {
       return undefined;
     }
@@ -271,7 +290,7 @@ class Reader {
     if (alternates.has(text)) {
       return alternates.get(text);
     }
-    const separation = this.deref(colorants.get(name));
+    const separation = this.deref(colorants.entries.get(name));
     const [family, colorant, alternate, tint] = separation?.kind === 'array' ? separation.items : [];
     const familyName = this.deref(family);
     const colorantName = this.deref(colorant);
