@@ -1202,6 +1202,31 @@ const pageFormsPdf = (
     ],
   );
 
+/** Carriers without Resources of their own that paint G and then red, and what a page adds to its resources and its dictionary to paint each. */
+const G_PAINTERS = [
+  {
+    painter: 'a coloured tiling pattern',
+    number: 40,
+    resources: '/Pattern<</P 40 0 R>>',
+    page: '',
+    content: '/Pattern cs /P scn 0 0 5 5 re f',
+    objects: [{ number: 40, body: streamBody(PATTERN, `/G Do ${RED}`) }],
+  },
+  {
+    painter: 'an appearance',
+    number: 14,
+    resources: '',
+    page: '/Annots[13 0 R]',
+    content: '0 0 1 1 re f',
+    objects: [
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(FORM, `/G Do ${RED}`) },
+    ],
+  },
+] as const;
+
+const BLUE_STROKE = '0 0 1 RG 0 0 1 1 re S';
+
 describe('carriers whose Do operators name forms that keep their own conversions', () => {
   // Form 33 has no Resources, so its G is the G of the page on which it is used; each page's G keeps its own conversion, so form 33 needs no copy and the carrier that paints it converts once.
   it.each(
@@ -1222,6 +1247,16 @@ describe('carriers whose Do operators name forms that keep their own conversions
       '/G Do',
       0,
     ]);
+  });
+
+  // The carrier's G is the first page's form, which keeps its own conversion, and names nothing on the second page, so the carrier's Do operator needs no new name on either.
+  it.each(G_PAINTERS)('converts $painter without Resources that pages paint when only the first names G', ({ number, ...painter }) => {
+    const document = pdf(
+      ['/XObject<</G 31 0 R>>', ''].map(named => ({ page: `/Resources<<${named}${painter.resources}>>${painter.page}`, content: painter.content })),
+      [{ number: 31, body: streamBody(FORM, BLUE_STROKE) }, ...painter.objects],
+    );
+    convertToCmyk(document, FULL);
+    expect([objectText(document, number), objectText(document, 31)]).toStrictEqual([`/G Do ${onPage('', '', RED)}`, onPage('', '', BLUE_STROKE)]);
   });
 });
 
