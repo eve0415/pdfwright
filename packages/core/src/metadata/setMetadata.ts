@@ -105,11 +105,9 @@ interface PacketSample {
   readonly sample: ManagedValues;
   /** The keys whose properties the splice leaves as they are. */
   readonly kept: ReadonlySet<MappedKey>;
-  /** The kept keys whose properties hold the resolved value. */
-  readonly agreed: ReadonlySet<MappedKey>;
 }
 
-const packetWriter = (xmp: DocumentPacket | undefined, options: SetMetadataOptions, { sample, kept, agreed }: PacketSample): PacketWriter => {
+const packetWriter = (xmp: DocumentPacket | undefined, options: SetMetadataOptions, { sample, kept }: PacketSample): PacketWriter => {
   if (xmp === undefined || (xmp.stream === undefined && !('packet' in xmp))) {
     writeNew(sample);
     return writeNew;
@@ -123,7 +121,7 @@ const packetWriter = (xmp: DocumentPacket | undefined, options: SetMetadataOptio
     throw new ValidationError(`the document packet cannot be read (${xmp.unreadable}); pass unreadableXmp 'replace' to discard it`, 'xmp-unreadable');
   }
   const { packet } = xmp;
-  const splice: PacketWriter = values => splicePacket(packet, values, { kept, movable: agreed, maxTokens: xmpTokenLimit(options) });
+  const splice: PacketWriter = values => splicePacket(packet, values, { kept, maxTokens: xmpTokenLimit(options) });
   try {
     splice(sample);
     return splice;
@@ -286,7 +284,6 @@ const prepare = (document: DocumentInternals, input: MetadataInput, options: Set
   const write = packetWriter(state.xmp, options, {
     sample: managedValues(resolved, input, { documentId, instanceId: options.instanceId ?? SAMPLE_INSTANCE_ID, versionId, renditionClass }),
     kept: resolved.kept,
-    agreed: resolved.agreed,
   });
   const info = infoDictionary(state.info?.entries, resolved, input);
   const reachable = reachableObjects(document).objects;

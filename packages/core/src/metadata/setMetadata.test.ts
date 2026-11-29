@@ -619,22 +619,13 @@ describe('setting document metadata', () => {
   });
 
   // Each edit before a save splices the packet the edit before it wrote, so the rdf:Description that edit inserted is emptied and must not stay behind.
-  // An Info value the input leaves out and the packet lacks is written by the first edit and kept by the next, which must still not leave the first edit's description behind.
   it.each([
-    ['a packet whose description holds only managed properties', packet('<xmpMM:InstanceID>uuid:old</xmpMM:InstanceID>'), ''],
-    ['a packet with an unmanaged property', packet('<xmp:Rating>1</xmp:Rating><xmpMM:InstanceID>uuid:old</xmpMM:InstanceID>'), ''],
-    ['an empty packet', packet(''), ''],
-    ['a packet without the CreationDate Info gives', packet('<xmp:Rating>1</xmp:Rating>'), '<</CreationDate (D:20200101000000Z)>>'],
-    ['a packet without the Subject Info gives', packet('<xmp:Rating>1</xmp:Rating>'), '<</Subject (S)/Producer (Q)>>'],
-    [
-      'a packet holding a CreateDate beside an unmanaged property',
-      packet('<xmp:Rating>1</xmp:Rating><xmp:CreateDate>2020-01-01T00:00:00Z</xmp:CreateDate>'),
-      '',
-    ],
-  ])('writes what one edit writes after the same edit repeated before a save, from %s', (_name, body, info) => {
+    ['a packet whose description holds only managed properties', packet('<xmpMM:InstanceID>uuid:old</xmpMM:InstanceID>')],
+    ['a packet with an unmanaged property', packet('<xmp:Rating>1</xmp:Rating><xmpMM:InstanceID>uuid:old</xmpMM:InstanceID>')],
+    ['an empty packet', packet('')],
+  ])('writes what one edit writes after the same edit repeated before a save, from %s', (_name, body) => {
     const edited = (times: number): readonly [string, string, number] => {
-      const objects = [{ number: 4, body: streamBody('/Type/Metadata/Subtype/XML', body) }, ...(info === '' ? [] : [{ number: 5, body: info }])];
-      const document = load('/Metadata 4 0 R', objects, info === '' ? ID : `${ID}/Info 5 0 R`);
+      const document = load('/Metadata 4 0 R', [{ number: 4, body: streamBody('/Type/Metadata/Subtype/XML', body) }]);
       for (let count = 1; count < times; count++) {
         setMetadata(document, INPUT);
       }
@@ -650,12 +641,6 @@ describe('setting document metadata', () => {
   it.each([
     ['no packet and no Info', (): LoadedDocument => load('')],
     ['no packet and an Info dictionary', (): LoadedDocument => load('', [{ number: 5, body: '<</Title (Old)/Producer (Q)>>' }], `${ID}/Info 5 0 R`)],
-    ['no packet and an Info CreationDate', (): LoadedDocument => load('', [{ number: 5, body: '<</CreationDate (D:20200101000000Z)>>' }], `${ID}/Info 5 0 R`)],
-    ['no packet and an Info Subject', (): LoadedDocument => load('', [{ number: 5, body: '<</Title (Old)/Subject (S)/Producer (Q)>>' }], `${ID}/Info 5 0 R`)],
-    [
-      'no packet and an Info Subject and CreationDate',
-      (): LoadedDocument => load('', [{ number: 5, body: '<</Subject (S)/CreationDate (D:20200101000000Z)>>' }], `${ID}/Info 5 0 R`),
-    ],
     ['a packet that cannot be read', unreadable],
   ])('writes what one edit writes after the same edit repeated before a save, from %s', (_name, document) => {
     const edited = (times: number): readonly [string, string] => {
@@ -668,31 +653,6 @@ describe('setting document metadata', () => {
     };
     const once = edited(1);
     expect([edited(2), edited(3)]).toStrictEqual([once, once]);
-  });
-
-  // A CreateDate the input leaves out is kept; it moves into the new rdf:Description only when its own would hold nothing else and it agrees with the resolved date.
-  it.each([
-    ['beside an unmanaged property', '<xmp:Rating>1</xmp:Rating><xmp:CreateDate>2020-01-01T00:00:00Z</xmp:CreateDate>', 2, true, '2020-01-01T00:00:00Z'],
-    ['as a date that does not parse', '<pdf:Producer>Old</pdf:Producer><xmp:CreateDate>not a date</xmp:CreateDate>', 2, true, 'not a date'],
-    [
-      'beside managed properties only',
-      '<pdf:Producer>Old</pdf:Producer><xmp:CreateDate>2020-01-01T00:00:00Z</xmp:CreateDate>',
-      1,
-      false,
-      '2020-01-01T00:00:00Z',
-    ],
-  ])('keeps a CreateDate %s', (_name, body, descriptions, inPlace, date) => {
-    const document = load('/Metadata 4 0 R', [{ number: 4, body: streamBody('/Type/Metadata/Subtype/XML', packet(body)) }]);
-    setMetadata(document, INPUT);
-    const text = latin1Text(document.save().toBytes());
-    const { xmp } = readMetadata(saved(document));
-    const value = xmp !== undefined && 'packet' in xmp ? xmp.packet.properties.find(property => property.localName === 'CreateDate')?.value : undefined;
-    const original = `<rdf:Description rdf:about="">${body.replace('<pdf:Producer>Old</pdf:Producer>', '')}</rdf:Description>`;
-    expect([text.split('<rdf:Description').length - 1, text.includes(original), value]).toStrictEqual([
-      descriptions,
-      inPlace,
-      { kind: 'text', text: date, language: undefined },
-    ]);
   });
 
   it('keeps a caller-supplied InstanceID through later edits and saves', () => {

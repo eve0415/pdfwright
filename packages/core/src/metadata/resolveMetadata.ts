@@ -64,8 +64,6 @@ export interface ResolvedInput {
   readonly findings: ReadonlyArray<MetadataFinding>;
   /** The keys whose packet property is left as it is. */
   readonly kept: ReadonlySet<MappedKey>;
-  /** The kept keys whose property occurs once and holds the resolved value, which a splice may write into its new rdf:Description instead. */
-  readonly agreed: ReadonlySet<MappedKey>;
 }
 
 // Each byte as the code point of the same value, so that bytes above 0x7F are shown as they are stored; a loop, since spreading a long string's bytes can exceed the engine's argument limit.
@@ -153,7 +151,6 @@ class Resolver {
   readonly reconciled: Array<ReconciledValue> = [];
   readonly findings: Array<MetadataFinding> = [];
   readonly kept = new Set<MappedKey>();
-  readonly agreed = new Set<MappedKey>();
   private readonly mapping: MetadataMapping;
   private readonly packetText: string;
   private readonly stored: StoredInfo;
@@ -185,7 +182,6 @@ class Resolver {
       return written();
     }
     this.kept.add(key);
-    this.agreed.add(key);
     return KEEP;
   }
 
@@ -417,7 +413,7 @@ export const resolveValues = (state: MetadataState, input: MetadataInput): Resol
   };
   // ModDate always takes the input's modificationDate.
   resolver.replaceStored('ModDate', 'input');
-  return { plans, reconciled: resolver.reconciled, findings: resolver.findings, kept: resolver.kept, agreed: resolver.agreed };
+  return { plans, reconciled: resolver.reconciled, findings: resolver.findings, kept: resolver.kept };
 };
 
 export interface Identifiers {

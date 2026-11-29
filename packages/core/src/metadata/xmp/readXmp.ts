@@ -54,8 +54,6 @@ export interface XmpPacket {
 /** A property with its place in the decoded text, for editing. */
 export interface ReadProperty extends XmpProperty {
   readonly textSpan: XmlSpan;
-  /** Whether the value holds all the XML the property is written with, so that writing the value again loses nothing: no comment, processing instruction or CDATA section inside it, and no attribute on its element other than namespace declarations and, on a simple value, xml:lang. */
-  readonly plain: boolean;
 }
 
 /** A top-level rdf:Description, for an edit that may empty it. */
@@ -110,7 +108,7 @@ interface XmlElement {
   /** Array items are collected when each rdf:li closes, so the tree does not retain a node for every item. */
   arrayItems?: Array<XmpArrayItem>;
   arrayInvalid?: boolean;
-  /** Whether a comment, processing instruction or CDATA section lies directly inside the element, or inside an array item it collected. */
+  /** Whether a comment, processing instruction or CDATA section lies directly inside the element. */
   markup?: boolean;
   readonly span: { start: number; end: number };
   endTagStart: number;
@@ -261,7 +259,6 @@ const collectArrayItem = (parent: XmlElement | undefined, item: XmlElement): voi
     parent.arrayInvalid = true;
     return;
   }
-  parent.markup ||= item.markup === true;
   parent.arrayItems ??= [];
   parent.arrayItems.push({ text: item.text.join(''), language: language(item.language) });
 };
@@ -367,15 +364,6 @@ const isOtherAttribute = (attribute: Attribute): boolean => {
   return (attribute.namespace === undefined || attribute.namespace === RDF_NAMESPACE) && attribute.localName !== 'about';
 };
 
-// The markup of an array's items is collected into the array element as each item closes, so the property element and its one child say whether anything inside lies outside the value.
-const plainElement = (element: XmlElement): boolean => {
-  const [array] = element.children;
-  if (element.markup === true || array?.markup === true) {
-    return false;
-  }
-  return element.attributes.every(attribute => isDeclaration(attribute) || (array === undefined && isLanguage(attribute)));
-};
-
 const descriptionProperties = (description: XmlElement, subjects: Subjects): Array<Omit<ReadProperty, 'span'>> => {
   const properties: Array<Omit<ReadProperty, 'span'>> = [];
   for (const attribute of description.attributes) {
@@ -402,19 +390,11 @@ const descriptionProperties = (description: XmlElement, subjects: Subjects): Arr
       localName: attribute.localName,
       form: 'attribute',
       textSpan: attribute.span,
-      plain: true,
       value: { kind: 'text', text: attribute.value, language: language(description.language) },
     });
   }
   for (const child of description.children) {
-    properties.push({
-      namespace: child.namespace ?? '',
-      localName: child.localName,
-      form: 'element',
-      textSpan: child.span,
-      value: elementValue(child),
-      plain: plainElement(child),
-    });
+    properties.push({ namespace: child.namespace ?? '', localName: child.localName, form: 'element', textSpan: child.span, value: elementValue(child) });
   }
   return properties;
 };
@@ -516,16 +496,8 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPac
     found.flatMap(property => [property.textSpan.start, property.textSpan.end]),
   );
   const properties: Array<ReadProperty> = [];
-  for (const { namespace, localName, form, textSpan, value, plain } of found) {
-    properties.push({
-      namespace,
-      localName,
-      form,
-      textSpan,
-      value,
-      plain,
-      span: { start: offsets.get(textSpan.start) ?? 0, end: offsets.get(textSpan.end) ?? 0 },
-    });
+  for (const { namespace, localName, form, textSpan, value } of found) {
+    properties.push({ namespace, localName, form, textSpan, value, span: { start: offsets.get(textSpan.start) ?? 0, end: offsets.get(textSpan.end) ?? 0 } });
   }
   const packetEnd = tree.packetEnd();
   const findings = findingsOf(encoding, subjects, properties);

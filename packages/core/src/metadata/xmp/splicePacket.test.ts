@@ -39,8 +39,6 @@ const properties = (bytes: Uint8Array | undefined): ReadonlyArray<readonly [stri
   return read.ok ? read.packet.properties.map(property => [`${property.namespace}${property.localName}`, property.value] as const) : [];
 };
 
-const titleOf = (items: string): string => `<dc:title><rdf:Alt>${items}</rdf:Alt></dc:title>`;
-
 const escaped = (value: string): string => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 const unmanagedOf = (bytes: Uint8Array | undefined): ReadonlyArray<readonly [string, unknown]> =>
@@ -201,12 +199,6 @@ describe('splicing managed properties into an existing packet', () => {
     const PDF = 'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"';
     const start = `<rdf:RDF xmlns:rdf="${RDF}">`;
     const spliced = (body: string): string => new TextDecoder().decode(splice(`${start}${body}</rdf:RDF>`)?.bytes);
-    const DC = 'xmlns:dc="http://purl.org/dc/elements/1.1/"';
-    // The packet of `body` spliced with Title kept, and movable when `movable` names it.
-    const keptTitle = (body: string, movable: ReadonlySet<'Title'>): string => {
-      const read = readXmp(encode(`${start}${body}</rdf:RDF>`));
-      return read.ok ? new TextDecoder().decode(splicePacket(read.packet, { ...VALUES, title: undefined }, { kept: new Set(['Title']), movable }).bytes) : '';
-    };
     const description = managedDescription(VALUES, { about: '', resetLanguage: false });
 
     it.each([
@@ -250,66 +242,6 @@ describe('splicing managed properties into an existing packet', () => {
           `${start}\n${kept}\n${managedDescription(VALUES, { about: 'urn:first', resetLanguage: false })}\n</rdf:RDF>`,
           once,
         ]);
-      });
-    });
-
-    // A kept property of a movable key is written into the new description only in the one form that description writes, here a single x-default item.
-    describe('holding a kept property', () => {
-      const single = titleOf('<rdf:li xml:lang="x-default">Kept</rdf:li>');
-      const two = titleOf('<rdf:li xml:lang="x-default">Kept</rdf:li><rdf:li xml:lang="de">Behalten</rdf:li>');
-
-      it('moves it into the new description when the key is movable', () => {
-        const body = `<rdf:Description rdf:about="" ${DC} ${PDF}>${single}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
-        expect(keptTitle(body, new Set(['Title']))).toBe(
-          `${start}${managedDescription({ ...VALUES, title: 'Kept' }, { about: '', resetLanguage: false })}\n</rdf:RDF>`,
-        );
-      });
-
-      it.each([
-        ['a key that is not movable', single, new Set<'Title'>()],
-        ['a value with a second language', two, new Set<'Title'>(['Title'])],
-        ['a single item in another language', titleOf('<rdf:li xml:lang="de">Behalten</rdf:li>'), new Set<'Title'>(['Title'])],
-        // The value is the same, but writing it again would lose XML it does not hold: an ID other documents can link to, a comment or a processing instruction.
-        ['an xml:id on the property', single.replace('<dc:title>', '<dc:title xml:id="t">'), new Set<'Title'>(['Title'])],
-        ['a comment inside the item', titleOf('<rdf:li xml:lang="x-default">Kept<!-- note --></rdf:li>'), new Set<'Title'>(['Title'])],
-        ['a processing instruction around the array', `<dc:title><?app x?>${single.slice('<dc:title>'.length)}`, new Set<'Title'>(['Title'])],
-      ])('leaves it in place for %s', (_name, value, movable) => {
-        const body = `<rdf:Description rdf:about="" ${DC} ${PDF}>${value}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
-        expect(keptTitle(body, movable)).toBe(
-          `${start}<rdf:Description rdf:about="" ${DC} ${PDF}>${value}</rdf:Description>${managedDescription({ ...VALUES, title: undefined }, { about: '', resetLanguage: false })}\n</rdf:RDF>`,
-        );
-      });
-
-      it.each([
-        ['moves a simple value', '<pdf:Keywords>k</pdf:Keywords>', 'k'],
-        ['leaves a simple value holding a comment in place', '<pdf:Keywords>k<!-- note --></pdf:Keywords>', undefined],
-      ])('%s', (_name, keywords, moved) => {
-        const body = `<rdf:Description rdf:about="" ${PDF}>${keywords}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
-        const read = readXmp(encode(`${start}${body}</rdf:RDF>`));
-        const result = read.ok
-          ? new TextDecoder().decode(splicePacket(read.packet, VALUES, { kept: new Set(['Keywords']), movable: new Set(['Keywords']) }).bytes)
-          : '';
-        const left = moved === undefined ? `<rdf:Description rdf:about="" ${PDF}>${keywords}</rdf:Description>` : '';
-        expect(result).toBe(`${start}${left}${managedDescription({ ...VALUES, keywords: moved }, { about: '', resetLanguage: false })}\n</rdf:RDF>`);
-      });
-
-      // XMP Part 1 7.4 has every top-level rdf:Description name one subject, an empty rdf:about counting as the same, and the new description names the first; a property moved there from a description that names another would describe another resource.
-      describe('in a packet that names two subjects', () => {
-        const named = `<rdf:Description rdf:about="urn:first" xmlns:p="urn:p"><p:a>1</p:a></rdf:Description>`;
-
-        it('leaves it in place in a description that names the other subject', () => {
-          const body = `${named}<rdf:Description rdf:about="urn:second" ${DC} ${PDF}>${single}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
-          expect(keptTitle(body, new Set(['Title']))).toBe(
-            `${start}${named}<rdf:Description rdf:about="urn:second" ${DC} ${PDF}>${single}</rdf:Description>${managedDescription({ ...VALUES, title: undefined }, { about: 'urn:first', resetLanguage: false })}\n</rdf:RDF>`,
-          );
-        });
-
-        it.each(['', 'urn:first'])('moves it from a description whose rdf:about is "%s"', about => {
-          const body = `${named}<rdf:Description rdf:about="${about}" ${DC} ${PDF}>${single}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
-          expect(keptTitle(body, new Set(['Title']))).toBe(
-            `${start}${named}${managedDescription({ ...VALUES, title: 'Kept' }, { about: 'urn:first', resetLanguage: false })}\n</rdf:RDF>`,
-          );
-        });
       });
     });
 
