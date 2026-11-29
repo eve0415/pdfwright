@@ -3183,6 +3183,28 @@ const sameImagePdf = (image: string, pages: number) => (): LoadedDocument =>
 /** The steps that a third page of `sameImagePdf` adds to the plan scan. */
 const furtherImageSteps = (image: string): number => planSteps(sameImagePdf(image, 3)) - planSteps(sameImagePdf(image, 2));
 
+/** A colorant name of 120 bytes. */
+const LONG_COLORANT = 'Spot'.repeat(30);
+/** An axial shading in `space` with a one-component function. */
+const axialIn = (space: string): string => `<</ShadingType 2/ColorSpace${space}/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>`;
+
+/** `pages` pages with resource dictionaries of their own that name shading 30, whose object is `shading`, as E, and paint pattern 9, which has no Resources, selects the overprint state GS, paints red and paints E. */
+const sameShadingPdf = (shading: string, pages: number) => (): LoadedDocument =>
+  pdf(
+    Array.from({ length: pages }, () => ({
+      page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS 15 0 R>>/Shading<</E 30 0 R>>>>`,
+      content: '/Pattern cs /P scn 0 0 10 10 re f',
+    })),
+    [
+      { number: 15, body: OVERPRINT },
+      { number: 9, body: streamBody(PATTERN, `/GS gs ${RED} /E sh`) },
+      { number: 30, body: shading },
+    ],
+  );
+
+/** The steps that a third page of `sameShadingPdf` adds to the plan scan. */
+const furtherShadingSteps = (shading: string): number => planSteps(sameShadingPdf(shading, 3)) - planSteps(sameShadingPdf(shading, 2));
+
 /** The steps the plan scan of a document from `build` charges. */
 const planSteps = (build: () => LoadedDocument): number => {
   const budget = new WorkBudget(Number.MAX_SAFE_INTEGER);
@@ -3238,6 +3260,14 @@ describe('values that content without Resources of its own looks up in resource 
   // Resolving an Indexed space costs a step for it, one for its base and one for each byte of its lookup, and a DeviceGray space one step.
   it('charges resolving the colour space of an image that a further page names again in its own resources one step for each space it holds and each byte of its lookup', () => {
     expect(furtherImageSteps(INDEXED_IMAGE) - furtherImageSteps(grayPixel(1))).toBe(INDEXED_LOOKUP.length / 2 + 1);
+  });
+
+  // Resolving a Separation space costs a step for it, one for each byte of its colorant name and one for its alternate space, and a DeviceGray space one step.
+  it('charges resolving the colour space of a shading that a further page names again in its own resources one step for each space it holds and each byte of its colorant names', () => {
+    expect(
+      furtherShadingSteps(axialIn(`[/Separation/${LONG_COLORANT}/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]`)) -
+        furtherShadingSteps(axialIn('/DeviceGray')),
+    ).toBe(LONG_COLORANT.length + 1);
   });
 
   // ISO 32000-1:2008, 7.7.3.4: a page without Resources inherits them from the page tree, so the pages hold one dictionary however many name it.
