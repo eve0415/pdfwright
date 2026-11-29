@@ -115,6 +115,8 @@ export interface PaintPlan {
   readonly carriers: ReadonlyArray<PlannedCarrier>;
   /** For each resource dictionary, by the identity of its scope, the names, in hexadecimal, that Do operators of content without Resources of its own look up in it, which must keep the forms they name. */
   readonly borrowed: ReadonlyMap<number, ReadonlySet<string>>;
+  /** The Do operators of each stream that content paints, in the graphics state at each, with the resource dictionary their names resolve in. */
+  readonly painted: ReadonlyArray<{ readonly resources: PdfDictionaryEntries; readonly uses: ReadonlyArray<FormUse> }>;
   readonly budget: WorkBudget;
   readonly cache: SpaceCache;
 }
@@ -1987,5 +1989,8 @@ export const scanPaint = (
     }
     borrowed.set(invocation.scope.uid, names);
   }
-  return { forms: planner.forms, pages, carriers, borrowed, budget, cache };
+  const painted = scan.reaches.flatMap(({ invocation, interpretation }) =>
+    invocation.fallback ? [] : [{ resources: invocation.scope.entries, uses: interpretation.uses.formUses }],
+  );
+  return { forms: planner.forms, pages, carriers, borrowed, painted, budget, cache };
 };

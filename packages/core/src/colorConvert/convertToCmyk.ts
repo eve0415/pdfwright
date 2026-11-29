@@ -89,7 +89,7 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     const plan = scanPaint(document, conversion, budget);
     const forms = convertForms(document, conversion, plan);
     const page = rewritePageColors(document, conversion);
-    const images = convertImages(document, conversion);
+    const images = convertImages(document, conversion, plan);
     const indexed = convertIndexedSpaces(document, conversion);
     const spots = convertSpotSpaces(document, conversion);
     // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.

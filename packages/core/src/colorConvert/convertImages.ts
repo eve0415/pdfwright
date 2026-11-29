@@ -9,11 +9,11 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { RowMatte } from './imageRows.ts';
-import type { FormUse, RewriteColorOptions } from './rewriteContent.ts';
+import type { PaintPlan } from './paintScan.ts';
+import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace } from './sourceSpace.ts';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
-import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -28,13 +28,12 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
-import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { drainRows } from './drainRows.ts';
 import { convertImageRow, readImageSample } from './imageRows.ts';
 import { jpxHasRgbColor } from './jpxColor.ts';
+import { scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
-import { rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 
 export interface ImageConversionReport {
@@ -66,7 +65,6 @@ interface ImageScan {
   readonly seen: Map<number, string>;
   readonly uses: Map<number, RenderingIntent>;
   readonly transforms: Map<string, ColorTransform>;
-  readonly activeForms: Set<number>;
 }
 
 interface EncodedImageData {
@@ -755,72 +753,30 @@ const scanResources = (scan: ImageScan, visit: ResourceVisit): void => {
   }
 };
 
-const scanUses = (scan: ImageScan, resources: PdfDictionaryEntries, uses: ReadonlyArray<FormUse>): void => {
-  const category = deref(scan, resources.get(XOBJECT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const use of uses) {
-    const value = category.entries.get(use.name);
-    const stream = deref(scan, value);
-    if (stream?.kind !== 'stream' || value?.kind !== 'reference') {
+// ISO 32000-1:2008, 8.6.5.8: an image without an Intent entry is painted with the rendering intent in force at its Do, which the paint plan records for every Do operator of the content it follows, in the resource dictionary the name resolves in.
+const collectImageIntents = (scan: ImageScan, plan: PaintPlan): void => {
+  for (const { resources, uses } of plan.painted) {
+    const category = deref(scan, resources.get(XOBJECT));
+    if (category?.kind !== 'dictionary') {
       continue;
     }
-    const subtype = deref(scan, stream.dictionary.get(SUBTYPE));
-    if (subtype?.kind !== 'name') {
-      continue;
-    }
-    const kind = new TextDecoder('latin1').decode(subtype.bytes);
-    if (kind === 'Image' && stream.dictionary.get(INTENT) === undefined) {
+    for (const use of uses) {
+      const value = category.entries.get(use.name);
+      const image = deref(scan, value);
+      if (image?.kind !== 'stream' || value?.kind !== 'reference' || image.dictionary.get(INTENT) !== undefined) {
+        continue;
+      }
+      const subtype = deref(scan, image.dictionary.get(SUBTYPE));
+      if (subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'Image') {
+        continue;
+      }
       const previous = scan.uses.get(value.objectNumber);
       if (previous !== undefined && previous !== use.entry.intent) {
         throw new ValidationError('shared image is used under different rendering intents', 'color-space');
       }
       scan.uses.set(value.objectNumber, use.entry.intent);
     }
-    if (kind !== 'Form') {
-      continue;
-    }
-    if (scan.activeForms.has(value.objectNumber)) {
-      throw new ResourceLimitError('recursive form image walk is unsupported');
-    }
-    const own = deref(scan, stream.dictionary.get(pdfName('Resources').bytes));
-    const formResources = own?.kind === 'dictionary' ? own.entries : resources;
-    const bytes = decodedData(scan.internals, stream);
-    if (typeof bytes === 'string') {
-      throw new ValidationError(`form content cannot be read: ${bytes}`, 'color-operator');
-    }
-    scan.activeForms.add(value.objectNumber);
-    try {
-      const rewritten = rewriteContentColors(scan.document, bytes, {
-        resources: formResources,
-        options: scan.options,
-        initialState: use.entry,
-        overprintNames: { off: 'PWOPM0', on: 'PWOPM1' },
-      });
-      scanUses(scan, formResources, rewritten.formUses);
-    } finally {
-      scan.activeForms.delete(value.objectNumber);
-    }
   }
-};
-
-const scanPageUses = (scan: ImageScan, page: number): void => {
-  const entry = scan.internals.pages[page];
-  if (entry === undefined) {
-    throw new ValidationError('page entry is missing', 'color-space');
-  }
-  const content = pageContent(scan.internals, entry);
-  if (content.problems.length > 0) {
-    throw new ValidationError(`page content cannot be read: ${content.problems.join('; ')}`, 'color-operator');
-  }
-  const resources = scan.document.page(page).resources();
-  const rewritten = rewriteContentColors(scan.document, combineContentStreams(content.streams), {
-    resources,
-    options: scan.options,
-    overprintNames: { off: 'PWOPM0', on: 'PWOPM1' },
-  });
-  scanUses(scan, resources, rewritten.formUses);
 };
 
 const addStencil = (scan: ImageScan, plan: ImagePlan): PdfReference | undefined => {
@@ -916,18 +872,16 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
   return { converted, keptRgbImages };
 };
 
-/** Converts bounded RGB and calibrated gray image data and tags compressed RGB images with their source profile. */
-export const convertImages = (document: LoadedDocument, options: RewriteColorOptions): ImageConversionReport => {
+/** Converts bounded RGB and calibrated gray image data and tags compressed RGB images with their source profile; with the `document` intent, an image without Intent takes the intent in force where the content that `plan` follows paints it, and one painted with two intents throws ValidationError `color-space`. */
+export const convertImages = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): ImageConversionReport => {
   checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const scan: ImageScan = { document, internals, options, plans: [], seen: new Map(), uses: new Map(), transforms: new Map(), activeForms: new Set() };
+  const scan: ImageScan = { document, internals, options, plans: [], seen: new Map(), uses: new Map(), transforms: new Map() };
   if (options.intent === undefined || options.intent === 'document') {
-    for (let page = 0; page < document.pageCount; page++) {
-      scanPageUses(scan, page);
-    }
+    collectImageIntents(scan, plan ?? scanPaint(document, options));
   }
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
