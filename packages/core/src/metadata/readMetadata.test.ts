@@ -129,6 +129,7 @@ describe('reading document metadata', () => {
     ['a PDF 1.7 file', '', 'ï»¿P', 'differ'],
     ['a catalog Version 2.0', '/Version/2.0', 'P', 'agree'],
     ['a catalog Version 2.0 in an indirect object', '/Version 9 0 R', 'P', 'agree'],
+    ['a PDF 1.7 file whose catalog Version cannot be parsed', '/Version 10 0 R', 'ï»¿P', 'differ'],
   ])('compares an Info value stored as UTF-8 with the packet as %s holds it', (_name, version, info, agreement) => {
     const metadata = read(
       `/Metadata 4 0 R${version}`,
@@ -136,6 +137,7 @@ describe('reading document metadata', () => {
         { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', PRODUCER) },
         { number: 5, body: '<</Producer<EFBBBF50>>>' },
         { number: 9, body: '/2.0' },
+        { number: 10, body: '<</2.0' },
       ],
       '/Info 5 0 R',
     );
