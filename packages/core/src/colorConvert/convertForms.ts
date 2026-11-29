@@ -444,7 +444,7 @@ class FormWriter {
 }
 
 /**
- * Converts each form XObject that pages, annotation appearances, coloured tiling patterns and shown Type 3 glyphs paint, once for each graphics state inherited at Do (ISO 32000-1:2008, 8.10.1) and resource scope that converts it differently, giving a copy to every painter beyond the first, as `scanPaint` plans it.
+ * Converts each form XObject that pages, annotation appearances, coloured tiling patterns and shown Type 3 glyphs paint, once for each graphics state inherited at Do (ISO 32000-1:2008, 8.10.1) and resource scope that converts it differently, giving a copy to every painter beyond the first, as `scanPaint` plans it, and gives a pattern or appearance without Resources of its own whose conversion adds overprint states or image XObjects Resources made from those it is painted in, so that the later passes convert them as its own.
  * Throws every refusal of the plan before writing anything.
  */
 export const convertForms = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): FormConversionReport => {
