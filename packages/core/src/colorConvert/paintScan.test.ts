@@ -440,6 +440,13 @@ const overprintPatternPdf = (): LoadedDocument =>
     [{ number: 10, body: streamBody(PATTERN, `/GS gs ${RED}`) }],
   );
 
+/** What a pattern paints before its colours, and whether its conversion then adds resources: nothing, overprint states, or an image XObject that a large inline image moves to. */
+const PATTERN_ADDITIONS = [
+  { adds: 'adds nothing', added: '', writes: false },
+  { adds: 'adds overprint states', added: '/GS gs ', writes: true },
+  { adds: 'adds an image XObject', added: `${MOVED_IMAGE} `, writes: true },
+] as const;
+
 /** A colour space that the Indexed or the spot pass converts in the resources that hold it, with the position of the space it converts in its array. */
 const SCOPE_SPACES = [
   { kind: 'an Indexed space over DeviceRGB', space: '[/Indexed/DeviceRGB 0 <ff0000>]', base: 1 },
@@ -592,16 +599,10 @@ describe('coloured tiling patterns', () => {
   });
 
   // The Indexed and spot passes replace the resources of the page or carrier that holds the pattern's scope, and with them the ColorSpace category object that CS1 resolved in before; the pattern must take its names, and any Resources written for it, from the scope as those passes leave it.
-  it.each(
-    PATTERN_SCOPES.flatMap(scope =>
-      SCOPE_SPACES.flatMap(space =>
-        [false, true].map(overprint => ({ ...scope, ...space, overprint, adds: overprint ? 'adds overprint states' : 'adds nothing' })),
-      ),
-    ),
-  )(
+  it.each(PATTERN_SCOPES.flatMap(scope => SCOPE_SPACES.flatMap(space => PATTERN_ADDITIONS.map(addition => ({ ...scope, ...space, ...addition })))))(
     'converts a pattern without Resources in the resources of $holder, which hold $kind, when its conversion $adds',
-    ({ build, location, space, base, overprint }) => {
-      const paint = `${overprint ? '/GS gs ' : ''}/CS1 cs 0 sc 0 0 1 1 re f ${RED}`;
+    ({ build, location, space, base, added, writes }) => {
+      const paint = `${added}/CS1 cs 0 sc 0 0 1 1 re f ${RED}`;
       const document = build(`/ColorSpace 41 0 R/Pattern<</P 10 0 R>>/ExtGState<</GS ${OVERPRINT}>>`, [
         { number: 10, body: streamBody(PATTERN, `%mark\n${paint}`) },
         { number: 41, body: `<</CS1 ${space}>>` },
@@ -615,7 +616,7 @@ describe('coloured tiling patterns', () => {
         converted?.kind === 'array' ? converted.items[base] : undefined,
       ]).toStrictEqual([
         onPage(`/ColorSpace<</CS1 ${space}>>/ExtGState<</GS ${OVERPRINT}>>`, '', paint),
-        overprint ? resolvedValue(document, converted) : undefined,
+        writes ? resolvedValue(document, converted) : undefined,
         pdfName('DeviceCMYK'),
       ]);
     },
