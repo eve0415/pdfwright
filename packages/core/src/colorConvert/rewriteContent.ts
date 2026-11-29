@@ -75,7 +75,8 @@ export type TextFont =
 
 /** Text-showing operators that show glyphs of a selected font, with the graphics state they start in; consecutive operators in one graphics state are recorded as one use, and a font selected again is a use of its own. */
 export interface TextUse {
-  readonly font: TextFont;
+  /** The font in force, which is the one the content started with when the content selected none. */
+  readonly font: TextFont | undefined;
   readonly entry: ColorEntryState;
   /** The single-byte character codes shown, as 256 bits: code `c` is bit `c % 8` of byte `c >> 3`. */
   readonly codes: Uint8Array;
@@ -419,11 +420,9 @@ const markCodes = (codes: Uint8Array, operand: ContentOperand | undefined): void
 };
 
 // ISO 32000-1:2008, Table 109: Tj, ' and " show the string that is their last operand, and TJ the strings in the array that is.
+// Text shown before any Tf in the content is recorded too, because it shows the font that the content starts with, which differs between the places that paint it.
 const recordText = (context: RewriteContext, operation: SpannedContentOperation): void => {
   const { font } = context.state;
-  if (font === undefined) {
-    return;
-  }
   const last = context.textUses.at(-1);
   // Glyphs start in the whole graphics state of the operator that shows them (ISO 32000-1:2008, 9.6.5), so only operators in one state are one use.
   const use =
