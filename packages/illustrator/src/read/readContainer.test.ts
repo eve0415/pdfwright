@@ -185,7 +185,9 @@ describe('NumBlock', () => {
     const pdf = illustratorShapedPdf({ streams: blockStreams(indices), privateEntries: `/NumBlock ${numBlock}` });
     const facts = readIllustratorContainer(pdf, decompress);
     expect(facts.numBlock).toBe(Number(numBlock));
-    expect(facts.blockLengths).toHaveLength(indices.length);
+    // The wrapped frame takes 330 bytes, and its one raw block holds the content as stored, so blocks joined in any other order decode to other bytes.
+    expect(facts.blockLengths).toStrictEqual([100, 100, 130]);
+    expect(facts.native).toStrictEqual(content);
   });
 
   it.each([
