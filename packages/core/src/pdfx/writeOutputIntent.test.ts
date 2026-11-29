@@ -102,7 +102,7 @@ const subtypesOf = (document: LoadedDocument): Array<string | undefined> => {
   });
 };
 
-// A UTF-8 text string from its parts, numbers as bytes (ISO 32000-2:2020 marks it with the bytes 239, 187 and 191).
+// A UTF-8 text string from its parts, numbers as bytes, after the bytes 239, 187 and 191 that mark it in PDF 2.0.
 const utf8 = (...parts: ReadonlyArray<string | number>): Uint8Array =>
   Uint8Array.from([0xef, 0xbb, 0xbf, ...parts.flatMap(part => (typeof part === 'number' ? [part] : [...new TextEncoder().encode(part)]))]);
 
@@ -258,7 +258,7 @@ describe('gts pdfx output intent', () => {
     expect(textOf(intentOf(document), 'OutputCondition')).toBe('Sheet-fed coated');
   });
 
-  // ISO 32000-2:2020 adds UTF-8 text strings, and ISO 32000-1:2008, 7.9.2.2 has only PDFDocEncoding and UTF-16BE, so the kept descriptions of a PDF 2.0 intent are re-encoded for the PDF 1.6 file PDF/X-4 writes.
+  // PDF 2.0 adds UTF-8 text strings, and ISO 32000-1:2008, 7.9.2.2 has only PDFDocEncoding and UTF-16BE, so the kept descriptions of a PDF 2.0 intent are re-encoded for the PDF 1.6 file PDF/X-4 writes.
   describe('kept descriptions stored in UTF-8', () => {
     // Info opens with a language escape, U+001B "ja" U+001B, and OutputCondition is an indirect object.
     const info = utf8(0x1b, 'ja', 0x1b, '日本 😀');

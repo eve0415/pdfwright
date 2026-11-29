@@ -220,7 +220,7 @@ describe('splicing managed properties into an existing packet', () => {
       return [read.ok ? read.packet.subject : undefined, new TextDecoder().decode(once), new TextDecoder().decode(splice(once ?? new Uint8Array())?.bytes)];
     };
 
-    // XMP Part 1 7.4 gives every top-level rdf:Description one subject, and of a packet that names several, the first is the one the managed values take.
+    // Every top-level rdf:Description of a packet is meant to name one subject, and of a packet that names several, the managed values take the first.
     describe('in a packet that names two subjects', () => {
       const first = `<rdf:Description rdf:about="urn:first" ${PDF}><pdf:Producer>a</pdf:Producer></rdf:Description>`;
       const second = `<rdf:Description rdf:about="urn:second" xmlns:p="urn:p"><p:a>1</p:a></rdf:Description>`;
