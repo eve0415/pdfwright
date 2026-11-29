@@ -1688,6 +1688,20 @@ const cascadePdf = (options: LoadOptions): LoadedDocument =>
     options,
   );
 
+const CASCADE_IMAGE = `/Fm2 Do q BI /W 40 /H 40 /CS /RGB /BPC 8 /F /AHx ID ${'ff0000'.repeat(1600)}> EI Q`;
+
+/** The two pages of `cascadePdf`, whose form 8 also draws a 40 by 40 inline RGB image that conversion moves to an image XObject. */
+const cascadeImagePdf = (options: LoadOptions): LoadedDocument =>
+  pdf(
+    [0, 1].map(() => ({ page: '/Resources<</ExtGState<</GS1 9 0 R>>/XObject<</Fm1 8 0 R/Fm2 7 0 R>>>>', content: '/Fm1 Do' })),
+    [
+      { number: 7, body: streamBody(FORM, CASCADE_INNER) },
+      { number: 8, body: streamBody(FORM, CASCADE_IMAGE) },
+      { number: 9, body: OVERPRINT },
+    ],
+    options,
+  );
+
 describe('the limit on repeated work of the carrier scan', () => {
   it('draws the form plan and the scan for shading intents from one limit', () => {
     // The form plan reads the form again for two further intents, which costs about four times its length, and so does the scan for shading intents, which reads it as the form pass wrote it; a limit of five lengths takes either scan alone but not both.
@@ -1777,6 +1791,18 @@ describe('the limit on repeated work of the carrier scan', () => {
     // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7), resolves the three distinct names they read, the free overprint state names, GS1 and DefaultRGB, in its own resources (one step each) and resolves form 8's Do again (one step and the name Fm2); form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes, which for form 8 names form 7's copy by a generated name, as form 8 looks Fm2 up in the page's resources.
     const written = '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs';
     const runs = limitRuns(cascadePdf, 1 + 1 + (1 + 3) + 1 + 3 + 3 + 6 + CASCADE_OUTER.length + '/PWFORM0 Do'.length + CASCADE_INNER.length + written.length);
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
+  });
+
+  it('charges the copy that renames a form without Resources again the samples of the inline image it converts again', () => {
+    // The second page reaches form 8 again (one step and its three reads, the free overprint state and image names and DefaultRGB) and form 7 (one step and its three reads), resolves the four distinct names in its own resources (one step each, and one for each of the two entries of its XObject category for the image names) and resolves form 8's Do again (one step and the name Fm2); both forms take a copy for each page in the first pass, and form 8's second copy names form 7's copy by a generated name, so it is converted again, which costs its content, the 40 by 40 RGB samples of its image and what it writes.
+    const written = '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs';
+    const runs = limitRuns(
+      cascadeImagePdf,
+      1 + 3 + (1 + 3) + (3 + 2) + (1 + 3) + CASCADE_IMAGE.length + 3 * 40 * 40 + '/PWFORM0 Do q /PWIM0 Do Q'.length + CASCADE_INNER.length + written.length,
+    );
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
