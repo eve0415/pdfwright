@@ -1125,6 +1125,32 @@ const glyphImageFormPdf = (image: string) => (): LoadedDocument =>
     ],
   );
 
+/** The names that the Do operators of `text` paint, in order. */
+const doNames = (text: string): ReadonlyArray<string> => [...text.matchAll(/\/(\S+) Do/gu)].map(match => match[1] ?? '');
+
+/** The XObject that `name` names in resource dictionary `resources`. */
+const xobjectIn = (document: LoadedDocument, resources: PdfObject | undefined, name: string): PdfObject | undefined =>
+  deref(document, entriesOf(deref(document, entriesOf(resources)?.get(pdfName('XObject').bytes)))?.get(pdfName(name).bytes));
+
+describe('forms without Resources whose Do operators name forms that take copies', () => {
+  // Form 8 has no Resources and paints E, which the first page names as form 30 and the second as form 31, an equal form that the second page also paints after an ri operator, so form 31 keeps a perceptual conversion and form 8 must paint a copy of it on the second page.
+  it('paints on each page the conversion of the form its Do operator names there that the state at that Do gives', () => {
+    const document = pdf(
+      [
+        { page: '/Resources<</XObject<</F0 8 0 R/E 30 0 R>>>>', content: '/F0 Do' },
+        { page: '/Resources<</XObject<</F0 8 0 R/E 31 0 R>>>>', content: '/Perceptual ri /E Do /RelativeColorimetric ri /F0 Do' },
+      ],
+      [{ number: 8, body: streamBody(FORM, '/E Do') }, ...[30, 31].map(number => ({ number, body: streamBody(`${FORM}/Resources<<>>`, `%mark\n${RED}`) }))],
+    );
+    convertToCmyk(document, FULL);
+    const page = deref(document, entriesOf(document.get(pdfReference(22, 0)))?.get(pdfName('Resources').bytes));
+    const form = xobjectIn(document, page, doNames(pageText(document, 1)).at(-1) ?? '');
+    const scope = deref(document, entriesOf(form)?.get(pdfName('Resources').bytes)) ?? page;
+    const painted = xobjectIn(document, scope, doNames(streamText(document, form))[0] ?? '');
+    expect(afterMark(streamText(document, painted))).toBe(onPage('', '', RED));
+  });
+});
+
 describe('content that only a carrier paints', () => {
   // The glyph cannot name a copy of the form, which takes Resources from the page that paints it; the black it paints converts alike under both intents, and so does a CMYK image, whose samples are kept, while an RGB image converts with the intent at its Do.
   it('converts once a form without Resources that a glyph paints under two intents when the image it paints keeps its samples, and refuses it when the image converts', () => {
