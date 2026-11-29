@@ -103,7 +103,7 @@ export const documentInfoDictionary = (info: DocumentInfo): PdfDictionaryEntries
 /** Decoded PDFDocEncoding, UTF-16BE or UTF-8 text with language tags and replacement count; malformed units become U+FFFD under ISO 32000-1:2008, 7.9.2.2 and Annex D, Table D.2, and, for UTF-8, as the WHATWG Encoding Standard's decoder replaces them. */
 export interface TextString {
   readonly text: string;
-  /** 'utf8' for a string that starts with the bytes 239, 187 and 191, an encoding ISO 32000-2:2020, Table 35 marks "(PDF 2.0)"; it is read whatever version the file declares. */
+  /** 'utf8' for a string that starts with the bytes 239, 187 and 191, an encoding ISO 32000-2:2020, Table 35 lists with the other two, "either PDFDocEncoding, UTF-16BE or UTF-8", and ISO 32000-1:2008, 7.9.2.2 does not; it is read whatever version the file declares. */
   readonly encoding: 'pdfdoc' | 'utf-16be' | 'utf8';
   /** The language escapes removed from UTF-16BE or UTF-8 text, in order, as the 2-letter language code with the 2-letter country code after a hyphen when one is given. */
   readonly languages: ReadonlyArray<string>;

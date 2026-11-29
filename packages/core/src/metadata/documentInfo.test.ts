@@ -139,7 +139,7 @@ describe('reading text strings', () => {
     expect(readTextString(bytes)).toStrictEqual({ text: '山A', encoding: 'utf-16be', languages: ['ja', 'en-US'], replaced: 0 });
   });
 
-  // ISO 32000-2:2020, Table 35: a text string is "encoded as either PDFDocEncoding, UTF-16BE, or UTF-8", and 7.9.2.2.1, NOTE 4 says the UTF-8 marker "precludes beginning a string using PDFDocEncoding" with the characters ï»¿.
+  // ISO 32000-2:2020, Table 35: a text string holds characters "encoded using either PDFDocEncoding, UTF-16BE or UTF-8", and 7.9.2.2.1, NOTE 4 says the UTF-8 marker "precludes beginning a string using PDFDocEncoding" with the characters ï»¿.
   it.each([
     ['an ASCII letter', [0x41], { text: 'A', replaced: 0 }],
     ['the marker alone', [], { text: '', replaced: 0 }],
