@@ -370,7 +370,7 @@ class TransparencyScan {
       }
       this.seen.add(value.objectNumber);
     }
-    const pattern =this.internals.objects.deref(value);
+    const pattern = this.internals.objects.deref(value);
     if (pattern?.kind !== 'dictionary' && pattern?.kind !== 'stream') {
       return false;
     }
