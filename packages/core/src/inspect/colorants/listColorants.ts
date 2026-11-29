@@ -208,6 +208,7 @@ const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
 class PageScan {
   private readonly document: DocumentInternals;
   private readonly uses = new Map<string, Use>();
+  /** The components of each colour space read, the colorants the operations in it mark. */
   private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
   private readonly dictionaries = new ColorantDictionaries();
   readonly warnings: Array<InspectWarning> = [];
@@ -263,8 +264,25 @@ class PageScan {
       }
       this.warn({ code: 'colorspace-unreadable', detail: `a colour space cannot be read: ${error.message}` }, true);
     }
-    this.spaces.set(space, colorants);
-    return colorants;
+    // Colorants a DeviceN space's Colorants dictionary only lists are declared as such once, when the space is first read, whatever the operation.
+    const components: Array<SpaceColorant> = [];
+    for (const colorant of colorants) {
+      if (colorant.component) {
+        components.push(colorant);
+      } else {
+        this.colorant(colorant).declared.add('nchannel-colorants');
+      }
+    }
+    this.spaces.set(space, components);
+    return components;
+  }
+
+  private colorant({ name, kind, alternate }: SpaceColorant): Use {
+    const use = this.use(name, kind);
+    if (alternate !== undefined) {
+      use.alternates.set(alternate.definition, alternate);
+    }
+    return use;
   }
 
   // ISO 32000-1:2008, Table 72: the names of process components "may be arbitrary", so a name is process only in the NChannel spaces whose Process dictionary lists it; a spot use in any colour space on the page makes it spot, whatever the order the uses are met in.
@@ -281,18 +299,10 @@ class PageScan {
     return use;
   }
 
-  // Applies a mark to each colorant of a space; colorants a DeviceN space's Colorants dictionary only lists are declared as such whatever the mark.
+  // Applies a mark to each component of a space.
   each(space: PdfObject | undefined, mark: (use: Use) => void): void {
     for (const colorant of this.colorantsOf(space)) {
-      const use = this.use(colorant.name, colorant.kind);
-      if (colorant.alternate !== undefined) {
-        use.alternates.set(colorant.alternate.definition, colorant.alternate);
-      }
-      if (colorant.component) {
-        mark(use);
-      } else {
-        use.declared.add('nchannel-colorants');
-      }
+      mark(this.colorant(colorant));
     }
   }
 
