@@ -1647,6 +1647,12 @@ const equalEntriesPdf = (
   );
 };
 
+/** The carriers that are converted once, pattern 9 and appearance 14. */
+const SHARING_CARRIERS = [
+  { carrier: 'a pattern', kind: 'pattern', number: 9 },
+  { carrier: 'an appearance', kind: 'appearance', number: 14 },
+] as const;
+
 /** What converting a document with pattern 9 or appearance 14 writes for it: its content and the object its Resources name as E. */
 const carrierWritten = (document: LoadedDocument, number: number, category: string): ReadonlyArray<unknown> => [
   objectText(document, number),
@@ -1655,21 +1661,23 @@ const carrierWritten = (document: LoadedDocument, number: number, category: stri
 
 describe('content without Resources of its own that pages with resource dictionaries of their own paint', () => {
   // An image converts from its own content and the intent at the Do that paints it, and a font other than a Type 3 font paints from its content alone, so Resources written from the first page's dictionary serve the second; a Type 3 font's glyphs and a form are converted as the objects they are.
-  it.each(EQUAL_ENTRIES.flatMap(entry => (['pattern', 'appearance'] as const).map(carrier => ({ ...entry, carrier }))))(
-    'converts a $carrier without Resources whose conversion adds overprint states on pages that name equal $entry in objects of their own as when they name one, or refuses it for $entry that convert by identity',
+  it.each(EQUAL_ENTRIES.filter(entry => entry.content).flatMap(entry => SHARING_CARRIERS.map(carrier => ({ ...entry, ...carrier }))))(
+    'converts $carrier without Resources whose conversion adds overprint states on pages that name equal $entry in objects of their own as when they name one',
     entry => {
-      const number = entry.carrier === 'pattern' ? 9 : 14;
-      const shared = equalEntriesPdf(entry.carrier, entry, [30, 30]);
+      const shared = equalEntriesPdf(entry.kind, entry, [30, 30]);
+      const separate = equalEntriesPdf(entry.kind, entry, [30, 31]);
       convertToCmyk(shared, FULL);
-      if (entry.content) {
-        const separate = equalEntriesPdf(entry.carrier, entry, [30, 31]);
-        convertToCmyk(separate, FULL);
-        expect(carrierWritten(separate, number, entry.category)).toStrictEqual(carrierWritten(shared, number, entry.category));
-      } else {
-        const run = attempt(() => equalEntriesPdf(entry.carrier, entry, [30, 31]));
-        expect(run.convert).toThrow(expect.objectContaining(SHARED));
-        expect(run.unchanged()).toBe(true);
-      }
+      convertToCmyk(separate, FULL);
+      expect(carrierWritten(separate, entry.number, entry.category)).toStrictEqual(carrierWritten(shared, entry.number, entry.category));
+    },
+  );
+
+  it.each(EQUAL_ENTRIES.filter(entry => !entry.content).flatMap(entry => SHARING_CARRIERS.map(carrier => ({ ...entry, ...carrier }))))(
+    'refuses $carrier without Resources whose conversion adds overprint states on pages that name equal $entry in objects of their own',
+    entry => {
+      const run = attempt(() => equalEntriesPdf(entry.kind, entry, [30, 31]));
+      expect(run.convert).toThrow(expect.objectContaining(SHARED));
+      expect(run.unchanged()).toBe(true);
     },
   );
 
@@ -2491,6 +2499,9 @@ const planSteps = (build: () => LoadedDocument): number => {
   return budget.used;
 };
 
+/** The steps that ten more pages inheriting the dictionary of `inheritedStatePdf` with `items` values add. */
+const furtherPagesSteps = (items: number): number => planSteps(inheritedStatePdf(20, items)) - planSteps(inheritedStatePdf(10, items));
+
 // Each page holds its own objects, so the two graphics states are equal only by content; the values are walked without the call stack, and each value held, here an array item or the reference an object names, costs a step the first time it is walked.
 const DEEP_VALUES = [
   { nesting: 'direct nesting 250 arrays deep', value: (): string => nested(250, '0'), objects: [], steps: 250 },
@@ -2535,8 +2546,7 @@ describe('values that content without Resources of its own looks up in resource 
 
   // ISO 32000-1:2008, 7.7.3.4: a page without Resources inherits them from the page tree, so the pages hold one dictionary however many name it.
   it('charges each further page that inherits one direct resource dictionary the same steps however many values its graphics state holds', () => {
-    const extra = (items: number): number => planSteps(inheritedStatePdf(20, items)) - planSteps(inheritedStatePdf(10, items));
-    expect(extra(2000)).toBe(extra(4000));
+    expect(furtherPagesSteps(2000)).toBe(furtherPagesSteps(4000));
   });
 
   // The pattern paints no form and its conversion adds nothing to Resources, so whether the two pages hold equal values decides nothing.
