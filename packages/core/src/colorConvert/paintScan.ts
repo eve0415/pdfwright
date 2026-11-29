@@ -1493,7 +1493,7 @@ class PaintScan {
         return invalid('form XObject must be an indirect stream');
       }
       const ownScope = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(value));
-      // A form whose Resources the form pass made from its painter's scope looks its names up there, as it did before.
+      // A form whose Resources the form pass made from the scope it was planned in looks its names up there, as it did before.
       const inherits = ownScope === undefined || this.inherited.has(referenceKey(value));
       charge(this.bindCost(interpretation, use.entry.font));
       // ISO 32000-1:2008, 8.10.1: a form inherits the graphics state in effect at Do.
@@ -1510,11 +1510,12 @@ class PaintScan {
           kind: 'form',
           reference: value,
           stream,
-          scope: ownScope ?? scope,
+          // ISO 32000-1:2008, 7.8.3: the resources a form without Resources references "shall be inherited from the resource dictionary of the page on which they are used", whatever content paints it, so a pattern it finds there was defined in the page's resources and starts with the page (8.7.2, 8.7.3.1).
+          // A carrier that nothing paints keeps the conversion it had before painted content was followed, in which such a form looked its names up in the resources of the content that paints it.
+          scope: ownScope ?? (invocation.fallback ? scope : invocation.page.scope),
           ownResources: ownScope !== undefined,
           start: childStart,
-          // A form without Resources looks its names up in the scope of the content that paints it, so a pattern it finds there starts with that scope's owner.
-          owner: inherits ? invocation.owner : childStart,
+          owner: inherits ? (invocation.fallback ? invocation.owner : PAGE_START) : childStart,
         }),
       });
     }
@@ -1856,8 +1857,13 @@ class PaintScan {
       if (frame.first && child.edge === 'do' && child.use !== undefined) {
         frame.reach.dos.push({ use: child.use, child: reach });
       }
-      // ISO 32000-1:2008, 7.8.3: a form without Resources looks its names up in the scope of the content that paints it, and so does a tiling pattern without them, which this scan accepts although Table 75 requires them.
-      if (frame.first && !child.invocation.ownResources && (child.edge === 'do' || child.edge === 'pattern')) {
+      // A tiling pattern without Resources, which this scan accepts although ISO 32000-1:2008, Table 75 requires them, looks its names up in the scope of the content that paints it, and so does a form without them where that scope is the page's (7.8.3).
+      if (
+        frame.first &&
+        !child.invocation.ownResources &&
+        child.invocation.scope.uid === frame.invocation.scope.uid &&
+        (child.edge === 'do' || child.edge === 'pattern')
+      ) {
         frame.reach.inheriting.push(reach);
       }
       // A reach is page dependent when content below it names a page's resources that it does not, or when it is part of a cycle, whose other reaches are not complete.
@@ -2776,7 +2782,7 @@ export const scanPaint = (
     scope: reach.invocation.scope.uid,
     dos: planner.dosOf(reach),
   }));
-  // ISO 32000-1:2008, 7.8.3 and Table 112: a form or glyph without Resources of its own looks its names up in the resources of the content that paints it, so a copy that content paints is given a new name rather than the one they look up; pages that share one resource dictionary share these names, as they share the reaches that found them.
+  // ISO 32000-1:2008, 7.8.3 and Table 112: a form, or a glyph of a Type 3 font, without Resources of its own looks its names up in the resources of the page on which it is used, and a pattern or appearance without them in the scope of the content that paints it, so a copy that content without Resources paints is given a new name rather than the one that content looks up; pages that share one resource dictionary share these names, as they share the reaches that found them.
   const borrowed = new Map<number, Set<string>>();
   for (const { invocation, dos } of scan.reaches) {
     if (invocation.ownResources || invocation.kind === 'page') {

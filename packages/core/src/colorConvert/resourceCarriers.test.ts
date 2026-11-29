@@ -1348,8 +1348,8 @@ const doublingChains = [
   },
 ];
 
-// Form 9 has no Resources, so its Sh1 is shading 7 when the page paints it and shading 8 when form 10 does.
-const secondFormSample = (intent: Intent): ReadonlyArray<number> => {
+// Form 9 has no Resources, so its Sh1 is the page's shading 7 whether the page paints it directly or through form 10, whose own Sh1 is shading 8 (ISO 32000-1:2008, 7.8.3).
+const secondFormSamples = (intent: Intent): ReadonlyArray<ReadonlyArray<number>> => {
   const document = carrierPdf(
     '/Resources<</Shading<</Sh1 7 0 R>>/XObject<</B 9 0 R/C 10 0 R>>>>',
     [
@@ -1361,7 +1361,7 @@ const secondFormSample = (intent: Intent): ReadonlyArray<number> => {
     '/Perceptual ri /B Do /C Do',
   );
   expect(convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent }).shadings).toBe(2);
-  return sampled(document, 8, []);
+  return [sampled(document, 7, []), sampled(document, 8, [])];
 };
 
 /** Converts, with the document intent, a page that paints shading 7 after selecting Perceptual and lists Type 3 font 5, whose glyph shows `glyph` after d0 and whose Fm paints the same shading through the font's Resources. */
@@ -1406,9 +1406,11 @@ describe('forms that a scan reaches on many paths', () => {
     expect(innermostReads(6)).toBe(innermostReads(3));
   });
 
-  it('samples a shading that a form without Resources names through the Resources of a second form that paints it', () => {
-    expect(secondFormSample('perceptual')).not.toStrictEqual(secondFormSample('relativeColorimetric'));
-    expect(secondFormSample('document')).toStrictEqual(secondFormSample('perceptual'));
+  it('samples the page shading that a form without Resources names when a second form with Resources paints it, and leaves the second form’s shading of that name to the default intent', () => {
+    const [perceptual] = secondFormSamples('perceptual');
+    const [, relative] = secondFormSamples('relativeColorimetric');
+    expect(perceptual).not.toStrictEqual(secondFormSamples('relativeColorimetric')[0]);
+    expect(secondFormSamples('document')).toStrictEqual([perceptual, relative]);
   });
 
   it('refuses a shading that a glyph paints through one form with the intent it inherits and then with an intent it selects', () => {
