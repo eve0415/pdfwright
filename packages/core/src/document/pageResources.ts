@@ -146,8 +146,10 @@ const sharedWithOtherPages = (context: ResourceContext, others: OtherResources, 
     if (value === DAMAGED) {
       return !context.objects.added(reference.objectNumber);
     }
+    // Content interpretation reads the dictionary of a stream given as Resources, so its categories count as shared too.
     const resources = context.objects.deref(value);
-    return resources?.kind === 'dictionary' && sameReference(resources.entries.get(category), reference);
+    const entries = resources?.kind === 'stream' ? resources.dictionary : resources?.kind === 'dictionary' ? resources.entries : undefined;
+    return sameReference(entries?.get(category), reference);
   });
 
 const freeName = (taken: PdfDictionaryEntries, prefix: string): Uint8Array => {
