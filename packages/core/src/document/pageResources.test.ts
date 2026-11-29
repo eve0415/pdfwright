@@ -214,6 +214,36 @@ describe('page resources', () => {
     expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources 9 0 R>>');
   });
 
+  // A refused addition writes nothing: neither the stream it would add, nor the image objects, nor the version that transparency needs.
+  it.each([
+    { resources: 'an array', body: '[1 2]' },
+    { resources: 'a stream', body: streamBody('/ColorSpace<<>>', '') },
+  ])('refuses resources added to a loaded page whose Resources is $resources before writing anything', ({ body }) => {
+    const twins = (): [LoadedDocument, LoadedDocument] => {
+      const objects = [...twoPages('/Resources 9 0 R'), { number: 9, body }];
+      return [load(objects), load(objects)];
+    };
+    const form = { kind: 'stream', dictionary: new PdfDictionaryEntries([[pdfName('Subtype').bytes, pdfName('Form')]]), data: Uint8Array.of(0x71) } as const;
+    const [formDocument, formTwin] = twins();
+    expect(() => formDocument.page(0).addResource('XObject', form)).toThrow(ParseError);
+    const [contentDocument, contentTwin] = twins();
+    const image = contentDocument.image({
+      width: 1,
+      height: 1,
+      colorSpace: 'DeviceGray',
+      bitsPerComponent: 8,
+      samples: Uint8Array.of(1),
+      softMask: { width: 1, height: 1, samples: Uint8Array.of(2) },
+    });
+    expect(() => {
+      contentDocument.page(0).appendContent(builder => {
+        builder.graphicsState({ fillAlpha: 0.5 });
+        builder.image(image, [1, 0, 0, 1, 0, 0]);
+      });
+    }).toThrow(ParseError);
+    expect([formDocument.save().toBytes(), contentDocument.save().toBytes()]).toStrictEqual([formTwin.save().toBytes(), contentTwin.save().toBytes()]);
+  });
+
   // A page whose Resources does not parse has that object as its resources, so it shares no other resources object.
   it.each([
     ['names', '', '/Resources 9 0 R'],
