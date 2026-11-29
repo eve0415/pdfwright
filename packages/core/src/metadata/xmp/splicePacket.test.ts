@@ -269,11 +269,28 @@ describe('splicing managed properties into an existing packet', () => {
         ['a key that is not movable', single, new Set<'Title'>()],
         ['a value with a second language', two, new Set<'Title'>(['Title'])],
         ['a single item in another language', titleOf('<rdf:li xml:lang="de">Behalten</rdf:li>'), new Set<'Title'>(['Title'])],
+        // The value is the same, but writing it again would lose XML it does not hold: an ID other documents can link to, a comment or a processing instruction.
+        ['an xml:id on the property', single.replace('<dc:title>', '<dc:title xml:id="t">'), new Set<'Title'>(['Title'])],
+        ['a comment inside the item', titleOf('<rdf:li xml:lang="x-default">Kept<!-- note --></rdf:li>'), new Set<'Title'>(['Title'])],
+        ['a processing instruction around the array', `<dc:title><?app x?>${single.slice('<dc:title>'.length)}`, new Set<'Title'>(['Title'])],
       ])('leaves it in place for %s', (_name, value, movable) => {
         const body = `<rdf:Description rdf:about="" ${DC} ${PDF}>${value}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
         expect(keptTitle(body, movable)).toBe(
           `${start}<rdf:Description rdf:about="" ${DC} ${PDF}>${value}</rdf:Description>${managedDescription({ ...VALUES, title: undefined }, { about: '', resetLanguage: false })}\n</rdf:RDF>`,
         );
+      });
+
+      it.each([
+        ['moves a simple value', '<pdf:Keywords>k</pdf:Keywords>', 'k'],
+        ['leaves a simple value holding a comment in place', '<pdf:Keywords>k<!-- note --></pdf:Keywords>', undefined],
+      ])('%s', (_name, keywords, moved) => {
+        const body = `<rdf:Description rdf:about="" ${PDF}>${keywords}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
+        const read = readXmp(encode(`${start}${body}</rdf:RDF>`));
+        const result = read.ok
+          ? new TextDecoder().decode(splicePacket(read.packet, VALUES, { kept: new Set(['Keywords']), movable: new Set(['Keywords']) }).bytes)
+          : '';
+        const left = moved === undefined ? `<rdf:Description rdf:about="" ${PDF}>${keywords}</rdf:Description>` : '';
+        expect(result).toBe(`${start}${left}${managedDescription({ ...VALUES, keywords: moved }, { about: '', resetLanguage: false })}\n</rdf:RDF>`);
       });
 
       // XMP Part 1 7.4 has every top-level rdf:Description name one subject, an empty rdf:about counting as the same, and the new description names the first; a property moved there from a description that names another would describe another resource.
