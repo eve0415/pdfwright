@@ -398,6 +398,69 @@ const twoIntentPattern = (paint: string) => (): LoadedDocument =>
     ],
   );
 
+/** A colour space that the Indexed or the spot pass converts in the resources that hold it, with the position of the space it converts in its array. */
+const SCOPE_SPACES = [
+  { kind: 'an Indexed space over DeviceRGB', space: '[/Indexed/DeviceRGB 0 <ff0000>]', base: 1 },
+  {
+    kind: 'a Separation space with a DeviceRGB alternate',
+    space: '[/Separation/Spot/DeviceRGB <</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]',
+    base: 2,
+  },
+] as const;
+
+/** Where a pattern without Resources finds its names: a document whose `resources` belong to the holder, which paints the pattern unless it is an appearance that only names it, and the object and keys at which the holder's Resources sit. */
+const PATTERN_SCOPES: ReadonlyArray<{
+  readonly holder: string;
+  readonly build: (resources: string, objects: ReadonlyArray<TestObject>) => LoadedDocument;
+  readonly location: readonly [number, ...Array<string>];
+}> = [
+  {
+    holder: 'the page that paints it',
+    build: (resources, objects) => pdf([{ page: `/Resources<<${resources}>>`, content: '/Pattern cs /P scn 0 0 5 5 re f' }], objects),
+    location: [20],
+  },
+  ...['/Pattern cs /P scn 0 0 5 5 re f', '0 0 1 1 re f'].map(content => ({
+    holder: content === '0 0 1 1 re f' ? 'an appearance that only names it' : 'an appearance that paints it',
+    build: (resources: string, objects: ReadonlyArray<TestObject>) =>
+      pdf(
+        [{ page: '/Annots[13 0 R]', content: '0 0 1 1 re f' }],
+        [
+          { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+          { number: 14, body: streamBody(`${FORM}/Resources<<${resources}>>`, content) },
+          ...objects,
+        ],
+      ),
+    location: [14] as const,
+  })),
+  {
+    holder: 'a form that paints it',
+    build: (resources, objects) =>
+      pdf(
+        [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do' }],
+        [{ number: 8, body: streamBody(`${FORM}/Resources<<${resources}>>`, '/Pattern cs /P scn 0 0 5 5 re f') }, ...objects],
+      ),
+    location: [8],
+  },
+  {
+    holder: 'a Type 3 font stored in the page resources whose glyph paints it',
+    build: (resources, objects) =>
+      pdf(
+        [{ page: `/Resources<</Font<</F ${type3('/A 6 0 R', `/Resources<<${resources}>>`)}>>>>`, content: 'BT /F 12 Tf (A) Tj ET' }],
+        [glyph(6, '/Pattern cs /P scn 0 0 1 1 re f'), ...objects],
+      ),
+    location: [20, 'Resources', 'Font', 'F'],
+  },
+  {
+    holder: 'an indirect Type 3 font whose glyph paints it',
+    build: (resources, objects) =>
+      pdf(
+        [{ page: '/Resources<</Font<</F 5 0 R>>>>', content: 'BT /F 12 Tf (A) Tj ET' }],
+        [{ number: 5, body: type3('/A 6 0 R', `/Resources<<${resources}>>`) }, glyph(6, '/Pattern cs /P scn 0 0 1 1 re f'), ...objects],
+      ),
+    location: [5],
+  },
+];
+
 describe('coloured tiling patterns', () => {
   it.each(patternPainters)('converts the colours and samples the shading of a pattern that $painter paints with its start intent', fixture => {
     const build = (): LoadedDocument => pdf([{ page: fixture.page, content: fixture.content }], [...fixture.objects, PAINTED_PATTERN], {}, fixture.tree);
@@ -484,6 +547,65 @@ describe('coloured tiling patterns', () => {
     );
     convertToCmyk(document, FULL);
     expect(afterMark(objectText(document, 10))).toBe(onPage('/ColorSpace<</CS1[/Indexed/DeviceRGB 0 <ff0000>]>>', '', paint));
+  });
+
+  // The Indexed and spot passes replace the resources of the page or carrier that holds the pattern's scope, and with them the ColorSpace category object that CS1 resolved in before; the pattern must take its names, and any Resources written for it, from the scope as those passes leave it.
+  it.each(
+    PATTERN_SCOPES.flatMap(scope =>
+      SCOPE_SPACES.flatMap(space =>
+        [false, true].map(overprint => ({ ...scope, ...space, overprint, adds: overprint ? 'adds overprint states' : 'adds nothing' })),
+      ),
+    ),
+  )(
+    'converts a pattern without Resources in the resources of $holder, which hold $kind, when its conversion $adds',
+    ({ build, location, space, base, overprint }) => {
+      const paint = `${overprint ? '/GS gs ' : ''}/CS1 cs 0 sc 0 0 1 1 re f ${RED}`;
+      const document = build(`/ColorSpace 41 0 R/Pattern<</P 10 0 R>>/ExtGState<</GS ${OVERPRINT}>>`, [
+        { number: 10, body: streamBody(PATTERN, `%mark\n${paint}`) },
+        { number: 41, body: `<</CS1 ${space}>>` },
+      ]);
+      convertToCmyk(document, FULL);
+      const [holder, ...keys] = location;
+      const converted = at(document, holder, [...keys, 'Resources', 'ColorSpace', 'CS1']);
+      expect([
+        afterMark(objectText(document, 10)),
+        at(document, 10, ['Resources', 'ColorSpace', 'CS1']),
+        converted?.kind === 'array' ? converted.items[base] : undefined,
+      ]).toStrictEqual([
+        onPage(`/ColorSpace<</CS1 ${space}>>/ExtGState<</GS ${OVERPRINT}>>`, '', paint),
+        overprint ? converted : undefined,
+        pdfName('DeviceCMYK'),
+      ]);
+    },
+  );
+
+  it.each([
+    { adds: 'adds nothing', state: '' },
+    { adds: 'adds overprint states', state: '/GS gs ' },
+  ])('samples the page shading that a pattern without Resources paints after an ri operator with that intent when its conversion $adds', ({ state }) => {
+    const build = (): LoadedDocument =>
+      pdf(
+        [{ page: `/Resources<</Pattern<</P 10 0 R>>/Shading<</Sh1 ${SHADING}>>/ExtGState<</GS ${OVERPRINT}>>>>`, content: '/Pattern cs /P scn 0 0 5 5 re f' }],
+        [{ number: 10, body: streamBody(PATTERN, `${state}${RED} /Perceptual ri /Sh1 sh`) }],
+      );
+    const sample = (document: LoadedDocument): ReadonlyArray<number> =>
+      functionValue(document, at(document, 10, ['Resources', 'Shading', 'Sh1']) ?? at(document, 20, ['Resources', 'Shading', 'Sh1']));
+    const outcome = byIntent(build, sample, 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('converts a pattern without Resources whose conversion adds overprint states with the resources it paints in when the carrier pass plans it alone, and refuses a plan that the form pass did not give it Resources from', () => {
+    const build = (): LoadedDocument =>
+      pdf(
+        [{ page: `/Resources<</Pattern<</P 10 0 R>>/ExtGState<</GS ${OVERPRINT}>>>>`, content: '/Pattern cs /P scn 0 0 5 5 re f' }],
+        [{ number: 10, body: streamBody(PATTERN, `/GS gs ${RED}`) }],
+      );
+    const alone = build();
+    const planned = build();
+    expect(convertOtherCarriers(alone, PASS).patterns).toBe(1);
+    expect(at(alone, 10, ['Resources', 'ExtGState', 'GS'])).toStrictEqual(at(alone, 20, ['Resources', 'ExtGState', 'GS']));
+    expect(() => convertOtherCarriers(planned, PASS, scanPaint(planned, PASS))).toThrow(ValidationError);
   });
 
   it('leaves an uncoloured pattern and a d1 glyph as they are', () => {
