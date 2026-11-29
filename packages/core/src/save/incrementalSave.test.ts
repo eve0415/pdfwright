@@ -498,10 +498,12 @@ describe('incremental save', () => {
     const reloaded = loadDocument(document.save({ mode: 'incremental' }).toBytes());
     const value = reloaded.get(pdfReference(highest, 0));
     const added = value.kind === 'dictionary' ? value.entries.get(pdfName('X').bytes) : undefined;
-    expect([reloaded.structure.status, reloaded.warnings, added?.kind === 'reference' ? reloaded.get(added).kind : 'no reference']).toStrictEqual([
+    const object = added?.kind === 'reference' ? reloaded.get(added) : undefined;
+    expect([reloaded.structure.status, reloaded.warnings, added, object?.kind === 'stream' ? latin1Text(object.data) : object]).toStrictEqual([
       'intact',
       [],
-      edit === 'set' ? 'string' : 'stream',
+      pdfReference(highest + 1, 0),
+      edit === 'set' ? edited : 'produced',
     ]);
   });
 
