@@ -25,7 +25,6 @@ import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
@@ -153,6 +152,8 @@ const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const RENDERING_INTENT = pdfName('RI').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const AP = pdfName('AP').bytes;
+const SOFT_MASK = pdfName('SMask').bytes;
+const GROUP = pdfName('G').bytes;
 const APPEARANCE_STATES = ['N', 'R', 'D'].map(state => pdfName(state).bytes);
 const PAGE_OVERPRINT_NAMES = { off: 'PWOPM0', on: 'PWOPM1' } as const satisfies OverprintNames;
 // A converted glyph that needs overprint states is refused, so the names those states would take never reach its content.
@@ -349,6 +350,11 @@ interface Frame {
 }
 
 type Mode = 'plan' | 'intents';
+
+/** What the walk for carriers that nothing paints goes through next: a resource dictionary, with the key it is gone through once under, the holder of one, or a font. */
+type WalkItem =
+  | { readonly kind: 'resources'; readonly key: string | undefined; readonly value: PdfDirectObject }
+  | { readonly kind: 'owner' | 'font'; readonly value: PdfDirectObject | undefined };
 
 /** Where resolving sites puts the children it finds, and what it charges for the work. */
 interface Sink {
@@ -713,6 +719,8 @@ class PaintScan {
   private readonly walkedDirectFonts = new WeakSet<PdfDictionaryEntries>();
   private readonly outputs = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
   private readonly fallbackScopes = new WeakMap<PdfDictionaryEntries, string>();
+  /** What the walk for carriers that nothing paints has gone through, which every page shares. */
+  private readonly walkedKeys = new Set<string>();
   private readonly overprintNames = new Map<string, OverprintSearch>();
   private readonly imageNames = new Map<string, InlineNameIndex>();
   private outputCount = 0;
@@ -2125,18 +2133,21 @@ class PaintScan {
     return this.scope(entries, { id, dictionary: id, holder: id, useScope: id, page: false });
   }
 
-  /** The coloured tiling patterns of `resources` and the d0 glyphs of its Type 3 fonts, as fallback roots: the pattern's or font's own Resources, or `resources` when it has none. */
-  fallbackRoots(resources: PdfDictionaryEntries, page: PageRoot): void {
+  /** The coloured tiling patterns of `resources` and the d0 glyphs of its Type 3 fonts, which `found` lists, as fallback roots: the pattern's or font's own Resources, or `resources` when it has none. */
+  private fallbackRoots(
+    resources: PdfDictionaryEntries,
+    page: PageRoot,
+    found: { readonly patterns: ReadonlyArray<PdfDirectObject>; readonly fonts: ReadonlyArray<PdfDirectObject | undefined> },
+  ): void {
     const scope = this.fallbackScope(resources);
-    const patterns = this.dictionary(resources.get(PATTERN));
-    for (const [, value] of patterns?.entries() ?? []) {
-      const pattern = value.kind === 'reference' ? this.lookUp(value) : undefined;
+    for (const value of found.patterns) {
+      const pattern = value.kind === 'reference' ? this.walkRead(value) : undefined;
       // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) sets its colours in its content.
       if (
         value.kind !== 'reference' ||
         pattern?.kind !== 'stream' ||
-        !integerIs(this.lookUp(pattern.dictionary.get(PATTERN_TYPE)), 1) ||
-        !integerIs(this.lookUp(pattern.dictionary.get(PAINT_TYPE)), 1)
+        !integerIs(this.walkRead(pattern.dictionary.get(PATTERN_TYPE)), 1) ||
+        !integerIs(this.walkRead(pattern.dictionary.get(PAINT_TYPE)), 1)
       ) {
         continue;
       }
@@ -2150,22 +2161,120 @@ class PaintScan {
         page,
       });
     }
-    const fonts: Array<PdfDirectObject | undefined> = [...(this.dictionary(resources.get(FONT))?.entries() ?? [])].map(([, value]) => value);
-    // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary.
-    for (const [, value] of this.dictionary(resources.get(EXT_G_STATE))?.entries() ?? []) {
-      const font = this.lookUp(entriesOf(this.lookUp(value))?.get(FONT));
-      if (font?.kind === 'array') {
-        fonts.push(font.items[0]);
-      }
-    }
-    for (const value of fonts) {
-      const entries = entriesOf(this.lookUp(value));
-      if (entries === undefined || !nameIs(this.lookUp(entries.get(SUBTYPE)), 'Type3')) {
+    for (const value of found.fonts) {
+      const entries = entriesOf(this.walkRead(value));
+      if (entries === undefined || !nameIs(this.walkRead(entries.get(SUBTYPE)), 'Type3')) {
         continue;
       }
       // A glyph that nothing shows paints nothing, so it keeps the conversion it had before shown glyphs were followed: with its font's Resources, or the resource dictionary that names a font without them.
       const own = this.dictionary(entries.get(RESOURCES));
       this.fallbackFont(entries, value, { scope: own === undefined ? scope : this.fallbackScope(own), ownResources: own !== undefined, page });
+    }
+  }
+
+  /** `value`, or the object it refers to, as the walk for carriers that nothing paints reads it, refusing an object that cannot be read. */
+  private walkRead(value: PdfDirectObject | undefined): PdfObject | undefined {
+    try {
+      return this.lookUp(value);
+    } catch (error) {
+      if (error instanceof ParseError) {
+        throw new ValidationError('painted resources cannot be read', 'unreadable-resource');
+      }
+      throw error;
+    }
+  }
+
+  /** Whether the walk for carriers that nothing paints has not gone through what `key` names, which it then has; a direct value whose holder has no reference has no key and is always gone through. */
+  private firstWalk(key: string | undefined): boolean {
+    if (key === undefined) {
+      return true;
+    }
+    if (this.walkedKeys.has(key)) {
+      return false;
+    }
+    this.walkedKeys.add(key);
+    return true;
+  }
+
+  /** The entries of category `key` of `resources`, or none when the walk went through the same indirect category from another resource dictionary, which found what they name then. */
+  private walkCategory(resources: PdfDictionaryEntries, key: Uint8Array): ReadonlyArray<PdfDirectObject> {
+    const value = resources.get(key);
+    if (value?.kind === 'reference' && !this.firstWalk(`${latin1(key)} ${referenceKey(value)}`)) {
+      return [];
+    }
+    return [...(entriesOf(this.walkRead(value))?.entries() ?? [])].map(([, item]) => item);
+  }
+
+  /**
+   * Gives a fallback root to every coloured tiling pattern and d0 glyph that page `page` reaches through its resources and its annotations' appearances, walking as `walkResources` does: through the Font, XObject, Pattern and ExtGState categories of each resource dictionary to the Resources of Type 3 fonts, forms, patterns and soft-mask groups, and to those of the appearance streams of the page's annotations (ISO 32000-1:2008, Table 168), each dictionary given its roots when the walk reaches it.
+   * Every page shares the record of what the walk went through, so a resource dictionary, holder, font or category that pages share is gone through once for the scan.
+   * Throws ValidationError `unreadable-resource` for an object the walk cannot read.
+   */
+  fallbackWalk(page: PageRoot): void {
+    const items: Array<WalkItem> = [{ kind: 'resources', key: `page ${String(page.scope.dictionary)}`, value: pdfDictionary(page.scope.entries) }];
+    const annotations = this.walkRead(entriesOf(this.walkRead(page.reference))?.get(ANNOTS));
+    for (const annotation of annotations?.kind === 'array' ? annotations.items : []) {
+      const appearances = entriesOf(this.walkRead(entriesOf(this.walkRead(annotation))?.get(AP)));
+      for (const state of appearances === undefined ? [] : APPEARANCE_STATES) {
+        const value = appearances?.get(state);
+        const found = this.walkRead(value);
+        if (found?.kind === 'stream') {
+          items.push({ kind: 'owner', value });
+        }
+        for (const [, stream] of found?.kind === 'dictionary' ? found.entries.entries() : []) {
+          items.push({ kind: 'owner', value: stream });
+        }
+      }
+    }
+    for (let item = items.pop(); item !== undefined; item = items.pop()) {
+      const reference = item.value?.kind === 'reference' ? referenceKey(item.value) : undefined;
+      if (item.kind === 'resources') {
+        const resources = this.firstWalk(item.key) ? entriesOf(this.walkRead(item.value)) : undefined;
+        if (resources !== undefined) {
+          this.walkDictionary(resources, page, items);
+        }
+        continue;
+      }
+      if (!this.firstWalk(reference === undefined ? undefined : `${item.kind} ${reference}`)) {
+        continue;
+      }
+      const entries = entriesOf(this.walkRead(item.value));
+      // ISO 32000-1:2008, Table 112: a Type 3 font without Resources looks its names up in the page's resources, which the walk goes through already.
+      if (item.kind === 'font' && !nameIs(this.walkRead(entries?.get(SUBTYPE)), 'Type3')) {
+        continue;
+      }
+      const resources = entries?.get(RESOURCES);
+      if (resources !== undefined && this.walkRead(resources)?.kind !== 'null') {
+        items.push({ kind: 'resources', key: resources.kind === 'reference' ? referenceKey(resources) : reference && `in ${reference}`, value: resources });
+      }
+    }
+  }
+
+  /** Gives the patterns and Type 3 fonts of `resources` their fallback roots, and puts on `items`, in the order `walkResources` takes them, the fonts, forms, patterns and soft-mask groups it names, each indirect category once for the scan. */
+  private walkDictionary(resources: PdfDictionaryEntries, page: PageRoot, items: Array<WalkItem>): void {
+    const fonts = this.walkCategory(resources, FONT);
+    const forms = this.walkCategory(resources, XOBJECT);
+    const patterns = this.walkCategory(resources, PATTERN);
+    // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary, and its SMask a soft-mask dictionary whose G is a transparency group (11.6.5.2, Table 144).
+    const states = this.walkCategory(resources, EXT_G_STATE).map(value => {
+      const state = entriesOf(this.walkRead(value));
+      const font = this.walkRead(state?.get(FONT));
+      return { font: font?.kind === 'array' ? [font.items[0]] : [], mask: entriesOf(this.walkRead(state?.get(SOFT_MASK))) };
+    });
+    this.fallbackRoots(resources, page, { patterns, fonts: [...fonts, ...states.flatMap(state => state.font)] });
+    for (const value of fonts) {
+      items.push({ kind: 'font', value });
+    }
+    for (const value of [...forms, ...patterns]) {
+      items.push({ kind: 'owner', value });
+    }
+    for (const { font, mask } of states) {
+      for (const value of font) {
+        items.push({ kind: 'font', value });
+      }
+      if (mask !== undefined) {
+        items.push({ kind: 'owner', value: mask.get(GROUP) });
+      }
     }
   }
 
@@ -2611,18 +2720,8 @@ export const scanPaint = (
   scan.phase = 'fallback';
   for (let index = 0; index < document.pageCount; index++) {
     const entry = internals.pages[index];
-    if (entry === undefined) {
-      continue;
-    }
-    const page = scan.pageRoot(index, entry);
-    const unreadable = walkResources(internals, entry, {
-      resources: pdfDictionary(page.scope.entries),
-      visit: visit => {
-        scan.fallbackRoots(visit.resources, page);
-      },
-    });
-    if (unreadable.length > 0) {
-      throw new ValidationError('painted resources cannot be read', 'unreadable-resource');
+    if (entry !== undefined) {
+      scan.fallbackWalk(scan.pageRoot(index, entry));
     }
   }
   scan.rejectRecursion();
