@@ -1,7 +1,6 @@
 import type { MappedKey } from '../mapping.ts';
 import type { ReadDescription, ReadPacket, ReadProperty, XmpValue } from './readXmp.ts';
 import type { ManagedValues } from './writeXmp.ts';
-import type { XmlSpan } from './xmlTokenizer.ts';
 
 import { ValidationError } from '../../error/validationError.ts';
 import { MAPPED_ROWS, PDFX_ID_NAMESPACE, XMP_MM_NAMESPACE, XMP_NAMESPACE } from '../mapping.ts';
@@ -47,19 +46,22 @@ const sameValue = (left: XmpValue, right: XmpValue): boolean => {
   });
 };
 
+// The value each mapped property takes in the new rdf:Description.
+const managedForms = (values: ManagedValues): Record<MappedKey, XmpValue | undefined> => ({
+  Title: arrayValue('Alt', values.title),
+  Author: arrayValue('Seq', values.author),
+  Subject: arrayValue('Alt', values.subject),
+  Keywords: textValue(values.keywords),
+  Creator: textValue(values.creator),
+  Producer: textValue(values.producer),
+  CreationDate: textValue(values.createDate),
+  ModDate: textValue(values.modifyDate),
+  Trapped: textValue(values.trapped),
+});
+
 /** Each managed property's key with the value the new rdf:Description gives it, or the value a kept property already has. */
 const expectedValues = (packet: ReadPacket, values: ManagedValues, kept: ReadonlySet<MappedKey>): ReadonlyMap<string, XmpValue | undefined> => {
-  const byKey = {
-    Title: arrayValue('Alt', values.title),
-    Author: arrayValue('Seq', values.author),
-    Subject: arrayValue('Alt', values.subject),
-    Keywords: textValue(values.keywords),
-    Creator: textValue(values.creator),
-    Producer: textValue(values.producer),
-    CreationDate: textValue(values.createDate),
-    ModDate: textValue(values.modifyDate),
-    Trapped: textValue(values.trapped),
-  } as const satisfies Record<MappedKey, XmpValue | undefined>;
+  const byKey = managedForms(values);
   const value = (row: (typeof MAPPED_ROWS)[number]): XmpValue | undefined =>
     kept.has(row.key) ? packet.properties.find(property => property.namespace === row.namespace && property.localName === row.name)?.value : byKey[row.key];
   const expected = new Map([
@@ -75,6 +77,56 @@ const expectedValues = (packet: ReadPacket, values: ManagedValues, kept: Readonl
   }
   return expected;
 };
+
+// The values with one mapped property's field set to `text`, or undefined when the field cannot hold it; ModDate is always written from the input.
+const withField = (values: ManagedValues, mappedKey: MappedKey, text: string): ManagedValues | undefined => {
+  switch (mappedKey) {
+    case 'Title':
+      return { ...values, title: text };
+    case 'Author':
+      return { ...values, author: text };
+    case 'Subject':
+      return { ...values, subject: text };
+    case 'Keywords':
+      return { ...values, keywords: text };
+    case 'Creator':
+      return { ...values, creator: text };
+    case 'Producer':
+      return { ...values, producer: text };
+    case 'CreationDate':
+      return { ...values, createDate: text };
+    case 'Trapped':
+      return text === 'True' || text === 'False' ? { ...values, trapped: text } : undefined;
+    case 'ModDate':
+      return undefined;
+  }
+};
+
+/** A kept property that the new rdf:Description can hold as it is, with the text of its field. */
+interface Movable {
+  readonly key: MappedKey;
+  readonly property: ReadProperty;
+  readonly text: string;
+}
+
+// A kept property that holds the resolved value, occurs once, and has the form the new rdf:Description writes, such as a single x-default item of a language alternative, can be written there instead.
+const movableProperties = (packet: ReadPacket, values: ManagedValues, keys: ReadonlySet<MappedKey>): Array<Movable> =>
+  MAPPED_ROWS.flatMap(row => {
+    if (!keys.has(row.key)) {
+      return [];
+    }
+    const occurrences = packet.properties.filter(property => property.namespace === row.namespace && property.localName === row.name);
+    const [property] = occurrences;
+    if (property === undefined || occurrences.length !== 1) {
+      return [];
+    }
+    const { value } = property;
+    const [item] = value.kind === 'array' && value.items.length === 1 ? value.items : [];
+    const text = value.kind === 'text' ? value.text : item?.text;
+    const written = text === undefined ? undefined : withField(values, row.key, text);
+    const form = written === undefined ? undefined : managedForms(written)[row.key];
+    return text !== undefined && form !== undefined && sameValue(form, value) ? [{ key: row.key, property, text }] : [];
+  });
 
 const LEGACY: ReadonlyMap<string, string> = new Map(
   MAPPED_ROWS.flatMap(row => row.legacy.map(([namespace, prefix, name]) => [key(namespace, name), `${prefix}:${name}`] as const)),
@@ -98,18 +150,18 @@ const withSpaceAfter = (text: string, end: number): number => {
   return at;
 };
 
-// A description that held properties and loses every one of them holds nothing once they are gone, so it goes too; otherwise each edit made before a save would leave the description the previous edit inserted. Both lists are in text order, so one pass counts the removed properties inside each description.
+// A description that held properties and loses every one of them holds nothing once they are gone, so it goes too; otherwise each edit made before a save would leave the description the previous edit inserted. `leaving` lists the properties removed and those moved into the new description, in text order, so one pass counts them inside each description.
 // The first subject a description names is the packet's, which the new description takes, so in a packet that names several the description naming it stays when removing it would leave another subject first.
-const emptiedDescriptions = (packet: ReadPacket, text: string, removed: ReadonlyArray<ReadProperty>): Array<XmlSpan> => {
+const emptiedDescriptions = (packet: ReadPacket, leaving: ReadonlyArray<ReadProperty>): Array<ReadDescription> => {
   const emptied = new Set<ReadDescription>();
   let next = 0;
   for (const description of packet.descriptions) {
     const { textSpan, properties, bare } = description;
-    while ((removed[next]?.textSpan.start ?? Infinity) < textSpan.start) {
+    while ((leaving[next]?.textSpan.start ?? Infinity) < textSpan.start) {
       next++;
     }
     let inside = 0;
-    while ((removed[next]?.textSpan.end ?? Infinity) <= textSpan.end) {
+    while ((leaving[next]?.textSpan.end ?? Infinity) <= textSpan.end) {
       inside++;
       next++;
     }
@@ -122,7 +174,7 @@ const emptiedDescriptions = (packet: ReadPacket, text: string, removed: Readonly
   if (first !== undefined && first.about !== packet.subject && naming !== undefined) {
     emptied.delete(naming);
   }
-  return [...emptied].map(({ textSpan }) => ({ start: textSpan.start, end: withSpaceAfter(text, textSpan.end) }));
+  return [...emptied];
 };
 
 // A splice defect must not ship a packet that disagrees with Info, so the result is read back and each managed property compared with its value.
@@ -157,8 +209,8 @@ const readsBack = (bytes: Uint8Array, expected: ReadonlyMap<string, XmpValue | u
 
 /**
  * Replaces the managed properties of a readable packet: every managed and legacy property is removed wherever it occurs, as an element or an attribute of any top-level rdf:Description, and one new rdf:Description holding the managed values is inserted before the rdf:RDF end tag.
- * The properties of the `kept` keys, which the values leave out, stay as they are.
- * A top-level rdf:Description whose properties were all removed and that holds nothing else is removed with the white space after it, so that splicing the result again with the same values and no kept keys writes the same bytes; it stays when it names the packet's subject and another description would name a different one first without it.
+ * The properties of the `kept` keys, which the values leave out, stay as they are, except that one of a `movable` key whose rdf:Description would otherwise hold nothing is written with the same value into the new one, when it occurs once in the form the new one writes.
+ * A top-level rdf:Description whose properties were all removed or moved and that holds nothing else is removed with the white space after it, so that splicing the result again with the same values writes the same bytes; it stays when it names the packet's subject and another description would name a different one first without it.
  * Every other byte of the packet is copied unchanged: other properties and namespaces, the wrapper, x:xmpmeta and its attributes, comments and padding.
  * The new element takes the packet's subject as rdf:about (XMP Part 1 7.4), declares rdf itself, and resets xml:lang when an enclosing element sets one.
  * Throws ValidationError xmp-unreadable when the result does not read back with exactly the managed values.
@@ -166,25 +218,39 @@ const readsBack = (bytes: Uint8Array, expected: ReadonlyMap<string, XmpValue | u
 export const splicePacket = (
   packet: ReadPacket,
   values: ManagedValues,
-  options: { readonly kept?: ReadonlySet<MappedKey>; readonly maxTokens?: number } = {},
+  options: { readonly kept?: ReadonlySet<MappedKey>; readonly movable?: ReadonlySet<MappedKey>; readonly maxTokens?: number } = {},
 ): SplicedPacket => {
   const kept = options.kept ?? new Set<MappedKey>();
   const maxTokens = options.maxTokens ?? DEFAULT_XML_LIMITS.maxTokens;
-  const expected = expectedValues(packet, values, kept);
+  const managedNames = new Set(expectedValues(packet, values, kept).keys());
   const keptNames = new Set(MAPPED_ROWS.filter(row => kept.has(row.key)).map(row => key(row.namespace, row.name)));
   const removed = packet.properties
     .filter(property => {
       const name = key(property.namespace, property.localName);
-      return (expected.has(name) && !keptNames.has(name)) || LEGACY.has(name);
+      return (managedNames.has(name) && !keptNames.has(name)) || LEGACY.has(name);
     })
     .toSorted((left, right) => left.textSpan.start - right.textSpan.start);
+  const movable = movableProperties(packet, values, new Set([...kept].filter(mappedKey => options.movable?.has(mappedKey) === true)));
+  const emptied = emptiedDescriptions(
+    packet,
+    [...removed, ...movable.map(({ property }) => property)].toSorted((left, right) => left.textSpan.start - right.textSpan.start),
+  );
+  // A movable property is moved only when the description holding it goes, so that one in a description that stays is left as it is.
+  const moved = movable.filter(({ property }) =>
+    emptied.some(({ textSpan }) => textSpan.start <= property.textSpan.start && property.textSpan.end <= textSpan.end),
+  );
+  let written = values;
+  for (const { key: mappedKey, text: movedText } of moved) {
+    written = withField(written, mappedKey, movedText) ?? written;
+  }
+  const expected = expectedValues(packet, written, new Set([...kept].filter(mappedKey => !moved.some(entry => entry.key === mappedKey))));
   const text =
     packet.packetEnd !== undefined && packet.findings.some(finding => finding.code === 'extra-xmp-packet')
       ? packet.text.slice(0, packet.packetEnd)
       : packet.text;
   // A description's range covers the properties inside it, which the loop then skips.
   const ranges = [
-    ...emptiedDescriptions(packet, text, removed),
+    ...emptied.map(({ textSpan }) => ({ start: textSpan.start, end: withSpaceAfter(text, textSpan.end) })),
     ...removed.map(property => ({ start: withSpaceBefore(text, property.textSpan.start), end: property.textSpan.end })),
   ].toSorted((left, right) => left.start - right.start);
   let result = '';
@@ -196,7 +262,7 @@ export const splicePacket = (
     result += text.slice(from, range.start);
     from = range.end;
   }
-  const description = managedDescription(values, {
+  const description = managedDescription(written, {
     about: packet.subject,
     resetLanguage: packet.rdfLanguage !== undefined && packet.rdfLanguage !== '',
   });
