@@ -57,7 +57,8 @@ export const runChecked = async (command: string, args: ReadonlyArray<string>, i
   if (closed[0] !== 0) {
     throw new Error(`${command} exited ${String(closed[0])}: ${stderr}`);
   }
-  if (unread !== undefined) {
+  // With no input there is nothing for the tool to leave unread, so a write error on the closing pipe says nothing.
+  if (unread !== undefined && input !== undefined && input.length > 0) {
     throw new Error(`${command} exited 0 without reading all of its input`, { cause: unread });
   }
   return { stdout: new Uint8Array(stdout), stderr };
