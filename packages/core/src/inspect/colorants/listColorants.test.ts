@@ -5,9 +5,11 @@ import type { ColorantUse, ListColorantsOptions, PageColorants } from './listCol
 import fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ObjectStore } from '../../document/objectStore.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
@@ -291,6 +293,15 @@ describe('declared colorants', () => {
     ]);
   });
 
+  it('reports colorants the Colorants dictionary of a DeviceN space without the NChannel Subtype lists without using them', () => {
+    const deviceN = `[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants<</Gold ${separation('Gold', '/DeviceGray')}/Extra ${separation('Extra')}>>>>]`;
+    const [page] = pagesOf([{ content: '/D cs 1 scn 0 0 10 10 re f', resources: `/ColorSpace<</D ${deviceN}>>` }]);
+    expect(page?.colorants.map(use => [describeUse(use), use.alternates.map(alternate => alternate.family)])).toStrictEqual([
+      ['Extra spot p= s= d=nchannel-colorants', ['DeviceCMYK']],
+      ['Gold spot p=fill s= d=', ['DeviceGray']],
+    ]);
+  });
+
   it('keeps every declared reason of a painted colorant', () => {
     const d1: Array<TestObject> = [
       { number: 110, body: type3Font(SPACES) },
@@ -329,6 +340,15 @@ describe('declared colorants', () => {
   });
 });
 
+// An NChannel space whose Process dictionary names its first component R, beside a spot Gold.
+const NCHANNEL = `[/DeviceN[/R/Gold]/DeviceRGB ${TINT}<</Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</Gold ${separation('Gold')}>>>>]`;
+
+// What the first page lists for the name R, as `name kind p=painted s=selected d=declared` and the families of its alternates.
+const usesOfR = (content: string, spaces: string, entries = ''): Array<[string, Array<string>]> | undefined =>
+  pagesOf([{ content, resources: `/ColorSpace<<${spaces}>>`, entries }])[0]
+    ?.colorants.filter(use => latin1Text(use.name) === 'R')
+    .map(use => [describeUse(use), use.alternates.map(alternate => alternate.family)]);
+
 describe('colorant names and kinds', () => {
   it('reports All, None and process separations with their kinds, and keeps escaped names as bytes', () => {
     const resources = `/ColorSpace<</A ${separation('All')}/N ${separation('None')}/C ${separation('Cyan')}/J ${separation('#E7#89#B9')}>>`;
@@ -351,6 +371,152 @@ describe('colorant names and kinds', () => {
     const resources = `/ColorSpace<</A ${separation('GoldX')}/B ${separation('#E7')}/C ${separation('Gold')}>>`;
     const [page] = pagesOf([{ content: '/A cs /B cs /C cs', resources }]);
     expect(page?.colorants.map(use => [...use.name])).toStrictEqual([[...latin1Bytes('Gold')], [...latin1Bytes('GoldX')], [0xe7]]);
+  });
+
+  it.each([
+    ['the Separation selected first', '/S cs /N cs', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s=colour-space-only d=resources'],
+    ['the NChannel space selected first', '/N cs /S cs', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s=colour-space-only d=resources'],
+    ['neither selected, the Separation named first in the resources', '', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s= d=resources'],
+    ['neither selected, the NChannel space named first in the resources', '', `/N ${NCHANNEL}/S ${separation('R')}`, 'R spot p= s= d=resources'],
+    [
+      'the NChannel space painted and the Separation only in the resources',
+      '/N cs 1 1 scn 0 0 1 1 re f',
+      `/N ${NCHANNEL}/S ${separation('R')}`,
+      'R spot p=fill s= d=',
+    ],
+  ])('gives a name used as a spot and as a process component the kind spot, keeping its uses as a component: %s', (_, content, spaces, expected) => {
+    expect(usesOfR(content, spaces)).toStrictEqual([[expected, ['DeviceCMYK']]]);
+  });
+
+  it.each([
+    ['the NChannel space painted', '/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`, '', ['R process p=fill s= d=separation-info', []]],
+    ['the NChannel space only in the resources', '', `/N ${NCHANNEL}`, '', ['R process p= s= d=resources,separation-info', []]],
+    ['the NChannel space the ColorSpace of SeparationInfo', '', '', `/ColorSpace ${NCHANNEL}`, ['R process p= s= d=separation-info', []]],
+    [
+      'the NChannel space painted beside a Separation space for R',
+      '/N cs 1 1 scn 0 0 1 1 re f',
+      `/N ${NCHANNEL}/S ${separation('R')}`,
+      '',
+      ['R spot p=fill s= d=separation-info', ['DeviceCMYK']],
+    ],
+    ['no colour space naming R', '', '', '', ['R spot p= s= d=separation-info', []]],
+  ])(
+    'takes the kind of a SeparationInfo device colorant from the colour spaces that name it, and from its name where none does: %s',
+    (_, content, spaces, info, expected) => {
+      expect(usesOfR(content, spaces, `/SeparationInfo<</Pages[3 0 R]/DeviceColorant/R${info}>>`)).toStrictEqual([expected]);
+    },
+  );
+
+  it('gives a process component the kind process when no space uses its name as a spot', () => {
+    expect(usesOfR('/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`)).toStrictEqual([['R process p=fill s= d=', []]]);
+  });
+
+  // The second space's Colorants entry for R refers to the null object or to no object, so it does not exist (ISO 32000-1:2008, 7.3.7 and 7.3.10) and gives R no spot use.
+  it.each([
+    ['the null object', '101 0 R'],
+    ['no object', '999 0 R'],
+  ])('keeps a painted process component process beside a Colorants entry for its name that refers to %s', (_, value) => {
+    const spaces = `/N ${NCHANNEL}/B[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants<</R ${value}>>>>]`;
+    const [page] = pagesOf([{ content: '/N cs 1 1 scn 0 0 1 1 re f', resources: `/ColorSpace<<${spaces}>>` }], [{ number: 101, body: 'null' }]);
+    expect(page?.colorants.map(use => describeUse(use))).toStrictEqual(['Gold spot p=fill s= d=', 'R process p=fill s= d=']);
+  });
+
+  // A painted space with the process component G, and a space only in the resources whose Colorants dictionary also defines G, which its Process dictionary lists.
+  const PAINTED_G = `/A[/DeviceN[/G]/DeviceRGB ${TINT}<</Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<<>>>>]`;
+  const DEFINES_G = `/B[/DeviceN[/R]/DeviceRGB ${TINT}<</Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</G ${separation('G')}>>>>]`;
+
+  it.each([
+    ['the painted space named first', `${PAINTED_G}${DEFINES_G}`],
+    ['the painted space named last', `${DEFINES_G}${PAINTED_G}`],
+  ])('ignores the Colorants entry of a colorant the Process dictionary of its NChannel space lists: %s', (_, spaces) => {
+    const [page] = pagesOf([{ content: '/A cs 1 scn 0 0 1 1 re f', resources: `/ColorSpace<<${spaces}>>` }]);
+    expect(page?.colorants.filter(use => latin1Text(use.name) === 'G').map(use => describeUse(use))).toStrictEqual(['G process p=fill s= d=']);
+  });
+});
+
+describe('Colorants dictionaries several DeviceN spaces share', () => {
+  // Gold is a component of A and Silver of B, and each is an extra colorant of the other space.
+  const objects: ReadonlyArray<TestObject> = [
+    { number: 300, body: `<</Colorants<</Gold ${separation('Gold')}/Silver ${separation('Silver', '/DeviceGray')}>>>>` },
+  ];
+  const spaces = `/ColorSpace<</A[/DeviceN[/Gold]/DeviceCMYK ${TINT} 300 0 R]/B[/DeviceN[/Silver]/DeviceCMYK ${TINT} 300 0 R]>>`;
+
+  it.each([
+    ['A painted', '/A cs 1 scn 0 0 1 1 re f', ['Gold spot p=fill s= d=nchannel-colorants', 'Silver spot p= s= d=resources,nchannel-colorants']],
+    ['B painted', '/B cs 1 scn 0 0 1 1 re f', ['Gold spot p= s= d=resources,nchannel-colorants', 'Silver spot p=fill s= d=nchannel-colorants']],
+  ])('declares an entry that is a component of one space as an extra colorant of another: %s', (_, content, expected) => {
+    const [page] = pagesOf([{ content, resources: spaces }], objects);
+    expect(page?.colorants.map(use => [describeUse(use), use.alternates.map(alternate => alternate.family)])).toStrictEqual([
+      [expected[0], ['DeviceCMYK']],
+      [expected[1], ['DeviceGray']],
+    ]);
+  });
+
+  // The declarations of the extra entries are counted as the times `nchannel-colorants` is added to a colorant's reasons.
+  it.each([
+    ['no Subtype', ''],
+    ['the Subtype NChannel', '/Subtype/NChannel'],
+  ])('declares the extra Colorants entries of a space with %s as often for eight fills in it as for one', (_, subtype) => {
+    const extras = Array.from({ length: 10 }, (__, index) => `/X${String(index)} ${separation(`X${String(index)}`)}`).join('');
+    const space = `[/DeviceN[/Gold]/DeviceCMYK ${TINT}<<${subtype}/Colorants<<${extras}>>>>]`;
+    const declarations = (fills: number): number => {
+      const add = vi.spyOn(Set.prototype, 'add');
+      try {
+        const [page] = pagesOf([{ content: `/D cs 1 scn ${'0 0 1 1 re f '.repeat(fills)}`, resources: `/ColorSpace<</D ${space}>>` }]);
+        expect(page?.colorants).toHaveLength(11);
+        return add.mock.calls.filter(call => call[0] === 'nchannel-colorants').length;
+      } finally {
+        add.mockRestore();
+      }
+    };
+    // Each of the ten extra entries is declared at least once, so the counter sees the declarations.
+    const once = declarations(1);
+    expect([once >= 10, declarations(8)]).toStrictEqual([true, once]);
+  });
+});
+
+// Whether listing the colorants failed with ResourceLimitError, and how often the object the Colorants entries refer to was resolved.
+interface EntryResolutions {
+  readonly limited: boolean;
+  readonly resolutions: number;
+}
+
+// The DeviceN space is object 100, which each `cs` operation that selects it reads again because a parsed-object cache of 1 byte keeps nothing. Either its Colorants dictionary has 1,024 entries, or its one component is named 1,024 times and has one entry; each entry refers to the null object 200, which is resolved once for each time an entry is read and, being small, costs little to parse again.
+const entryResolutions = (selections: number, shape: 'entries' | 'components'): EntryResolutions => {
+  const count = Array.from({ length: 1024 }, (_, index) => index);
+  const names = shape === 'entries' ? '/C0' : count.map(() => '/C0').join('');
+  const entries = shape === 'entries' ? count.map(index => `/C${String(index)} 200 0 R`).join('') : '/C0 200 0 R';
+  const objects: Array<TestObject> = [
+    { number: 100, body: `[/DeviceN[${names}]/DeviceCMYK ${TINT}<</Colorants<<${entries}>>>>]` },
+    { number: 200, body: 'null' },
+  ];
+  const content = '/D cs 1 scn 0 0 1 1 re f '.repeat(selections);
+  const document = loadDocument(textPdfBytes({ pages: [{ content, resources: '/ColorSpace<</D 100 0 R>>' }], objects }), { parsedObjectCacheBytes: 1 });
+  const parts = internalsOf(document);
+  if (parts === undefined) {
+    throw new Error('document internals are unavailable');
+  }
+  const resolve = vi.spyOn(parts.objects, 'resolve');
+  const resolutions = (): number => resolve.mock.calls.filter(([objectNumber]) => objectNumber === 200).length;
+  try {
+    expect(listColorants(document)[0]?.colorants).toHaveLength(1);
+    return { limited: false, resolutions: resolutions() };
+  } catch (error: unknown) {
+    if (!(error instanceof ResourceLimitError)) {
+      throw error;
+    }
+    return { limited: true, resolutions: resolutions() };
+  }
+};
+
+describe('the Colorants entries a page reads', () => {
+  it.each([
+    ['many entries', 'entries'],
+    ['one entry for a component named many times', 'components'],
+  ] as const)('reads at most 65,536 Colorants entries for a page, and fails past that with ResourceLimitError: %s', (_, shape) => {
+    const few = entryResolutions(16, shape);
+    const many = entryResolutions(128, shape);
+    expect([few.limited, few.resolutions > 16_384, many.limited, many.resolutions <= 65_536]).toStrictEqual([false, true, true, true]);
   });
 });
 

@@ -90,6 +90,28 @@ describe('colorants of colour spaces', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, Table 71: the attributes may have a Colorants dictionary whatever the Subtype, while the process rules of 8.6.6.5 apply to NChannel spaces only.
+  it.each([
+    ['no Subtype', ''],
+    ['the Subtype DeviceN', '/Subtype/DeviceN'],
+  ])('reads the Colorants of DeviceN attributes with %s, and not their Process', (_, subtype) => {
+    const attributes = `<<${subtype}/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</Gold[/Separation/Gold/DeviceCMYK ${TINT}]/Silver[/Separation/Silver/DeviceGray ${TINT}]>>>>`;
+    expect(summary(colorants(`[/DeviceN[/R/Gold/Magenta]/DeviceRGB ${TINT} ${attributes}]`))).toStrictEqual([
+      'R:spot',
+      'Gold:spot:DeviceCMYK',
+      'Magenta:process',
+      'Silver:spot:listed:DeviceGray',
+    ]);
+  });
+
+  it.each([
+    ['NChannel', ['G:process', 'Gold:spot:listed:DeviceCMYK']],
+    ['DeviceN', ['G:spot', 'R:spot:listed:DeviceCMYK', 'Gold:spot:listed:DeviceCMYK']],
+  ])('lists the extra Colorants entries of a DeviceN space with the Subtype %s, except a process component of an NChannel space', (subtype, expected) => {
+    const attributes = `<</Subtype/${subtype}/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</R[/Separation/R/DeviceCMYK ${TINT}]/Gold[/Separation/Gold/DeviceCMYK ${TINT}]>>>>`;
+    expect(summary(colorants(`[/DeviceN[/G]/DeviceRGB ${TINT} ${attributes}]`))).toStrictEqual(expected);
+  });
+
   it('reads the base of an Indexed space and of a Pattern space', () => {
     const separation = `[/Separation/Gold/DeviceCMYK ${TINT}]`;
     expect([summary(colorants(`[/Indexed ${separation} 1 <00FF>]`)), summary(colorants(`[/Pattern ${separation}]`))]).toStrictEqual([
@@ -167,6 +189,26 @@ describe('colorants of colour spaces', () => {
       ['Cyan', 'process', false, 'DeviceCMYK'],
       ['All', 'all', false, 'DeviceGray'],
     ]);
+  });
+
+  // ISO 32000-1:2008, Table 71: Colorants is a dictionary, so the dictionary of a stream in its place lists no colorants.
+  it.each([
+    ['no Subtype', ''],
+    ['the Subtype NChannel', '/Subtype/NChannel'],
+  ])('lists no colorants from a stream in place of the Colorants dictionary of a DeviceN space with %s', (_, subtype) => {
+    const stream = streamBody(`/Silver[/Separation/Silver/DeviceGray ${TINT}]`, '');
+    const result = colorants(`[/DeviceN[/Gold]/DeviceCMYK ${TINT}<<${subtype}/Colorants 101 0 R>>]`, [{ number: 101, body: stream }]);
+    expect([summary(result), result.warnings]).toStrictEqual([['Gold:spot'], []]);
+  });
+
+  // ISO 32000-1:2008, 7.3.7: a dictionary entry whose value is null "shall be treated the same as if the entry does not exist"; 7.3.10: a reference to an undefined object "shall be treated as a reference to the null object".
+  it.each([
+    ['no Subtype', ''],
+    ['the Subtype NChannel', '/Subtype/NChannel'],
+  ])('reads Colorants entries of a DeviceN space with %s that refer to the null object or to no object as absent', (_, subtype) => {
+    const entries = `/Gold 101 0 R/Ghost 101 0 R/Missing 999 0 R/Silver[/Separation/Silver/DeviceGray ${TINT}]`;
+    const result = colorants(`[/DeviceN[/Gold]/DeviceCMYK ${TINT}<<${subtype}/Colorants<<${entries}>>>>]`, [{ number: 101, body: 'null' }]);
+    expect([summary(result), result.warnings]).toStrictEqual([['Gold:spot', 'Silver:spot:listed:DeviceGray'], []]);
   });
 
   // 8.6.6.3 and 8.7.3.3 nest one space in another; nesting is followed eight levels deep, which ends a cycle through references.

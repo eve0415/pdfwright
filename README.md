@@ -205,6 +205,7 @@ The inspection functions bound content interpretation as follows. A form, tiling
 | `matchText` comparisons and search steps            |  2,000,000 | Fixed           | `ResourceLimitError` |
 | Opaque-rectangle comparisons per page               |  4,000,000 | Fixed           | `ResourceLimitError` |
 | TrueType format 14 variation entries                |     16,384 | Fixed           | `ResourceLimitError` |
+| `listColorants` Colorants entries read per page     |     65,536 | Fixed           | `ResourceLimitError` |
 
 Identical codespace ranges and opaque fills under the same clip are indexed once. Inherited codespace ranges are shared between CMaps instead of copied into each child.
 
@@ -218,10 +219,12 @@ Entries that share a `descriptor` are parts of one font, such as Type 3 fonts th
 ### Spot colorants
 
 `listColorants(document)` lists each page's colorants by name bytes, for every page or those its `pages` option names.
-A colorant is `painted` when a painting operator reaches it in content, forms, patterns, Type 3 glyphs, images, shadings or printable annotation appearances; `selected` when executed content sets its colour space without a visible mark; and `declared`, with each reason that applies, when it is named where its colour does not print: in resources, a soft mask's group, a `d1` glyph procedure or an uncoloured pattern cell, annotations that do not print, an extra NChannel colorant or `SeparationInfo`; a painted or selected colorant also lists every such reason except `resources`.
+A colorant is `painted` when a painting operator reaches it in content, forms, patterns, Type 3 glyphs, images, shadings or printable annotation appearances; `selected` when executed content sets its colour space without a visible mark; and `declared`, with each reason that applies, when it is named where its colour does not print: in resources, a soft mask's group, a `d1` glyph procedure or an uncoloured pattern cell, annotations that do not print, the `Colorants` dictionary of a DeviceN space's attributes (whatever its `Subtype`) for a colorant that is not a component of the space and, in an NChannel space, not named by that space's own `Process` dictionary, or `SeparationInfo`; a painted or selected colorant also lists every such reason except `resources`.
 `painted` is what separations print.
 Tints and geometry are not considered: a colorant painted at tint 0, outside the CropBox or wholly clipped away is painted.
 `All` and `None` have the kinds `all` and `none`, Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`, and `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
+A name that any colour space on the page gives as a spot, as a component or as an extra `Colorants` entry, is `spot` even where an NChannel space's `Process` dictionary also lists it, and its `painted`, `selected` and `declared` then include its uses as that process component.
+A `SeparationInfo` device colorant takes its kind from the colour spaces that name it, and from its name only where none does.
 
 ### Text
 

@@ -5,7 +5,7 @@ import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
-import type { AlternateSummary, ColorantKind, SpaceColorant } from './colorSpaceColorants.ts';
+import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { interpretPage } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -51,7 +51,7 @@ export type DeclaredOnlyReason =
   | 'uncoloured-pattern'
   /** In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165). */
   | 'annotation-not-printed'
-  /** Listed in an NChannel space's Colorants dictionary without being a component of the space (ISO 32000-1:2008, Table 71). */
+  /** Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and in an NChannel space not named by that space's own Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5). */
   | 'nchannel-colorants'
   /** Named by the page's SeparationInfo (ISO 32000-1:2008, 14.11.4). */
   | 'separation-info';
@@ -60,6 +60,7 @@ export type DeclaredOnlyReason =
 export interface ColorantUse {
   /** The colorant name as bytes, with #xx escapes decoded. */
   readonly name: Uint8Array;
+  /** `spot` for a name that any colour space on the page gives as a spot colorant, as a component or as an extra Colorants entry, even where an NChannel space's Process dictionary also lists it; `painted`, `selected` and `declared` then include its uses as that process component. A SeparationInfo device colorant takes the kind of the colour spaces that name it, and a kind from its name only where none does. */
   readonly kind: ColorantKind;
   /** Empty when no painting operator reached the colorant. A colorant painted anywhere on the page is painted, whatever else declares it. */
   readonly painted: ReadonlyArray<PaintedBy>;
@@ -116,7 +117,9 @@ const PROCESS_NAMES = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
 
 interface Use {
   readonly name: Uint8Array;
-  readonly kind: ColorantKind;
+  kind: ColorantKind;
+  /** The kind was taken from the name alone, as for a SeparationInfo device colorant, so the kind a colour space gives replaces it. */
+  guessed: boolean;
   readonly painted: Set<PaintedBy>;
   readonly selected: Set<SelectedBy>;
   readonly declared: Set<DeclaredOnlyReason>;
@@ -205,7 +208,9 @@ const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
 class PageScan {
   private readonly document: DocumentInternals;
   private readonly uses = new Map<string, Use>();
+  /** The components of each colour space read, the colorants the operations in it mark. */
   private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
+  private readonly budget: ColorantsBudget = { entries: 0 };
   readonly warnings: Array<InspectWarning> = [];
   private readonly reported = new Set<string>();
   complete = true;
@@ -248,7 +253,7 @@ class PageScan {
     }
     let colorants: ReadonlyArray<SpaceColorant> = [];
     try {
-      const result = colorSpaceColorants(this.document.objects, space);
+      const result = colorSpaceColorants(this.document.objects, space, this.budget);
       for (const warning of result.warnings) {
         this.warn(warning, warning.code === 'colorspace-unreadable');
       }
@@ -259,32 +264,45 @@ class PageScan {
       }
       this.warn({ code: 'colorspace-unreadable', detail: `a colour space cannot be read: ${error.message}` }, true);
     }
-    this.spaces.set(space, colorants);
-    return colorants;
+    // Colorants a DeviceN space's Colorants dictionary only lists are declared as such once, when the space is first read, whatever the operation.
+    const components: Array<SpaceColorant> = [];
+    for (const colorant of colorants) {
+      if (colorant.component) {
+        components.push(colorant);
+      } else {
+        this.colorant(colorant).declared.add('nchannel-colorants');
+      }
+    }
+    this.spaces.set(space, components);
+    return components;
   }
 
-  private use(name: Uint8Array, kind: ColorantKind): Use {
-    const key = hex(name);
-    let use = this.uses.get(key);
-    if (use === undefined) {
-      use = { name, kind, painted: new Set(), selected: new Set(), declared: new Set(), alternates: new Map(), chosen: false, inResources: false };
-      this.uses.set(key, use);
+  private colorant({ name, kind, alternate }: SpaceColorant): Use {
+    const use = this.use(name, kind);
+    if (alternate !== undefined) {
+      use.alternates.set(alternate.definition, alternate);
     }
     return use;
   }
 
-  // Applies a mark to each colorant of a space; colorants an NChannel space only lists are declared as such whatever the mark.
+  // ISO 32000-1:2008, Table 72: the names of process components "may be arbitrary", so a name is process only in the NChannel spaces whose Process dictionary lists it; a spot use in any colour space on the page makes it spot, whatever the order the uses are met in.
+  private use(name: Uint8Array, kind: ColorantKind, guessed = false): Use {
+    const key = hex(name);
+    let use = this.uses.get(key);
+    if (use === undefined) {
+      use = { name, kind, guessed, painted: new Set(), selected: new Set(), declared: new Set(), alternates: new Map(), chosen: false, inResources: false };
+      this.uses.set(key, use);
+    } else if (!guessed && (use.guessed || (kind === 'spot' && use.kind === 'process'))) {
+      use.kind = kind;
+      use.guessed = false;
+    }
+    return use;
+  }
+
+  // Applies a mark to each component of a space.
   each(space: PdfObject | undefined, mark: (use: Use) => void): void {
     for (const colorant of this.colorantsOf(space)) {
-      const use = this.use(colorant.name, colorant.kind);
-      if (colorant.alternate !== undefined) {
-        use.alternates.set(colorant.alternate.definition, colorant.alternate);
-      }
-      if (colorant.component) {
-        mark(use);
-      } else {
-        use.declared.add('nchannel-colorants');
-      }
+      mark(this.colorant(colorant));
     }
   }
 
@@ -407,7 +425,7 @@ class PageScan {
     }
   }
 
-  // 14.11.4, Table 364: DeviceColorant is "The name of the device colorant to be used in rendering this separation", a name or a string; ColorSpace "An array defining a Separation or DeviceN colour space".
+  // 14.11.4, Table 364: DeviceColorant is "The name of the device colorant to be used in rendering this separation", a name or a string; ColorSpace "An array defining a Separation or DeviceN colour space". The name gives no kind, so the kind guessed from it gives way to that of any colour space naming the colorant.
   separationInfo(page: PdfDictionaryEntries | undefined): void {
     const { objects } = this.document;
     const info = dictionaryOf(objects.deref(page?.get(SEPARATION_INFO)));
@@ -423,7 +441,7 @@ class PageScan {
       } else if (text === 'None') {
         kind = 'none';
       }
-      this.use(colorant.bytes, kind).declared.add('separation-info');
+      this.use(colorant.bytes, kind, true).declared.add('separation-info');
     }
     this.each(objects.deref(info.get(COLOR_SPACE)), use => {
       use.declared.add('separation-info');
@@ -549,7 +567,7 @@ const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => 
 
 /**
  * Lists the colorants of each page: those painting operators reach in content, forms, patterns, Type 3 glyphs, images, shadings and annotation appearances (`painted`), those executed content selects without a visible mark (`selected`), and those named without being executed (`declared`), each with every reason that applies.
- * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page or a `pages` that is not an array throws InvalidArgumentError, and content past the interpreter's limits ResourceLimitError.
+ * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page or a `pages` that is not an array throws InvalidArgumentError, and content past the interpreter's limits, or more than 65,536 reads of Colorants entries for a page, ResourceLimitError.
  */
 export const listColorants = (document: LoadedDocument, options: ListColorantsOptions = {}): ReadonlyArray<PageColorants> => {
   const parts = internalsOf(document);
