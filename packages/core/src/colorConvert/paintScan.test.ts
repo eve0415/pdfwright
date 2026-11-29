@@ -2962,6 +2962,23 @@ const keptPdf = (): LoadedDocument =>
     ],
   );
 
+const UNSHOWN_NEEDS = [
+  { needs: 'overprint states', resources: '/ExtGState<</GS1 9 0 R>>', paint: `/GS1 gs ${RED}` },
+  { needs: 'an image XObject', resources: '', paint: `BI /W 40 /H 40 /BPC 8 /CS /RGB ID ${'A'.repeat(4800)} EI` },
+];
+
+/** A page that shows glyph B of font 5 while glyph A, whose content is `paint`, is never shown. */
+const unshownNeedsPdf = (resources: string, paint: string) => (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</Font<</F 5 0 R>>>>', content: 'BT /F 12 Tf (B) Tj ET' }],
+    [
+      { number: 5, body: type3('/A 6 0 R/B 7 0 R', `/Resources<<${resources}>>`) },
+      glyph(6, paint),
+      glyph(7, '0 0 1 rg 0 0 1 1 re f'),
+      { number: 9, body: OVERPRINT },
+    ],
+  );
+
 const INDEXED_SPOT_FONT = type3(
   '/A 6 0 R',
   '/Resources<</ColorSpace<</CS1[/Indexed/DeviceRGB 3 <ff0000 00ff00 0000ff ffffff>]/CS2[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]>>>>',
@@ -2991,6 +3008,16 @@ describe('conversions the carrier scan keeps', () => {
       clones: 1,
     });
   });
+
+  it.each(UNSHOWN_NEEDS)(
+    'leaves a glyph that nothing shows as it is when converting it would need $needs, and converts the glyph the page shows',
+    ({ resources, paint }) => {
+      const build = unshownNeedsPdf(resources, paint);
+      const document = build();
+      convertToCmyk(document, FULL);
+      expect([glyph6(document), afterMark(objectText(document, 7))]).toStrictEqual([glyph6(build()), onPage('', '', '0 0 1 rg 0 0 1 1 re f')]);
+    },
+  );
 
   it('converts the colour arrays of an annotation as before', () => {
     const document = keptPdf();
