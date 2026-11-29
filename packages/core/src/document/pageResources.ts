@@ -101,6 +101,10 @@ const asDictionary = (objects: ObjectResolver, value: PdfDirectObject | undefine
   return copyEntries(resolved.entries);
 };
 
+// A copy of the dictionary a page's Resources names; a value that is present but not a dictionary throws ParseError.
+const resourcesCopy = (objects: ObjectResolver, page: PageEntry, found: { value: PdfDirectObject } | undefined): PdfDictionaryEntries =>
+  asDictionary(objects, found?.value, `the Resources of page ${label(page.reference)}`);
+
 const sameReference = (left: PdfDirectObject | undefined, right: PdfReference): boolean =>
   left?.kind === 'reference' && left.objectNumber === right.objectNumber && left.generation === right.generation;
 
@@ -191,7 +195,7 @@ const pageResourcesTarget = (context: ResourceContext, page: PageEntry, others: 
     objects.set(page.reference, { kind: 'dictionary', entries });
   };
   const reference = found?.value.kind === 'reference' ? found.value : undefined;
-  const entries = asDictionary(objects, found?.value, `the Resources of page ${label(page.reference)}`);
+  const entries = resourcesCopy(objects, page, found);
   const inline = (changed: PdfDictionaryEntries): void => {
     setOnPage({ kind: 'dictionary', entries: changed });
   };
@@ -254,12 +258,9 @@ export const addPageResources = (context: ResourceContext, page: PageEntry, addi
 
 /** Names already used in a category of the page's effective resources. */
 export const takenNames = (context: ResourceContext, page: PageEntry, category: ResourceCategory): PdfDictionaryEntries => {
-  const found = resourcesEntry(context.objects, page);
-  const resources = context.objects.deref(found?.value);
-  if (resources?.kind !== 'dictionary') {
-    return parsedDictionaryEntries([]);
-  }
-  return asDictionary(context.objects, resources.entries.get(pdfName(category).bytes), `the ${category} resources of page ${label(page.reference)}`);
+  // Refused here as when adding, so that a caller refuses before writing any object the resource needs.
+  const resources = resourcesCopy(context.objects, page, resourcesEntry(context.objects, page));
+  return asDictionary(context.objects, resources.get(pdfName(category).bytes), `the ${category} resources of page ${label(page.reference)}`);
 };
 
 /** Adds a resource under a name unused in its category and returns the name's bytes. */
