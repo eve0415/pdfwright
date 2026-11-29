@@ -114,6 +114,22 @@ const streamText = (document: LoadedDocument, value: PdfObject | undefined): str
 
 const objectText = (document: LoadedDocument, number: number): string => streamText(document, document.get(pdfReference(number, 0)));
 
+/** `value` with every reference replaced by what it names and every stream by its dictionary and decoded data, so that equal content in different objects compares equal. */
+const resolvedValue = (document: LoadedDocument, value: PdfObject | undefined): unknown => {
+  if (value?.kind === 'reference') {
+    return resolvedValue(document, document.get(value));
+  }
+  if (value?.kind === 'array') {
+    return value.items.map(item => resolvedValue(document, item));
+  }
+  if (value?.kind === 'dictionary') {
+    return [...value.entries.entries()].map(([key, item]) => [latin1Text(key), resolvedValue(document, item)]);
+  }
+  return value?.kind === 'stream'
+    ? { dictionary: resolvedValue(document, { kind: 'dictionary', entries: value.dictionary }), data: streamText(document, value) }
+    : value;
+};
+
 const pageText = (document: LoadedDocument, index: number): string => {
   const internals = internalsFor(document);
   const entry = internals.pages[index];
@@ -569,11 +585,11 @@ describe('coloured tiling patterns', () => {
       const converted = at(document, holder, [...keys, 'Resources', 'ColorSpace', 'CS1']);
       expect([
         afterMark(objectText(document, 10)),
-        at(document, 10, ['Resources', 'ColorSpace', 'CS1']),
+        resolvedValue(document, at(document, 10, ['Resources', 'ColorSpace', 'CS1'])),
         converted?.kind === 'array' ? converted.items[base] : undefined,
       ]).toStrictEqual([
         onPage(`/ColorSpace<</CS1 ${space}>>/ExtGState<</GS ${OVERPRINT}>>`, '', paint),
-        overprint ? converted : undefined,
+        overprint ? resolvedValue(document, converted) : undefined,
         pdfName('DeviceCMYK'),
       ]);
     },
