@@ -381,6 +381,8 @@ interface Sink {
   readonly charge: (steps: number) => void;
   /** What the Do and text-showing operators whose paint the resolving decides paint with, by site. */
   readonly paints: Array<Paints | undefined>;
+  /** Whether what one of them paints was found in the resources of the page, which another page can give other values, as a d1 glyph of a font without Resources finds its XObjects. */
+  pageDependent: boolean;
 }
 
 const SHAPE_FILL = new Set(['f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'BI', 'Tj', 'TJ', "'", '"']);
@@ -407,6 +409,9 @@ const shapeOf = (bytes: Uint8Array, maxNesting: number): Shape => {
   }
   return { paints: { fill, stroke }, names: [...names.values()] };
 };
+
+/** Whether what d1 glyph shape `shape`, whose names resolve in `scope`, paints in content with scope `content` can differ between pages: its Do operators look their names up in the resources of a page that are not the content's own. */
+const pageShape = (shape: Shape, scope: Scope, content: Scope): boolean => shape.names.length > 0 && scope.page && scope.uid !== content.uid;
 
 const isPattern = (color: SiteColor): color is Uint8Array => color !== undefined && color !== 'inherited';
 
@@ -1549,7 +1554,7 @@ class PaintScan {
         this.budget.charge(steps);
       }
     };
-    const sink: Sink = { children: [], charge, paints: [] };
+    const sink: Sink = { children: [], charge, paints: [], pageDependent: false };
     const { children } = sink;
     if (invocation.follow === 'none') {
       return sink;
@@ -1720,6 +1725,7 @@ class PaintScan {
         if (shape !== undefined) {
           const paints = this.shapePaint(id, shape, scope);
           sink.paints[site] = { fill: (sink.paints[site]?.fill ?? false) || paints.fill, stroke: (sink.paints[site]?.stroke ?? false) || paints.stroke };
+          sink.pageDependent ||= pageShape(shape, scope, invocation.scope);
           continue;
         }
         const stream = this.lookUp(value);
@@ -1961,6 +1967,9 @@ class PaintScan {
       if (reached === undefined) {
         const shape = this.shapes.get(child.invocation.id);
         addPaints(frame, child.site, shape === undefined ? undefined : this.shapePaint(child.invocation.id, shape, child.invocation.scope));
+        if (shape !== undefined && pageShape(shape, child.invocation.scope, frame.reach.invocation.scope)) {
+          frame.reach.pageDependent = true;
+        }
         continue;
       }
       const bound = reached.fresh ? reached : this.bound(reached.reach, child.invocation);
@@ -2084,6 +2093,9 @@ class PaintScan {
     const charged = interpretation.entered;
     const sink = this.sites(invocation, interpretation, charged);
     interpretation.entered = true;
+    if (sink.pageDependent) {
+      reach.pageDependent = true;
+    }
     stack.push({ reach, invocation, edge, first, children: sink.children, next: 0, depth, site, sitePaints: sink.paints, charged, deferred: false, below: 0 });
   }
 
@@ -2111,6 +2123,7 @@ class PaintScan {
     this.patternSites(invocation, names, {
       children: frame.children,
       paints: [],
+      pageDependent: false,
       charge: steps => {
         if (frame.charged) {
           this.budget.charge(steps);
