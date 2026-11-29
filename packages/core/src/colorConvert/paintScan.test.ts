@@ -814,23 +814,25 @@ const jpegAppearancePdf = (second: number): LoadedDocument =>
     ],
   );
 
+const transcodePattern = (content: string) => (): void => {
+  convertToCmyk(jpegPatternPdf(content), { ...FULL, compressedRgbImages: 'transcode' });
+};
+
+const keepAppearanceProfile = (second: number) => (): void => {
+  convertToCmyk(jpegAppearancePdf(second), FULL);
+};
+
 describe('inline images that carrier content converts', () => {
   it('refuses a pattern whose transcoded inline JPEG two intents convert differently, and converts one that one intent paints', () => {
-    const convert = (content: string) => (): void => {
-      convertToCmyk(jpegPatternPdf(content), { ...FULL, compressedRgbImages: 'transcode' });
-    };
-    expect(convert('/Fm Do /Perceptual ri /Fm Do')).toThrow(expect.objectContaining(SHARED));
-    expect(convert('/Fm Do /Perceptual ri /Fm Do')).toThrow(SHARED_MESSAGE);
-    expect(convert('/Perceptual ri /Fm Do')).not.toThrow();
+    expect(transcodePattern('/Fm Do /Perceptual ri /Fm Do')).toThrow(expect.objectContaining(SHARED));
+    expect(transcodePattern('/Fm Do /Perceptual ri /Fm Do')).toThrow(SHARED_MESSAGE);
+    expect(transcodePattern('/Perceptual ri /Fm Do')).not.toThrow();
   });
 
   it('refuses an appearance without Resources whose inline JPEG would keep a different DefaultRGB profile on each page that names it, and converts it when the profiles are one', () => {
-    const convert = (second: number) => (): void => {
-      convertToCmyk(jpegAppearancePdf(second), FULL);
-    };
-    expect(convert(201)).toThrow(expect.objectContaining(SHARED));
-    expect(convert(201)).toThrow(SHARED_MESSAGE);
-    expect(convert(200)).not.toThrow();
+    expect(keepAppearanceProfile(201)).toThrow(expect.objectContaining(SHARED));
+    expect(keepAppearanceProfile(201)).toThrow(SHARED_MESSAGE);
+    expect(keepAppearanceProfile(200)).not.toThrow();
   });
 });
 
