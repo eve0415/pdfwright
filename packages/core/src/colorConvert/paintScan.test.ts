@@ -677,7 +677,59 @@ const appearanceFormPdf = (): LoadedDocument =>
     ],
   );
 
+/** Two pages whose XObject categories name forms 9 and `second` as Fm, and which paint them through `paint`: a glyph of font 5, without Resources, that the page shows; glyph 6 that fonts 5 and 7 share, whose Resources name forms 9 and `second`; or appearance 14, without Resources, that annotations on both pages name. Forms 9 and 11 run `content`. */
+const sharedSitePdf = (paint: 'page glyph' | 'font glyph' | 'appearance', second: number, content: string) => (): LoadedDocument => {
+  const forms = [9, 11].map(number => ({ number, body: streamBody(`${FORM}/Resources<<>>`, `%mark\n${content}`) }));
+  if (paint === 'font glyph') {
+    return pdf(
+      [{ page: '/Resources<</Font<</F 5 0 R/G 7 0 R>>>>', content: 'BT /F 12 Tf (A) Tj /G 12 Tf (A) Tj ET' }],
+      [
+        { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Fm 9 0 R>>>>') },
+        { number: 7, body: type3('/A 6 0 R', `/Resources<</XObject<</Fm ${String(second)} 0 R>>>>`) },
+        { number: 6, body: streamBody('', '1000 0 d0 /Fm Do') },
+        ...forms,
+      ],
+    );
+  }
+  const glyphs = paint === 'page glyph';
+  return pdf(
+    [9, second].map(form => ({
+      page: `/Resources<</XObject<</Fm ${String(form)} 0 R>>${glyphs ? '/Font<</F 5 0 R>>' : ''}>>${glyphs ? '' : '/Annots[13 0 R]'}`,
+      content: glyphs ? 'BT /F 12 Tf (A) Tj ET' : '0 0 1 1 re f',
+    })),
+    [
+      { number: 5, body: type3('/A 6 0 R') },
+      { number: 6, body: streamBody('', '1000 0 d0 /Fm Do') },
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(FORM, '/Fm Do') },
+      ...forms,
+    ],
+  );
+};
+
 describe('streams painted in more than one way', () => {
+  it.each([
+    { paint: 'page glyph', carrier: 'a glyph of a font without Resources that pages show' },
+    { paint: 'font glyph', carrier: 'a glyph that two fonts with Resources of their own share' },
+    { paint: 'appearance', carrier: 'an appearance without Resources that annotations on two pages name' },
+  ] as const)(
+    'converts $carrier whose Do operator names different forms in the resource dictionaries it is painted in, keeping the name and each form',
+    ({ paint }) => {
+      for (const content of ['0 0 0 1 k 0 0 1 1 re f', RED]) {
+        for (const second of [11, 9]) {
+          const document = sharedSitePdf(paint, second, content)();
+          convertToCmyk(document, FULL);
+          const carrier = paint === 'appearance' ? 14 : 6;
+          expect([objectText(document, carrier), afterMark(objectText(document, 9)), afterMark(objectText(document, 11))]).toStrictEqual([
+            paint === 'appearance' ? '/Fm Do' : '1000 0 d0 /Fm Do',
+            onPage('', '', content),
+            second === 11 ? onPage('', '', content) : content,
+          ]);
+        }
+      }
+    },
+  );
+
   it('converts a glyph that two fonts show once when their colour spaces are equal values in separate objects', () => {
     const document = twoFontsPdf('200 0 R', '201 0 R', BOTH_FONTS, [
       { number: 200, body: CALRGB },
@@ -1536,6 +1588,29 @@ describe('the limit on repeated work of the carrier scan', () => {
 });
 
 const refusals = [
+  {
+    refusal: 'an appearance without Resources that pages with different resources share and that needs a copy of a form a glyph keeps',
+    expected: SHARED,
+    message: SHARED_MESSAGE,
+    build: (): LoadedDocument =>
+      pdf(
+        [
+          { page: '/Resources<</XObject<</Fm 8 0 R/Im 30 0 R>>/Font<</F 5 0 R>>>>/Annots[13 0 R]', content: '/Perceptual ri BT /F 12 Tf (A) Tj ET' },
+          { page: '/Resources<</XObject<</Fm 8 0 R/Im 31 0 R>>>>/Annots[13 0 R]', content: '0 0 1 1 re f' },
+        ],
+        [
+          { number: 5, body: type3('/A 6 0 R') },
+          { number: 6, body: streamBody('', '1000 0 d0 /Fm Do') },
+          { number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+          { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+          { number: 14, body: streamBody(FORM, '/Fm Do /Im Do') },
+          ...[30, 31].map(number => ({
+            number,
+            body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a'),
+          })),
+        ],
+      ),
+  },
   {
     refusal: 'a glyph that needs overprint states',
     expected: { constructor: ValidationError, reason: 'overprint-mode-change' },
