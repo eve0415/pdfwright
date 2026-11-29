@@ -227,6 +227,10 @@ describe('NumBlock', () => {
   it.each([
     { name: 'its own object', input: { streams: repeated, privateEntries: '/NumBlock 3' } },
     { name: 'the page-piece dictionary that holds it directly', input: { streams: repeated, applicationEntries: directPrivate } },
+    {
+      name: 'a page in an object stream that holds it directly',
+      input: { streams: repeated, pieceInfo: `<< /Illustrator << ${directPrivate} >> >>`, pageInObjectStream: true },
+    },
   ])('refuses a block key repeated in the Private dictionary of $name before decoding', ({ input }) => {
     const pdf = illustratorShapedPdf(input);
     const calls: Array<Uint8Array> = [];
