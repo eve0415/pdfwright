@@ -177,7 +177,7 @@ class DirectObjectParser {
         fail(lexer, 'a dictionary key has no value', token);
       }
       if (seen.has(key.bytes)) {
-        lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${latin1(key.bytes)}` }, key.start);
+        lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${latin1(key.bytes)}`, key: key.bytes.slice() }, key.start);
       }
       seen.add(key.bytes);
       read(key, token);

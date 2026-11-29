@@ -21,15 +21,22 @@ const writeUuid = (writer: NativeWriter, key: string, uuid: string): void => {
   writer.line(` /UnicodeString (${key}) ,`);
 };
 
+/** The tokens of a raster's placement matrix as the native copy stores them: the per-pixel scales and the image's top-left corner, with y moved by `yOffset`. */
+export const rasterMatrix = (item: RasterItem, yOffset: number): readonly [string, string, string, string, string, string] => {
+  const scaleX = number(item.bounds.width) / item.width;
+  const scaleY = number(item.bounds.height) / item.height;
+  const tx = number(item.bounds.x);
+  const ty = number(item.bounds.y) + number(item.bounds.height) + yOffset;
+  const zero = formatNativeNumber(0);
+  return [formatNativeNumber(scaleX), zero, zero, formatNativeNumber(scaleY), formatNativeNumber(tx), formatNativeNumber(ty)];
+};
+
 /** Writes one CMYK or Separation raster with raw colour bytes and a separate alpha plane. */
 export const writeRaster = (writer: NativeWriter, item: RasterItem, options: NativeRasterOptions): void => {
   const spot = item.color.space === 'spot';
   const samples = spot ? (item.color.samples ?? new Uint8Array(item.width * item.height).fill(255)) : item.color.samples;
-  const scaleX = number(item.bounds.width) / item.width;
-  const scaleY = number(item.bounds.height) / item.height;
-  const tx = number(item.bounds.x);
-  const ty = number(item.bounds.y) + number(item.bounds.height) + (options.yOffset ?? 0);
-  const matrix = `[ ${[scaleX, 0, 0, scaleY, tx, ty].map(value => formatNativeNumber(value)).join(' ')} ]`;
+  const tokens = rasterMatrix(item, options.yOffset ?? 0);
+  const matrix = `[ ${tokens.join(' ')} ]`;
   if (item.color.space === 'spot') {
     writer.line('0 O');
     writer.line(...item.color.spot.alternate.map(component => formatNativeNumber(component)), { utf8: item.color.spot.name }, '0 x');
@@ -63,7 +70,7 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   writer.line('%AI5_EndRaster');
   writer.line(spot ? 'F' : 'N');
   writer.line('%_/ArtDictionary :');
-  writer.line(`%_${formatNativeNumber(scaleX)} /Real (Raster Art Original Scale) ,`);
+  writer.line(`%_${tokens[0]} /Real (Raster Art Original Scale) ,`);
   writeUuid(writer, 'AI24 ImageRawDataUUID', nameBasedUuid('raster-color', samples, options.itemPath));
   writeUuid(writer, 'AI24 ImageAlphaRawDataUUID', nameBasedUuid('raster-alpha', item.alpha, options.itemPath));
   writer.line('%_;');

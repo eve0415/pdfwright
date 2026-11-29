@@ -64,6 +64,15 @@ describe('illustrator PDF writer', () => {
     }
   });
 
+  // With no visible art the ArtBox is the artboard, so at any precision it is written as the TrimBox is: here the trim edges 0.7 and 10.8 are written as 1 and 11.
+  it('writes the ArtBox of an artboard with no art as its TrimBox', () => {
+    const empty: IllustratorDocument = { ...model, artboard: { width: 10.1, height: 10, bleed: { top: 0, right: 1, bottom: 0, left: 0.7 } }, layers: [] };
+    const boxes = loadDocument(writeIllustratorPdf(empty, { fractionDigits: 0 }))
+      .page(0)
+      .boxes();
+    expect({ trim: boxes.TrimBox.rect, art: boxes.ArtBox.rect }).toStrictEqual({ trim: [1, 0, 11, 10], art: [1, 0, 11, 10] });
+  });
+
   it.each([
     { name: 'a locked empty layer', layer: { name: 'Die', locked: true, items: [] } },
     { name: 'a locked hidden empty layer', layer: { name: 'Die', locked: true, visible: false, items: [] } },
@@ -89,6 +98,20 @@ describe('illustrator PDF writer', () => {
     const options: WriteIllustratorPdfOptions = {};
     Object.defineProperty(options, 'compression', { value: { zstandard: 'x' } });
     expect(() => writeIllustratorPdf(model, options)).toThrow(ValidationError);
+  });
+
+  // Every value but the first holds the bytes of a frame the writer would accept as a Uint8Array.
+  it.each([
+    { case: 'undefined', result: () => undefined },
+    { case: 'a plain array of frame bytes', result: (data: Uint8Array) => [...rawZstandardFrame(data, 0xa0)] },
+    { case: 'an ArrayBuffer of frame bytes', result: (data: Uint8Array) => rawZstandardFrame(data, 0xa0).slice().buffer },
+    { case: 'a Uint8ClampedArray of frame bytes', result: (data: Uint8Array) => new Uint8ClampedArray(rawZstandardFrame(data, 0xa0)) },
+    { case: 'a promise of a frame', result: (data: Uint8Array) => Promise.resolve(rawZstandardFrame(data, 0xa0)) },
+  ])('refuses a caller encoder that returns $case', ({ result }) => {
+    const options: WriteIllustratorPdfOptions = {};
+    Object.defineProperty(options, 'compression', { value: { zstandard: result } });
+    expect(() => writeIllustratorPdf(model, options)).toThrow(InvalidArgumentError);
+    expect(() => writeIllustratorPdf(model, options)).toThrow(/must return a Uint8Array/u);
   });
 
   it('writes the creator option as the native Creator comment', () => {

@@ -14,7 +14,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 
-import { mm, pdfDate } from '@pdfwright/core';
+import { ValidationError, mm, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -260,15 +260,189 @@ describe('native origin on read', () => {
   });
 });
 
+const black: Paint = { kind: 'process', cmyk: [0, 0, 0, 1] };
+const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
+  artboard: { width: 100, height: 100 },
+  layers: [{ name: 'Art', items: [...items] }],
+  lastModified: date,
+});
+const placed = (width: number, height: number, bounds: RasterItem['bounds']): Item => ({
+  kind: 'raster',
+  width,
+  height,
+  bounds,
+  color: { space: 'cmyk', samples: new Uint8Array(4 * width * height) },
+  alpha: new Uint8Array(width * height),
+});
+const boundsLines = (bytes: Uint8Array): Array<string> =>
+  new TextDecoder()
+    .decode(bytes)
+    .split('\r')
+    .filter(line => line.startsWith('%%BoundingBox:') || line.startsWith('%%HiResBoundingBox:'));
+
+describe('native header bounds from stored numbers', () => {
+  // Each model stores a number the native copy rounds, and each header is the bounding box of the numbers the artwork lines store.
+  const cases = [
+    {
+      // The native copy stores the per-pixel scale 1/3 as 0.3333333333, so three pixels span 0.9999999999.
+      case: 'a raster whose per-pixel scale has more than ten decimals',
+      model: board([
+        {
+          kind: 'raster',
+          width: 3,
+          height: 1,
+          bounds: { x: 0, y: 0, width: 1, height: 1 },
+          color: { space: 'cmyk', samples: new Uint8Array(12) },
+          alpha: new Uint8Array(3),
+        },
+      ]),
+      bottomLeft: ['%%BoundingBox: 0 0 1 1', '%%HiResBoundingBox: 0 0 0.9999999999 1'],
+      topLeft: ['%%BoundingBox: 0 -100 1 -99', '%%HiResBoundingBox: 0 -100 0.9999999999 -99'],
+    },
+    {
+      // A stroke width of 4e-11 is stored as 0, so the stroke adds nothing to the bounds of the line it strokes, where the unrounded width would put the integer box one point beyond it on every side.
+      case: 'a stroke narrower than the stored precision',
+      model: board([
+        { kind: 'path', geometry: { subpaths: [{ start: [10, 10], segments: [{ kind: 'line', to: [20, 10] }] }] }, stroke: { paint: black, width: 4e-11 } },
+      ]),
+      bottomLeft: ['%%BoundingBox: 10 10 20 10', '%%HiResBoundingBox: 10 10 20 10'],
+      topLeft: ['%%BoundingBox: 10 -90 20 -90', '%%HiResBoundingBox: 10 -90 20 -90'],
+    },
+    {
+      // The width 1.00000000004 is stored as 1, so the miter tip at (60, 20) lies 0.5 / sin(atan(1 / 5)) = 2.54950975679… beyond it and those at (10, 10) and (10, 30) reach y = 9.39009804864… and 30.60990195135…, where the unrounded width would put the left edge and the tip at (60, 20) a stored unit further out.
+      case: 'a triangle whose miter joins follow its stored width',
+      model: board([
+        {
+          kind: 'path',
+          geometry: {
+            subpaths: [
+              {
+                start: [10, 10],
+                segments: [
+                  { kind: 'line', to: [60, 20] },
+                  { kind: 'line', to: [10, 30] },
+                ],
+              },
+            ],
+          },
+          stroke: { paint: black, width: 1.00000000004 },
+        },
+      ]),
+      bottomLeft: ['%%BoundingBox: 9 9 63 31', '%%HiResBoundingBox: 9.5 9.3900980486 62.5495097568 30.6099019514'],
+      topLeft: ['%%BoundingBox: 9 -91 63 -69', '%%HiResBoundingBox: 9.5 -90.6099019514 62.5495097568 -69.3900980486'],
+    },
+    {
+      // The stored width 3.0000000001 reaches 1.50000000005 either side of the line, half a stored unit beyond the whole numbers 40 and 43, so both boxes take the edge beyond it.
+      case: 'a stroke that ends half a stored unit beyond a whole number',
+      model: board([
+        {
+          kind: 'path',
+          geometry: { subpaths: [{ start: [41.5, 10], segments: [{ kind: 'line', to: [41.5, 20] }] }] },
+          stroke: { paint: black, width: 3.0000000001 },
+        },
+      ]),
+      bottomLeft: ['%%BoundingBox: 39 8 44 22', '%%HiResBoundingBox: 39.9999999999 8.4999999999 43.0000000001 21.5000000001'],
+      topLeft: ['%%BoundingBox: 39 -92 44 -78', '%%HiResBoundingBox: 39.9999999999 -91.5000000001 43.0000000001 -78.4999999999'],
+    },
+    {
+      // The quadratic is written as a cubic whose controls, two thirds of the way from each end to the quadratic's control, are stored as (0, 22.2122395833) and (0, 25.5026041667); the top of that stored cubic lies at 19.55607943085.
+      case: 'a quadratic whose cubic controls fall at thirds',
+      model: board([
+        {
+          kind: 'path',
+          geometry: { subpaths: [{ start: [0, 0], segments: [{ kind: 'quadratic', control: [0, 33.318359375], to: [0, 9.87109375] }] }] },
+          fill: { paint: black },
+        },
+      ]),
+      bottomLeft: ['%%BoundingBox: 0 0 0 20', '%%HiResBoundingBox: 0 0 0 19.5560794309'],
+      topLeft: ['%%BoundingBox: 0 -100 0 -80', '%%HiResBoundingBox: 0 -100 0 -80.4439205691'],
+    },
+    {
+      // The stored scale 0.07 times 100 pixels is exactly 7, which binary multiplication makes 7.000000000000001.
+      case: 'a raster whose stored scale times its pixels is a whole width',
+      model: board([placed(100, 1, { x: 0, y: 0, width: 7, height: 1 })]),
+      bottomLeft: ['%%BoundingBox: 0 0 7 1', '%%HiResBoundingBox: 0 0 7 1'],
+      topLeft: ['%%BoundingBox: 0 -100 7 -99', '%%HiResBoundingBox: 0 -100 7 -99'],
+    },
+    {
+      // The stored top 0.3 less three pixels at the stored scale 0.1 is exactly 0, which binary arithmetic makes a little below 0.
+      case: 'a raster whose stored top less its height is a whole bottom',
+      model: board([placed(1, 3, { x: 0, y: 0, width: 1, height: 0.3 })]),
+      bottomLeft: ['%%BoundingBox: 0 0 1 1', '%%HiResBoundingBox: 0 0 1 0.3'],
+      topLeft: ['%%BoundingBox: 0 -100 1 -99', '%%HiResBoundingBox: 0 -100 1 -99.7'],
+    },
+    {
+      // The stored scale 1.1 times 50 pixels from x = 5 ends at exactly 60, which binary arithmetic puts a little beyond it, and likewise the bottom at y = 1.
+      case: 'a raster placed at whole edges with a stored scale of 1.1',
+      model: board([placed(50, 50, { x: 5, y: 1, width: 55, height: 55 })]),
+      bottomLeft: ['%%BoundingBox: 5 1 60 56', '%%HiResBoundingBox: 5 1 60 56'],
+      topLeft: ['%%BoundingBox: 5 -99 60 -44', '%%HiResBoundingBox: 5 -99 60 -44'],
+    },
+    {
+      // With no art the boxes are the artboard as the header stores it: 100 mm is 283.46456692913… pt, stored as 283.4645669291, and 70.00000000004 is stored as 70.
+      case: 'an artboard with no art',
+      model: { artboard: { width: mm(100), height: 70.00000000004 }, layers: [{ name: 'Art', items: [] }], lastModified: date },
+      bottomLeft: ['%%BoundingBox: 0 0 284 70', '%%HiResBoundingBox: 0 0 283.4645669291 70'],
+      topLeft: ['%%BoundingBox: 0 -70 284 0', '%%HiResBoundingBox: 0 -70 283.4645669291 0'],
+    },
+  ] as const satisfies Array<{ case: string; model: IllustratorDocument; bottomLeft: Array<string>; topLeft: Array<string> }>;
+
+  it.each(cases)('writes the bounds of $case as stored and rewrites them unchanged', ({ model, bottomLeft, topLeft }) => {
+    for (const [nativeOrigin, expected] of [
+      ['artboard-bottom-left', bottomLeft],
+      ['artboard-top-left', topLeft],
+    ] as const) {
+      const first = writeNative(model, { nativeOrigin }).bytes;
+      expect(boundsLines(first)).toStrictEqual(expected);
+      expect(writeNative(readNative(first, date).document, { nativeOrigin }).bytes).toStrictEqual(first);
+    }
+  });
+});
+
+// On a 100 × 100 artboard the canvas ends at x = 8242, where a raster two points wide from x = 8240 ends.
+const edgeRaster = (pixels: number): IllustratorDocument =>
+  board([
+    {
+      kind: 'raster',
+      width: pixels,
+      height: 1,
+      bounds: { x: 8240, y: 0, width: 2, height: 1 },
+      color: { space: 'cmyk', samples: new Uint8Array(4 * pixels) },
+      alpha: new Uint8Array(pixels),
+    },
+  ]);
+
+describe('rewriting at the canvas edge', () => {
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('rewrites the same %s bytes for a raster whose stored scale is exact', nativeOrigin => {
+    const first = writeNative(edgeRaster(2), { nativeOrigin }).bytes;
+    expect(writeNative(readNative(first, date).document, { nativeOrigin }).bytes).toStrictEqual(first);
+  });
+
+  // Three pixels store the scale 0.6666666667, so the raster read back is 2.0000000001 wide and ends beyond the canvas.
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)(
+    'refuses to rewrite under %s a raster whose stored scale ends it beyond the canvas',
+    nativeOrigin => {
+      const read = readNative(writeNative(edgeRaster(3), { nativeOrigin }).bytes, date).document;
+      expect(() => writeNative(read, { nativeOrigin })).toThrow(ValidationError);
+      expect(() => writeNative(read, { nativeOrigin })).toThrow(/canvas/u);
+    },
+  );
+});
+
 interface NumberDomain {
   readonly real: (min: number, max: number) => fc.Arbitrary<number>;
   readonly quadratics: boolean;
+  /** Draws the numbers the native header and document data derive values from, the artboard size, its bleed, the process colour components and the layer and group opacities, which default to `real`. */
+  readonly derived?: (min: number, max: number) => fc.Arbitrary<number>;
 }
 
 // Adding 0 turns a generated -0 into 0, which the native copy cannot tell apart.
 const anyNumbers: NumberDomain = { real: (min, max) => fc.double({ min, max, noNaN: true }).map(value => value + 0), quadratics: true };
 // Multiples of 1/1024 have at most ten decimals, so the native copy stores them exactly and nothing rounds on the way; a quadratic is left out because raising it to a cubic puts its controls at thirds.
 const nativeNumbers: NumberDomain = { real: (min, max) => fc.integer({ min: min * 1024, max: max * 1024 }).map(value => value / 1024), quadratics: false };
+
+// Any geometry, stroke width, raster placement or tint, with the numbers the header and document data derive values from kept at native precision.
+const anyArtworkNumbers: NumberDomain = { ...anyNumbers, derived: nativeNumbers.real };
 
 const lockField = fc.option(fc.boolean(), { nil: undefined }).map(locked => (locked === undefined ? {} : { locked }));
 const anchorField = fc.option(fc.constantFrom<Anchor>('corner', 'smooth'), { nil: undefined }).map(anchor => (anchor === undefined ? {} : { anchor }));
@@ -277,7 +451,7 @@ const overprintField = fc.option(fc.boolean(), { nil: undefined }).map(overprint
 const spotArbitrary = fc.constantFrom<SpotColor>({ name: 'Cut', alternate: [0, 1, 0, 0] }, { name: 'White', alternate: [0.2, 0, 0, 0] });
 
 // Models over the supported grammar: paths of lines, curves and quadratics, compound paths under both fill rules, clip groups, groups, CMYK and spot rasters, locks, overprint, bleeds and layer colours.
-const modelsFrom = ({ real, quadratics }: NumberDomain): fc.Arbitrary<IllustratorDocument> => {
+const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbitrary<IllustratorDocument> => {
   const unit = real(0, 1);
   const coordinate = real(0, 100);
   const point = fc.tuple(coordinate, coordinate);
@@ -292,7 +466,7 @@ const modelsFrom = ({ real, quadratics }: NumberDomain): fc.Arbitrary<Illustrato
     .tuple(fc.array(subpathArbitrary, { minLength: 1, maxLength: 3 }), fc.option(fc.constantFrom<FillRule>('nonzero', 'evenodd'), { nil: undefined }))
     .map(([subpaths, fillRule]): PathGeometry => (fillRule === undefined ? { subpaths } : { subpaths, fillRule }));
   const paintArbitrary: fc.Arbitrary<Paint> = fc.oneof(
-    fc.tuple(unit, unit, unit, unit).map((cmyk): Paint => ({ kind: 'process', cmyk })),
+    fc.tuple(derived(0, 1), derived(0, 1), derived(0, 1), derived(0, 1)).map((cmyk): Paint => ({ kind: 'process', cmyk })),
     fc
       .tuple(spotArbitrary, fc.option(unit, { nil: undefined }))
       .map(([spot, tint]): Paint => (tint === undefined ? { kind: 'spot', spot } : { kind: 'spot', spot, tint })),
@@ -340,7 +514,7 @@ const modelsFrom = ({ real, quadratics }: NumberDomain): fc.Arbitrary<Illustrato
       pathArbitrary,
       rasterArbitrary,
       fc
-        .record({ items: children, opacity: unit, isolated: fc.boolean(), locked: fc.boolean() }, { requiredKeys: ['items'] })
+        .record({ items: children, opacity: derived(0, 1), isolated: fc.boolean(), locked: fc.boolean() }, { requiredKeys: ['items'] })
         .map((fields): Item => ({ kind: 'group', ...fields })),
       fc.tuple(geometryArbitrary, children, lockField).map(([clip, items, locked]): Item => ({ kind: 'clipGroup', clip, items, ...locked })),
     );
@@ -349,7 +523,7 @@ const modelsFrom = ({ real, quadratics }: NumberDomain): fc.Arbitrary<Illustrato
     {
       visible: fc.boolean(),
       locked: fc.boolean(),
-      opacity: unit,
+      opacity: derived(0, 1),
       color: fc.tuple(fc.integer({ min: 0, max: 255 }), fc.integer({ min: 0, max: 255 }), fc.integer({ min: 0, max: 255 })),
       items: fc.array(itemArbitrary(2), { maxLength: 3 }),
     },
@@ -357,9 +531,9 @@ const modelsFrom = ({ real, quadratics }: NumberDomain): fc.Arbitrary<Illustrato
   );
   const artboardArbitrary = fc.record(
     {
-      width: real(100, 1000),
-      height: real(100, 1000),
-      bleed: fc.oneof(real(0, 20), fc.record({ top: real(0, 20), right: real(0, 20), bottom: real(0, 20), left: real(0, 20) })),
+      width: derived(100, 1000),
+      height: derived(100, 1000),
+      bleed: fc.oneof(derived(0, 20), fc.record({ top: derived(0, 20), right: derived(0, 20), bottom: derived(0, 20), left: derived(0, 20) })),
       name: fc.constantFrom('Board', 'Sheet (front)'),
     },
     { requiredKeys: ['width', 'height'] },
@@ -403,4 +577,13 @@ describe('properties', () => {
       );
     },
   );
+
+  it.each(['artboard-bottom-left', 'artboard-top-left'] as const)('rewrites the same %s native bytes from any artwork it reads', nativeOrigin => {
+    fc.assert(
+      fc.property(modelsFrom(anyArtworkNumbers), generated => {
+        const first = writeNative(generated, { nativeOrigin });
+        expect(writeNative(readNative(first.bytes, date).document, { nativeOrigin }).bytes).toStrictEqual(first.bytes);
+      }),
+    );
+  });
 });

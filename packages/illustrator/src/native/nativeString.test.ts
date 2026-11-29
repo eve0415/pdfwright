@@ -1,10 +1,10 @@
 import { ValidationError } from '@pdfwright/core';
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { parseNativeLiteral } from '../read/nativeTokenizer.ts';
 
-import { escapeNativeString, escapeXmlIdentifier } from './nativeString.ts';
+import { escapeNativeString, escapeXmlIdentifier, layerXmlIdentifiers } from './nativeString.ts';
 
 const decode = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const hasControl = (value: string): boolean => {
@@ -71,6 +71,21 @@ describe('native strings', () => {
     expect(escapeXmlIdentifier(value)).toBe(expected);
   });
 
+  it('numbers a later layer whose escaped name an earlier, non-adjacent layer uses', () => {
+    expect(layerXmlIdentifiers(['A%', 'B', 'A x25 '])).toStrictEqual(['A_x25_', 'B', 'A_x25__1_']);
+  });
+
+  // Each of ten percent signs can be written as itself or as the text of its escape, so 1,024 names escape to the same XML name, and trying the numbers from 1 for each of them would make about a million lookups.
+  it('numbers many layers whose escaped names agree in a number of lookups linear in the layer count', () => {
+    const names = Array.from({ length: 1024 }, (_, index) => `A${Array.from({ length: 10 }, (_, bit) => ((index >> bit) & 1 ? ' x25 ' : '%')).join('')}`);
+    const escaped = escapeXmlIdentifier(names[0] ?? '');
+    using lookups = vi.spyOn(Set.prototype, 'has');
+    const identifiers = layerXmlIdentifiers(names);
+    const count = lookups.mock.calls.length;
+    expect(identifiers).toStrictEqual([escaped, ...Array.from({ length: 1023 }, (_, index) => `${escaped}_${String(index + 1)}_`)]);
+    expect(count).toBeLessThanOrEqual(3 * names.length);
+  });
+
   it('keeps a space apart from an underscore and a percent sign apart from its escape text', () => {
     expect(escapeXmlIdentifier('A B')).not.toBe(escapeXmlIdentifier('A_B'));
     expect(escapeXmlIdentifier('A%')).not.toBe(escapeXmlIdentifier('A_x25_'));
@@ -88,6 +103,26 @@ describe('properties', () => {
     fc.assert(
       fc.property(printable, value => {
         expect(parseNativeLiteral(decode(escapeNativeString(value)), 0)).toBe(value);
+      }),
+    );
+  });
+
+  it('gives distinct names distinct XML names, keeping the first layer of each escaped name unchanged', () => {
+    // Five characters spell an escape and its space-delimited lookalike, so collisions and suffix lookalikes are common.
+    const names = fc.uniqueArray(fc.string({ unit: fc.constantFrom(' ', '_', '%', 'x', '2', '5', '1', 'A'), maxLength: 8 }), { maxLength: 8 });
+    fc.assert(
+      fc.property(names, values => {
+        const identifiers = layerXmlIdentifiers(values);
+        const escaped = values.map(value => escapeXmlIdentifier(value));
+        expect(new Set(identifiers).size).toBe(values.length);
+        // Each identifier is its escaped name, unchanged for the first layer with that escaped name and followed by _n_ for every later one.
+        expect(identifiers.map((identifier, index) => identifier.slice(0, escaped[index]?.length))).toStrictEqual(escaped);
+        const suffixes = identifiers.map((identifier, index) => identifier.slice(escaped[index]?.length));
+        const expectedForm = escaped.map((value, index) => (escaped.indexOf(value) === index ? '' : 'numbered'));
+        expect(suffixes.map(suffix => (/^_[1-9]\d*_$/u.test(suffix) ? 'numbered' : suffix))).toStrictEqual(expectedForm);
+        for (const identifier of identifiers.filter(value => value !== '')) {
+          expect(identifier).toMatch(/^[\p{L}_][\p{L}\p{M}\p{N}_.-]*$/u);
+        }
       }),
     );
   });

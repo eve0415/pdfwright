@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, PathGeometry, Point, Subpath } from '../model/illustratorDocument.ts';
+import type { Coordinate, IllustratorDocument, Item, Layer, PathGeometry, Point, RasterItem, Segment, Subpath } from '../model/illustratorDocument.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
@@ -30,9 +30,11 @@ const union = (left: Bounds | undefined, right: Bounds): Bounds =>
         maxY: Math.max(left.maxY, right.maxY),
       };
 
+// A cubic Bézier curve lies within the convex hull of its control points, so the value is clamped to their range, which rounding near a double root at an end could otherwise leave.
 const cubic = ([p0, p1, p2, p3]: readonly [number, number, number, number], t: number): number => {
   const reverse = 1 - t;
-  return reverse ** 3 * p0 + 3 * reverse ** 2 * t * p1 + 3 * reverse * t ** 2 * p2 + t ** 3 * p3;
+  const value = reverse ** 3 * p0 + 3 * reverse ** 2 * t * p1 + 3 * reverse * t ** 2 * p2 + t ** 3 * p3;
+  return Math.min(Math.max(p0, p1, p2, p3), Math.max(Math.min(p0, p1, p2, p3), value));
 };
 
 // Solves the derivative 3a t² + 2b t + c = 0 in the form that never subtracts nearly equal terms: q = −(b + sgn(b) √(b² − 3ac)), with roots q / 3a and c / q.
@@ -60,9 +62,13 @@ const subpathBounds = (subpath: Subpath): Bounds => {
       const [controlX2, controlY2] = xy(segment.control2);
       const curveX: readonly [number, number, number, number] = [x, controlX1, controlX2, nextX];
       const curveY: readonly [number, number, number, number] = [y, controlY1, controlY2, nextY];
-      const times = [...extrema(curveX), ...extrema(curveY)];
-      for (const t of times) {
-        bounds = includePoint(bounds, cubic(curveX, t), cubic(curveY, t));
+      // Each extremum widens only its own axis: the other coordinate there already lies within that axis's range, and evaluating it would only add rounding error.
+      // The point (x, y) that starts the segment is already within the bounds, so pairing an extremum with its x or y moves no other side.
+      for (const t of extrema(curveX)) {
+        bounds = includePoint(bounds, cubic(curveX, t), y);
+      }
+      for (const t of extrema(curveY)) {
+        bounds = includePoint(bounds, x, cubic(curveY, t));
       }
     }
     bounds = includePoint(bounds, nextX, nextY);
@@ -135,7 +141,8 @@ const segmentTangents = (subpath: Subpath): Array<SegmentTangents> => {
 const miterBounds = (subpath: Subpath, radius: number): Bounds => {
   const [startX, startY] = xy(subpath.start);
   let stroked: Bounds = { minX: startX, minY: startY, maxX: startX, maxY: startY };
-  const segments = segmentTangents(subpath);
+  // A segment whose points all coincide has no direction, and ISO 32000-1:2008, 8.5.3.2 speaks only of whole degenerate subpaths, so the join there is taken between the segments with a direction on either side; a renderer that bevels there instead stays inside that miter tip.
+  const segments = segmentTangents(subpath).filter(segment => segment.leaving !== undefined);
   for (let index = 0; index < segments.length; index++) {
     const previous = segments[(index + segments.length - 1) % segments.length];
     const next = segments[index];
@@ -203,22 +210,72 @@ const itemBounds = (item: Item): Bounds | undefined => {
   }
 };
 
-/** Returns the union of visible art, or the artboard when no visible object contributes bounds. */
-export const artBounds = (document: IllustratorDocument): Bounds => {
+/** The numbers an output writes for a model's points, stroke widths and raster placements, from which the bounds of what it draws are taken. */
+export interface WrittenNumbers {
+  readonly point: (point: Point) => Point;
+  readonly width: (width: Coordinate) => number;
+  readonly raster: (item: RasterItem) => RasterItem['bounds'];
+}
+
+const writtenSubpath = (subpath: Subpath, written: WrittenNumbers): Subpath => ({
+  start: written.point(subpath.start),
+  segments: cubicSegments(subpath).map((segment): Segment =>
+    segment.kind === 'line'
+      ? { kind: 'line', to: written.point(segment.to) }
+      : { kind: 'curve', control1: written.point(segment.control1), control2: written.point(segment.control2), to: written.point(segment.to) },
+  ),
+});
+
+const writtenGeometry = (geometry: PathGeometry, written: WrittenNumbers): PathGeometry => ({
+  ...geometry,
+  subpaths: geometry.subpaths.map(subpath => writtenSubpath(subpath, written)),
+});
+
+const writtenItem = (item: Item, written: WrittenNumbers): Item => {
+  switch (item.kind) {
+    case 'path': {
+      const geometry = writtenGeometry(item.geometry, written);
+      return item.stroke === undefined ? { ...item, geometry } : { ...item, geometry, stroke: { ...item.stroke, width: written.width(item.stroke.width) } };
+    }
+    case 'raster': {
+      return { ...item, bounds: written.raster(item) };
+    }
+    case 'clipGroup': {
+      // A clipping group is bounded by its clipping path alone.
+      return { ...item, clip: writtenGeometry(item.clip, written) };
+    }
+    case 'group': {
+      return { ...item, items: item.items.map(child => writtenItem(child, written)) };
+    }
+    default: {
+      return item;
+    }
+  }
+};
+
+const visibleBounds = (layers: ReadonlyArray<Layer>, bound: (item: Item) => Bounds | undefined): Bounds | undefined => {
   let bounds: Bounds | undefined;
-  for (const layer of document.layers) {
+  for (const layer of layers) {
     if (layer.visible === false) {
       continue;
     }
     for (const item of layer.items) {
-      const next = itemBounds(item);
+      const next = bound(item);
       if (next !== undefined) {
         bounds = union(bounds, next);
       }
     }
   }
-  return bounds ?? { minX: 0, minY: 0, maxX: number(document.artboard.width), maxY: number(document.artboard.height) };
+  return bounds;
 };
+
+/** Returns the union of the visible layers' art in the numbers an output writes for it, or `undefined` when no visible object contributes bounds. */
+export const writtenArtBounds = (layers: ReadonlyArray<Layer>, written: WrittenNumbers): Bounds | undefined =>
+  visibleBounds(layers, item => itemBounds(writtenItem(item, written)));
+
+/** Returns the union of visible art, or the artboard when no visible object contributes bounds. */
+export const artBounds = (document: IllustratorDocument): Bounds =>
+  visibleBounds(document.layers, itemBounds) ?? { minX: 0, minY: 0, maxX: number(document.artboard.width), maxY: number(document.artboard.height) };
 
 export const integerBounds = (bounds: Bounds): readonly [number, number, number, number] => [
   Math.floor(bounds.minX),

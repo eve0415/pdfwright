@@ -73,13 +73,30 @@ describe('direct object parser', () => {
   it('uses the last of duplicate keys and warns', () => {
     const { value, warnings } = parse('<</MediaBox[0 0 100 100]/MediaBox[0 0 300 300]>>');
     expect(entryText(value, 'MediaBox')).toBe('[0 0 300 300]');
-    // The warning names the key; the rest of its wording is not part of the contract.
-    expect(warnings.map(warning => [warning.code, warning.offset, warning.detail.includes('/MediaBox')])).toStrictEqual([['duplicate-key', 24, true]]);
+    expect(warnings).toStrictEqual([expect.objectContaining({ code: 'duplicate-key', offset: 24, key: pdfName('MediaBox').bytes })]);
+  });
+
+  // The lexer gives every later name with the same bytes the array it read first, so a warning that handed out that array would let a caller rename the key in objects read later.
+  it('gives a duplicate-key warning its own copy of the key', () => {
+    const warnings: Array<LoadWarning> = [];
+    const warn = (warning: LoadWarning): void => {
+      warnings.push(warning);
+    };
+    const context = { warn, names: new Map<string, Uint8Array>() };
+    parseObject(new Lexer({ bytes: encode('<</K 1 /K 2>>'), base: 0, final: true }, 0, context), 256);
+    for (const warning of warnings) {
+      warning.key?.fill(0x58);
+    }
+    const later = parseObject(new Lexer({ bytes: encode('<</K 3>>'), base: 0, final: true }, 0, context), 256);
+    expect([warnings.length, entryText(later, 'K')]).toStrictEqual([1, '3']);
   });
 
   it('detects duplicate keys by their decoded bytes and warns at each repeat', () => {
     const spelt = parse('<</AB 1 /A#42 2>>');
-    expect([entryText(spelt.value, 'AB'), spelt.warnings.map(warning => [warning.code, warning.offset])]).toStrictEqual(['2', [['duplicate-key', 8]]]);
+    expect([entryText(spelt.value, 'AB'), spelt.warnings]).toStrictEqual([
+      '2',
+      [expect.objectContaining({ code: 'duplicate-key', offset: 8, key: pdfName('AB').bytes })],
+    ]);
     const three = parse('<</K 1 /K 2 /K 3>>');
     expect([entryText(three.value, 'K'), three.warnings.map(warning => [warning.code, warning.offset])]).toStrictEqual([
       '3',

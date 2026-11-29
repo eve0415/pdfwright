@@ -77,7 +77,7 @@ describe('native groups', () => {
     const inner: ClipGroup = { kind: 'clipGroup', clip: { ...path.geometry, fillRule: 'evenodd' }, items: [path] };
     const outer: ClipGroup = { kind: 'clipGroup', clip: path.geometry, items: [inner] };
     const writer = createNativeWriter();
-    writeLayer(writer, { name: 'Clips', items: [outer] }, { index: 0 });
+    writeLayer(writer, { name: 'Clips', items: [outer] }, { index: 0, xmlIdentifier: 'Clips' });
     // The painted path selects nonzero and the inner clip even-odd, so the outer clip has to select nonzero again.
     expect([...new TextDecoder().decode(writer.finish()).matchAll(/\d XR|h\rW/gu)].map(match => match[0])).toStrictEqual([
       '0 XR',
@@ -87,7 +87,7 @@ describe('native groups', () => {
       'h\rW',
     ]);
     const plain = createNativeWriter();
-    writeLayer(plain, { name: 'Clips', items: [{ ...outer, items: [path] }] }, { index: 0 });
+    writeLayer(plain, { name: 'Clips', items: [{ ...outer, items: [path] }] }, { index: 0, xmlIdentifier: 'Clips' });
     expect([...new TextDecoder().decode(plain.finish()).matchAll(/\d XR|h\rW/gu)].map(match => match[0])).toStrictEqual(['0 XR', 'h\rW']);
   });
 

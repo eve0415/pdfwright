@@ -5,10 +5,11 @@ import type { NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from '@pdfwright/core';
 
-import { artBounds, integerBounds } from '../geometry/bounds.ts';
+import { integerBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 
-import { formatNativeNumber } from './formatNativeNumber.ts';
+import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
+import { nativeArtBounds } from './nativeArtBounds.ts';
 import { escapeNativeString } from './nativeString.ts';
 
 export interface HeaderOptions {
@@ -114,12 +115,32 @@ const writeSpotComments = (writer: NativeWriter, spots: ReadonlyArray<SpotColor>
 
 const pad = (value: number, width: number): string => String(value).padStart(width, '0');
 
-const headerData = (document: IllustratorDocument, prepared: PreparedDocument | undefined): PreparedDocument =>
-  prepared ?? { bounds: artBounds(document), colors: documentColors(document) };
+/**
+ * Rounds a bound down or up to a whole number of units of `fractionDigits` decimal digits.
+ * The edges of written points, raster placements and strokes, which reach half a written width either side, all fall on a unit one digit finer, so the bound is first taken to the nearest such unit, which absorbs the binary rounding of the sums behind it without moving an edge the written numbers reach.
+ */
+const roundOutward = (value: number, fractionDigits: number, toward: 'down' | 'up'): number => {
+  const { numerator, denominator } = pt(value);
+  const scaled = numerator * 10n ** BigInt(fractionDigits + 1);
+  // Dividing bigints truncates toward zero, and the remainder takes the sign of the numerator.
+  const remainder = scaled % denominator;
+  const finer = scaled / denominator + (2n * (remainder < 0n ? -remainder : remainder) >= denominator ? (scaled < 0n ? -1n : 1n) : 0n);
+  let units = finer / 10n;
+  if (finer % 10n !== 0n) {
+    if (toward === 'down' && finer < 0n) {
+      units -= 1n;
+    } else if (toward === 'up' && finer > 0n) {
+      units += 1n;
+    }
+  }
+  return Number(units) / 10 ** fractionDigits;
+};
+
+const edge = (value: number, toward: 'down' | 'up'): string => formatNativeNumber(roundOutward(value, nativeFractionDigits(value), toward));
 
 /** Writes the native header through `%%EndComments` and returns its byte length for `/AIMetaData`. */
 export const writeHeader = (writer: NativeWriter, document: IllustratorDocument, options: HeaderOptions = {}): number => {
-  const { bounds: art, colors } = headerData(document, options.prepared);
+  const colors = options.prepared?.colors ?? documentColors(document);
   const width = number(document.artboard.width);
   const height = number(document.artboard.height);
   const creator = options.creator ?? '@pdfwright/illustrator';
@@ -132,8 +153,24 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   const topLeft = options.nativeOrigin === 'artboard-top-left';
   const rulerX = topLeft ? 8191.5 - width / 2 : Math.floor(8191.5 - width / 2);
   const rulerY = topLeft ? 8191.5 + height / 2 : Math.floor(8191.5 - height / 2);
-  const shifted = topLeft ? { minX: art.minX, minY: art.minY - height, maxX: art.maxX, maxY: art.maxY - height } : art;
-  const [minX, minY, maxX, maxY] = integerBounds(shifted);
+  // The bounding boxes are taken from the numbers the artwork lines store, so a document read back from those lines writes the same boxes.
+  // Without art the boxes are the artboard as the cropmarks store it, which a document read back has.
+  const storedWidth = Number(formatNativeNumber(width));
+  const storedHeight = Number(formatNativeNumber(height));
+  const art = nativeArtBounds(document.layers, topLeft ? -height : 0) ?? {
+    minX: 0,
+    minY: topLeft ? -storedHeight : 0,
+    maxX: storedWidth,
+    maxY: topLeft ? 0 : storedHeight,
+  };
+  // Document Structuring Conventions 3.0, 5.1: %%BoundingBox "encloses all marks painted", so each high-resolution edge is rounded away from the art, and the integer box encloses both the art, which can reach between the units the high-resolution edges are taken to, and the high-resolution box as written.
+  const hiRes = { minX: edge(art.minX, 'down'), minY: edge(art.minY, 'down'), maxX: edge(art.maxX, 'up'), maxY: edge(art.maxY, 'up') };
+  const [minX, minY, maxX, maxY] = integerBounds({
+    minX: Math.min(art.minX, Number(hiRes.minX)),
+    minY: Math.min(art.minY, Number(hiRes.minY)),
+    maxX: Math.max(art.maxX, Number(hiRes.maxX)),
+    maxY: Math.max(art.maxY, Number(hiRes.maxY)),
+  });
   writer.line('%!PS-Adobe-3.0 ');
   writer.line(`%%Creator: ${creator}`);
   writer.line('%%AI8_CreatorVersion: 30.8.2');
@@ -145,7 +182,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line(`%%CreationDate: ${pad(year, 4)}/${pad(month, 2)}/${pad(day, 2)} ${pad(hour, 2)}:${pad(minute, 2)}`);
   writer.line('%%Canvassize: 16383');
   writer.line(`%%BoundingBox: ${String(minX)} ${String(minY)} ${String(maxX)} ${String(maxY)}`);
-  writer.line(`%%HiResBoundingBox: ${[shifted.minX, shifted.minY, shifted.maxX, shifted.maxY].map(value => formatNativeNumber(value)).join(' ')}`);
+  writer.line(`%%HiResBoundingBox: ${hiRes.minX} ${hiRes.minY} ${hiRes.maxX} ${hiRes.maxY}`);
   const { spots, process } = colors;
   if (process.length > 0) {
     writer.line(`%%DocumentProcessColors: ${process.join(' ')}`);

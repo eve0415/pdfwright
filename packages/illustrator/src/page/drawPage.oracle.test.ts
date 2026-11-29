@@ -151,7 +151,24 @@ describe('visible-page render oracle', () => {
     }
   });
 
-  it('keeps a rendered mitered triangle within its written ArtBox', async () => {
+  // Ghostscript paints the apex miter tip whether or not a zero-length segment sits at the apex.
+  it.each([
+    {
+      case: 'mitered triangle',
+      segments: [
+        { kind: 'line', to: [60, 60] },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'mitered triangle with a zero-length segment at its apex',
+      segments: [
+        { kind: 'line', to: [60, 60] },
+        { kind: 'line', to: [60, 60] },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+  ] as const satisfies Array<{ case: string; segments: Subpath['segments'] }>)('keeps a rendered $case within its written ArtBox', async ({ segments }) => {
     const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-miter-'));
     try {
       const file = path.join(directory, 'triangle.pdf');
@@ -164,17 +181,7 @@ describe('visible-page render oracle', () => {
             items: [
               {
                 kind: 'path',
-                geometry: {
-                  subpaths: [
-                    {
-                      start: [10, 10],
-                      segments: [
-                        { kind: 'line', to: [60, 60] },
-                        { kind: 'line', to: [110, 10] },
-                      ],
-                    },
-                  ],
-                },
+                geometry: { subpaths: [{ start: [10, 10], segments }] },
                 stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 10 },
               },
             ],

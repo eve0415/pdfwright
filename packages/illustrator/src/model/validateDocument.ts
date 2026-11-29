@@ -3,7 +3,6 @@ import type { Coordinate, IllustratorDocument, Item, Paint, PathGeometry, PathIt
 import { UnsupportedFeatureError, ValidationError } from '@pdfwright/core';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
-import { escapeXmlIdentifier } from '../native/nativeString.ts';
 
 import { coordinateNumber } from './coordinateNumber.ts';
 
@@ -342,11 +341,12 @@ export const validateDocument = (document: IllustratorDocument): void => {
     optionalBoolean(layer.visible, 'layer visible');
     optionalBoolean(layer.locked, 'layer locked');
     nativeName(layer.name, 'layer name');
-    const identifier = escapeXmlIdentifier(layer.name);
-    if (layerNames.has(identifier)) {
-      throw new ValidationError('layer XML identifiers must be unique', 'illustrator-model');
+    // A JavaScript caller can pass a String object, which a Set tells apart from the same text, so names are compared by the string they hold.
+    const layerName = layer.name.valueOf();
+    if (layerNames.has(layerName)) {
+      throw new ValidationError('layer names must be unique', 'illustrator-model');
     }
-    layerNames.add(identifier);
+    layerNames.add(layerName);
     if (layer.opacity !== undefined) {
       unitInterval(layer.opacity, 'layer opacity');
     }

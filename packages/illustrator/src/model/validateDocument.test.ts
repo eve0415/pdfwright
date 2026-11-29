@@ -44,6 +44,9 @@ const corrupt = (source: IllustratorDocument, key: keyof IllustratorDocument, va
   return candidate;
 };
 
+// A String object, which a JavaScript caller can pass where a string is expected.
+const boxed = (value: string): object => Reflect.construct(String, [value]);
+
 const withItems = (items: ReadonlyArray<Item>, artboard: Artboard = document.artboard): IllustratorDocument => ({
   ...document,
   artboard,
@@ -114,7 +117,7 @@ describe('illustrator document validation', () => {
     expect(validates({ ...document, layers: [{ name: 'Bad\nname', items: [path] }] })).toThrow(ValidationError);
   });
 
-  it('keeps layer XML identifiers unique and rejects lone surrogates', () => {
+  it('accepts distinct layer names whose XML identifiers collide and rejects lone surrogates', () => {
     expect(
       validates({
         ...document,
@@ -134,8 +137,17 @@ describe('illustrator document validation', () => {
         { name: 'A x5f ', items: [] },
       ],
     };
-    expect(outcomeOf(colliding)).toBe('model');
+    expect(validates(colliding)).not.toThrow();
     expect(validates({ ...document, layers: [{ name: '\uD800', items: [] }] })).toThrow(ValidationError);
+  });
+
+  // A Set of names would tell a String object apart from the string it wraps.
+  it('rejects a String object that repeats another layer name', () => {
+    const layers = [
+      { name: 'Art', items: [] },
+      { name: boxed('Art'), items: [] },
+    ];
+    expect(validates(corrupt(document, 'layers', layers))).toThrow(ValidationError);
   });
 
   it.each([

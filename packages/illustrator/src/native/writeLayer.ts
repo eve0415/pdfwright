@@ -3,13 +3,15 @@ import type { NativeWriter } from './nativeWriter.ts';
 import type { FillRuleState } from './writePath.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
-import { escapeNativeString, escapeXmlIdentifier } from './nativeString.ts';
+import { escapeNativeString } from './nativeString.ts';
 import { writeClipGroup, writeGroup } from './writeGroup.ts';
 import { writePath } from './writePath.ts';
 import { writeRaster } from './writeRaster.ts';
 
 export interface NativeLayerOptions {
   readonly index: number;
+  /** The layer's XMLUID, unique in its document; see `layerXmlIdentifiers`. */
+  readonly xmlIdentifier: string;
   readonly yOffset?: number;
 }
 
@@ -80,7 +82,7 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
   writer.line('0 AE');
   writer.line('%_/ArtDictionary :');
   writer.raw(encoder.encode('%_/XMLUID : '));
-  writer.raw(escapeNativeString(escapeXmlIdentifier(layer.name)));
+  writer.raw(escapeNativeString(options.xmlIdentifier));
   writer.line(' ; (AI10_ArtUID) ,');
   writer.line('%_;');
   writer.line('%_');

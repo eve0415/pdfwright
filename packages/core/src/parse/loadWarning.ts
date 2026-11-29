@@ -40,4 +40,6 @@ export interface LoadWarning {
   readonly detail: string;
   readonly offset?: number;
   readonly objectNumber?: number;
+  /** For `duplicate-key`, the bytes of the key the dictionary repeats, as decoded from the name; the dictionary as read keeps its last value. */
+  readonly key?: Uint8Array;
 }

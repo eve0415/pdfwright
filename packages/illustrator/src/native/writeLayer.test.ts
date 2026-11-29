@@ -3,6 +3,7 @@ import type { Item, Layer, PathItem, RasterItem, Subpath } from '../model/illust
 import { describe, expect, it } from 'vitest';
 
 import { nameBasedUuid } from './nameBasedUuid.ts';
+import { escapeXmlIdentifier } from './nativeString.ts';
 import { createNativeWriter } from './nativeWriter.ts';
 import { writeLayer } from './writeLayer.ts';
 
@@ -24,16 +25,17 @@ const raster: RasterItem = {
   alpha: new Uint8Array([255]),
 };
 
-const render = (layer: Layer, index = 0): string => {
+const render = (layer: Layer, index = 0, xmlIdentifier = escapeXmlIdentifier(layer.name)): string => {
   const writer = createNativeWriter();
-  writeLayer(writer, layer, { index });
+  writeLayer(writer, layer, { index, xmlIdentifier });
   return new TextDecoder('latin1').decode(writer.finish());
 };
 
 describe('native layers', () => {
-  it('writes an empty layer with its name escaped as an XMLUID', () => {
-    expect(render({ name: 'Base 30%', items: [] })).toBe(
-      '%AI5_BeginLayer\r1 1 1 1 0 0 1 0 79 128 255 0 50 0 Lb\r(Base 30%) Ln\r0 AE\r%_/ArtDictionary :\r%_/XMLUID : (Base_30_x25_) ; (AI10_ArtUID) ,\r%_;\r%_\r0 A\r0 Xw\rLB\r%AI5_EndLayer--\r',
+  // The identifier differs from the escaped name, as it does for a layer whose escaped name an earlier layer already uses.
+  it('writes an empty layer with the XMLUID it is given', () => {
+    expect(render({ name: 'Base 30%', items: [] }, 0, 'Base_30_x25__1_')).toBe(
+      '%AI5_BeginLayer\r1 1 1 1 0 0 1 0 79 128 255 0 50 0 Lb\r(Base 30%) Ln\r0 AE\r%_/ArtDictionary :\r%_/XMLUID : (Base_30_x25__1_) ; (AI10_ArtUID) ,\r%_;\r%_\r0 A\r0 Xw\rLB\r%AI5_EndLayer--\r',
     );
   });
 

@@ -24,6 +24,15 @@ describe('name-based native identifiers', () => {
     expect(() => uuidV3(new Uint8Array(length), new Uint8Array())).toThrow(InvalidArgumentError);
   });
 
+  // The identifiers are promised to stay the same across releases. Each value is the UUIDv3, in the DNS namespace, of the role's UTF-8 bytes, a zero byte, the content's MD5 digest, a zero byte and the path's UTF-8 bytes, computed outside this package.
+  it.each([
+    { role: 'artboard', content: [1, 2, 3], path: '0/1', uuid: 'd7bc2e2c-2961-3ae6-9c1a-ea48eecb77be' },
+    { role: 'artboard', content: [1, 2, 3], path: '', uuid: '8a78700d-5a07-303b-9cf2-c4ee311c405f' },
+    { role: 'raster-alpha', content: [255, 0], path: '0/1', uuid: 'a9bc2b95-d2f8-36be-aeb6-e3fc01b1ef52' },
+  ])('derives the recorded identifier for role $role and path "$path"', ({ role, content, path, uuid }) => {
+    expect(nameBasedUuid(role, new Uint8Array(content), path)).toBe(uuid);
+  });
+
   it('changes identifiers with content, role or path but repeats identical input', () => {
     const bytes = new Uint8Array([1, 2, 3]);
     const original = nameBasedUuid('raster-color', bytes, 'layer/0');

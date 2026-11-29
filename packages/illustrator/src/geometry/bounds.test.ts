@@ -238,6 +238,111 @@ describe('native art bounds', () => {
     expect(artBounds(strokedDocument(closed, 10)).minX).toBeCloseTo(5 - 5 * Math.SQRT2, 9);
   });
 
+  // A segment whose end and control points all equal its start has no direction, so the join at that corner is taken between the segments on either side of it.
+  // Every row is the triangle with zero-length segments added, so every row keeps the triangle's three miter tips: 60 + 5√2 above the apex, and 5 + 5√2 beyond the base corners, 5 (1 + √2) left of (10, 10) and right of (110, 10).
+  const tipped = { minX: 10 - 5 * (1 + Math.SQRT2), minY: 5, maxX: 110 + 5 * (1 + Math.SQRT2), maxY: 60 + 5 * Math.SQRT2 };
+  const apex: readonly [number, number] = [60, 60];
+  it.each([
+    {
+      case: 'a zero-length line at the apex',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'line', to: apex },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'two zero-length lines at the apex',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'line', to: apex },
+        { kind: 'line', to: apex },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'a zero-length curve at the apex',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'curve', control1: apex, control2: apex, to: apex },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'a zero-length quadratic at the apex',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'quadratic', control: apex, to: apex },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'a zero-length first segment',
+      segments: [
+        { kind: 'line', to: [10, 10] },
+        { kind: 'line', to: apex },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'a zero-length last segment before the closing line',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'line', to: [110, 10] },
+        { kind: 'line', to: [110, 10] },
+      ],
+    },
+    {
+      case: 'a zero-length segment after an explicit closing line',
+      segments: [
+        { kind: 'line', to: apex },
+        { kind: 'line', to: [110, 10] },
+        { kind: 'line', to: [10, 10] },
+        { kind: 'line', to: [10, 10] },
+      ],
+    },
+  ] as const satisfies Array<{ case: string; segments: Subpath['segments'] }>)('keeps every miter tip of a triangle with $case', ({ segments }) => {
+    const bounds = artBounds(strokedDocument([{ start: [10, 10], segments }], 10));
+    expect([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]).toStrictEqual([
+      expect.closeTo(tipped.minX, 9),
+      expect.closeTo(tipped.minY, 9),
+      expect.closeTo(tipped.maxX, 9),
+      expect.closeTo(tipped.maxY, 9),
+    ]);
+  });
+
+  it('adds no tip for a zero-length segment on a straight edge', () => {
+    const edge: Subpath = {
+      start: [0, 0],
+      segments: [
+        { kind: 'line', to: [50, 0] },
+        { kind: 'line', to: [50, 0] },
+        { kind: 'line', to: [100, 0] },
+        { kind: 'line', to: [100, 50] },
+        { kind: 'line', to: [0, 50] },
+      ],
+    };
+    expect(artBounds(strokedDocument([edge], 10))).toStrictEqual({ minX: -5, minY: -5, maxX: 105, maxY: 55 });
+  });
+
+  it('bevels a corner beyond the miter limit that carries a zero-length segment', () => {
+    // The corner at (60, 60) is the one 'bevels a miter above the default limit of 10' uses; its tip would lie far above 65.
+    const sharp: Subpath = {
+      start: [10, 10],
+      segments: [
+        { kind: 'line', to: [60, 60] },
+        { kind: 'line', to: [60, 60] },
+        { kind: 'line', to: [12, 10] },
+      ],
+    };
+    expect(artBounds(strokedDocument([sharp], 10)).maxY).toBe(65);
+  });
+
+  it('gives a subpath of one repeated point the bounds of its stroke width', () => {
+    const point: Subpath = { start: [10, 10], segments: [{ kind: 'line', to: [10, 10] }] };
+    expect(artBounds(strokedDocument([point], 10))).toStrictEqual({ minX: 5, minY: 5, maxX: 15, maxY: 15 });
+  });
+
   it('takes a miter tip from each subpath of a compound path', () => {
     const inverted: Subpath = {
       start: [10, -10],
@@ -336,6 +441,85 @@ describe('native art bounds', () => {
     expect(bounds.maxX).toBeCloseTo(x((1 + Math.sqrt(0.5)) / 2), 6);
     expect(bounds.minY).toBe(offset);
     expect(bounds.maxY).toBeCloseTo(y((5 - Math.sqrt(7)) / 6), 6);
+  });
+
+  // The curve runs along y = −100 and turns back in x, so evaluating y at the x extremum rounds away from −100; the native top-left copy stores that edge at −100.
+  it('keeps a constant coordinate exact at the other axis’s extremum', () => {
+    const flat: Subpath = {
+      start: [0, -100],
+      segments: [
+        { kind: 'curve', control1: [26, -100], control2: [50, -100], to: [10, -100] },
+        { kind: 'line', to: [10, -80] },
+      ],
+    };
+    const bounds = pathBounds({ subpaths: [flat] });
+    expect([bounds.minY, bounds.maxY]).toStrictEqual([-100, -80]);
+    const document: IllustratorDocument = {
+      artboard: { width: 100, height: 100 },
+      lastModified: date,
+      layers: [
+        {
+          name: 'Flat',
+          items: [
+            {
+              kind: 'path',
+              geometry: {
+                subpaths: [
+                  {
+                    start: [0, 0],
+                    segments: [
+                      { kind: 'curve', control1: [26, 0], control2: [50, 0], to: [10, 0] },
+                      { kind: 'line', to: [10, 20] },
+                    ],
+                  },
+                ],
+              },
+              fill: { paint: black },
+            },
+          ],
+        },
+      ],
+    };
+    expect(new TextDecoder().decode(writeNative(document, { nativeOrigin: 'artboard-top-left' }).bytes)).toMatch(/%%BoundingBox: 0 -100 32 -80\r/u);
+  });
+
+  // The curve reaches x = 500 only at its end, where its x derivative has a double root; the root found in floating point lies just inside t = 1, and evaluating there rounds above 500.
+  it('keeps a cubic extremum within its control points', () => {
+    const subpath: Subpath = {
+      start: [0.5714285714, 0],
+      segments: [
+        { kind: 'curve', control1: [500, 0], control2: [500, 0], to: [500, 10] },
+        { kind: 'line', to: [0.5714285714, 10] },
+      ],
+    };
+    expect(pathBounds({ subpaths: [subpath] }).maxX).toBe(500);
+    const document: IllustratorDocument = {
+      artboard: { width: 1000, height: 100 },
+      lastModified: date,
+      layers: [{ name: 'Curve', items: [{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: black } }] }],
+    };
+    expect(new TextDecoder().decode(writeNative(document).bytes)).toMatch(/%%BoundingBox: 0 0 500 10\r/u);
+  });
+
+  // The x coordinates 10, 10, 10.0000000001 and 9.9999999993 are stored as written, and the curve reaches x = 10 + 4e-12 at t = 0.2, between two units one digit finer than stored.
+  it('keeps the integer header box outside a curve extremum the high-resolution box rounds inside', () => {
+    const subpath: Subpath = {
+      start: [10, 0],
+      segments: [
+        { kind: 'curve', control1: [10, 5], control2: [10.0000000001, 10], to: [9.9999999993, 15] },
+        { kind: 'line', to: [0, 15] },
+      ],
+    };
+    const document: IllustratorDocument = {
+      artboard: { width: 100, height: 100 },
+      lastModified: date,
+      layers: [{ name: 'Curve', items: [{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: black } }] }],
+    };
+    const header = new TextDecoder()
+      .decode(writeNative(document).bytes)
+      .split('\r')
+      .filter(line => line.includes('BoundingBox:'));
+    expect(header).toStrictEqual(['%%BoundingBox: 0 0 11 15', '%%HiResBoundingBox: 0 0 10 15']);
   });
 
   it('uses the clipping path bounds and ignores hidden layers', () => {

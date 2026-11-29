@@ -28,7 +28,7 @@ export const escapeNativeString = (value: string, encoding: 'utf8' | 'ascii' = '
   return new Uint8Array(escaped);
 };
 
-/** Makes a stable XMLUID from a layer name. */
+/** Escapes a layer name into an XML name for its XMLUID; two different names can escape alike, which `layerXmlIdentifiers` resolves. */
 export const escapeXmlIdentifier = (name: string): string => {
   let output = '';
   for (const character of name) {
@@ -45,4 +45,32 @@ export const escapeXmlIdentifier = (name: string): string => {
     }
   }
   return output;
+};
+
+/**
+ * Gives each layer, in paint order, an XMLUID that no other layer in the document uses.
+ * A layer keeps its escaped name unless an earlier layer's name escaped alike; that later layer gets its escaped name followed by `_n_`, with the smallest n from 1 that is neither another layer's escaped name nor an identifier already given.
+ * XML 1.0, 2.3, production [4a]: digits and the underscore are name characters, so the suffix keeps the identifier an XML name.
+ */
+export const layerXmlIdentifiers = (names: ReadonlyArray<string>): Array<string> => {
+  const escaped = names.map(name => escapeXmlIdentifier(name));
+  const reserved = new Set(escaped);
+  const given = new Set<string>();
+  // The next number to try for each escaped name, so every number is tried at most once per escaped name and the whole pass stays linear in the layer count.
+  const nextSuffix = new Map<string, number>();
+  return escaped.map(identifier => {
+    if (!given.has(identifier)) {
+      given.add(identifier);
+      return identifier;
+    }
+    let suffix = nextSuffix.get(identifier) ?? 1;
+    let candidate = `${identifier}_${String(suffix)}_`;
+    while (reserved.has(candidate) || given.has(candidate)) {
+      suffix++;
+      candidate = `${identifier}_${String(suffix)}_`;
+    }
+    nextSuffix.set(identifier, suffix + 1);
+    given.add(candidate);
+    return candidate;
+  });
 };

@@ -171,6 +171,140 @@ describe('Illustrator container refusals', () => {
   });
 });
 
+// Every block 1 to 3 is present once, so a key repeated beside them, in the same dictionary or the same object, leaves them counted.
+const countedPrivate = `/LastModified(${SHAPED_DATE})/Private << /AIPDFPrivateData1 10 0 R /AIPDFPrivateData2 11 0 R /AIPDFPrivateData3 12 0 R /NumBlock 3 >>`;
+
+describe('NumBlock', () => {
+  // A Zstandard payload in three blocks, so the decoder would be called for any set of blocks the reader joined.
+  const content = Uint8Array.from({ length: 300 }, (_, index) => index % 251);
+  const pieces = chunks(zstandardWrapped(rawZstandardFrame(content, 0x60)), [100, 100]);
+  const blockStreams = (indices: ReadonlyArray<string>): ShapedPdfInput['streams'] =>
+    indices.map(index => ({ key: `AIPDFPrivateData${index}`, stored: pieces[Number(index) - 1] ?? new Uint8Array() }));
+
+  it.each([
+    { name: 'three blocks', indices: ['1', '2', '3'], numBlock: '3' },
+    { name: 'three blocks written out of order', indices: ['3', '1', '2'], numBlock: '3' },
+  ])('reads $name that NumBlock counts', ({ indices, numBlock }) => {
+    const pdf = illustratorShapedPdf({ streams: blockStreams(indices), privateEntries: `/NumBlock ${numBlock}` });
+    const facts = readIllustratorContainer(pdf, decompress);
+    expect(facts.numBlock).toBe(Number(numBlock));
+    // The wrapped frame takes 330 bytes, and its one raw block holds the content as stored, so blocks joined in any other order decode to other bytes.
+    expect(facts.blockLengths).toStrictEqual([100, 100, 130]);
+    expect(facts.native).toStrictEqual(content);
+  });
+
+  it.each([
+    { name: 'a missing middle block', indices: ['1', '3'], numBlock: '3' },
+    { name: 'a missing last block', indices: ['1', '2'], numBlock: '3' },
+    { name: 'a block beyond NumBlock', indices: ['1', '2', '3'], numBlock: '2' },
+    { name: 'as many blocks as NumBlock numbered from 2', indices: ['2', '3'], numBlock: '2' },
+    { name: 'a block numbered 0', indices: ['0', '1'], numBlock: '2' },
+    { name: 'two keys for block 1', indices: ['1', '01'], numBlock: '2' },
+    { name: 'a NumBlock of 0', indices: ['1'], numBlock: '0' },
+    { name: 'a negative NumBlock', indices: ['1'], numBlock: '-1' },
+    // A check that walked from 1 to NumBlock would not finish for this value.
+    { name: 'a NumBlock of 2^53 − 1 for one block', indices: ['1'], numBlock: '9007199254740991' },
+  ])('refuses $name before decoding', ({ indices, numBlock }) => {
+    const pdf = illustratorShapedPdf({ streams: blockStreams(indices), privateEntries: `/NumBlock ${numBlock}` });
+    const calls: Array<Uint8Array> = [];
+    const zstandard = (frame: Uint8Array): Uint8Array => {
+      calls.push(frame);
+      return decompress(frame);
+    };
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(/NumBlock/u);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a miscounted block before reading a block it cannot read', () => {
+    // Reading block 3 would raise UnsupportedFeatureError for its filter, so a ParseError shows the count was checked first.
+    const streams = [...blockStreams(['1']), { key: 'AIPDFPrivateData3', stored: pieces[2] ?? new Uint8Array(), filter: 'LZWDecode' }];
+    const pdf = illustratorShapedPdf({ streams, privateEntries: '/NumBlock 3' });
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(/NumBlock/u);
+  });
+
+  // The dictionary as read keeps only the last of a repeated key, so blocks 1, 1, 2 and 3 read as three blocks numbered 1 to 3.
+  const repeated = blockStreams(['1', '1', '2', '3']);
+  const directPrivate = `/LastModified(${SHAPED_DATE})/Private << /AIPDFPrivateData1 10 0 R /AIPDFPrivateData1 11 0 R /AIPDFPrivateData2 12 0 R /AIPDFPrivateData3 13 0 R /NumBlock 3 >>`;
+  it.each([
+    { name: 'its own object', input: { streams: repeated, privateEntries: '/NumBlock 3' } },
+    { name: 'the page-piece dictionary that holds it directly', input: { streams: repeated, applicationEntries: directPrivate } },
+    {
+      name: 'a page in an object stream that holds it directly',
+      input: { streams: repeated, pieceInfo: `<< /Illustrator << ${directPrivate} >> >>`, pageInObjectStream: true },
+    },
+  ])('refuses a block key repeated in the Private dictionary of $name before decoding', ({ input }) => {
+    const pdf = illustratorShapedPdf(input);
+    const calls: Array<Uint8Array> = [];
+    const zstandard = (frame: Uint8Array): Uint8Array => {
+      calls.push(frame);
+      return decompress(frame);
+    };
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(/NumBlock/u);
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    { name: 'the Private dictionary', input: { privateEntries: '/NumBlock 3 /CreatorVersion 1 /CreatorVersion 2' } },
+    { name: 'the page-piece dictionary that holds Private directly', input: { applicationEntries: `${countedPrivate}/LastModified(${SHAPED_DATE})` } },
+    { name: 'the page that holds Private directly', input: { pieceInfo: `<< /Illustrator << ${countedPrivate} >> >>/Rotate 0/Rotate 0` } },
+  ])('reads counted blocks when a key other than a block key is repeated in $name', ({ input }) => {
+    const pdf = illustratorShapedPdf({ streams: blockStreams(['1', '2', '3']), ...input });
+    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+  });
+
+  it('refuses a block key repeated in a Private dictionary held directly by an indirect PieceInfo dictionary', () => {
+    const pdf = illustratorShapedPdf({
+      streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(rawZstandardFrame(content, 0x60)) }],
+      pieceInfo: '7 0 R',
+      update: [
+        {
+          number: 7,
+          body: `<< /Illustrator << /LastModified(${SHAPED_DATE})/Private << /AIPDFPrivateData1 10 0 R /AIPDFPrivateData1 10 0 R /NumBlock 1 >> >> >>`,
+        },
+      ],
+    });
+    const calls: Array<Uint8Array> = [];
+    const zstandard = (frame: Uint8Array): Uint8Array => {
+      calls.push(frame);
+      return decompress(frame);
+    };
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
+    expect(calls).toHaveLength(0);
+  });
+
+  // The page's PieceInfo entry names object 7, whose value names object 8, the dictionary, which holds Illustrator and Private directly.
+  const chained = (privateEntries: string): Uint8Array =>
+    illustratorShapedPdf({
+      streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(rawZstandardFrame(content, 0x60)) }],
+      pieceInfo: '7 0 R',
+      update: [
+        { number: 7, body: '8 0 R' },
+        { number: 8, body: `<< /Illustrator << /LastModified(${SHAPED_DATE})/Private << ${privateEntries} >> >> >>` },
+      ],
+    });
+  it('reads a PieceInfo dictionary reached through a reference to a reference', () => {
+    expect(readIllustratorContainer(chained('/AIPDFPrivateData1 10 0 R /NumBlock 1'), decompress).native).toStrictEqual(content);
+  });
+
+  it('refuses a block key repeated in a Private dictionary held directly by a PieceInfo dictionary reached through two references', () => {
+    const pdf = chained('/AIPDFPrivateData1 10 0 R /AIPDFPrivateData1 10 0 R /NumBlock 1');
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(/NumBlock/u);
+  });
+
+  it('reads counted blocks when a block key is repeated in another object', () => {
+    const pdf = illustratorShapedPdf({
+      streams: blockStreams(['1', '2', '3']),
+      privateEntries: '/NumBlock 3',
+      pieceInfo: '<< /Illustrator 5 0 R /Other << /AIPDFPrivateData1 1 /AIPDFPrivateData1 2 >> >>',
+    });
+    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+  });
+});
+
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
 
 // Deterministic bytes from a seed, so a payload of a hundred kilobytes costs one draw.

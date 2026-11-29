@@ -21,9 +21,12 @@ const integerDigits = (value: number | Length): number => {
   return whole === 0n ? 0 : String(whole).length;
 };
 
+/** Returns the fractional digits a native number is written with: 10, or fewer where its whole part would exceed 15 significant digits. */
+export const nativeFractionDigits = (value: number | Length): number => Math.min(10, 15 - integerDigits(value));
+
 /** Formats a native number without exponent form, using at most 15 significant and 10 fractional digits. */
 export const formatNativeNumber = (value: number | Length): string => {
-  const digits = Math.min(10, 15 - integerDigits(value));
+  const digits = nativeFractionDigits(value);
   const token = typeof value === 'number' ? formatNumber(value, digits) : formatLength(value, digits);
   const [whole = '', fraction = ''] = token.replace('-', '').split('.');
   if (whole.replace(/^0$/u, '').length + fraction.length > 15) {
