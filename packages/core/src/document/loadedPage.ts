@@ -42,7 +42,7 @@ export interface LoadedPage {
   readonly reference: PdfReference;
   /** The five page boxes with inheritance and defaults applied (ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.7.3.4). */
   boxes: () => EffectiveBoxes;
-  /** The effective resource dictionary, own or inherited, as a fresh copy. */
+  /** The effective resource dictionary, own or inherited, as a fresh copy; a Resources that does not parse or is not a dictionary throws ParseError. */
   resources: () => PdfDictionaryEntries;
   /**
    * Sets one of the page's own boxes, or removes it with undefined so that the inherited value or the ISO 32000-1:2008, Table 30 default applies.
@@ -51,12 +51,14 @@ export interface LoadedPage {
   setBox: (box: BoxName, rect: PdfRect | undefined) => void;
   /**
    * Adds a resource under the first free name made of the prefix and a number (CS1, CS2, … for colour spaces by default) and returns the name's bytes.
-   * A stream value is added as a new object. Only the page, its own resources object, or new copies of resources other pages share are changed.
+   * A stream value is added as a new object. Only the page, its own resources object, or new copies of resources other pages share are changed; while another page's Resources does not parse, a category object read from the file is copied once, since that Resources may name it, and later additions change the copy in place.
+   * A Resources that does not parse or is not a dictionary throws ParseError before anything changes.
    */
   addResource: (category: ResourceCategory, value: PdfObject, options?: { prefix?: string }) => Uint8Array;
   /**
    * Adds a content stream after the existing ones, which are never rewritten: raw content bytes, or content drawn with a builder whose resources are added to the page under unused names.
    * With isolate (the default) the existing content is wrapped in q and Q, so the new content starts in the default graphics state.
+   * Drawn content that uses a resource on a page whose Resources does not parse or is not a dictionary throws ParseError before anything changes; content that needs no resources is still appended, and that Resources is left as it is.
    */
   appendContent: (content: Uint8Array | ((content: ContentBuilder) => void), options?: { isolate?: boolean }) => void;
   lastModified: () => PdfObject | undefined;
@@ -122,13 +124,18 @@ export interface Found {
   readonly from?: PdfReference;
 }
 
-/** Inherited values shared by pages and their ancestors during one load or comparison. */
+// What a page or page tree node inherits for one key: the value found, or what reading it threw.
+type Inheritance = { readonly found: Found | undefined } | { readonly error: unknown };
+
+/** Inherited values shared by pages and their ancestors during one load or comparison, with the errors reading them threw. */
 export interface InheritedCache {
-  readonly pages: WeakMap<PageEntry, Map<string, Found | undefined>>;
-  readonly ancestors: WeakMap<TreeNode, Map<string, Found | undefined>>;
+  readonly pages: WeakMap<PageEntry, Map<string, Inheritance>>;
+  readonly ancestors: WeakMap<TreeNode, Map<string, Inheritance>>;
+  /** What following a reference threw, by object number and generation, so that an object several pages name is parsed once even when it cannot be. */
+  readonly failed: Map<string, { readonly error: unknown }>;
 }
 
-export const createInheritedCache = (): InheritedCache => ({ pages: new WeakMap(), ancestors: new WeakMap() });
+export const createInheritedCache = (): InheritedCache => ({ pages: new WeakMap(), ancestors: new WeakMap(), failed: new Map() });
 
 const keyText = (key: Uint8Array): string => {
   let text = '';
@@ -138,9 +145,78 @@ const keyText = (key: Uint8Array): string => {
   return text;
 };
 
+const remember = <Holder extends object>(holders: WeakMap<Holder, Map<string, Inheritance>>, holder: Holder, name: string, inheritance: Inheritance): void => {
+  let values = holders.get(holder);
+  if (values === undefined) {
+    values = new Map();
+    holders.set(holder, values);
+  }
+  values.set(name, inheritance);
+};
+
+const settle = (inheritance: Inheritance): Found | undefined => {
+  if ('error' in inheritance) {
+    throw inheritance.error;
+  }
+  return inheritance.found;
+};
+
 // ISO 32000-1:2008, 7.3.10 reads a reference to a missing object as null, and 7.3.7 treats a null value as an absent entry.
 const present = (resolver: ObjectResolver, value: PdfDirectObject | undefined): value is PdfDirectObject =>
   value !== undefined && resolver.deref(value)?.kind !== 'null';
+
+// As present, throwing again what following the same reference threw before rather than parsing its object again.
+const presentOnce = (resolver: ObjectResolver, value: PdfDirectObject | undefined, cache: InheritedCache | undefined): value is PdfDirectObject => {
+  if (cache === undefined || value?.kind !== 'reference') {
+    return present(resolver, value);
+  }
+  const key = `${String(value.objectNumber)} ${String(value.generation)}`;
+  const known = cache.failed.get(key);
+  if (known !== undefined) {
+    throw known.error;
+  }
+  try {
+    return present(resolver, value);
+  } catch (error: unknown) {
+    cache.failed.set(key, { error });
+    throw error;
+  }
+};
+
+// The nearest ancestor value of a page. Every node read is remembered with what it inherits, an error included, so that no page reads it again.
+const fromAncestors = (
+  resolver: ObjectResolver,
+  entry: PageEntry,
+  key: Uint8Array,
+  { name, cache }: { name: string; cache: InheritedCache | undefined },
+): Inheritance => {
+  const visited: Array<TreeNode> = [];
+  let inheritance: Inheritance = { found: undefined };
+  for (let node = entry.parent; node !== undefined; node = node.parent) {
+    const known = cache?.ancestors.get(node)?.get(name);
+    if (known !== undefined) {
+      inheritance = known;
+      break;
+    }
+    visited.push(node);
+    try {
+      const value = dictionaryOf(resolver, node.reference).get(key);
+      if (presentOnce(resolver, value, cache)) {
+        inheritance = { found: { value, from: node.reference } };
+        break;
+      }
+    } catch (error: unknown) {
+      inheritance = { error };
+      break;
+    }
+  }
+  if (cache !== undefined) {
+    for (const node of visited) {
+      remember(cache.ancestors, node, name, inheritance);
+    }
+  }
+  return inheritance;
+};
 
 // 7.7.3.4: "If such an attribute is omitted from a page object, its value shall be inherited from an ancestor node in the page tree."
 export const inherited = (
@@ -149,44 +225,21 @@ export const inherited = (
   { key, cache }: { key: Uint8Array; cache?: InheritedCache | undefined },
 ): Found | undefined => {
   const name = cache === undefined ? '' : keyText(key);
-  const cached = cache?.pages.get(entry);
-  if (cached?.has(name) === true) {
-    return cached.get(name);
+  const known = cache?.pages.get(entry)?.get(name);
+  if (known !== undefined) {
+    return settle(known);
   }
-  const own = dictionaryOf(resolver, entry.reference).get(key);
-  let found: Found | undefined = present(resolver, own) ? { value: own } : undefined;
-  if (found === undefined) {
-    const visited: Array<TreeNode> = [];
-    for (let node = entry.parent; node !== undefined; node = node.parent) {
-      const inheritedValue = cache?.ancestors.get(node);
-      if (inheritedValue?.has(name) === true) {
-        found = inheritedValue.get(name);
-        break;
-      }
-      visited.push(node);
-      const value = dictionaryOf(resolver, node.reference).get(key);
-      if (present(resolver, value)) {
-        found = { value, from: node.reference };
-        break;
-      }
-    }
-    if (cache !== undefined) {
-      for (const node of visited) {
-        let values = cache.ancestors.get(node);
-        if (values === undefined) {
-          values = new Map();
-          cache.ancestors.set(node, values);
-        }
-        values.set(name, found);
-      }
-    }
+  let inheritance: Inheritance;
+  try {
+    const own = dictionaryOf(resolver, entry.reference).get(key);
+    inheritance = presentOnce(resolver, own, cache) ? { found: { value: own } } : fromAncestors(resolver, entry, key, { name, cache });
+  } catch (error: unknown) {
+    inheritance = { error };
   }
   if (cache !== undefined) {
-    const values = cached ?? new Map<string, Found | undefined>();
-    values.set(name, found);
-    cache.pages.set(entry, values);
+    remember(cache.pages, entry, name, inheritance);
   }
-  return found;
+  return settle(inheritance);
 };
 
 const effectiveBox = (resolver: ObjectResolver, found: Found, where: string): EffectiveBox => {

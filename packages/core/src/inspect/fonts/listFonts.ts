@@ -386,6 +386,8 @@ interface Listing {
   readonly found: Map<string, Reached>;
   /** Each page's resource dictionary, by page index. */
   readonly pageResources: Array<PdfDictionaryEntries | undefined>;
+  /** Why each page's Resources cannot be used, in the words content interpretation reports it with, by page index. */
+  readonly resourcesProblems: Array<string | undefined>;
   readonly problems: Array<{ page: number; reason: string }>;
 }
 
@@ -407,11 +409,18 @@ const walkPage = (listing: Listing, index: number, page: PageEntry): void => {
   try {
     resources = inherited(document.objects, page, { key: RESOURCES, cache: listing.cache });
     listing.pageResources[index] = dictionaryOf(document.objects.deref(resources?.value));
+    if (resources !== undefined && listing.pageResources[index] === undefined) {
+      listing.resourcesProblems[index] = 'the Resources of the page is not a dictionary';
+    }
   } catch (error: unknown) {
     if (!unreadable(error)) {
       throw error;
     }
-    problems.push({ page: index, reason: `the Resources of the page cannot be read: ${error.message}` });
+    listing.resourcesProblems[index] = `the Resources of the page cannot be read: ${error.message}`;
+  }
+  const resourcesProblem = listing.resourcesProblems[index];
+  if (resourcesProblem !== undefined) {
+    problems.push({ page: index, reason: resourcesProblem });
   }
   const unread = walkResources(document, page, {
     resources: resources?.value,
@@ -476,7 +485,8 @@ const showPage = (listing: Listing, index: number): void => {
     },
   });
   for (const warning of result.warnings) {
-    if (INCOMPLETE.has(warning.code)) {
+    // The resource walk has already reported the page's Resources.
+    if (INCOMPLETE.has(warning.code) && warning.detail !== listing.resourcesProblems[index]) {
       listing.problems.push({ page: index, reason: warning.detail });
     }
   }
@@ -498,6 +508,7 @@ export const listFonts = (document: LoadedDocument, options: ListFontsOptions = 
     cache: createInheritedCache(),
     found: new Map(),
     pageResources: [],
+    resourcesProblems: [],
     problems: [],
   };
   for (const [index, page] of parts.pages.entries()) {

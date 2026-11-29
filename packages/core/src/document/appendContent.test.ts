@@ -17,7 +17,7 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { cmyk } from './color.ts';
-import { entry, keys, objectText, resolved, streamBytes } from './inspectSaved.ts';
+import { entry, keys, objectText, pageContent, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
 
@@ -33,6 +33,18 @@ const page = (extra: string): Array<TestObject> => [
 const text = (value: PdfObject): string => latin1Text(serializeObject(value, { fractionDigits: 5 }));
 
 const object = (document: LoadedDocument, number: number): string => text(document.get(pdfReference(number, 0)));
+
+// What a read gives, or ParseError when it throws one.
+const outcome = (read: () => string): string => {
+  try {
+    return read();
+  } catch (error: unknown) {
+    if (error instanceof ParseError) {
+      return 'ParseError';
+    }
+    throw error;
+  }
+};
 
 // The content of a stream object, inflated when it is compressed.
 const content = (document: LoadedDocument, number: number): string => {
@@ -514,6 +526,39 @@ describe('appending to malformed pages', () => {
     expect(() => {
       view.appendContent(latin1Bytes('n'));
     }).toThrow(ParseError);
+  });
+
+  // Content that needs no resources is still appended, and the Resources the page names is left as it was.
+  it.each([
+    ['does not parse', '<</A [ 1 2'],
+    ['is not a dictionary', '[1 2]'],
+  ])('appends content that needs no resources to a page whose Resources %s', (_, body) => {
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        objects: [{ number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' }, ...page('/Contents 4 0 R/Resources 9 0 R'), { number: 9, body }],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+    const document = loadDocument(bytes);
+    document.page(0).appendContent(latin1Bytes('0 0 m 5 5 l S'));
+    document.page(0).appendContent(builder => {
+      builder.fillColor(cmyk(0, 0, 0, 1));
+      builder.path(path => path.rect(0, 0, 10, 10));
+      builder.fill('nonzero');
+    });
+    const saved = loadDocument(document.save().toBytes());
+    expect([
+      pageContent(saved, 0),
+      objectText(saved.get(pdfReference(3, 0))),
+      outcome(() => object(saved, 9)),
+      outcome(() => objectText({ kind: 'dictionary', entries: saved.page(0).resources() })),
+    ]).toStrictEqual([
+      'q\nq\n0 0 m 10 10 l S\nQ\n0 0 m 5 5 l S\nQ\nq\n0 0 0 1 k\n0 0 10 10 re\nf\nQ\n',
+      expect.stringMatching(/\/Resources 9 0 R>>$/u),
+      outcome(() => object(loadDocument(bytes), 9)),
+      'ParseError',
+    ]);
   });
 
   it('writes a single stream, with no q and Q wrapper, after an empty Contents array', () => {

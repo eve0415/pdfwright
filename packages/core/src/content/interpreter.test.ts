@@ -1107,6 +1107,15 @@ describe('damaged content', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 7.8.3: the content of a page names its resources through the page's Resources.
+  it.each([
+    ['that is not a dictionary', '[1 2]', 'resource-missing'],
+    ['that cannot be parsed', '<</A [ 1 2', 'content-unreadable'],
+  ])('reports page Resources %s and goes on painting', (_, body, code) => {
+    const { paints, result } = run({ content: '0 0 10 10 re f', entries: '/Resources 120 0 R' }, [{ number: 120, body }]);
+    expect([paints.map(paint => paint.kind), result.complete, result.warnings.map(warning => warning.code)]).toStrictEqual([['fill'], false, [code]]);
+  });
+
   it('reports a font whose dictionary parses but whose Widths cannot be read, and goes on', () => {
     const { texts, result } = run({ content: 'BT /Bad 10 Tf (A) Tj /F1 10 Tf (A) Tj ET', resources: '/Font<</F1 101 0 R/Bad 150 0 R>>' }, [
       { number: 150, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths 151 0 R>>' },

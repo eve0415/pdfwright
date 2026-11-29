@@ -7,7 +7,7 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, PdfImage } from './image.ts';
-import type { LoadedPage } from './loadedPage.ts';
+import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
@@ -31,7 +31,7 @@ import { locateHeader } from '../xref/locate.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
-import { createInheritedCache, createLoadedPage, effectiveResources } from './loadedPage.ts';
+import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { LoadLog } from './loadLog.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
@@ -108,6 +108,7 @@ export interface LoadedDocument {
 
 const ROOT = pdfName('Root').bytes;
 const PAGES = pdfName('Pages').bytes;
+const RESOURCES = pdfName('Resources').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const LENGTH = pdfName('Length').bytes;
@@ -355,9 +356,29 @@ class LoadedPdf implements LoadedDocument {
   }
 }
 
+// Damage, as opposed to the unsupported features and generation mismatches the loader propagates.
+const damaged = (error: unknown): error is ParseError => error instanceof ParseError && !(error instanceof GenerationMismatchError);
+
+// Whether a page has no Resources, on itself or on an ancestor. A Resources value that does not parse or is not a dictionary is left to the page's readers, which report it on that page, and an object that does not parse is parsed once however many pages name it.
+const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean) => {
+  // Pages share their ancestors' values, so each page tree node is read once however deep the tree is.
+  const inheritance = createInheritedCache();
+  return entry => {
+    try {
+      return inherited(store, entry, { key: RESOURCES, cache: inheritance }) === undefined;
+    } catch (error: unknown) {
+      if (damaged(error)) {
+        return false;
+      }
+      throw error;
+    }
+  };
+};
+
 /**
  * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, without copying them.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it.
+ * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.
  * Reconstruction skips unreadable objects, object streams and members, reports load warnings, and reads references to absent objects as null; resource limits still throw ResourceLimitError.
  * Encrypted documents throw EncryptedDocumentError.
  */
@@ -396,11 +417,10 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, opti
     maxPageTreeDepth: count(options.maxPageTreeDepth, 256, 'maxPageTreeDepth'),
     warn,
   });
-  // Pages share their ancestors' values, so each page tree node is read once however deep the tree is.
-  const inheritance = createInheritedCache();
+  const absent = resourcesAbsence(store);
   for (const entry of pages) {
     // ISO 32000-1:2008, Table 30, Resources: "(Required; inheritable)"; many writers omit it for pages that need no resources, which reads as an empty dictionary.
-    if (effectiveResources(store, entry, inheritance) === undefined) {
+    if (absent(entry)) {
       warn({
         code: 'resources-missing',
         detail: `page ${String(entry.reference.objectNumber)} has no Resources, on itself or on an ancestor`,

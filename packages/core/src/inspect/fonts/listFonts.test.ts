@@ -5,9 +5,10 @@ import type { TestPage, TextPdf } from '../../testing/textPdf.ts';
 import type { FontEntry, FontInventory, ListFontsOptions } from './listFonts.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
+import { ObjectStore } from '../../document/objectStore.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -509,9 +510,75 @@ describe('font inventory', () => {
       /unexpected keyword endobj/u,
     ],
     ['content that names a missing font', { pages: [{ resources: '', content: 'BT /Missing 12 Tf ET' }] }, 0, /Missing/u],
+    ['page Resources that cannot be read', { pages: [{ entries: '/Resources 150 0 R' }], objects: [DAMAGED] }, 0, /Resources.*unexpected/u],
+    [
+      'page Resources that is not a dictionary',
+      { pages: [{ entries: '/Resources 151 0 R' }], objects: [{ number: 151, body: '[1 2]' }] },
+      0,
+      /Resources.*not a dictionary/u,
+    ],
   ])('reports %s as unreadable on its page', (_, pdf: TextPdf, page, reason) => {
     const result = listFonts(loadDocument(textPdfBytes(pdf)));
     expect(result.unreadable.map(entry => [entry.page, reason.test(entry.reason)])).toStrictEqual([[page, true]]);
+  });
+
+  it.each([
+    ['cannot be read', DAMAGED, /Resources.*unexpected/u],
+    ['is not a dictionary', { number: 150, body: '[1 2]' }, /Resources.*not a dictionary/u],
+  ])('reports page Resources that %s once, beside the font that the content then cannot find', (_, object: TestObject, reason) => {
+    const result = listFonts(loadDocument(textPdfBytes({ pages: [{ entries: '/Resources 150 0 R', content: 'BT /F1 12 Tf ET' }], objects: [object] })));
+    expect(result.unreadable.map(entry => [entry.page, reason.test(entry.reason), /F1/u.test(entry.reason)])).toStrictEqual([
+      [0, true, false],
+      [0, false, true],
+    ]);
+  });
+
+  it.each([
+    ['cannot be read', DAMAGED, /Resources.*unexpected/u],
+    ['is not a dictionary', { number: 150, body: '[1 2]' }, /Resources.*not a dictionary/u],
+  ])('reports page Resources that %s without reading content', (_, object: TestObject, reason) => {
+    const result = listFonts(loadDocument(textPdfBytes({ pages: [{ entries: '/Resources 150 0 R' }, {}], objects: [object] })), { shownOn: false });
+    expect(result.unreadable.map(entry => [entry.page, reason.test(entry.reason)])).toStrictEqual([[0, true]]);
+  });
+
+  // The page tree root does not fit the parsed-object cache, so each read of it parses it again.
+  it.each([40, 41])('reads the page tree root a fixed number of times when %i pages inherit Resources that cannot be read', pages => {
+    const document = loadDocument(textPdfBytes({ pages: Array.from({ length: pages }, () => ({})), root: '/Resources 150 0 R', objects: [DAMAGED] }), {
+      parsedObjectCacheBytes: 4096,
+    });
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    const result = listFonts(document, { shownOn: false });
+    expect([result.unreadable.length, [2, 150].map(number => parse.mock.calls.filter(([objectNumber]) => objectNumber === number).length)]).toStrictEqual([
+      pages,
+      [1, 1],
+    ]);
+  });
+
+  // Alternate pages name object 150 and object 151 as their own Resources, neither of which can be read.
+  it.each([
+    [4, {}],
+    [6, {}],
+    [4, { shownOn: false }],
+    [6, { shownOn: false }],
+  ] as const)('parses each Resources that cannot be read once when %i pages name it as their own, with options %o', (pages, options) => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: Array.from({ length: pages }, (_, index) => ({ entries: `/Resources ${index % 2 === 0 ? '150' : '151'} 0 R`, content: 'BT ET' })),
+        objects: [DAMAGED, { number: 151, body: '<</B [ 3 4' }],
+      }),
+    );
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    const result = listFonts(document, options);
+    expect([
+      result.unreadable.map(entry => entry.page),
+      [150, 151].map(number => parse.mock.calls.filter(([objectNumber]) => objectNumber === number).length),
+    ]).toStrictEqual([Array.from({ length: pages }, (_, index) => index), [1, 1]]);
   });
 });
 

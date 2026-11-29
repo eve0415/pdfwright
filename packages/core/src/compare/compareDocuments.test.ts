@@ -1,15 +1,18 @@
+import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { PdfDifference } from './pdfDifference.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { cmyk } from '../document/color.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ObjectStore } from '../document/objectStore.ts';
 import { rect } from '../document/rect.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { pt } from '../length/length.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { compareDocuments } from './compareDocuments.ts';
 
@@ -67,11 +70,18 @@ const unreadable = (entry: string): Uint8Array =>
     { number: 8, body: '<</Type/Font/Subtype [1 2>>' },
   ]);
 
+// The resource differences of two documents, with the place and document of each undecodable one.
+const resourceDifferences = (a: LoadedDocument, b: LoadedDocument): Array<unknown> =>
+  compareDocuments(a, b, { include: ['resources'] }).differences.map(difference =>
+    difference.kind === 'undecodable' ? [difference.kind, difference.where, difference.document] : [difference.kind],
+  );
+
 describe('document comparison: objects that cannot be parsed', () => {
   it.each([
     ['/PieceInfo 8 0 R', [['page', 0, 'PieceInfo']]],
     ['/Contents[8 0 R]', [['page', 0, 'Contents']]],
     ['/MediaBox 8 0 R', [['page', 0]]],
+    ['/Resources 8 0 R', [['page', 0, 'Resources']]],
     [
       '/Annots[8 0 R]',
       [
@@ -95,6 +105,76 @@ describe('document comparison: objects that cannot be parsed', () => {
       { kind: 'undecodable', where, document: 'b' },
     ]);
     expect(differences).toMatchObject(expected);
+  });
+
+  // The page resources are read only for the areas that use them: resources, the fonts they reach, and the forms whose PieceInfo and LastModified are compared.
+  it.each([
+    ['pages', false],
+    ['boxes', false],
+    ['content', false],
+    ['pageAttributes', false],
+    ['documentAttributes', false],
+    ['resources', true],
+    ['fonts', true],
+    ['pieceInfo', true],
+    ['lastModified', true],
+  ] as const)('reads page Resources that cannot be parsed when comparing %s only if that area uses them', (area, reads) => {
+    const bytes = unreadable('/Resources 8 0 R');
+    const { differences } = compareDocuments(loadDocument(bytes), loadDocument(Uint8Array.from(bytes)), { include: [area] });
+    expect(differences.map(difference => (difference.kind === 'undecodable' ? [difference.where, difference.document] : difference.kind))).toStrictEqual(
+      reads
+        ? [
+            [['page', 0, 'Resources'], 'a'],
+            [['page', 0, 'Resources'], 'b'],
+          ]
+        : [],
+    );
+  });
+
+  // Alternate pages name object 150 and object 151 as their own Resources, neither of which can be parsed.
+  it.each([
+    [4, undefined, 4],
+    [6, undefined, 6],
+    [4, ['pageAttributes'], 0],
+    [6, ['pageAttributes'], 0],
+  ] as const)('parses each Resources that cannot be parsed once per document when %i pages name it, including %o', (pages, include, reported) => {
+    const bytes = textPdfBytes({
+      pages: Array.from({ length: pages }, (_, index) => ({ entries: `/Resources ${index % 2 === 0 ? '150' : '151'} 0 R` })),
+      objects: [
+        { number: 150, body: '<</A [ 1 2' },
+        { number: 151, body: '<</B [ 3 4' },
+      ],
+    });
+    const [a, b] = [loadDocument(bytes), loadDocument(Uint8Array.from(bytes))];
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    const { differences } = compareDocuments(a, b, include === undefined ? {} : { include });
+    const resourcesUndecodable = (side: 'a' | 'b'): number =>
+      differences.filter(difference => difference.kind === 'undecodable' && difference.document === side && difference.where.at(-1) === 'Resources').length;
+    // One parse of each object in each document, made by the store that document holds.
+    const parses = [150, 151].map(number => parse.mock.calls.flatMap(([objectNumber], call) => (objectNumber === number ? [parse.mock.contexts[call]] : [])));
+    expect([resourcesUndecodable('a'), resourcesUndecodable('b'), parses.map(stores => [stores.length, new Set(stores).size])]).toStrictEqual([
+      reported,
+      reported,
+      [
+        [2, 2],
+        [2, 2],
+      ],
+    ]);
+  });
+
+  // A page without Resources differs from one with them, but Resources that cannot be parsed say nothing about what they hold.
+  it('compares no resources with page Resources that only one document cannot parse, unlike with a page that has none', () => {
+    const damaged = loadDocument(unreadable('/Resources 8 0 R'));
+    const missing = loadDocument(unreadable(''));
+    const present = loadDocument(unreadable('/Resources<</ProcSet[/PDF]>>'));
+    expect([resourceDifferences(damaged, present), resourceDifferences(present, damaged), resourceDifferences(missing, present)]).toStrictEqual([
+      [['undecodable', ['page', 0, 'Resources'], 'a']],
+      [['undecodable', ['page', 0, 'Resources'], 'b']],
+      [['page-resources']],
+    ]);
   });
 });
 
