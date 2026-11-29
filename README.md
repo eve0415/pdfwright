@@ -212,6 +212,7 @@ Identical codespace ranges and opaque fills under the same clip are indexed once
 ### Fonts
 
 `listFonts(document)` returns one entry per font dictionary the pages reach through their resources, with its subtype, name, descendant CIDFont, embedding, subset tag, encoding, ToUnicode state and problems, the pages whose resources reach it (`pages`) and the pages whose content shows text with it (`shownOn`).
+The inventory follows a shading pattern’s own `ExtGState` to its `Font` and to fonts reachable through its soft-mask group.
 Filling `shownOn` interprets every page; `shownOn: false` gives an inventory of resources alone.
 A Type 3 font's embedding is `not-applicable`, since its glyphs are content streams in the font dictionary, and its `type3.glyphs` says whether they paint `vector` shapes, `image`s, both (`mixed`), or cannot be read.
 Entries that share a `descriptor` are parts of one font, such as Type 3 fonts that each hold up to 256 of its glyphs.
@@ -220,6 +221,7 @@ Entries that share a `descriptor` are parts of one font, such as Type 3 fonts th
 
 `listColorants(document)` lists each page's colorants by name bytes, for every page or those its `pages` option names.
 A colorant is `painted` when a painting operator reaches it in content, forms, patterns, Type 3 glyphs, images, shadings or printable annotation appearances; `selected` when executed content sets its colour space without a visible mark; and `declared`, with each reason that applies, when it is named where its colour does not print: in resources, a soft mask's group, a `d1` glyph procedure or an uncoloured pattern cell, annotations that do not print, the `Colorants` dictionary of a DeviceN space's attributes (whatever its `Subtype`) for a colorant that is not a component of the space and, in an NChannel space, not named by that space's own `Process` dictionary, or `SeparationInfo`; a painted or selected colorant also lists every such reason except `resources`.
+The resource inventory also lists colorants reachable through a shading pattern’s `ExtGState`, including colorants declared in its soft-mask group.
 `painted` is what separations print.
 Tints and geometry are not considered: a colorant painted at tint 0, outside the CropBox or wholly clipped away is painted.
 `All` and `None` have the kinds `all` and `none`, Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`, and `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
@@ -369,6 +371,8 @@ Content that a carrier paints is converted in the graphics state it starts in: a
 | Limit                                                                                              |            Value | Configurable by       | Error                |
 | -------------------------------------------------------------------------------------------------- | ---------------: | --------------------- | -------------------- |
 | Repeated work on content that forms, patterns, appearances and Type 3 glyphs paint, per conversion | 16,777,216 steps | `maxCarrierScanSteps` | `ResourceLimitError` |
+
+Colour conversion follows a shading pattern’s own `ExtGState` to the resources of its `Font` and `SMask`. Reachable Type 3 glyphs, spot and Indexed font resources, and image XObjects in the soft mask are handled by the same passes as those reached through an `ExtGState` resource.
 
 `srgbColorSource()` returns a built-in sRGB source for `createColorTransform`, so converting sRGB artwork to CMYK needs no caller-supplied profile, and `srgbProfileBytes()` returns a new copy of the same profile's bytes for `convertToCmyk`'s `sourceRgbProfile` or anything else that takes profile bytes. The profile is the International Color Consortium's `sRGB2014.icc`, an ICC version 2 matrix/TRC display profile of 3,024 bytes, embedded unmodified. It is a real profile rather than an analytic definition because `convertToCmyk` tags kept DCT and JPX images with the bytes of `sourceRgbProfile`, so one profile serves both functions. All four rendering intents share its device-to-PCS transform and differ only in the destination profile's tables, black-point compensation and, for absolute colorimetric, the D50 media white of an ICC version 2 display profile. Over the 6,189-colour sample set of the repository's oracle tests, conversions to three CMYK profiles agree with LittleCMS 2.16 through the same profile within 0.019 ΔE2000 for every intent with and without black-point compensation, and with LittleCMS through two other sRGB profiles within 0.035 ΔE2000; the profile's tone curves stay within 1/65535 of the IEC 61966-2-1 decoding function.
 

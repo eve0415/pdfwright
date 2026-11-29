@@ -25,6 +25,7 @@ import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
@@ -2417,8 +2418,19 @@ class PaintScan {
     const fonts = this.walkCategory(resources, FONT);
     const forms = this.walkCategory(resources, XOBJECT);
     const patterns = this.walkCategory(resources, PATTERN);
+    const stateValues = [...this.walkCategory(resources, EXT_G_STATE)];
+    for (const value of patterns) {
+      if (value.kind === 'reference' && !this.firstWalk(`pattern ${referenceKey(value)}`)) {
+        continue;
+      }
+      const state = shadingPatternState(this.walkRead(value), item => this.walkRead(item));
+      if (state !== undefined && (state.kind !== 'reference' || this.firstWalk(`pattern state ${referenceKey(state)}`))) {
+        this.budget.charge(1);
+        stateValues.push(state);
+      }
+    }
     // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary, and its SMask a soft-mask dictionary whose G is a transparency group (11.6.5.2, Table 144).
-    const states = this.walkCategory(resources, EXT_G_STATE).map(value => {
+    const states = stateValues.map(value => {
       const state = entriesOf(this.walkRead(value));
       const font = this.walkRead(state?.get(FONT));
       return { font: font?.kind === 'array' ? [font.items[0]] : [], mask: entriesOf(this.walkRead(state?.get(SOFT_MASK))) };

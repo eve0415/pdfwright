@@ -9,6 +9,7 @@ import { fontKey, fontResourceOwner, graphicsStateFontOwner } from '../font/load
 import { pdfName } from '../object/pdfObject.ts';
 
 import { annotationFlags } from './annotationFlags.ts';
+import { shadingPatternState } from './shadingPatternState.ts';
 
 const FONT = pdfName('Font').bytes;
 const XOBJECT = pdfName('XObject').bytes;
@@ -159,6 +160,7 @@ class Walk {
   private readonly seen = new Set<string>();
   private readonly resolved = new Map<string, PdfObject | undefined>();
   private readonly owners = new Map<string, string | undefined>();
+  private readonly patternStates = new Set<string>();
   private readonly records = new Map<string, VisitRecord | undefined>();
   // Origins of resource dictionaries reached again before the walk has read them.
   private readonly pending = new Map<string, Array<ResourceOrigin>>();
@@ -368,13 +370,27 @@ class Walk {
       }
       return;
     }
-    const resources = dictionaryOf(this.read(value))?.get(RESOURCES);
+    const object = this.read(value);
+    const resources = dictionaryOf(object)?.get(RESOURCES);
     const key = resources === undefined ? undefined : this.resourcesKey(owner, resources);
     if (owner !== undefined) {
       this.owners.set(owner, key);
     }
     if (key !== undefined && resources !== undefined) {
       this.visits.push({ kind: 'resources', key, value: resources, origin, from: this.from, owner: referenceKey(resources) ?? owner ?? parent });
+    }
+    if (role.kind === 'tiling-pattern') {
+      const state = shadingPatternState(object, item => this.read(item));
+      if (state !== undefined) {
+        const stateKey = referenceKey(state);
+        if (stateKey === undefined || !this.patternStates.has(stateKey)) {
+          if (stateKey !== undefined) {
+            this.patternStates.add(stateKey);
+          }
+          const patternOwner = owner ?? `${parent}/Pattern ${String(this.directOwners++)}`;
+          this.graphicsState(state, graphicsStateFontOwner({ category: undefined, state }, patternOwner, new Uint8Array()), patternOwner);
+        }
+      }
     }
   }
 
