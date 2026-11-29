@@ -60,6 +60,8 @@ export interface CarrierSeen {
   readonly expanded: Set<string>;
   /** The directly stored fonts in the direct Font category of each indirect Resources a walk has queued, by its object number, which later holders of it queue again without examining the rest of the category. */
   readonly directFonts: Map<number, ReadonlyArray<readonly [Uint8Array, PdfObject]>>;
+  /** Whether each reference a walk checked reads as null, by `referenceKey`, so that a later walk does not read the object again. */
+  readonly nulls: Map<string, boolean>;
   /** The most steps the walks may take together, where a step is one resource entry, annotation or appearance a walk examines; every carrier costs one. */
   readonly maxSteps: number;
   steps: number;
@@ -75,6 +77,7 @@ export const carrierSeen = (maxSteps: number = MAX_CARRIER_STEPS): CarrierSeen =
   appearances: new Set(),
   expanded: new Set(),
   directFonts: new Map(),
+  nulls: new Map(),
   maxSteps,
   steps: 0,
 });
@@ -103,7 +106,16 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 const nameIs = (value: PdfObject | undefined, text: string): boolean => value?.kind === 'name' && new TextDecoder('latin1').decode(value.bytes) === text;
 
 // A reference that reads as null, such as one to another generation under `generationMismatch: 'null'`, names nothing, so the walk records no object number for it; recording one would hide a valid reference to the same object.
-const readsAsNull = (internals: DocumentInternals, value: PdfReference): boolean => internals.objects.deref(value)?.kind === 'null';
+// The answer is kept by the whole reference, so that a reference to another generation stays apart, and the walks of a pass read an object for it once, however large it is.
+const readsAsNull = (internals: DocumentInternals, seen: CarrierSeen, value: PdfReference): boolean => {
+  const key = referenceKey(value);
+  let known = seen.nulls.get(key);
+  if (known === undefined) {
+    known = internals.objects.deref(value)?.kind === 'null';
+    seen.nulls.set(key, known);
+  }
+  return known;
+};
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -153,7 +165,7 @@ class CarrierWalk {
       return;
     }
     if (this.seen.objects.has(value.objectNumber)) {
-      if (appearance && !readsAsNull(this.internals, value)) {
+      if (appearance && !readsAsNull(this.internals, this.seen, value)) {
         this.seen.appearances.add(value.objectNumber);
       }
       return;
@@ -179,7 +191,7 @@ class CarrierWalk {
       return;
     }
     const resources = entriesOf(font)?.get(RESOURCES);
-    if (resources?.kind === 'reference' && readsAsNull(this.internals, resources)) {
+    if (resources?.kind === 'reference' && readsAsNull(this.internals, this.seen, resources)) {
       return;
     }
     if (resources?.kind === 'reference') {
@@ -229,7 +241,7 @@ class CarrierWalk {
       return true;
     }
     const key = `${String(value.objectNumber)} ${reading}`;
-    if (this.seen.expanded.has(key) || readsAsNull(this.internals, value)) {
+    if (this.seen.expanded.has(key) || readsAsNull(this.internals, this.seen, value)) {
       return false;
     }
     this.seen.expanded.add(key);
@@ -241,7 +253,7 @@ class CarrierWalk {
     if (value?.kind !== 'reference') {
       return { kind: 'holder', holder };
     }
-    if (readsAsNull(this.internals, value)) {
+    if (readsAsNull(this.internals, this.seen, value)) {
       return undefined;
     }
     const holders = this.seen.categories.get(value.objectNumber);
