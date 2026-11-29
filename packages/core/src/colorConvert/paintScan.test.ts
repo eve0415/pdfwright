@@ -418,6 +418,24 @@ describe('shading patterns', () => {
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
 
+  it.each([
+    { selection: 'selects it and restores the graphics state before filling', content: 'q /Pattern cs /SP scn Q 0 0 5 5 re f' },
+    { selection: 'selects it and then another fill colour before filling', content: '/Pattern cs /SP scn 0 g 0 0 5 5 re f' },
+    { selection: 'selects it for stroking and only fills', content: '/Pattern CS /SP SCN 0 0 5 5 re f' },
+  ])('samples a shading with the intent sh paints it with when content $selection a shading pattern of it', ({ content }) => {
+    const build = (): LoadedDocument =>
+      pdf(
+        [{ page: '/Resources<</Shading<</Sh 7 0 R>>/Pattern<</SP 9 0 R>>>>', content: `${content} /Perceptual ri /Sh sh` }],
+        [
+          { number: 7, body: SHADING },
+          { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
+        ],
+      );
+    const outcome = byIntent(build, document => functionValue(document, document.get(pdfReference(7, 0))), 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
   it('refuses a shading that sh paints with one intent and a shading pattern with another', () => {
     const run = attempt(() =>
       pdf(
