@@ -482,6 +482,13 @@ const shadingPattern = (extGState: string, page: string, content: string, object
 const SHADING_FORM = [{ number: 8, body: streamBody(`${FORM}/Resources<</Pattern<</SP 9 0 R>>>>`, '/Pattern cs /SP scn 0 0 5 5 re f') }];
 const patternSample = (document: LoadedDocument): ReadonlyArray<number> => functionValue(document, at(document, 9, ['Shading']));
 
+/** A page that selects shading pattern 9 of shading 7, paints XObject 30, which `objects` defines, and then paints shading 7 after an ri operator. */
+const patternThenShading = (objects: ReadonlyArray<TestObject>) => (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</Pattern<</SP 9 0 R>>/Shading<</Sh 7 0 R>>/XObject<</X 30 0 R>>>>', content: '/Pattern cs /SP scn /X Do /Perceptual ri /Sh sh' }],
+    [{ number: 7, body: SHADING }, { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' }, ...objects],
+  );
+
 describe('shading patterns', () => {
   // ISO 32000-1:2008, 11.6.7: a pattern's parameters "shall be initialized to their values at the beginning of the content stream ... in which the pattern shall be defined as a resource", augmented by its ExtGState (Table 76).
   it('samples a shading pattern defined in a form with the intent the form starts with', () => {
@@ -558,48 +565,29 @@ describe('shading patterns', () => {
     },
   );
 
+  // ISO 32000-1:2008, 8.9.6.2: an image mask is painted with the nonstroking colour, while an image paints with colours of its own, and a form paints with the colour it inherits only where its content does.
   it.each([
-    {
-      painter: 'an image',
-      paints: false,
-      objects: [{ number: 30, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a') }],
-    },
-    { painter: 'an image mask', paints: true, objects: [{ number: 30, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true', 'a') }] },
-    {
-      painter: 'a form that sets its own fill colour',
-      paints: false,
-      objects: [{ number: 30, body: streamBody(`${FORM}/Resources<<>>`, '0 g 0 0 1 1 re f') }],
-    },
-    {
-      painter: 'a form that fills with the colour it inherits',
-      paints: true,
-      objects: [{ number: 30, body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f') }],
-    },
-  ])(
-    'samples a shading by its sh intent when content selects a shading pattern of it and paints $painter, unless that paints with the pattern',
-    ({ paints, objects }) => {
-      // ISO 32000-1:2008, 8.9.6.2: an image mask is painted with the nonstroking colour, while an image paints with colours of its own, and a form paints with the colour it inherits only where its content does.
-      const build = (): LoadedDocument =>
-        pdf(
-          [
-            {
-              page: '/Resources<</Pattern<</SP 9 0 R>>/Shading<</Sh 7 0 R>>/XObject<</X 30 0 R>>>>',
-              content: '/Pattern cs /SP scn /X Do /Perceptual ri /Sh sh',
-            },
-          ],
-          [{ number: 7, body: SHADING }, { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' }, ...objects],
-        );
-      if (paints) {
-        const run = attempt(build);
-        expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
-        expect(run.unchanged()).toBe(true);
-        return;
-      }
-      const outcome = byIntent(build, document => functionValue(document, document.get(pdfReference(7, 0))), 'perceptual', 'relativeColorimetric');
-      expect(outcome.document).toStrictEqual(outcome.intent);
-      expect(outcome.document).not.toStrictEqual(outcome.other);
-    },
-  );
+    { painter: 'an image', body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a') },
+    { painter: 'a form that sets its own fill colour', body: streamBody(`${FORM}/Resources<<>>`, '0 g 0 0 1 1 re f') },
+  ])('samples a shading by its sh intent when content selects a shading pattern of it and paints $painter', ({ body }) => {
+    const outcome = byIntent(
+      patternThenShading([{ number: 30, body }]),
+      document => functionValue(document, document.get(pdfReference(7, 0))),
+      'perceptual',
+      'relativeColorimetric',
+    );
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it.each([
+    { painter: 'an image mask', body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true', 'a') },
+    { painter: 'a form that fills with the colour it inherits', body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f') },
+  ])('refuses a shading that sh paints with one intent when content paints $painter with a shading pattern of it under another', ({ body }) => {
+    const run = attempt(patternThenShading([{ number: 30, body }]));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
 
   it('refuses a shading that sh paints with one intent and a shading pattern with another', () => {
     const run = attempt(() =>
