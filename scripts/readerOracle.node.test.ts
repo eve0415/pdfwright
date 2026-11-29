@@ -2,7 +2,7 @@ import type { CheckedRun, ToolRun } from './readerOracle.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { boxFromText, ghostscriptTrimBox, popplerTrimBox, qpdfPageBox, runChecked, runTool } from './readerOracle.ts';
+import { boxFromText, ghostscriptTrimBox, popplerTrimBox, qpdfPageBox, runChecked, runText, runTool } from './readerOracle.ts';
 
 type Json = string | number | ReadonlyArray<Json> | { readonly [key: string]: Json };
 
@@ -39,6 +39,12 @@ describe('running oracle tools', () => {
   it('rejects with the exit code of a tool that quits without reading its standard input', async () => {
     await expect(runChecked(node, ['-e', 'process.exit(5)'], new Uint8Array(4 << 20))).rejects.toThrow(/exited 5/u);
     await expect(runChecked(node, ['-e', 'process.exit(0)'], new Uint8Array(4 << 20))).rejects.toThrow(/without reading all of its input/u);
+  });
+
+  it('returns the stdout of a text run decoded as UTF-8 from UTF-8 input', async () => {
+    await expect(runText(node, ['-e', 'process.stdin.pipe(process.stdout)'], 'é語\n')).resolves.toBe('é語\n');
+    await expect(runText(node, ['-e', 'process.stdout.write("é語")'])).resolves.toBe('é語');
+    await expect(runText(node, ['-e', 'process.exit(4)'], 'x')).rejects.toThrow(/exited 4/u);
   });
 
   it('reports the exit code of a tool run without checking', async () => {

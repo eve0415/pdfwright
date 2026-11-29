@@ -63,6 +63,12 @@ export const runChecked = async (command: string, args: ReadonlyArray<string>, i
   return { stdout: new Uint8Array(stdout), stderr };
 };
 
+/** Runs a tool with `input` as UTF-8 standard input like `runChecked`, and returns its stdout decoded as UTF-8. */
+export const runText = async (command: string, args: ReadonlyArray<string>, input?: string): Promise<string> => {
+  const run = await runChecked(command, args, input === undefined ? undefined : new TextEncoder().encode(input));
+  return new TextDecoder().decode(run.stdout);
+};
+
 /** Runs qpdf and returns its stdout and stderr as text, rejecting unless it exits 0 (qpdf exits 3 when it only warns). */
 export const runQpdf = async (args: ReadonlyArray<string>): Promise<{ readonly stdout: string; readonly stderr: string }> => {
   const run = await runChecked('qpdf', args);
