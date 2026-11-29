@@ -434,6 +434,9 @@ class PaintScan {
   private readonly values = new Map<string, string>();
   private readonly fonts = new Map<string, ShownFont>();
   private readonly glyphNames = new Map<string, EncodingTable>();
+  /** The glyph procedure each code of a font names, by font id, or null for a code that names none. */
+  private readonly glyphs = new Map<string, Array<PdfReference | null>>();
+  private readonly shownGlyphs = new Map<string, ReadonlyArray<PdfReference>>();
   private readonly walked = new Set<PdfObject>();
   private readonly outputs = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
   private readonly fallbackScopes = new WeakMap<PdfDictionaryEntries, string>();
@@ -887,15 +890,12 @@ class PaintScan {
       if (type3?.charProcs === undefined) {
         continue;
       }
-      const names = this.namesOf(font, type3.entries);
       const start: Start = { state: glyphStartState(use.entry), font, intentKnown: invocation.start.intentKnown || !use.inherited };
       const scope = type3.scope ?? invocation.page.scope;
-      for (let code = 0; code < 256; code++) {
-        const name = ((use.codes[code >> 3] ?? 0) & (1 << (code % 8))) === 0 ? undefined : names[code];
-        const value = name === undefined ? undefined : type3.charProcs.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+      for (const value of this.glyphsShown(font, type3.entries, type3.charProcs, use.codes)) {
         // A procedure already found to start with d1 is not looked up again.
-        const stream = value?.kind === 'reference' && !this.shapes.has(referenceKey(value)) ? this.lookUp(value) : undefined;
-        if (value?.kind !== 'reference' || stream?.kind !== 'stream') {
+        const stream = this.shapes.has(referenceKey(value)) ? undefined : this.lookUp(value);
+        if (stream?.kind !== 'stream') {
           continue;
         }
         children.push({
@@ -904,6 +904,41 @@ class PaintScan {
         });
       }
     }
+  }
+
+  /** The distinct glyph procedures that the codes `codes` of `font` name, each code looked up in the font's Encoding and CharProcs once for the scan and each set of codes resolved once. */
+  private glyphsShown(font: ShownFont, entries: PdfDictionaryEntries, charProcs: PdfDictionaryEntries, codes: Uint8Array): ReadonlyArray<PdfReference> {
+    const key = `${font.id}\u0001${hex(codes)}`;
+    const known = this.shownGlyphs.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    let procedures = this.glyphs.get(font.id);
+    if (procedures === undefined) {
+      procedures = [];
+      this.glyphs.set(font.id, procedures);
+    }
+    const names = this.namesOf(font, entries);
+    const shown = new Map<string, PdfReference>();
+    for (let code = 0; code < 256; code++) {
+      if (((codes[code >> 3] ?? 0) & (1 << (code % 8))) === 0) {
+        continue;
+      }
+      let procedure = procedures[code];
+      if (procedure === undefined) {
+        const name = names[code];
+        const value = name === undefined ? undefined : charProcs.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+        // ISO 32000-1:2008, 9.6.5 b): a code whose glyph name is not a key in CharProcs paints nothing.
+        procedure = value?.kind === 'reference' ? value : null;
+        procedures[code] = procedure;
+      }
+      if (procedure !== null) {
+        shown.set(referenceKey(procedure), procedure);
+      }
+    }
+    const glyphs = [...shown.values()];
+    this.shownGlyphs.set(key, glyphs);
+    return glyphs;
   }
 
   /** The reach of `invocation`, interpreting its stream when no earlier invocation converts alike, or undefined for a glyph the scan does not follow. */
