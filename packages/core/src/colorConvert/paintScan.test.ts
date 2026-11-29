@@ -2033,6 +2033,51 @@ const indirectValuesPdf = (
     [{ number: 5, body: streamBody(PATTERN, INDIRECT_PAINT) }, { number: 8, body: streamBody(FORM, INDIRECT_PAINT) }, ...second.objects],
   );
 
+/** CALRGB with a gamma of 1.0, which converts colours differently. */
+const LINEAR_CALRGB = '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1 1 1]/Matrix[0.4497 0.2446 0.0252 0.3163 0.672 0.1412 0.1845 0.0833 0.9227]>>]';
+
+/** What pattern 10 or appearance 11 paints after its own colours, and on the second page the form that the pages name as X. */
+const UNREAD_DEFAULTS = [
+  { painted: 'a form with Resources that sets an RGB colour', paint: '/X Do', second: 15 },
+  { painted: 'equal forms with Resources that set an RGB colour in objects of their own', paint: '/X Do', second: 16 },
+  { painted: 'a tiling pattern with Resources that sets an RGB colour', paint: '/Pattern cs /Q scn 0 0 5 5 re f', second: 15 },
+  { painted: 'a form without Resources that fills in CS1', paint: '/Y Do', second: 15 },
+  { painted: 'a CalRGB shading', paint: '/E sh', second: 15 },
+  { painted: 'a shading pattern in CalRGB', paint: '/Pattern cs /SC scn 0 0 5 5 re f', second: 15 },
+] as const;
+
+/** Two pages that paint pattern 10, or whose annotations 12 and 13 name appearance 11, which have no Resources, select the overprint state GS1, fill in CS1 and then `paint`; the pages name form `second` as X on the second page and form 15 on the first, and the second page also holds DefaultRGB when `defaults` is set. */
+const unreadDefaultsPdf = (
+  carrier: 'pattern' | 'appearance',
+  fixture: { readonly paint: string; readonly second: number },
+  defaults: boolean,
+): LoadedDocument => {
+  const paint = `/GS1 gs /CS1 cs 0.9 0.1 0.1 sc 0 0 10 10 re f ${fixture.paint}`;
+  return pdf(
+    [15, fixture.second].map((form, index) => ({
+      page: `/Resources<</ColorSpace<</CS1 30 0 R${index === 1 && defaults ? '/DefaultRGB 31 0 R' : ''}>>/Pattern<</P 10 0 R/Q 19 0 R/R 9 0 R/SC 33 0 R/SR 35 0 R>>/XObject<</X ${String(form)} 0 R/Y 18 0 R/Z 8 0 R>>/Shading<</E 32 0 R>>/ExtGState<</GS1 17 0 R>>>>${carrier === 'appearance' ? `/Annots[${String(12 + index)} 0 R]` : ''}`,
+      content: carrier === 'pattern' ? '0 0 0 0.5 k 0 0 100 100 re f /Pattern cs /P scn 0 0 100 100 re f' : '0 0 0 0.5 k 0 0 100 100 re f',
+    })),
+    [
+      { number: 10, body: streamBody(PATTERN, paint) },
+      { number: 11, body: streamBody(FORM, paint) },
+      ...[12, 13].map(number => ({ number, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 11 0 R>>>>' })),
+      ...[15, 16].map(number => ({ number, body: streamBody(`${FORM}/Resources<<>>`, '0.2 0.8 0.3 rg 20 20 30 30 re f') })),
+      { number: 18, body: streamBody(FORM, '/CS1 cs 0.2 0.8 0.3 sc 20 20 30 30 re f') },
+      { number: 8, body: streamBody(FORM, '0.2 0.8 0.3 rg 20 20 30 30 re f') },
+      { number: 19, body: streamBody(`${PATTERN}/Resources<<>>`, '0.2 0.8 0.3 rg 0 0 1 1 re f') },
+      { number: 9, body: streamBody(PATTERN, '0.2 0.8 0.3 rg 0 0 1 1 re f') },
+      { number: 32, body: SHADING.replace('/DeviceRGB', CALRGB) },
+      { number: 33, body: '<</Type/Pattern/PatternType 2/Shading 32 0 R>>' },
+      { number: 34, body: SHADING },
+      { number: 35, body: '<</Type/Pattern/PatternType 2/Shading 34 0 R>>' },
+      { number: 17, body: OVERPRINT },
+      { number: 30, body: CALRGB },
+      { number: 31, body: LINEAR_CALRGB },
+    ],
+  );
+};
+
 describe('content without Resources of its own that pages with resource dictionaries of their own paint', () => {
   // An image converts from its own content and the intent at the Do that paints it, a font other than a Type 3 font paints from its content alone, and equal forms, shadings and patterns that convert alike where they are painted paint alike, so Resources written from the first page's dictionary serve the second; a Type 3 font's glyphs are converted as the objects they are.
   it.each(EQUAL_ENTRIES.filter(entry => entry.content).flatMap(entry => SHARING_CARRIERS.map(carrier => ({ ...entry, ...carrier }))))(
@@ -2087,6 +2132,38 @@ describe('content without Resources of its own that pages with resource dictiona
       expect(run.unchanged()).toBe(true);
     },
   );
+
+  // ISO 32000-1:2008, 8.6.5.6: DefaultRGB is looked up in "the ColorSpace subdictionary of the current resource dictionary", which for a form or pattern with Resources is its own, and the colours of a form or pattern without them read it where they are converted, so only a shading's colour space in DeviceRGB reads the DefaultRGB of the dictionary that names it.
+  it.each(
+    UNREAD_DEFAULTS.flatMap(fixture =>
+      (
+        [
+          { carrier: 'a pattern', kind: 'pattern', number: 10 },
+          { carrier: 'an appearance', kind: 'appearance', number: 11 },
+        ] as const
+      ).map(carrier => ({ ...fixture, ...carrier })),
+    ),
+  )(
+    'converts $carrier without Resources whose conversion adds overprint states and paints $painted on pages whose DefaultRGB differs as on pages without one',
+    ({ kind, number, paint, second }) => {
+      const written = (defaults: boolean): ReadonlyArray<unknown> => {
+        const document = unreadDefaultsPdf(kind, { paint, second }, defaults);
+        convertToCmyk(document, FULL);
+        return [objectText(document, number), resolvedValue(document, at(document, number, ['Resources']))];
+      };
+      expect(written(true)).toStrictEqual(written(false));
+    },
+  );
+
+  it.each([
+    { painted: 'a form without Resources that sets an RGB colour', paint: '/Z Do' },
+    { painted: 'a tiling pattern without Resources that sets an RGB colour', paint: '/Pattern cs /R scn 0 0 5 5 re f' },
+    { painted: 'a shading pattern in DeviceRGB', paint: '/Pattern cs /SR scn 0 0 5 5 re f' },
+  ])('refuses a pattern without Resources whose conversion adds overprint states and paints $painted on pages whose DefaultRGB differs', ({ paint }) => {
+    const run = attempt(() => unreadDefaultsPdf('pattern', { paint, second: 15 }, true));
+    expect(run.convert).toThrow(expect.objectContaining(SHARED));
+    expect(run.unchanged()).toBe(true);
+  });
 
   // Pattern 9 is defined in forms 40 and 41, which start under different intents, and so does each pattern or form that the second names as E; equal as they are, the second's E converts under the second form's intent, which Resources written from the first form's dictionary would not give it.
   it.each([
