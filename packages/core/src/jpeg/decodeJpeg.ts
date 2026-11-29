@@ -355,7 +355,12 @@ const entropyEnd = (data: Uint8Array, start: number): ScanTerminator => {
   return invalid(data.length, 'missing end of image', 'image-truncated');
 };
 
-const firstScanDnl = (data: Uint8Array, terminator: ScanTerminator): void => {
+// ITU-T T.81 (1992), B.2.4: DQT, DHT, DAC, DRI, COM and APPn are the table-specification and miscellaneous segments.
+const isTableOrMiscellaneous = (marker: number): boolean =>
+  marker === 0xdb || marker === 0xc4 || marker === 0xcc || marker === 0xdd || marker === 0xfe || (marker >= 0xe0 && marker <= 0xef);
+
+// `covered` tells whether the first scan holds every frame component.
+const firstScanDnl = (data: Uint8Array, terminator: ScanTerminator, covered: boolean): void => {
   // ITU-T T.81 (1992), B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment, which is then mandatory and immediately follows the first scan.
   if (terminator.marker !== 0xdc) {
     invalid(terminator.position, 'frame of height 0 has no DNL segment after its first scan');
@@ -365,8 +370,22 @@ const firstScanDnl = (data: Uint8Array, terminator: ScanTerminator): void => {
   if (bounds.end - bounds.start !== 2 || word(data, bounds.start) === 0) {
     invalid(bounds.start, 'DNL segment is invalid');
   }
-  // ITU-T T.81 (1992), B.2.1: the next scan or the EOI marker follows the DNL segment.
-  markerAt(data, bounds.end);
+  // ITU-T T.81 (1992), 3.1.116 and B.2.1: a sequential process codes each component in a single scan, so EOI follows a scan of every component, and otherwise a next scan follows, preceded by any table or miscellaneous segments (B.2.4).
+  let position = bounds.end;
+  let next = markerAt(data, position);
+  if (covered) {
+    if (next.marker !== 0xd9) {
+      invalid(position, 'unexpected marker after DNL segment');
+    }
+    return;
+  }
+  while (isTableOrMiscellaneous(next.marker)) {
+    position = segment(data, next.next).end;
+    next = markerAt(data, position);
+  }
+  if (next.marker !== 0xda) {
+    invalid(position, 'components are missing a scan after the DNL segment');
+  }
 };
 
 const scanHeader = (
@@ -386,7 +405,7 @@ const scanHeader = (
   if (count !== frame.components.length) {
     // ITU-T T.81 (1992), B.2.5: the DNL segment that Y = 0 requires follows the first scan whichever components it holds.
     if (frame.height === 0) {
-      firstScanDnl(data, entropyEnd(data, end));
+      firstScanDnl(data, entropyEnd(data, end), false);
     }
     return unsupported('jpeg-multi-scan');
   }
@@ -423,7 +442,7 @@ const scanEnd = (data: Uint8Array, start: number, height: number): number => {
   const terminator = entropyEnd(data, start);
   // ITU-T T.81 (1992), B.2.5: a DNL segment at the end of the first scan defines or redefines the number of lines.
   if (height === 0 || terminator.marker === 0xdc) {
-    firstScanDnl(data, terminator);
+    firstScanDnl(data, terminator, true);
     return unsupported('jpeg-process');
   }
   if (terminator.marker === 0xd9) {
