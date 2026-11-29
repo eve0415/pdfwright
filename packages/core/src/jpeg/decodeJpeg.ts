@@ -240,10 +240,6 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
     }
     components.push(component);
   }
-  // ITU-T T.81 (1992), B.2.2: Y = 0 means the number of lines is defined by a DNL segment at the end of the first scan.
-  if (height === 0) {
-    return unsupported('jpeg-process');
-  }
   const maxHorizontal = Math.max(...components.map(component => component.horizontal));
   const maxVertical = Math.max(...components.map(component => component.vertical));
   checkSampling(components, maxHorizontal, maxVertical);
@@ -378,7 +374,7 @@ const scanHeader = (
   return components;
 };
 
-const scanEnd = (data: Uint8Array, start: number): number => {
+const scanEnd = (data: Uint8Array, start: number, frameHeight: number): number => {
   // ITU-T T.81 (1992), B.1.1.5 and B.2.1: FF00 is entropy data, RSTn separates intervals, and EOI closes the frame.
   for (let position = start; position < data.length;) {
     if (data[position] !== 0xff) {
@@ -395,6 +391,10 @@ const scanEnd = (data: Uint8Array, start: number): number => {
       continue;
     }
     if (marker === 0xd9) {
+      // ITU-T T.81 (1992), B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment, which is then mandatory.
+      if (frameHeight === 0) {
+        return invalid(position, 'frame of height 0 has no define number of lines segment');
+      }
       return position;
     }
     if (marker === 0xda) {
@@ -717,7 +717,7 @@ const finishScan = (input: {
     return invalid(bounds.start, 'scan has no frame');
   }
   const components = scanHeader(data, bounds, { frame, quantization, dc, ac });
-  const end = scanEnd(data, start);
+  const end = scanEnd(data, start, frame.height);
   const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
   const rowBytes =
     mcuColumns * 64 * frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0) + frame.width * frame.components.length;
@@ -767,7 +767,7 @@ const checkFrameMarker = (marker: number): void => {
 
 /**
  * Reads a baseline or extended sequential 8-bit Huffman JPEG with one interleaved scan (ITU-T T.81 (1992), B.2 and Annex F), grey or three-component, and returns its headers with a row decoder.
- * Progressive, lossless, arithmetic-coded, 12-bit, four-component and multi-scan files, and files with a frame of height 0 or a DNL segment after the scan, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
+ * Progressive, lossless, arithmetic-coded, 12-bit, four-component and multi-scan files, and files with a DNL segment after the scan, which a frame of height 0 requires, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): DecodedJpeg => {
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {
