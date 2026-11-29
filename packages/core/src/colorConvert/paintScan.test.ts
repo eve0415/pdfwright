@@ -1151,6 +1151,80 @@ describe('forms without Resources whose Do operators name forms that take copies
   });
 });
 
+/** Carriers with Resources of their own that name form 33, which has no Resources and paints G, as F and paint it: what a page adds to its resources and its dictionary to paint each, the content that paints it, and its objects. */
+const F_PAINTERS = [
+  {
+    painter: 'a coloured tiling pattern',
+    resources: '/Pattern<</P 40 0 R>>',
+    page: '',
+    content: '/Pattern cs /P scn 0 0 5 5 re f',
+    objects: [{ number: 40, body: streamBody(`${PATTERN}/Resources<</XObject<</F 33 0 R>>>>`, '/F Do') }],
+  },
+  {
+    painter: 'an appearance',
+    resources: '',
+    page: '/Annots[13 0 R]',
+    content: '0 0 1 1 re f',
+    objects: [
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(`${FORM}/Resources<</XObject<</F 33 0 R>>>>`, '/F Do') },
+    ],
+  },
+  {
+    painter: 'a d0 glyph',
+    resources: '/Font<</T 5 0 R>>',
+    page: '',
+    content: 'BT /T 12 Tf (A) Tj ET',
+    objects: [
+      { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</F 33 0 R>>>>') },
+      { number: 6, body: streamBody('', '1000 0 d0 /F Do') },
+    ],
+  },
+] as const;
+
+const GREEN = '0 1 0 rg 0 0 1 1 re f';
+
+/** Two pages that name forms 31 and 32, which have no Resources and paint `paints`, as G, paint G themselves when `direct`, and paint `painter`, whose form 33 paints the G of each page (ISO 32000-1:2008, 7.8.3). */
+const pageFormsPdf = (
+  painter: { readonly resources: string; readonly page: string; readonly content: string; readonly objects: ReadonlyArray<TestObject> },
+  paints: readonly [string, string],
+  direct: boolean,
+): LoadedDocument =>
+  pdf(
+    [31, 32].map(number => ({
+      page: `/Resources<</XObject<</G ${String(number)} 0 R>>${painter.resources}>>${painter.page}`,
+      content: `${direct ? '/G Do ' : ''}${painter.content}`,
+    })),
+    [
+      ...paints.map((paint, index) => ({ number: 31 + index, body: streamBody(FORM, paint) })),
+      { number: 33, body: streamBody(FORM, '/G Do') },
+      ...painter.objects,
+    ],
+  );
+
+describe('carriers whose Do operators name forms that keep their own conversions', () => {
+  // Form 33 has no Resources, so its G is the G of the page on which it is used; each page's G keeps its own conversion, so form 33 needs no copy and the carrier that paints it converts once.
+  it.each(
+    F_PAINTERS.flatMap(painter =>
+      [
+        { forms: 'equal forms in objects of their own', paints: [RED, RED] as const },
+        { forms: 'different forms', paints: [RED, GREEN] as const },
+      ].flatMap(named =>
+        [true, false].map(direct => ({ ...painter, ...named, direct, also: direct ? 'and paint G themselves' : 'and do not paint G themselves' })),
+      ),
+    ),
+  )('converts $painter whose form without Resources paints the G of each page when the pages name $forms as G $also', ({ paints, direct, ...painter }) => {
+    const document = pageFormsPdf(painter, paints, direct);
+    const report = convertToCmyk(document, FULL);
+    expect([objectText(document, 31), objectText(document, 32), objectText(document, 33), report.forms.clones]).toStrictEqual([
+      onPage('', '', paints[0]),
+      onPage('', '', paints[1]),
+      '/G Do',
+      0,
+    ]);
+  });
+});
+
 describe('content that only a carrier paints', () => {
   // The glyph cannot name a copy of the form, which takes Resources from the page that paints it; the black it paints converts alike under both intents, and so does a CMYK image, whose samples are kept, while an RGB image converts with the intent at its Do.
   it('converts once a form without Resources that a glyph paints under two intents when the image it paints keeps its samples, and refuses it when the image converts', () => {
