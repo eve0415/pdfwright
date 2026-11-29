@@ -1681,18 +1681,16 @@ const unshownGlyphsPdf = (pages: number): LoadedDocument =>
     ],
   );
 
-/** How often the plan scan of `document` goes through the entries of a dictionary that holds glyph g0, the CharProcs dictionary of font 5. */
+/** How often the plan scan of `document` goes through the entries of the CharProcs dictionary of font 5, as the document's parsed objects hold it. */
 const charProcsWalks = (document: LoadedDocument): number => {
-  const walked = (): ReadonlyArray<PdfDictionaryEntries> => {
-    const entries = vi.spyOn(PdfDictionaryEntries.prototype, 'entries');
-    try {
-      scanPaint(document, PASS);
-      return [...entries.mock.contexts];
-    } finally {
-      entries.mockRestore();
-    }
-  };
-  return walked().filter(context => context.has(pdfName('g0').bytes)).length;
+  const charProcs = entriesOf(entriesOf(deref(document, pdfReference(5, 0)))?.get(pdfName('CharProcs').bytes));
+  const entries = vi.spyOn(PdfDictionaryEntries.prototype, 'entries');
+  try {
+    scanPaint(document, PASS);
+    return entries.mock.contexts.filter(context => context === charProcs).length;
+  } finally {
+    entries.mockRestore();
+  }
 };
 
 describe('repeated work of the carrier scan', () => {
