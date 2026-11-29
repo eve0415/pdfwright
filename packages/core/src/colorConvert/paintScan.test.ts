@@ -957,6 +957,21 @@ const sharedBudgetPdf = (options: LoadOptions): LoadedDocument =>
     options,
   );
 
+const CASCADE_INNER = '/GS1 gs 0 0 0 rg 0 0 1 1 re f';
+const CASCADE_OUTER = '/Fm2 Do';
+
+/** Two pages with resource dictionaries of their own that paint form 8, without Resources, which paints form 7, also without Resources, whose conversion adds overprint states. */
+const cascadePdf = (options: LoadOptions): LoadedDocument =>
+  pdf(
+    [0, 1].map(() => ({ page: '/Resources<</ExtGState<</GS1 9 0 R>>/XObject<</Fm1 8 0 R/Fm2 7 0 R>>>>', content: '/Fm1 Do' })),
+    [
+      { number: 7, body: streamBody(FORM, CASCADE_INNER) },
+      { number: 8, body: streamBody(FORM, CASCADE_OUTER) },
+      { number: 9, body: OVERPRINT },
+    ],
+    options,
+  );
+
 describe('the limit on repeated work of the carrier scan', () => {
   it('draws the form plan and the scan for shading intents from one limit', () => {
     // The form plan reads the form again for two further intents, which costs about four times its length, and so does the scan for shading intents, which reads it as the form pass wrote it; a limit of five lengths takes either scan alone but not both.
@@ -1013,6 +1028,15 @@ describe('the limit on repeated work of the carrier scan', () => {
 
   it('charges a second walk of a Differences array that two fonts share one step for each of its items', () => {
     const runs = limitRuns(sharedDifferencesPdf, 200);
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
+  });
+
+  it('charges keying every reach again when copying one form without Resources makes the form that paints it take copies too', () => {
+    // The second page reads each form again (one name for form 8, three for form 7) and resolves form 8's Do again; form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes.
+    const written = '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs';
+    const runs = limitRuns(cascadePdf, 1 + 1 + 3 + 6 + 2 * CASCADE_OUTER.length + CASCADE_INNER.length + written.length);
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
