@@ -219,8 +219,6 @@ export interface WrittenNumbers {
   readonly raster: (item: RasterItem) => RasterItem['bounds'];
 }
 
-const modelNumbers: WrittenNumbers = { point: xy, width: number, raster: item => item.bounds };
-
 const writtenSubpath = (subpath: Subpath, written: WrittenNumbers): Subpath => ({
   start: written.point(subpath.start),
   segments: cubicSegments(subpath).map((segment): Segment =>
@@ -257,15 +255,14 @@ const writtenItem = (item: Item, written: WrittenNumbers): Item => {
   }
 };
 
-/** Returns the union of the visible layers' art in the numbers an output writes for it, or `undefined` when no visible object contributes bounds. */
-export const writtenArtBounds = (layers: ReadonlyArray<Layer>, written: WrittenNumbers): Bounds | undefined => {
+const visibleBounds = (layers: ReadonlyArray<Layer>, bound: (item: Item) => Bounds | undefined): Bounds | undefined => {
   let bounds: Bounds | undefined;
   for (const layer of layers) {
     if (layer.visible === false) {
       continue;
     }
     for (const item of layer.items) {
-      const next = itemBounds(writtenItem(item, written));
+      const next = bound(item);
       if (next !== undefined) {
         bounds = union(bounds, next);
       }
@@ -274,9 +271,13 @@ export const writtenArtBounds = (layers: ReadonlyArray<Layer>, written: WrittenN
   return bounds;
 };
 
-/** Returns the union of visible art in the numbers an output writes, the model's own by default, or the artboard when no visible object contributes bounds. */
-export const artBounds = (document: IllustratorDocument, written: WrittenNumbers = modelNumbers): Bounds =>
-  writtenArtBounds(document.layers, written) ?? { minX: 0, minY: 0, maxX: number(document.artboard.width), maxY: number(document.artboard.height) };
+/** Returns the union of the visible layers' art in the numbers an output writes for it, or `undefined` when no visible object contributes bounds. */
+export const writtenArtBounds = (layers: ReadonlyArray<Layer>, written: WrittenNumbers): Bounds | undefined =>
+  visibleBounds(layers, item => itemBounds(writtenItem(item, written)));
+
+/** Returns the union of visible art, or the artboard when no visible object contributes bounds. */
+export const artBounds = (document: IllustratorDocument): Bounds =>
+  visibleBounds(document.layers, itemBounds) ?? { minX: 0, minY: 0, maxX: number(document.artboard.width), maxY: number(document.artboard.height) };
 
 /**
  * Rounds a bound down or up to a whole number of units of `fractionDigits` decimal digits.

@@ -1,13 +1,12 @@
-import type { WrittenNumbers } from '../geometry/bounds.ts';
 import type { Artboard, Coordinate, IllustratorDocument, Item, Paint, PathGeometry, PathItem, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { ImageRegistry } from './imageRegistry.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfPage, PdfRect, Separation } from '@pdfwright/core';
 
-import { DEFAULT_FRACTION_DIGITS, UnsupportedFeatureError, add, cmyk, formatLength, negate, pt, rect } from '@pdfwright/core';
+import { UnsupportedFeatureError, add, cmyk, negate, pt, rect } from '@pdfwright/core';
 
-import { artBounds, roundOutward } from '../geometry/bounds.ts';
-import { writtenNumber } from '../geometry/writtenNumber.ts';
+import { artBounds } from '../geometry/bounds.ts';
+import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
@@ -21,26 +20,12 @@ interface PageResources {
 }
 
 const length = (value: Coordinate) => (typeof value === 'number' ? pt(value) : value);
+const number = coordinateNumber;
 
 const bleedSides = (artboard: Artboard) => {
   const bleed = artboard.bleed ?? 0;
   return typeof bleed === 'number' || 'numerator' in bleed ? { top: bleed, right: bleed, bottom: bleed, left: bleed } : bleed;
 };
-
-const written = (value: Coordinate, fractionDigits: number): number =>
-  typeof value === 'number' ? writtenNumber(value, fractionDigits) : Number(formatLength(value, fractionDigits));
-
-// The content operators write every number with the document's fraction digits, so the ArtBox is taken from the numbers a renderer strokes and fills.
-const pageNumbers = (fractionDigits: number): WrittenNumbers => ({
-  point: ([x, y]) => [written(x, fractionDigits), written(y, fractionDigits)],
-  width: width => written(width, fractionDigits),
-  raster: ({ bounds }) => ({
-    x: written(bounds.x, fractionDigits),
-    y: written(bounds.y, fractionDigits),
-    width: written(bounds.width, fractionDigits),
-    height: written(bounds.height, fractionDigits),
-  }),
-});
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -178,13 +163,8 @@ const drawItem = (content: ContentBuilder, item: Item, resources: PageResources)
   }
 };
 
-/** Draws visible paths and clipping groups into a PDF 1.7 CMYK page whose document writes reals with `fractionDigits` fractional digits. */
-export const drawPage = (
-  document: PdfDocument,
-  model: IllustratorDocument,
-  prepared?: PreparedDocument,
-  fractionDigits: number = DEFAULT_FRACTION_DIGITS,
-): PdfPage => {
+/** Draws visible paths and clipping groups into a PDF 1.7 CMYK page. */
+export const drawPage = (document: PdfDocument, model: IllustratorDocument, prepared?: PreparedDocument): PdfPage => {
   if (prepared === undefined) {
     validateDocument(model);
   }
@@ -194,15 +174,11 @@ export const drawPage = (
   const mediaWidth = add(add(length(left), width), length(right));
   const mediaHeight = add(add(length(bottom), height), length(top));
   const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
-  const art = artBounds(model, pageNumbers(fractionDigits));
-  // ISO 32000-1:2008, 14.11.2.1 expresses the ArtBox "in default user space units", so the art is moved by the bleed translation as the content stream's cm operator writes it.
-  const shiftX = written(left, fractionDigits);
-  const shiftY = written(bottom, fractionDigits);
-  // The edges are rounded away from the art and then limited to the media box as written, so the box written holds the bounds of the art the page draws within it.
-  const x0 = Math.max(0, roundOutward(shiftX + art.minX, fractionDigits, 'down'));
-  const y0 = Math.max(0, roundOutward(shiftY + art.minY, fractionDigits, 'down'));
-  const x1 = Math.min(written(mediaWidth, fractionDigits), roundOutward(shiftX + art.maxX, fractionDigits, 'up'));
-  const y1 = Math.min(written(mediaHeight, fractionDigits), roundOutward(shiftY + art.maxY, fractionDigits, 'up'));
+  const art = prepared?.bounds ?? artBounds(model);
+  const x0 = Math.max(0, number(left) + art.minX);
+  const y0 = Math.max(0, number(bottom) + art.minY);
+  const x1 = Math.min(number(mediaWidth), number(left) + art.maxX);
+  const y1 = Math.min(number(mediaHeight), number(bottom) + art.maxY);
   const options: PageOptions = {
     mediaBox,
     cropBox: mediaBox,

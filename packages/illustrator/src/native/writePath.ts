@@ -26,8 +26,7 @@ interface NativeGeometryOptions {
 }
 
 const number = coordinateNumber;
-/** Formats a point as the native copy stores it, with y moved by `yOffset` before rounding. */
-export const formatNativePoint = (point: Point, yOffset: number): readonly [string, string] => [
+const formatted = (point: Point, yOffset: number): readonly [string, string] => [
   formatNativeNumber(point[0]),
   yOffset === 0 ? formatNativeNumber(point[1]) : formatNativeNumber(number(point[1]) + yOffset),
 ];
@@ -37,8 +36,8 @@ const needsClosingLine = (subpath: Subpath, yOffset: number): boolean => {
   if (last === undefined) {
     return false;
   }
-  const [startX, startY] = formatNativePoint(subpath.start, yOffset);
-  const [lastX, lastY] = formatNativePoint(last, yOffset);
+  const [startX, startY] = formatted(subpath.start, yOffset);
+  const [lastX, lastY] = formatted(last, yOffset);
   return lastX !== startX || lastY !== startY;
 };
 
@@ -46,16 +45,16 @@ const anchorCount = (subpath: Subpath, yOffset: number): number => subpath.segme
 
 /** Writes a subpath's operators and repeats the first point when its segments do not close it. */
 const writeSubpath = (writer: NativeWriter, subpath: Subpath, yOffset: number): void => {
-  const [startX, startY] = formatNativePoint(subpath.start, yOffset);
+  const [startX, startY] = formatted(subpath.start, yOffset);
   writer.line(`${startX} ${startY} m`);
   for (const segment of cubicSegments(subpath)) {
-    const [x, y] = formatNativePoint(segment.to, yOffset);
+    const [x, y] = formatted(segment.to, yOffset);
     const smooth = segment.anchor === 'smooth';
     if (segment.kind === 'line') {
       writer.line(`${x} ${y} ${smooth ? 'l' : 'L'}`);
     } else {
-      const [x1, y1] = formatNativePoint(segment.control1, yOffset);
-      const [x2, y2] = formatNativePoint(segment.control2, yOffset);
+      const [x1, y1] = formatted(segment.control1, yOffset);
+      const [x2, y2] = formatted(segment.control2, yOffset);
       writer.line(`${x1} ${y1} ${x2} ${y2} ${x} ${y} ${smooth ? 'c' : 'C'}`);
     }
   }

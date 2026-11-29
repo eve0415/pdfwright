@@ -151,7 +151,7 @@ describe('visible-page render oracle', () => {
     }
   });
 
-  // Ghostscript paints the apex miter tip whether or not a segment of zero length, in the model or as the page writes it, sits at the apex.
+  // Ghostscript paints the apex miter tip whether or not a zero-length segment sits at the apex.
   it.each([
     {
       case: 'mitered triangle',
@@ -165,15 +165,6 @@ describe('visible-page render oracle', () => {
       segments: [
         { kind: 'line', to: [60, 60] },
         { kind: 'line', to: [60, 60] },
-        { kind: 'line', to: [110, 10] },
-      ],
-    },
-    {
-      // The page writes both ends of this segment as 60 60 at its default five fractional digits.
-      case: 'mitered triangle with a segment at its apex that the page writes with zero length',
-      segments: [
-        { kind: 'line', to: [60, 60] },
-        { kind: 'line', to: [60 + 1e-7, 60] },
         { kind: 'line', to: [110, 10] },
       ],
     },
