@@ -24,6 +24,7 @@ import { convertForms } from './convertForms.ts';
 import { convertOtherCarriers } from './convertOtherCarriers.ts';
 import { convertShadings } from './convertShadings.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
+import { scanPaint } from './paintScan.ts';
 
 const FULL = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } } as const;
 const PASS = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) } as const;
@@ -874,7 +875,30 @@ const glyphChainPdf = (depth: number, fan: number): LoadedDocument =>
     ],
   );
 
+const ALL_CODES = `<${Array.from({ length: 256 }, (_, code) => code.toString(16).padStart(2, '0')).join('')}>`;
+/** A Type 3 font without Resources whose Encoding names every code and whose glyphs are all procedure 600. */
+const ALL_CODES_FONT = `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/Encoding<</Differences[0 ${Array.from({ length: 256 }, (_, code) => `/g${String(code)}`).join(' ')}]>>/FirstChar 0/LastChar 255/Widths[${'1000 '.repeat(256)}]/CharProcs<<${Array.from({ length: 256 }, (_, code) => `/g${String(code)} 600 0 R`).join('')}>>>>`;
+const ALL_CODES_GLYPH = { number: 600, body: streamBody('', '1000 0 d0 0 0 1 1 re f') };
+/** Text that selects font F and shows every code `uses` times, each time after selecting the font again. */
+const showAllCodes = (uses: number): string => `BT ${`/F 12 Tf ${ALL_CODES} Tj `.repeat(uses)}ET`;
+
+/** `pages` pages that share resource dictionary 9 and paint form 8, whose text shows every code of font 5 `uses` times. */
+const allCodesPagesPdf = (pages: number, uses: number): LoadedDocument =>
+  pdf(
+    Array.from({ length: pages }, () => ({ page: '/Resources 9 0 R', content: '/Fm Do' })),
+    [
+      { number: 5, body: ALL_CODES_FONT },
+      ALL_CODES_GLYPH,
+      { number: 8, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, showAllCodes(uses)) },
+      { number: 9, body: '<</XObject<</Fm 8 0 R>>>>' },
+    ],
+  );
+
 describe('repeated work of the carrier scan', () => {
+  it('looks up the procedure that a code of a font names once however many text operators on however many pages show it', () => {
+    expect(getsOf('g7', () => scanPaint(allCodesPagesPdf(4, 8), PASS))).toBe(1);
+  });
+
   it('reads the innermost form of a chain that paints each form twice as often at depth 6 as at depth 3', () => {
     expect(getsOf('CS1', () => convertForms(formChain(6), PASS))).toBe(getsOf('CS1', () => convertForms(formChain(3), PASS)));
   });
