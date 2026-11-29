@@ -617,11 +617,14 @@ describe('shading patterns', () => {
   });
 
   // ISO 32000-1:2008, 9.4.3: a text-showing operator paints a glyph for each character code its string holds, so an empty string or a TJ array of only adjustments paints nothing.
-  it.each(['() Tj', '[-250 100] TJ', "() '"])('samples a shading by its sh intent when text that shows no characters, %s, selects a shading pattern of it', text => {
-    const outcome = byIntent(textThenShading(`/Pattern cs /SP scn ${text}`), shadingSample, 'perceptual', 'relativeColorimetric');
-    expect(outcome.document).toStrictEqual(outcome.intent);
-    expect(outcome.document).not.toStrictEqual(outcome.other);
-  });
+  it.each(['() Tj', '[-250 100] TJ', "() '"])(
+    'samples a shading by its sh intent when text that shows no characters, %s, selects a shading pattern of it',
+    text => {
+      const outcome = byIntent(textThenShading(`/Pattern cs /SP scn ${text}`), shadingSample, 'perceptual', 'relativeColorimetric');
+      expect(outcome.document).toStrictEqual(outcome.intent);
+      expect(outcome.document).not.toStrictEqual(outcome.other);
+    },
+  );
 
   it('refuses a shading that sh paints with one intent when text fills with a shading pattern of it under another after text in another colour', () => {
     const run = attempt(textThenShading('0 g (A) Tj /Pattern cs /SP scn (B) Tj'));
@@ -1858,6 +1861,21 @@ const imageFormPdf = (options: LoadOptions): LoadedDocument =>
     options,
   );
 
+const JPEG_FORM = `0.5 0.5 0.5 sc 0 0 1 1 re f q ${INLINE_JPEG} Q`;
+
+/** A page that paints form 8, unfiltered, which fills in the space it inherits and draws an 8 by 8 inline JPEG, in STATES fill spaces. */
+const jpegFormPdf = (options: LoadOptions): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: `/Resources<</XObject<</Fm 8 0 R>>/ColorSpace<<${Array.from({ length: STATES }, (_, index) => `/CS${String(index)}[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[${String(1 + index / 10)} 1.8 1.8]>>]`).join('')}>>>>`,
+        content: Array.from({ length: STATES }, (_, index) => `/CS${String(index)} cs /Fm Do`).join('\n'),
+      },
+    ],
+    [{ number: 8, body: streamBody(`${FORM}/Resources<<>>`, JPEG_FORM) }],
+    options,
+  );
+
 const REVISIT_PAGES = 40;
 const REVISIT_USES = 4;
 const LONG_FONT = `F${'f'.repeat(99)}`;
@@ -2043,6 +2061,17 @@ describe('the limit on repeated work of the carrier scan', () => {
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
+  });
+
+  it('charges each further start state of a form the samples of the inline JPEG it transcodes again', () => {
+    // Each further state costs reaching the form again, one step and its three reads (DefaultRGB, the free inline image names and the free overprint state names), a decode of the unfiltered form, its length twice, and decoding the JPEG again, three bytes for each of its 8 by 8 pixels.
+    const limit = (STATES - 1) * (1 + 3 + 2 * JPEG_FORM.length + 3 * 8 * 8);
+    const transcode = (maxDecodedBytes: number) => (): void => {
+      convertForms(jpegFormPdf({ maxDecodedBytes }), { ...PASS, compressedRgbImages: 'transcode' });
+    };
+    expect(transcode(limit)).not.toThrow();
+    expect(transcode(limit - 1)).toThrow(ResourceLimitError);
+    expect(transcode(limit - 1)).toThrow(REPEATED);
   });
 
   it('charges each page after the first the text operators of a form whose glyphs take the page resources one step and the length of the font name each', () => {
