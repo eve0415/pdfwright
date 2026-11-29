@@ -1893,9 +1893,15 @@ class PaintScan {
   /** The scope of page `index`'s resources, with the identity that the carrier listing and the shading plans give the page. */
   pageRoot(index: number, entry: PageEntry): PageRoot {
     const resources = this.document.page(index).resources();
-    // Pages that name or inherit one indirect Resources dictionary convert content in it alike, but the shading plans give each page its own copy of a direct shading, so shading intents are kept per page.
-    const named = inherited(this.internals.objects, entry, { key: RESOURCES })?.value;
-    const dictionary = named?.kind === 'reference' ? `ref ${referenceKey(named)}` : `page:${String(index)}`;
+    // Pages that name or inherit one indirect Resources dictionary, or inherit one direct dictionary from a node of the page tree (ISO 32000-1:2008, 7.7.3.4), convert content in it alike, but the shading plans give each page its own copy of a direct shading, so shading intents are kept per page.
+    const found = inherited(this.internals.objects, entry, { key: RESOURCES });
+    const named = found?.value;
+    let dictionary = `page:${String(index)}`;
+    if (named?.kind === 'reference') {
+      dictionary = `ref ${referenceKey(named)}`;
+    } else if (found?.from !== undefined) {
+      dictionary = `inherited ${referenceKey(found.from)}`;
+    }
     const id = this.mode === 'plan' ? dictionary : `page:${String(index)}`;
     return {
       index,
