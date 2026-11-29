@@ -1530,6 +1530,10 @@ class PaintScan {
       if (value?.kind !== 'reference') {
         return invalid('form XObject must be an indirect stream');
       }
+      // Content that nothing paints keeps naming the original of a form that painted content paints, which that content converts, so the form is not converted again in the scope of content that paints nothing.
+      if (invocation.fallback && this.painted.has(referenceKey(value))) {
+        continue;
+      }
       const ownScope = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(value));
       // A form whose Resources the form pass made from the scope it was planned in looks its names up there, as it did before.
       const inherits = ownScope === undefined || this.inherited.has(referenceKey(value));
