@@ -112,17 +112,6 @@ describe('colorants of colour spaces', () => {
     expect(summary(colorants(`[/DeviceN[/G]/DeviceRGB ${TINT} ${attributes}]`))).toStrictEqual(expected);
   });
 
-  it.each([
-    ['NChannel', ['R:process', 'Gold:spot:DeviceCMYK']],
-    ['DeviceN', ['R:spot:DeviceGray', 'Gold:spot:DeviceCMYK']],
-  ])(
-    'takes no alternate from the Colorants entry of a component of a DeviceN space with the Subtype %s, when an NChannel Process dictionary lists it',
-    (subtype, expected) => {
-      const attributes = `<</Subtype/${subtype}/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</R[/Separation/R/DeviceGray ${TINT}]/Gold[/Separation/Gold/DeviceCMYK ${TINT}]>>>>`;
-      expect(summary(colorants(`[/DeviceN[/R/Gold]/DeviceRGB ${TINT} ${attributes}]`))).toStrictEqual(expected);
-    },
-  );
-
   it('reads the base of an Indexed space and of a Pattern space', () => {
     const separation = `[/Separation/Gold/DeviceCMYK ${TINT}]`;
     expect([summary(colorants(`[/Indexed ${separation} 1 <00FF>]`)), summary(colorants(`[/Pattern ${separation}]`))]).toStrictEqual([

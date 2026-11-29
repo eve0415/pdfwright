@@ -31,9 +31,9 @@ export interface AlternateSummary {
 export interface SpaceColorant {
   readonly name: Uint8Array;
   readonly kind: ColorantKind;
-  /** False for a colorant the Colorants dictionary of a DeviceN space's attributes lists without it being a component of the space; in an NChannel space, the entry for a colorant the space's own Process dictionary names is ignored. */
+  /** False for a colorant the Colorants dictionary of a DeviceN space's attributes lists without it being a component of the space, except one an NChannel space's own Process dictionary names, which is not listed. */
   readonly component: boolean;
-  /** The alternate of the Separation space that defines the colorant alone: the space itself, or its entry in the Colorants dictionary of a DeviceN space's attributes, whatever their Subtype, except an entry an NChannel space's own Process dictionary names, which is ignored. */
+  /** The alternate of the Separation space that defines the colorant alone: the space itself, or its entry in the Colorants dictionary of a DeviceN space's attributes, whatever their Subtype. */
   readonly alternate: AlternateSummary | undefined;
 }
 
@@ -219,11 +219,9 @@ class Reader {
       } else if (PROCESS_NAMES.has(text) || process.has(text)) {
         kind = 'process';
       }
-      // 8.6.6.5: a definition of a process colorant in the colorants dictionary "shall be ignored if the colorant is also present in the process dictionary".
-      const alternate = process.has(text) ? undefined : this.colorantAlternate(colorants, name.bytes);
-      this.colorants.push({ name: name.bytes, kind, component: true, alternate });
+      this.colorants.push({ name: name.bytes, kind, component: true, alternate: this.colorantAlternate(colorants, name.bytes) });
     }
-    // Table 71, Colorants: "This dictionary may also include additional colorants not used by this colour space"; an entry the Process dictionary lists is ignored as above.
+    // Table 71, Colorants: "This dictionary may also include additional colorants not used by this colour space"; 8.6.6.5: a definition of a process colorant in the colorants dictionary "shall be ignored if the colorant is also present in the process dictionary".
     for (const [key, value] of colorants?.entries() ?? []) {
       const text = latin1(key);
       if (listed.has(text) || process.has(text)) {
