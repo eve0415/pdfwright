@@ -713,6 +713,38 @@ const inheritedPagesPdf = (): LoadedDocument =>
 const pageShadings = (document: LoadedDocument): ReadonlyArray<ReadonlyArray<number>> =>
   [20, 22].map(page => functionValue(document, at(document, page, ['Resources', 'Shading', 'Sh1'])));
 
+/** A page that paints form 8 in the default state through `painter`, which looks the name Fm up in the page's resources, and then after `/Perceptual ri` itself: a glyph of font 5, which has no Resources, or form 7, which has none either. */
+const borrowedNamePdf = (painter: 'glyph' | 'form') => (): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: '/Resources<</Font<</F 5 0 R>>/XObject<</G 7 0 R/Fm 8 0 R>>>>',
+        content: `${painter === 'glyph' ? 'BT /F 12 Tf (A) Tj ET' : '/G Do'} /Perceptual ri /Fm Do`,
+      },
+    ],
+    [
+      { number: 5, body: type3('/A 6 0 R') },
+      { number: 6, body: streamBody('', '1000 0 d0 /Fm Do') },
+      { number: 7, body: streamBody(FORM, '/Fm Do') },
+      { number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+    ],
+  );
+
+describe('names that content without Resources of its own looks up in its painter’s resources', () => {
+  it.each(['glyph', 'form'] as const)(
+    'keeps the form that a %s without Resources names in the page resources and gives the page its copy under another name',
+    painter => {
+      const document = borrowedNamePdf(painter)();
+      convertToCmyk(document, FULL);
+      const [, renamed] = /\/Perceptual ri \/(\S+) Do/u.exec(pageText(document, 0)) ?? [];
+      expect([
+        streamText(document, at(document, 20, ['Resources', 'XObject', 'Fm'])),
+        renamed === undefined ? 'no Do' : streamText(document, at(document, 20, ['Resources', 'XObject', renamed])),
+      ]).toStrictEqual([onPage('', '', RED), onPage('', '/Perceptual ri', RED)]);
+    },
+  );
+});
+
 describe('direct shadings that carriers reached from several holders paint', () => {
   it('samples the shading of a direct Type 3 font in a resource dictionary that two forms share for both forms', () => {
     // Each holder of a shared resource dictionary gets its own copy of a directly stored font, so each copy's shading takes the intent of the text that shows it.
