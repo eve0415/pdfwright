@@ -61,7 +61,7 @@ const formHashes = (pages: number): number => {
 };
 
 /** The steps the plan scan of `sharedFormPdf(pages, length, pad)` charges, and how many times it hashes data as long as form 7's content, which only that content is. */
-const formScan = (pages: number, length: number, pad: number): { readonly steps: number; readonly digests: number } => {
+const formScan = (pages: number, length: number, pad: number) => {
   const document = sharedFormPdf(pages, length, pad);
   vi.mocked(md5).mockClear();
   const budget = new WorkBudget(Number.MAX_SAFE_INTEGER);
