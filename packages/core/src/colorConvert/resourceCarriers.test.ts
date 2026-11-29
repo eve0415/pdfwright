@@ -1004,6 +1004,38 @@ const sharedPageResources = [
   },
 ];
 
+/** How often walking the first `pages` of LARGE_FONT_PAGES pages, each with a resource dictionary of its own that names Font category 200, which holds more fonts than the parsed object cache keeps, reads that category. */
+const LARGE_FONT_PAGES = 4;
+const largeCategoryReads = (pages: number): number => {
+  const document = pagesPdf(
+    Array.from({ length: LARGE_FONT_PAGES }, (_, index) => ({
+      page: `/Resources<</Font 200 0 R/Properties<</X${String(index)} 1>>>>`,
+      content: '0 0 1 1 re f',
+    })),
+    [
+      { number: 200, body: `<<${Array.from({ length: 2000 }, (_, index) => `/F${String(index)} 300 0 R`).join('')}>>` },
+      { number: 300, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ],
+    { parsedObjectCacheBytes: 1024 },
+  );
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('document internals are missing');
+  }
+  const seen = carrierSeen();
+  const resolve = vi.spyOn(internals.objects, 'resolve');
+  for (let index = 0; index < pages; index++) {
+    walkPage(document, index, seen);
+  }
+  return resolve.mock.calls.filter(([number]) => number === 200).length;
+};
+
+describe('pages that share an indirect Font category', () => {
+  it('reads a Font category too large for the parsed object cache as often for four pages as for one', () => {
+    expect(largeCategoryReads(LARGE_FONT_PAGES)).toBe(largeCategoryReads(1));
+  });
+});
+
 describe('pages that share an indirect Resources dictionary', () => {
   it.each(sharedPageResources)('takes no steps for the entries a later page shares with an earlier one when $shape', ({ document }) => {
     const shared = document();
