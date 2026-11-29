@@ -693,6 +693,18 @@ const twoPageInheritingPdf = (painter: 'a form' | 'a pattern' | 'an appearance')
     ],
   );
 
+/** A page that paints form 9, which has no Resources and paints Sh after a Perceptual ri operator, and paints shading 8 as Sh2; pattern 10, which nothing paints, names form 9 in resources whose Sh is shading 8. */
+const unpaintedShadingFormPdf = (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</XObject<</G 9 0 R>>/Shading<</Sh 7 0 R/Sh2 8 0 R>>/Pattern<</P 10 0 R>>>>', content: '/G Do /Sh2 sh' }],
+    [
+      { number: 7, body: SHADING },
+      { number: 8, body: SHADING },
+      { number: 9, body: streamBody(FORM, '/Perceptual ri /Sh sh') },
+      { number: 10, body: streamBody(`${PATTERN}/Resources<</XObject<</G 9 0 R>>/Shading<</Sh 8 0 R>>>>`, '/G Do') },
+    ],
+  );
+
 // ISO 32000-1:2008, 7.8.3: the resources that forms without Resources of their own reference "shall be inherited from the resource dictionary of the page on which they are used", whatever content paints them.
 describe('forms without Resources painted by content with Resources of its own', () => {
   it('gives each page that paints a form with Resources the conversion of the form without Resources it paints that the page’s colour space gives', () => {
@@ -757,17 +769,12 @@ describe('forms without Resources painted by content with Resources of its own',
 
   // Form 9 paints the page's Sh, shading 7, perceptually; in the resources of pattern 10, which nothing paints, its Sh would be shading 8, which the page paints relatively, but the page paints form 9, so content that nothing paints does not paint it again.
   it('samples a shading by the intent the page paints it with when a form the page paints would paint it under another in the resources of a pattern that nothing paints', () => {
-    const build = (): LoadedDocument =>
-      pdf(
-        [{ page: '/Resources<</XObject<</G 9 0 R>>/Shading<</Sh 7 0 R/Sh2 8 0 R>>/Pattern<</P 10 0 R>>>>', content: '/G Do /Sh2 sh' }],
-        [
-          { number: 7, body: SHADING },
-          { number: 8, body: SHADING },
-          { number: 9, body: streamBody(FORM, '/Perceptual ri /Sh sh') },
-          { number: 10, body: streamBody(`${PATTERN}/Resources<</XObject<</G 9 0 R>>/Shading<</Sh 8 0 R>>>>`, '/G Do') },
-        ],
-      );
-    const outcome = byIntent(build, document => functionValue(document, document.get(pdfReference(8, 0))), 'relativeColorimetric', 'perceptual');
+    const outcome = byIntent(
+      unpaintedShadingFormPdf,
+      document => functionValue(document, document.get(pdfReference(8, 0))),
+      'relativeColorimetric',
+      'perceptual',
+    );
     expect(outcome.document).toStrictEqual(outcome.intent);
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
