@@ -664,8 +664,55 @@ const nestedInheritingPdf =
 
 const GAMMA_ONE = '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]';
 
+/** The object that the first Do operator of `text` names in the resources of `holder`. */
+const throughDo = (document: LoadedDocument, holder: PdfObject | undefined, text: string): PdfObject | undefined => {
+  const name = /\/(\S+) Do/u.exec(text)?.[1] ?? '';
+  const resources = deref(document, entriesOf(holder)?.get(pdfName('Resources').bytes));
+  return deref(document, entriesOf(deref(document, entriesOf(resources)?.get(pdfName('XObject').bytes)))?.get(pdfName(name).bytes));
+};
+
+/** What page `index` paints, after the mark, through the form its content paints and the form that form paints. */
+const pageThroughForms = (document: LoadedDocument, index: number): string => {
+  const outer = throughDo(document, document.get(pdfReference(20 + 2 * index, 0)), pageText(document, index));
+  return afterMark(streamText(document, throughDo(document, outer, streamText(document, outer))));
+};
+
+/** Two pages whose resources name `CALRGB` and `GAMMA_ONE` as CS1 and paint `painter`, which has Resources of its own that name form 7, without Resources, as In, and paints it; form 7 converts CS1_PAINT. */
+const twoPageInheritingPdf = (painter: 'a form' | 'a pattern' | 'an appearance') => (): LoadedDocument =>
+  pdf(
+    [CALRGB, GAMMA_ONE].map(space => ({
+      page: `/Resources<</ColorSpace<</CS1 ${space}>>${painter === 'a pattern' ? '/Pattern<</P 9 0 R>>' : '/XObject<</G 8 0 R>>'}>>${painter === 'an appearance' ? '/Annots[13 0 R]' : ''}`,
+      content: { 'a form': '/G Do', 'a pattern': '/Pattern cs /P scn 0 0 5 5 re f', 'an appearance': '0 0 1 1 re f' }[painter],
+    })),
+    [
+      { number: 7, body: streamBody(FORM, `%mark\n${CS1_PAINT}`) },
+      { number: 8, body: streamBody(`${FORM}/Resources<</XObject<</In 7 0 R>>>>`, '/In Do') },
+      { number: 9, body: streamBody(`${PATTERN}/Resources<</XObject<</In 7 0 R>>>>`, '/In Do') },
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(`${FORM}/Resources<</XObject<</In 7 0 R>>>>`, '/In Do') },
+    ],
+  );
+
 // ISO 32000-1:2008, 7.8.3: the resources that forms without Resources of their own reference "shall be inherited from the resource dictionary of the page on which they are used", whatever content paints them.
 describe('forms without Resources painted by content with Resources of its own', () => {
+  it('gives each page that paints a form with Resources the conversion of the form without Resources it paints that the page’s colour space gives', () => {
+    const document = twoPageInheritingPdf('a form')();
+    convertToCmyk(document, FULL);
+    expect([pageThroughForms(document, 0), pageThroughForms(document, 1)]).toStrictEqual([
+      onPage(`/ColorSpace<</CS1 ${CALRGB}>>`, '', CS1_PAINT),
+      onPage(`/ColorSpace<</CS1 ${GAMMA_ONE}>>`, '', CS1_PAINT),
+    ]);
+  });
+
+  it.each(['a pattern', 'an appearance'] as const)(
+    'refuses %s with Resources that pages whose colour spaces differ paint when the form without Resources it paints converts differently on each',
+    painter => {
+      const run = attempt(twoPageInheritingPdf(painter));
+      expect(run.convert).toThrow(expect.objectContaining(SHARED));
+      expect(run.unchanged()).toBe(true);
+    },
+  );
+
   it('converts a form without Resources that a form with Resources paints with the colour space of the page, not of the form that paints it', () => {
     const document = nestedInheritingPdf(`/ColorSpace<</CS1 ${CALRGB}>>`, `/ColorSpace<</CS1 ${GAMMA_ONE}>>`, CS1_PAINT)();
     convertToCmyk(document, FULL);
