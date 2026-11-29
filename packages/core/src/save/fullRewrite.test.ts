@@ -8,6 +8,7 @@ import { describe, expect, inject, it } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { rect } from '../document/rect.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pt } from '../length/length.ts';
@@ -180,7 +181,7 @@ describe('full rewrite', () => {
 
   it('refuses a cross-reference stream that would hold more entries for unused numbers than the limit allows', () => {
     const start = performance.now();
-    expect(() => loadDocument(highStream(2_147_483_647)).save({ mode: 'full' })).toThrow(ResourceLimitError);
+    expect(() => loadDocument(highStream(2_147_483_646)).save({ mode: 'full' })).toThrow(ResourceLimitError);
     expect(performance.now() - start).toBeLessThan(1000);
     // highStream(1000) uses the numbers 0 to 4 and 1000, and the rewrite numbers its cross-reference stream 1001, so 995 numbers are unused.
     const overLimit = (): void => {
@@ -190,6 +191,18 @@ describe('full rewrite', () => {
     expect(overLimit).toThrow(/ 995 entries .*maxGeneratedXrefEntries \(994\)/u);
     const raised = loadDocument(highStream(1000)).save({ mode: 'full', maxGeneratedXrefEntries: 995 });
     expect(loadDocument(raised.chunks).get(pdfReference(1000, 0))).toStrictEqual({ kind: 'string', bytes: latin1Bytes('high'), encoding: 'literal' });
+  });
+
+  // The rewrite numbers its cross-reference stream one above the highest number it writes, so a file that uses object 2147483647 would need object 2147483648; the source's own cross-reference streams are left out and take no number.
+  it('refuses a cross-reference stream numbered above 2147483647 and rewrites a file whose own cross-reference stream has that number', () => {
+    const high = (): void => {
+      loadDocument(highStream(2_147_483_647)).save({ mode: 'full' });
+    };
+    expect(high).toThrow(InvalidArgumentError);
+    expect(high).toThrow(expect.objectContaining({ reason: 'object-number-limit' }));
+    const own = buildPdf([{ xref: 'stream', objects: [catalog, pages, page, content], trailer: '/Root 1 0 R', xrefStreamNumber: 2_147_483_647 }]);
+    const reloaded = loadDocument(loadDocument(own.bytes).save({ mode: 'full' }).toBytes());
+    expect([reloaded.structure.status, reloaded.warnings, reloaded.structure.trailer.get(pdfName('Size').bytes)]).toStrictEqual(['intact', [], pdfInteger(6)]);
   });
 
   it.runIf(inject('runtime') === 'node')(
