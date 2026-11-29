@@ -1261,6 +1261,29 @@ describe('pdfx page preparation', () => {
     },
   );
 
+  it('reads a normal appearance subdictionary reference to another generation as the loader does after selecting a state of it', () => {
+    const states = (options: LoadOptions) =>
+      single(
+        '<<>>',
+        streamBody('', ''),
+        [
+          { number: 20, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/AS/Off/AP<</N 9 0 R>>>>' },
+          { number: 21, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/AS/On/AP<</N 9 1 R>>>>' },
+          { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>', '/GS gs 0 0 10 10 re f') },
+          { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
+          { number: 8, body: '<</ca 0.5>>' },
+          { number: 9, body: '<</On 6 0 R/Off 7 0 R>>' },
+        ],
+        '/Annots[20 0 R 21 0 R]',
+        options,
+      );
+    const document = states({});
+    const prepare = () => preparePdfX4Pages(document);
+    expect(prepare).toThrow(GenerationMismatchError);
+    expect(prepare).toThrow(/reference 9 1 R/u);
+    expect(addedGroups(states({ generationMismatch: 'null' }))).toStrictEqual([]);
+  });
+
   it('reads a state of a shared normal appearance subdictionary once, however many annotations select it', () => {
     // The Off state is a direct subdictionary whose entries are the integers 101 to 103, each looked up once each time it is read.
     const reads = [1, 10, 200].map(count => {
