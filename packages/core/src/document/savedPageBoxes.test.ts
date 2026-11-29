@@ -85,6 +85,20 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
     expect(() => document.save({ mode })).toThrow(ParseError);
   });
 
+  // Saving checks only the boxes a page still has, so a removal after the delete is not refused.
+  it('saves a TrimBox removal after a delete of the only MediaBox object, leaving the page with neither box', () => {
+    const document = loadPage('indirect', '/TrimBox[1 1 50 50]');
+    document.delete(pdfReference(4, 0));
+    document.page(0).setBox('TrimBox', undefined);
+    const reloaded = loadDocument(document.save({ mode }).chunks);
+    const page = reloaded.get(reloaded.page(0).reference);
+    expect(page.kind === 'dictionary' ? [page.entries.has(pdfName('TrimBox').bytes), reloaded.get(pdfReference(4, 0))] : page).toStrictEqual([
+      false,
+      { kind: 'null' },
+    ]);
+    expect(() => reloaded.page(0).boxes()).toThrow(ParseError);
+  });
+
   // ISO 32000-1:2008, 7.3.7: an entry whose value is null "shall be treated the same as if the entry does not exist", so the page inherits its ancestor's MediaBox (7.7.3.4).
   it('checks and saves against the inherited MediaBox once the indirect MediaBox object is deleted', () => {
     const kept = loadPage('indirect over inherited');
