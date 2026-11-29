@@ -275,6 +275,26 @@ describe('NumBlock', () => {
     expect(calls).toHaveLength(0);
   });
 
+  // The page's PieceInfo entry names object 7, whose value names object 8, the dictionary, which holds Illustrator and Private directly.
+  const chained = (privateEntries: string): Uint8Array =>
+    illustratorShapedPdf({
+      streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(rawZstandardFrame(content, 0x60)) }],
+      pieceInfo: '7 0 R',
+      update: [
+        { number: 7, body: '8 0 R' },
+        { number: 8, body: `<< /Illustrator << /LastModified(${SHAPED_DATE})/Private << ${privateEntries} >> >> >>` },
+      ],
+    });
+  it('reads a PieceInfo dictionary reached through a reference to a reference', () => {
+    expect(readIllustratorContainer(chained('/AIPDFPrivateData1 10 0 R /NumBlock 1'), decompress).native).toStrictEqual(content);
+  });
+
+  it('refuses a block key repeated in a Private dictionary held directly by a PieceInfo dictionary reached through two references', () => {
+    const pdf = chained('/AIPDFPrivateData1 10 0 R /AIPDFPrivateData1 10 0 R /NumBlock 1');
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(/NumBlock/u);
+  });
+
   it('reads counted blocks when a block key is repeated in another object', () => {
     const pdf = illustratorShapedPdf({
       streams: blockStreams(['1', '2', '3']),
