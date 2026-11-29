@@ -112,7 +112,7 @@ interface Movable {
 const within = (inner: ReadProperty | ReadDescription, outer: ReadDescription): boolean =>
   outer.textSpan.start <= inner.textSpan.start && inner.textSpan.end <= outer.textSpan.end;
 
-// A kept property that holds the resolved value, occurs once, and has the form the new rdf:Description writes, such as a single x-default item of a language alternative, can be written there instead.
+// A kept property that holds the resolved value, occurs once, has the form the new rdf:Description writes, such as a single x-default item of a language alternative, and holds no XML its value leaves out, such as an xml:id or a comment, can be written there instead.
 // XMP Part 1 7.4 has every top-level rdf:Description name the same subject and recommends reading an empty rdf:about as that subject, so a property moves only from a description whose rdf:about is empty or names the subject the new one takes.
 const movableProperties = (packet: ReadPacket, values: ManagedValues, keys: ReadonlySet<MappedKey>): Array<Movable> =>
   MAPPED_ROWS.flatMap(row => {
@@ -122,7 +122,7 @@ const movableProperties = (packet: ReadPacket, values: ManagedValues, keys: Read
     const occurrences = packet.properties.filter(property => property.namespace === row.namespace && property.localName === row.name);
     const [property] = occurrences;
     const about = packet.descriptions.find(description => property !== undefined && within(property, description))?.about;
-    if (property === undefined || occurrences.length !== 1 || (about !== '' && about !== packet.subject)) {
+    if (property === undefined || occurrences.length !== 1 || !property.plain || (about !== '' && about !== packet.subject)) {
       return [];
     }
     const { value } = property;
