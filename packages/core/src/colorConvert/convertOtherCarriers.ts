@@ -3,7 +3,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
-import type { PaintPlan, PlannedCarrier, ScopeOwner } from './paintScan.ts';
+import type { PaintPlan, PlannedCarrier } from './paintScan.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 import type { SpaceCache } from './sourceSpace.ts';
 
@@ -105,27 +105,48 @@ const remembered = <T>(memo: Map<string, T>, key: string | undefined, find: () =
   return found;
 };
 
-/** The resource dictionary that `owner` holds as earlier passes left it, or undefined when the plan cannot name it again. */
-const currentResources = (scan: Scan, owner: ScopeOwner): PdfDictionaryEntries | undefined => {
-  if (owner.kind === 'page') {
-    return scan.document.page(owner.index).resources();
+/** Plans a glyph, or a pattern or appearance without Resources of its own, from the conversion the paint plan made: no pass renames its content, and the Indexed and spot passes leave the operands its conversion reads as they are. */
+const planOutput = (scan: Scan, carrier: PlannedCarrier, stream: PdfStream = carrier.stream): void => {
+  const { output } = carrier;
+  if (!output.changed) {
+    return;
   }
-  if (owner.kind === 'none') {
-    return undefined;
+  if (output.overprintAdjustments > 0 || output.newInlineImages.length > 0) {
+    throw new ValidationError(
+      `a ${carrier.kind} without Resources whose conversion adds resources needs the form pass of the same plan to give it Resources first`,
+    );
   }
-  const resources = scan.internals.objects.deref(dictionaryOf(scan.document.get(owner.reference))?.get(RESOURCES));
-  return resources?.kind === 'dictionary' ? resources.entries : undefined;
+  if (output.bytes.length > scan.internals.maxDecodedBytes) {
+    throw new ResourceLimitError(`converted ${carrier.kind} exceeds maxDecodedBytes`);
+  }
+  scan.streams.push({
+    reference: carrier.reference,
+    stream,
+    data: deflateZlib(output.bytes),
+    resources: carrier.resources,
+    names: output.overprintNames,
+    overprintAdjustments: 0,
+    inlineImages: [],
+    kind: carrier.kind,
+  });
 };
 
-/** Plans a pattern or appearance with the start state the paint plan gives it, from its content and Resources as earlier passes left them: the form pass renames its Do operators and can give it Resources of its own, and the Indexed and spot passes replace its Resources or those of the page or carrier it takes its names from. */
-const planCurrent = (scan: Scan, carrier: PlannedCarrier, cache: SpaceCache): void => {
+/**
+ * Plans a pattern or appearance with the start state the paint plan gives it, from its content and Resources as earlier passes left them: the form pass renames its Do operators and gives it Resources of its own when it renames them or when its conversion adds overprint states or image XObjects, and the Indexed and spot passes replace its Resources.
+ * A carrier that still has no Resources of its own takes the conversion the plan made, because no earlier pass changes its content or what its operators convert to; when the plan was made for this pass alone, the resources it was made in are still those its names resolve in.
+ */
+const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceCache; current: boolean }): void => {
   const stream = scan.document.get(carrier.reference);
   if (stream.kind !== 'stream') {
     throw new ValidationError(`${carrier.kind} is not a stream`, 'color-space');
   }
   const value = stream.dictionary.get(RESOURCES);
   const own = scan.internals.objects.deref(value);
-  const resources = own?.kind === 'dictionary' ? own.entries : (currentResources(scan, carrier.owner) ?? carrier.resources);
+  if (own?.kind !== 'dictionary' && !place.current) {
+    planOutput(scan, carrier, stream);
+    return;
+  }
+  const resources = own?.kind === 'dictionary' ? own.entries : carrier.resources;
   // Carriers that share a resource dictionary search its categories for free names once.
   const named = own?.kind === 'dictionary' ? value : undefined;
   const bytes = decodedData(scan.internals, stream);
@@ -144,7 +165,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, cache: SpaceCache): vo
     initialState: carrier.start,
     overprintNames: names,
     inlineNames: start => images().free(start),
-    cache,
+    cache: place.cache,
   });
   if (rewritten.bytes.length > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError(`converted ${carrier.kind} exceeds maxDecodedBytes`);
@@ -161,27 +182,6 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, cache: SpaceCache): vo
     overprintAdjustments: rewritten.overprintAdjustments,
     inlineImages: rewritten.newInlineImages,
     kind: carrier.kind,
-  });
-};
-
-/** Plans a glyph from the conversion the paint plan made: no pass renames a glyph's content, and the Indexed and spot passes leave the operands its conversion reads as they are. */
-const planGlyph = (scan: Scan, carrier: PlannedCarrier): void => {
-  const { output } = carrier;
-  if (!output.changed) {
-    return;
-  }
-  if (output.bytes.length > scan.internals.maxDecodedBytes) {
-    throw new ResourceLimitError('converted glyph exceeds maxDecodedBytes');
-  }
-  scan.streams.push({
-    reference: carrier.reference,
-    stream: carrier.stream,
-    data: deflateZlib(output.bytes),
-    resources: carrier.resources,
-    names: output.overprintNames,
-    overprintAdjustments: 0,
-    inlineImages: [],
-    kind: 'glyph',
   });
 };
 
@@ -293,7 +293,7 @@ const apply = (scan: Scan): OtherCarrierReport => {
 /**
  * Converts colours in annotation arrays, and in the appearance streams, coloured tiling patterns and d0 Type 3 glyphs that `scanPaint` plans, each in the graphics state it starts in where content paints it, or in the default state when nothing paints it.
  * Plans every conversion before writing anything, and throws the plan's refusals: UnsupportedFeatureError when painted content converts one carrier in more than one way, or would give a carrier without Resources of its own Resources that do not serve every resource dictionary that paints it, and ValidationError `overprint-mode-change` or `color-operator` when a converted glyph would need an overprint state or an image XObject.
- * A carrier without Resources of its own is converted with the resources of the page or carrier it takes its names from as the earlier passes left them.
+ * A carrier without Resources of its own after the form pass is written as the plan converted it; one whose conversion adds overprint states or image XObjects throws ValidationError unless the plan was made by this call, because the form pass of the same plan gives such a carrier Resources of its own.
  */
 export const convertOtherCarriers = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): OtherCarrierReport => {
   checkConversionRefusals(document, options.outputProfile);
@@ -305,9 +305,9 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
   const scan: Scan = { document, internals, options, streams: [], annotations: [], overprintNames: new Map(), imageNames: new Map() };
   for (const carrier of painted.carriers) {
     if (carrier.kind === 'glyph') {
-      planGlyph(scan, carrier);
+      planOutput(scan, carrier);
     } else {
-      planCurrent(scan, carrier, painted.cache);
+      planCurrent(scan, carrier, { cache: painted.cache, current: plan === undefined });
     }
   }
   for (let page = 0; page < document.pageCount; page++) {

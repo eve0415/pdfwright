@@ -65,6 +65,8 @@ interface PageScope extends Scope {
 interface CarrierScope extends Scope {
   readonly reference: PdfReference;
   readonly stream: PdfStream;
+  /** It has no Resources of its own and its conversion adds overprint states or image XObjects, which the carrier pass installs in Resources that this pass gives it. */
+  readonly copiesResources: boolean;
 }
 
 interface FormPlan extends Scope {
@@ -207,14 +209,17 @@ class FormWriter {
       this.pages.push(scope);
     }
     // A glyph names only the original of a form, which the plan keeps for it, so only patterns and appearances name copies.
+    // A pattern or appearance without Resources whose conversion adds overprint states or image XObjects is given a copy of the resources it converts in, here, before the Indexed and spot passes, so that they convert that copy as its own and the carrier pass installs what it adds there.
     for (const carrier of plan.carriers) {
-      if (carrier.kind === 'glyph' || carrier.dos.length === 0) {
+      const copiesResources = !carrier.ownResources && (carrier.output.overprintAdjustments > 0 || carrier.output.newInlineImages.length > 0);
+      if (carrier.kind === 'glyph' || (carrier.dos.length === 0 && !copiesResources)) {
         continue;
       }
       const scope: CarrierScope = {
         ...newScope(carrier, () => this.decoded(carrier.stream), plan),
         reference: carrier.reference,
         stream: carrier.stream,
+        copiesResources,
       };
       for (const { use, form } of carrier.dos) {
         assign(internals, scope, use, planOf(form));
@@ -366,7 +371,7 @@ class FormWriter {
   }
 
   private writeCarrier(scope: CarrierScope, renamed: Uint8Array | undefined): Array<PdfReference> {
-    const resources = this.mappedResources(scope);
+    const resources = this.mappedResources(scope) ?? (scope.copiesResources ? new PdfDictionaryEntries(scope.resources.entries()) : undefined);
     if (resources === undefined && renamed === undefined) {
       return [];
     }
@@ -431,7 +436,7 @@ class FormWriter {
       }
     }
     deleteDiscarded(this.document, this.internals, discarded);
-    if (this.plans.length > 0) {
+    if (this.plans.length > 0 || this.carriers.some(carrier => carrier.copiesResources)) {
       this.internals.objects.requireFullRewrite('color-conversion');
     }
     return { forms: this.plans.length, clones: this.plans.filter(plan => plan.clone).length };
