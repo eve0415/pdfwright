@@ -632,6 +632,9 @@ class PaintScan {
   private readonly glyphs = new Map<number, Array<PdfReference | null>>();
   private readonly shownGlyphs = new Map<string, ReadonlyArray<PdfReference>>();
   private readonly walked = new Set<PdfObject>();
+  /** The Type 3 fonts whose glyphs have been given fallback roots: indirect ones by `referenceKey`, direct ones by their dictionary. */
+  private readonly walkedFonts = new Set<string>();
+  private readonly walkedDirectFonts = new WeakSet<PdfDictionaryEntries>();
   private readonly outputs = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
   private readonly fallbackScopes = new WeakMap<PdfDictionaryEntries, string>();
   private readonly overprintNames = new Map<string, OverprintSearch>();
@@ -1869,10 +1872,28 @@ class PaintScan {
       }
       // A glyph that nothing shows paints nothing, so it keeps the conversion it had before shown glyphs were followed: with its font's Resources, or the resource dictionary that names a font without them.
       const own = this.dictionary(entries.get(RESOURCES));
-      const glyphScope = own === undefined ? scope : this.fallbackScope(own);
-      for (const [, glyph] of this.dictionary(entries.get(CHAR_PROCS))?.entries() ?? []) {
-        this.fallbackGlyph(glyph, { scope: glyphScope, ownResources: own !== undefined, page });
+      this.fallbackFont(entries, value, { scope: own === undefined ? scope : this.fallbackScope(own), ownResources: own !== undefined, page });
+    }
+  }
+
+  /**
+   * Visits from their own start the glyphs of Type 3 font `entries`, which `value` names, that no earlier root reached, going through its CharProcs once for the scan.
+   * The first walk gives every glyph of the font a root, or finds it painted, so a later walk from another resource dictionary would visit nothing.
+   */
+  fallbackFont(entries: PdfDictionaryEntries, value: PdfDirectObject | undefined, place: { scope: Scope; ownResources: boolean; page: PageRoot }): void {
+    if (value?.kind === 'reference') {
+      const key = referenceKey(value);
+      if (this.walkedFonts.has(key)) {
+        return;
       }
+      this.walkedFonts.add(key);
+    } else if (this.walkedDirectFonts.has(entries)) {
+      return;
+    } else {
+      this.walkedDirectFonts.add(entries);
+    }
+    for (const [, glyph] of this.dictionary(entries.get(CHAR_PROCS))?.entries() ?? []) {
+      this.fallbackGlyph(glyph, place);
     }
   }
 }
@@ -1956,8 +1977,9 @@ export const scanShadingIntents = (document: LoadedDocument, options: RewriteCol
         ) {
           scan.visitFallback({ kind: 'pattern', reference: owner.reference, stream: object, scope, ownResources: true, page: root });
         } else if (carrier.role === 'type3') {
-          for (const [, glyph] of entriesOf(scan.lookUp(entriesOf(object)?.get(CHAR_PROCS)))?.entries() ?? []) {
-            scan.fallbackGlyph(glyph, { scope, ownResources: true, page: root });
+          const entries = entriesOf(object);
+          if (entries !== undefined) {
+            scan.fallbackFont(entries, owner.kind === 'object' ? owner.reference : undefined, { scope, ownResources: true, page: root });
           }
         }
       }
