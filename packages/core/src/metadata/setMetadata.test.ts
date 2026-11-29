@@ -655,6 +655,25 @@ describe('setting document metadata', () => {
     expect([edited(2), edited(3)]).toStrictEqual([once, once]);
   });
 
+  // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an Info Producer stored as the bytes 239, 187, 191 and P reads ï»¿P, which here replaces the packet's P; in a PDF 2.0 file the two agree and nothing is reconciled.
+  it.each([
+    ['a PDF 1.7 file', '', [{ key: 'Producer', discarded: 'P', from: 'info' }], 'ï»¿P'],
+    ['a catalog Version 2.0', '/Version/2.0', [], 'P'],
+  ])('compares an Info value stored as UTF-8 that the input leaves out with the packet as %s holds it', (_name, version, reconciled, producer) => {
+    const body = packet('<pdf:Producer>P</pdf:Producer><xmp:MetadataDate>2024-01-01T00:00:00Z</xmp:MetadataDate>');
+    const document = load(
+      `/Metadata 4 0 R${version}`,
+      [
+        { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', body) },
+        { number: 5, body: '<</Producer<EFBBBF50>>>' },
+      ],
+      `${ID}/Info 5 0 R`,
+    );
+    const change = setMetadata(document, { modificationDate: MODIFIED });
+    const reloaded = saved(document);
+    expect([change.reconciled, infoText(reloaded, 'Producer'), agreements(reloaded)['Producer']]).toStrictEqual([reconciled, producer, 'agree']);
+  });
+
   it('keeps a caller-supplied InstanceID through later edits and saves', () => {
     const document = load('');
     const change = setMetadata(document, INPUT, { instanceId: 'uuid:given-instance' });

@@ -22,21 +22,24 @@ const utf16 = (text: string): string => `\u00FE\u00FF${Array.from(text, characte
 
 const PRODUCER = packet('<pdf:Producer>P</pdf:Producer><xmp:MetadataDate>2024-01-01T00:00:00Z</xmp:MetadataDate>');
 
-const read = (catalog: string, objects: ReadonlyArray<TestObject>, trailer: string): DocumentMetadata =>
+const read = (catalog: string, objects: ReadonlyArray<TestObject>, trailer: string, header = '1.7'): DocumentMetadata =>
   readMetadata(
     loadDocument(
-      buildPdf([
-        {
-          xref: 'classic',
-          objects: [
-            { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
-            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</Im0 6 0 R>>/Properties<</MC0<</Metadata 8 0 R>>>>>>>>' },
-            ...objects,
-          ],
-          trailer: `/Root 1 0 R${trailer}`,
-        },
-      ]).bytes,
+      buildPdf(
+        [
+          {
+            xref: 'classic',
+            objects: [
+              { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</Im0 6 0 R>>/Properties<</MC0<</Metadata 8 0 R>>>>>>>>' },
+              ...objects,
+            ],
+            trailer: `/Root 1 0 R${trailer}`,
+          },
+        ],
+        { header: `%PDF-${header}` },
+      ).bytes,
     ),
   );
 
@@ -126,11 +129,12 @@ describe('reading document metadata', () => {
 
   // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an Info Producer stored as the bytes 239, 187, 191 and P reads ï»¿P, which differs from the packet's P; the catalog Version counts where it is later than the header (7.5.2), written directly or as an indirect object.
   it.each([
-    ['a PDF 1.7 file', '', 'ï»¿P', 'differ'],
-    ['a catalog Version 2.0', '/Version/2.0', 'P', 'agree'],
-    ['a catalog Version 2.0 in an indirect object', '/Version 9 0 R', 'P', 'agree'],
-    ['a PDF 1.7 file whose catalog Version cannot be parsed', '/Version 10 0 R', 'ï»¿P', 'differ'],
-  ])('compares an Info value stored as UTF-8 with the packet as %s holds it', (_name, version, info, agreement) => {
+    ['a PDF 1.7 file', '1.7', '', 'ï»¿P', 'differ'],
+    ['a catalog Version 2.0', '1.7', '/Version/2.0', 'P', 'agree'],
+    ['a catalog Version 2.0 in an indirect object', '1.7', '/Version 9 0 R', 'P', 'agree'],
+    ['a PDF 1.7 file whose catalog Version cannot be parsed', '1.7', '/Version 10 0 R', 'ï»¿P', 'differ'],
+    ['a PDF 2.0 header and an earlier catalog Version', '2.0', '/Version/1.4', 'P', 'agree'],
+  ])('compares an Info value stored as UTF-8 with the packet as %s holds it', (_name, header, version, info, agreement) => {
     const metadata = read(
       `/Metadata 4 0 R${version}`,
       [
@@ -140,6 +144,7 @@ describe('reading document metadata', () => {
         { number: 10, body: '<</2.0' },
       ],
       '/Info 5 0 R',
+      header,
     );
     const producer = metadata.properties.find(property => property.key === 'Producer');
     expect([producer?.info, producer?.agreement]).toStrictEqual([info, agreement]);
