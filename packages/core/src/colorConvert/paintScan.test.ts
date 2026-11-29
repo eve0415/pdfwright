@@ -2078,6 +2078,28 @@ const unreadDefaultsPdf = (
   );
 };
 
+/** Two pages that paint pattern 10, or whose annotations 12 and 13 name appearance 11, which have no Resources, select the overprint state GS1, fill in CS1 and then `paint`; form 14 has no Resources and paints G, which the first page names as form 15 and the second as form `second`, and form 16 has Resources that name form 14 as F. */
+const eachPageFormPdf = (carrier: 'pattern' | 'appearance', paint: string, second: number): LoadedDocument => {
+  const content = `/GS1 gs /CS1 cs 0.9 0.1 0.1 sc 0 0 10 10 re f ${paint}`;
+  return pdf(
+    [15, second].map((form, index) => ({
+      page: `/Resources<</ColorSpace<</CS1 30 0 R>>/Pattern<</P 10 0 R>>/XObject<</F 14 0 R/G ${String(form)} 0 R/H 16 0 R>>/ExtGState<</GS1 17 0 R>>>>${carrier === 'appearance' ? `/Annots[${String(12 + index)} 0 R]` : ''}`,
+      content: carrier === 'pattern' ? '0 0 0 0.5 k 0 0 100 100 re f /Pattern cs /P scn 0 0 100 100 re f' : '0 0 0 0.5 k 0 0 100 100 re f',
+    })),
+    [
+      { number: 10, body: streamBody(PATTERN, content) },
+      { number: 11, body: streamBody(FORM, content) },
+      ...[12, 13].map(number => ({ number, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 11 0 R>>>>' })),
+      { number: 14, body: streamBody(FORM, '/G Do') },
+      { number: 16, body: streamBody(`${FORM}/Resources<</XObject<</F 14 0 R>>>>`, '/F Do') },
+      { number: 15, body: streamBody(`${FORM}/Resources<<>>`, '0 0.8 0.3 0 k 20 20 30 30 re f') },
+      { number: 18, body: streamBody(`${FORM}/Resources<<>>`, '0.7 0 0.3 0 k 20 20 30 30 re f') },
+      { number: 17, body: OVERPRINT },
+      { number: 30, body: CALRGB },
+    ],
+  );
+};
+
 describe('content without Resources of its own that pages with resource dictionaries of their own paint', () => {
   // An image converts from its own content and the intent at the Do that paints it, a font other than a Type 3 font paints from its content alone, and equal forms, shadings and patterns that convert alike where they are painted paint alike, so Resources written from the first page's dictionary serve the second; a Type 3 font's glyphs are converted as the objects they are.
   it.each(EQUAL_ENTRIES.filter(entry => entry.content).flatMap(entry => SHARING_CARRIERS.map(carrier => ({ ...entry, ...carrier }))))(
@@ -2152,6 +2174,31 @@ describe('content without Resources of its own that pages with resource dictiona
         return [objectText(document, number), at(document, number, ['Resources'])];
       };
       expect(written(true)).toStrictEqual(written(false));
+    },
+  );
+
+  // ISO 32000-1:2008, 7.8.3: the resources of a form without Resources "shall be inherited from the resource dictionary of the page on which they are used", so form 14 paints each page's G whatever Resources the conversion gives the content that paints it.
+  it.each(
+    [
+      { painted: 'a form without Resources', paint: '/F Do' },
+      { painted: 'a form with Resources that paints a form without them', paint: '/H Do' },
+    ].flatMap(fixture =>
+      (
+        [
+          { carrier: 'a pattern', kind: 'pattern', number: 10 },
+          { carrier: 'an appearance', kind: 'appearance', number: 11 },
+        ] as const
+      ).map(carrier => ({ ...fixture, ...carrier })),
+    ),
+  )(
+    'converts $carrier without Resources whose conversion adds overprint states and paints $painted that paints a different form on each page as when it paints the same',
+    ({ kind, number, paint }) => {
+      const written = (second: number): ReadonlyArray<unknown> => {
+        const document = eachPageFormPdf(kind, paint, second);
+        convertToCmyk(document, FULL);
+        return [objectText(document, number), at(document, number, ['Resources']), objectText(document, 14), at(document, 14, ['Resources'])];
+      };
+      expect(written(18)).toStrictEqual(written(15));
     },
   );
 
