@@ -3234,6 +3234,38 @@ const planSteps = (build: () => LoadedDocument): number => {
   return budget.used;
 };
 
+/** Two pages with resource dictionaries of their own that paint pattern 9, which has no Resources, selects the overprint state GS and paints red; each page's GS holds, under a key conversion does not read, `value` with string 50, whose object holds `length` bytes, also named `50 0 R`. */
+const stringStatePdf = (values: readonly [string, string], length: number) => (): LoadedDocument =>
+  pdf(
+    values.map(value => ({
+      page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS <</Type/ExtGState/OP true/op true/OPM 1/X ${value}>>>>>>`,
+      content: '/Pattern cs /P scn 0 0 10 10 re f',
+    })),
+    [
+      { number: 9, body: streamBody(PATTERN, `/GS gs ${RED}`) },
+      { number: 50, body: `(${'s'.repeat(length)})` },
+    ],
+  );
+
+/** `references` references to string 50 in an array. */
+const stringReferences = (references: number): string => `[${Array.from({ length: references }, () => '50 0 R').join(' ')}]`;
+
+/** The steps the plan scan of a document from `build` charges, and the characters of the texts that `Array.prototype.join` builds meanwhile. */
+const planWork = (build: () => LoadedDocument) => {
+  const document = build();
+  const budget = new WorkBudget(Number.MAX_SAFE_INTEGER);
+  const joins = vi.spyOn(Array.prototype, 'join');
+  try {
+    scanPaint(document, PASS, budget);
+    return { steps: budget.used, built: joins.mock.results.reduce((sum, result) => sum + (result.type === 'return' ? result.value.length : 0), 0) };
+  } finally {
+    joins.mockRestore();
+  }
+};
+
+/** What `references` references to an indirect string of `length` bytes on each page cost the plan scan. */
+const stringWork = (references: number, length: number) => planWork(stringStatePdf([stringReferences(references), stringReferences(references)], length));
+
 /** The steps that ten more pages inheriting the dictionary of `inheritedStatePdf` with `items` values add. */
 const furtherPagesSteps = (items: number): number => planSteps(inheritedStatePdf(20, items)) - planSteps(inheritedStatePdf(10, items));
 
@@ -3295,6 +3327,30 @@ describe('values that content without Resources of its own looks up in resource 
   // ISO 32000-1:2008, 7.7.3.4: a page without Resources inherits them from the page tree, so the pages hold one dictionary however many name it.
   it('charges each further page that inherits one direct resource dictionary the same steps however many values its graphics state holds', () => {
     expect(furtherPagesSteps(2000)).toBe(furtherPagesSteps(4000));
+  });
+
+  // String 50 is one indirect object, so its bytes cost steps when it is first walked and every further reference to it a step, and the texts compared hold a token of the same size for it however long it is.
+  it('charges and builds for references to one indirect string the steps and text of each reference and, once, of each byte of the string', () => {
+    const lengthCost = (references: number) => {
+      const [short, long] = [stringWork(references, 100), stringWork(references, 1000)];
+      return { steps: long.steps - short.steps, built: long.built - short.built };
+    };
+    expect([stringWork(20, 100).steps - stringWork(10, 100).steps, stringWork(20, 1000).steps - stringWork(10, 1000).steps]).toStrictEqual([20, 20]);
+    expect(lengthCost(40)).toStrictEqual(lengthCost(10));
+    expect(lengthCost(10).steps).toBe(900);
+  });
+
+  // ISO 32000-1:2008, 7.3.10: a string held directly and the same string in an object of its own are equal values, and different strings are not.
+  it('writes one set of Resources for a pattern on pages whose graphics states hold one string directly and in an object of its own, and refuses one whose strings differ', () => {
+    const document = stringStatePdf([`(${'s'.repeat(100)})`, '50 0 R'], 100)();
+    convertToCmyk(document, FULL);
+    expect([objectText(document, 9), at(document, 9, ['Resources', 'ExtGState', 'GS'])]).toStrictEqual([
+      '/GS gs 0 0.9477 0.96311 0.00032 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs',
+      at(document, 20, ['Resources', 'ExtGState', 'GS']),
+    ]);
+    const run = attempt(stringStatePdf([`(${'t'.repeat(100)})`, '50 0 R'], 100));
+    expect(run.convert).toThrow(expect.objectContaining(SHARED));
+    expect(run.unchanged()).toBe(true);
   });
 
   // The pattern paints no form and its conversion adds nothing to Resources, so whether the two pages hold equal values decides nothing.
