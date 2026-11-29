@@ -498,6 +498,26 @@ describe('Colorants dictionaries several DeviceN spaces share', () => {
       [expected[1], ['DeviceGray']],
     ]);
   });
+
+  // The declarations of the extra entries are counted as the times `nchannel-colorants` is added to a colorant's reasons.
+  it.each([
+    ['no Subtype', ''],
+    ['the Subtype NChannel', '/Subtype/NChannel'],
+  ])('declares the extra Colorants entries of a space with %s as often for eight fills in it as for one', (_, subtype) => {
+    const extras = Array.from({ length: 10 }, (__, index) => `/X${String(index)} ${separation(`X${String(index)}`)}`).join('');
+    const space = `[/DeviceN[/Gold]/DeviceCMYK ${TINT}<<${subtype}/Colorants<<${extras}>>>>]`;
+    const declarations = (fills: number): number => {
+      const add = vi.spyOn(Set.prototype, 'add');
+      try {
+        const [page] = pagesOf([{ content: `/D cs 1 scn ${'0 0 1 1 re f '.repeat(fills)}`, resources: `/ColorSpace<</D ${space}>>` }]);
+        expect(page?.colorants).toHaveLength(11);
+        return add.mock.calls.filter(call => call[0] === 'nchannel-colorants').length;
+      } finally {
+        add.mockRestore();
+      }
+    };
+    expect(declarations(8)).toBe(declarations(1));
+  });
 });
 
 describe('damaged colour spaces', () => {
