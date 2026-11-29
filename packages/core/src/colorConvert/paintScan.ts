@@ -315,6 +315,14 @@ interface Reach {
   readonly paints: Map<number, Paints>;
   /** How many levels of content nest below it, for each page binding it was visited for. */
   readonly heights: Map<number, number>;
+  /** For a page-dependent reach, the reach of the same conversion visited for each further page binding, as `bound` gives it. */
+  readonly bound: Map<number, Reach>;
+}
+
+/** A reach that a visit meets, and whether the visit made it. */
+interface Reached {
+  readonly reach: Reach;
+  readonly fresh: boolean;
 }
 
 /** Whether something paints with the fill and with the stroke colour in force where it is painted. */
@@ -1823,6 +1831,7 @@ class PaintScan {
       visited: false,
       paints: new Map(),
       heights: new Map(),
+      bound: new Map(),
     };
     this.reachKeys.set(key, reach);
     this.reaches.push(reach);
@@ -1858,9 +1867,9 @@ class PaintScan {
       return undefined;
     }
     const stack: Array<Frame> = [];
-    const { reach: rootReach, fresh } = found;
     // A root reached before, such as an appearance that annotations on several pages name, is visited again only for a page whose resources it reaches.
-    if (!fresh && !(rootReach.pageDependent && !rootReach.pages.has(this.binding(root.page)))) {
+    const { reach: rootReach, fresh } = found.fresh ? found : this.bound(found.reach, root);
+    if (!fresh) {
       return rootReach;
     }
     this.enter(stack, rootReach, { edge: 'root', depth: 0, invocation: root, site: undefined });
@@ -1906,7 +1915,8 @@ class PaintScan {
         addPaints(frame, child.site, shape === undefined ? undefined : this.shapePaint(child.invocation.id, shape, child.invocation.scope));
         continue;
       }
-      const { reach } = reached;
+      const bound = reached.fresh ? reached : this.bound(reached.reach, child.invocation);
+      const { reach } = bound;
       if (frame.first && child.edge === 'do' && child.use !== undefined) {
         frame.reach.dos.push({ use: child.use, child: reach });
       }
@@ -1923,13 +1933,12 @@ class PaintScan {
         frame.reach.inheriting.push(reach);
       }
       // A reach is page dependent when content below it names a page's resources that it does not, or when it is part of a cycle, whose other reaches are not complete.
-      if (!reach.complete && !reached.fresh) {
+      if (!reach.complete && !bound.fresh) {
         frame.reach.pageDependent = true;
       } else if ((child.invocation.scope.page && child.invocation.scope.uid !== frame.reach.invocation.scope.uid) || reach.pageDependent) {
         frame.reach.pageDependent = true;
       }
-      // A page-dependent reach is visited again for each further page.
-      if (reached.fresh || (reach.complete && reach.pageDependent && !reach.pages.has(this.binding(child.invocation.page)))) {
+      if (bound.fresh) {
         this.enter(stack, reach, { edge: child.edge, depth: frame.depth + 1, invocation: child.invocation, site: child.site });
       } else {
         // Content reached again nests below this content as deep as it did where it was visited, which a reach still being visited, part of a cycle, already does on the stack.
@@ -1942,7 +1951,41 @@ class PaintScan {
         addPaints(frame, child.site, reach.complete ? this.paintsFor(reach, child.invocation.page) : BOTH_PAINT);
       }
     }
-    return found.reach;
+    return rootReach;
+  }
+
+  /**
+   * The reach that `invocation` visits the known reach `reach` as, and whether it is new: a page-dependent reach is visited again for each further page binding as a reach of its own, so that what its content paints there, the forms its Do operators paint among them, is kept apart from what it paints for other pages.
+   * Any other reach, and one still being visited, is met as it is.
+   */
+  private bound(reach: Reach, invocation: Invocation): Reached {
+    const binding = this.binding(invocation.page);
+    if (!reach.complete || !reach.pageDependent || reach.pages.has(binding)) {
+      return { reach, fresh: false };
+    }
+    const known = reach.bound.get(binding);
+    if (known !== undefined) {
+      return { reach: known, fresh: false };
+    }
+    const sibling: Reach = {
+      index: this.reaches.length,
+      invocation,
+      interpretation: reach.interpretation,
+      dos: [],
+      inheriting: [],
+      patterns: [],
+      footprint: undefined,
+      pages: new Set(),
+      pageDependent: true,
+      complete: false,
+      visited: false,
+      paints: new Map(),
+      heights: new Map(),
+      bound: new Map(),
+    };
+    reach.bound.set(binding, sibling);
+    this.reaches.push(sibling);
+    return { reach: sibling, fresh: true };
   }
 
   /**
