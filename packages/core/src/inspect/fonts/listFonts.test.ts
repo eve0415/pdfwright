@@ -556,6 +556,30 @@ describe('font inventory', () => {
       [1, 1],
     ]);
   });
+
+  // The first half of the pages name object 150 as their own Resources and the rest object 151, neither of which can be read.
+  it.each([
+    [4, {}],
+    [6, {}],
+    [4, { shownOn: false }],
+    [6, { shownOn: false }],
+  ] as const)('parses each Resources that cannot be read once when %i pages name it as their own, with options %o', (pages, options) => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: Array.from({ length: pages }, (_, index) => ({ entries: `/Resources ${index < pages / 2 ? '150' : '151'} 0 R`, content: 'BT ET' })),
+        objects: [DAMAGED, { number: 151, body: '<</B [ 3 4' }],
+      }),
+    );
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    const result = listFonts(document, options);
+    expect([
+      result.unreadable.map(entry => entry.page),
+      [150, 151].map(number => parse.mock.calls.filter(([objectNumber]) => objectNumber === number).length),
+    ]).toStrictEqual([Array.from({ length: pages }, (_, index) => index), [1, 1]]);
+  });
 });
 
 const shown = (pages: ReadonlyArray<TestPage>, objects: ReadonlyArray<TestObject> = [], options: ListFontsOptions = {}): Array<Array<string>> =>

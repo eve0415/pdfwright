@@ -3,9 +3,10 @@ import type { TestPage } from '../../testing/textPdf.ts';
 import type { ColorantUse, ListColorantsOptions, PageColorants } from './listColorants.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
+import { ObjectStore } from '../../document/objectStore.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -405,6 +406,25 @@ describe('damaged colour spaces', () => {
   ])('reports page Resources that %s once, and that the page was not read completely', (_, object: TestObject, code) => {
     const [page] = pagesOf([{ content: '0 0 1 1 re f', entries: '/Resources 150 0 R' }], [object]);
     expect([page?.complete, page?.colorants, page?.warnings.map(warning => warning.code)]).toStrictEqual([false, [], [code]]);
+  });
+
+  // The first half of the pages name object 150 as their own Resources and the rest object 151, neither of which can be read.
+  it.each([4, 6])('parses each Resources that cannot be read once when %i pages name it as their own, and reports it on every page', pages => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: Array.from({ length: pages }, (_, index) => ({ entries: `/Resources ${index < pages / 2 ? '150' : '151'} 0 R`, content: '0 0 1 1 re f' })),
+        objects: [DAMAGED, { number: 151, body: '<</B [ 3 4' }],
+      }),
+    );
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    const result = listColorants(document);
+    expect([
+      result.map(page => page.warnings.map(warning => warning.code)),
+      [150, 151].map(number => parse.mock.calls.filter(([objectNumber]) => objectNumber === number).length),
+    ]).toStrictEqual([Array.from({ length: pages }, () => ['content-unreadable']), [1, 1]]);
   });
 
   it('reports a SeparationInfo that cannot be read beside page Resources that cannot be read', () => {
