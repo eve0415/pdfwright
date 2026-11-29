@@ -93,7 +93,7 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     const indexed = convertIndexedSpaces(document, conversion);
     const spots = convertSpotSpaces(document, conversion);
     // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
-    const shadings = convertShadings(document, conversion, budget);
+    const shadings = convertShadings(document, conversion, budget, plan.inherited);
     const meshes = convertMeshShadings(document, conversion);
     const otherCarriers = convertOtherCarriers(document, conversion, plan);
     const pageBoxes = options.pdfx === undefined || options.pdfx === false ? undefined : preparePdfX4Pages(document, options.pdfx);

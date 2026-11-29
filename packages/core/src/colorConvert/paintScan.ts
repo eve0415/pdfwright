@@ -121,6 +121,8 @@ export interface PaintPlan {
   readonly painted: ReadonlyArray<{ readonly resources: PdfDictionaryEntries; readonly uses: ReadonlyArray<FormUse> }>;
   readonly budget: WorkBudget;
   readonly cache: SpaceCache;
+  /** The forms, by `referenceKey`, that had no Resources and to which the form pass gave Resources made from those of the content that paints them; a pattern found in them was defined in that content's resources, so it keeps starting in the state of their painter's owner. */
+  readonly inherited: Set<string>;
 }
 
 /** The rendering intents that content paints each shading with: indirect shadings by object number, direct shadings by `useKey` of the scope that holds them, and the direct shadings of shading patterns by the pattern's object number. */
@@ -640,12 +642,19 @@ class PaintScan {
   private readonly overprintNames = new Map<string, OverprintSearch>();
   private readonly imageNames = new Map<string, InlineNameIndex>();
   private outputCount = 0;
+  private readonly inherited: ReadonlySet<string>;
   phase: 'painted' | 'fallback' = 'painted';
 
   constructor(
     document: LoadedDocument,
     internals: DocumentInternals,
-    run: { readonly options: RewriteColorOptions; readonly mode: Mode; readonly budget: WorkBudget; readonly cache: SpaceCache },
+    run: {
+      readonly options: RewriteColorOptions;
+      readonly mode: Mode;
+      readonly budget: WorkBudget;
+      readonly cache: SpaceCache;
+      readonly inherited?: ReadonlySet<string> | undefined;
+    },
   ) {
     this.document = document;
     this.internals = internals;
@@ -653,6 +662,7 @@ class PaintScan {
     this.mode = run.mode;
     this.budget = run.budget;
     this.cache = run.cache;
+    this.inherited = run.inherited ?? new Set();
   }
 
   intern(text: string): number {
@@ -1251,6 +1261,8 @@ class PaintScan {
         return invalid('form XObject must be an indirect stream');
       }
       const ownScope = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(value));
+      // A form whose Resources the form pass made from its painter's scope looks its names up there, as it did before.
+      const inherits = ownScope === undefined || this.inherited.has(referenceKey(value));
       charge(this.bindCost(interpretation, use.entry.font));
       // ISO 32000-1:2008, 8.10.1: a form inherits the graphics state in effect at Do.
       const childStart: Start = {
@@ -1270,7 +1282,7 @@ class PaintScan {
           ownResources: ownScope !== undefined,
           start: childStart,
           // A form without Resources looks its names up in the scope of the content that paints it, so a pattern it finds there starts with that scope's owner.
-          owner: ownScope === undefined ? invocation.owner : childStart,
+          owner: inherits ? invocation.owner : childStart,
         }),
       });
     }
@@ -1470,7 +1482,7 @@ class PaintScan {
       invocation.scope.uid,
       interpretation.needsFont ? invocation.start.font.uid : '',
       // Content without Resources of its own converts alike for owners that start differently, while the patterns it paints start with the owner.
-      invocation.ownResources
+      invocation.ownResources && !this.inherited.has(invocation.id)
         ? ''
         : `${startKey(invocation.owner, this.mode, this.options, space => this.spaceId(space))}|${String(invocation.owner.font.uid)}`,
       invocation.fallback ? 'fallback' : '',
@@ -1926,9 +1938,14 @@ const internalsFor = (document: LoadedDocument): DocumentInternals => {
  * A direct shading is recorded under the page or carrier key of the resource dictionary its sh resolves in, as the shading plans key it.
  * Throws ValidationError `color-space` when one shading is painted with different intents.
  */
-export const scanShadingIntents = (document: LoadedDocument, options: RewriteColorOptions, budget: WorkBudget): ShadingIntents => {
+export const scanShadingIntents = (
+  document: LoadedDocument,
+  options: RewriteColorOptions,
+  budget: WorkBudget,
+  inherited: ReadonlySet<string> = new Set(),
+): ShadingIntents => {
   const internals = internalsFor(document);
-  const scan = new PaintScan(document, internals, { options, mode: 'intents', budget, cache: spaceCache() });
+  const scan = new PaintScan(document, internals, { options, mode: 'intents', budget, cache: spaceCache(), inherited });
   const seen = carrierSeen();
   const listed: Array<{ readonly page: number; readonly carriers: ReadonlyArray<ResourceCarrier> }> = [];
   let shaded = false;
@@ -2385,5 +2402,5 @@ export const scanPaint = (
   const painted = scan.reaches.flatMap(({ invocation, interpretation }) =>
     invocation.fallback ? [] : [{ resources: invocation.scope.entries, uses: interpretation.uses.formUses }],
   );
-  return { forms: planner.forms, pages, carriers, borrowed, painted, budget, cache };
+  return { forms: planner.forms, pages, carriers, borrowed, painted, budget, cache, inherited: new Set() };
 };

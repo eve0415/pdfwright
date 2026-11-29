@@ -22,6 +22,7 @@ import { addInlineXObjects } from './inlineResources.ts';
 import { addOverprintStates } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
+import { referenceKey } from './resourceCarriers.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
 export interface FormConversionReport {
@@ -303,6 +304,9 @@ class FormWriter {
       const old = dictionary.get(RESOURCES);
       if (old?.kind === 'reference') {
         discarded = old;
+      }
+      if (old === undefined) {
+        this.plan.inherited.add(referenceKey(outputReference(plan)));
       }
       const resources = new PdfDictionaryEntries((mapped ?? plan.resources).entries());
       if (plan.overprintAdjustments > 0) {
