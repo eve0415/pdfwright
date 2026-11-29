@@ -1317,10 +1317,12 @@ class Planner {
   readonly forms: Array<PlannedForm> = [];
   private readonly scan: PaintScan;
   private readonly streams = new Map<string, Array<Reach>>();
-  private readonly keys = new Map<Reach, string>();
+  private readonly keys = new Map<Reach, number>();
+  /** The id of each distinct key text: a key names the conversions its Do operators paint by their ids, so its length is that of its list of Do operators however deep they nest. */
+  private readonly keyIds = new Map<string, number>();
   private readonly pinned = new Set<string>();
-  private readonly groups = new Map<string, Map<string, Reach>>();
-  private readonly originals = new Map<string, string>();
+  private readonly groups = new Map<string, Map<number, Reach>>();
+  private readonly originals = new Map<string, number>();
   private readonly planned = new Map<string, PlannedForm>();
   private readonly written = new Set<Interpretation>();
 
@@ -1353,8 +1355,8 @@ class Planner {
     return child.invocation.fallback && this.scan.painted.has(child.invocation.id);
   }
 
-  /** The text that two reaches of a stream share exactly when they write the same conversion of it: the output of its interpretation and the forms its Do operators paint, and its scope when its conversion takes that scope's resources with it. */
-  key(reach: Reach): string {
+  /** The id that two reaches of a stream share exactly when they write the same conversion of it: the output of its interpretation and the conversions of the forms its Do operators paint, and its scope when its conversion takes that scope's resources with it. */
+  key(reach: Reach): number {
     // Do operators nest as deep as content does, so the forms they paint are keyed first from an explicit stack.
     const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach, expanded: false }];
     while (pending.length > 0) {
@@ -1377,15 +1379,21 @@ class Planner {
       }
       pending.pop();
       const { invocation, interpretation, dos } = top.reach;
-      const children = dos.map(({ child }) => `${child.invocation.id}:${this.toOriginal(child) ? 'original' : (this.keys.get(child) ?? '')}`).join(',');
+      const children = dos.map(({ child }) => `${child.invocation.id}:${this.toOriginal(child) ? 'original' : String(this.keys.get(child) ?? -1)}`).join(',');
       const pin = this.pinned.has(invocation.id) ? invocation.scope.id : '';
-      this.keys.set(top.reach, `${String(interpretation.output?.id ?? -1)}|${children}|${pin}`);
+      const text = `${String(interpretation.output?.id ?? -1)}|${children}|${pin}`;
+      let id = this.keyIds.get(text);
+      if (id === undefined) {
+        id = this.keyIds.size;
+        this.keyIds.set(text, id);
+      }
+      this.keys.set(top.reach, id);
     }
-    return this.keys.get(reach) ?? '';
+    return this.keys.get(reach) ?? -1;
   }
 
   /** The reaches of each distinct conversion of stream `id`, first reached first. */
-  private groupsOf(id: string): Map<string, Reach> {
+  private groupsOf(id: string): Map<number, Reach> {
     let groups = this.groups.get(id);
     if (groups === undefined) {
       groups = new Map();
@@ -1480,7 +1488,7 @@ class Planner {
       if (top === undefined) {
         break;
       }
-      const id = `${top.reach.invocation.id}\u0001${this.key(top.reach)}`;
+      const id = `${top.reach.invocation.id}\u0001${String(this.key(top.reach))}`;
       const known = this.planned.get(id);
       if (known !== undefined) {
         pending.pop();
@@ -1534,7 +1542,7 @@ class Planner {
   dosOf(reach: Reach): Array<PlannedDo> {
     return reach.dos.map(({ use, child }) => {
       const target = this.target(child);
-      const form = this.planned.get(`${target.invocation.id}\u0001${this.key(target)}`) ?? this.formOf(target);
+      const form = this.planned.get(`${target.invocation.id}\u0001${String(this.key(target))}`) ?? this.formOf(target);
       return { use, form };
     });
   }
