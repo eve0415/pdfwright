@@ -652,6 +652,10 @@ describe('setting document metadata', () => {
     ['no packet and an Info dictionary', (): LoadedDocument => load('', [{ number: 5, body: '<</Title (Old)/Producer (Q)>>' }], `${ID}/Info 5 0 R`)],
     ['no packet and an Info CreationDate', (): LoadedDocument => load('', [{ number: 5, body: '<</CreationDate (D:20200101000000Z)>>' }], `${ID}/Info 5 0 R`)],
     ['no packet and an Info Subject', (): LoadedDocument => load('', [{ number: 5, body: '<</Title (Old)/Subject (S)/Producer (Q)>>' }], `${ID}/Info 5 0 R`)],
+    [
+      'no packet and an Info Subject and CreationDate',
+      (): LoadedDocument => load('', [{ number: 5, body: '<</Subject (S)/CreationDate (D:20200101000000Z)>>' }], `${ID}/Info 5 0 R`),
+    ],
     ['a packet that cannot be read', unreadable],
   ])('writes what one edit writes after the same edit repeated before a save, from %s', (_name, document) => {
     const edited = (times: number): readonly [string, string] => {
