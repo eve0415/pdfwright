@@ -894,9 +894,26 @@ const allCodesPagesPdf = (pages: number, uses: number): LoadedDocument =>
     ],
   );
 
+/** A page that fills and strokes in CS1, a Separation space whose colorant name has `length` bytes, and paints form 8, whose text shows every code of font 5 eight times. */
+const colorantPdf = (length: number): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: `/Resources<</XObject<</Fm 8 0 R>>/ColorSpace<</CS1[/Separation/${'N'.repeat(length)}/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 1 1]/N 1>>]>>>>`,
+        content: '/CS1 cs /CS1 CS /Fm Do',
+      },
+    ],
+    [{ number: 5, body: ALL_CODES_FONT }, ALL_CODES_GLYPH, { number: 8, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, showAllCodes(8)) }],
+  );
+
 describe('repeated work of the carrier scan', () => {
   it('looks up the procedure that a code of a font names once however many text operators on however many pages show it', () => {
     expect(getsOf('g7', () => scanPaint(allCodesPagesPdf(4, 8), PASS))).toBe(1);
+  });
+
+  it('charges each further reach of a known glyph one step whatever the length of the colorant name of the space its text fills with', () => {
+    // The glyph has no reads, and the second to eighth text operators reach it again in the state the first did.
+    expect([20, 20_000].map(length => scanPaint(colorantPdf(length), PASS).budget.used)).toStrictEqual([7, 7]);
   });
 
   it('reads the innermost form of a chain that paints each form twice as often at depth 6 as at depth 3', () => {
