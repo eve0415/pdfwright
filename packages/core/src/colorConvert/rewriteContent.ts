@@ -42,7 +42,7 @@ export interface RewrittenContent {
   readonly overprintAdjustments: number;
   readonly formUses: ReadonlyArray<FormUse>;
   readonly shadingUses: ReadonlyArray<ShadingUse>;
-  /** The names that scn and SCN operators select, in order, which name patterns when the colour space is a Pattern space. */
+  /** The names that scn and SCN operators select, in order, which name patterns when the colour space is a Pattern space, each recorded where an operator first paints with the colour it selected. */
   readonly patternUses: ReadonlyArray<Uint8Array>;
   readonly textUses: ReadonlyArray<TextUse>;
   readonly inlineImages: number;
@@ -133,7 +133,16 @@ interface RewriteContext {
   pathStart: number | undefined;
   state: ColorEntryState;
   intentInherited: boolean;
-  readonly stack: Array<{ readonly state: ColorEntryState; readonly intentInherited: boolean }>;
+  /** The pattern names that the fill and stroke colours select, which a colour this content set selected. */
+  patterns: SelectedPatterns;
+  /** The selections of a pattern that painted, which are recorded once. */
+  readonly painted: Set<Uint8Array>;
+  readonly stack: Array<{ readonly state: ColorEntryState; readonly intentInherited: boolean; readonly patterns: SelectedPatterns }>;
+}
+
+interface SelectedPatterns {
+  readonly fill: Uint8Array | undefined;
+  readonly stroke: Uint8Array | undefined;
 }
 
 const EXT_G_STATE = pdfName('ExtGState').bytes;
@@ -358,7 +367,7 @@ const inlineResourceName = (context: RewriteContext): string => {
 const updateGraphicsState = (context: RewriteContext, operation: SpannedContentOperation): void => {
   const { operator } = operation;
   if (operator === 'q') {
-    context.stack.push({ state: context.state, intentInherited: context.intentInherited });
+    context.stack.push({ state: context.state, intentInherited: context.intentInherited, patterns: context.patterns });
     return;
   }
   if (operator === 'Q') {
@@ -368,6 +377,7 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
     }
     context.state = saved.state;
     context.intentInherited = saved.intentInherited;
+    context.patterns = saved.patterns;
     return;
   }
   if (operator === 'ri') {
@@ -479,11 +489,49 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
 
 const COLOR_OPERATORS = new Set(['rg', 'RG', 'g', 'G', 'k', 'K', 'cs', 'CS', 'sc', 'SC', 'scn', 'SCN']);
 
-// ISO 32000-1:2008, 8.6.8 Table 74: in a Pattern colour space, the last operand of scn and SCN names an entry in the Pattern subdictionary.
-const recordPattern = (context: RewriteContext, operation: SpannedContentOperation): void => {
+// ISO 32000-1:2008, 8.6.8 Table 74: in a Pattern colour space, the last operand of scn and SCN names an entry in the Pattern subdictionary, and every other colour operator sets a colour that is not a pattern.
+const selectPattern = (context: RewriteContext, operation: SpannedContentOperation): void => {
+  const { operator } = operation;
   const last = operation.operands.at(-1);
-  if ((operation.operator === 'scn' || operation.operator === 'SCN') && last?.kind === 'name') {
-    context.patternUses.push(Uint8Array.from(last.bytes));
+  const pattern = (operator === 'scn' || operator === 'SCN') && last?.kind === 'name' ? Uint8Array.from(last.bytes) : undefined;
+  context.patterns = operator === operator.toUpperCase() ? { ...context.patterns, stroke: pattern } : { ...context.patterns, fill: pattern };
+};
+
+const isImageMask = (operation: SpannedContentOperation): boolean => {
+  const parameters = operation.inlineImage?.parameters ?? [];
+  for (let index = 0; index + 1 < parameters.length; index += 2) {
+    const key = parameters[index];
+    const value = parameters[index + 1];
+    if (key?.kind === 'name' && (nameText(key.bytes) === 'IM' || nameText(key.bytes) === 'ImageMask') && value?.kind === 'boolean' && value.value) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const paintWith = (context: RewriteContext, pattern: Uint8Array | undefined): void => {
+  if (pattern !== undefined && !context.painted.has(pattern)) {
+    context.painted.add(pattern);
+    context.patternUses.push(pattern);
+  }
+};
+
+// A pattern paints where an operator paints with the colour that selected it: a path fill or stroke, text in a rendering mode that fills or strokes (ISO 32000-1:2008, 9.3.6), an image mask (8.9.6.2), or an XObject, which paints with the colours in force.
+const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOperation): void => {
+  const { operator } = operation;
+  const text = TEXT_SHOW.has(operator);
+  const { textRenderMode } = context.state;
+  if (
+    FILL_PATH.has(operator) ||
+    BOTH_PATH.has(operator) ||
+    operator === 'Do' ||
+    (text && TEXT_FILL.has(textRenderMode)) ||
+    (operator === 'BI' && isImageMask(operation))
+  ) {
+    paintWith(context, context.patterns.fill);
+  }
+  if (STROKE_PATH.has(operator) || BOTH_PATH.has(operator) || operator === 'Do' || (text && TEXT_STROKE.has(textRenderMode))) {
+    paintWith(context, context.patterns.stroke);
   }
 };
 
@@ -493,9 +541,11 @@ const rewriteOperation = (context: RewriteContext, operation: SpannedContentOper
     updateGraphicsState(context, operation);
     return undefined;
   }
-  if (context.mode === 'uses' && COLOR_OPERATORS.has(operator)) {
-    recordPattern(context, operation);
-    return undefined;
+  if (COLOR_OPERATORS.has(operator)) {
+    selectPattern(context, operation);
+    if (context.mode === 'uses') {
+      return undefined;
+    }
   }
   if (operator === 'rg' || operator === 'RG') {
     return directRgb(context, operation);
@@ -511,9 +561,9 @@ const rewriteOperation = (context: RewriteContext, operation: SpannedContentOper
     return setColorSpace(context, operation);
   }
   if (operator === 'sc' || operator === 'SC' || operator === 'scn' || operator === 'SCN') {
-    recordPattern(context, operation);
     return setComponents(context, operation);
   }
+  recordPatternPaint(context, operation);
   return objectOperation(context, operation);
 };
 
@@ -624,6 +674,8 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: { 
   pathStart: undefined,
   state: config.initialState ?? DEFAULT_STATE,
   intentInherited: true,
+  patterns: { fill: undefined, stroke: undefined },
+  painted: new Set(),
   stack: [],
 });
 
