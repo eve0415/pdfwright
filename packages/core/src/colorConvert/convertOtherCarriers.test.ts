@@ -172,7 +172,7 @@ const sharedGlyphPdf = (route: (typeof sharingRoutes)[number], first: string, se
 describe('a Type 3 glyph that two fonts share', () => {
   it.each(sharingRoutes)('refuses, before writing the glyph, fonts selected through $route whose resources convert the glyph differently', route => {
     const document = sharedGlyphPdf(route, '/DeviceRGB', CAL_RGB);
-    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
+    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: 'shared-carrier' }));
     expect(streamText(document, 6)).toBe('1000 0 d0 /CS1 cs 1 0 0 sc 0 0 5 5 re f');
   });
 
@@ -386,7 +386,7 @@ describe('a Type 3 glyph without font Resources that pages define differently', 
   it.each(differingPages)('refuses pages that show the glyph and differ in $differs before writing it', ({ first, second }) => {
     expect(singlePageGlyph(first)).not.toBe(singlePageGlyph(second));
     const document = pagesPdf([first, second], DIFFERING_OBJECTS, SHOW_F);
-    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
+    expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: 'shared-carrier' }));
     expect(streamText(document, 6)).toBe('1000 0 d0 /GS1 gs /CS1 cs 1 0 0 sc 0 0 5 5 re f 0 0 1 rg 5 5 5 5 re f');
   });
 

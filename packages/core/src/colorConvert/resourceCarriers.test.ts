@@ -1727,8 +1727,8 @@ const paddedForm = (resources: string): TestObject => ({ number: 9, body: stream
 const CMYK_SHADING =
   '/Shading<</Sh1<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>>>>>>';
 
-/** Converts, with the document intent and `maxDecodedBytes`, pages that each paint form 9, whose content is READ_LENGTH bytes long and whose own resources are `resources`, with `content`. */
-const convertRereads = (pages: number, content: string, maxDecodedBytes: number, resources = '/Resources<<>>'): ShadingConversionReport =>
+/** Converts, with the document intent and `steps` as `maxCarrierScanSteps`, pages that each paint form 9, whose content is READ_LENGTH bytes long and whose own resources are `resources`, with `content`. */
+const convertRereads = (pages: number, content: string, steps: number, resources = '/Resources<<>>'): ShadingConversionReport =>
   convertShadings(
     loadDocument(
       buildPdf([
@@ -1752,7 +1752,7 @@ const convertRereads = (pages: number, content: string, maxDecodedBytes: number,
           trailer: '/Root 1 0 R',
         },
       ]).bytes,
-      { maxDecodedBytes },
+      { maxCarrierScanSteps: steps },
     ),
     { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
   );
@@ -1760,7 +1760,7 @@ const convertRereads = (pages: number, content: string, maxDecodedBytes: number,
 const THREE_INTENTS = '/Fm Do /Perceptual ri /Fm Do /Saturation ri /Fm Do';
 
 /** Type 3 fonts 5, 7 and 8 hold a CMYK shading each and share glyph procedure 6, which starts with d0 and is READ_LENGTH bytes long, so each font's glyphs are scanned with its own Resources. */
-const sharedGlyphRereads = (maxDecodedBytes: number): ShadingConversionReport =>
+const sharedGlyphRereads = (steps: number): ShadingConversionReport =>
   convertShadings(
     carrierPdf(
       '/Resources<</Font<</F 5 0 R/G 7 0 R/H 8 0 R>>>>',
@@ -1771,7 +1771,7 @@ const sharedGlyphRereads = (maxDecodedBytes: number): ShadingConversionReport =>
         { number: 8, body: `<<${TYPE3}/Resources<<${CMYK_SHADING}>>>>` },
       ],
       'BT /F 1 Tf (A) Tj ET /Perceptual ri BT /G 1 Tf (A) Tj ET /Saturation ri BT /H 1 Tf (A) Tj ET',
-      { maxDecodedBytes },
+      { maxCarrierScanSteps: steps },
     ),
     { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
   );
@@ -1782,19 +1782,19 @@ const SHARED_GLYPH_NAMES = Array.from({ length: SHARED_GLYPHS }, (_, index) => `
 /** A Type 3 font that holds a CMYK shading and shows CharProcs dictionary 8, whose 40 glyph procedures start with d1 and so are read once. */
 const sharedCharProcsFont = `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs 8 0 R/Encoding<</Type/Encoding/Differences[0 ${SHARED_GLYPH_NAMES.map(name => `/${name}`).join('')}]>>/FirstChar 0/LastChar ${String(SHARED_GLYPHS - 1)}/Widths[${SHARED_GLYPH_NAMES.map(() => '1000').join(' ')}]/Resources<<${CMYK_SHADING}>>>>`;
 
-const rereadLimit = (limit: number): RegExp => new RegExp(`more than maxDecodedBytes \\(${String(limit)}\\)`, 'u');
+const rereadLimit = (limit: number): RegExp => new RegExp(`more than maxCarrierScanSteps \\(${String(limit)}\\)`, 'u');
 
 const SHADED_FORM = `/Resources<<${CMYK_SHADING}>>`;
 const SITES_PAGES = 40;
 const SITES = 25;
 
-/** Converts, with the document intent and `maxDecodedBytes`, SITES_PAGES pages that each name a shading and paint form 9, which has no Resources and paints the page's shading SITES times. */
-const formSitesRereads = (maxDecodedBytes: number): ShadingConversionReport =>
+/** Converts, with the document intent and `steps` as `maxCarrierScanSteps`, SITES_PAGES pages that each name a shading and paint form 9, which has no Resources and paints the page's shading SITES times. */
+const formSitesRereads = (steps: number): ShadingConversionReport =>
   convertShadings(
     pagesPdf(
       Array.from({ length: SITES_PAGES }, () => ({ page: `/Resources<<${CMYK_SHADING}/XObject<</Fm 9 0 R>>>>`, content: '/Fm Do' })),
       [{ number: 9, body: streamBody(FORM, '/Sh1 sh '.repeat(SITES)) }],
-      { maxDecodedBytes },
+      { maxCarrierScanSteps: steps },
     ),
     { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
   );
@@ -1830,17 +1830,17 @@ const THREE_INTENT_REREADS = 2 * (1 + 2 * READ_LENGTH);
 
 describe('the limit on reading content again for shading scans', () => {
   // A stream read again for another start state costs its encoded and decoded length, reaching a stream again costs one step and one for each name it reads, and content visited again for another scope costs its sites.
-  it('converts a form that one page paints with three intents when reading it again twice takes as many steps as maxDecodedBytes', () => {
+  it('converts a form that one page paints with three intents when reading it again twice takes as many steps as maxCarrierScanSteps', () => {
     expect(convertRereads(1, THREE_INTENTS, THREE_INTENT_REREADS, SHADED_FORM).shadings).toBe(0);
   });
 
-  it('refuses a form that one page paints with three intents when reading it again takes one step more than maxDecodedBytes', () => {
+  it('refuses a form that one page paints with three intents when reading it again takes one step more than maxCarrierScanSteps', () => {
     const convert = (): ShadingConversionReport => convertRereads(1, THREE_INTENTS, THREE_INTENT_REREADS - 1, SHADED_FORM);
     expect(convert).toThrow(ResourceLimitError);
     expect(convert).toThrow(rereadLimit(THREE_INTENT_REREADS - 1));
   });
 
-  it('converts a form that eight pages paint with one intent when maxDecodedBytes is the form’s length', () => {
+  it('converts a form that eight pages paint with one intent when maxCarrierScanSteps is the form’s length', () => {
     expect(convertRereads(8, '/Fm Do', READ_LENGTH, SHADED_FORM).shadings).toBe(0);
   });
 
@@ -1871,8 +1871,8 @@ const FOUR_INTENTS = ['Perceptual', 'Saturation', 'AbsoluteColorimetric', 'Relat
 /** The steps of reading glyph 6 again, which `pages` pages show with four intents: it is read once for each intent, whatever the pages, and each read after the first costs its encoded and decoded length; each reach after the first costs one step, as it reads nothing. */
 const glyphRereads = (pages: number): number => 3 * 2 * READ_LENGTH + 4 * pages - 1;
 
-/** Converts, with the document intent and `maxDecodedBytes`, pages that each name a shading and colour space CS1, object 300, and show glyph 6 of Type 3 font 5, which has no Resources, with four intents; glyph 6 is READ_LENGTH bytes long and selects CS1 twice. Returns the report and how often the conversion read object 300. */
-const glyphSpaceScan = (pages: number, maxDecodedBytes: number) => {
+/** Converts, with the document intent and `steps` as `maxCarrierScanSteps`, pages that each name a shading and colour space CS1, object 300, and show glyph 6 of Type 3 font 5, which has no Resources, with four intents; glyph 6 is READ_LENGTH bytes long and selects CS1 twice. Returns the report and how often the conversion read object 300. */
+const glyphSpaceScan = (pages: number, steps: number) => {
   const document = pagesPdf(
     Array.from({ length: pages }, () => ({ page: `/Resources<<${CMYK_SHADING}/ColorSpace<</CS1 300 0 R>>/Font<</F 5 0 R>>>>`, content: FOUR_INTENTS })),
     [
@@ -1880,7 +1880,7 @@ const glyphSpaceScan = (pages: number, maxDecodedBytes: number) => {
       { number: 6, body: streamBody('', padded('1000 0 d0 /CS1 cs 1 0 0 sc /CS1 cs 0 1 0 sc', READ_LENGTH)) },
       { number: 300, body: '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]' },
     ],
-    { maxDecodedBytes },
+    { maxCarrierScanSteps: steps },
   );
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -2004,8 +2004,8 @@ const sharedDifferences = [
   },
 ] as const;
 
-const convertDifferences = (fixture: (typeof sharedDifferences)[number], maxDecodedBytes: number): ShadingConversionReport =>
-  convertShadings(carrierPdf(fixture.page, fixture.objects, fixture.content, { maxDecodedBytes }), {
+const convertDifferences = (fixture: (typeof sharedDifferences)[number], steps: number): ShadingConversionReport =>
+  convertShadings(carrierPdf(fixture.page, fixture.objects, fixture.content, { maxCarrierScanSteps: steps }), {
     sourceRgbProfile: source,
     outputProfile: destination,
     intent: 'document',

@@ -11,6 +11,7 @@ import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -228,7 +229,7 @@ const attempt = (build: () => LoadedDocument): Attempt => {
   };
 };
 
-const SHARED = { constructor: UnsupportedFeatureError, reason: undefined } as const;
+const SHARED = { constructor: UnsupportedFeatureError, reason: 'shared-carrier' } as const;
 const SHARED_MESSAGE = /convert it differently/u;
 
 const glyph6 = (document: LoadedDocument): string => objectText(document, 6);
@@ -2368,13 +2369,13 @@ interface LimitRuns {
   readonly pastLimit: () => void;
 }
 
-/** Runs the form pass on documents from `build` with `maxDecodedBytes` set to `limit` and to one less. */
+/** Runs the form pass on documents from `build` with `maxCarrierScanSteps` set to `limit` and to one less. */
 const limitRuns = (build: (options: LoadOptions) => LoadedDocument, limit: number): LimitRuns => ({
   atLimit: () => {
-    convertForms(build({ maxDecodedBytes: limit }), PASS);
+    convertForms(build({ maxCarrierScanSteps: limit }), PASS);
   },
   pastLimit: () => {
-    convertForms(build({ maxDecodedBytes: limit - 1 }), PASS);
+    convertForms(build({ maxCarrierScanSteps: limit - 1 }), PASS);
   },
 });
 
@@ -2443,9 +2444,9 @@ const jpegFormPdf = (options: LoadOptions): LoadedDocument =>
     options,
   );
 
-/** Runs the form pass on `jpegFormPdf` with `maxDecodedBytes`, transcoding its inline JPEG. */
-const transcode = (maxDecodedBytes: number) => (): void => {
-  convertForms(jpegFormPdf({ maxDecodedBytes }), { ...PASS, compressedRgbImages: 'transcode' });
+/** Runs the form pass on `jpegFormPdf` with `steps` as `maxCarrierScanSteps`, transcoding its inline JPEG. */
+const transcode = (steps: number) => (): void => {
+  convertForms(jpegFormPdf({ maxCarrierScanSteps: steps }), { ...PASS, compressedRgbImages: 'transcode' });
 };
 
 const REVISIT_PAGES = 40;
@@ -2781,20 +2782,29 @@ describe('values that content without Resources of its own looks up in resource 
 });
 
 describe('the limit on repeated work of the carrier scan', () => {
+  it('limits repeated carrier work by maxCarrierScanSteps rather than by maxDecodedBytes, which limits each decoded stream', () => {
+    const padding = ' '.repeat(1000);
+    // The repeated work of these pages takes more steps than the decoded length of any of their streams.
+    const steps = 6303;
+    expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxDecodedBytes: steps - 1 }, padding), PASS)).not.toThrow();
+    expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxCarrierScanSteps: steps - 1 }, padding), PASS)).toThrow(REPEATED);
+    expect(() => pdf([{ content: '' }], [], { maxCarrierScanSteps: -1 })).toThrow(InvalidArgumentError);
+  });
+
   it('draws the form plan and the scan for shading intents from one limit', () => {
     // The form plan reads the form again for two further intents, which costs about four times its length, and so does the scan for shading intents, which reads it as the form pass wrote it; a limit of five lengths takes either scan alone but not both.
     const length = BUDGET_FORM.length;
-    expect(convertForms(sharedBudgetPdf({ maxDecodedBytes: 5 * length }), PASS)).toStrictEqual({ forms: 1, clones: 0 });
-    expect(convertShadings(sharedBudgetPdf({ maxDecodedBytes: 5 * length }), PASS).shadings).toBe(0);
-    expect(() => convertToCmyk(sharedBudgetPdf({ maxDecodedBytes: 5 * length }), FULL)).toThrow(REPEATED);
-    expect(convertToCmyk(sharedBudgetPdf({ maxDecodedBytes: 7 * length }), FULL).forms.forms).toBe(1);
+    expect(convertForms(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), PASS)).toStrictEqual({ forms: 1, clones: 0 });
+    expect(convertShadings(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), PASS).shadings).toBe(0);
+    expect(() => convertToCmyk(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), FULL)).toThrow(REPEATED);
+    expect(convertToCmyk(sharedBudgetPdf({ maxCarrierScanSteps: 7 * length }), FULL).forms.forms).toBe(1);
   });
 
   // ISO 32000-1:2008, 8.6.6.3: "The colour table data shall be m × (hival + 1) bytes long", so bytes past it do not change a conversion, and a second interpretation would cost more than this limit.
   it('converts a form without Resources once for pages whose Indexed lookups differ only past the colour table, and again for lookups that differ in it', () => {
     const limit = INDEXED_FORM.length + 10;
-    expect(convertForms(indexedPagesPdf('ff0000aaaa', 'ff0000bbbb', { maxDecodedBytes: limit }), PASS)).toStrictEqual({ forms: 1, clones: 0 });
-    expect(() => convertForms(indexedPagesPdf('ff0000aaaa', '00ff00aaaa', { maxDecodedBytes: limit }), PASS)).toThrow(REPEATED);
+    expect(convertForms(indexedPagesPdf('ff0000aaaa', 'ff0000bbbb', { maxCarrierScanSteps: limit }), PASS)).toStrictEqual({ forms: 1, clones: 0 });
+    expect(() => convertForms(indexedPagesPdf('ff0000aaaa', '00ff00aaaa', { maxCarrierScanSteps: limit }), PASS)).toThrow(REPEATED);
   });
 
   it('charges each page after the first a form without Resources whose colour space it defines differently its reads and its encoded and decoded length', () => {
@@ -2809,7 +2819,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     expect(
       convertForms(
         // A second interpretation would cost more than this limit, which leaves room for the converted form.
-        formPagesPdf(() => '1.8', { maxDecodedBytes: 2 * PADDED_FORM.length + 1 }),
+        formPagesPdf(() => '1.8', { maxCarrierScanSteps: 2 * PADDED_FORM.length + 1 }),
         PASS,
       ),
     ).toStrictEqual({ forms: 1, clones: 0 });
