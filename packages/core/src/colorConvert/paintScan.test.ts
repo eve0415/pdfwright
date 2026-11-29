@@ -1821,6 +1821,31 @@ const carrierWritten = (document: LoadedDocument, number: number, category: stri
   entriesOf(at(document, number, ['Resources', category]))?.get(pdfName('E').bytes),
 ];
 
+/** The CalRGB parameters that CALRGB holds. */
+const CALRGB_PARAMETERS = '<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]/Matrix[0.4497 0.2446 0.0252 0.3163 0.672 0.1412 0.1845 0.0833 0.9227]>>';
+
+/** A colour space CS1 and a graphics state GS1 that a page holds as a value in an object of its own, with the objects that hold it: equal to CALRGB and OVERPRINT. */
+const INDIRECT_VALUES = [
+  { value: 'a CalRGB dictionary', space: '[/CalRGB 30 0 R]', state: OVERPRINT, objects: [{ number: 30, body: CALRGB_PARAMETERS }] },
+  { value: 'a colour space array', space: '30 0 R', state: OVERPRINT, objects: [{ number: 30, body: CALRGB }] },
+  { value: 'an overprint mode', space: CALRGB, state: '<</Type/ExtGState/OP true/op true/OPM 30 0 R>>', objects: [{ number: 30, body: '1' }] },
+];
+
+const INDIRECT_PAINT = '/GS1 gs /CS1 cs 0.5 0.2 0.1 sc 0 0 1 1 re f';
+
+/** Two pages with resource dictionaries of their own, the first holding CS1 as CALRGB and GS1 as OVERPRINT directly and the second as `second` holds them, that paint pattern 5 or form 8, which have no Resources, select GS1 and fill in CS1. */
+const indirectValuesPdf = (
+  carrier: 'pattern' | 'form',
+  second: { readonly space: string; readonly state: string; readonly objects: ReadonlyArray<TestObject> },
+): LoadedDocument =>
+  pdf(
+    [{ space: CALRGB, state: OVERPRINT }, second].map(({ space, state }) => ({
+      page: `/Resources<</Pattern<</Q 5 0 R>>/XObject<</Fm 8 0 R>>/ExtGState<</GS1 ${state}>>/ColorSpace<</CS1 ${space}>>>>`,
+      content: carrier === 'pattern' ? '/Pattern cs /Q scn 0 0 5 5 re f' : '/Fm Do',
+    })),
+    [{ number: 5, body: streamBody(PATTERN, INDIRECT_PAINT) }, { number: 8, body: streamBody(FORM, INDIRECT_PAINT) }, ...second.objects],
+  );
+
 describe('content without Resources of its own that pages with resource dictionaries of their own paint', () => {
   // An image converts from its own content and the intent at the Do that paints it, a font other than a Type 3 font paints from its content alone, and equal forms, shadings and patterns that convert alike where they are painted paint alike, so Resources written from the first page's dictionary serve the second; a Type 3 font's glyphs are converted as the objects they are.
   it.each(EQUAL_ENTRIES.filter(entry => entry.content).flatMap(entry => SHARING_CARRIERS.map(carrier => ({ ...entry, ...carrier }))))(
@@ -1998,6 +2023,25 @@ describe('content without Resources of its own that pages with resource dictiona
       pdfReference(30, 0),
     ]);
   });
+
+  // ISO 32000-1:2008, 7.3.10: an indirect reference stands for the object it names, so a value held in an object of its own is the value held directly.
+  it.each(INDIRECT_VALUES)(
+    'converts a pattern without Resources whose conversion adds overprint states on pages of which the second holds $value in an object of its own as when both hold it directly',
+    second => {
+      const direct = indirectValuesPdf('pattern', { space: CALRGB, state: OVERPRINT, objects: [] });
+      const indirect = indirectValuesPdf('pattern', second);
+      convertToCmyk(direct, FULL);
+      convertToCmyk(indirect, FULL);
+      expect(objectText(indirect, 5)).toBe(objectText(direct, 5));
+    },
+  );
+
+  it.each(INDIRECT_VALUES)(
+    'writes one form without Resources whose conversion adds overprint states for pages of which the second holds $value in an object of its own',
+    second => {
+      expect(convertForms(indirectValuesPdf('form', second), PASS)).toStrictEqual({ forms: 1, clones: 0 });
+    },
+  );
 });
 
 describe('direct shadings that carriers reached from several holders paint', () => {
