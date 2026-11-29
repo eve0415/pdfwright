@@ -161,6 +161,7 @@ interface Prepared {
   readonly internals: DocumentInternals;
   readonly root: PdfReference;
   readonly catalog: PdfDictionaryEntries;
+  readonly identifier: string;
   readonly condition: PrintingCondition | undefined;
   readonly existing: ReadonlyArray<ExistingIntent>;
 }
@@ -198,11 +199,12 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
     throw new ValidationError('PDF extensions prevent PDF/X-4 version lowering', 'pdf-extensions');
   }
   const existing = readExisting({ internals, catalog: catalog.entries, destination, replacement: options.existing === 'replace' });
-  return { internals, root, catalog: catalog.entries, condition, existing };
+  return { internals, root, catalog: catalog.entries, identifier, condition, existing };
 };
 
 interface NewEntriesInput {
   readonly options: OutputIntentOptions;
+  readonly identifier: string;
   readonly condition: PrintingCondition | undefined;
   readonly sameGts: ExistingIntent | undefined;
   readonly profile: PdfReference;
@@ -210,10 +212,10 @@ interface NewEntriesInput {
 
 const describing = ['Info', 'OutputCondition', 'RegistryName'];
 
-const newEntries = ({ options, condition, sameGts, profile }: NewEntriesInput): PdfDictionaryEntries => {
+const newEntries = ({ options, identifier, condition, sameGts, profile }: NewEntriesInput): PdfDictionaryEntries => {
   const entries = new Entries(sameGts === undefined ? [] : [...sameGts.entries.entries()]);
-  // ISO 32000-1:2008, Table 365: Info, OutputCondition and RegistryName describe the condition OutputConditionIdentifier names, so they are kept only while it is unchanged.
-  const kept = sameGts !== undefined && sameGts.identifier === options.outputConditionIdentifier;
+  // ISO 32000-1:2008, Table 365: Info, OutputCondition and RegistryName describe the condition OutputConditionIdentifier names, so they are kept only while it reads the same.
+  const kept = sameGts !== undefined && sameGts.identifier === identifier;
   if (!kept) {
     for (const name of describing) {
       entries.delete(key(name));
@@ -244,12 +246,12 @@ interface PlaceInput {
 }
 
 const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): boolean => {
-  const { catalog, root, existing, internals, condition } = prepared;
+  const { catalog, root, existing, internals, identifier, condition } = prepared;
   const unparsed = unparsedBehind(
     internals,
     existing.filter(intent => !intent.matches),
   );
-  const entries = newEntries({ options, condition, sameGts, profile });
+  const entries = newEntries({ options, identifier, condition, sameGts, profile });
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
   if (intentReference !== undefined) {
