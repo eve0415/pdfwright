@@ -8,7 +8,7 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
-import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, TextFont } from './rewriteContent.ts';
+import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { readContent, readContentSpans } from '../content/contentOperations.ts';
@@ -138,6 +138,7 @@ const RESOURCES = pdfName('Resources').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
+const IMAGE_MASK = pdfName('ImageMask').bytes;
 const CHAR_PROCS = pdfName('CharProcs').bytes;
 const ENCODING = pdfName('Encoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
@@ -320,7 +321,18 @@ interface Reach {
   complete: boolean;
   /** Its sites have been resolved once. */
   visited: boolean;
+  /** Whether what it paints, as its last visit found, paints with the fill or the stroke colour it starts with. */
+  paints: Paints;
 }
+
+/** Whether something paints with the fill and with the stroke colour in force where it is painted. */
+interface Paints {
+  readonly fill: boolean;
+  readonly stroke: boolean;
+}
+
+const NO_PAINT: Paints = { fill: false, stroke: false };
+const BOTH_PAINT: Paints = { fill: true, stroke: true };
 
 type Edge = 'root' | 'do' | 'pattern' | 'glyph';
 
@@ -328,15 +340,26 @@ interface Child {
   readonly invocation: Invocation;
   readonly edge: Edge;
   readonly use?: FormUse | undefined;
+  /** The Do or text-showing operator of the content that paints it, by its index among the content's form uses followed by its text uses. */
+  readonly site?: number | undefined;
 }
 
 interface Frame {
   readonly reach: Reach;
+  readonly invocation: Invocation;
   readonly edge: Edge;
   readonly first: boolean;
-  readonly children: ReadonlyArray<Child>;
+  readonly children: Array<Child>;
   next: number;
   readonly depth: number;
+  /** Its site in the content of the frame below it. */
+  readonly site: number | undefined;
+  /** For each Do or text-showing operator of the content, whether what it paints paints with the colours in force there. */
+  readonly sitePaints: Array<Paints | undefined>;
+  /** Its sites were resolved before, so resolving any of them again is charged. */
+  readonly charged: boolean;
+  /** The patterns that its sites paint with have been followed. */
+  deferred: boolean;
 }
 
 type Mode = 'plan' | 'intents';
@@ -345,7 +368,33 @@ type Mode = 'plan' | 'intents';
 interface Sink {
   readonly children: Array<Child>;
   readonly charge: (steps: number) => void;
+  /** What the Do and text-showing operators whose paint the resolving decides paint with, by site. */
+  readonly paints: Array<Paints | undefined>;
 }
+
+const SHAPE_FILL = new Set(['f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'BI', 'Do', 'Tj', 'TJ', "'", '"']);
+const SHAPE_STROKE = new Set(['S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'Tj', 'TJ', "'", '"']);
+
+// ISO 32000-1:2008, Table 113: a d1 glyph "specifies only shape", which its paths, image masks and anything it paints draw in the colours of the text that shows it; what an XObject or text in it paints is not followed, so it counts as painting with both.
+const shapePaint = (bytes: Uint8Array, maxNesting: number): Paints => {
+  let fill = false;
+  let stroke = false;
+  for (const { operator } of readContent(bytes, maxNesting)) {
+    fill ||= SHAPE_FILL.has(operator);
+    stroke ||= SHAPE_STROKE.has(operator);
+  }
+  return { fill, stroke };
+};
+
+const isPattern = (color: SiteColor): color is Uint8Array => color !== undefined && color !== 'inherited';
+
+const addPaints = (frame: Frame | undefined, site: number | undefined, paints: Paints | undefined): void => {
+  if (frame === undefined || site === undefined || paints === undefined) {
+    return;
+  }
+  const known = frame.sitePaints[site] ?? NO_PAINT;
+  frame.sitePaints[site] = { fill: known.fill || paints.fill, stroke: known.stroke || paints.stroke };
+};
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-operator');
@@ -536,8 +585,8 @@ class PaintScan {
   readonly pageReaches: Array<Reach> = [];
   readonly painted = new Set<string>();
   private readonly fallbacks = new Set<string>();
-  /** Glyph procedures that do not start with d0, by `referenceKey`. */
-  private readonly shapes = new Set<string>();
+  /** Glyph procedures that do not start with d0, by `referenceKey`, with whether their shapes paint with the fill or the stroke colour. */
+  private readonly shapes = new Map<string, Paints>();
   private readonly objects = new Map<string, PdfObject | undefined>();
   private readonly facts = new Map<string, Facts | undefined>();
   private readonly interpretations = new Map<string, Interpretation>();
@@ -784,7 +833,7 @@ class PaintScan {
     if (invocation.kind === 'glyph' && first?.operator !== 'd0') {
       // A glyph that starts with d1 describes only a shape and its colour operators are ignored, so it is read once and not kept.
       this.facts.set(key, undefined);
-      this.shapes.add(invocation.id);
+      this.shapes.set(invocation.id, shapePaint(data, this.internals.maxNesting));
       if (invocation.reference !== undefined) {
         this.objects.delete(referenceKey(invocation.reference));
       }
@@ -883,7 +932,11 @@ class PaintScan {
       }
     }
     const font = state.font;
-    const needsFont = uses.patternUses.length > 0 || uses.textUses.some(use => use.font === font) || uses.formUses.some(use => use.entry.font === font);
+    // A pattern that the content or what it paints paints with starts with the start of the content's owner, its font included.
+    const needsFont =
+      uses.patternUses.length > 0 ||
+      uses.textUses.some(use => use.font === font || isPattern(use.colors.fill) || isPattern(use.colors.stroke)) ||
+      uses.formUses.some(use => use.entry.font === font || isPattern(use.colors.fill) || isPattern(use.colors.stroke));
     return { id: this.interpretations.size, uses, startFont: font, output, needsFont, entered: false };
   }
 
@@ -1011,24 +1064,31 @@ class PaintScan {
    * What the sites of `invocation` paint: the forms its Do operators paint, the coloured tiling patterns it paints with, and the d0 glyphs its text shows; in intents mode it also records the intents of the shadings it paints.
    * When `charged`, the sites of the interpretation were resolved before, in another scope or for another page, and resolving each again costs a step and the length of each name it looks up.
    */
-  private sites(invocation: Invocation, interpretation: Interpretation, charged: boolean): Array<Child> {
+  private sites(invocation: Invocation, interpretation: Interpretation, charged: boolean): Sink {
     const { uses } = interpretation;
     const { scope, start } = invocation;
-    const children: Array<Child> = [];
-    if (invocation.follow === 'none') {
-      return children;
-    }
     const charge = (steps: number): void => {
       if (charged) {
         this.budget.charge(steps);
       }
     };
+    const sink: Sink = { children: [], charge, paints: [] };
+    const { children } = sink;
+    if (invocation.follow === 'none') {
+      return sink;
+    }
     const forms = this.dictionary(scope.entries.get(XOBJECT));
-    for (const use of forms === undefined ? [] : uses.formUses) {
+    for (const [site, use] of (forms === undefined ? [] : uses.formUses).entries()) {
       charge(1 + use.name.length);
       const value = forms?.get(use.name);
       const stream = this.lookUp(value);
-      if (stream?.kind !== 'stream' || !nameIs(this.lookUp(stream.dictionary.get(SUBTYPE)), 'Form')) {
+      const subtype = stream?.kind === 'stream' ? this.lookUp(stream.dictionary.get(SUBTYPE)) : undefined;
+      // ISO 32000-1:2008, 8.9.6.2: an image mask paints with the nonstroking colour, and any other image with colours of its own.
+      if (stream?.kind === 'stream' && nameIs(subtype, 'Image')) {
+        const mask = this.lookUp(stream.dictionary.get(IMAGE_MASK));
+        sink.paints[site] = mask?.kind === 'boolean' && mask.value ? { fill: true, stroke: false } : NO_PAINT;
+      }
+      if (stream?.kind !== 'stream' || !nameIs(subtype, 'Form')) {
         continue;
       }
       if (value?.kind !== 'reference') {
@@ -1045,6 +1105,7 @@ class PaintScan {
       children.push({
         edge: 'do',
         use,
+        site,
         invocation: this.child(invocation, {
           kind: 'form',
           reference: value,
@@ -1058,10 +1119,10 @@ class PaintScan {
       });
     }
     if (invocation.follow === 'forms') {
-      return children;
+      return sink;
     }
-    this.patternSites(invocation, uses, { children, charge });
-    this.textSites(invocation, interpretation, { children, charge });
+    this.patternSites(invocation, uses.patternUses, sink);
+    this.textSites(invocation, interpretation, sink);
     if (this.mode === 'intents') {
       const shadings = this.dictionary(scope.entries.get(SHADING));
       for (const use of shadings === undefined ? [] : uses.shadingUses) {
@@ -1077,7 +1138,7 @@ class PaintScan {
         }
       }
     }
-    return children;
+    return sink;
   }
 
   /** `useKey` of a direct shading `name` in `scope`, built once for each scope and name, as a carrier key can be as long as the name of a font. */
@@ -1092,11 +1153,11 @@ class PaintScan {
   }
 
   // ISO 32000-1:2008, 8.7.3.1 b): a tiling pattern starts in "the graphics state that was in effect at the beginning of the pattern's parent content stream", which 8.7.2 defines as "the content stream in which the pattern is defined as a resource", so it starts with the owner of the scope its name resolves in, whichever content selects it.
-  private patternSites(invocation: Invocation, uses: ContentUses, sink: Sink): void {
+  private patternSites(invocation: Invocation, names: ReadonlyArray<Uint8Array>, sink: Sink): void {
     const { children, charge } = sink;
     const { scope, owner } = invocation;
     const patterns = this.dictionary(scope.entries.get(PATTERN));
-    for (const name of patterns === undefined ? [] : uses.patternUses) {
+    for (const name of patterns === undefined ? [] : names) {
       charge(1 + name.length);
       const value = patterns?.get(name);
       const pattern = this.lookUp(value);
@@ -1145,7 +1206,9 @@ class PaintScan {
   // ISO 32000-1:2008, 9.6.5 and 9.6.6.3: each code a text-showing operator shows names a glyph through the font's Encoding, whose procedure in CharProcs runs in the graphics state of that operator with the font's Resources, or the page's when it has none (Table 112).
   private textSites(invocation: Invocation, interpretation: Interpretation, sink: Sink): void {
     const { children, charge } = sink;
-    for (const use of interpretation.uses.textUses) {
+    const { formUses, textUses } = interpretation.uses;
+    for (const [index, use] of textUses.entries()) {
+      const site = formUses.length + index;
       charge(1);
       // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", and it paints no glyph.
       if (use.entry.textRenderMode === 3) {
@@ -1154,19 +1217,30 @@ class PaintScan {
       charge(this.bindCost(interpretation, use.font));
       const font = this.bind(invocation, interpretation, use.font);
       const type3 = font.type3;
-      if (type3?.charProcs === undefined) {
+      if (type3 === undefined) {
+        // Other text fills and strokes as its rendering mode selects.
+        sink.paints[site] = { fill: TEXT_FILL.has(use.entry.textRenderMode), stroke: TEXT_STROKE.has(use.entry.textRenderMode) };
+        continue;
+      }
+      if (type3.charProcs === undefined) {
         continue;
       }
       const start: Start = { state: glyphStartState(use.entry), font, intentKnown: invocation.start.intentKnown || !use.inherited };
       const scope = type3.scope ?? invocation.page.scope;
       for (const value of this.glyphsShown(font, type3.entries, type3.charProcs, use.codes)) {
         // A procedure already found to start with d1 is not looked up again.
-        const stream = this.shapes.has(referenceKey(value)) ? undefined : this.lookUp(value);
+        const shape = this.shapes.get(referenceKey(value));
+        if (shape !== undefined) {
+          sink.paints[site] = { fill: (sink.paints[site]?.fill ?? false) || shape.fill, stroke: (sink.paints[site]?.stroke ?? false) || shape.stroke };
+          continue;
+        }
+        const stream = this.lookUp(value);
         if (stream?.kind !== 'stream') {
           continue;
         }
         children.push({
           edge: 'glyph',
+          site,
           invocation: this.child(invocation, {
             kind: 'glyph',
             reference: value,
@@ -1250,7 +1324,7 @@ class PaintScan {
     if (known !== undefined) {
       return { reach: known, fresh: false };
     }
-    const reach: Reach = { invocation, interpretation, dos: [], pages: new Set(), pageDependent: false, complete: false, visited: false };
+    const reach: Reach = { invocation, interpretation, dos: [], pages: new Set(), pageDependent: false, complete: false, visited: false, paints: NO_PAINT };
     this.reachKeys.set(key, reach);
     this.reaches.push(reach);
     return { reach, fresh: true };
@@ -1290,22 +1364,32 @@ class PaintScan {
     if (!fresh && !(rootReach.pageDependent && !rootReach.pages.has(this.binding(root.page)))) {
       return rootReach;
     }
-    this.enter(stack, rootReach, 'root', 0, root);
+    this.enter(stack, rootReach, { edge: 'root', depth: 0, invocation: root, site: undefined });
     while (stack.length > 0) {
       const frame = stack.at(-1);
       if (frame === undefined) {
         break;
       }
-      const child = frame.children[frame.next++];
+      const child = frame.children[frame.next];
       if (child === undefined) {
+        // The patterns that its Do and text-showing operators paint with are known once what they paint is.
+        if (!frame.deferred) {
+          frame.deferred = true;
+          if (this.deferredPatterns(frame)) {
+            continue;
+          }
+        }
         stack.pop();
         frame.reach.complete = true;
+        frame.reach.paints = this.paintsOf(frame);
         const parent = stack.at(-1);
         if (parent !== undefined && frame.reach.pageDependent) {
           parent.reach.pageDependent = true;
         }
+        addPaints(parent, frame.site, frame.reach.paints);
         continue;
       }
+      frame.next++;
       if (child.edge === 'do' && this.activeDo(stack, child.invocation.id)) {
         throw new ResourceLimitError('recursive form XObject conversion is unsupported');
       }
@@ -1314,6 +1398,7 @@ class PaintScan {
       }
       const reached = this.reachOf(child.invocation);
       if (reached === undefined) {
+        addPaints(frame, child.site, this.shapes.get(child.invocation.id));
         continue;
       }
       const { reach } = reached;
@@ -1328,13 +1413,17 @@ class PaintScan {
       }
       // A page-dependent reach is visited again for each further page.
       if (reached.fresh || (reach.complete && reach.pageDependent && !reach.pages.has(this.binding(child.invocation.page)))) {
-        this.enter(stack, reach, child.edge, frame.depth + 1, child.invocation);
+        this.enter(stack, reach, { edge: child.edge, depth: frame.depth + 1, invocation: child.invocation, site: child.site });
+      } else {
+        // A reach that is still being visited is part of a cycle, whose paint is not known yet.
+        addPaints(frame, child.site, reach.complete ? reach.paints : BOTH_PAINT);
       }
     }
     return found.reach;
   }
 
-  private enter(stack: Array<Frame>, reach: Reach, edge: Edge, depth: number, invocation: Invocation = reach.invocation): void {
+  private enter(stack: Array<Frame>, reach: Reach, place: { edge: Edge; depth: number; invocation: Invocation; site: number | undefined }): void {
+    const { edge, depth, invocation, site } = place;
     const first = !reach.visited;
     reach.visited = true;
     reach.pages.add(this.binding(invocation.page));
@@ -1342,9 +1431,55 @@ class PaintScan {
       this.painted.add(invocation.id);
     }
     const { interpretation } = reach;
-    const children = this.sites(invocation, interpretation, interpretation.entered);
+    const charged = interpretation.entered;
+    const sink = this.sites(invocation, interpretation, charged);
     interpretation.entered = true;
-    stack.push({ reach, edge, first, children, next: 0, depth });
+    stack.push({ reach, invocation, edge, first, children: sink.children, next: 0, depth, site, sitePaints: sink.paints, charged, deferred: false });
+  }
+
+  /** Follows the patterns that the Do and text-showing operators of `frame`'s content paint with, which are those whose colour what they paint paints with; whether it followed any. */
+  private deferredPatterns(frame: Frame): boolean {
+    const { invocation, sitePaints } = frame;
+    if (invocation.follow !== 'all') {
+      return false;
+    }
+    const { uses } = frame.reach.interpretation;
+    const followed = new Set(uses.patternUses.map(name => hex(name)));
+    const names: Array<Uint8Array> = [];
+    const add = (color: SiteColor, paints: boolean): void => {
+      if (paints && isPattern(color) && !followed.has(hex(color))) {
+        followed.add(hex(color));
+        names.push(color);
+      }
+    };
+    for (const [site, colors] of [...uses.formUses, ...uses.textUses].map(use => use.colors).entries()) {
+      const paints = sitePaints[site];
+      add(colors.fill, paints?.fill ?? false);
+      add(colors.stroke, paints?.stroke ?? false);
+    }
+    const before = frame.children.length;
+    this.patternSites(invocation, names, {
+      children: frame.children,
+      paints: [],
+      charge: steps => {
+        if (frame.charged) {
+          this.budget.charge(steps);
+        }
+      },
+    });
+    return frame.children.length > before;
+  }
+
+  /** Whether the content of `frame` paints with the colours it starts with: in its own paths and image masks, or through what a Do or text-showing operator paints while those colours are in force. */
+  private paintsOf(frame: Frame): Paints {
+    const { uses } = frame.reach.interpretation;
+    let { fill, stroke } = uses.inheritedPaint;
+    for (const [site, colors] of [...uses.formUses, ...uses.textUses].map(use => use.colors).entries()) {
+      const paints = frame.sitePaints[site];
+      fill ||= paints?.fill === true && colors.fill === 'inherited';
+      stroke ||= paints?.stroke === true && colors.stroke === 'inherited';
+    }
+    return { fill, stroke };
   }
 
   /** The scope of page `index`'s resources, with the identity that the carrier listing and the shading plans give the page. */

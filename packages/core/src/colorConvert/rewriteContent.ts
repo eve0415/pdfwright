@@ -42,9 +42,11 @@ export interface RewrittenContent {
   readonly overprintAdjustments: number;
   readonly formUses: ReadonlyArray<FormUse>;
   readonly shadingUses: ReadonlyArray<ShadingUse>;
-  /** The names that scn and SCN operators select, in order, which name patterns when the colour space is a Pattern space, each recorded where an operator first paints with the colour it selected. */
+  /** The names that scn and SCN operators select, in order, which name patterns when the colour space is a Pattern space, each recorded where a path or image mask of the content first paints with the colour it selected. */
   readonly patternUses: ReadonlyArray<Uint8Array>;
   readonly textUses: ReadonlyArray<TextUse>;
+  /** Whether a path or image mask of the content paints with the fill or the stroke colour the content started with. */
+  readonly inheritedPaint: InheritedPaint;
   readonly inlineImages: number;
   /** The bytes of samples that converting the inline images decoded. */
   readonly inlineImageBytes: number;
@@ -84,11 +86,28 @@ export interface TextUse {
   readonly codes: Uint8Array;
   /** No ri operator or gs RI entry in the scanned content selected the rendering intent in force, so it is the one the content started with. */
   readonly inherited: boolean;
+  readonly colors: SiteColors;
+}
+
+/** A colour in force at an operator: a pattern that scn or SCN in the content selected by name, the colour the content started with, or undefined for another colour that the content set. */
+export type SiteColor = Uint8Array | 'inherited' | undefined;
+
+/** The fill and stroke colours in force at a Do or text-showing operator, which what it paints may paint with. */
+export interface SiteColors {
+  readonly fill: SiteColor;
+  readonly stroke: SiteColor;
+}
+
+/** Whether content paints with the fill and with the stroke colour it started with. */
+export interface InheritedPaint {
+  readonly fill: boolean;
+  readonly stroke: boolean;
 }
 
 export interface FormUse {
   readonly name: Uint8Array;
   readonly entry: ColorEntryState;
+  readonly colors: SiteColors;
   /** No ri operator or gs RI entry in the scanned content selected the rendering intent in force, so it is the one the content started with. */
   readonly inherited: boolean;
   readonly start: number;
@@ -109,7 +128,7 @@ interface ContentEdit {
 }
 
 /** The uses of fonts, forms, shadings and patterns that content makes, as `rewriteContentColors` records them. */
-export type ContentUses = Pick<RewrittenContent, 'formUses' | 'shadingUses' | 'patternUses' | 'textUses'>;
+export type ContentUses = Pick<RewrittenContent, 'formUses' | 'shadingUses' | 'patternUses' | 'textUses' | 'inheritedPaint'>;
 
 type LookUp = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
@@ -142,16 +161,12 @@ interface RewriteContext {
   pathStart: number | undefined;
   state: ColorEntryState;
   intentInherited: boolean;
-  /** The pattern names that the fill and stroke colours select, which a colour this content set selected. */
-  patterns: SelectedPatterns;
+  /** The fill and stroke colours in force, as a Do or text-showing operator records them. */
+  colors: SiteColors;
   /** The selections of a pattern that painted, which are recorded once. */
   readonly painted: Set<Uint8Array>;
-  readonly stack: Array<{ readonly state: ColorEntryState; readonly intentInherited: boolean; readonly patterns: SelectedPatterns }>;
-}
-
-interface SelectedPatterns {
-  readonly fill: Uint8Array | undefined;
-  readonly stroke: Uint8Array | undefined;
+  readonly inheritedPaint: { fill: boolean; stroke: boolean };
+  readonly stack: Array<{ readonly state: ColorEntryState; readonly intentInherited: boolean; readonly colors: SiteColors }>;
 }
 
 const EXT_G_STATE = pdfName('ExtGState').bytes;
@@ -380,7 +395,7 @@ const inlineResourceName = (context: RewriteContext): string => {
 const updateGraphicsState = (context: RewriteContext, operation: SpannedContentOperation): void => {
   const { operator } = operation;
   if (operator === 'q') {
-    context.stack.push({ state: context.state, intentInherited: context.intentInherited, patterns: context.patterns });
+    context.stack.push({ state: context.state, intentInherited: context.intentInherited, colors: context.colors });
     return;
   }
   if (operator === 'Q') {
@@ -390,7 +405,7 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
     }
     context.state = saved.state;
     context.intentInherited = saved.intentInherited;
-    context.patterns = saved.patterns;
+    context.colors = saved.colors;
     return;
   }
   if (operator === 'ri') {
@@ -449,9 +464,9 @@ const recordText = (context: RewriteContext, operation: SpannedContentOperation)
   const last = context.textUses.at(-1);
   // Glyphs start in the whole graphics state of the operator that shows them (ISO 32000-1:2008, 9.6.5), so only operators in one state are one use.
   const use =
-    last?.entry === context.state && last.inherited === context.intentInherited
+    last?.entry === context.state && last.inherited === context.intentInherited && last.colors === context.colors
       ? last
-      : { font, entry: context.state, codes: new Uint8Array(32), inherited: context.intentInherited };
+      : { font, entry: context.state, codes: new Uint8Array(32), inherited: context.intentInherited, colors: context.colors };
   if (use !== last) {
     context.textUses.push(use);
   }
@@ -464,6 +479,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
     context.formUses.push({
       name: Uint8Array.from(nameBytes(operation.operands[0])),
       entry: context.state,
+      colors: context.colors,
       inherited: context.intentInherited,
       start: operation.start,
       end: operation.end,
@@ -509,7 +525,7 @@ const selectPattern = (context: RewriteContext, operation: SpannedContentOperati
   const { operator } = operation;
   const last = operation.operands.at(-1);
   const pattern = (operator === 'scn' || operator === 'SCN') && last?.kind === 'name' ? Uint8Array.from(last.bytes) : undefined;
-  context.patterns = operator === operator.toUpperCase() ? { ...context.patterns, stroke: pattern } : { ...context.patterns, fill: pattern };
+  context.colors = operator === operator.toUpperCase() ? { ...context.colors, stroke: pattern } : { ...context.colors, fill: pattern };
 };
 
 const isImageMask = (operation: SpannedContentOperation): boolean => {
@@ -524,29 +540,24 @@ const isImageMask = (operation: SpannedContentOperation): boolean => {
   return false;
 };
 
-const paintWith = (context: RewriteContext, pattern: Uint8Array | undefined): void => {
-  if (pattern !== undefined && !context.painted.has(pattern)) {
-    context.painted.add(pattern);
-    context.patternUses.push(pattern);
+const paintWith = (context: RewriteContext, channel: 'fill' | 'stroke'): void => {
+  const color = context.colors[channel];
+  if (color === 'inherited') {
+    context.inheritedPaint[channel] = true;
+  } else if (color !== undefined && !context.painted.has(color)) {
+    context.painted.add(color);
+    context.patternUses.push(color);
   }
 };
 
-// A pattern paints where an operator paints with the colour that selected it: a path fill or stroke, text in a rendering mode that fills or strokes (ISO 32000-1:2008, 9.3.6), an image mask (8.9.6.2), or an XObject, which paints with the colours in force.
+// A path paints with the colours it fills and strokes with and an image mask with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2); what an XObject or text paints with depends on what it paints, which a reader of the uses decides from the colours its Do or text-showing operator records.
 const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOperation): void => {
   const { operator } = operation;
-  const text = TEXT_SHOW.has(operator);
-  const { textRenderMode } = context.state;
-  if (
-    FILL_PATH.has(operator) ||
-    BOTH_PATH.has(operator) ||
-    operator === 'Do' ||
-    (text && TEXT_FILL.has(textRenderMode)) ||
-    (operator === 'BI' && isImageMask(operation))
-  ) {
-    paintWith(context, context.patterns.fill);
+  if (FILL_PATH.has(operator) || BOTH_PATH.has(operator) || (operator === 'BI' && isImageMask(operation))) {
+    paintWith(context, 'fill');
   }
-  if (STROKE_PATH.has(operator) || BOTH_PATH.has(operator) || operator === 'Do' || (text && TEXT_STROKE.has(textRenderMode))) {
-    paintWith(context, context.patterns.stroke);
+  if (STROKE_PATH.has(operator) || BOTH_PATH.has(operator)) {
+    paintWith(context, 'stroke');
   }
 };
 
@@ -694,8 +705,9 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: { 
   pathStart: undefined,
   state: config.initialState ?? DEFAULT_STATE,
   intentInherited: true,
-  patterns: { fill: undefined, stroke: undefined },
+  colors: { fill: 'inherited', stroke: 'inherited' },
   painted: new Set(),
+  inheritedPaint: { fill: false, stroke: false },
   stack: [],
 });
 
@@ -712,7 +724,13 @@ export const contentUses = (
   for (const operation of readContentSpans(bytes, 256)) {
     rewriteOperation(context, operation);
   }
-  return { formUses: context.formUses, shadingUses: context.shadingUses, patternUses: context.patternUses, textUses: context.textUses };
+  return {
+    formUses: context.formUses,
+    shadingUses: context.shadingUses,
+    patternUses: context.patternUses,
+    textUses: context.textUses,
+    inheritedPaint: { ...context.inheritedPaint },
+  };
 };
 
 /** Rewrites only colour-setting operations; all other bytes are copied directly from the source stream. */
@@ -746,6 +764,7 @@ export const rewriteContentColors = (document: LoadedDocument, bytes: Uint8Array
       shadingUses: context.shadingUses,
       patternUses: context.patternUses,
       textUses: context.textUses,
+      inheritedPaint: { ...context.inheritedPaint },
       inlineImages: context.inlineImages,
       inlineImageBytes: context.inlineImageBytes,
       newInlineImages: context.newInlineImages,
@@ -771,6 +790,7 @@ export const rewriteContentColors = (document: LoadedDocument, bytes: Uint8Array
     shadingUses: context.shadingUses,
     patternUses: context.patternUses,
     textUses: context.textUses,
+    inheritedPaint: { ...context.inheritedPaint },
     inlineImages: context.inlineImages,
     inlineImageBytes: context.inlineImageBytes,
     newInlineImages: context.newInlineImages,
