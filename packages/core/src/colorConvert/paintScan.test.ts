@@ -562,11 +562,21 @@ describe('shading patterns', () => {
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
 
+  // ISO 32000-1:2008, 7.3.7 and 7.3.10: an entry whose value is null, as a reference to a missing object is, is treated as absent.
   it.each([
-    { form: 'a form without Resources', content: '/Pattern cs /SP scn 0 0 5 5 re f' },
-    { form: 'a form without Resources whose conversion gives it Resources of its own', content: `/Pattern cs /SP scn 0 0 5 5 re f ${MOVED_IMAGE}` },
-  ])('samples a shading pattern that the page defines with the intent the page starts with where $form selects it', ({ content }) => {
-    const form = [{ number: 8, body: streamBody(FORM, content) }];
+    { form: 'a form without Resources', resources: '', content: '/Pattern cs /SP scn 0 0 5 5 re f' },
+    {
+      form: 'a form without Resources whose conversion gives it Resources of its own',
+      resources: '',
+      content: `/Pattern cs /SP scn 0 0 5 5 re f ${MOVED_IMAGE}`,
+    },
+    {
+      form: 'a form whose Resources is a reference to a missing object and whose conversion gives it Resources of its own',
+      resources: '/Resources 99 0 R',
+      content: `/Pattern cs /SP scn 0 0 5 5 re f ${MOVED_IMAGE}`,
+    },
+  ])('samples a shading pattern that the page defines with the intent the page starts with where $form selects it', ({ resources, content }) => {
+    const form = [{ number: 8, body: streamBody(`${FORM}${resources}`, content) }];
     const build = shadingPattern('', '/Resources<</Pattern<</SP 9 0 R>>/XObject<</Fm 8 0 R>>>>', '/Perceptual ri /Fm Do', form);
     const outcome = byIntent(build, patternSample, 'relativeColorimetric', 'perceptual');
     expect(outcome.document).toStrictEqual(outcome.intent);
