@@ -858,6 +858,51 @@ const stencilPagesPdf = (pages: ReadonlyArray<{ readonly resources: 40 | 41; rea
     ],
   );
 
+/** A page that strokes with shading pattern 9 of shading 7 while it shows d1 glyph 6 of font 5, which paints form 10 of the font's Resources, and then paints the shading with sh after an ri operator; form 10 paints Inner, which its own Resources name or, when `own` is false, the page's, as form 11, which runs `inner` with Resources `resources`. */
+const nestedStencilPdf =
+  (own: boolean, inner: string, resources = '') =>
+  (): LoadedDocument =>
+    pdf(
+      [
+        {
+          page: `/Resources<</Pattern<</SP 9 0 R>>/Shading<</Sh 7 0 R>>/Font<</F 5 0 R>>${own ? '' : '/XObject<</Inner 11 0 R>>'}>>`,
+          content: '/Pattern CS /SP SCN BT /F 12 Tf (A) Tj ET /Perceptual ri /Sh sh',
+        },
+      ],
+      [
+        { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Outer 10 0 R>>>>') },
+        { number: 6, body: streamBody('', '1000 0 0 0 1000 1000 d1 /Outer Do') },
+        { number: 7, body: SHADING },
+        { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
+        { number: 10, body: streamBody(`${FORM}${own ? '/Resources<</XObject<</Inner 11 0 R>>>>' : ''}`, '/Inner Do') },
+        { number: 11, body: streamBody(`${FORM}/Resources<<${resources}>>`, inner) },
+      ],
+    );
+
+/** Pages with resource dictionary 40 or 41 that run `content`, in which form 14 shows d1 glyph 6 of font 5, whose Resources name form 10, without Resources, as Outer; form 10 paints Inner, which 40 names as form 11, which strokes, and 41 as form 13, which fills; both name tiling pattern 12 as T, shading pattern 9 of shading 7 as S and shading 7 as Sh. */
+const nestedStencilPagesPdf = (pages: ReadonlyArray<{ readonly resources: 40 | 41; readonly content: string }>) => (): LoadedDocument =>
+  pdf(
+    pages.map(({ resources, content }) => ({ page: `/Resources ${String(resources)} 0 R`, content })),
+    [
+      ...[
+        { number: 40, inner: 11 },
+        { number: 41, inner: 13 },
+      ].map(({ number, inner }) => ({
+        number,
+        body: `<</XObject<</Fm 14 0 R/Inner ${String(inner)} 0 R>>/Pattern<</T 12 0 R/S 9 0 R>>/Shading<</Sh 7 0 R>>>>`,
+      })),
+      { number: 14, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
+      { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Outer 10 0 R>>>>') },
+      { number: 6, body: streamBody('', '1000 0 0 0 1000 1000 d1 /Outer Do') },
+      { number: 7, body: SHADING },
+      { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
+      { number: 10, body: streamBody(FORM, '/Inner Do') },
+      { number: 11, body: streamBody(`${FORM}/Resources<<>>`, '0 0 m 1 1 l S') },
+      { number: 13, body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f') },
+      { number: 12, body: streamBody(`${PATTERN}/Resources<<>>`, '0 0 1 1 re f') },
+    ],
+  );
+
 describe('shading patterns', () => {
   // ISO 32000-1:2008, 11.6.7: a pattern's parameters "shall be initialized to their values at the beginning of the content stream ... in which the pattern shall be defined as a resource", augmented by its ExtGState (Table 76).
   it('samples a shading pattern defined in a form with the intent the form starts with', () => {
@@ -1023,6 +1068,50 @@ describe('shading patterns', () => {
       stencilPagesPdf([
         { resources: 41, content: '/Pattern cs /S scn /Fm Do' },
         { resources: 40, content: '/Pattern cs /S scn /Fm Do /Perceptual ri /Sh sh' },
+      ]),
+    );
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
+  // ISO 32000-1:2008, Table 113 and 7.8.3: a form that a d1 glyph paints paints as its own operators do and the forms it paints through its own Resources or, without them, the page's resources.
+  it.each([
+    { form: 'its own Resources', own: true },
+    { form: 'the page resources', own: false },
+  ])(
+    'samples a shading by its sh intent when content strokes with a shading pattern of it and shows a d1 glyph that paints a form whose form, named in $form, only fills, and refuses one that strokes',
+    ({ own }) => {
+      const outcome = byIntent(nestedStencilPdf(own, '0 0 1 1 re f'), shadingSample, 'perceptual', 'relativeColorimetric');
+      expect(outcome.document).toStrictEqual(outcome.intent);
+      expect(outcome.document).not.toStrictEqual(outcome.other);
+      const run = attempt(nestedStencilPdf(own, '0 0 m 1 1 l S'));
+      expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+      expect(run.unchanged()).toBe(true);
+    },
+  );
+
+  it('counts a form that a d1 glyph paints through a cycle of forms as painting with both colours', () => {
+    const run = attempt(nestedStencilPdf(true, '0 0 1 1 re f /Back Do', '/XObject<</Back 10 0 R>>'));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
+  it('samples a shading by its sh intent on a page where a shared form strokes with a shading pattern of it and shows a d1 glyph whose form paints a form of the page that fills, and refuses it where that form strokes', () => {
+    const outcome = byIntent(
+      nestedStencilPagesPdf([
+        { resources: 40, content: '/Pattern CS /T SCN /Fm Do' },
+        { resources: 41, content: '/Pattern CS /S SCN /Fm Do /Perceptual ri /Sh sh' },
+      ]),
+      shadingSample,
+      'perceptual',
+      'relativeColorimetric',
+    );
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+    const run = attempt(
+      nestedStencilPagesPdf([
+        { resources: 41, content: '/Pattern CS /S SCN /Fm Do' },
+        { resources: 40, content: '/Pattern CS /S SCN /Fm Do /Perceptual ri /Sh sh' },
       ]),
     );
     expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
