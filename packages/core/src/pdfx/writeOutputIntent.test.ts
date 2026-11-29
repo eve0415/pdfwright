@@ -363,7 +363,9 @@ describe('gts pdfx output intent', () => {
     // Custom is an indirect string, which Table 317 does not name.
     const custom = utf8('日本');
     const date = new TextEncoder().encode('D:20200101000000Z');
-    const withInfo = (header: string): LoadedDocument =>
+    const infoBody = `<</Title <${hex(title)}>/Custom 5 0 R/CreationDate (D:20200101000000Z)>>`;
+    // A direct Info dictionary, which Table 15 does not allow, is re-encoded too.
+    const withInfo = (header: string, direct = false): LoadedDocument =>
       loadDocument(
         buildPdf(
           [
@@ -373,10 +375,10 @@ describe('gts pdfx output intent', () => {
                 { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
                 { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
                 { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>>>' },
-                { number: 4, body: `<</Title <${hex(title)}>/Custom 5 0 R/CreationDate (D:20200101000000Z)>>` },
+                ...(direct ? [] : [{ number: 4, body: infoBody }]),
                 { number: 5, body: `<${hex(custom)}>` },
               ],
-              trailer: '/Root 1 0 R/Info 4 0 R',
+              trailer: `/Root 1 0 R/Info ${direct ? infoBody : '4 0 R'}`,
             },
           ],
           { header: `%PDF-${header}` },
@@ -385,7 +387,7 @@ describe('gts pdfx output intent', () => {
     const savedInfo = (document: LoadedDocument): ReadonlyArray<Uint8Array | undefined> => {
       const saved = loadDocument(document.save().toBytes());
       const reference = saved.structure.trailer.get(pdfName('Info').bytes);
-      const info = reference?.kind === 'reference' ? saved.get(reference) : undefined;
+      const info = reference?.kind === 'reference' ? saved.get(reference) : reference;
       return ['Title', 'Custom', 'CreationDate'].map(key => {
         const value = info?.kind === 'dictionary' ? info.entries.get(pdfName(key).bytes) : undefined;
         const resolved = value?.kind === 'reference' ? saved.get(value) : value;
@@ -412,13 +414,14 @@ describe('gts pdfx output intent', () => {
     const stored = [title, custom, date];
 
     it.each([
-      ['the intent alone', '2.0', [intent(true)], lowered],
-      ['the intent, then the metadata', '2.0', [intent(true), metadata], lowered],
-      ['the metadata, then the intent', '2.0', [metadata, intent(true)], lowered],
-      ['the intent with pdfx false', '2.0', [intent(false)], stored],
-      ['the intent in a PDF 1.7 file', '1.7', [intent(true)], stored],
-    ])('are written for %s', (_name, header, steps, expected) => {
-      const document = withInfo(header);
+      ['the intent alone', '2.0', false, [intent(true)], lowered],
+      ['the intent, then the metadata', '2.0', false, [intent(true), metadata], lowered],
+      ['the metadata, then the intent', '2.0', false, [metadata, intent(true)], lowered],
+      ['the intent with pdfx false', '2.0', false, [intent(false)], stored],
+      ['the intent in a PDF 1.7 file', '1.7', false, [intent(true)], stored],
+      ['the intent with a direct Info dictionary', '2.0', true, [intent(true)], lowered],
+    ])('are written for %s', (_name, header, direct, steps, expected) => {
+      const document = withInfo(header, direct);
       for (const step of steps) {
         step(document);
       }
