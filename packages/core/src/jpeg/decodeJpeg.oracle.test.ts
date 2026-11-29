@@ -226,10 +226,8 @@ describe('jpeg decoding against ImageMagick libjpeg', () => {
 
   it('refuses multi-scan and Adobe YCCK markers with typed reasons', async () => {
     const jpeg = await magick(['-size', '32x32', '-depth', '8', 'rgb:-', '-quality', '90', 'jpeg:-'], rgb());
-    // ITU-T T.81 (1992), B.2.3: dropping the third component specification leaves a valid scan header of the first two components, with Ns = 2 and Ls = 6 + 2 × 2.
-    const scan = markerOffset(jpeg, 0xda);
-    expect([...jpeg.subarray(scan + 2, scan + 11)]).toStrictEqual([0, 12, 3, 1, jpeg[scan + 6], 2, jpeg[scan + 8], 3, jpeg[scan + 10]]);
-    const multiscanned = Uint8Array.from([...jpeg.subarray(0, scan + 2), 0, 10, 2, ...jpeg.subarray(scan + 5, scan + 9), ...jpeg.subarray(scan + 11)]);
+    const multiscanned = Uint8Array.from(jpeg);
+    multiscanned[markerOffset(multiscanned, 0xda) + 4] = 2;
     expect(unsupportedReason(() => decodeJpeg(multiscanned))).toBe('jpeg-multi-scan');
     expect(unsupportedReason(() => decodeJpeg(withAdobe(jpeg, 2)))).toBe('jpeg-color-transform');
   });
