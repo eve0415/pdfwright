@@ -2377,6 +2377,16 @@ const deepStatePdf = (value: (page: number) => string, objects: ReadonlyArray<Te
     [{ number: 9, body: streamBody(PATTERN, `/GS gs ${RED}`) }, ...objects],
   );
 
+/** Two pages with resource dictionaries of their own whose graphics states GS differ in line width and hold `value`, which can name objects 100 to 119, a chain of references each 250 arrays deep, and that paint pattern 9, which has no Resources and sets GS before painting red. */
+const widthStatePdf = (value: string) => (): LoadedDocument =>
+  pdf(
+    [1, 2].map(width => ({
+      page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS <</Type/ExtGState/LW ${String(width)}/X ${value}>>>>>>`,
+      content: '/Pattern cs /P scn 0 0 10 10 re f',
+    })),
+    [{ number: 9, body: streamBody(PATTERN, `/GS gs ${RED}`) }, ...chain(100, 20, 250)],
+  );
+
 /** The steps the plan scan of a document from `build` charges. */
 const planSteps = (build: () => LoadedDocument): number => {
   const budget = new WorkBudget(Number.MAX_SAFE_INTEGER);
@@ -2421,15 +2431,14 @@ describe('values that content without Resources of its own looks up in resource 
   });
 
   it('converts a pattern on pages whose graphics states hold a chain of 20 references each 250 arrays deep under a key conversion does not read', () => {
-    const document = pdf(
-      [1, 2].map(width => ({
-        page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS <</Type/ExtGState/LW ${String(width)}/X 100 0 R>>>>>>`,
-        content: '/Pattern cs /P scn 0 0 10 10 re f',
-      })),
-      [{ number: 9, body: streamBody(PATTERN, `/GS gs ${RED}`) }, ...chain(100, 20, 250)],
-    );
+    const document = widthStatePdf('100 0 R')();
     convertToCmyk(document, FULL);
     expect(objectText(document, 9)).toBe('/GS gs 0 0.9477 0.96311 0.00032 k 0 0 1 1 re f');
+  });
+
+  // The pattern paints no form and its conversion adds nothing to Resources, so whether the two pages hold equal values decides nothing.
+  it('charges nothing for the values of a pattern on pages with resource dictionaries of their own when its conversion adds no resources and it paints no form', () => {
+    expect(planSteps(widthStatePdf('100 0 R'))).toBe(planSteps(widthStatePdf('0')));
   });
 
   it('converts an appearance without Resources that annotations on two pages show in a CalRGB space holding a chain of 12 references each 250 arrays deep', () => {
