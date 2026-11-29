@@ -188,7 +188,9 @@ class Reader {
         }
       }
     }
-    return { process: names, colorants: dictionaryOf(this.deref(dictionary?.get(COLORANTS))) };
+    // Table 71: Colorants is a dictionary, so a stream there lists nothing.
+    const colorants = this.deref(dictionary?.get(COLORANTS));
+    return { process: names, colorants: colorants?.kind === 'dictionary' ? colorants.entries : undefined };
   }
 
   // 8.6.6.5: "The special name All, used by Separation colour spaces, shall not be used"; a None component "shall never be painted on the page"; for NChannel spaces, "Any component not specified in the process dictionary shall be considered to be a spot colorant" and "The reserved names Cyan, Magenta, Yellow, and Black shall always be considered to be process colours".
