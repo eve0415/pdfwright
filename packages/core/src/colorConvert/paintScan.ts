@@ -488,8 +488,11 @@ const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, spaceI
   const { state } = start;
   // ISO 32000-1:2008, 9.3.6: only rendering mode 3 changes how a Type 3 font paints, and the other modes matter to conversion only through whether text fills or strokes.
   const mode3 = state.textRenderMode === 3;
+  const fills = TEXT_FILL.has(state.textRenderMode);
+  const strokes = TEXT_STROKE.has(state.textRenderMode);
   if (mode === 'intents') {
-    return `${start.intentKnown ? state.intent : '?'}|${String(mode3)}`;
+    // Whether text fills or strokes decides whether it paints with the pattern a colour selects.
+    return `${start.intentKnown ? state.intent : '?'}|${String(mode3)}|${String(fills)}|${String(strokes)}`;
   }
   const intent = options.intent === undefined || options.intent === 'document' ? state.intent : '';
   return [
@@ -501,8 +504,8 @@ const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, spaceI
     state.overprintMode === 1,
     state.fillConvertedZero,
     state.strokeConvertedZero,
-    TEXT_FILL.has(state.textRenderMode),
-    TEXT_STROKE.has(state.textRenderMode),
+    fills,
+    strokes,
     mode3,
   ].join('|');
 };
