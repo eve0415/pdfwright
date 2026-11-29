@@ -304,8 +304,8 @@ describe('splicing managed properties into an existing packet', () => {
           );
         });
 
-        it('moves it from a description whose rdf:about is empty', () => {
-          const body = `${named}<rdf:Description rdf:about="" ${DC} ${PDF}>${single}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
+        it.each(['', 'urn:first'])('moves it from a description whose rdf:about is "%s"', about => {
+          const body = `${named}<rdf:Description rdf:about="${about}" ${DC} ${PDF}>${single}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
           expect(keptTitle(body, new Set(['Title']))).toBe(
             `${start}${named}${managedDescription({ ...VALUES, title: 'Kept' }, { about: 'urn:first', resetLanguage: false })}\n</rdf:RDF>`,
           );
