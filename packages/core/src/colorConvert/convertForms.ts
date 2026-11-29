@@ -36,6 +36,8 @@ interface Assignment {
 
 interface Scope {
   readonly resources: PdfDictionaryEntries;
+  /** Names that content without Resources of its own looks up in `resources`, which keep the forms they name. */
+  readonly kept: ReadonlySet<string>;
   readonly assignments: Map<string, Assignment>;
   /** The decoded content that renaming Do operators edits. */
   readonly source: () => Uint8Array;
@@ -96,7 +98,8 @@ const outputReference = (plan: FormPlan): PdfReference => {
 const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: FormPlan): void => {
   const key = bytesKey(use.name);
   const existing = scope.assignments.get(key);
-  if (existing !== undefined && existing.plan !== plan) {
+  // A copy takes a generated name where the name already names another conversion, or where other content looks the name up for the original.
+  if ((existing !== undefined && existing.plan !== plan) || (existing === undefined && plan.clone && scope.kept.has(key))) {
     const reused = scope.generated.names.get(plan);
     if (reused !== undefined) {
       scope.nameEdits.push({ start: use.start, end: use.end, text: `/${new TextDecoder('ascii').decode(reused)} Do` });
@@ -138,8 +141,11 @@ const applyNameEdits = (bytes: Uint8Array, edits: ReadonlyArray<NameEdit>): Uint
   return writer.toUint8Array();
 };
 
-const newScope = (resources: PdfDictionaryEntries, source: () => Uint8Array): Scope => ({
+const NOTHING_KEPT: ReadonlySet<string> = new Set();
+
+const newScope = (resources: PdfDictionaryEntries, source: () => Uint8Array, plan: PaintPlan): Scope => ({
   resources,
+  kept: plan.borrowed.get(resources) ?? NOTHING_KEPT,
   assignments: new Map(),
   source,
   nameEdits: [],
@@ -164,7 +170,7 @@ class FormWriter {
     const byPlanned = new Map<PlannedForm, FormPlan>();
     for (const planned of plan.forms) {
       const form: FormPlan = {
-        ...newScope(planned.resources, () => this.decoded(planned.stream)),
+        ...newScope(planned.resources, () => this.decoded(planned.stream), plan),
         planned,
         original: planned.reference,
         stream: planned.stream,
@@ -191,7 +197,7 @@ class FormWriter {
       }
     }
     for (const page of plan.pages) {
-      const scope: PageScope = { ...newScope(page.resources, () => this.pageSource(page.index)), reference: page.reference };
+      const scope: PageScope = { ...newScope(page.resources, () => this.pageSource(page.index), plan), reference: page.reference };
       for (const { use, form } of page.dos) {
         assign(internals, scope, use, planOf(form));
       }
@@ -202,7 +208,11 @@ class FormWriter {
       if (carrier.kind === 'glyph' || carrier.dos.length === 0) {
         continue;
       }
-      const scope: CarrierScope = { ...newScope(carrier.resources, () => this.decoded(carrier.stream)), reference: carrier.reference, stream: carrier.stream };
+      const scope: CarrierScope = {
+        ...newScope(carrier.resources, () => this.decoded(carrier.stream), plan),
+        reference: carrier.reference,
+        stream: carrier.stream,
+      };
       for (const { use, form } of carrier.dos) {
         assign(internals, scope, use, planOf(form));
       }

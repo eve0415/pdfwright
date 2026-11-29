@@ -1207,9 +1207,9 @@ describe('the limit on repeated work of the carrier scan', () => {
   });
 
   it('charges keying every reach again when copying one form without Resources makes the form that paints it take copies too', () => {
-    // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7) and resolves form 8's Do again (one step and the name Fm2); form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes.
+    // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7) and resolves form 8's Do again (one step and the name Fm2); form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes, which for form 8 names form 7's copy by a generated name, as form 8 looks Fm2 up in the page's resources.
     const written = '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs';
-    const runs = limitRuns(cascadePdf, 1 + 1 + (1 + 3) + 1 + 3 + 6 + 2 * CASCADE_OUTER.length + CASCADE_INNER.length + written.length);
+    const runs = limitRuns(cascadePdf, 1 + 1 + (1 + 3) + 1 + 3 + 6 + CASCADE_OUTER.length + '/PWFORM0 Do'.length + CASCADE_INNER.length + written.length);
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
