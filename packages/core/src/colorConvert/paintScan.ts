@@ -976,7 +976,7 @@ class PaintScan {
   }
 
   /**
-   * A short token that two values share only when they are equal: an array, dictionary or stream stands for the small integer of its canonical text, in which every token starts with a character that tells its kind and holds no space, and a dictionary lists its entries in the order of their keys (ISO 32000-1:2008, 7.3.7: a dictionary is an associative table).
+   * A short token that two values share only when they are equal: an array, dictionary or stream stands for the small integer of its canonical text, and a name or string for the small integer of its text, held directly or in an object of its own alike, so that a reference to one costs a token of the same size however long it is; in a canonical text every token starts with a character that tells its kind and holds no space, and a dictionary lists its entries in the order of their keys (ISO 32000-1:2008, 7.3.7: a dictionary is an associative table).
    * With `content`, a reference stands for the token of the object it names, so that a value held directly and an equal one in an object of its own are equal (7.3.10); a reference to an object compared by identity, met again inside the object it names, to an object that cannot be read, or to an object that is itself a reference, which the passes read as that reference and not as what it names, stands for its own identity, which only the same reference shares, as every reference does without `content`, and inside a Type 3 font stored directly, whose glyphs the passes convert by their identity.
    * The walk keeps its own stack, so nesting does not deepen the call stack, and finds each indirect object and each direct array or dictionary once for the scan; finding one costs a step for each value it holds and for each byte of its keys and of the names and strings it holds, while the data of a stream, an indirect object read once for the scan, is compared by its digest without a charge.
    */
@@ -1090,7 +1090,7 @@ class PaintScan {
     stack.push({ ...frame, tokens: [], next: 0 });
   }
 
-  /** The token of a value that holds no other value. */
+  /** The token of a value that holds no other value; a name, string or unreadable token stands for the small integer of its text, so that a token as long as its bytes is built once for each time it is charged, and an indirect one, whose token is kept for the scan, costs every further value that names it a token of the same size. */
   private scalarText(value: Exclude<PdfObject, { kind: 'array' | 'dictionary' | 'stream' | 'reference' }>): string {
     if (value.kind === 'null') {
       return 'N';
@@ -1105,10 +1105,8 @@ class PaintScan {
       return typeof value.value === 'number' ? `D${String(value.value)}` : `D${String(value.value.numerator)}/${String(value.value.denominator)}`;
     }
     this.budget.charge(value.bytes.length);
-    if (value.kind === 'name') {
-      return `/${hex(value.bytes)}`;
-    }
-    return value.kind === 'string' ? `(${hex(value.bytes)}` : `?${hex(value.bytes)}`;
+    const kind = value.kind === 'name' ? '/' : value.kind === 'string' ? '(' : '?';
+    return `${kind}${String(this.intern(`scalar ${kind}${hex(value.bytes)}`))}`;
   }
 
   /** The small integer that equal stream data shares, found once for the data of each stream, which the scan reads once as an object of its own however many values name it (ISO 32000-1:2008, 7.3.8.1). */
