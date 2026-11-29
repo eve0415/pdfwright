@@ -233,9 +233,10 @@ const newEntries = ({ options, condition, sameGts, profile }: NewEntriesInput): 
   return entries;
 };
 
-// ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so the descriptions kept from an intent of a PDF 2.0 file, which may be UTF-8, are re-encoded for the PDF 1.6 file PDF/X-4 writes, an indirect one in its own object.
-// One that cannot be read is left for the save to report, and one with no UTF-16BE form that reads the same is left as stored.
-const lowerKeptText = (document: LoadedDocument, internals: DocumentInternals, entries: PdfDictionaryEntries): void => {
+// ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so the descriptions kept from an intent of a PDF 2.0 file, which may be UTF-8, are re-encoded for the PDF 1.6 file PDF/X-4 writes.
+// The re-encoded string is written into the intent itself, since an indirect one may be shared, as the lookup of an Indexed colour space for instance, and the objects it replaces are returned; one that cannot be read is left for the save to report, and one with no UTF-16BE form that reads the same is left as stored.
+const lowerKeptText = (internals: DocumentInternals, entries: PdfDictionaryEntries): Array<PdfReference> => {
+  const replaced: Array<PdfReference> = [];
   for (const name of describing) {
     const stored = entries.get(key(name));
     let value: PdfObject | undefined;
@@ -247,15 +248,14 @@ const lowerKeptText = (document: LoadedDocument, internals: DocumentInternals, e
       }
     }
     const bytes = value?.kind === 'string' ? textStringBeforePdf20(value.bytes) : undefined;
-    if (stored === undefined || value?.kind !== 'string' || bytes === undefined || bytes === value.bytes) {
-      continue;
-    }
-    if (stored.kind === 'reference') {
-      document.set(stored, pdfString(bytes, 'hex'));
-    } else {
+    if (value?.kind === 'string' && bytes !== undefined && bytes !== value.bytes) {
       entries.set(key(name), pdfString(bytes, 'hex'));
+      if (stored?.kind === 'reference') {
+        replaced.push(stored);
+      }
     }
   }
+  return replaced;
 };
 
 interface PlaceInput {
@@ -273,9 +273,7 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
     existing.filter(intent => !intent.matches),
   );
   const entries = newEntries({ options, condition, sameGts, profile });
-  if (options.pdfx !== false) {
-    lowerKeptText(document, internals, entries);
-  }
+  const replacedText = options.pdfx === false ? [] : lowerKeptText(internals, entries);
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
   if (intentReference !== undefined) {
@@ -316,7 +314,7 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
       remove(intent.profile);
     }
   }
-  for (const reference of unparsed) {
+  for (const reference of [...unparsed, ...replacedText]) {
     if (!reachable.has(reference.objectNumber)) {
       remove(reference);
     }
