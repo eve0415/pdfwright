@@ -26,7 +26,7 @@ export interface OutputIntentOptions {
   readonly outputProfile: Uint8Array;
   /** Identifier of the intended printing condition. */
   readonly outputConditionIdentifier: string;
-  /** Description required for an unregistered condition, where one that reads back as empty is refused as an absent one is. */
+  /** Description required for an unregistered condition, where one that reads back as empty is refused unless the identifier reads back as a registered one. */
   readonly info?: string;
   /** Human-readable condition, defaulting from the registry when known. */
   readonly outputCondition?: string;
