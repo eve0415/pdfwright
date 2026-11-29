@@ -295,6 +295,38 @@ describe('page resources', () => {
     expect(parse.mock.calls.filter(([objectNumber]) => objectNumber === 9).length).toBe(2);
   });
 
+  // The first of 100 pages and the 51st name the resources 200, whose ColorSpace is the indirect object 201; the other pages have resources of their own. With no parsed-object cache, every page read is a parse.
+  it('reads the other pages once and only up to one that shares the resources being changed', () => {
+    const pages = Array.from({ length: 100 }, (_, index) => 3 + index);
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: `<</Type/Pages/Kids[${pages.map(number => `${String(number)} 0 R`).join(' ')}]/Count 100/MediaBox[0 0 10 10]>>` },
+            ...pages.map(number => ({ number, body: `<</Type/Page/Parent 2 0 R/Resources${number === 3 || number === 53 ? ' 200 0 R' : '<<>>'}>>` })),
+            { number: 200, body: '<</ColorSpace 201 0 R>>' },
+            { number: 201, body: '<</CS1[/DeviceGray]>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+      { parsedObjectCacheBytes: 0 },
+    );
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    expect(name(document.page(0).addResource('ColorSpace', spot))).toBe('CS2');
+    const parses = pages.slice(1).map(page => parse.mock.calls.filter(([objectNumber]) => objectNumber === page).length);
+    expect([parses, object(document, 200), object(document, 201)]).toStrictEqual([
+      [...Array.from({ length: 50 }, () => 1), ...Array.from({ length: 49 }, () => 0)],
+      '<</ColorSpace 201 0 R>>',
+      '<</CS1[/DeviceGray]>>',
+    ]);
+  });
+
   it('refuses to add to a page edited to have Resources that is not a dictionary', () => {
     const document = load(twoPages('/Resources<<>>'));
     const page = document.get(pdfReference(3, 0));
