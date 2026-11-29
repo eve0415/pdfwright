@@ -108,6 +108,12 @@ const subtypesOf = (document: LoadedDocument): Array<string | undefined> => {
 const utf8 = (...parts: ReadonlyArray<string | number>): Uint8Array =>
   Uint8Array.from([0xef, 0xbb, 0xbf, ...parts.flatMap(part => (typeof part === 'number' ? [part] : [...new TextEncoder().encode(part)]))]);
 
+// UTF-8 text strings with no UTF-16BE form that reads the same: ill-formed UTF-8, read as U+FFFD, and a byte 27 outside a language escape, which UTF-16BE would read as the start of one.
+const unlowerable = [
+  ['ill-formed UTF-8', utf8('a', 0xff, 'b')],
+  ['a byte 27 outside a language escape', utf8('a', 0x1b, 'b')],
+] as const;
+
 // Two files compared as a length and a flag, since a diff of two files holding a profile takes minutes to print.
 const same = (left: Uint8Array, right: Uint8Array): readonly [number, boolean] => [left.length, left.every((byte, index) => byte === right[index])];
 
@@ -295,7 +301,12 @@ describe('gts pdfx output intent', () => {
     // Info opens with a language escape, U+001B "ja" U+001B, and OutputCondition is an indirect object that is also the lookup of an Indexed colour space: three RGB colours whose first bytes happen to be the ones that mark UTF-8.
     const info = utf8(0x1b, 'ja', 0x1b, '日本 😀');
     const condition = utf8('Coated');
-    const written = (pdfx: boolean, header = '2.0', version?: string): readonly [Uint8Array | undefined, Uint8Array | undefined, Uint8Array | undefined] => {
+    const written = (
+      pdfx: boolean,
+      header = '2.0',
+      version?: string,
+      infoBytes = info,
+    ): readonly [Uint8Array | undefined, Uint8Array | undefined, Uint8Array | undefined] => {
       const document = loadDocument(base(header).bytes);
       if (version !== undefined) {
         setCatalogEntry(document, 'Version', pdfName(version));
@@ -311,7 +322,7 @@ describe('gts pdfx output intent', () => {
         pdfDictionary(new PdfDictionaryEntries([[nameKey('ColorSpace'), pdfDictionary(new PdfDictionaryEntries([[nameKey('CS0'), indexed]]))]])),
       );
       intent.set(nameKey('OutputConditionIdentifier'), pdfString(utf8('FOGRA39')));
-      intent.set(nameKey('Info'), pdfString(info));
+      intent.set(nameKey('Info'), pdfString(infoBytes));
       intent.set(nameKey('OutputCondition'), reference);
       const intents = document.catalog().get(nameKey('OutputIntents'));
       if (intents?.kind !== 'array' || intents.items[0]?.kind !== 'reference') {
@@ -354,6 +365,10 @@ describe('gts pdfx output intent', () => {
       expect(written(false)).toStrictEqual([info, condition, condition]);
     });
 
+    it.each(unlowerable)('leave a description holding %s as stored while the other is re-encoded', (_name, bytes) => {
+      expect(written(true, '2.0', undefined, bytes)).toStrictEqual([bytes, lowered[1], condition]);
+    });
+
     // Before PDF 2.0 the same bytes are PDFDocEncoding text that starts with ï»¿, and the catalog Version counts where it is later than the header (ISO 32000-1:2008, 7.7.2, Table 28).
     it.each([
       ['a 1.6 header', '1.6', undefined, [info, condition, condition]],
@@ -391,10 +406,10 @@ describe('gts pdfx output intent', () => {
     // Custom is an indirect string, which Table 317 does not name.
     const custom = utf8('日本');
     const date = new TextEncoder().encode('D:20200101000000Z');
-    const infoBody = `<</Title <${hex(title)}>/Custom 5 0 R/CreationDate (D:20200101000000Z)>>`;
     // A direct Info dictionary, which Table 15 does not allow, is re-encoded too.
-    const withInfo = (header: string, direct = false): LoadedDocument =>
-      loadDocument(
+    const withInfo = (header: string, direct = false, titleBytes = title): LoadedDocument => {
+      const infoBody = `<</Title <${hex(titleBytes)}>/Custom 5 0 R/CreationDate (D:20200101000000Z)>>`;
+      return loadDocument(
         buildPdf(
           [
             {
@@ -412,6 +427,7 @@ describe('gts pdfx output intent', () => {
           { header: `%PDF-${header}` },
         ).bytes,
       );
+    };
     const lowered = [
       Uint8Array.of(0xfe, 0xff, 0x00, 0x50, 0x00, 0x72, 0x00, 0x6f, 0x00, 0x6f, 0x00, 0x66),
       Uint8Array.of(0xfe, 0xff, 0x65, 0xe5, 0x67, 0x2c),
@@ -433,6 +449,12 @@ describe('gts pdfx output intent', () => {
         step(document);
       }
       expect(savedInfo(document)).toStrictEqual(expected);
+    });
+
+    it.each(unlowerable)('leave a value holding %s as stored while the others are re-encoded', (_name, bytes) => {
+      const document = withInfo('2.0', false, bytes);
+      writeIntent(true)(document);
+      expect(savedInfo(document)).toStrictEqual([bytes, lowered[1], date]);
     });
   });
 
