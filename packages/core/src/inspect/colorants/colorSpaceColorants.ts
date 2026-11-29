@@ -17,12 +17,30 @@ const COLORANTS = pdfName('Colorants').bytes;
 // Nested spaces (an Indexed base, a Pattern base, a DeviceN colorant's Separation) are followed this deep, which ends cycles through references.
 const MAX_DEPTH = 8;
 
-// A colour space is read again whenever its object is parsed again, and a DeviceN space can name one component many times, so the entries of a Colorants dictionary can be read once for each operation and for each name.
+// A colour space is read again whenever its object is parsed again, which parses its Colorants dictionary again, so the entries of one dictionary can be read once for each operation.
 const MAX_COLORANTS_ENTRIES = 65_536;
 
-/** The count of Colorants dictionary entries read for one page, whichever colour spaces hold them: reading fails once the count passes 65,536. */
+// The entries of one Colorants dictionary, walked once for all the colour spaces that share it.
+interface ColorantsView {
+  /** Each entry whose value is not a direct null, by name. */
+  readonly entries: Map<string, ColorantsEntry>;
+  /** The names of the entries not yet visited as extra colorants, in dictionary order; each is listed at most once. */
+  readonly unlisted: Set<string>;
+}
+
+// An entry is resolved and summarised when a space first needs it, and then kept.
+interface ColorantsEntry {
+  readonly key: Uint8Array;
+  readonly value: PdfObject;
+  /** The value resolved, once it has been read; its separation is undefined when it cannot be read. */
+  resolved: { readonly separation: PdfObject | undefined } | undefined;
+  alternate: AlternateSummary | undefined;
+}
+
+/** What one page has read of Colorants dictionaries, whichever colour spaces hold them: the count of entries read, which fails once it passes 65,536, and each dictionary read. */
 export interface ColorantsBudget {
   entries: number;
+  readonly views: WeakMap<PdfDictionaryEntries, ColorantsView>;
 }
 
 /** What a colorant is: a spot colorant, a process colorant, or one of the special names All and None of ISO 32000-1:2008, 8.6.6.4. */
@@ -96,10 +114,21 @@ interface DeviceNAttributes {
   /** The names an NChannel space's Process dictionary gives its process components; empty for any other Subtype. */
   readonly process: ReadonlySet<string>;
   /** The Colorants dictionary, whatever the Subtype. */
-  readonly colorants: PdfDictionaryEntries | undefined;
+  readonly colorants: ColorantsView | undefined;
 }
 
 const latin1Bytes = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
+
+// 8.6.6.4: "The special colorant name All shall refer collectively to all colorants available on an output device"; "The special colorant name None shall not produce any visible output".
+const separationKind = (text: string): ColorantKind => {
+  if (text === 'All') {
+    return 'all';
+  }
+  if (text === 'None') {
+    return 'none';
+  }
+  return PROCESS_NAMES.has(text) ? 'process' : 'spot';
+};
 
 class Reader {
   private readonly resolver: ObjectResolver;
@@ -153,7 +182,7 @@ class Reader {
     const family = this.deref(familyValue);
     const familyName = family?.kind === 'name' ? latin1(family.bytes) : undefined;
     if (familyName === 'Separation') {
-      this.separation(this.deref(first), { alternate: second, tint: third, component: true });
+      this.separation(this.deref(first), { alternate: second, tint: third });
     } else if (familyName === 'DeviceN') {
       this.deviceN(this.deref(first), { alternate: second, tint: third, attributes: this.deref(fourth) });
     }
@@ -163,25 +192,12 @@ class Reader {
     }
   }
 
-  // 8.6.6.4: "The special colorant name All shall refer collectively to all colorants available on an output device"; "The special colorant name None shall not produce any visible output".
-  separation(
-    name: PdfObject | undefined,
-    { alternate, tint, component }: { alternate: PdfObject | undefined; tint: PdfObject | undefined; component: boolean },
-  ): void {
+  separation(name: PdfObject | undefined, { alternate, tint }: { alternate: PdfObject | undefined; tint: PdfObject | undefined }): void {
     if (name?.kind !== 'name') {
       this.unreadable('the colorant of a Separation space is not a name');
       return;
     }
-    const text = latin1(name.bytes);
-    let kind: ColorantKind = 'spot';
-    if (text === 'All') {
-      kind = 'all';
-    } else if (text === 'None') {
-      kind = 'none';
-    } else if (PROCESS_NAMES.has(text)) {
-      kind = 'process';
-    }
-    this.colorants.push({ name: name.bytes, kind, component, alternate: this.alternate(alternate, tint) });
+    this.colorants.push({ name: name.bytes, kind: separationKind(latin1(name.bytes)), component: true, alternate: this.alternate(alternate, tint) });
   }
 
   // Table 71: a Colorants dictionary may be present whatever the Subtype, and is required for an NChannel space with spot colorants; 8.6.6.5 gives the process rules "For colour spaces that have a value of NChannel for the Subtype entry".
@@ -201,7 +217,41 @@ class Reader {
     }
     // Table 71: Colorants is a dictionary, so a stream there lists nothing.
     const colorants = this.deref(dictionary?.get(COLORANTS));
-    return { process: names, colorants: colorants?.kind === 'dictionary' ? colorants.entries : undefined };
+    return { process: names, colorants: colorants?.kind === 'dictionary' ? this.view(colorants.entries) : undefined };
+  }
+
+  // Each entry counts against the page's budget once for each time its dictionary is parsed, however many spaces share the dictionary or name the entry.
+  private view(colorants: PdfDictionaryEntries): ColorantsView {
+    const known = this.budget.views.get(colorants);
+    if (known !== undefined) {
+      return known;
+    }
+    const view: ColorantsView = { entries: new Map(), unlisted: new Set() };
+    for (const [key, value] of colorants.entries()) {
+      if (++this.budget.entries > MAX_COLORANTS_ENTRIES) {
+        throw new ResourceLimitError(`the page's colour spaces read more than ${String(MAX_COLORANTS_ENTRIES)} Colorants entries`);
+      }
+      const text = latin1(key);
+      view.entries.set(text, { key, value, resolved: undefined, alternate: undefined });
+      view.unlisted.add(text);
+    }
+    this.budget.views.set(colorants, view);
+    return view;
+  }
+
+  private separationOf(entry: ColorantsEntry): PdfObject | undefined {
+    entry.resolved ??= { separation: this.deref(entry.value) };
+    return entry.resolved.separation;
+  }
+
+  // Table 71, Colorants: each value is "an array defining a Separation colour space for that colorant".
+  private entryAlternate(entry: ColorantsEntry): AlternateSummary {
+    if (entry.alternate === undefined) {
+      const separation = this.separationOf(entry);
+      const [alternate, tint] = separation?.kind === 'array' ? separation.items.slice(2) : [];
+      entry.alternate = this.alternate(alternate, tint);
+    }
+    return entry.alternate;
   }
 
   // 8.6.6.5: "The special name All, used by Separation colour spaces, shall not be used"; a None component "shall never be painted on the page"; for NChannel spaces, "Any component not specified in the process dictionary shall be considered to be a spot colorant" and "The reserved names Cyan, Magenta, Yellow, and Black shall always be considered to be process colours".
@@ -232,53 +282,44 @@ class Reader {
       } else if (PROCESS_NAMES.has(text) || process.has(text)) {
         kind = 'process';
       }
-      this.colorants.push({ name: name.bytes, kind, component: true, alternate: this.colorantAlternate(colorants, name.bytes) });
+      const entry = colorants?.entries.get(text);
+      const separation = entry === undefined ? undefined : this.separationOf(entry);
+      this.colorants.push({
+        name: name.bytes,
+        kind,
+        component: true,
+        alternate: entry !== undefined && separation?.kind === 'array' ? this.entryAlternate(entry) : undefined,
+      });
+    }
+    if (colorants === undefined) {
+      return;
     }
     // Table 71, Colorants: "This dictionary may also include additional colorants not used by this colour space"; 8.6.6.5: a definition of a process colorant in the colorants dictionary "shall be ignored if the colorant is also present in the process dictionary".
-    for (const [key] of colorants?.entries() ?? []) {
-      const text = latin1(key);
-      if (listed.has(text) || process.has(text)) {
+    // An entry visited for one space that shares the dictionary is not visited again, so a space visits only the entries that every earlier space named as a component or a process colorant.
+    for (const text of colorants.unlisted) {
+      const entry = colorants.entries.get(text);
+      if (entry === undefined || listed.has(text) || process.has(text)) {
         continue;
       }
-      const separation = this.colorantsEntry(colorants, key);
+      colorants.unlisted.delete(text);
       // 7.3.7: an entry whose value is null "shall be treated the same as if the entry does not exist", and 7.3.10 reads a reference to an undefined object as one to the null object.
-      if (separation?.kind === 'null') {
-        continue;
+      if (this.separationOf(entry)?.kind !== 'null') {
+        this.colorants.push({ name: entry.key, kind: separationKind(text), component: false, alternate: this.entryAlternate(entry) });
       }
-      const [alternate, tint] = separation?.kind === 'array' ? separation.items.slice(2) : [];
-      this.separation({ kind: 'name', bytes: key }, { alternate, tint, component: false });
     }
-  }
-
-  // Each entry read counts against the page's budget, however often a space is read again or names a component.
-  private colorantsEntry(colorants: PdfDictionaryEntries | undefined, name: Uint8Array): PdfObject | undefined {
-    const value = colorants?.get(name);
-    if (value === undefined) {
-      return undefined;
-    }
-    if (++this.budget.entries > MAX_COLORANTS_ENTRIES) {
-      throw new ResourceLimitError(`the page's colour spaces read more than ${String(MAX_COLORANTS_ENTRIES)} Colorants entries`);
-    }
-    return this.deref(value);
-  }
-
-  // Table 71, Colorants: each value is "an array defining a Separation colour space for that colorant".
-  private colorantAlternate(colorants: PdfDictionaryEntries | undefined, name: Uint8Array): AlternateSummary | undefined {
-    const separation = this.colorantsEntry(colorants, name);
-    if (separation?.kind !== 'array') {
-      return undefined;
-    }
-    const [alternate, tint] = separation.items.slice(2);
-    return this.alternate(alternate, tint);
   }
 }
 
 /**
  * The colorants a colour space names (ISO 32000-1:2008, 8.6.6): a Separation space's colorant, a DeviceN space's components and the colorants its attributes' Colorants dictionary lists, and those of an Indexed or Pattern space's base.
  * Device, CIE-based and ICC-based spaces name none. The space is a value as a resource dictionary or an operand holds it, resolved; names stay bytes.
- * Each Colorants entry read, once for every time it is read, is counted in `budget`, and reading throws ResourceLimitError once the count passes 65,536.
+ * The entries of a Colorants dictionary are counted in `budget` once for each parsed copy of the dictionary, and reading throws ResourceLimitError once the count passes 65,536. An extra colorant a dictionary lists is listed once for each `budget`, for the first space read that does not name it as a component or a process colorant.
  */
-export const colorSpaceColorants = (resolver: ObjectResolver, space: PdfObject | undefined, budget: ColorantsBudget = { entries: 0 }): SpaceColorants => {
+export const colorSpaceColorants = (
+  resolver: ObjectResolver,
+  space: PdfObject | undefined,
+  budget: ColorantsBudget = { entries: 0, views: new WeakMap() },
+): SpaceColorants => {
   const reader = new Reader(resolver, budget);
   reader.read(space, 0);
   return { colorants: reader.colorants, warnings: reader.warnings };
