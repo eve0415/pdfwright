@@ -170,7 +170,7 @@ describe('reading text strings', () => {
     expect(readTextString(Uint8Array.from(bytes), PDF_20)).toStrictEqual({ text, encoding: 'pdfdoc', languages: [], replaced: 0 });
   });
 
-  // ISO 32000-2:2020, 7.9.2.2.2 writes U+001B "for strings encoded in UTF-8 the byte value 27"; the codes between two of them are read as in UTF-16BE, a 2-letter language code and an optional 2-letter country code.
+  // In UTF-8, which PDF 2.0 adds, the escape character is the one byte 27; the codes between two of them are read as in UTF-16BE, a 2-letter language code and an optional 2-letter country code.
   it.each([
     [
       'a language and a country code',
