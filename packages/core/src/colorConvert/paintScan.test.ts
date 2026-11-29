@@ -911,6 +911,11 @@ describe('repeated work of the carrier scan', () => {
     expect(getsOf('g7', () => scanPaint(allCodesPagesPdf(4, 8), PASS))).toBe(1);
   });
 
+  it('visits the sites of a form whose glyphs take the page resources once for pages that share one resource dictionary', () => {
+    // The first page reaches the glyph again from each text operator after the first, and each further page only reaches the form again, one step and its one read.
+    expect(scanPaint(allCodesPagesPdf(4, 8), PASS).budget.used).toBe(7 + 3 * (1 + 1));
+  });
+
   it('charges each further reach of a known glyph one step whatever the length of the colorant name of the space its text fills with', () => {
     // The glyph has no reads, and the second to eighth text operators reach it again in the state the first did.
     expect([20, 20_000].map(length => scanPaint(colorantPdf(length), PASS).budget.used)).toStrictEqual([7, 7]);
