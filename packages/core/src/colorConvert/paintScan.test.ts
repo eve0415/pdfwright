@@ -989,6 +989,37 @@ describe('shading patterns', () => {
     expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
     expect(run.unchanged()).toBe(true);
   });
+
+  // Form 53 defines shading pattern 50 and starts after a Saturation ri operator in content that nothing paints, so its selection of the pattern paints nothing, and the page's selection alone decides the shading's intent.
+  it.each([
+    {
+      carrier: 'a d0 glyph that no text shows',
+      page: '/Font<</T 40 0 R>>',
+      objects: [
+        { number: 40, body: type3('/A 41 0 R', '/Resources<</XObject<</F 53 0 R>>>>') },
+        { number: 41, body: streamBody('', '1000 0 d0 /Saturation ri /F Do') },
+      ],
+    },
+    {
+      carrier: 'a coloured tiling pattern that nothing paints',
+      page: '',
+      objects: [{ number: 41, body: streamBody(`${PATTERN}/Resources<</XObject<</F 53 0 R>>>>`, '/Saturation ri /F Do') }],
+    },
+  ])('samples a shading pattern that the page fills with by the page’s intent when $carrier selects it under another', ({ page, objects }) => {
+    const build = (): LoadedDocument =>
+      pdf(
+        [{ page: `/Resources<</Pattern<</SP 50 0 R${page === '' ? '/TP 41 0 R' : ''}>>${page}>>`, content: '/Pattern cs /SP scn 0 0 1 1 re f' }],
+        [
+          { number: 50, body: '<</Type/Pattern/PatternType 2/Shading 51 0 R>>' },
+          { number: 51, body: SHADING },
+          { number: 53, body: streamBody(`${FORM}/Resources<</Pattern<</SP 50 0 R>>>>`, '/Pattern cs /SP scn 0 0 1 1 re f') },
+          ...objects,
+        ],
+      );
+    const outcome = byIntent(build, document => functionValue(document, document.get(pdfReference(51, 0))), 'relativeColorimetric', 'saturation');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
 });
 
 const appearanceGlyphPdf = (): LoadedDocument =>
