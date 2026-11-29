@@ -859,9 +859,30 @@ const lookupFilterResolves = (pages: number): number => {
   }
 };
 
+/** A page that shows glyph A of font 5, whose Resources name form 100, the first of `depth` forms that each paint the next `fan` times, the last of which paints form `100 + depth`, which sets an RGB colour. */
+const glyphChainPdf = (depth: number, fan: number): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</Font<</F 5 0 R>>>>', content: 'BT /F 12 Tf (A) Tj ET' }],
+    [
+      { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</X 100 0 R>>>>') },
+      { number: 6, body: streamBody('', `1000 0 d0 ${'/X Do '.repeat(fan)}`) },
+      ...Array.from({ length: depth }, (_, index) => ({
+        number: 100 + index,
+        body: streamBody(`${FORM}/Resources<</XObject<</X ${String(101 + index)} 0 R>>>>`, '/X Do '.repeat(fan)),
+      })),
+      { number: 100 + depth, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+    ],
+  );
+
 describe('repeated work of the carrier scan', () => {
   it('reads the innermost form of a chain that paints each form twice as often at depth 6 as at depth 3', () => {
     expect(getsOf('CS1', () => convertForms(formChain(6), PASS))).toBe(getsOf('CS1', () => convertForms(formChain(3), PASS)));
+  });
+
+  it('converts once each form of a chain of 40 that a shown glyph paints, each form painting the next four times', () => {
+    const document = glyphChainPdf(40, 4);
+    const report = convertToCmyk(document, FULL);
+    expect([report.forms, objectText(document, 140)]).toStrictEqual([{ forms: 41, clones: 0 }, onPage('', '', RED)]);
   });
 
   it.each([
