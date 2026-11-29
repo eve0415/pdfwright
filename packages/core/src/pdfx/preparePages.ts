@@ -202,6 +202,8 @@ class TransparencyScan {
   private readonly seen = new Set<number>();
   // Streams that Do skipped, kept apart from the ones read, so that Do looks each up once while an annotation naming one as its appearance still reads it.
   private readonly skipped = new Set<number>();
+  // An indirect appearance subdictionary that AS selects from is kept for the page with the states read from it, so that annotations sharing it resolve it once and read each state once.
+  private readonly selections = new Map<number, { readonly entries: PdfDictionaryEntries; readonly read: Set<string> }>();
   private readonly procedures = new Set<string>();
   // Fonts are remembered apart from forms, patterns and appearances, so that an object a font selection names is still read when Do, scn or an annotation draws it.
   private readonly fontObjects = new Set<string>();
@@ -508,24 +510,36 @@ class TransparencyScan {
     if (value?.kind === 'reference' && this.seen.has(value.objectNumber)) {
       return false;
     }
-    const object = this.internals.objects.deref(value);
+    const kept = value?.kind === 'reference' ? this.selections.get(value.objectNumber) : undefined;
+    const object = kept === undefined ? this.internals.objects.deref(value) : undefined;
     if (object?.kind === 'stream') {
       return this.xobject(value, true);
     }
+    const entries = kept?.entries ?? (object?.kind === 'dictionary' ? object.entries : undefined);
     // ISO 32000-1:2008, Table 164, AS: the appearance state "selects the applicable appearance stream from an appearance subdictionary", so it is read only once N is one, and only that state is read when AS names one; a subdictionary another annotation shares is not marked read, since that annotation can select another state.
-    const state = object?.kind === 'dictionary' ? this.internals.objects.deref(annotation?.get(key('AS'))) : undefined;
-    const selected = object?.kind === 'dictionary' && state?.kind === 'name' ? object.entries.get(state.bytes) : undefined;
-    if (selected !== undefined) {
+    const state = entries === undefined ? undefined : this.internals.objects.deref(annotation?.get(key('AS')));
+    const selected = entries !== undefined && state?.kind === 'name' ? entries.get(state.bytes) : undefined;
+    if (selected !== undefined && state?.kind === 'name' && entries !== undefined) {
+      if (value?.kind === 'reference') {
+        const selection = kept ?? { entries, read: new Set<string>() };
+        this.selections.set(value.objectNumber, selection);
+        const name = latin1.decode(state.bytes);
+        if (selection.read.has(name)) {
+          return false;
+        }
+        selection.read.add(name);
+      }
       return this.appearance(selected);
     }
     if (value?.kind === 'reference') {
       this.seen.add(value.objectNumber);
+      this.selections.delete(value.objectNumber);
     }
-    if (object?.kind !== 'dictionary') {
+    if (entries === undefined) {
       return false;
     }
     this.enter();
-    this.stack.push({ kind: 'appearance', children: object.entries.entries(), nests: true, done: undefined });
+    this.stack.push({ kind: 'appearance', children: entries.entries(), nests: true, done: undefined });
     return false;
   }
 
