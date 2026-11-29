@@ -308,7 +308,7 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
     existing.filter(intent => !intent.matches),
   );
   const entries = newEntries({ options, condition, sameGts, profile });
-  // ISO 32000-1:2008, 7.7.2, Table 28: the catalog Version is the document's version when it is later than the header's, and the text is re-encoded only from a PDF 2.0 file, since before it the same bytes are PDFDocEncoding.
+  // ISO 32000-1:2008, 7.7.2, Table 28: the catalog Version is the document's version when it is later than the header's, and the text is re-encoded only from a PDF 2.0 file, since 7.9.2.2 has no UTF-8 and a file before PDF 2.0 is left with the bytes it already holds.
   const catalogVersion = nameOf(catalog.get(key('Version')));
   const inputVersion = Math.max(versionNumber(internals.structure.headerVersion), catalogVersion === undefined ? 0 : versionNumber(catalogVersion));
   const replacedText =
