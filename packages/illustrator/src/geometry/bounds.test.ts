@@ -501,6 +501,27 @@ describe('native art bounds', () => {
     expect(new TextDecoder().decode(writeNative(document).bytes)).toMatch(/%%BoundingBox: 0 0 500 10\r/u);
   });
 
+  // The x coordinates 10, 10, 10.0000000001 and 9.9999999993 are stored as written, and the curve reaches x = 10 + 4e-12 at t = 0.2, between two units one digit finer than stored.
+  it('keeps the integer header box outside a curve extremum the high-resolution box rounds inside', () => {
+    const subpath: Subpath = {
+      start: [10, 0],
+      segments: [
+        { kind: 'curve', control1: [10, 5], control2: [10.0000000001, 10], to: [9.9999999993, 15] },
+        { kind: 'line', to: [0, 15] },
+      ],
+    };
+    const document: IllustratorDocument = {
+      artboard: { width: 100, height: 100 },
+      lastModified: date,
+      layers: [{ name: 'Curve', items: [{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: black } }] }],
+    };
+    const header = new TextDecoder()
+      .decode(writeNative(document).bytes)
+      .split('\r')
+      .filter(line => line.includes('BoundingBox:'));
+    expect(header).toStrictEqual(['%%BoundingBox: 0 0 11 15', '%%HiResBoundingBox: 0 0 10 15']);
+  });
+
   it('uses the clipping path bounds and ignores hidden layers', () => {
     const document: IllustratorDocument = {
       artboard: { width: 100, height: 100 },
