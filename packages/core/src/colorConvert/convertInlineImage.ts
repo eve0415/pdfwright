@@ -32,6 +32,8 @@ export interface ConvertedInlineImage {
   readonly bits: number;
   readonly data: Uint8Array;
   readonly asXObject: boolean;
+  /** The bytes of samples that converting the image decoded, when it decoded them. */
+  readonly decodedBytes?: number;
   readonly keptProfile?: Uint8Array;
   readonly keptFilter?: PdfDirectObject | undefined;
   readonly keptDecodeParms?: PdfDirectObject | undefined;
@@ -347,8 +349,8 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   // An image stays inline only while both its samples and the ASCII85 text written between ID and EI fit in 4 KB; a larger one becomes an image XObject.
   const encoded = output.length > 4096 ? undefined : encodeAscii85(compressed);
   if (encoded === undefined || encoded.length > 4096) {
-    return { replacement: `/${config.xObjectName} Do`, width, height, bits: outputBits, data: compressed, asXObject: true };
+    return { replacement: `/${config.xObjectName} Do`, width, height, bits: outputBits, data: compressed, asXObject: true, decodedBytes: data.length };
   }
   const replacement = `BI /W ${String(width)} /H ${String(height)} /BPC ${String(outputBits)} /CS /CMYK ${INLINE_FLATE_FILTER} ID\n${latin1(encoded)}\nEI`;
-  return { replacement, width, height, bits: outputBits, data: compressed, asXObject: false };
+  return { replacement, width, height, bits: outputBits, data: compressed, asXObject: false, decodedBytes: data.length };
 };

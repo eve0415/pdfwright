@@ -265,22 +265,25 @@ class FormWriter {
   }
 
   private finalFormData(plan: FormPlan): Uint8Array {
-    const data =
-      plan.nameEdits.length === 0
-        ? plan.data
-        : rewriteContentColors(this.document, applyNameEdits(plan.source(), plan.nameEdits), {
-            resources: plan.resources,
-            options: this.options,
-            initialState: plan.entry,
-            overprintNames: plan.overprintNames,
-            cache: this.plan.cache,
-          }).bytes;
+    let data = plan.data;
+    let images = 0;
+    if (plan.nameEdits.length > 0) {
+      const rewritten = rewriteContentColors(this.document, applyNameEdits(plan.source(), plan.nameEdits), {
+        resources: plan.resources,
+        options: this.options,
+        initialState: plan.entry,
+        overprintNames: plan.overprintNames,
+        cache: this.plan.cache,
+      });
+      data = rewritten.bytes;
+      images = rewritten.inlineImageBytes;
+    }
     if (data.length > this.internals.maxDecodedBytes) {
       throw new ResourceLimitError('converted form exceeds maxDecodedBytes');
     }
-    // A copy that one conversion of a form gives more than one scope repeats that conversion's writing, which costs the content it converts and the content it writes.
+    // A copy that one conversion of a form gives more than one scope repeats that conversion's writing, which costs the content it converts, the samples of the inline images it converts again, and the content it writes.
     if (plan.planned.repeated) {
-      this.plan.budget.charge(plan.planned.decodedLength + data.length);
+      this.plan.budget.charge(plan.planned.decodedLength + images + data.length);
     }
     return data;
   }

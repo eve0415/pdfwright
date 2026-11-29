@@ -46,6 +46,8 @@ export interface RewrittenContent {
   readonly patternUses: ReadonlyArray<Uint8Array>;
   readonly textUses: ReadonlyArray<TextUse>;
   readonly inlineImages: number;
+  /** The bytes of samples that converting the inline images decoded. */
+  readonly inlineImageBytes: number;
   readonly newInlineImages: ReadonlyArray<ConvertedInlineImage & { readonly name: string }>;
 }
 
@@ -135,6 +137,7 @@ interface RewriteContext {
   lastImageName: number;
   kOnly: number;
   inlineImages: number;
+  inlineImageBytes: number;
   overprintAdjustments: number;
   pathStart: number | undefined;
   state: ColorEntryState;
@@ -489,6 +492,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
       return undefined;
     }
     context.inlineImages++;
+    context.inlineImageBytes += converted.decodedBytes ?? 0;
     if (converted.asXObject) {
       context.newInlineImages.push({ ...converted, name });
       context.lastImageName = Number(name.slice('PWIM'.length));
@@ -685,6 +689,7 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: { 
   lastImageName: -1,
   kOnly: 0,
   inlineImages: 0,
+  inlineImageBytes: 0,
   overprintAdjustments: 0,
   pathStart: undefined,
   state: config.initialState ?? DEFAULT_STATE,
@@ -742,6 +747,7 @@ export const rewriteContentColors = (document: LoadedDocument, bytes: Uint8Array
       patternUses: context.patternUses,
       textUses: context.textUses,
       inlineImages: context.inlineImages,
+      inlineImageBytes: context.inlineImageBytes,
       newInlineImages: context.newInlineImages,
     };
   }
@@ -766,6 +772,7 @@ export const rewriteContentColors = (document: LoadedDocument, bytes: Uint8Array
     patternUses: context.patternUses,
     textUses: context.textUses,
     inlineImages: context.inlineImages,
+    inlineImageBytes: context.inlineImageBytes,
     newInlineImages: context.newInlineImages,
   };
 };

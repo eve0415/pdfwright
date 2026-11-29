@@ -834,6 +834,7 @@ class PaintScan {
   }
 
   private interpret(invocation: Invocation, facts: Facts): Interpretation {
+    const again = facts.bytes === undefined;
     const bytes = this.bytesFor(invocation, facts);
     facts.interpreted = true;
     const { state } = invocation.start;
@@ -861,6 +862,10 @@ class PaintScan {
         cache: this.cache,
       });
       uses = rewritten;
+      // Converting the content again decodes and converts its inline images again.
+      if (again) {
+        this.budget.charge(rewritten.inlineImageBytes);
+      }
       if (invocation.kind !== 'page') {
         output = {
           changed: rewritten.operators > 0 || rewritten.overprintAdjustments > 0,
