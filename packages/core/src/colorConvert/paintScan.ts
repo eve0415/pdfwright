@@ -151,6 +151,7 @@ const PROPERTIES = pdfName('Properties').bytes;
 const DEFAULT_RGB = pdfName('DefaultRGB').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
+const TYPE = pdfName('Type').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
@@ -606,6 +607,13 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 
 const nameIs = (value: PdfObject | undefined, text: string): boolean => value?.kind === 'name' && latin1(value.bytes) === text;
 
+const nameBytes = (value: PdfObject | undefined): Uint8Array => (value?.kind === 'name' ? value.bytes : new Uint8Array());
+
+const identityText = (value: PdfReference): string => `R${String(value.objectNumber)}.${String(value.generation)}`;
+
+// The subtypes of external objects: images, forms and PostScript XObjects.
+const XOBJECT_SUBTYPES = new Set(['Image', 'Form', 'PS']);
+
 class PaintScan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
@@ -744,25 +752,29 @@ class PaintScan {
     return value?.kind === 'reference' ? `ref ${referenceKey(value)}` : `${String(scope.dictionary)} ${latin1(key)}`;
   }
 
-  /** The small integer of the text `valueText` gives the entry that `lookup` names in `scope`, found once for each category. */
+  /**
+   * The small integer of the text `valueText` gives the entry that `lookup` names in `scope`, found once for each category.
+   * Colour spaces and graphics states are values, which paint alike wherever equal ones are named, so they are compared by content. Other entries are compared as references, because later passes convert what they name by its identity and the content that paints it, an image by the intent at Do and a Type 3 glyph by the state of the text, or because the identity means something itself, as that of an optional content group does.
+   */
   private entryValue(scope: Scope, lookup: Lookup): number {
     const key = `${this.categoryId(scope, lookup.category)}|${String(lookup.slot)}`;
     let value = this.entryValues.get(key);
     if (value === undefined) {
       const entry = this.dictionary(scope.entries.get(lookup.category))?.get(lookup.name);
-      value = this.intern(`entry ${entry === undefined ? '-' : this.valueText(entry, 0, new Set())}`);
+      const content = sameBytes(lookup.category, COLOR_SPACE) || sameBytes(lookup.category, EXT_G_STATE);
+      value = this.intern(`entry ${entry === undefined ? '-' : this.valueText(entry, { depth: 0, active: new Set(), content })}`);
       this.entryValues.set(key, value);
     }
     return value;
   }
 
   /**
-   * Text that two values share only when they are equal: every token starts with a character that tells its kind and holds no space, and a reference stands for the text of the object it names, found once for each object, so that equal objects held in different objects are equal.
-   * A reference met again inside the object it names, one more than maxNesting references deep, or to an object that cannot be read stands for its own identity, which only the same reference shares.
+   * Text that two values share only when they are equal: every token starts with a character that tells its kind and holds no space.
+   * With `content`, a reference stands for the text of the object it names, found once for each object, so that equal objects held in different objects are equal; a reference to a font or an XObject, which the passes convert by identity, met again inside the object it names, one more than maxNesting references deep, or to an object that cannot be read stands for its own identity, which only the same reference shares, as every reference does without `content`.
    */
-  private valueText(value: PdfDirectObject, depth: number, active: Set<string>): string {
+  private valueText(value: PdfDirectObject, place: { readonly depth: number; readonly active: Set<string>; readonly content: boolean }): string {
     if (value.kind === 'reference') {
-      return this.objectText(value, depth, active);
+      return place.content ? this.objectText(value, place.depth, place.active) : identityText(value);
     }
     if (value.kind === 'null') {
       return 'N';
@@ -786,9 +798,9 @@ class PaintScan {
       return `?${hex(value.bytes)}`;
     }
     if (value.kind === 'array') {
-      return `[${value.items.map(item => this.valueText(item, depth, active)).join(' ')}]`;
+      return `[${value.items.map(item => this.valueText(item, place)).join(' ')}]`;
     }
-    return `<${[...value.entries.entries()].map(([key, item]) => `${hex(key)} ${this.valueText(item, depth, active)}`).join(' ')}>`;
+    return `<${[...value.entries.entries()].map(([key, item]) => `${hex(key)} ${this.valueText(item, place)}`).join(' ')}>`;
   }
 
   private objectText(value: PdfReference, depth: number, active: Set<string>): string {
@@ -797,7 +809,7 @@ class PaintScan {
     if (known !== undefined) {
       return `#${String(known)}`;
     }
-    const identity = `R${String(value.objectNumber)}.${String(value.generation)}`;
+    const identity = identityText(value);
     if (active.has(key) || depth > this.internals.maxNesting) {
       return identity;
     }
@@ -810,13 +822,21 @@ class PaintScan {
       }
       throw error;
     }
+    const entries = entriesOf(object);
+    if (
+      nameIs(this.lookUp(entries?.get(TYPE)), 'Font') ||
+      (object?.kind === 'stream' && XOBJECT_SUBTYPES.has(latin1(nameBytes(this.lookUp(entries?.get(SUBTYPE))))))
+    ) {
+      return identity;
+    }
     active.add(key);
+    const place = { depth: depth + 1, active, content: true };
     let text = 'N';
     if (object?.kind === 'stream') {
       // Equal dictionaries and equal encoded data decode alike.
-      text = `S${this.valueText(pdfDictionary(object.dictionary), depth + 1, active)}${String(this.dataId(object.data))}`;
+      text = `S${this.valueText(pdfDictionary(object.dictionary), place)}${String(this.dataId(object.data))}`;
     } else if (object !== undefined) {
-      text = this.valueText(object, depth + 1, active);
+      text = this.valueText(object, place);
     }
     active.delete(key);
     const id = this.intern(`object ${text}`);
@@ -839,7 +859,7 @@ class PaintScan {
   }
 
   /**
-   * A small integer that two reaches of one stream share only when every name its content looks up in its scope names the same object there, or an equal direct one, and so does every name that the forms and patterns without Resources of their own that it paints look up, as they look them up in the same scope; Resources that the form pass writes for one of them from its scope then serve the other.
+   * A small integer that two reaches of one stream share only when every name its content looks up in its scope names an equal value there, as `entryValue` compares them, and so does every name that the forms and patterns without Resources of their own that it paints look up, as they look them up in the same scope; Resources that the form pass writes for one of them from its scope then serve the other.
    * Finding it for a reach of a stream after the first costs a step for each lookup and each such form or pattern.
    */
   footprint(reach: Reach): number {
