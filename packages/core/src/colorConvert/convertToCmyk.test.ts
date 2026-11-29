@@ -20,6 +20,8 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { listColorants } from '../inspect/colorants/listColorants.ts';
+import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { pdfArray, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
@@ -30,21 +32,25 @@ import { convertToCmyk } from './convertToCmyk.ts';
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
 
+const pageWithResources = (resources: string, content: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<${resources}>>/Contents 4 0 R>>` },
+          { number: 4, body: streamBody('', content) },
+          ...objects,
+        ],
+      },
+    ]).bytes,
+  );
+
 const converted = (resources: string, content: string, objects: ReadonlyArray<TestObject>) => {
-  const { bytes } = buildPdf([
-    {
-      xref: 'classic',
-      trailer: '/Root 1 0 R',
-      objects: [
-        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<${resources}>>/Contents 4 0 R>>` },
-        { number: 4, body: streamBody('', content) },
-        ...objects,
-      ],
-    },
-  ]);
-  const document = loadDocument(bytes);
+  const document = pageWithResources(resources, content, objects);
   const report = convertToCmyk(document, {
     sourceRgbProfile: srgbBytes,
     outputProfile: fograBytes,
@@ -101,6 +107,56 @@ const triangle = String.fromCodePoint(0, 0, 0, 0, 0, 100, 0, 128, 0, 0, 100, 255
 
 // A one-input exponential function from C0 to C1.
 const exponential = (c0: string, c1: string): string => `<</FunctionType 2/Domain[0 1]/C0[${c0}]/C1[${c1}]/N 1>>`;
+
+describe('resources in a shading pattern graphics state', () => {
+  const rgbTint = exponential('1 1 1', '1 0 0');
+  const shading = `/Shading<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function${exponential('0', '1')}>>`;
+  const type3 =
+    '/Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A 9 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]';
+  const colorSpaces = `/ColorSpace<</Tint[/Separation/Ink/DeviceRGB${rgbTint}]/Palette[/Indexed/DeviceRGB 0<ff8040>]>>`;
+  const objects = (type: string): ReadonlyArray<TestObject> => [
+    { number: 5, body: `<</PatternType ${type}${shading}/ExtGState<</Font[6 0 R 1]/SMask<</S/Luminosity/G 7 0 R>>>>>>` },
+    { number: 6, body: `<<${type3}/Resources<<${colorSpaces}>>>>` },
+    {
+      number: 7,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</ColorSpace<</MaskTint[/Separation/MaskInk/DeviceRGB${rgbTint}]>>>>`,
+        '0.3 g 0 0 10 10 re f',
+      ),
+    },
+    { number: 8, body: '2' },
+    { number: 9, body: streamBody('', '1 0 d0 1 0 0 rg 0 0 1 1 re f') },
+  ];
+  const resources = '/Pattern<</P 5 0 R>>';
+
+  it('lists a font and colorants reachable only through the pattern as resources', () => {
+    const document = pageWithResources(resources, '', objects('2'));
+    expect(listFonts(document).fonts.map(font => ({ reference: font.reference, pages: font.pages, shownOn: font.shownOn }))).toStrictEqual([
+      { reference: pdfReference(6, 0), pages: [0], shownOn: [] },
+    ]);
+    expect(
+      listColorants(document).flatMap(page => page.colorants.map(({ name, declared, painted, selected }) => ({ name, declared, painted, selected }))),
+    ).toStrictEqual(['Ink', 'MaskInk'].map(name => ({ name: pdfName(name).bytes, declared: ['resources'], painted: [], selected: [] })));
+  });
+
+  it.each(['2', '8 0 R'])('converts the glyph and font resources of shading pattern type %s', type => {
+    const { report } = converted(resources, '/Pattern cs /P scn 0 0 5 5 re f', objects(type));
+    expect({ glyphs: report.otherCarriers.glyphs, indexed: report.indexed.indexed, separations: report.spots.separations }).toStrictEqual({
+      glyphs: 1,
+      indexed: 1,
+      separations: 1,
+    });
+  });
+
+  it('does not follow a state entry on another pattern type', () => {
+    const { report } = converted(resources, '', objects('1'));
+    expect({ glyphs: report.otherCarriers.glyphs, indexed: report.indexed.indexed, separations: report.spots.separations }).toStrictEqual({
+      glyphs: 0,
+      indexed: 0,
+      separations: 0,
+    });
+  });
+});
 
 describe('function dictionaries with indirect entries', () => {
   it('converts an axial shading whose exponential function has indirect entries', () => {

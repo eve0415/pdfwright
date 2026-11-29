@@ -117,6 +117,46 @@ const form = (number: number, resources: string): TestObject => ({
   body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources ${resources}`, ''),
 });
 
+describe('shading pattern resources', () => {
+  const shading = '/PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/N 1>>>>';
+
+  it.each(['direct', 'indirect'])('walks the font and soft-mask group of a %s shading pattern', storage => {
+    const pattern = `<<${shading}/ExtGState 11 0 R>>`;
+    const document = internals(`/Resources<</Pattern<</P ${storage === 'direct' ? pattern : '10 0 R'}>>>>`, [
+      { number: 10, body: pattern },
+      { number: 11, body: '<</Font[14 0 R 12]/SMask<</S/Luminosity/G 12 0 R>>>>' },
+      form(12, '21 0 R'),
+      { number: 14, body: HELVETICA },
+      { number: 21, body: '<<>>' },
+    ]);
+    const result = walk(document);
+    expect(result.fonts).toStrictEqual([reference(14)]);
+    expect(originsOf(result, 21)).toStrictEqual([{ kind: 'soft-mask', group: reference(12) }]);
+    expect(result.unreadable).toStrictEqual([]);
+  });
+
+  it('resolves each indirect object once when several aliases and a soft-mask group lead back to the pattern', () => {
+    const aliases = Array.from({ length: 32 }, (_, index) => `/P${String(index)} 10 0 R`).join('');
+    const document = internals(`/Resources<</Pattern<<${aliases}>>>>`, [
+      { number: 10, body: `<<${shading}/ExtGState<</SMask<</S/Luminosity/G 12 0 R>>>>>>` },
+      form(12, '21 0 R'),
+      { number: 21, body: '<</Pattern<</Back 10 0 R>>>>' },
+    ]);
+    const deref = vi.spyOn(document.objects, 'deref');
+    const result = walk(document);
+    expect(originsOf(result, 21)).toStrictEqual([{ kind: 'soft-mask', group: reference(12) }]);
+    expect([10, 12, 21].map(number => reads(deref.mock.calls, number))).toStrictEqual([1, 1, 1]);
+  });
+
+  it('does not treat a tiling pattern entry as its graphics state', () => {
+    const document = internals('/Resources<</Pattern<</P 10 0 R>>>>', [
+      { number: 10, body: streamBody('/PatternType 1/ExtGState<</Font[14 0 R 12]>>', '') },
+      { number: 14, body: HELVETICA },
+    ]);
+    expect(walk(document).fonts).toStrictEqual([]);
+  });
+});
+
 interface AcroFormWalk {
   readonly visits: ReadonlyArray<readonly [number | undefined, ReadonlyArray<ResourceOrigin>]>;
   readonly fonts: ReadonlyArray<{ readonly name: string; readonly owner: string }>;
