@@ -1,3 +1,5 @@
+import type { ParseReason } from '../error/parseError.ts';
+
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -10,6 +12,19 @@ import { deterministicAtanDegrees, deterministicCosDegrees, deterministicLog, de
 
 const calculator = (body: string, inputs = 0, outputs = 1): ((input: ReadonlyArray<number>) => Array<number>) =>
   createCalculatorFunction(new TextEncoder().encode(body), inputs, outputs);
+
+// The reason of the ParseError a call throws; any other error is rethrown so that it fails the test.
+const parseReason = (run: () => void): ParseReason | undefined => {
+  try {
+    run();
+  } catch (error: unknown) {
+    if (error instanceof ParseError) {
+      return error.reason;
+    }
+    throw error;
+  }
+  throw new Error('calculator function was accepted');
+};
 
 // Pushes the procedure { 2 } and runs it from the innermost of levels nested if procedures, so that it executes deeper than its own braces sit.
 const runNested = (levels: number): string => {
@@ -100,15 +115,8 @@ describe('calculator programs', () => {
     expect(calculator(body, inputs)(input)).toStrictEqual(expected);
   });
 
-  it.each([
-    ['1 2 add', /one outer/],
-    ['{ } { }', /one outer/],
-    ['5', /outer braces/],
-    ['{ 1', /unclosed brace/],
-    ['{ 1 } }', /unmatched brace/],
-  ])('rejects the program %j', (body, pattern) => {
-    expect(() => calculator(body)).toThrow(ParseError);
-    expect(() => calculator(body)).toThrow(pattern);
+  it.each(['1 2 add', '{ } { }', '5', '{ 1', '{ 1 } }'])('rejects the program %j as a syntax error', body => {
+    expect(parseReason(() => calculator(body))).toBe('calculator-syntax');
   });
 
   // ISO 32000-1:2008, 7.2.2, Table 1: the white-space characters are NUL, HT, LF, FF, CR and SP, and every other byte outside the delimiters is regular.
@@ -121,9 +129,7 @@ describe('calculator programs', () => {
     ['vertical tab', 0x0b],
     ['no-break space', 0xa0],
   ])('reads a %s as part of a token', (_, byte) => {
-    const run = () => createCalculatorFunction(separatedBy(byte), 0, 1)([]);
-    expect(run).toThrow(ParseError);
-    expect(run).toThrow(/unknown operator/);
+    expect(parseReason(() => createCalculatorFunction(separatedBy(byte), 0, 1)([]))).toBe('calculator-syntax');
   });
 
   it('builds 16 levels of braces and rejects 17', () => {
@@ -218,40 +224,43 @@ describe('calculator programs', () => {
     expect(calculator(`{ ${body} }`, 0, expected.length)([])).toStrictEqual(expected);
   });
 
+  // ISO 32000-1:2008, 7.10.5.2 and the PostScript Language Reference, third edition, name the error kinds: a name is not an operator, an operator lacks operands, an operand has the wrong type or is out of range, or the result is undefined.
   it.each([
-    ['foo', /unknown operator foo/],
-    ['1.2.3', /unknown operator 1\.2\.3/],
-    ['add', /underflow/],
-    ['true 1 add', /expected number/],
-    ['1 { 1 } if', /expected boolean/],
-    ['true 1 if', /expected procedure/],
-    ['1 true and', /boolean operands/],
-    ['{ } not', /not operand/],
-    ['1 0 div', /arithmetic/],
-    ['-1 sqrt', /arithmetic/],
-    ['0 ln', /arithmetic/],
-    // PostScript Language Reference, third edition, atan: num and den may not both be 0, and ISO 32000-1:2008, 7.10.5.2 requires the undefined result to be reported.
-    ['0 0 atan', /arithmetic/],
-    ['-0.0 0.0 atan', /arithmetic/],
-    ['1 0 mod', /arithmetic/],
-    ['1 0 idiv', /non-finite integer/],
-    ['1 2 copy', /copy count/],
-    ['1 -1 copy', /copy count/],
-    ['1 1 index', /invalid index/],
-    ['1 -1 index', /invalid index/],
-    ['1 2 1 roll', /roll count/],
-    ['true', /output dimension/],
-    ['1 2', /output dimension/],
-  ])('rejects %j when it runs', (body, pattern) => {
-    const evaluate = calculator(`{ ${body} }`);
-    expect(() => evaluate([])).toThrow(ParseError);
-    expect(() => evaluate([])).toThrow(pattern);
+    ['foo', 'calculator-syntax'],
+    ['1.2.3', 'calculator-syntax'],
+    ['add', 'calculator-stack-underflow'],
+    ['true 1 add', 'calculator-type'],
+    ['1 { 1 } if', 'calculator-type'],
+    ['true 1 if', 'calculator-type'],
+    ['1 true and', 'calculator-type'],
+    ['{ } not', 'calculator-type'],
+    ['1 0 div', 'calculator-undefined-result'],
+    ['1e308 10 mul', 'calculator-undefined-result'],
+    ['-1 sqrt', 'calculator-range'],
+    ['0 ln', 'calculator-range'],
+    ['-1 log', 'calculator-range'],
+    // PostScript Language Reference, third edition, atan: num and den may each be 0 "but not both".
+    ['0 0 atan', 'calculator-undefined-result'],
+    ['-0.0 0.0 atan', 'calculator-undefined-result'],
+    ['1 0 mod', 'calculator-undefined-result'],
+    ['1 0 idiv', 'calculator-undefined-result'],
+    ['1 2 copy', 'calculator-stack-underflow'],
+    ['1 -1 copy', 'calculator-range'],
+    ['1 1 index', 'calculator-stack-underflow'],
+    ['1 -1 index', 'calculator-range'],
+    ['1 2 1 roll', 'calculator-stack-underflow'],
+    ['1 -1 1 roll', 'calculator-range'],
+    // ISO 32000-1:2008, 7.10.5.1: the values left on the stack are as many as the outputs, and all numbers.
+    ['true', 'calculator-type'],
+    ['1 2', 'calculator-dimension'],
+  ])('rejects %j when it runs as %s', (body, reason) => {
+    expect(parseReason(() => calculator(`{ ${body} }`)([]))).toBe(reason);
   });
 
   it('rejects an input array of the wrong length', () => {
     const evaluate = calculator('{ }', 1);
-    expect(() => evaluate([])).toThrow(ParseError);
-    expect(() => evaluate([1, 2])).toThrow(/input dimension mismatch/);
+    expect(parseReason(() => evaluate([]))).toBe('calculator-dimension');
+    expect(parseReason(() => evaluate([1, 2]))).toBe('calculator-dimension');
   });
 });
 
