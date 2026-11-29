@@ -741,6 +741,20 @@ describe('forms without Resources painted by content with Resources of its own',
     expect(objectText(document, 7)).toBe('/DeviceCMYK cs 0.75128 0 0.33505 0.09224 sc 0 0 1 1 re f 0 0.9477 0.96311 0.00032 k 0 0 1 1 re f');
   });
 
+  // The pattern paints nothing, and its Do operator names the original of the form, which the page paints and converts.
+  it('converts a form without Resources that the page paints with the page’s colour space when a pattern that nothing paints names it in resources without that colour space', () => {
+    const paint = '/CS1 cs 0.5 0.2 0.1 sc 0 0 1 1 re f';
+    const document = pdf(
+      [{ page: `/Resources<</ColorSpace<</CS1 ${CALRGB}>>/XObject<</G 9 0 R>>/Pattern<</P 10 0 R>>>>`, content: '/G Do' }],
+      [
+        { number: 9, body: streamBody(FORM, paint) },
+        { number: 10, body: streamBody(`${PATTERN}/Resources<</XObject<</G 9 0 R>>>>`, '/G Do') },
+      ],
+    );
+    convertToCmyk(document, FULL);
+    expect(objectText(document, 9)).toBe(onPage(`/ColorSpace<</CS1 ${CALRGB}>>`, '', paint));
+  });
+
   it('refuses a form without Resources that names a colour space only the form with Resources that paints it defines, and leaves the document unchanged', () => {
     const run = attempt(nestedInheritingPdf('', `/ColorSpace<</CS1 ${CALRGB}>>`, CS1_PAINT));
     expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
