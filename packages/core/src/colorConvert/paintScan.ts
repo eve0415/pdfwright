@@ -246,6 +246,7 @@ interface Reach {
   readonly interpretation: Interpretation;
   /** The forms the content's Do operators paint, from its first visit. */
   readonly dos: Array<{ readonly use: FormUse; readonly child: Reach }>;
+  /** The page bindings it was visited for, as `binding` gives them. */
   readonly pages: Set<number>;
   pageDependent: boolean;
   complete: boolean;
@@ -1071,6 +1072,11 @@ class PaintScan {
     return { reach, fresh: true };
   }
 
+  /** What a page-dependent reach is visited again for: in plan mode the page's resources, which pages that share one resource dictionary convert alike, and in intents mode the page, whose direct shadings the shading plans copy for each page. */
+  private binding(page: PageRoot): number {
+    return this.mode === 'plan' ? page.scope.uid : page.index;
+  }
+
   private activeDo(stack: ReadonlyArray<Frame>, id: string): boolean {
     // ISO 32000-1:2008, 8.10.1: a form that paints itself through Do operators alone never ends, while a cycle through a pattern or glyph ends where its state repeats.
     for (let index = stack.length - 1; index >= 0; index--) {
@@ -1097,7 +1103,7 @@ class PaintScan {
     const stack: Array<Frame> = [];
     const { reach: rootReach, fresh } = found;
     // A root reached before, such as an appearance that annotations on several pages name, is visited again only for a page whose resources it reaches.
-    if (!fresh && !(rootReach.pageDependent && !rootReach.pages.has(root.page.index))) {
+    if (!fresh && !(rootReach.pageDependent && !rootReach.pages.has(this.binding(root.page)))) {
       return rootReach;
     }
     this.enter(stack, rootReach, 'root', 0, root);
@@ -1137,7 +1143,7 @@ class PaintScan {
         frame.reach.pageDependent = true;
       }
       // A page-dependent reach is visited again for each further page.
-      if (reached.fresh || (reach.complete && reach.pageDependent && !reach.pages.has(child.invocation.page.index))) {
+      if (reached.fresh || (reach.complete && reach.pageDependent && !reach.pages.has(this.binding(child.invocation.page)))) {
         this.enter(stack, reach, child.edge, frame.depth + 1, child.invocation);
       }
     }
@@ -1147,7 +1153,7 @@ class PaintScan {
   private enter(stack: Array<Frame>, reach: Reach, edge: Edge, depth: number, invocation: Invocation = reach.invocation): void {
     const first = !reach.visited;
     reach.visited = true;
-    reach.pages.add(invocation.page.index);
+    reach.pages.add(this.binding(invocation.page));
     if (this.phase === 'painted') {
       this.painted.add(invocation.id);
     }
