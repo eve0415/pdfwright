@@ -277,7 +277,7 @@ describe('page resources', () => {
     },
   ])('copies a category object once over many additions through $entry while another page has Resources that do not parse', ({ add }) => {
     // After the additions: the file's category object, the object the page's resources name as ColorSpace, how many names it holds, and every new object holding CS1, a name only the file's category object and its copies hold.
-    const after = (additions: number): { file: string; named: number | undefined; names: number; holders: Array<number> } => {
+    const after = (additions: number) => {
       const document = besideDamaged('', '/Resources 9 0 R', '<</ColorSpace 7 0 R>>');
       for (let ordinal = 1; ordinal <= additions; ordinal++) {
         add(document, ordinal);
