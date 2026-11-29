@@ -200,7 +200,7 @@ class TransparencyScan {
   private readonly page: PdfDictionaryEntries;
   private readonly stack: Array<Frame> = [];
   private readonly seen = new Set<number>();
-  // Streams that Do skipped, kept apart from the ones read, so that Do looks each up once while an annotation naming one as its appearance still reads it.
+  // Streams that Do skipped, kept apart from the ones read, so that Do and patterns pass over each as they pass over one already read, while an annotation naming one as its appearance still reads it.
   private readonly skipped = new Set<number>();
   private readonly procedures = new Set<string>();
   // Fonts are remembered apart from forms, patterns and appearances, so that an object a font selection names is still read when Do, scn or an annotation draws it.
@@ -365,12 +365,12 @@ class TransparencyScan {
 
   private pattern(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
-      if (this.seen.has(value.objectNumber)) {
+      if (this.seen.has(value.objectNumber) || this.skipped.has(value.objectNumber)) {
         return false;
       }
       this.seen.add(value.objectNumber);
     }
-    const pattern = this.internals.objects.deref(value);
+    const pattern =this.internals.objects.deref(value);
     if (pattern?.kind !== 'dictionary' && pattern?.kind !== 'stream') {
       return false;
     }
