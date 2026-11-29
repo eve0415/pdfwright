@@ -201,7 +201,7 @@ class TransparencyScan {
   private readonly stack: Array<Frame> = [];
   // References are remembered with their generation, so that one to another generation, read as null, does not hide the object itself.
   private readonly seen = new Set<string>();
-  // Streams that Do skipped, kept apart from the ones read, so that Do and patterns pass over each as they pass over one already read, while an annotation naming one as its appearance still reads it.
+  // Streams that Do skipped, kept apart from the ones read, so that Do passes over each as it passes over one already read, while scn painting one as a pattern or an annotation naming one as its appearance still reads it.
   private readonly skipped = new Set<string>();
   private readonly procedures = new Set<string>();
   // Fonts are remembered apart from forms, patterns and appearances, so that an object a font selection names is still read when Do, scn or an annotation draws it.
@@ -371,7 +371,7 @@ class TransparencyScan {
   private pattern(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
       const text = referenceText(value);
-      if (this.seen.has(text) || this.skipped.has(text)) {
+      if (this.seen.has(text)) {
         return false;
       }
       this.seen.add(text);
