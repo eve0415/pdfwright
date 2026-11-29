@@ -210,7 +210,7 @@ class PageScan {
   private readonly uses = new Map<string, Use>();
   /** The components of each colour space read, the colorants the operations in it mark. */
   private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
-  private readonly budget: ColorantsBudget = { entries: 0 };
+  private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
   readonly warnings: Array<InspectWarning> = [];
   private readonly reported = new Set<string>();
   complete = true;
