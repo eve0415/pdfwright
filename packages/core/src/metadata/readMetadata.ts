@@ -9,6 +9,7 @@ import type { ScannedPackets } from './packetScan.ts';
 import type { ReadPacket, ReadXmp, XmpPacket } from './xmp/readXmp.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
+import { documentVersion } from '../document/documentVersion.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -132,7 +133,7 @@ export class MetadataReader {
     if (reference === undefined) {
       this.report('info-not-indirect', 'the trailer holds the document information dictionary directly, not by reference');
     }
-    return { reference, entries: value.entries, values: readInfoValues(value.entries, item => this.resolve(item)) };
+    return { reference, entries: value.entries, values: readInfoValues(value.entries, item => this.resolve(item), documentVersion(this.document)) };
   }
 
   private packetOf(reference: PdfReference, value: PdfStream): ReadXmp {

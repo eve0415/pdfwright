@@ -6,6 +6,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { PrintingCondition } from './printingConditions.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
+import { documentVersion } from '../document/documentVersion.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -63,6 +64,8 @@ interface ReadExistingInput {
   readonly catalog: PdfDictionaryEntries;
   readonly destination: IccProfile;
   readonly replacement: boolean;
+  /** The PDF version the document conforms to, which decides how its text strings are decoded. */
+  readonly version: number;
 }
 
 // A profile whose object cannot be read, or that cannot be decoded within the limits or parsed, differs from the destination, so under `replace` it is removed rather than read.
@@ -129,7 +132,7 @@ const unparsedBehind = (internals: DocumentInternals, intents: ReadonlyArray<Exi
   return unparsed;
 };
 
-const readExisting = ({ internals, catalog, destination, replacement }: ReadExistingInput): Array<ExistingIntent> => {
+const readExisting = ({ internals, catalog, destination, replacement, version }: ReadExistingInput): Array<ExistingIntent> => {
   const { objects } = internals;
   const intents = objects.deref(catalog.get(key('OutputIntents')));
   if (intents !== undefined && intents.kind !== 'array') {
@@ -151,7 +154,7 @@ const readExisting = ({ internals, catalog, destination, replacement }: ReadExis
     const subtype = subtypeOf(internals, value.entries.get(key('S')), !matches);
     // Only a kept intent's identifier is compared with the new one, so the identifier of an intent about to be removed is not read.
     const identifierValue = matches ? objects.deref(value.entries.get(key('OutputConditionIdentifier'))) : undefined;
-    const identifier = identifierValue?.kind === 'string' ? readTextString(identifierValue.bytes).text : undefined;
+    const identifier = identifierValue?.kind === 'string' ? readTextString(identifierValue.bytes, version).text : undefined;
     existing.push({ reference, entries: value.entries, identifier, profile, matches, subtype });
   }
   return existing;
@@ -180,6 +183,12 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   if (destination.header.profileClass !== 'output' || destination.header.colorSpace !== 'CMYK') {
     throw new ValidationError('the output intent needs an output-class CMYK ICC profile', 'color-space');
   }
+  // The caller's text is encoded here, before the profile is written, so that text no text string can hold refuses the call with the document unchanged.
+  for (const text of [options.outputConditionIdentifier, options.info, options.outputCondition, options.registryName]) {
+    if (text !== undefined) {
+      pdfTextString(text);
+    }
+  }
   const condition = registeredPrintingConditions.find(entry => entry.identifier === options.outputConditionIdentifier);
   // ISO 32000-1:2008, 14.11.5, Table 365: Info is required for a condition that is not a recognized standard, where it "shall be used for further human-readable identification", so one that reads back as empty is refused for an identifier that reads back as unregistered.
   const readBack = writtenText(options.outputConditionIdentifier);
@@ -199,7 +208,13 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   if (options.pdfx !== false && catalog.entries.has(key('Extensions'))) {
     throw new ValidationError('PDF extensions prevent PDF/X-4 version lowering', 'pdf-extensions');
   }
-  const existing = readExisting({ internals, catalog: catalog.entries, destination, replacement: options.existing === 'replace' });
+  const existing = readExisting({
+    internals,
+    catalog: catalog.entries,
+    destination,
+    replacement: options.existing === 'replace',
+    version: documentVersion(internals),
+  });
   return { internals, root, catalog: catalog.entries, condition, existing };
 };
 

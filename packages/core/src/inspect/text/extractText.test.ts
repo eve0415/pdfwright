@@ -578,6 +578,26 @@ describe('text extraction', () => {
       expect(text.actualText).toStrictEqual([{ text: '山', language: 'ja', glyphs: [0] }]);
     });
 
+    // PDF 2.0 adds UTF-8 text strings, marked by the bytes EF BB BF and holding the escape character as one byte 27; before PDF 2.0 the same bytes are PDFDocEncoding text (ISO 32000-1:2008, 7.9.2.2), and the catalog Version counts where it is later than the header (7.5.2).
+    it.each([
+      ['a PDF 1.7 file', '', { text: 'ï»¿˙ja˙å±±', language: 'en', glyphs: [0] }],
+      ['a catalog Version 2.0', '/Version/2.0', { text: '山', language: 'ja', glyphs: [0] }],
+    ])('reads an ActualText stored as UTF-8 as %s holds it', (_name, catalog, expected) => {
+      const content = 'BT /F1 10 Tf /Span <</ActualText <EFBBBF1B6A611BE5B1B1>/Lang (en)>> BDC (A) Tj EMC ET';
+      const text = extractText(loadDocument(textPdfBytes({ pages: [{ content, resources: FONT_RESOURCES }], objects: FONTS, catalog })), 0);
+      expect(text.actualText).toStrictEqual([expected]);
+    });
+
+    // ISO 32000-1:2008, 7.9.2.2: an escape holds a 2-byte ISO 639 code, which is letters, so other code units are text; an odd final byte is not a code unit.
+    it.each([
+      ['codes that are not letters', '<FEFF001B3132001B5C71>', '\u001Bㄲ\u001B山'],
+      ['an odd byte after the last code unit', '<FEFF5C7100>', '山�'],
+      ['a byte order marker after an escape', '<FEFF001B6A61001BFEFF0041>', '﻿A'],
+    ])('decodes an ActualText with %s as metadata text strings are decoded', (_, value, expected) => {
+      const text = spans(`BT /F1 10 Tf /Span <</ActualText ${value}>> BDC (A) Tj EMC ET`);
+      expect(text.actualText.map(span => span.text)).toStrictEqual([expected]);
+    });
+
     it.each([
       ['a name', '/x', []],
       ['a reference to a string', '140 0 R', [{ text: 'AB', language: undefined, glyphs: [0] }]],

@@ -9,6 +9,7 @@ import { createMd5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
+import { refuseEscapeCharacter } from './documentInfo.ts';
 import { deriveInstanceId, resolveDocumentId } from './identifiers.ts';
 import { checkRepresentable, newPacket } from './xmp/writeXmp.ts';
 import { xmpDateString } from './xmp/xmpDate.ts';
@@ -58,9 +59,13 @@ const SAMPLE_ID = 'uuid:00000000-0000-0000-0000-000000000000';
 
 /**
  * Checks, when a document is created, what its packet needs: throws ValidationError metadata-date-required without the date the packet takes its dates from, since no metadata date is read from a clock, and xmp-unrepresentable for a value XML 1.0 cannot carry.
+ * A text value holding U+001B, which XML 1.0 cannot carry either, throws InvalidArgumentError before that check, as Info refuses it when no packet is written.
  */
 export const validateCreatedMetadata = (info: DocumentInfo | undefined, options: CreatedMetadataOptions): void => {
   const modified = xmpDateString(requireMetadataDate(info));
+  for (const value of [info?.title, info?.author, info?.subject, info?.keywords, info?.creator, info?.producer]) {
+    refuseEscapeCharacter(value ?? '');
+  }
   checkRepresentable(managedValues(info ?? {}, modified, { documentId: options.documentId ?? SAMPLE_ID, instanceId: options.instanceId ?? SAMPLE_ID }));
 };
 

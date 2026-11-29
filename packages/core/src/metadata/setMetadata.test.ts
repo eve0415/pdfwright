@@ -555,6 +555,14 @@ describe('setting document metadata', () => {
     expect([setMetadata(array, INPUT).documentId, setMetadata(string, INPUT).documentId]).toStrictEqual([formatUuid(FIRST_ID), formatUuid(FIRST_ID)]);
   });
 
+  // U+001B is a character XML 1.0 cannot carry too, but the refusal is the one Info gives when no packet is written.
+  it('refuses U+001B, which no text string can hold, and changes nothing', () => {
+    const document = load('');
+    const before = document.save().toBytes();
+    expect(() => setMetadata(document, { ...INPUT, subject: 'a\u001Bb' })).toThrow(InvalidArgumentError);
+    expect(document.save().toBytes()).toStrictEqual(before);
+  });
+
   it('refuses an unreadable packet unless told to replace it, and changes nothing when it refuses', () => {
     const refused = unreadable();
     expect(() => setMetadata(refused, INPUT)).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'xmp-unreadable' }));
@@ -608,6 +616,62 @@ describe('setting document metadata', () => {
   it('derives the InstanceID at save time from everything the save writes', () => {
     const [plain, again, extra] = [instanceIds([]), instanceIds([]), instanceIds([pdfInteger(1)])];
     expect([plain[0] === plain[1], again[1] === plain[1], extra[0] === extra[1], extra[1] === plain[1]]).toStrictEqual([true, true, false, false]);
+  });
+
+  // Each edit before a save splices the packet the edit before it wrote, so the rdf:Description that edit inserted is emptied and must not stay behind.
+  it.each([
+    ['a packet whose description holds only managed properties', packet('<xmpMM:InstanceID>uuid:old</xmpMM:InstanceID>')],
+    ['a packet with an unmanaged property', packet('<xmp:Rating>1</xmp:Rating><xmpMM:InstanceID>uuid:old</xmpMM:InstanceID>')],
+    ['an empty packet', packet('')],
+  ])('writes what one edit writes after the same edit repeated before a save, from %s', (_name, body) => {
+    const edited = (times: number): readonly [string, string, number] => {
+      const document = load('/Metadata 4 0 R', [{ number: 4, body: streamBody('/Type/Metadata/Subtype/XML', body) }]);
+      for (let count = 1; count < times; count++) {
+        setMetadata(document, INPUT);
+      }
+      const { instanceId } = setMetadata(document, INPUT);
+      const text = latin1Text(document.save().toBytes());
+      return [instanceId, text, text.split('<rdf:Description').length - 1];
+    };
+    const once = edited(1);
+    expect([edited(2), edited(3)]).toStrictEqual([once, once]);
+  });
+
+  // The first edit of a document without a readable packet writes a new one, which the second edit splices.
+  it.each([
+    ['no packet and no Info', (): LoadedDocument => load('')],
+    ['no packet and an Info dictionary', (): LoadedDocument => load('', [{ number: 5, body: '<</Title (Old)/Producer (Q)>>' }], `${ID}/Info 5 0 R`)],
+    ['a packet that cannot be read', unreadable],
+  ])('writes what one edit writes after the same edit repeated before a save, from %s', (_name, document) => {
+    const edited = (times: number): readonly [string, string] => {
+      const edit = document();
+      let instanceId = '';
+      for (let count = 0; count < times; count++) {
+        ({ instanceId } = setMetadata(edit, INPUT, { unreadableXmp: 'replace' }));
+      }
+      return [instanceId, latin1Text(edit.save().toBytes())];
+    };
+    const once = edited(1);
+    expect([edited(2), edited(3)]).toStrictEqual([once, once]);
+  });
+
+  // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an Info Producer stored as the bytes 239, 187, 191 and P reads ï»¿P, which here replaces the packet's P; in a PDF 2.0 file the two agree and nothing is reconciled.
+  it.each([
+    ['a PDF 1.7 file', '', [{ key: 'Producer', discarded: 'P', from: 'info' }], 'ï»¿P'],
+    ['a catalog Version 2.0', '/Version/2.0', [], 'P'],
+  ])('compares an Info value stored as UTF-8 that the input leaves out with the packet as %s holds it', (_name, version, reconciled, producer) => {
+    const body = packet('<pdf:Producer>P</pdf:Producer><xmp:MetadataDate>2024-01-01T00:00:00Z</xmp:MetadataDate>');
+    const document = load(
+      `/Metadata 4 0 R${version}`,
+      [
+        { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', body) },
+        { number: 5, body: '<</Producer<EFBBBF50>>>' },
+      ],
+      `${ID}/Info 5 0 R`,
+    );
+    const change = setMetadata(document, { modificationDate: MODIFIED });
+    const reloaded = saved(document);
+    expect([change.reconciled, infoText(reloaded, 'Producer'), agreements(reloaded)['Producer']]).toStrictEqual([reconciled, producer, 'agree']);
   });
 
   it('keeps a caller-supplied InstanceID through later edits and saves', () => {
@@ -725,6 +789,7 @@ describe('setting document metadata', () => {
   it.each([
     ['a permissions dictionary', '/Perms<<>>'],
     ['signature flags that are not an integer', '/AcroForm<</SigFlags 2.5>>'],
+    ['negative signature flags', '/AcroForm<</SigFlags -1>>'],
   ])('refuses a document with %s unless revisions are kept', (_name, catalog) => {
     expect(() => setMetadata(load(catalog), INPUT)).toThrow(ValidationError);
     expect(() => setMetadata(load(catalog), INPUT)).toThrow(expect.objectContaining({ reason: 'signed-document' }));

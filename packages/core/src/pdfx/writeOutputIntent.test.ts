@@ -11,6 +11,7 @@ import other from '../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -18,7 +19,8 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pdfTextString, readTextString } from '../metadata/documentInfo.ts';
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { readMetadata } from '../metadata/readMetadata.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { iccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -55,9 +57,10 @@ const intentOf = (document: LoadedDocument) => {
   return intent.entries;
 };
 
+// The text these tests read is ASCII or UTF-16BE, which a PDF 1.7 file reads as every version does.
 const textOf = (value: ReturnType<typeof intentOf>, key: string): string | undefined => {
   const entry = value.get(pdfName(key).bytes);
-  return entry?.kind === 'string' ? readTextString(entry.bytes).text : undefined;
+  return entry?.kind === 'string' ? readTextString(entry.bytes, 17).text : undefined;
 };
 
 const profileStream = (document: LoadedDocument) => {
@@ -99,6 +102,16 @@ const subtypesOf = (document: LoadedDocument): Array<string | undefined> => {
     const subtype = stored?.kind === 'reference' ? document.get(stored) : stored;
     return subtype?.kind === 'name' ? new TextDecoder().decode(subtype.bytes) : undefined;
   });
+};
+
+const ascii = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+// Two files compared as a length and a flag, since a diff of two files holding a profile takes minutes to print.
+const same = (left: Uint8Array, right: Uint8Array): readonly [number, boolean] => [left.length, left.every((byte, index) => byte === right[index])];
+
+const producerOf = (document: LoadedDocument): string | undefined => {
+  const value = readMetadata(document).info?.values.get('Producer');
+  return value?.kind === 'text' ? value.text : undefined;
 };
 
 const versionLowered = (document: LoadedDocument): boolean => document.save().warnings.some(warning => warning.code === 'version-lowered');
@@ -250,6 +263,61 @@ describe('gts pdfx output intent', () => {
     expect(textOf(intentOf(document), 'OutputCondition')).toBe('Sheet-fed coated');
   });
 
+  // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an identifier stored as the bytes 239, 187, 191 and FOGRA39 reads ï»¿FOGRA39, another condition, whose descriptions the registered FOGRA39 ones replace.
+  // The same identifier in UTF-16BE names FOGRA39 in every version, and the catalog Version counts where it is later than the header (7.7.2, Table 28).
+  const utf8Identifier = Uint8Array.of(0xef, 0xbb, 0xbf, ...ascii('FOGRA39'));
+  const utf16Identifier = Uint8Array.of(0xfe, 0xff, 0x00, 0x46, 0x00, 0x4f, 0x00, 0x47, 0x00, 0x52, 0x00, 0x41, 0x00, 0x33, 0x00, 0x39);
+  it.each<[string, string, 'none' | 'direct' | 'indirect', Uint8Array, boolean]>([
+    ['a 1.7 header', '1.7', 'none', utf8Identifier, false],
+    ['a 2.0 header', '2.0', 'none', utf8Identifier, true],
+    ['a 1.7 header and catalog Version 2.0', '1.7', 'direct', utf8Identifier, true],
+    ['a 1.7 header and catalog Version 2.0 in an indirect object', '1.7', 'indirect', utf8Identifier, true],
+    ['a 1.7 header and an identifier in UTF-16BE', '1.7', 'none', utf16Identifier, true],
+  ])('keeps the descriptions of an identifier stored in UTF-8 only in a PDF 2.0 file, as for %s', (_name, header, version, identifier, kept) => {
+    const document = loadDocument(base(header).bytes);
+    if (version !== 'none') {
+      setCatalogEntry(document, 'Version', version === 'direct' ? pdfName('2.0') : document.object(pdfName('2.0')));
+    }
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
+    const intent = intentOf(document);
+    intent.set(pdfName('OutputConditionIdentifier').bytes, pdfString(identifier));
+    intent.set(pdfName('Info').bytes, pdfString(ascii('Kept')));
+    const intents = document.catalog().get(pdfName('OutputIntents').bytes);
+    if (intents?.kind !== 'array' || intents.items[0]?.kind !== 'reference') {
+      throw new Error('missing output intent');
+    }
+    document.set(intents.items[0], pdfDictionary(intent));
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
+    expect(textOf(intentOf(document), 'Info')).toBe(kept ? 'Kept' : 'FOGRA39');
+  });
+
+  // A PDF 2.0 file that PDF/X lowers to 1.6 holds the text strings of a PDF 1.6 file from then on, before and after it is saved, so an Info Producer stored as the bytes 239, 187, 191 and P reads ï»¿P (ISO 32000-1:2008, 7.9.2.2).
+  it.each([
+    ['a 2.0 header', '2.0', '', true, 'ï»¿P'],
+    ['a 1.7 header and catalog Version 2.0', '1.7', '/Version/2.0', true, 'ï»¿P'],
+    ['a 2.0 header with pdfx false', '2.0', '', false, 'P'],
+  ])('reads Info text as the saved file does once the intent is written, for %s', (_name, header, version, pdfx, producer) => {
+    const document = loadDocument(
+      buildPdf(
+        [
+          {
+            xref: 'classic',
+            objects: [
+              { number: 1, body: `<</Type/Catalog/Pages 2 0 R${version}>>` },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>>>' },
+              { number: 4, body: '<</Producer<EFBBBF50>>>' },
+            ],
+            trailer: '/Root 1 0 R/Info 4 0 R',
+          },
+        ],
+        { header: `%PDF-${header}` },
+      ).bytes,
+    );
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
+    expect([producerOf(document), producerOf(loadDocument(document.save().toBytes()))]).toStrictEqual([producer, producer]);
+  });
+
   it('embeds unchanged profile bytes and lowers a 1.7 header', () => {
     const document = loadDocument(base().bytes);
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
@@ -347,6 +415,27 @@ describe('gts pdfx output intent', () => {
     expect(write).toThrow(ValidationError);
     expect(write).toThrow(expect.objectContaining({ reason: 'color-space' }));
     expect(document.save().mode).toBe('incremental');
+  });
+
+  it.each<[string, Partial<OutputIntentOptions>]>([
+    ['the identifier', { outputConditionIdentifier: 'FOGRA\u001B39' }],
+    ['Info', { info: 'a\u001Bb' }],
+    ['OutputCondition', { outputCondition: 'a\u001Bb' }],
+    ['RegistryName', { registryName: 'a\u001Bb' }],
+  ])('refuses U+001B in %s before editing', (_, text) => {
+    const untouched = loadDocument(base().bytes).save().toBytes();
+    const added = loadDocument(base().bytes);
+    const reused = withIntent(profile);
+    const reusedBefore = withIntent(profile).document.save().toBytes();
+    for (const document of [added, reused.document]) {
+      const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', info: 'x', ...text });
+      expect(write).toThrow(InvalidArgumentError);
+      expect(write).toThrow(/U\+001B/u);
+    }
+    expect([same(added.save().toBytes(), untouched), same(reused.document.save().toBytes(), reusedBefore)]).toStrictEqual([
+      [untouched.length, true],
+      [reusedBefore.length, true],
+    ]);
   });
 
   it.each<[string, (document: LoadedDocument) => PdfDirectObject]>([
