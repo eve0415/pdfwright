@@ -24,7 +24,7 @@ import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { fullRewrite } from '../save/fullRewrite.ts';
-import { incrementalSave } from '../save/incrementalSave.ts';
+import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts';
 import { measureStreams } from '../save/producedStream.ts';
 import { locateHeader } from '../xref/locate.ts';
 
@@ -317,6 +317,8 @@ class LoadedPdf implements LoadedDocument {
     if (mode === 'full' && this.objects.needsIncrementalSave && options.invalidateSignatures !== true) {
       throw new InvalidArgumentError('a full rewrite would invalidate signatures; set invalidateSignatures to true to allow it', 'signed-document');
     }
+    // New objects, then the Length objects of produced streams, are numbered above every number the source uses; the limit is checked before the save hook and the page box check serialize references to them.
+    refuseObjectNumber(this.objects.size + this.objects.producedStreams.size - 1);
     const changes = new Map(this.objects.changes);
     const warnings: Array<SaveWarning> = recoverySaveWarnings(this.log);
     const lowerVersion = this.pdfx4Version && versionNumber(this.read.headerVersion) > 16;

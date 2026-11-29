@@ -134,6 +134,16 @@ interface SectionRequest {
   readonly warn: (warning: SaveWarning) => void;
 }
 
+/** Refuses a save that would number an object above the largest object number a reference holds, which pdfwright itself would not read back. */
+export const refuseObjectNumber = (objectNumber: number): void => {
+  if (objectNumber > MAX_OBJECT_NUMBER) {
+    throw new InvalidArgumentError(
+      `the save would write object ${String(objectNumber)}, above ${String(MAX_OBJECT_NUMBER)}, the largest object number a reference holds`,
+      'object-number-limit',
+    );
+  }
+};
+
 // ISO 32000-1:2008, 7.5.6: "The added trailer shall contain all the entries except the Prev entry (if present) from the previous trailer, whether modified or not. In addition, the added trailer dictionary shall contain a Prev entry".
 const trailerEntries = (input: SaveInput, request: SectionRequest, size: number): PdfDictionaryEntries => {
   const { structure } = input;
@@ -254,13 +264,9 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   if (input.changes.size === 0 && input.trailerChanges.length === 0 && input.fileIdentifier === 'derive') {
     return savedPdf(store.source.segments, { mode: 'incremental', warnings });
   }
-  // New objects, their Length objects and a cross-reference stream are numbered above every number the source uses, up to the stream's number at Size; one past the largest number a reference holds would get an entry that pdfwright itself does not read back. The limit is checked before any object, and so any reference to a new one, is written.
-  const highest = structure.lastSectionKind === 'stream' ? input.size : input.size - 1;
-  if (highest > MAX_OBJECT_NUMBER) {
-    throw new InvalidArgumentError(
-      `the update would write object ${String(highest)}, above ${String(MAX_OBJECT_NUMBER)}, the largest object number a reference holds`,
-      'object-number-limit',
-    );
+  // The update's cross-reference stream takes the number Size, above every object it writes.
+  if (structure.lastSectionKind === 'stream') {
+    refuseObjectNumber(input.size);
   }
   // Annex F, Table F.1, L: "A mismatch indicates that the file is not linearized and shall be treated as ordinary PDF, ignoring linearization information."
   if (structure.linearized) {
