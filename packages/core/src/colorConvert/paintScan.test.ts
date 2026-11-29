@@ -1235,6 +1235,20 @@ const sharedDifferencesPdf = (options: LoadOptions): LoadedDocument =>
     options,
   );
 
+const SPOT_PAGES = 8;
+const COLORANT = 2000;
+
+/** Pages with resource dictionaries of their own that each name, as CS1, Separation space 200, whose colorant name has COLORANT bytes and whose alternate is DeviceRGB, and paint form 8, which has no Resources and selects CS1. */
+const spotPagesPdf = (options: LoadOptions): LoadedDocument =>
+  pdf(
+    Array.from({ length: SPOT_PAGES }, () => ({ page: '/Resources<</ColorSpace<</CS1 200 0 R>>/XObject<</Fm 8 0 R>>>>', content: '/Fm Do' })),
+    [
+      { number: 8, body: streamBody(FORM, '/CS1 cs 0.5 sc 0 0 1 1 re f') },
+      { number: 200, body: `[/Separation/${'N'.repeat(COLORANT)}/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]` },
+    ],
+    options,
+  );
+
 const OVERPRINT_PAGES = 8;
 const OVERPRINT_FORM = `/GS1 gs 0 0 0 rg 0 0 1 1 re f %${'x'.repeat(2000)}`;
 const overprintPagesPdf = (options: LoadOptions): LoadedDocument =>
@@ -1341,6 +1355,14 @@ describe('the limit on repeated work of the carrier scan', () => {
   it('charges each page after the first the sites of a carrier with Resources of its own whose text shows a font without Resources', () => {
     // The form's glyph resolves in each page's resources, so each page after the first costs reaching the form again with its one read, its one text site with the one-byte name of the font it looks up, and reaching the glyph again.
     const runs = limitRuns(carrierPagesPdf, (CARRIER_PAGES - 1) * (1 + 1 + (1 + 1) + 1));
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
+  });
+
+  it('charges resolving a colour space that pages share again in each further page’s resources one step for each space it holds and each byte of its colorant names', () => {
+    // Each page after the first reaches the form again (one step and its two reads) and resolves the values of both reads in its own resources: CS1, a Separation space and its DeviceRGB alternate with a colorant name of COLORANT bytes, and the free overprint state names, one step.
+    const runs = limitRuns(spotPagesPdf, (SPOT_PAGES - 1) * (1 + 2 + (1 + COLORANT + 1) + 1));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
