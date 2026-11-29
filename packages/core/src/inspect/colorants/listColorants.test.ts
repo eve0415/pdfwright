@@ -481,14 +481,14 @@ interface TintResolutions {
   readonly resolutions: number;
 }
 
-// The DeviceN space is object 100, read again for each fill because a parsed-object cache of 1 byte keeps nothing, with 1,024 Colorants entries that each refer to the tint transform object 200, which is resolved once for each entry read.
-const tintResolutions = (fills: number): TintResolutions => {
+// The DeviceN space is object 100, which each `cs` operation that selects it reads again because a parsed-object cache of 1 byte keeps nothing, with 1,024 Colorants entries that each refer to the tint transform object 200, which is resolved once for each entry read.
+const tintResolutions = (selections: number): TintResolutions => {
   const entries = Array.from({ length: 1024 }, (_, index) => `/C${String(index)}[/Separation/C${String(index)}/DeviceCMYK 200 0 R]`).join('');
   const objects: Array<TestObject> = [
     { number: 100, body: `[/DeviceN[/C0]/DeviceCMYK ${TINT}<</Colorants<<${entries}>>>>]` },
     { number: 200, body: TINT },
   ];
-  const content = `/D cs 1 scn ${'0 0 1 1 re f '.repeat(fills)}`;
+  const content = '/D cs 1 scn 0 0 1 1 re f '.repeat(selections);
   const document = loadDocument(textPdfBytes({ pages: [{ content, resources: '/ColorSpace<</D 100 0 R>>' }], objects }), { parsedObjectCacheBytes: 1 });
   const parts = internalsOf(document);
   if (parts === undefined) {
