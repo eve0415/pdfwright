@@ -921,7 +921,24 @@ const overprintPagesPdf = (options: LoadOptions): LoadedDocument =>
     options,
   );
 
+const INDEXED_FORM = `/CS1 cs 0 sc 0 0 1 1 re f %${'x'.repeat(2000)}`;
+
+/** Two pages that paint form 8, without Resources, and define CS1 as an Indexed space over DeviceRGB with one colour whose lookup holds `first` and `second`. */
+const indexedPagesPdf = (first: string, second: string, options: LoadOptions): LoadedDocument =>
+  pdf(
+    [first, second].map(lookup => ({ page: `/Resources<</ColorSpace<</CS1[/Indexed/DeviceRGB 0 <${lookup}>]>>/XObject<</Fm 8 0 R>>>>`, content: '/Fm Do' })),
+    [{ number: 8, body: streamBody(FORM, INDEXED_FORM) }],
+    options,
+  );
+
 describe('the limit on repeated work of the carrier scan', () => {
+  // ISO 32000-1:2008, 8.6.6.3: "The colour table data shall be m × (hival + 1) bytes long", so bytes past it do not change a conversion, and a second interpretation would cost more than this limit.
+  it('converts a form without Resources once for pages whose Indexed lookups differ only past the colour table, and again for lookups that differ in it', () => {
+    const limit = INDEXED_FORM.length + 10;
+    expect(convertForms(indexedPagesPdf('ff0000aaaa', 'ff0000bbbb', { maxDecodedBytes: limit }), PASS)).toStrictEqual({ forms: 1, clones: 0 });
+    expect(() => convertForms(indexedPagesPdf('ff0000aaaa', '00ff00aaaa', { maxDecodedBytes: limit }), PASS)).toThrow(REPEATED);
+  });
+
   it('charges each page after the first a form without Resources whose colour space it defines differently its reads and its encoded and decoded length', () => {
     // The form reads CS1 and the first free overprint state names, and its unfiltered content is its encoded and decoded length.
     const runs = limitRuns(options => formPagesPdf(index => String(1 + index / 10), options), (PAGES - 1) * (2 + 2 * PADDED_FORM.length));

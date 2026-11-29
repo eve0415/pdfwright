@@ -13,7 +13,6 @@ import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
@@ -1621,6 +1620,13 @@ const pageNamingShapes = [
 const convertPageNaming = (pages: ReadonlyArray<{ page: string; content: string }>, glyph: string): ShadingConversionReport =>
   convertShadings(pageNamingPdf(pages, glyph), { sourceRgbProfile: source, outputProfile: destination, intent: 'document' });
 
+/** The Sh1 of each page, sampled after converting `pages` with `intent`, when glyph 6 paints Sh1. */
+const pageNamingSamples = (pages: ReadonlyArray<{ page: string; content: string }>, intent: Intent): ReadonlyArray<ReadonlyArray<number>> => {
+  const document = pageNamingPdf(pages, '1000 0 d0 /Sh1 sh');
+  convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent });
+  return pages.map((_, index) => sampled(document, 20 + 2 * index, ['Resources', 'Shading', 'Sh1']));
+};
+
 /** Two pages, each with a direct Sh1 of its own, paint form 14, which has no Resources and shows text in Type 3 font 5, whose glyph 6 paints Sh1. */
 const resourcelessFormSamples = (intent: Intent): ReadonlyArray<ReadonlyArray<number>> => {
   const page = { page: `/Resources<<${PAGE_SHADING}/Font<</F 5 0 R>>/XObject<</Ap 14 0 R>>>>`, content: '/Ap Do' };
@@ -1631,10 +1637,11 @@ const resourcelessFormSamples = (intent: Intent): ReadonlyArray<ReadonlyArray<nu
 
 describe('Type 3 glyphs that name the resources of the page on which they are used', () => {
   // ISO 32000-1:2008, Table 112: a Type 3 font without Resources takes its glyphs' names from the resources of the page on which the font is used.
-  it.each(pageNamingShapes)('refuses a glyph that paints a shading when $shape shows it', ({ pages }) => {
-    const convert = (): ShadingConversionReport => convertPageNaming(pages, '1000 0 d0 /Sh1 sh');
-    expect(convert).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: undefined }));
-    expect(convert).toThrow(/Type 3 glyph/u);
+  // Content is scanned for each page whose resources the glyph names, so each page's shading takes the intent of the text that shows the glyph there.
+  it.each(pageNamingShapes)('samples each page’s shading with the intent of the text when $shape shows a glyph that paints it', ({ pages }) => {
+    const perceptual = pageNamingSamples(pages, 'perceptual');
+    expect(perceptual).not.toStrictEqual(pageNamingSamples(pages, 'relativeColorimetric'));
+    expect(pageNamingSamples(pages, 'document')).toStrictEqual(perceptual);
   });
 
   it.each(pageNamingShapes)('converts the page shading when $shape shows a glyph that paints only a path', ({ pages }) => {
@@ -1648,11 +1655,9 @@ describe('Type 3 glyphs that name the resources of the page on which they are us
     expect(resourcelessFormSamples('document')).toStrictEqual(perceptual);
   });
 
-  it('leaves the document unchanged when the whole conversion refuses the glyph', () => {
+  it('converts the whole document when a form that the page paints shows the glyph', () => {
     const document = pageNamingPdf([FORM_PAGE], '1000 0 d0 /Sh1 sh');
-    const before = document.save().toBytes();
-    expect(() => convertToCmyk(document, FULL_OPTIONS)).toThrow(UnsupportedFeatureError);
-    expect(document.save().toBytes()).toStrictEqual(before);
+    expect(convertToCmyk(document, FULL_OPTIONS).shadings.shadings).toBe(1);
   });
 });
 
@@ -1700,11 +1705,12 @@ const scanVariations = [
   { variation: 'two names that select one Type 3 font', pages: [scanPage('/A 1 Tf /Fm Do /B 1 Tf /Fm Do')], extra: 0 },
   { variation: 'no font and then a font that is not a Type 3 font', pages: [scanPage('/Fm Do /D 1 Tf /Fm Do')], extra: 0 },
   { variation: 'eight pages', pages: Array.from({ length: 8 }, () => scanPage('/Fm Do')), extra: 0 },
-  { variation: 'two Type 3 fonts', pages: [scanPage('/A 1 Tf /Fm Do /C 1 Tf /Fm Do')], extra: 1 },
+  { variation: 'two Type 3 fonts', pages: [scanPage('/A 1 Tf /Fm Do /C 1 Tf /Fm Do')], extra: 0 },
+  { variation: 'two intents', pages: [scanPage('/Fm Do /Perceptual ri /Fm Do')], extra: 1 },
 ];
 
 describe('scans of a form that content paints in many states', () => {
-  // A form inherits the graphics state at Do, so it is scanned again only for a state whose rendering intent or Type 3 font can change what it paints.
+  // A form inherits the graphics state at Do, so it is scanned again only for a state whose rendering intent can change what it paints; a font matters only to a form that shows text, which form 9 does not.
   it.each(scanVariations)('scans the form $extra more times when content paints it with $variation', ({ pages, extra }) => {
     const once = formScans(pagesPdf([scanPage('/Fm Do')], scanCountObjects));
     expect(formScans(pagesPdf(pages, scanCountObjects)) - once).toBe(extra);
@@ -1762,7 +1768,7 @@ const sharedGlyphRereads = (maxDecodedBytes: number): ShadingConversionReport =>
         { number: 7, body: `<<${TYPE3}/Resources<<${CMYK_SHADING}>>>>` },
         { number: 8, body: `<<${TYPE3}/Resources<<${CMYK_SHADING}>>>>` },
       ],
-      '0 0 1 1 re f',
+      'BT /F 1 Tf (A) Tj ET /Perceptual ri BT /G 1 Tf (A) Tj ET /Saturation ri BT /H 1 Tf (A) Tj ET',
       { maxDecodedBytes },
     ),
     { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
@@ -1771,60 +1777,84 @@ const sharedGlyphRereads = (maxDecodedBytes: number): ShadingConversionReport =>
 const SHARED_GLYPHS = 40;
 const SHARED_GLYPH_NAMES = Array.from({ length: SHARED_GLYPHS }, (_, index) => `g${String(index)}`);
 
-/** Type 3 fonts 5 and 7 hold a CMYK shading each and share CharProcs dictionary 8, whose 40 glyph procedures start with d1 and so are read once. */
-const sharedCharProcsWalks = (maxDecodedBytes: number): ShadingConversionReport => {
-  const font = `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs 8 0 R/Encoding<</Type/Encoding/Differences[0 ${SHARED_GLYPH_NAMES.map(name => `/${name}`).join('')}]>>/FirstChar 0/LastChar ${String(SHARED_GLYPHS - 1)}/Widths[${SHARED_GLYPH_NAMES.map(() => '1000').join(' ')}]/Resources<<${CMYK_SHADING}>>>>`;
-  return convertShadings(
-    carrierPdf(
-      '/Resources<</Font<</F 5 0 R/G 7 0 R>>>>',
-      [
-        { number: 5, body: font },
-        { number: 7, body: font },
-        { number: 8, body: `<<${SHARED_GLYPH_NAMES.map((name, index) => `/${name} ${String(100 + index)} 0 R`).join('')}>>` },
-        ...SHARED_GLYPH_NAMES.map((_, index) => ({ number: 100 + index, body: streamBody('', '1000 0 0 0 500 500 d1') })),
-      ],
-      '0 0 1 1 re f',
+/** A Type 3 font that holds a CMYK shading and shows CharProcs dictionary 8, whose 40 glyph procedures start with d1 and so are read once. */
+const sharedCharProcsFont = `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs 8 0 R/Encoding<</Type/Encoding/Differences[0 ${SHARED_GLYPH_NAMES.map(name => `/${name}`).join('')}]>>/FirstChar 0/LastChar ${String(SHARED_GLYPHS - 1)}/Widths[${SHARED_GLYPH_NAMES.map(() => '1000').join(' ')}]/Resources<<${CMYK_SHADING}>>>>`;
+
+const rereadLimit = (limit: number): RegExp => new RegExp(`more than maxDecodedBytes \\(${String(limit)}\\)`, 'u');
+
+const SHADED_FORM = `/Resources<<${CMYK_SHADING}>>`;
+const SITES_PAGES = 40;
+const SITES = 25;
+
+/** Converts, with the document intent and `maxDecodedBytes`, SITES_PAGES pages that each name a shading and paint form 9, which has no Resources and paints the page's shading SITES times. */
+const formSitesRereads = (maxDecodedBytes: number): ShadingConversionReport =>
+  convertShadings(
+    pagesPdf(
+      Array.from({ length: SITES_PAGES }, () => ({ page: `/Resources<<${CMYK_SHADING}/XObject<</Fm 9 0 R>>>>`, content: '/Fm Do' })),
+      [{ number: 9, body: streamBody(FORM, '/Sh1 sh '.repeat(SITES)) }],
       { maxDecodedBytes },
     ),
     { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
   );
+
+/** Glyph 6 is d1 and listed in CharProcs dictionary 8, which `fonts` fonts share; returns how often converting the page looks glyph 100 up. */
+const sharedCharProcsLookups = (fonts: number): number => {
+  const document = carrierPdf(
+    `/Resources<</Font<<${['F', 'G']
+      .slice(0, fonts)
+      .map(name => `/${name} 5 0 R`)
+      .join('')}>>>>`,
+    [
+      { number: 5, body: sharedCharProcsFont },
+      { number: 8, body: `<<${SHARED_GLYPH_NAMES.map((name, index) => `/${name} ${String(100 + index)} 0 R`).join('')}>>` },
+      ...SHARED_GLYPH_NAMES.map((_, index) => ({ number: 100 + index, body: streamBody('', '1000 0 0 0 500 500 d1') })),
+    ],
+    `BT ${['F', 'G']
+      .slice(0, fonts)
+      .map(name => `/${name} 1 Tf <00> Tj`)
+      .join(' ')} ET`,
+  );
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('document internals are missing');
+  }
+  const resolve = vi.spyOn(internals.objects, 'resolve');
+  convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent: 'document' });
+  return resolve.mock.calls.filter(([number]) => number === 100).length;
 };
 
-const rereadLimit = (limit: number): RegExp => new RegExp(`more than maxDecodedBytes \\(${String(limit)}\\)`, 'u');
-
 describe('the limit on reading content again for shading scans', () => {
-  // Each read of a stream after its first costs its decoded length, and each walk of a CharProcs dictionary after its first costs its entries.
-  it('converts a form that one page paints with three intents when reading it again takes as many steps as maxDecodedBytes', () => {
-    expect(convertRereads(1, THREE_INTENTS, 2 * READ_LENGTH).shadings).toBe(0);
+  // A stream read again for another start state costs its encoded and decoded length, and content visited again for another scope costs its sites.
+  it('converts a form that one page paints with three intents when reading it again twice takes as many steps as maxDecodedBytes', () => {
+    expect(convertRereads(1, THREE_INTENTS, 4 * READ_LENGTH, SHADED_FORM).shadings).toBe(0);
   });
 
   it('refuses a form that one page paints with three intents when reading it again takes one step more than maxDecodedBytes', () => {
-    const convert = (): ShadingConversionReport => convertRereads(1, THREE_INTENTS, 2 * READ_LENGTH - 1);
+    const convert = (): ShadingConversionReport => convertRereads(1, THREE_INTENTS, 4 * READ_LENGTH - 1, SHADED_FORM);
     expect(convert).toThrow(ResourceLimitError);
-    expect(convert).toThrow(rereadLimit(2 * READ_LENGTH - 1));
+    expect(convert).toThrow(rereadLimit(4 * READ_LENGTH - 1));
   });
 
   it('converts a form that eight pages paint with one intent when maxDecodedBytes is the form’s length', () => {
-    expect(convertRereads(8, '/Fm Do', READ_LENGTH).shadings).toBe(0);
+    expect(convertRereads(8, '/Fm Do', READ_LENGTH, SHADED_FORM).shadings).toBe(0);
   });
 
-  // A form without Resources names the resources of the page that paints it, so it is scanned once for each page.
-  it('converts and refuses a form without Resources that eight pages paint at the limit and one step past it', () => {
-    expect(convertRereads(8, '/Fm Do', 7 * READ_LENGTH, '').shadings).toBe(0);
-    expect(() => convertRereads(8, '/Fm Do', 7 * READ_LENGTH - 1, '')).toThrow(ResourceLimitError);
-    expect(() => convertRereads(8, '/Fm Do', 7 * READ_LENGTH - 1, '')).toThrow(rereadLimit(7 * READ_LENGTH - 1));
+  // A form without Resources names the resources of the page that paints it, so its sites are visited again for each page.
+  it('converts and refuses a form without Resources that many pages paint at the limit and one step past it', () => {
+    const limit = (SITES_PAGES - 1) * SITES;
+    expect(formSitesRereads(limit).shadings).toBe(0);
+    expect(() => formSitesRereads(limit - 1)).toThrow(ResourceLimitError);
+    expect(() => formSitesRereads(limit - 1)).toThrow(rereadLimit(limit - 1));
   });
 
-  it('converts and refuses a glyph that three fonts with Resources of their own share at the limit and one step past it', () => {
-    expect(sharedGlyphRereads(2 * READ_LENGTH).shadings).toBe(0);
-    expect(() => sharedGlyphRereads(2 * READ_LENGTH - 1)).toThrow(ResourceLimitError);
-    expect(() => sharedGlyphRereads(2 * READ_LENGTH - 1)).toThrow(rereadLimit(2 * READ_LENGTH - 1));
+  it('converts and refuses a glyph that three fonts with Resources of their own show under three intents at the limit and one step past it', () => {
+    expect(sharedGlyphRereads(4 * READ_LENGTH).shadings).toBe(0);
+    expect(() => sharedGlyphRereads(4 * READ_LENGTH - 1)).toThrow(ResourceLimitError);
+    expect(() => sharedGlyphRereads(4 * READ_LENGTH - 1)).toThrow(rereadLimit(4 * READ_LENGTH - 1));
   });
 
-  it('converts and refuses a CharProcs dictionary that two fonts share at the limit and one step past it', () => {
-    expect(sharedCharProcsWalks(SHARED_GLYPHS).shadings).toBe(0);
-    expect(() => sharedCharProcsWalks(SHARED_GLYPHS - 1)).toThrow(ResourceLimitError);
-    expect(() => sharedCharProcsWalks(SHARED_GLYPHS - 1)).toThrow(rereadLimit(SHARED_GLYPHS - 1));
+  it('looks a d1 glyph procedure of a CharProcs dictionary that two fonts show up as often as one font does', () => {
+    expect(sharedCharProcsLookups(2)).toBe(sharedCharProcsLookups(1));
   });
 });
 
@@ -1832,8 +1862,8 @@ const FOUR_INTENTS = ['Perceptual', 'Saturation', 'AbsoluteColorimetric', 'Relat
   .map(intent => `/${intent} ri BT /F 1 Tf (A) Tj ET`)
   .join('\n');
 
-/** Glyph scans after the first when `pages` pages each show glyph 6 with four intents: the page's own resources name the glyph's colour space, so each page scans it four times. */
-const glyphRescans = (pages: number): number => 4 * pages - 1;
+/** The steps of reading glyph 6 again, which pages show with four intents: it is read once for each intent, whatever the pages, and each read after the first costs its encoded and decoded length. */
+const GLYPH_REREADS = 3 * 2 * READ_LENGTH;
 
 /** Converts, with the document intent and `maxDecodedBytes`, pages that each name a shading and colour space CS1, object 300, and show glyph 6 of Type 3 font 5, which has no Resources, with four intents; glyph 6 is READ_LENGTH bytes long and selects CS1 twice. Returns the report and how often the conversion read object 300. */
 const glyphSpaceScan = (pages: number, maxDecodedBytes: number) => {
@@ -1856,16 +1886,16 @@ const glyphSpaceScan = (pages: number, maxDecodedBytes: number) => {
 };
 
 describe('colour spaces that a shown Type 3 glyph selects in shading scans', () => {
-  // A scan records where content paints, so it does not resolve the colour spaces content selects, and scanning a glyph again costs its decoded length however many colour spaces it selects.
+  // A scan records where content paints, so it does not resolve the colour spaces content selects, and pages that show the glyph in one state read it once.
   it('reads the colour space as often for four pages as for two, each at the limit on reading the glyph again', () => {
-    const two = glyphSpaceScan(2, glyphRescans(2) * READ_LENGTH);
-    const four = glyphSpaceScan(4, glyphRescans(4) * READ_LENGTH);
+    const two = glyphSpaceScan(2, GLYPH_REREADS);
+    const four = glyphSpaceScan(4, GLYPH_REREADS);
     expect(four.report.shadings).toBe(0);
     expect(four.reads).toBe(two.reads);
   });
 
   it('refuses the four pages one step past that limit', () => {
-    const limit = glyphRescans(4) * READ_LENGTH - 1;
+    const limit = GLYPH_REREADS - 1;
     expect(() => glyphSpaceScan(4, limit)).toThrow(ResourceLimitError);
     expect(() => glyphSpaceScan(4, limit)).toThrow(rereadLimit(limit));
   });
@@ -1951,7 +1981,7 @@ const sharedDifferences = [
     steps: 2 * DIFFERENCES_ITEMS,
   },
   {
-    // A font stored directly in a direct Font category is known by the holder whose resources hold it, which does not tell whether another holder shares that dictionary, so each of its walks costs its items.
+    // A font stored directly in a direct Font category is known by the holder whose resources hold it, so the second holder walks the same array again.
     shape: 'two forms sharing one Resources dictionary each show the direct font its direct Font category holds',
     page: `/Resources<<${CMYK_SHADING}/XObject<</A 9 0 R/B 10 0 R>>>>`,
     content: '/A Do /B Do',
@@ -1961,7 +1991,7 @@ const sharedDifferences = [
       { number: 9, body: streamBody(`${FORM}/Resources 7 0 R`, 'BT /F 1 Tf (A) Tj ET') },
       { number: 10, body: streamBody(`${FORM}/Resources 7 0 R`, 'BT /F 1 Tf (A) Tj ET') },
     ],
-    steps: 2 * DIFFERENCES_ITEMS,
+    steps: DIFFERENCES_ITEMS,
   },
 ] as const;
 
