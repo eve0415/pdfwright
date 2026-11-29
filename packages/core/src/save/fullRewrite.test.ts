@@ -195,11 +195,8 @@ describe('full rewrite', () => {
 
   // The rewrite numbers its cross-reference stream one above the highest number it writes, so a file that uses object 2147483647 would need object 2147483648; the source's own cross-reference streams are left out and take no number.
   it('refuses a cross-reference stream numbered above 2147483647 and rewrites a file whose own cross-reference stream has that number', () => {
-    const high = (): void => {
-      loadDocument(highStream(2_147_483_647)).save({ mode: 'full' });
-    };
-    expect(high).toThrow(InvalidArgumentError);
-    expect(high).toThrow(expect.objectContaining({ reason: 'object-number-limit' }));
+    expect(() => loadDocument(highStream(2_147_483_647)).save({ mode: 'full' })).toThrow(InvalidArgumentError);
+    expect(() => loadDocument(highStream(2_147_483_647)).save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'object-number-limit' }));
     const own = buildPdf([{ xref: 'stream', objects: [catalog, pages, page, content], trailer: '/Root 1 0 R', xrefStreamNumber: 2_147_483_647 }]);
     const reloaded = loadDocument(loadDocument(own.bytes).save({ mode: 'full' }).toBytes());
     expect([reloaded.structure.status, reloaded.warnings, reloaded.structure.trailer.get(pdfName('Size').bytes)]).toStrictEqual(['intact', [], pdfInteger(6)]);
