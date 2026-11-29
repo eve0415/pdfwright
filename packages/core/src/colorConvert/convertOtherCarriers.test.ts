@@ -124,6 +124,24 @@ describe('Type 3 fonts without Resources that a form selects', () => {
   );
 });
 
+describe('Type 3 fonts without Resources that nothing shows', () => {
+  // A glyph that nothing shows paints nothing, so it keeps the conversion it had before shown glyphs were followed: with the resource dictionary that names its font.
+  it.each(routes)('converts a glyph with the colour space of the form that selects the font through $route', ({ select, objects }) => {
+    const document = carrierPdf(
+      '/Resources<</ColorSpace<</CS1/DeviceRGB>>/XObject<</Fm 9 0 R>>>>',
+      [
+        ...objects,
+        NAMED_GLYPH,
+        { number: 5, body: type3(6, '') },
+        { number: 9, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1 ${CAL_RGB}>>${select}>>`, '') },
+      ],
+      '/Fm Do',
+    );
+    convertOtherCarriers(document, OPTIONS);
+    expect(streamText(document, 6)).toBe(ownSpaceGlyph(CAL_RGB));
+  });
+});
+
 /** How the page selects Type 3 fonts 5 and 7, which share glyph 6, and shows the glyph with each: from its Font category, or only through graphics states. */
 const sharingRoutes = [
   { route: 'its Font resources', select: '/Font<</F 5 0 R/G 7 0 R>>', show: 'BT /F 12 Tf (A) Tj /G 12 Tf (A) Tj ET', objects: [] },
