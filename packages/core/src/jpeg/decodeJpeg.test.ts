@@ -434,6 +434,44 @@ describe('jpeg header segments', () => {
     expect(failure(() => decodeJpeg(repeated))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
   });
 
+  describe('a scan header that holds some of the components of a three-component frame', () => {
+    const colourFrame = (height: number): Array<number> =>
+      sof({
+        height,
+        width: 8,
+        components: [
+          [1, 0x11, 0],
+          [2, 0x11, 0],
+          [3, 0x11, 0],
+        ],
+      });
+
+    it('refuses a valid scan header as jpeg-multi-scan', () => {
+      expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, AC_EOB, colourFrame(8), sos([[1, 0x00]])], [0x3f])))).toStrictEqual({
+        type: 'unsupported',
+        reason: 'jpeg-multi-scan',
+      });
+    });
+
+    // ITU-T T.81 (1992), B.2.3 and Table B.3: Ns is 1 to 4, Ls is 6 + 2 × Ns, each Csj is a frame component, and the tables a scan selects are defined before it.
+    it.each([
+      ['no components', sos([])],
+      ['a header one byte longer than its components need', segment(0xda, [1, 1, 0x00, 0, 63, 0, 0])],
+      ['a component the frame does not have', sos([[4, 0x00]])],
+      ['a DC table that is not defined', sos([[1, 0x10]])],
+    ])('refuses a scan header with %s as invalid', (_, scan) => {
+      expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, AC_EOB, colourFrame(8), scan], [0x3f])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    });
+
+    it('refuses a first scan with no components in a frame of height 0 as invalid although a valid DNL segment and scan follow it', () => {
+      const entropy = [0x3f, ...segment(0xdc, [0, 8]), ...sos([[2, 0x00]]), 0x3f];
+      expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, AC_EOB, colourFrame(0), sos([])], entropy)))).toStrictEqual({
+        type: 'parse',
+        reason: 'image-invalid',
+      });
+    });
+  });
+
   it('refuses duplicate frame component identifiers', () => {
     // With no scan after the frame, a parser that accepted the frame would report a missing scan instead.
     const duplicate = Uint8Array.from([
