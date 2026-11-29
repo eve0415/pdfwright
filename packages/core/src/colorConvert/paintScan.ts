@@ -2584,15 +2584,17 @@ class Planner {
       }
       pending.pop();
       const { invocation, interpretation, dos } = top.reach;
-      const written = this.pinned.has(invocation.id) && this.spansScopes(invocation.id);
-      // A form that writes Resources made from one scope for every scope it is painted in paints, through them, the forms of that scope, so those are told apart by their conversions alone.
+      const spans = this.pinned.has(invocation.id) && this.spansScopes(invocation.id);
+      const output = interpretation.output;
+      // A form whose conversion adds overprint states or image XObjects is written with Resources made from one scope for every scope it is painted in, and paints through them the forms of that scope, so those are told apart by their conversions alone; any other form may keep looking its names up in each scope.
+      const written = spans && ((output?.overprintAdjustments ?? 0) > 0 || (output?.newInlineImages.length ?? 0) > 0);
       const children = dos
         .map(({ child }) => {
           const key = this.toOriginal(child) ? 'original' : String(this.keys.get(child) ?? -1);
           return written && key !== 'original' ? key : `${child.invocation.id}:${key}`;
         })
         .join(',');
-      const pin = written ? String(this.scan.footprint(top.reach)) : '';
+      const pin = spans ? String(this.scan.footprint(top.reach)) : '';
       const text = `${String(interpretation.output?.id ?? -1)}|${children}|${pin}`;
       let id = this.keyIds.get(text);
       if (id === undefined) {
