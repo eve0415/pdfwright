@@ -435,35 +435,52 @@ describe('colorant names and kinds', () => {
 });
 
 describe('Colorants dictionaries several DeviceN spaces share', () => {
-  // DeviceN spaces as objects 100 onwards, each with the component C0 and the attributes object 300, whose Colorants dictionary defines C0 to C(entries - 1), each with the tint transform object 200.
-  const sharedColorants = (spaces: number, entries: number, subtype: string): LoadedDocument => {
+  // DeviceN spaces as objects 100 onwards, each with the component C0 and a Colorants dictionary that defines C0 to C(entries - 1), each with the tint transform object 200. The dictionary is direct in the attributes object 300 that every space refers to, or is the object 301 that the direct attributes of every space refer to.
+  const sharedColorants = (
+    spaces: number,
+    entries: number,
+    subtype: string,
+    shared: 'attributes' | 'colorants',
+    parsedObjectCacheBytes?: number,
+  ): LoadedDocument => {
     const names = Array.from({ length: entries }, (_, index) => `C${String(index)}`);
+    const colorants = `<<${names.map(name => `/${name}[/Separation/${name}/DeviceCMYK 200 0 R]`).join('')}>>`;
+    const attributes = shared === 'attributes' ? '300 0 R' : `<<${subtype}/Colorants 301 0 R>>`;
     const objects: Array<TestObject> = [
       { number: 200, body: TINT },
-      { number: 300, body: `<<${subtype}/Colorants<<${names.map(name => `/${name}[/Separation/${name}/DeviceCMYK 200 0 R]`).join('')}>>>>` },
-      ...Array.from({ length: spaces }, (_, index) => ({ number: 100 + index, body: `[/DeviceN[/C0]/DeviceCMYK 200 0 R 300 0 R]` })),
+      shared === 'attributes' ? { number: 300, body: `<<${subtype}/Colorants${colorants}>>` } : { number: 301, body: colorants },
+      ...Array.from({ length: spaces }, (_, index) => ({ number: 100 + index, body: `[/DeviceN[/C0]/DeviceCMYK 200 0 R ${attributes}]` })),
     ];
     const resources = `/ColorSpace<<${Array.from({ length: spaces }, (_, index) => `/S${String(index)} ${String(100 + index)} 0 R`).join('')}>>`;
-    return loadDocument(textPdfBytes({ pages: [{ content: '', resources }], objects }));
+    return loadDocument(textPdfBytes({ pages: [{ content: '', resources }], objects }), parsedObjectCacheBytes === undefined ? {} : { parsedObjectCacheBytes });
   };
 
-  // The tint transform is read once for each alternate summarised, so the count is the number of entries read, whatever the number of spaces that share them.
+  // The tint transform is read once for each alternate summarised, so the count is the number of entries read, whatever the number of spaces that share them and whether the shared object stays parsed between the spaces.
+  const DEFAULT = 'the default parsed-object cache';
+  const EVICTING = 'a parsed-object cache of 1 byte';
   it.each([
-    ['no Subtype', 4, 5, ''],
-    ['no Subtype', 8, 10, ''],
-    ['the Subtype NChannel', 4, 5, '/Subtype/NChannel'],
-    ['the Subtype NChannel', 8, 10, '/Subtype/NChannel'],
-  ])('reads each entry once, with %s, for %i spaces sharing %i entries', (_, spaces, entries, subtype) => {
-    const document = sharedColorants(spaces, entries, subtype);
-    const parts = internalsOf(document);
-    if (parts === undefined) {
-      throw new Error('document internals are unavailable');
-    }
-    const resolve = vi.spyOn(parts.objects, 'resolve');
-    const [page] = listColorants(document);
-    expect(page?.colorants).toHaveLength(entries);
-    expect(resolve.mock.calls.filter(([objectNumber]) => objectNumber === 200)).toHaveLength(entries);
-  });
+    ['no Subtype', 4, 5, 'attributes', DEFAULT, '', undefined],
+    ['no Subtype', 8, 10, 'attributes', DEFAULT, '', undefined],
+    ['the Subtype NChannel', 4, 5, 'attributes', DEFAULT, '/Subtype/NChannel', undefined],
+    ['the Subtype NChannel', 8, 10, 'attributes', DEFAULT, '/Subtype/NChannel', undefined],
+    ['no Subtype', 8, 10, 'attributes', EVICTING, '', 1],
+    ['no Subtype', 8, 10, 'colorants', EVICTING, '', 1],
+    ['the Subtype NChannel', 8, 10, 'attributes', EVICTING, '/Subtype/NChannel', 1],
+    ['the Subtype NChannel', 8, 10, 'colorants', EVICTING, '/Subtype/NChannel', 1],
+  ] as const)(
+    'reads each entry once, with %s, for %i spaces sharing %i entries in their %s object, with %s',
+    (_, spaces, entries, shared, __, subtype, parsedObjectCacheBytes) => {
+      const document = sharedColorants(spaces, entries, subtype, shared, parsedObjectCacheBytes);
+      const parts = internalsOf(document);
+      if (parts === undefined) {
+        throw new Error('document internals are unavailable');
+      }
+      const resolve = vi.spyOn(parts.objects, 'resolve');
+      const [page] = listColorants(document);
+      expect(page?.colorants).toHaveLength(entries);
+      expect(resolve.mock.calls.filter(([objectNumber]) => objectNumber === 200)).toHaveLength(entries);
+    },
+  );
 
   // Gold is a component of A and Silver of B, and each is an extra colorant of the other space.
   const objects: ReadonlyArray<TestObject> = [
