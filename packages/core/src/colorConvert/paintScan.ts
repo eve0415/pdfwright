@@ -1399,8 +1399,12 @@ class Planner {
   plan(): void {
     const forms = [...this.streams.keys()].filter(id => this.isForm(id));
     // A form without Resources that writes Resources of its own takes those of the scope it was converted in, so each scope gets its own copy; it writes them when it adds overprint states or image XObjects, or names a form that has more than one copy.
-    for (let changed = true; changed;) {
+    // Each pass after the first follows one that pinned a form; a third pass or later follows pins that other pins caused, and keys every reach again, which is charged.
+    for (let changed = true, pass = 0; changed; pass++) {
       changed = false;
+      if (pass > 1) {
+        this.scan.budget.charge(this.scan.reaches.length);
+      }
       this.keys.clear();
       this.groups.clear();
       for (const id of forms) {
@@ -1420,24 +1424,25 @@ class Planner {
         }
       }
     }
-    for (const id of forms) {
-      this.chooseOriginal(id);
-    }
-  }
-
-  // A glyph names forms in its font's or page's resources, which cannot name a generated copy (ISO 32000-1:2008, Table 112), and an annotation, a Pattern category or CharProcs names its appearance, pattern or glyph by the original object, so those uses keep the original.
-  private chooseOriginal(id: string): void {
-    const required = new Set<string>();
+    const glyphForms = new Map<string, Array<Reach>>();
     for (const glyph of this.scan.reaches) {
       if (glyph.invocation.kind !== 'glyph' || glyph.invocation.fallback) {
         continue;
       }
       for (const { child } of glyph.dos) {
-        if (child.invocation.id === id) {
-          required.add(this.key(child));
-        }
+        const list = glyphForms.get(child.invocation.id) ?? [];
+        list.push(child);
+        glyphForms.set(child.invocation.id, list);
       }
     }
+    for (const id of forms) {
+      this.chooseOriginal(id, glyphForms.get(id) ?? []);
+    }
+  }
+
+  // A glyph names forms in its font's or page's resources, which cannot name a generated copy (ISO 32000-1:2008, Table 112), and an annotation, a Pattern category or CharProcs names its appearance, pattern or glyph by the original object, so those uses keep the original.
+  private chooseOriginal(id: string, glyphForms: ReadonlyArray<Reach>): void {
+    const required = new Set(glyphForms.map(child => this.key(child)));
     for (const reach of this.relevant(id)) {
       if (reach.invocation.kind !== 'form') {
         required.add(this.key(reach));
