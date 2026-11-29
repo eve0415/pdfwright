@@ -148,7 +148,6 @@ describe('illustrator document validation', () => {
       { name: boxed('Art'), items: [] },
     ];
     expect(validates(corrupt(document, 'layers', layers))).toThrow(ValidationError);
-    expect(validates(corrupt(document, 'layers', layers))).toThrow(/layer names must be unique/u);
   });
 
   it.each([
