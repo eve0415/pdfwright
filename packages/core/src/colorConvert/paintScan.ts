@@ -689,6 +689,8 @@ class PaintScan {
   private readonly shapePaints = new Map<string, Paints>();
   /** The procedures whose Do operators have looked their names up in some XObject category. */
   private readonly shapesResolved = new Set<string>();
+  /** What each form that a d1 glyph paints paints with the colours of the text, by `referenceKey`, as `formShape` finds it. */
+  private readonly formShapes = new Map<string, Paints>();
   private readonly objects = new Map<string, PdfObject | undefined>();
   private readonly facts = new Map<string, Facts | undefined>();
   private readonly interpretations = new Map<string, Interpretation>();
@@ -1720,7 +1722,7 @@ class PaintScan {
   }
 
   /**
-   * What the shape of d1 glyph `id` paints with the colours of the text that shows it when its names resolve in `scope`, found once for each XObject category: an image mask that Do paints paints with the nonstroking colour, an image with colours of its own, and what a form paints is not followed, so a form counts as painting with both (ISO 32000-1:2008, 8.9.6.2).
+   * What the shape of d1 glyph `id` paints with the colours of the text that shows it when its names resolve in `scope`, found once for each XObject category: an image mask that Do paints paints with the nonstroking colour, an image with colours of its own (ISO 32000-1:2008, 8.9.6.2), and a form as `formShape` finds.
    * Looking its names up in a further category costs a step for each name.
    */
   private shapePaint(id: string, shape: Shape, scope: Scope): Paints {
@@ -1739,18 +1741,34 @@ class PaintScan {
     let { fill, stroke } = shape.paints;
     const forms = this.dictionary(scope.entries.get(XOBJECT));
     for (const name of shape.names) {
-      const stream = this.lookUp(forms?.get(name));
+      const value = forms?.get(name);
+      const stream = this.lookUp(value);
       const entries = stream?.kind === 'stream' ? stream.dictionary : undefined;
-      if (nameIs(this.lookUp(entries?.get(SUBTYPE)), 'Image')) {
+      const subtype = this.lookUp(entries?.get(SUBTYPE));
+      if (nameIs(subtype, 'Image')) {
         const mask = this.lookUp(entries?.get(IMAGE_MASK));
         fill ||= mask?.kind === 'boolean' && mask.value;
       } else {
-        fill = true;
-        stroke = true;
+        const paints = stream?.kind === 'stream' && value?.kind === 'reference' && nameIs(subtype, 'Form') ? this.formShape(value, stream) : BOTH_PAINT;
+        fill ||= paints.fill;
+        stroke ||= paints.stroke;
       }
     }
     const paints = { fill, stroke };
     this.shapePaints.set(key, paints);
+    return paints;
+  }
+
+  /** What form `reference`, which a d1 glyph paints, paints with the colours of the text that shows it, found once for each form: what its own paths, image masks and text paint, or both colours when it paints XObjects of its own, which are not followed, or cannot be read. */
+  private formShape(reference: PdfReference, stream: PdfStream): Paints {
+    const key = referenceKey(reference);
+    let paints = this.formShapes.get(key);
+    if (paints === undefined) {
+      const bytes = decoded(this.internals, stream, value => this.lookUp(value));
+      const shape = typeof bytes === 'string' ? undefined : shapeOf(bytes, this.internals.maxNesting);
+      paints = shape === undefined || shape.names.length > 0 ? BOTH_PAINT : shape.paints;
+      this.formShapes.set(key, paints);
+    }
     return paints;
   }
 
