@@ -1,7 +1,5 @@
 import type { Coordinate, IllustratorDocument, Item, Layer, PathGeometry, Point, RasterItem, Segment, Subpath } from '../model/illustratorDocument.ts';
 
-import { pt } from '@pdfwright/core';
-
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 
@@ -278,27 +276,6 @@ export const writtenArtBounds = (layers: ReadonlyArray<Layer>, written: WrittenN
 /** Returns the union of visible art, or the artboard when no visible object contributes bounds. */
 export const artBounds = (document: IllustratorDocument): Bounds =>
   visibleBounds(document.layers, itemBounds) ?? { minX: 0, minY: 0, maxX: number(document.artboard.width), maxY: number(document.artboard.height) };
-
-/**
- * Rounds a bound down or up to a whole number of units of `fractionDigits` decimal digits.
- * The edges of written points, raster placements and strokes, which reach half a written width either side, all fall on a unit one digit finer, so the bound is first taken to the nearest such unit, which absorbs the binary rounding of the sums behind it without moving an edge the written numbers reach.
- */
-export const roundOutward = (value: number, fractionDigits: number, toward: 'down' | 'up'): number => {
-  const { numerator, denominator } = pt(value);
-  const scaled = numerator * 10n ** BigInt(fractionDigits + 1);
-  // Dividing bigints truncates toward zero, and the remainder takes the sign of the numerator.
-  const remainder = scaled % denominator;
-  const finer = scaled / denominator + (2n * (remainder < 0n ? -remainder : remainder) >= denominator ? (scaled < 0n ? -1n : 1n) : 0n);
-  let units = finer / 10n;
-  if (finer % 10n !== 0n) {
-    if (toward === 'down' && finer < 0n) {
-      units -= 1n;
-    } else if (toward === 'up' && finer > 0n) {
-      units += 1n;
-    }
-  }
-  return Number(units) / 10 ** fractionDigits;
-};
 
 export const integerBounds = (bounds: Bounds): readonly [number, number, number, number] => [
   Math.floor(bounds.minX),

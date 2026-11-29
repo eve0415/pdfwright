@@ -5,7 +5,7 @@ import type { NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from '@pdfwright/core';
 
-import { integerBounds, roundOutward } from '../geometry/bounds.ts';
+import { integerBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 
 import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
@@ -114,6 +114,27 @@ const writeSpotComments = (writer: NativeWriter, spots: ReadonlyArray<SpotColor>
 };
 
 const pad = (value: number, width: number): string => String(value).padStart(width, '0');
+
+/**
+ * Rounds a bound down or up to a whole number of units of `fractionDigits` decimal digits.
+ * The edges of written points, raster placements and strokes, which reach half a written width either side, all fall on a unit one digit finer, so the bound is first taken to the nearest such unit, which absorbs the binary rounding of the sums behind it without moving an edge the written numbers reach.
+ */
+const roundOutward = (value: number, fractionDigits: number, toward: 'down' | 'up'): number => {
+  const { numerator, denominator } = pt(value);
+  const scaled = numerator * 10n ** BigInt(fractionDigits + 1);
+  // Dividing bigints truncates toward zero, and the remainder takes the sign of the numerator.
+  const remainder = scaled % denominator;
+  const finer = scaled / denominator + (2n * (remainder < 0n ? -remainder : remainder) >= denominator ? (scaled < 0n ? -1n : 1n) : 0n);
+  let units = finer / 10n;
+  if (finer % 10n !== 0n) {
+    if (toward === 'down' && finer < 0n) {
+      units -= 1n;
+    } else if (toward === 'up' && finer > 0n) {
+      units += 1n;
+    }
+  }
+  return Number(units) / 10 ** fractionDigits;
+};
 
 const edge = (value: number, toward: 'down' | 'up'): string => formatNativeNumber(roundOutward(value, nativeFractionDigits(value), toward));
 
