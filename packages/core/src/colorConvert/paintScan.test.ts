@@ -2151,7 +2151,41 @@ const charProcsWalks = (document: LoadedDocument): number => {
   }
 };
 
+const UNPAINTED_PATTERNS = 20;
+
+/** `pages` pages that name Pattern category 11, which holds UNPAINTED_PATTERNS coloured tiling patterns that nothing paints, through one shared resource dictionary or through dictionaries of their own. */
+const unpaintedPatternsPdf = (pages: number, shared: boolean): LoadedDocument =>
+  pdf(
+    Array.from({ length: pages }, (_, index) => ({
+      page: shared ? '/Resources 10 0 R' : `/Resources<</Pattern 11 0 R/Properties<</X${String(index)} 1>>>>`,
+      content: '0 0 1 1 re f',
+    })),
+    [
+      { number: 10, body: '<</Pattern 11 0 R>>' },
+      { number: 11, body: `<<${Array.from({ length: UNPAINTED_PATTERNS }, (_, index) => `/P${String(index)} ${String(200 + index)} 0 R`).join('')}>>` },
+      ...Array.from({ length: UNPAINTED_PATTERNS }, (_, index) => ({ number: 200 + index, body: streamBody(`${PATTERN}/Resources<<>>`, RED) })),
+    ],
+  );
+
+/** How often the plan scan of `document` goes through the entries of Pattern category 11, as the document's parsed objects hold it. */
+const patternCategoryWalks = (document: LoadedDocument): number => {
+  const category = entriesOf(deref(document, pdfReference(11, 0)));
+  const entries = vi.spyOn(PdfDictionaryEntries.prototype, 'entries');
+  try {
+    scanPaint(document, PASS);
+    return entries.mock.contexts.filter(context => context === category).length;
+  } finally {
+    entries.mockRestore();
+  }
+};
+
 describe('repeated work of the carrier scan', () => {
+  it('goes through a Pattern category of patterns that nothing paints once however many pages name it, through one resource dictionary or dictionaries of their own', () => {
+    expect(
+      [2, 8].flatMap(pages => [patternCategoryWalks(unpaintedPatternsPdf(pages, true)), patternCategoryWalks(unpaintedPatternsPdf(pages, false))]),
+    ).toStrictEqual([1, 1, 1, 1]);
+  });
+
   it('decodes a filtered form without Resources that pages give copies of their own once when it writes the copies', () => {
     expect([writerDecodes(hexCopiesPdf(2)), writerDecodes(hexCopiesPdf(6))]).toStrictEqual([
       [1, { forms: 4, clones: 2 }],
