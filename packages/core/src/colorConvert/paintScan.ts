@@ -2453,7 +2453,7 @@ const internalsFor = (document: LoadedDocument): DocumentInternals => {
 };
 
 /**
- * The rendering intents with which content paints shadings, found by following, from every page and annotation appearance, the forms that content paints, the coloured tiling patterns it paints with and the d0 glyphs of Type 3 fonts its text shows, each in the graphics state it starts in, and then the patterns and glyphs of carriers that nothing paints from their own start, where only intents their content selects are known.
+ * The rendering intents with which content paints shadings, found by following, from every page and annotation appearance, the forms that content paints, the coloured tiling patterns it paints with and the d0 glyphs of Type 3 fonts its text shows, each in the graphics state it starts in, and then the patterns and glyphs of carriers that nothing paints from their own start, where only intents their content selects are known and the shading patterns it selects take none.
  * A direct shading is recorded under the page or carrier key of the resource dictionary its sh resolves in, as the shading plans key it.
  * Throws ValidationError `color-space` when one shading is painted with different intents.
  */
