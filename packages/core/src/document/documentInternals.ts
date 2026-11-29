@@ -12,6 +12,8 @@ export interface DocumentInternals {
   readonly base: SaveBase | undefined;
   readonly maxDecodedBytes: number;
   readonly maxNesting: number;
+  /** The most steps of repeated work one colour conversion may spend on content that carriers paint. */
+  readonly maxCarrierScanSteps: number;
   /** Selects a PDF 1.6 header for a full rewrite when the source declares a later version. */
   readonly lowerPdfX4Version: (catalogLowered: boolean) => void;
   readonly pdfX4VersionState: () => readonly [boolean, boolean];

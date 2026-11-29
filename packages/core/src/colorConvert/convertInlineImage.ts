@@ -23,7 +23,7 @@ import { convertIndexedColorSpace } from './convertIndexed.ts';
 import { drainRows } from './drainRows.ts';
 import { convertImageRow } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 
 export interface ConvertedInlineImage {
   readonly replacement: string;
@@ -32,10 +32,14 @@ export interface ConvertedInlineImage {
   readonly bits: number;
   readonly data: Uint8Array;
   readonly asXObject: boolean;
+  /** The bytes of samples that converting the image decoded, when it decoded them. */
+  readonly decodedBytes?: number;
   readonly keptProfile?: Uint8Array;
   readonly keptFilter?: PdfDirectObject | undefined;
   readonly keptDecodeParms?: PdfDirectObject | undefined;
   readonly produce?: StreamProducer;
+  /** What `produce` writes depends on beyond the content and the conversion options: the rendering intent and the source colour space. */
+  readonly produced?: string;
 }
 
 interface InlineConfig {
@@ -218,7 +222,18 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
     }
     yield deflater.finish();
   };
-  return { replacement: `/${config.xObjectName} Do`, width, height, bits: 8, data: new Uint8Array(), asXObject: true, produce };
+  return {
+    replacement: `/${config.xObjectName} Do`,
+    width,
+    height,
+    bits: 8,
+    data: new Uint8Array(),
+    asXObject: true,
+    // Draining the rows decoded three samples for each pixel.
+    decodedBytes: 3 * width * height,
+    produce,
+    produced: `${intent} ${spaceKey(space)}`,
+  };
 };
 
 const compressedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDirectObject>): ConvertedInlineImage | undefined => {
@@ -336,8 +351,8 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   // An image stays inline only while both its samples and the ASCII85 text written between ID and EI fit in 4 KB; a larger one becomes an image XObject.
   const encoded = output.length > 4096 ? undefined : encodeAscii85(compressed);
   if (encoded === undefined || encoded.length > 4096) {
-    return { replacement: `/${config.xObjectName} Do`, width, height, bits: outputBits, data: compressed, asXObject: true };
+    return { replacement: `/${config.xObjectName} Do`, width, height, bits: outputBits, data: compressed, asXObject: true, decodedBytes: data.length };
   }
   const replacement = `BI /W ${String(width)} /H ${String(height)} /BPC ${String(outputBits)} /CS /CMYK ${INLINE_FLATE_FILTER} ID\n${latin1(encoded)}\nEI`;
-  return { replacement, width, height, bits: outputBits, data: compressed, asXObject: false };
+  return { replacement, width, height, bits: outputBits, data: compressed, asXObject: false, decodedBytes: data.length };
 };

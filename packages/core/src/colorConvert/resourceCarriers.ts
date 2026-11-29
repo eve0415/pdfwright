@@ -2,11 +2,10 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 
-import { readContent } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { inherited } from '../document/loadedPage.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
@@ -61,6 +60,8 @@ export interface CarrierSeen {
   readonly expanded: Set<string>;
   /** The directly stored fonts in the direct Font category of each indirect Resources a walk has queued, by its object number, which later holders of it queue again without examining the rest of the category. */
   readonly directFonts: Map<number, ReadonlyArray<readonly [Uint8Array, PdfObject]>>;
+  /** Whether each reference a walk checked reads as null, by `referenceKey`, so that a later walk does not read the object again. */
+  readonly nulls: Map<string, boolean>;
   /** The most steps the walks may take together, where a step is one resource entry, annotation or appearance a walk examines; every carrier costs one. */
   readonly maxSteps: number;
   steps: number;
@@ -76,6 +77,7 @@ export const carrierSeen = (maxSteps: number = MAX_CARRIER_STEPS): CarrierSeen =
   appearances: new Set(),
   expanded: new Set(),
   directFonts: new Map(),
+  nulls: new Map(),
   maxSteps,
   steps: 0,
 });
@@ -103,9 +105,27 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 
 const nameIs = (value: PdfObject | undefined, text: string): boolean => value?.kind === 'name' && new TextDecoder('latin1').decode(value.bytes) === text;
 
+// A reference that reads as null, such as one to another generation under `generationMismatch: 'null'`, names nothing, so the walk records no object number for it; recording one would hide a valid reference to the same object.
+// The answer is kept by the whole reference, so that a reference to another generation stays apart, and the walks of a pass read an object for it once, however large it is.
+const readsAsNull = (internals: DocumentInternals, seen: CarrierSeen, value: PdfReference): boolean => {
+  const key = referenceKey(value);
+  let known = seen.nulls.get(key);
+  if (known === undefined) {
+    known = internals.objects.deref(value)?.kind === 'null';
+    seen.nulls.set(key, known);
+  }
+  return known;
+};
+
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
-const holderKey = (holder: CarrierHolder): string => (holder.kind === 'page' ? `page ${String(holder.index)}` : holder.key);
+/** The key of page `index` as the holder of its resources, which `directFontKey` takes for a font in the page's direct Font category. */
+export const pageHolderKey = (index: number): string => `page ${String(index)}`;
+
+const holderKey = (holder: CarrierHolder): string => (holder.kind === 'page' ? pageHolderKey(holder.index) : holder.key);
+
+/** The key of the carrier of a directly stored Type 3 font whose Resources is direct, the entry `name` of a Font category: `place` is `referenceKey` of an indirect category, or for a direct one the key of the holder whose resources hold it, `pageHolderKey` for a page and the carrier's key for a carrier. */
+export const directFontKey = (place: string, name: Uint8Array): string => `${place} Font ${hex(name)}`;
 
 // ISO 32000-1:2008, Tables 95, 75, 112 and 168: a form XObject, a tiling pattern, a Type 3 font and an appearance stream may each hold a Resources dictionary.
 const carrierRole = (internals: DocumentInternals, object: PdfObject): 'form' | 'tiling-pattern' | 'type3' | undefined => {
@@ -144,15 +164,18 @@ class CarrierWalk {
     if (value?.kind !== 'reference') {
       return;
     }
-    if (appearance) {
-      this.seen.appearances.add(value.objectNumber);
-    }
     if (this.seen.objects.has(value.objectNumber)) {
+      if (appearance && !readsAsNull(this.internals, this.seen, value)) {
+        this.seen.appearances.add(value.objectNumber);
+      }
       return;
     }
     const object = this.internals.objects.deref(value);
-    if (object === undefined) {
+    if (object === undefined || object.kind === 'null') {
       return;
+    }
+    if (appearance) {
+      this.seen.appearances.add(value.objectNumber);
     }
     const role = appearance ? (object.kind === 'stream' ? 'appearance' : undefined) : carrierRole(this.internals, object);
     if (role === undefined) {
@@ -168,6 +191,9 @@ class CarrierWalk {
       return;
     }
     const resources = entriesOf(font)?.get(RESOURCES);
+    if (resources?.kind === 'reference' && readsAsNull(this.internals, this.seen, resources)) {
+      return;
+    }
     if (resources?.kind === 'reference') {
       const sharing = this.seen.fonts.get(resources.objectNumber);
       if (sharing !== undefined) {
@@ -187,10 +213,10 @@ class CarrierWalk {
     const objects = new Set([font]);
     if (slot.kind === 'category') {
       const owner = { kind: 'category', reference: slot.reference, name } as const;
-      this.list({ kind: 'carrier', role: 'type3', objects, key: `${referenceKey(slot.reference)} Font ${hex(name)}`, owner }, font, depth);
+      this.list({ kind: 'carrier', role: 'type3', objects, key: directFontKey(referenceKey(slot.reference), name), owner }, font, depth);
     } else {
       const owner = { kind: 'font', holder: slot.holder, name } as const;
-      this.list({ kind: 'carrier', role: 'type3', objects, key: `${holderKey(slot.holder)} Font ${hex(name)}`, owner }, font, depth);
+      this.list({ kind: 'carrier', role: 'type3', objects, key: directFontKey(holderKey(slot.holder), name), owner }, font, depth);
     }
   }
 
@@ -215,7 +241,7 @@ class CarrierWalk {
       return true;
     }
     const key = `${String(value.objectNumber)} ${reading}`;
-    if (this.seen.expanded.has(key)) {
+    if (this.seen.expanded.has(key) || readsAsNull(this.internals, this.seen, value)) {
       return false;
     }
     this.seen.expanded.add(key);
@@ -226,6 +252,9 @@ class CarrierWalk {
   private fontSlot(value: PdfDirectObject | undefined, holder: CarrierHolder): FontSlot | undefined {
     if (value?.kind !== 'reference') {
       return { kind: 'holder', holder };
+    }
+    if (readsAsNull(this.internals, this.seen, value)) {
+      return undefined;
     }
     const holders = this.seen.categories.get(value.objectNumber);
     if (holders !== undefined) {
@@ -247,7 +276,7 @@ class CarrierWalk {
     for (const key of fresh ? [XOBJECT, PATTERN] : []) {
       const category = this.expand(resources.get(key), 'category') ? this.internals.objects.deref(resources.get(key)) : undefined;
       for (const [, value] of category?.kind === 'dictionary' ? category.entries.entries() : []) {
-        found.push({ kind: 'owner', value, appearance: false, depth });
+        this.found(found, { kind: 'owner', value, appearance: false, depth });
       }
     }
     const slot = this.fontSlot(resources.get(FONT), holder);
@@ -255,12 +284,13 @@ class CarrierWalk {
       this.fonts(resources, reference, { slot, found, depth });
     } else if (slot !== undefined && reference?.kind === 'reference') {
       for (const [name, font] of this.seen.directFonts.get(reference.objectNumber) ?? []) {
-        found.push({ kind: 'font', slot, name, font, depth });
+        this.found(found, { kind: 'font', slot, name, font, depth });
       }
     }
     // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary.
     const states = fresh && this.expand(resources.get(EXT_G_STATE), 'states') ? this.internals.objects.deref(resources.get(EXT_G_STATE)) : undefined;
     for (const [, value] of states?.kind === 'dictionary' ? states.entries.entries() : []) {
+      this.step();
       const font = this.internals.objects.deref(entriesOf(this.internals.objects.deref(value))?.get(FONT));
       found.push({ kind: 'owner', value: font?.kind === 'array' ? font.items[0] : undefined, appearance: false, depth });
     }
@@ -284,9 +314,9 @@ class CarrierWalk {
     for (const [name, value] of fonts?.kind === 'dictionary' ? fonts.entries.entries() : []) {
       if (value.kind === 'dictionary') {
         direct.push([name, value]);
-        found.push({ kind: 'font', slot, name, font: value, depth });
+        this.found(found, { kind: 'font', slot, name, font: value, depth });
       } else {
-        found.push({ kind: 'owner', value, appearance: false, depth });
+        this.found(found, { kind: 'owner', value, appearance: false, depth });
       }
     }
     if (reference?.kind === 'reference') {
@@ -310,9 +340,14 @@ class CarrierWalk {
     }
   }
 
+  // An entry costs its step when it is examined, before it is buffered, so a category larger than the steps left is not examined whole.
+  private found(found: Array<PendingCarrier>, item: PendingCarrier): void {
+    this.step();
+    found.push(item);
+  }
+
   private drain(): void {
     for (let item = this.pending.pop(); item !== undefined; item = this.pending.pop()) {
-      this.step();
       if (item.kind === 'font') {
         this.directFont(item.slot, item.name, item.font, item.depth);
       } else {
@@ -342,10 +377,12 @@ class CarrierWalk {
         const variants = this.internals.objects.deref(entry);
         if (variants?.kind === 'dictionary') {
           for (const [, value] of variants.entries.entries()) {
+            this.step();
             this.queue({ kind: 'owner', value, appearance: true, depth: 1 });
             this.drain();
           }
         } else {
+          this.step();
           this.queue({ kind: 'owner', value: entry, appearance: true, depth: 1 });
           this.drain();
         }
@@ -367,56 +404,12 @@ export const resourceCarriers = (
   seen: CarrierSeen,
 ): ReadonlyArray<ResourceCarrier> => {
   const walk = new CarrierWalk(internals, seen);
-  // Pages that name one indirect Resources dictionary share its entries, which the first such page queues.
-  const named = entriesOf(internals.objects.deref(page.reference))?.get(RESOURCES);
+  // Pages that name or inherit one indirect Resources dictionary share its entries, which the first such page queues.
+  const entry = internals.pages[page.index];
+  const named = entry === undefined ? undefined : inherited(internals.objects, entry, { key: RESOURCES })?.value;
   walk.resources(page.resources, { kind: 'page', index: page.index, reference: page.reference }, named?.kind === 'reference' ? named : undefined);
   walk.appearances(page.reference);
   return walk.carriers;
-};
-
-const PAINT_TYPE = pdfName('PaintType').bytes;
-const CHAR_PROCS = pdfName('CharProcs').bytes;
-
-/**
- * The decoded content streams of a carrier that set colours of their own: an appearance stream, a coloured tiling pattern and the d0 glyphs of a Type 3 font.
- * A glyph starts in the graphics state of the text that shows it, so a scan from its own start knows only what the glyph itself selects.
- * A form is not listed, because it starts in the graphics state at the place that paints it, unless `seen` records that an annotation also names it as an appearance, which starts in the default graphics state.
- */
-export const carrierContent = (internals: DocumentInternals, carrier: ResourceCarrier, seen: CarrierSeen): ReadonlyArray<Uint8Array> => {
-  const { owner } = carrier;
-  const role = carrier.role === 'form' && owner.kind === 'object' && seen.appearances.has(owner.reference.objectNumber) ? 'appearance' : carrier.role;
-  return [...carrier.objects].flatMap(object => objectContent(internals, role, object));
-};
-
-const objectContent = (internals: DocumentInternals, role: ResourceCarrier['role'], object: PdfObject): ReadonlyArray<Uint8Array> => {
-  const decoded = (stream: Extract<PdfObject, { kind: 'stream' }>, what: string): Uint8Array => {
-    const bytes = decodedData(internals, stream);
-    if (typeof bytes === 'string') {
-      throw new ValidationError(`${what} cannot be read: ${bytes}`, 'color-operator');
-    }
-    return bytes;
-  };
-  if (object.kind === 'stream') {
-    // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) specifies its colours in its content stream.
-    const paintType = internals.objects.deref(object.dictionary.get(PAINT_TYPE));
-    const coloured = role === 'tiling-pattern' && paintType?.kind === 'integer' && paintType.value === 1;
-    return role === 'appearance' || coloured ? [decoded(object, `${role} content`)] : [];
-  }
-  const glyphs = role === 'type3' ? internals.objects.deref(entriesOf(object)?.get(CHAR_PROCS)) : undefined;
-  const streams: Array<Uint8Array> = [];
-  for (const [, glyph] of glyphs?.kind === 'dictionary' ? glyphs.entries.entries() : []) {
-    const stream = internals.objects.deref(glyph);
-    if (stream?.kind !== 'stream') {
-      continue;
-    }
-    const bytes = decoded(stream, 'Type 3 glyph');
-    // A glyph that starts with d1 describes only a shape and takes its colour from the text that shows it.
-    const [first] = readContent(bytes, internals.maxNesting);
-    if (first?.operator === 'd0') {
-      streams.push(bytes);
-    }
-  }
-  return streams;
 };
 
 const dictionaryEntries = (document: LoadedDocument, value: PdfDirectObject | undefined, what: string): PdfDictionaryEntries => {

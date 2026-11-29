@@ -30,6 +30,7 @@ import { convertMeshShadings } from './convertMeshes.ts';
 import { convertOtherCarriers } from './convertOtherCarriers.ts';
 import { convertShadings } from './convertShadings.ts';
 import { convertSpotSpaces } from './convertSpots.ts';
+import { scanPaint, WorkBudget } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { rewritePageColors } from './rewritePage.ts';
 
@@ -83,15 +84,18 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     // ISO 32000-1:2008, 11.6.5.2, Table 144: a luminosity mask takes its values from the RGB content of its group, so masks are planned before any other pass converts that content.
     const refusals: Array<UnsupportedFeatureError> = [];
     const groups = convertTransparencyGroups(document, conversion, refusals);
-    // ISO 32000-1:2008, 8.10.1: a form inherits the graphics state in effect at Do, so forms are planned from the page content before it is rewritten.
-    const forms = convertForms(document, conversion);
+    // ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5: forms, coloured tiling patterns and Type 3 glyphs start in the graphics state of the content that paints them, so they are planned from that content before any of it is rewritten, and every refusal of the plan comes before its first write.
+    const budget = new WorkBudget(internals.maxCarrierScanSteps);
+    const plan = scanPaint(document, conversion, budget);
+    const forms = convertForms(document, conversion, plan);
     const page = rewritePageColors(document, conversion);
-    const images = convertImages(document, conversion);
+    const images = convertImages(document, conversion, plan);
     const indexed = convertIndexedSpaces(document, conversion);
     const spots = convertSpotSpaces(document, conversion);
-    const shadings = convertShadings(document, conversion);
+    // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
+    const shadings = convertShadings(document, conversion, budget, plan.inherited);
     const meshes = convertMeshShadings(document, conversion);
-    const otherCarriers = convertOtherCarriers(document, conversion);
+    const otherCarriers = convertOtherCarriers(document, conversion, plan);
     const pageBoxes = options.pdfx === undefined || options.pdfx === false ? undefined : preparePdfX4Pages(document, options.pdfx);
     const metadata = options.pdfx === undefined || options.pdfx === false ? undefined : writePdfX4Metadata(document, options.pdfx);
     // The mask planning refuses paint that the later passes also check, so its refusal waits for them and malformed paint is rejected as invalid first.

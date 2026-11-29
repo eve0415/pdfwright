@@ -37,12 +37,14 @@ import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
 
-/** Controls parsing and recovery: defaults are 16 MiB per decoded stream, nesting 256, page-tree depth 256, one million object-stream members, and an 8 MiB parsed-object cache; malformed input raises ParseError, limits raise ResourceLimitError, and ISO 32000-1:2008, 7.5 and 7.7 define the structures. */
+/** Controls parsing and recovery: defaults are 16 MiB per decoded stream, nesting 256, page-tree depth 256, one million object-stream members, an 8 MiB parsed-object cache and 16,777,216 steps of repeated carrier work in colour conversion; malformed input raises ParseError, limits raise ResourceLimitError, and ISO 32000-1:2008, 7.5 and 7.7 define the structures. */
 export interface LoadOptions {
   /** Largest decoded size of one stream, in bytes; default 16 MiB. */
   maxDecodedBytes?: number;
   /** Deepest nesting of arrays and dictionaries; default 256. */
   maxNesting?: number;
+  /** Most steps of repeated work that `convertToCmyk` may spend on content that forms, patterns, annotation appearances and Type 3 glyphs paint; default 16,777,216. */
+  maxCarrierScanSteps?: number;
   /** Most page tree levels from the root through a page; default 256. */
   maxPageTreeDepth?: number;
   /** Most members one object stream may declare; default 1,000,000. */
@@ -151,6 +153,7 @@ interface LoadedParts {
   readonly pages: ReadonlyArray<PageEntry>;
   readonly maxNesting: number;
   readonly maxDecodedBytes: number;
+  readonly maxCarrierScanSteps: number;
   readonly asciiOnlyColorants: boolean;
 }
 
@@ -186,6 +189,7 @@ class LoadedPdf implements LoadedDocument {
       base: this.base,
       maxDecodedBytes: parts.maxDecodedBytes,
       maxNesting: parts.maxNesting,
+      maxCarrierScanSteps: parts.maxCarrierScanSteps,
       lowerPdfX4Version: catalogLowered => {
         this.pdfx4Version = true;
         this.pdfx4CatalogLowered ||= catalogLowered;
@@ -440,6 +444,7 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, opti
     pages,
     maxNesting: session.options.maxNesting,
     maxDecodedBytes: session.options.maxDecodedBytes,
+    maxCarrierScanSteps: count(options.maxCarrierScanSteps, 16 * 1024 * 1024, 'maxCarrierScanSteps'),
     asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true,
   });
 };

@@ -4,14 +4,13 @@ import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { ShadingIntents } from './paintScan.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
-import type { ColorEntryState, RewriteColorOptions, ShadingUse } from './rewriteContent.ts';
+import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { ConvertedCmykFunction } from './stitchCmykFunction.ts';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
-import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { createPdfFunctionReader } from '../function/pdfFunction.ts';
@@ -19,11 +18,10 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
-import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
+import { scanShadingIntents, useKey, WorkBudget } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
-import { CarrierReplacement, carrierSeen, carrierContent, referenceKey, resourceCarriers } from './resourceCarriers.ts';
-import { rewriteContentColors } from './rewriteContent.ts';
+import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 import { stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
@@ -38,12 +36,6 @@ interface ShadingContext {
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly intent?: RenderingIntent | undefined;
-}
-
-interface ShadingUsage {
-  readonly indirect: Map<number, RenderingIntent>;
-  readonly direct: Map<string, RenderingIntent>;
-  readonly activeForms: Set<number>;
 }
 
 interface ShadingPlan {
@@ -82,151 +74,9 @@ const FUNCTION = pdfName('Function').bytes;
 const DOMAIN = pdfName('Domain').bytes;
 const BACKGROUND = pdfName('Background').bytes;
 const RESOURCES = pdfName('Resources').bytes;
-const XOBJECT = pdfName('XObject').bytes;
-const SUBTYPE = pdfName('Subtype').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
-};
-
-// A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`.
-const useKey = (scope: string, name: Uint8Array): string => `${scope} ${new TextDecoder('latin1').decode(name)}`;
-
-const rememberIntent = <Key>(values: Map<Key, RenderingIntent>, key: Key, intent: RenderingIntent): void => {
-  const previous = values.get(key);
-  if (previous !== undefined && previous !== intent) {
-    throw new ValidationError('one shading is used with different rendering intents', 'color-space');
-  }
-  values.set(key, intent);
-};
-
-const recordShadingUses = (input: { context: ShadingContext; scope: string; uses: ReadonlyArray<ShadingUse>; glyph: boolean }, usage: ShadingUsage): void => {
-  const { context, scope, uses, glyph } = input;
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const category = internals.objects.deref(context.resources.get(SHADING));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const use of uses) {
-    if (glyph && use.inherited) {
-      continue;
-    }
-    const value = category.entries.get(use.name);
-    if (value?.kind === 'reference') {
-      rememberIntent(usage.indirect, value.objectNumber, use.intent);
-    } else if (value?.kind === 'dictionary') {
-      rememberIntent(usage.direct, useKey(scope, use.name), use.intent);
-    }
-  }
-};
-
-interface UsageStream {
-  readonly context: ShadingContext;
-  readonly scope: string;
-  readonly bytes: Uint8Array;
-  readonly usage: ShadingUsage;
-  readonly initialState?: ColorEntryState | undefined;
-  /** The content starts with the intent of the text-showing operator that shows a Type 3 glyph, which this scan does not know, so a use that keeps it is not recorded. */
-  readonly glyph: boolean;
-}
-
-const scanUsageStream = (stream: UsageStream): void => {
-  const { context, scope, bytes, usage, initialState, glyph } = stream;
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const rewritten = rewriteContentColors(context.document, bytes, {
-    resources: context.resources,
-    options: context.options,
-    initialState,
-    overprintNames: { off: 'PWOPM0', on: 'PWOPM1' },
-  });
-  recordShadingUses({ context, scope, uses: rewritten.shadingUses, glyph }, usage);
-  const category = internals.objects.deref(context.resources.get(XOBJECT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const use of rewritten.formUses) {
-    const reference = category.entries.get(use.name);
-    if (reference?.kind !== 'reference') {
-      continue;
-    }
-    const form = internals.objects.deref(reference);
-    if (form?.kind !== 'stream') {
-      continue;
-    }
-    const subtype = internals.objects.deref(form.dictionary.get(SUBTYPE));
-    if (subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'Form') {
-      continue;
-    }
-    if (usage.activeForms.has(reference.objectNumber)) {
-      throw new ResourceLimitError('recursive form shading walk is unsupported');
-    }
-    const own = internals.objects.deref(form.dictionary.get(RESOURCES));
-    const resources = own?.kind === 'dictionary' ? own.entries : context.resources;
-    const data = decodedData(internals, form);
-    if (typeof data === 'string') {
-      return invalid(`form content cannot be read: ${data}`);
-    }
-    usage.activeForms.add(reference.objectNumber);
-    try {
-      scanUsageStream({
-        context: { document: context.document, resources, options: context.options },
-        scope: referenceKey(reference),
-        bytes: data,
-        initialState: use.entry,
-        usage,
-        glyph: glyph && use.inherited,
-      });
-    } finally {
-      usage.activeForms.delete(reference.objectNumber);
-    }
-  }
-};
-
-const collectUsage = (document: LoadedDocument, options: RewriteColorOptions): ShadingUsage => {
-  const usage: ShadingUsage = { indirect: new Map(), direct: new Map(), activeForms: new Set() };
-  if (options.intent !== undefined && options.intent !== 'document') {
-    return usage;
-  }
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const seenCarriers = carrierSeen();
-  const carriers: Array<ResourceCarrier> = [];
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      return invalid('page entry is missing');
-    }
-    const content = pageContent(internals, entry);
-    if (content.problems.length > 0) {
-      return invalid(`page content cannot be read: ${content.problems.join('; ')}`);
-    }
-    scanUsageStream({
-      context: { document, resources: document.page(page).resources(), options },
-      scope: referenceKey(entry.reference),
-      bytes: combineContentStreams(content.streams),
-      usage,
-      glyph: false,
-    });
-    carriers.push(...resourceCarriers(internals, { index: page, reference: entry.reference, resources: document.page(page).resources() }, seenCarriers));
-  }
-  // Carrier content is scanned only when some carrier names a shading, so documents without one do not pay for parsing every glyph. Any carrier's content can paint a carrier another page listed, and a later page can add a font to a carrier an earlier page listed, so the check and the scan cover every page's carriers.
-  if (!carriers.some(carrier => carrier.resources.has(SHADING))) {
-    return usage;
-  }
-  for (const carrier of carriers) {
-    for (const bytes of carrierContent(internals, carrier, seenCarriers)) {
-      scanUsageStream({ context: { document, resources: carrier.resources, options }, scope: carrier.key, bytes, usage, glyph: carrier.role === 'type3' });
-    }
-  }
-  return usage;
 };
 
 const numeric = (value: PdfDirectObject): number => {
@@ -400,7 +250,7 @@ const planShading = (
   };
 };
 
-const scanResources = (context: ShadingContext, plans: Map<number, ShadingPlan>, usage: ShadingUsage): void => {
+const scanResources = (context: ShadingContext, plans: Map<number, ShadingPlan>, usage: ShadingIntents): void => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -444,7 +294,7 @@ const scanResources = (context: ShadingContext, plans: Map<number, ShadingPlan>,
   }
 };
 
-const directPatternPlans = (context: ShadingContext, plans: Map<number, PatternShadingPlan>): void => {
+const directPatternPlans = (context: ShadingContext, plans: Map<number, PatternShadingPlan>, usage: ShadingIntents): void => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -469,14 +319,14 @@ const directPatternPlans = (context: ShadingContext, plans: Map<number, PatternS
     if (direct?.kind !== 'dictionary') {
       continue;
     }
-    const shading = planShading(context, undefined, direct);
+    const shading = planShading({ ...context, intent: usage.patterns.get(value.objectNumber) }, undefined, direct);
     if (shading !== undefined) {
       plans.set(value.objectNumber, { pattern: value, shading });
     }
   }
 };
 
-const directPagePlans = (context: ShadingContext, page: PdfReference, usage: ShadingUsage): Array<DirectShadingPlan> => {
+const directPagePlans = (context: ShadingContext, page: PdfReference, usage: ShadingIntents): Array<DirectShadingPlan> => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -501,7 +351,7 @@ const directPagePlans = (context: ShadingContext, page: PdfReference, usage: Sha
 const carrierShadingPlans = (
   context: ShadingContext,
   page: { index: number; reference: PdfReference },
-  state: { seen: CarrierSeen; usage: ShadingUsage },
+  state: { seen: CarrierSeen; usage: ShadingIntents },
 ): Array<CarrierShadingPlan> => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
@@ -622,18 +472,34 @@ const applyDirectCarriers = (document: LoadedDocument, plans: ReadonlyArray<Carr
     resources.set(SHADING, pdfDictionary(mapped));
     replacement.replace(first.carrier, resources);
   }
-  discarded.push(...replacement.finish());
+  for (const reference of replacement.finish()) {
+    discarded.push(reference);
+  }
   return discarded;
 };
 
-/** Converts function, axial and radial shading functions while preserving geometry and stops. ISO 32000-1:2008, 8.7.4.5.2–4 and Tables 79–81 define their domains, coordinates and functions. A direct shading is converted in page resources and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches, but not in a soft-mask group or what only it reaches. */
-export const convertShadings = (document: LoadedDocument, options: RewriteColorOptions): ShadingConversionReport => {
+/**
+ * Converts function, axial and radial shading functions while preserving geometry and stops. ISO 32000-1:2008, 8.7.4.5.2–4 and Tables 79–81 define their domains, coordinates and functions.
+ * A direct shading is converted in page resources and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches, but not in a soft-mask group or what only it reaches.
+ * With the `document` intent, a shading is sampled with the rendering intent in force where content paints it with sh, and a shading pattern with the intent its ExtGState selects or else the one the content in whose resources it is defined starts with (11.6.7), as `scanShadingIntents` finds them, so a glyph takes the intent of the text that shows it, a form the intent of the content that paints it, and a tiling pattern the intent of the content in whose resources it is defined; one shading painted with different intents throws ValidationError `color-space`.
+ * Repeated work of that scan past `budget`, maxDecodedBytes steps when no budget is given, throws ResourceLimitError.
+ * `inherited` names the forms to which the form pass gave Resources made from those of the content that paints them, so that a pattern defined in that content still starts in the state of its owner.
+ */
+export const convertShadings = (
+  document: LoadedDocument,
+  options: RewriteColorOptions,
+  budget?: WorkBudget,
+  inherited?: ReadonlySet<string>,
+): ShadingConversionReport => {
   checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const usage = collectUsage(document, options);
+  const usage: ShadingIntents =
+    options.intent === undefined || options.intent === 'document'
+      ? scanShadingIntents(document, options, budget ?? new WorkBudget(internals.maxCarrierScanSteps), inherited)
+      : { indirect: new Map(), direct: new Map(), patterns: new Map() };
   const plans = new Map<number, ShadingPlan>();
   const patternPlans = new Map<number, PatternShadingPlan>();
   const direct: Array<DirectShadingPlan> = [];
@@ -645,16 +511,23 @@ export const convertShadings = (document: LoadedDocument, options: RewriteColorO
       return invalid('page entry is missing');
     }
     const effective = document.page(page).resources();
-    direct.push(...directPagePlans({ document, resources: effective, options }, entry.reference, usage));
-    carrierDirect.push(
-      ...carrierShadingPlans({ document, resources: effective, options }, { index: page, reference: entry.reference }, { seen: seenCarriers, usage }),
-    );
+    // Plans are appended one at a time, because a page can hold more of them than one call takes arguments.
+    for (const plan of directPagePlans({ document, resources: effective, options }, entry.reference, usage)) {
+      direct.push(plan);
+    }
+    for (const plan of carrierShadingPlans(
+      { document, resources: effective, options },
+      { index: page, reference: entry.reference },
+      { seen: seenCarriers, usage },
+    )) {
+      carrierDirect.push(plan);
+    }
     const resources: PdfDirectObject = { kind: 'dictionary', entries: effective };
     const unreadable = walkResources(internals, entry, {
       resources,
       visit: visit => {
         scanResources({ document, resources: visit.resources, options }, plans, usage);
-        directPatternPlans({ document, resources: visit.resources, options }, patternPlans);
+        directPatternPlans({ document, resources: visit.resources, options }, patternPlans, usage);
       },
     });
     if (unreadable.length > 0) {
@@ -679,7 +552,9 @@ export const convertShadings = (document: LoadedDocument, options: RewriteColorO
     document.set(plan.pattern, pdfDictionary(dictionary));
     discarded.push(...plan.shading.discarded);
   }
-  discarded.push(...applyDirectPages(document, direct), ...applyDirectCarriers(document, carrierDirect, seenCarriers));
+  for (const reference of [...applyDirectPages(document, direct), ...applyDirectCarriers(document, carrierDirect, seenCarriers)]) {
+    discarded.push(reference);
+  }
   if (plans.size > 0 || patternPlans.size > 0 || direct.length > 0 || carrierDirect.length > 0) {
     deleteDiscarded(document, internals, discarded);
     internals.objects.requireFullRewrite('color-conversion');

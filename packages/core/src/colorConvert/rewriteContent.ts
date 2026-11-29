@@ -4,9 +4,9 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
-import type { SourceSpace } from './sourceSpace.ts';
+import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
@@ -42,7 +42,14 @@ export interface RewrittenContent {
   readonly overprintAdjustments: number;
   readonly formUses: ReadonlyArray<FormUse>;
   readonly shadingUses: ReadonlyArray<ShadingUse>;
+  /** The names that scn and SCN operators select, in order, which name patterns when the colour space is a Pattern space, each recorded where a path or image mask of the content first paints with the colour it selected. */
+  readonly patternUses: ReadonlyArray<Uint8Array>;
+  readonly textUses: ReadonlyArray<TextUse>;
+  /** Whether a path or image mask of the content paints with the fill or the stroke colour the content started with. */
+  readonly inheritedPaint: InheritedPaint;
   readonly inlineImages: number;
+  /** The bytes of samples that converting the inline images decoded. */
+  readonly inlineImageBytes: number;
   readonly newInlineImages: ReadonlyArray<ConvertedInlineImage & { readonly name: string }>;
 }
 
@@ -61,11 +68,46 @@ export interface ColorEntryState {
   readonly fillConvertedZero: boolean;
   readonly strokeConvertedZero: boolean;
   readonly textRenderMode: number;
+  /** The font that Tf or a graphics state's Font entry selected last, if any. */
+  readonly font?: TextFont | undefined;
+}
+
+/** A font the graphics state holds: the entry `name` of the Font category of `resources`, which Tf selected, or `font`, which a graphics state's Font entry names. */
+export type TextFont =
+  | { readonly kind: 'resource'; readonly name: Uint8Array; readonly resources: PdfDictionaryEntries }
+  | { readonly kind: 'state'; readonly font: PdfDirectObject };
+
+/** Text-showing operators that show glyphs of a selected font, with the graphics state they start in; consecutive operators in one graphics state are recorded as one use, and a font selected again is a use of its own. */
+export interface TextUse {
+  /** The font in force, which is the one the content started with when the content selected none. */
+  readonly font: TextFont | undefined;
+  readonly entry: ColorEntryState;
+  /** The single-byte character codes shown, as 256 bits: code `c` is bit `c % 8` of byte `c >> 3`. */
+  readonly codes: Uint8Array;
+  /** No ri operator or gs RI entry in the scanned content selected the rendering intent in force, so it is the one the content started with. */
+  readonly inherited: boolean;
+  readonly colors: SiteColors;
+}
+
+/** A colour in force at an operator: a pattern that scn or SCN in the content selected by name, the colour the content started with, or undefined for another colour that the content set. */
+export type SiteColor = Uint8Array | 'inherited' | undefined;
+
+/** The fill and stroke colours in force at a Do or text-showing operator, which what it paints may paint with. */
+export interface SiteColors {
+  readonly fill: SiteColor;
+  readonly stroke: SiteColor;
+}
+
+/** Whether content paints with the fill and with the stroke colour it started with. */
+export interface InheritedPaint {
+  readonly fill: boolean;
+  readonly stroke: boolean;
 }
 
 export interface FormUse {
   readonly name: Uint8Array;
   readonly entry: ColorEntryState;
+  readonly colors: SiteColors;
   /** No ri operator or gs RI entry in the scanned content selected the rendering intent in force, so it is the one the content started with. */
   readonly inherited: boolean;
   readonly start: number;
@@ -85,28 +127,52 @@ interface ContentEdit {
   readonly text: string;
 }
 
+/** The uses of fonts, forms, shadings and patterns that content makes, as `rewriteContentColors` records them. */
+export type ContentUses = Pick<RewrittenContent, 'formUses' | 'shadingUses' | 'patternUses' | 'textUses' | 'inheritedPaint'>;
+
+type LookUp = (value: PdfDirectObject | undefined) => PdfObject | undefined;
+
+/** The first index from `start` on whose `PWIM` name the XObject category of the content's resources does not hold. */
+export type InlineNames = (start: number) => number;
+
 interface RewriteContext {
   readonly document: LoadedDocument;
+  /** `convert` rewrites colours and records uses; `uses` only records uses and the graphics state they start in. */
+  readonly mode: 'convert' | 'uses';
+  readonly lookUp: LookUp;
+  readonly cache: SpaceCache | undefined;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly transforms: Map<string, ColorTransform>;
   readonly edits: Array<ContentEdit>;
   readonly formUses: Array<FormUse>;
   readonly shadingUses: Array<ShadingUse>;
+  readonly patternUses: Array<Uint8Array>;
+  readonly textUses: Array<TextUse>;
   readonly newInlineImages: Array<ConvertedInlineImage & { readonly name: string }>;
   readonly overprintNames: OverprintNames | undefined;
+  readonly inlineNames: InlineNames | undefined;
+  /** The index of the last name an image XObject that this content's inline images move to took, or -1. */
+  lastImageName: number;
   kOnly: number;
   inlineImages: number;
+  inlineImageBytes: number;
   overprintAdjustments: number;
   pathStart: number | undefined;
   state: ColorEntryState;
   intentInherited: boolean;
-  readonly stack: Array<{ readonly state: ColorEntryState; readonly intentInherited: boolean }>;
+  /** The fill and stroke colours in force, as a Do or text-showing operator records them. */
+  colors: SiteColors;
+  /** The selections of a pattern that painted, which are recorded once. */
+  readonly painted: Set<Uint8Array>;
+  readonly inheritedPaint: { fill: boolean; stroke: boolean };
+  readonly stack: Array<{ readonly state: ColorEntryState; readonly intentInherited: boolean; readonly colors: SiteColors }>;
 }
 
 const EXT_G_STATE = pdfName('ExtGState').bytes;
 const RENDERING_INTENT = pdfName('RI').bytes;
 const XOBJECT = pdfName('XObject').bytes;
+const FONT = pdfName('Font').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-operator');
@@ -158,11 +224,7 @@ const intentOf = (bytes: Uint8Array): RenderingIntent => {
 };
 
 const deref = (context: RewriteContext, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const found = internals.objects.deref(value);
+  const found = context.lookUp(value);
   return found?.kind === 'stream' ? undefined : found;
 };
 
@@ -245,6 +307,8 @@ const sourceFor = (context: RewriteContext, value: PdfDirectObject): SourceSpace
     resources: context.resources,
     sourceRgbProfile: context.options.sourceRgbProfile,
     options: { iccGray: context.options.iccGray ?? 'convert' },
+    cache: context.cache,
+    lookUp: context.cache === undefined ? undefined : context.lookUp,
   });
 
 const setColorSpace = (context: RewriteContext, operation: SpannedContentOperation): string | undefined => {
@@ -313,6 +377,10 @@ const directGray = (context: RewriteContext, operation: SpannedContentOperation)
 };
 
 const inlineResourceName = (context: RewriteContext): string => {
+  if (context.inlineNames !== undefined) {
+    // Names that earlier images of this content took are below the last one, so the first free index past both the images converted so far and that name is the one the search below finds.
+    return `PWIM${String(context.inlineNames(Math.max(context.inlineImages, context.lastImageName + 1)))}`;
+  }
   const category = deref(context, context.resources.get(XOBJECT));
   const entries = category?.kind === 'dictionary' ? category.entries : undefined;
   for (let index = context.inlineImages; ; index++) {
@@ -327,7 +395,7 @@ const inlineResourceName = (context: RewriteContext): string => {
 const updateGraphicsState = (context: RewriteContext, operation: SpannedContentOperation): void => {
   const { operator } = operation;
   if (operator === 'q') {
-    context.stack.push({ state: context.state, intentInherited: context.intentInherited });
+    context.stack.push({ state: context.state, intentInherited: context.intentInherited, colors: context.colors });
     return;
   }
   if (operator === 'Q') {
@@ -337,6 +405,7 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
     }
     context.state = saved.state;
     context.intentInherited = saved.intentInherited;
+    context.colors = saved.colors;
     return;
   }
   if (operator === 'ri') {
@@ -352,8 +421,22 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
         context.state = { ...context.state, intent: intentOf(intent.bytes) };
         context.intentInherited = false;
       }
+      // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary.
+      const font = deref(context, entries.get(FONT));
+      const [selected] = font?.kind === 'array' ? font.items : [];
+      if (selected !== undefined) {
+        context.state = { ...context.state, font: { kind: 'state', font: selected } };
+      }
       updateOverprint(context, entries);
     }
+    return;
+  }
+  if (operator === 'Tf') {
+    const [name] = operation.operands;
+    context.state = {
+      ...context.state,
+      font: name?.kind === 'name' ? { kind: 'resource', name: Uint8Array.from(name.bytes), resources: context.resources } : undefined,
+    };
     return;
   }
   if (operator === 'Tr') {
@@ -362,23 +445,56 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
   }
 };
 
+const markCodes = (codes: Uint8Array, operand: ContentOperand | undefined): void => {
+  if (operand?.kind === 'string') {
+    for (const code of operand.bytes) {
+      codes[code >> 3] = (codes[code >> 3] ?? 0) | (1 << (code % 8));
+    }
+  } else if (operand?.kind === 'array') {
+    for (const item of operand.items) {
+      markCodes(codes, item);
+    }
+  }
+};
+
+// ISO 32000-1:2008, Table 109: Tj, ' and " show the string that is their last operand, and TJ the strings in the array that is.
+// Text shown before any Tf in the content is recorded too, because it shows the font that the content starts with, which differs between the places that paint it.
+const recordText = (context: RewriteContext, operation: SpannedContentOperation): void => {
+  const { font } = context.state;
+  const last = context.textUses.at(-1);
+  // Glyphs start in the whole graphics state of the operator that shows them (ISO 32000-1:2008, 9.6.5), so only operators in one state are one use.
+  const use =
+    last?.entry === context.state && last.inherited === context.intentInherited && last.colors === context.colors
+      ? last
+      : { font, entry: context.state, codes: new Uint8Array(32), inherited: context.intentInherited, colors: context.colors };
+  if (use !== last) {
+    context.textUses.push(use);
+  }
+  markCodes(use.codes, operation.operands.at(-1));
+};
+
 const objectOperation = (context: RewriteContext, operation: SpannedContentOperation): string | undefined => {
   const { operator } = operation;
   if (operator === 'Do') {
     context.formUses.push({
       name: Uint8Array.from(nameBytes(operation.operands[0])),
       entry: context.state,
+      colors: context.colors,
       inherited: context.intentInherited,
       start: operation.start,
       end: operation.end,
     });
     return undefined;
   }
+  if (operator === 'Tj' || operator === 'TJ' || operator === "'" || operator === '"') {
+    recordText(context, operation);
+    return undefined;
+  }
   if (operator === 'sh') {
     context.shadingUses.push({ name: Uint8Array.from(nameBytes(operation.operands[0])), intent: context.state.intent, inherited: context.intentInherited });
     return undefined;
   }
-  if (operator === 'BI' && operation.inlineImage !== undefined) {
+  if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert') {
     const name = inlineResourceName(context);
     const converted = convertInlineImage({
       document: context.document,
@@ -392,19 +508,70 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
       return undefined;
     }
     context.inlineImages++;
+    context.inlineImageBytes += converted.decodedBytes ?? 0;
     if (converted.asXObject) {
       context.newInlineImages.push({ ...converted, name });
+      context.lastImageName = Number(name.slice('PWIM'.length));
     }
     return converted.replacement;
   }
   return undefined;
 };
 
+const COLOR_OPERATORS = new Set(['rg', 'RG', 'g', 'G', 'k', 'K', 'cs', 'CS', 'sc', 'SC', 'scn', 'SCN']);
+
+// ISO 32000-1:2008, 8.6.8 Table 74: in a Pattern colour space, the last operand of scn and SCN names an entry in the Pattern subdictionary, and every other colour operator sets a colour that is not a pattern.
+const selectPattern = (context: RewriteContext, operation: SpannedContentOperation): void => {
+  const { operator } = operation;
+  const last = operation.operands.at(-1);
+  const pattern = (operator === 'scn' || operator === 'SCN') && last?.kind === 'name' ? Uint8Array.from(last.bytes) : undefined;
+  context.colors = operator === operator.toUpperCase() ? { ...context.colors, stroke: pattern } : { ...context.colors, fill: pattern };
+};
+
+const isImageMask = (operation: SpannedContentOperation): boolean => {
+  const parameters = operation.inlineImage?.parameters ?? [];
+  for (let index = 0; index + 1 < parameters.length; index += 2) {
+    const key = parameters[index];
+    const value = parameters[index + 1];
+    if (key?.kind === 'name' && (nameText(key.bytes) === 'IM' || nameText(key.bytes) === 'ImageMask') && value?.kind === 'boolean' && value.value) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const paintWith = (context: RewriteContext, channel: 'fill' | 'stroke'): void => {
+  const color = context.colors[channel];
+  if (color === 'inherited') {
+    context.inheritedPaint[channel] = true;
+  } else if (color !== undefined && !context.painted.has(color)) {
+    context.painted.add(color);
+    context.patternUses.push(color);
+  }
+};
+
+// A path paints with the colours it fills and strokes with and an image mask with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2); what an XObject or text paints with depends on what it paints, which a reader of the uses decides from the colours its Do or text-showing operator records.
+const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOperation): void => {
+  const { operator } = operation;
+  if (FILL_PATH.has(operator) || BOTH_PATH.has(operator) || (operator === 'BI' && isImageMask(operation))) {
+    paintWith(context, 'fill');
+  }
+  if (STROKE_PATH.has(operator) || BOTH_PATH.has(operator)) {
+    paintWith(context, 'stroke');
+  }
+};
+
 const rewriteOperation = (context: RewriteContext, operation: SpannedContentOperation): string | undefined => {
   const { operator } = operation;
-  if (operator === 'q' || operator === 'Q' || operator === 'ri' || operator === 'gs' || operator === 'Tr') {
+  if (operator === 'q' || operator === 'Q' || operator === 'ri' || operator === 'gs' || operator === 'Tf' || operator === 'Tr') {
     updateGraphicsState(context, operation);
     return undefined;
+  }
+  if (COLOR_OPERATORS.has(operator)) {
+    selectPattern(context, operation);
+    if (context.mode === 'uses') {
+      return undefined;
+    }
   }
   if (operator === 'rg' || operator === 'RG') {
     return directRgb(context, operation);
@@ -422,6 +589,7 @@ const rewriteOperation = (context: RewriteContext, operation: SpannedContentOper
   if (operator === 'sc' || operator === 'SC' || operator === 'scn' || operator === 'SCN') {
     return setComponents(context, operation);
   }
+  recordPatternPaint(context, operation);
   return objectOperation(context, operation);
 };
 
@@ -481,45 +649,102 @@ const recordPaint = (context: RewriteContext, operation: SpannedContentOperation
   }
 };
 
-/** Rewrites only colour-setting operations; all other bytes are copied directly from the source stream. */
-export const rewriteContentColors = (
+/** The graphics state the glyphs that text in `state` shows start in: a text-showing operator that converted paint would change under overprint mode 1 is bracketed by states that set mode 0 (ISO 32000-1:2008, 8.6.7), so its glyphs run in mode 0. */
+export const glyphStartState = (state: ColorEntryState): ColorEntryState => {
+  const fill = TEXT_FILL.has(state.textRenderMode) && state.fillOverprint && state.fillConvertedZero;
+  const stroke = TEXT_STROKE.has(state.textRenderMode) && state.strokeOverprint && state.strokeConvertedZero;
+  return state.overprintMode === 1 && (fill || stroke) ? { ...state, overprintMode: 0 } : state;
+};
+
+/** The graphics state a page starts in (ISO 32000-1:2008, 8.4.1, Table 52). */
+export const DEFAULT_STATE: ColorEntryState = {
+  fill: { kind: 'deviceGray' },
+  stroke: { kind: 'deviceGray' },
+  intent: 'relativeColorimetric',
+  fillOverprint: false,
+  strokeOverprint: false,
+  overprintMode: 0,
+  fillConvertedZero: false,
+  strokeConvertedZero: false,
+  textRenderMode: 0,
+};
+
+interface ContextConfig {
+  readonly resources: PdfDictionaryEntries;
+  readonly options: RewriteColorOptions;
+  readonly overprintNames?: OverprintNames | undefined;
+  /** Finds the names of the image XObjects that inline images move to without searching the XObject category; it searches when absent. */
+  readonly inlineNames?: InlineNames | undefined;
+  readonly initialState?: ColorEntryState | undefined;
+  /** Looks up the objects that content names; the document's own lookup when absent. */
+  readonly lookUp?: LookUp | undefined;
+  /** Keeps the colour spaces that conversion decodes for the whole conversion. */
+  readonly cache?: SpaceCache | undefined;
+}
+
+const newContext = (document: LoadedDocument, config: ContextConfig, reading: { mode: RewriteContext['mode']; lookUp: LookUp }): RewriteContext => ({
+  document,
+  ...reading,
+  cache: config.cache,
+  resources: config.resources,
+  options: config.options,
+  transforms: new Map(),
+  edits: [],
+  formUses: [],
+  shadingUses: [],
+  patternUses: [],
+  textUses: [],
+  newInlineImages: [],
+  overprintNames: config.overprintNames,
+  inlineNames: config.inlineNames,
+  lastImageName: -1,
+  kOnly: 0,
+  inlineImages: 0,
+  inlineImageBytes: 0,
+  overprintAdjustments: 0,
+  pathStart: undefined,
+  state: config.initialState ?? DEFAULT_STATE,
+  intentInherited: true,
+  colors: { fill: 'inherited', stroke: 'inherited' },
+  painted: new Set(),
+  inheritedPaint: { fill: false, stroke: false },
+  stack: [],
+});
+
+/**
+ * The uses that `rewriteContentColors` records for `bytes`, from the same graphics state, found without resolving colour spaces or converting colours and inline images, so that the cost of reading content for its uses alone is that of parsing it.
+ * Graphics states that gs selects are looked up through `lookUp`.
+ */
+export const contentUses = (
   document: LoadedDocument,
   bytes: Uint8Array,
-  config: {
-    resources: PdfDictionaryEntries;
-    options: RewriteColorOptions;
-    overprintNames?: OverprintNames | undefined;
-    initialState?: ColorEntryState | undefined;
-  },
-): RewrittenContent => {
-  const context: RewriteContext = {
-    document,
-    resources: config.resources,
-    options: config.options,
-    transforms: new Map(),
-    edits: [],
-    formUses: [],
-    shadingUses: [],
-    newInlineImages: [],
-    overprintNames: config.overprintNames,
-    kOnly: 0,
-    inlineImages: 0,
-    overprintAdjustments: 0,
-    pathStart: undefined,
-    state: config.initialState ?? {
-      fill: { kind: 'deviceGray' },
-      stroke: { kind: 'deviceGray' },
-      intent: 'relativeColorimetric',
-      fillOverprint: false,
-      strokeOverprint: false,
-      overprintMode: 0,
-      fillConvertedZero: false,
-      strokeConvertedZero: false,
-      textRenderMode: 0,
-    },
-    intentInherited: true,
-    stack: [],
+  config: Omit<ContextConfig, 'overprintNames'> & { readonly lookUp: LookUp },
+): ContentUses => {
+  const context = newContext(document, config, { mode: 'uses', lookUp: config.lookUp });
+  for (const operation of readContentSpans(bytes, 256)) {
+    rewriteOperation(context, operation);
+  }
+  return {
+    formUses: context.formUses,
+    shadingUses: context.shadingUses,
+    patternUses: context.patternUses,
+    textUses: context.textUses,
+    inheritedPaint: { ...context.inheritedPaint },
   };
+};
+
+/** Rewrites only colour-setting operations; all other bytes are copied directly from the source stream. */
+export const rewriteContentColors = (document: LoadedDocument, bytes: Uint8Array, config: ContextConfig): RewrittenContent => {
+  const lookUp: LookUp =
+    config.lookUp ??
+    (value => {
+      const internals = internalsOf(document);
+      if (internals === undefined) {
+        return invalid('document internals are unavailable');
+      }
+      return internals.objects.deref(value);
+    });
+  const context = newContext(document, config, { mode: 'convert', lookUp });
   let operators = 0;
   for (const operation of readContentSpans(bytes, 256)) {
     const replacement = rewriteOperation(context, operation);
@@ -537,7 +762,11 @@ export const rewriteContentColors = (
       overprintAdjustments: 0,
       formUses: context.formUses,
       shadingUses: context.shadingUses,
+      patternUses: context.patternUses,
+      textUses: context.textUses,
+      inheritedPaint: { ...context.inheritedPaint },
       inlineImages: context.inlineImages,
+      inlineImageBytes: context.inlineImageBytes,
       newInlineImages: context.newInlineImages,
     };
   }
@@ -559,7 +788,11 @@ export const rewriteContentColors = (
     overprintAdjustments: context.overprintAdjustments,
     formUses: context.formUses,
     shadingUses: context.shadingUses,
+    patternUses: context.patternUses,
+    textUses: context.textUses,
+    inheritedPaint: { ...context.inheritedPaint },
     inlineImages: context.inlineImages,
+    inlineImageBytes: context.inlineImageBytes,
     newInlineImages: context.newInlineImages,
   };
 };
