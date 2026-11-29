@@ -3053,6 +3053,27 @@ describe('conversions the carrier scan keeps', () => {
     },
   );
 
+  it('converts the patterns and glyphs that nothing paints in the resources of a soft-mask group and of an appearance stream in the default state', () => {
+    const document = pdf(
+      [{ page: '/Resources<</ExtGState<</GS1<</SMask<</S/Luminosity/G 30 0 R>>>>>>>>/Annots[13 0 R]', content: '0 0 1 1 re f' }],
+      [
+        { number: 5, body: type3('/A 6 0 R', '/Resources<<>>') },
+        glyph(6, RED),
+        { number: 9, body: streamBody(`${PATTERN}/Resources<<>>`, `%mark\n${RED}`) },
+        { number: 10, body: streamBody(`${PATTERN}/Resources<<>>`, '%mark\n0 0 1 rg 0 0 1 1 re f') },
+        { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+        { number: 14, body: streamBody(`${FORM}/Resources<</Pattern<</Q 10 0 R>>/Font<</F 5 0 R>>>>`, '0 0 1 1 re f') },
+        { number: 30, body: streamBody(`${FORM}/Group<</S/Transparency/CS/DeviceGray>>/Resources<</Pattern<</P 9 0 R>>>>`, '0 0 1 1 re f') },
+      ],
+    );
+    convertOtherCarriers(document, PASS);
+    expect([afterMark(objectText(document, 9)), afterMark(objectText(document, 10)), afterMark(glyph6(document))]).toStrictEqual([
+      onPage('', '', RED),
+      onPage('', '', '0 0 1 rg 0 0 1 1 re f'),
+      onPage('', '', RED),
+    ]);
+  });
+
   it('converts the colour arrays of an annotation as before', () => {
     const document = keptPdf();
     convertToCmyk(document, FULL);
