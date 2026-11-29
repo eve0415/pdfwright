@@ -30,6 +30,17 @@ const twoPages = (resources: string): Array<TestObject> => [
 
 const name = (bytes: Uint8Array): string => latin1Text(bytes);
 
+// Page 3 has the indirect resources 8, and page 4 names or inherits object 9, which does not parse.
+const besideDamaged = (node: string, page: string, resources = '<</ProcSet[/PDF]>>'): LoadedDocument =>
+  load([
+    { number: 2, body: `<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 10 10]${node}>>` },
+    { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources 8 0 R>>' },
+    { number: 4, body: `<</Type/Page/Parent 2 0 R${page}>>` },
+    { number: 7, body: '<</CS1[/DeviceGray]>>' },
+    { number: 8, body: resources },
+    { number: 9, body: '<</ColorSpace 7 0 R/A [ 1 2' },
+  ]);
+
 describe('page resources', () => {
   it('adds to the page’s own resources under the first free name', () => {
     const document = load(twoPages('/Resources<</ColorSpace<</CS1 [/DeviceGray]>>>>'));
@@ -179,17 +190,6 @@ describe('page resources', () => {
     expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources 9 0 R>>');
   });
 
-  // Page 3 has the indirect resources 8, and page 4 names or inherits object 9, which does not parse.
-  const besideDamaged = (node: string, page: string, resources = '<</ProcSet[/PDF]>>'): LoadedDocument =>
-    load([
-      { number: 2, body: `<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 10 10]${node}>>` },
-      { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources 8 0 R>>' },
-      { number: 4, body: `<</Type/Page/Parent 2 0 R${page}>>` },
-      { number: 7, body: '<</CS1[/DeviceGray]>>' },
-      { number: 8, body: resources },
-      { number: 9, body: '<</ColorSpace 7 0 R/A [ 1 2' },
-    ]);
-
   // A page whose Resources does not parse has that object as its resources, so it shares no other resources object.
   it.each([
     ['names', '', '/Resources 9 0 R'],
@@ -220,7 +220,10 @@ describe('page resources', () => {
   it.each([3, 5])('parses Resources that do not parse once per addition when %i other pages name them', pages => {
     const others = Array.from({ length: pages }, (_, index) => 10 + index);
     const document = load([
-      { number: 2, body: `<</Type/Pages/Kids[3 0 R ${others.map(number => `${String(number)} 0 R`).join(' ')}]/Count ${String(pages + 1)}/MediaBox[0 0 10 10]>>` },
+      {
+        number: 2,
+        body: `<</Type/Pages/Kids[3 0 R ${others.map(number => `${String(number)} 0 R`).join(' ')}]/Count ${String(pages + 1)}/MediaBox[0 0 10 10]>>`,
+      },
       { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources 8 0 R>>' },
       { number: 7, body: '<</CS1[/DeviceGray]>>' },
       { number: 8, body: '<</ColorSpace 7 0 R>>' },
