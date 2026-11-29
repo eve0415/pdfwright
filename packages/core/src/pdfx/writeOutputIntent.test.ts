@@ -308,7 +308,7 @@ describe('gts pdfx output intent', () => {
 
   it.each<[string, string]>([
     ['an empty Info', ''],
-    // ISO 32000-1:2008, 7.9.2.2: a language escape is U+001B, "A 2- byte ISO 639 language code", an optional 2-byte country code and U+001B again, and is removed when the text string is read, so Info that holds only one reads as empty. U+6A61 is written as the bytes of ja, and U+656E and U+5553 as those of en and US.
+    // A language escape is U+001B, "A 2- byte ISO 639 language code", an optional 2-byte country code and U+001B again (ISO 32000-1:2008, 7.9.2.2), and readTextString drops it, so Info that holds only one reads back as empty. U+6A61 is written as the bytes of ja, and U+656E and U+5553 as those of en and US.
     ['an Info that holds only a language escape', '\u001B\u6A61\u001B'],
     ['an Info that holds only a language and country escape', '\u001B\u656E\u5553\u001B'],
   ])('refuses %s for an unregistered identifier before editing', (_, info) => {
@@ -335,7 +335,7 @@ describe('gts pdfx output intent', () => {
     ['an empty Info', { info: '' }, ''],
     ['no Info', {}, 'FOGRA39'],
   ])('writes %s for a registered identifier after a language escape, which the checker accepts', (_, info, text) => {
-    // ISO 32000-1:2008, 7.9.2.2: the language escape is removed when the identifier is read, so it reads as the registered FOGRA39.
+    // readTextString drops the language escape, so the identifier reads back as the registered FOGRA39.
     const document = loadDocument(base().bytes);
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: '\u001B\u656E\u001BFOGRA39', ...info });
     const entries = checkPdfX4(document).findings.find(finding => finding.rule === 'X4-OI-ENTRIES');

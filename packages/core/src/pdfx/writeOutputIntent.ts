@@ -24,7 +24,7 @@ import { registeredPrintingConditions } from './printingConditions.ts';
 export interface OutputIntentOptions {
   /** Output-class CMYK ICC profile embedded in the intent. */
   readonly outputProfile: Uint8Array;
-  /** Identifier of the intended printing condition, looked up in the registry as it reads once its language escapes are removed. */
+  /** Identifier of the intended printing condition, looked up in the registry as it reads once its language escapes are removed, where one that then reads as empty is refused. */
   readonly outputConditionIdentifier: string;
   /** Description required for an unregistered condition, where one that reads as empty once its language escapes are removed is refused as an absent one is. */
   readonly info?: string;
@@ -166,7 +166,7 @@ interface Prepared {
   readonly existing: ReadonlyArray<ExistingIntent>;
 }
 
-// ISO 32000-1:2008, 7.9.2.2: a language escape is removed when a text string is read, so the identifier is looked up, and Info measured, as each reads back once written.
+// A language escape marks the language of the text after it (ISO 32000-1:2008, 7.9.2.2), and readTextString drops it, so the identifier is looked up, and Info measured, as each reads back once written.
 const writtenText = (value: string): string => {
   const written = pdfTextString(value);
   return written.kind === 'string' ? readTextString(written.bytes).text : value;
