@@ -378,6 +378,13 @@ describe('native header bounds from stored numbers', () => {
       bottomLeft: ['%%BoundingBox: 5 1 60 56', '%%HiResBoundingBox: 5 1 60 56'],
       topLeft: ['%%BoundingBox: 5 -99 60 -44', '%%HiResBoundingBox: 5 -99 60 -44'],
     },
+    {
+      // With no art the boxes are the artboard as the header stores it: 100 mm is 283.46456692913… pt, stored as 283.4645669291, and 70.00000000004 is stored as 70.
+      case: 'an artboard with no art',
+      model: { artboard: { width: mm(100), height: 70.00000000004 }, layers: [{ name: 'Art', items: [] }], lastModified: date },
+      bottomLeft: ['%%BoundingBox: 0 0 284 70', '%%HiResBoundingBox: 0 0 283.4645669291 70'],
+      topLeft: ['%%BoundingBox: 0 -70 284 0', '%%HiResBoundingBox: 0 -70 283.4645669291 0'],
+    },
   ] as const satisfies Array<{ case: string; model: IllustratorDocument; bottomLeft: Array<string>; topLeft: Array<string> }>;
 
   it.each(cases)('writes the bounds of $case as stored and rewrites them unchanged', ({ model, bottomLeft, topLeft }) => {
