@@ -1372,6 +1372,42 @@ class PaintScan {
     return found.reach;
   }
 
+  /**
+   * Throws where the Do operators of the reaches found paint one another in a cycle, which no state change ends (ISO 32000-1:2008, 8.10.1).
+   * The stack check during the visit sees only the forms painted since the last pattern or glyph, so a form that a pattern's content reached first and that Do operators reach again from its memo is found here, in one pass over the Do operators of every reach.
+   */
+  rejectRecursion(): void {
+    const states = new Map<Reach, 'active' | 'done'>();
+    for (const root of this.reaches) {
+      if (states.has(root)) {
+        continue;
+      }
+      states.set(root, 'active');
+      const stack: Array<{ readonly reach: Reach; next: number }> = [{ reach: root, next: 0 }];
+      while (stack.length > 0) {
+        const top = stack.at(-1);
+        if (top === undefined) {
+          break;
+        }
+        const edge = top.reach.dos[top.next];
+        if (edge === undefined) {
+          stack.pop();
+          states.set(top.reach, 'done');
+          continue;
+        }
+        top.next++;
+        const state = states.get(edge.child);
+        if (state === 'active') {
+          throw new ResourceLimitError('recursive form XObject conversion is unsupported');
+        }
+        if (state === undefined) {
+          states.set(edge.child, 'active');
+          stack.push({ reach: edge.child, next: 0 });
+        }
+      }
+    }
+  }
+
   private enter(stack: Array<Frame>, reach: Reach, place: { edge: Edge; depth: number; invocation: Invocation; site: number | undefined }): void {
     const { edge, depth, invocation, site } = place;
     const first = !reach.visited;
@@ -1708,6 +1744,7 @@ export const scanShadingIntents = (document: LoadedDocument, options: RewriteCol
       }
     }
   }
+  scan.rejectRecursion();
   return scan.intents;
 };
 
@@ -2020,6 +2057,7 @@ export const scanPaint = (
       throw new ValidationError('painted resources cannot be read', 'unreadable-resource');
     }
   }
+  scan.rejectRecursion();
   const planner = new Planner(scan);
   planner.plan();
   const carriers: Array<PlannedCarrier> = [];
