@@ -2387,6 +2387,15 @@ const widthStatePdf = (value: string) => (): LoadedDocument =>
     [{ number: 9, body: streamBody(PATTERN, `/GS gs ${RED}`) }, ...chain(100, 20, 250)],
   );
 
+/** `pages` pages that inherit from the Pages node one direct resource dictionary, whose graphics state GS sets overprint mode 1 and holds an array of `items` integers, and that paint pattern 9, which has no Resources and sets GS before painting red. */
+const inheritedStatePdf = (pages: number, items: number) => (): LoadedDocument =>
+  pdf(
+    Array.from({ length: pages }, () => ({ content: '/Pattern cs /P scn 0 0 10 10 re f' })),
+    [{ number: 9, body: streamBody(PATTERN, `/GS gs ${RED}`) }],
+    {},
+    `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS <</Type/ExtGState/OP true/op true/OPM 1/X[${Array.from({ length: items }, (_, index) => String(index)).join(' ')}]>>>>>>`,
+  );
+
 /** The steps the plan scan of a document from `build` charges. */
 const planSteps = (build: () => LoadedDocument): number => {
   const budget = new WorkBudget(Number.MAX_SAFE_INTEGER);
@@ -2434,6 +2443,12 @@ describe('values that content without Resources of its own looks up in resource 
     const document = widthStatePdf('100 0 R')();
     convertToCmyk(document, FULL);
     expect(objectText(document, 9)).toBe('/GS gs 0 0.9477 0.96311 0.00032 k 0 0 1 1 re f');
+  });
+
+  // ISO 32000-1:2008, 7.7.3.4: a page without Resources inherits them from the page tree, so the pages hold one dictionary however many name it.
+  it('charges each further page that inherits one direct resource dictionary the same steps however many values its graphics state holds', () => {
+    const extra = (items: number): number => planSteps(inheritedStatePdf(20, items)) - planSteps(inheritedStatePdf(10, items));
+    expect(extra(2000)).toBe(extra(4000));
   });
 
   // The pattern paints no form and its conversion adds nothing to Resources, so whether the two pages hold equal values decides nothing.
