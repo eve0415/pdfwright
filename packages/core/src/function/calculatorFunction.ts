@@ -1,3 +1,5 @@
+import type { ParseReason } from '../error/parseError.ts';
+
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -17,7 +19,7 @@ interface Procedure {
 type Value = number | boolean | Procedure;
 type Token = Value | string;
 
-const error = (message: string): ParseError => new ParseError(`calculator function: ${message}`, 0);
+const error = (message: string, reason: ParseReason): ParseError => new ParseError(`calculator function: ${message}`, 0, reason);
 
 const literal = (word: string): Token => {
   if (word === 'true' || word === 'false') {
@@ -47,7 +49,7 @@ const lex = (data: Uint8Array): Array<Token> => {
     } else if (word === '}') {
       const closed = frames.pop();
       if (closed === undefined || frames.length === 0) {
-        throw error('unmatched brace');
+        throw error('unmatched brace', 'calculator-syntax');
       }
       frames.at(-1)?.push({ kind: 'procedure', tokens: closed });
     } else {
@@ -55,15 +57,15 @@ const lex = (data: Uint8Array): Array<Token> => {
     }
   }
   if (frames.length !== 1) {
-    throw error('unclosed brace');
+    throw error('unclosed brace', 'calculator-syntax');
   }
   const [outer] = frames;
   if (outer?.length !== 1) {
-    throw error('expected one outer procedure');
+    throw error('expected one outer procedure', 'calculator-syntax');
   }
   const [first] = outer;
   if (typeof first !== 'object') {
-    throw error('expected outer braces');
+    throw error('expected outer braces', 'calculator-syntax');
   }
   return [...first.tokens];
 };
@@ -71,7 +73,7 @@ const lex = (data: Uint8Array): Array<Token> => {
 const pop = (stack: Array<Value>): Value => {
   const value = stack.pop();
   if (value === undefined) {
-    throw error('stack underflow');
+    throw error('stack underflow', 'calculator-stack-underflow');
   }
   return value;
 };
@@ -79,7 +81,7 @@ const pop = (stack: Array<Value>): Value => {
 const number = (stack: Array<Value>): number => {
   const value = pop(stack);
   if (typeof value !== 'number') {
-    throw error('expected number');
+    throw error('expected number', 'calculator-type');
   }
   return value;
 };
@@ -87,7 +89,7 @@ const number = (stack: Array<Value>): number => {
 const boolean = (stack: Array<Value>): boolean => {
   const value = pop(stack);
   if (typeof value !== 'boolean') {
-    throw error('expected boolean');
+    throw error('expected boolean', 'calculator-type');
   }
   return value;
 };
@@ -95,14 +97,14 @@ const boolean = (stack: Array<Value>): boolean => {
 const procedure = (stack: Array<Value>): Procedure => {
   const value = pop(stack);
   if (typeof value !== 'object') {
-    throw error('expected procedure');
+    throw error('expected procedure', 'calculator-type');
   }
   return value;
 };
 
 const int = (value: number): number => {
   if (!Number.isFinite(value)) {
-    throw error('non-finite integer');
+    throw error('non-finite integer', 'calculator-undefined-result');
   }
   return Math.trunc(value);
 };
@@ -212,7 +214,7 @@ const logic = (operator: string, left: Value, right: Value): Value => {
     return left !== right;
   }
   if (typeof left !== 'number' || typeof right !== 'number') {
-    throw error('invalid boolean operands');
+    throw error('invalid boolean operands', 'calculator-type');
   }
   let a = unsigned32(left);
   let b = unsigned32(right);
@@ -256,7 +258,7 @@ const stackOperation = (operator: string, stack: Array<Value>): boolean => {
   if (operator === 'copy') {
     const count = int(number(stack));
     if (count < 0 || count > stack.length) {
-      throw error('invalid copy count');
+      throw error('invalid copy count', count < 0 ? 'calculator-range' : 'calculator-stack-underflow');
     }
     if (count > 0) {
       stack.push(...stack.slice(-count));
@@ -266,7 +268,7 @@ const stackOperation = (operator: string, stack: Array<Value>): boolean => {
   if (operator === 'index') {
     const index = int(number(stack));
     if (index < 0 || index >= stack.length) {
-      throw error('invalid index');
+      throw error('invalid index', index < 0 ? 'calculator-range' : 'calculator-stack-underflow');
     }
     stack.push(stack[stack.length - index - 1] ?? 0);
     return true;
@@ -275,7 +277,7 @@ const stackOperation = (operator: string, stack: Array<Value>): boolean => {
     const shift = int(number(stack));
     const count = int(number(stack));
     if (count < 0 || count > stack.length) {
-      throw error('invalid roll count');
+      throw error('invalid roll count', count < 0 ? 'calculator-range' : 'calculator-stack-underflow');
     }
     if (count > 0) {
       const items = stack.splice(-count);
@@ -310,7 +312,7 @@ const logicalOperation = (operator: string, stack: Array<Value>): boolean => {
     } else if (typeof value === 'number') {
       stack.push(-int(value) - 1);
     } else {
-      throw error('invalid not operand');
+      throw error('invalid not operand', 'calculator-type');
     }
     return true;
   }
@@ -336,8 +338,9 @@ const logicalOperation = (operator: string, stack: Array<Value>): boolean => {
 const arithmeticOperation = (operator: string, stack: Array<Value>): boolean => {
   if (['abs', 'ceiling', 'cvi', 'cvr', 'floor', 'neg', 'round', 'sqrt', 'sin', 'cos', 'ln', 'log', 'truncate'].includes(operator)) {
     const result = unary(operator, number(stack));
+    // PostScript Language Reference, third edition: sqrt, ln and log raise rangecheck, the only unary operators here whose result can be non-finite.
     if (result === undefined || !Number.isFinite(result)) {
-      throw error('invalid arithmetic result');
+      throw error('invalid arithmetic result', 'calculator-range');
     }
     stack.push(result);
     return true;
@@ -352,8 +355,9 @@ const arithmeticOperation = (operator: string, stack: Array<Value>): boolean => 
   if (['add', 'sub', 'mul', 'div', 'idiv', 'mod', 'exp', 'atan', 'lt', 'le', 'gt', 'ge'].includes(operator)) {
     const right = number(stack);
     const result = binary(operator, number(stack), right);
+    // PostScript Language Reference, third edition: add, sub, mul, div, idiv, mod, exp and atan raise undefinedresult.
     if (result === undefined || (typeof result === 'number' && !Number.isFinite(result))) {
-      throw error('invalid arithmetic result');
+      throw error('invalid arithmetic result', 'calculator-undefined-result');
     }
     stack.push(result);
     return true;
@@ -380,7 +384,8 @@ const execute = (tokens: ReadonlyArray<Token>, stack: Array<Value>): void => {
         !logicalOperation(token, stack) &&
         !arithmeticOperation(token, stack)
       ) {
-        throw error(`unknown operator ${token}`);
+        // ISO 32000-1:2008, 7.10.5.1: the language has no names, so a word that is not an operator is a syntax error.
+        throw error(`unknown operator ${token}`, 'calculator-syntax');
       }
       if (stack.length > 100) {
         throw new ResourceLimitError('calculator stack exceeds 100 values');
@@ -395,16 +400,17 @@ export const createCalculatorFunction = (data: Uint8Array, inputs: number, outpu
   const tokens = lex(data);
   return values => {
     if (values.length !== inputs) {
-      throw error('input dimension mismatch');
+      throw error('input dimension mismatch', 'calculator-dimension');
     }
     const stack: Array<Value> = [...values];
     execute(tokens, stack);
-    if (stack.length !== outputs || stack.some(value => typeof value !== 'number')) {
-      throw error('output dimension mismatch');
+    // ISO 32000-1:2008, 7.10.5.1: the values left on the stack are the outputs, as many as Range gives and all numbers.
+    if (stack.length !== outputs) {
+      throw error('output dimension mismatch', 'calculator-dimension');
     }
     return stack.map(value => {
       if (typeof value !== 'number') {
-        throw error('non-number output');
+        throw error('non-number output', 'calculator-type');
       }
       return value;
     });
