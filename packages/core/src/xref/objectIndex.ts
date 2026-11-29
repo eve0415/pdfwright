@@ -2,7 +2,6 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
-import { ParseError } from '../error/parseError.ts';
 import { Lexer } from '../parse/lexer.ts';
 
 import { MAX_GENERATION } from './xrefSection.ts';
@@ -37,6 +36,8 @@ export class ObjectIndex {
   private readonly types: Uint8Array;
   private readonly locations: Float64Array;
   private readonly generations: Uint32Array;
+  /** Object-stream indexes above MAX_GENERATION by slot, which `generations` cannot hold; created only when one occurs. */
+  private largeIndexes: Map<number, number> | undefined;
 
   private constructor(size: number, numbers: Uint32Array | undefined, count: number) {
     this.size = size;
@@ -91,17 +92,16 @@ export class ObjectIndex {
     if (this.types[slot] !== ABSENT) {
       return;
     }
-    // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed", so only the entry that wins is held; Table 18 bounds no index within an object stream, and a slot holds at most MAX_GENERATION.
-    if (entry.type === 'compressed' && entry.generation > MAX_GENERATION) {
-      throw new ParseError(
-        `object ${String(entry.objectNumber)} is at index ${String(entry.generation)} of object stream ${String(entry.location)}, above ${String(MAX_GENERATION)}`,
-        0,
-      );
-    }
     const type = TYPES[entry.type];
     this.types[slot] = type;
     this.locations[slot] = type === IN_FILE ? entry.location + shift : entry.location;
-    this.generations[slot] = entry.generation;
+    // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed", so only the entry that wins is held; Table 18 bounds no index within an object stream, so one above MAX_GENERATION is kept exactly and reading the member refuses an index no member has.
+    if (entry.type === 'compressed' && entry.generation > MAX_GENERATION) {
+      this.largeIndexes ??= new Map();
+      this.largeIndexes.set(slot, entry.generation);
+    } else {
+      this.generations[slot] = entry.generation;
+    }
   }
 
   private slot(objectNumber: number): number {
@@ -138,7 +138,7 @@ export class ObjectIndex {
     return {
       type: type === FREE || type === IN_FILE || type === COMPRESSED ? type : ABSENT,
       location: this.locations[slot] ?? 0,
-      generation: this.generations[slot] ?? 0,
+      generation: this.largeIndexes?.get(slot) ?? this.generations[slot] ?? 0,
     };
   }
 

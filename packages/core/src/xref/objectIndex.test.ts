@@ -4,7 +4,6 @@ import type { XrefEntry, XrefSection } from './xrefSection.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { ParseError } from '../error/parseError.ts';
 import { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
@@ -155,29 +154,21 @@ describe('object index', () => {
     expect([sparse.dense, views(sparse), sparse.get(5000)]).toStrictEqual([false, expected, { type: IN_FILE, location: 44, generation: 0 }]);
   });
 
-  // ISO 32000-1:2008, 7.5.6: only the most recent copy is accessed, so an index slot, which holds at most 2^32 - 1, refuses an object-stream index beyond it only on the entry that wins.
+  // ISO 32000-1:2008, 7.5.6: only the most recent copy is accessed; Table 18 bounds no index within an object stream, so the winning entry keeps its index exactly, beyond the 2^32 - 1 a generation slot holds, and reading the member decides whether it exists.
   it.each([
     ['dense', 10],
     ['sparse', 50_000],
-  ])('keeps an object-stream index of 2^32 - 1, refuses 2^32 on the winning entry and ignores it on a replaced one, %s', (_, high) => {
+  ])('keeps object-stream indexes of 2^32 - 1 and 2^32 exactly and ignores one on a replaced entry, %s', (_, high) => {
     const others = section([entry(high, 'file', [60, 0])]);
-    const highest = ObjectIndex.fromSections([section([entry(2, 'compressed', [9, 4_294_967_295])]), others]);
+    const highest = ObjectIndex.fromSections([section([entry(2, 'compressed', [9, 4_294_967_295]), entry(3, 'compressed', [9, 4_294_967_296])]), others]);
     const replaced = ObjectIndex.fromSections([section([entry(2, 'file', [30, 0])]), section([entry(2, 'compressed', [9, 4_294_967_296])]), others]);
-    expect([highest.dense, highest.get(2), replaced.get(2)]).toStrictEqual([
+    expect([highest.dense, highest.get(2), highest.get(3), highest.get(high), replaced.get(2)]).toStrictEqual([
       high === 10,
       { type: COMPRESSED, location: 9, generation: 4_294_967_295 },
+      { type: COMPRESSED, location: 9, generation: 4_294_967_296 },
+      { type: IN_FILE, location: 60, generation: 0 },
       { type: IN_FILE, location: 30, generation: 0 },
     ]);
-    // One call, so that the class and the offset are read from the same error; the refusal has no place in the file, so it reports offset 0.
-    const refusal = ((): { readonly offset: number } | string => {
-      try {
-        ObjectIndex.fromSections([section([entry(2, 'compressed', [9, 4_294_967_296])]), others]);
-      } catch (error: unknown) {
-        return error instanceof ParseError ? { offset: error.offset } : String(error);
-      }
-      return 'no error';
-    })();
-    expect(refusal).toStrictEqual({ offset: 0 });
   });
 
   it('switches to sparse numbering above four slots per entry plus 1,024', () => {
