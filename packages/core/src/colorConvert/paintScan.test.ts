@@ -1050,7 +1050,32 @@ const thirdPagePatternPdf = (): LoadedDocument =>
     ],
   );
 
+/** Two pages with resource dictionaries of their own that show glyph 6 of font 5, which has no Resources, the first after an ri operator; the glyph paints form 8, which has no Resources either, selects the overprint state GS, paints black and paints `image` as Im. */
+const glyphImageFormPdf = (image: string) => (): LoadedDocument =>
+  pdf(
+    ['/Perceptual ri ', ''].map(state => ({
+      page: '/Resources<</Font<</F 5 0 R>>/XObject<</Fm 8 0 R/Im 30 0 R>>/ExtGState<</GS 15 0 R>>>>',
+      content: `${state}BT /F 12 Tf (A) Tj ET`,
+    })),
+    [
+      { number: 5, body: type3('/A 6 0 R') },
+      { number: 6, body: streamBody('', '1000 0 d0 /Fm Do') },
+      { number: 8, body: streamBody(FORM, '/GS gs 0 0 0 rg 0 0 1 1 re f /Im Do') },
+      { number: 15, body: OVERPRINT },
+      { number: 30, body: image },
+    ],
+  );
+
 describe('content that only a carrier paints', () => {
+  // The glyph cannot name a copy of the form, which takes Resources from the page that paints it; the black it paints converts alike under both intents, and so does a CMYK image, whose samples are kept, while an RGB image converts with the intent at its Do.
+  it('converts once a form without Resources that a glyph paints under two intents when the image it paints keeps its samples, and refuses it when the image converts', () => {
+    const document = glyphImageFormPdf(CMYK_IMAGE)();
+    expect(convertToCmyk(document, FULL).forms).toStrictEqual({ forms: 1, clones: 0 });
+    const run = attempt(glyphImageFormPdf(RGB_IMAGE));
+    expect(run.convert).toThrow(expect.objectContaining(SHARED));
+    expect(run.unchanged()).toBe(true);
+  });
+
   // ISO 32000-1:2008, 8.6.5.8: the rendering intent applies to colours converted from a source space, which an image in DeviceCMYK, the output space, does not need, and an image mask paints with the fill colour rather than colours of its own (8.9.6.2).
   it.each(
     IMAGE_SITES.flatMap(({ site, content }) => [
