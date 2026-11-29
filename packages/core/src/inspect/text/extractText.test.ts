@@ -10,7 +10,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
-import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
@@ -44,6 +44,31 @@ const extract = (page: TestPage, objects: ReadonlyArray<TestObject> = [], option
 
 const glyphs = (content: string, objects: ReadonlyArray<TestObject> = [], resources = FONT_RESOURCES): ReadonlyArray<PageGlyph> =>
   extract({ content, resources }, objects).glyphs;
+
+// A catalog whose Version lies in an object stream of two members, which a maxObjectStreamMembers of 1 refuses to read.
+const versionInObjectStream = (content: string): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'stream',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Version 7 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R/Resources<<${FONT_RESOURCES}>>>>` },
+        { number: 4, body: streamBody('', content) },
+        ...FONTS,
+      ],
+      objectStreams: [
+        {
+          number: 20,
+          members: [
+            { number: 7, body: '/2.0' },
+            { number: 8, body: 'null' },
+          ],
+        },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
 
 const round = (values: ReadonlyArray<number>): Array<number> => values.map(value => Math.round(value * 1e6) / 1e6 + 0);
 
@@ -586,6 +611,34 @@ describe('text extraction', () => {
       const content = 'BT /F1 10 Tf /Span <</ActualText <EFBBBF1B6A611BE5B1B1>/Lang (en)>> BDC (A) Tj EMC ET';
       const text = extractText(loadDocument(textPdfBytes({ pages: [{ content, resources: FONT_RESOURCES }], objects: FONTS, catalog })), 0);
       expect(text.actualText).toStrictEqual([expected]);
+    });
+
+    // Only a string marked as UTF-8 reads differently by version (ISO 32000-1:2008, 7.9.2.2), so other text does not need the catalog Version.
+    it.each([
+      ['no ActualText', 'BT /F1 10 Tf (AB) Tj ET', ['A', 'B'], []],
+      [
+        'an ActualText in PDFDocEncoding',
+        'BT /F1 10 Tf /Span <</ActualText (xy)>> BDC (A) Tj EMC ET',
+        ['A'],
+        [{ text: 'xy', language: undefined, glyphs: [0] }],
+      ],
+      [
+        'an ActualText in UTF-16BE',
+        'BT /F1 10 Tf /Span <</ActualText <FEFF5C71>>> BDC (A) Tj EMC ET',
+        ['A'],
+        [{ text: '山', language: undefined, glyphs: [0] }],
+      ],
+    ])('reads a page with %s whose catalog Version lies beyond maxObjectStreamMembers', (_, content, shown, actualText) => {
+      const text = extractText(loadDocument(versionInObjectStream(content), { maxObjectStreamMembers: 1 }), 0);
+      expect([text.glyphs.map(glyph => glyph.text), text.actualText]).toStrictEqual([shown, actualText]);
+    });
+
+    it('reads a UTF-8 ActualText by a catalog Version at maxObjectStreamMembers and refuses one past it', () => {
+      const bytes = versionInObjectStream('BT /F1 10 Tf /Span <</ActualText <EFBBBFE5B1B1>>> BDC (A) Tj EMC ET');
+      expect(extractText(loadDocument(bytes, { maxObjectStreamMembers: 2 }), 0).actualText).toStrictEqual([{ text: '山', language: undefined, glyphs: [0] }]);
+      const past = () => extractText(loadDocument(bytes, { maxObjectStreamMembers: 1 }), 0);
+      expect(past).toThrow(ResourceLimitError);
+      expect(past).toThrow(/maxObjectStreamMembers/u);
     });
 
     // ISO 32000-1:2008, 7.9.2.2: an escape holds a 2-byte ISO 639 code, which is letters, so other code units are text; an odd final byte is not a code unit.
