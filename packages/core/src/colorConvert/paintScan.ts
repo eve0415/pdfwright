@@ -772,7 +772,7 @@ class PaintScan {
 
   /**
    * The glyph names of a Type 3 font by character code, read once per font.
-   * ISO 32000-1:2008, 9.6.6.1: they come from the Differences array of the font's encoding dictionary, which fonts can share, so walking an array that another font walked costs a step per item.
+   * ISO 32000-1:2008, 9.6.6.1: they come from the Differences array of the font's encoding dictionary, which fonts can share, so walking an array that another font walked costs a step for each item and for each byte of the names it holds.
    */
   private namesOf(font: ShownFont, entries: PdfDictionaryEntries): EncodingTable {
     const known = this.glyphNames.get(font.uid);
@@ -781,9 +781,13 @@ class PaintScan {
     }
     const encoding = this.lookUp(entries.get(ENCODING));
     const differences = encoding?.kind === 'dictionary' ? this.lookUp(encoding.entries.get(DIFFERENCES)) : undefined;
+    const items = (differences?.kind === 'array' ? differences.items : []).map(item => {
+      const found = this.lookUp(item);
+      return found?.kind === 'integer' || found?.kind === 'name' ? found : NULL;
+    });
     if (differences?.kind === 'array') {
       if (this.walked.has(differences)) {
-        this.budget.charge(differences.items.length);
+        this.budget.charge(items.reduce((steps, item) => steps + 1 + (item.kind === 'name' ? item.bytes.length : 0), 0));
       }
       this.walked.add(differences);
     }
@@ -796,15 +800,7 @@ class PaintScan {
         shown.set(BASE_ENCODING, base);
       }
       if (differences?.kind === 'array') {
-        shown.set(
-          DIFFERENCES,
-          pdfArray(
-            differences.items.map(item => {
-              const found = this.lookUp(item);
-              return found?.kind === 'integer' || found?.kind === 'name' ? found : NULL;
-            }),
-          ),
-        );
+        shown.set(DIFFERENCES, pdfArray(items));
       }
       read = pdfDictionary(shown);
     }

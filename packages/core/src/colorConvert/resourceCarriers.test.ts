@@ -1956,8 +1956,11 @@ describe('objects that shading scans of a shown Type 3 glyph read', () => {
 });
 
 const DIFFERENCES_ITEMS = 100;
+const DIFFERENCES_NAMES = ['A', ...Array.from({ length: DIFFERENCES_ITEMS - 2 }, (_, index) => `n${String(index)}`)];
 /** A Differences array of DIFFERENCES_ITEMS items that names glyph A for code 65. */
-const DIFFERENCES = `[65/A${Array.from({ length: DIFFERENCES_ITEMS - 2 }, (_, index) => `/n${String(index)}`).join('')}]`;
+const DIFFERENCES = `[65${DIFFERENCES_NAMES.map(name => `/${name}`).join('')}]`;
+/** The steps of walking DIFFERENCES again: one for each item and one for each byte of the names it holds. */
+const DIFFERENCES_STEPS = DIFFERENCES_ITEMS + DIFFERENCES_NAMES.reduce((bytes, name) => bytes + name.length, 0);
 const SHAPE_GLYPH = { number: 6, body: streamBody('', '1000 0 0 0 500 500 d1') };
 
 /** A Type 3 font without Resources whose code 65 shows glyph 6 through `encoding`. */
@@ -1975,14 +1978,14 @@ const sharedDifferences = [
     page: `/Resources<<${CMYK_SHADING}${THREE_FONTS}>>`,
     content: THREE_SHOWN,
     objects: [SHAPE_GLYPH, { number: 7, body: `<</Type/Encoding/Differences${DIFFERENCES}>>` }, ...threeFonts('7 0 R')],
-    steps: 2 * DIFFERENCES_ITEMS,
+    steps: 2 * DIFFERENCES_STEPS,
   },
   {
     shape: 'three fonts with direct Encodings share one indirect Differences array',
     page: `/Resources<<${CMYK_SHADING}${THREE_FONTS}>>`,
     content: THREE_SHOWN,
     objects: [SHAPE_GLYPH, { number: 8, body: DIFFERENCES }, ...threeFonts('<</Type/Encoding/Differences 8 0 R>>')],
-    steps: 2 * DIFFERENCES_ITEMS,
+    steps: 2 * DIFFERENCES_STEPS,
   },
   {
     // A font stored directly in a direct Font category is known by the holder whose resources hold it, so the second holder walks the same array again.
@@ -1995,7 +1998,7 @@ const sharedDifferences = [
       { number: 9, body: streamBody(`${FORM}/Resources 7 0 R`, 'BT /F 1 Tf (A) Tj ET') },
       { number: 10, body: streamBody(`${FORM}/Resources 7 0 R`, 'BT /F 1 Tf (A) Tj ET') },
     ],
-    steps: DIFFERENCES_ITEMS,
+    steps: DIFFERENCES_STEPS,
   },
 ] as const;
 
