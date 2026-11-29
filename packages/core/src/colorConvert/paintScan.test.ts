@@ -2100,6 +2100,31 @@ const eachPageFormPdf = (carrier: 'pattern' | 'appearance', paint: string, secon
   );
 };
 
+/** What `defaultsThroughForm` paints: the page resources that name it, the operator that paints it and its object. */
+const THROUGH_FORM = {
+  shading: { resources: '/XObject<</Z 8 0 R>>/Shading<</E 34 0 R>>', paint: '/E sh', object: { number: 34, body: SHADING } },
+  image: { resources: '/XObject<</Z 8 0 R/Im 40 0 R>>', paint: '/Im Do', object: { number: 40, body: RGB_IMAGE } },
+} as const;
+
+/** Two pages, of which only the second holds a DefaultRGB, whose content paints pattern 10, which has no Resources, selects the overprint state GS1, fills in CS1 and paints form 8, or with `carrier` false paints `painted` itself; form 8 has no Resources and paints `painted`, the only thing in DeviceRGB that either page names. */
+const defaultsThroughForm = (painted: keyof typeof THROUGH_FORM, carrier: boolean): LoadedDocument => {
+  const { resources, paint, object } = THROUGH_FORM[painted];
+  return pdf(
+    [0, 1].map(index => ({
+      page: `/Resources<</ColorSpace<</CS1 30 0 R${index === 1 ? '/DefaultRGB 31 0 R' : ''}>>/Pattern<</P 10 0 R>>${resources}/ExtGState<</GS1 17 0 R>>>>`,
+      content: carrier ? '/Pattern cs /P scn 0 0 100 100 re f' : paint,
+    })),
+    [
+      { number: 10, body: streamBody(PATTERN, '/GS1 gs /CS1 cs 0.9 0.1 0.1 sc 0 0 10 10 re f /Z Do') },
+      { number: 8, body: streamBody(FORM, paint) },
+      object,
+      { number: 17, body: OVERPRINT },
+      { number: 30, body: CALRGB },
+      { number: 31, body: LINEAR_CALRGB },
+    ],
+  );
+};
+
 describe('content without Resources of its own that pages with resource dictionaries of their own paint', () => {
   // An image converts from its own content and the intent at the Do that paints it, a font other than a Type 3 font paints from its content alone, and equal forms, shadings and patterns that convert alike where they are painted paint alike, so Resources written from the first page's dictionary serve the second; a Type 3 font's glyphs are converted as the objects they are.
   it.each(EQUAL_ENTRIES.filter(entry => entry.content).flatMap(entry => SHARING_CARRIERS.map(carrier => ({ ...entry, ...carrier }))))(
@@ -2209,38 +2234,35 @@ describe('content without Resources of its own that pages with resource dictiona
     },
   );
 
-  // ISO 32000-1:2008, 7.8.3 and 8.6.5.6: form 8 looks E up in each page's resources, where one DeviceRGB shading or image object takes a different DefaultRGB on each page, which the pass that converts it refuses as when the pages paint it themselves.
-  it.each([
-    { painted: 'a DeviceRGB shading', paint: '/E sh' },
-    { painted: 'a DeviceRGB image', paint: '/Im Do' },
-  ])(
-    'refuses a pattern without Resources that paints a form without Resources painting $painted on pages whose DefaultRGB differs as it refuses the pages painting it',
-    ({ paint }) => {
-      const runs = [true, false].map(carrier =>
-        attempt(() =>
-          pdf(
-            [0, 1].map(index => ({
-              page: `/Resources<</ColorSpace<</CS1 30 0 R${index === 1 ? '/DefaultRGB 31 0 R' : ''}>>/Pattern<</P 10 0 R>>/XObject<</Z 8 0 R/Im 40 0 R>>/Shading<</E 34 0 R>>/ExtGState<</GS1 17 0 R>>>>`,
-              content: carrier ? '/Pattern cs /P scn 0 0 100 100 re f' : paint,
-            })),
-            [
-              { number: 10, body: streamBody(PATTERN, '/GS1 gs /CS1 cs 0.9 0.1 0.1 sc 0 0 10 10 re f /Z Do') },
-              { number: 8, body: streamBody(FORM, paint) },
-              { number: 34, body: SHADING },
-              { number: 40, body: RGB_IMAGE },
-              { number: 17, body: OVERPRINT },
-              { number: 30, body: CALRGB },
-              { number: 31, body: LINEAR_CALRGB },
-            ],
-          ),
-        ),
-      );
-      for (const run of runs) {
-        expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
-        expect(run.unchanged()).toBe(true);
-      }
-    },
-  );
+  // ISO 32000-1:2008, 7.8.3 and 8.6.5.6: form 8 looks E up in each page's resources, where one DeviceRGB shading takes a different DefaultRGB on each page; the shading pass converts the one object once, so the carrier converts as the pages painting E themselves do.
+  it('converts a pattern without Resources that paints a form without Resources painting a DeviceRGB shading on pages whose DefaultRGB differs as the pages painting the shading convert it', () => {
+    const written = (carrier: boolean): ReadonlyArray<unknown> => {
+      const document = defaultsThroughForm('shading', carrier);
+      convertToCmyk(document, FULL);
+      return [
+        resolvedValue(document, document.get(pdfReference(34, 0))),
+        ...[20, 22].map(page => entriesOf(at(document, page, ['Resources', 'Shading']))?.get(pdfName('E').bytes)),
+      ];
+    };
+    const document = defaultsThroughForm('shading', true);
+    convertToCmyk(document, FULL);
+    expect(written(true)).toStrictEqual(written(false));
+    expect([
+      at(document, 34, ['ColorSpace']),
+      ...[20, 22].map(page => entriesOf(at(document, page, ['Resources', 'Shading']))?.get(pdfName('E').bytes)),
+      objectText(document, 8),
+      at(document, 8, ['Resources']),
+    ]).toStrictEqual([pdfName('DeviceCMYK'), pdfReference(34, 0), pdfReference(34, 0), '/E sh', undefined]);
+  });
+
+  // ISO 32000-1:2008, 7.8.3 and 8.6.5.6: the image pass refuses one DeviceRGB image object that pages name under different DefaultRGB spaces, so the plan leaves the form without Resources that paints it from a carrier to that pass rather than refusing the carrier.
+  it('leaves a DeviceRGB image that a pattern without Resources paints through a form without Resources on pages whose DefaultRGB differs to the image pass, which refuses it as it does when the pages paint it', () => {
+    for (const carrier of [true, false]) {
+      const run = attempt(() => defaultsThroughForm('image', carrier));
+      expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+      expect(run.unchanged()).toBe(true);
+    }
+  });
 
   it.each([
     { painted: 'a form without Resources that sets an RGB colour', paint: '/Z Do' },
