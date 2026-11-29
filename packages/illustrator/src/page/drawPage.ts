@@ -7,7 +7,6 @@ import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, P
 import { DEFAULT_FRACTION_DIGITS, UnsupportedFeatureError, add, cmyk, formatLength, formatNumber, negate, pt, rect } from '@pdfwright/core';
 
 import { artBounds } from '../geometry/bounds.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
@@ -21,7 +20,6 @@ interface PageResources {
 }
 
 const length = (value: Coordinate) => (typeof value === 'number' ? pt(value) : value);
-const number = coordinateNumber;
 
 const bleedSides = (artboard: Artboard) => {
   const bleed = artboard.bleed ?? 0;
@@ -42,6 +40,27 @@ const pageNumbers = (fractionDigits: number): WrittenNumbers => ({
     height: written(bounds.height, fractionDigits),
   }),
 });
+
+// The most fractional digits a page writes a number with.
+const FINEST_FRACTION_DIGITS = 10;
+
+// Rounds an edge down or up to a whole number of units at the page's precision.
+// The edge is first taken at the finest precision, which absorbs the binary rounding of the sums behind it, so an edge the written numbers reach exactly stays where it is.
+const outward = (value: number, fractionDigits: number, toward: 'down' | 'up'): number => {
+  const { numerator, denominator } = pt(Number(formatNumber(value, FINEST_FRACTION_DIGITS)));
+  const scale = 10n ** BigInt(fractionDigits);
+  const scaled = numerator * scale;
+  // Dividing bigints truncates toward zero.
+  let units = scaled / denominator;
+  if (scaled % denominator !== 0n) {
+    if (toward === 'down' && scaled < 0n) {
+      units -= 1n;
+    } else if (toward === 'up' && scaled > 0n) {
+      units += 1n;
+    }
+  }
+  return Number(units) / Number(scale);
+};
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -199,10 +218,11 @@ export const drawPage = (
   // ISO 32000-1:2008, 14.11.2.1 expresses the ArtBox "in default user space units", so the art is moved by the bleed translation as the content stream's cm operator writes it.
   const shiftX = written(left, fractionDigits);
   const shiftY = written(bottom, fractionDigits);
-  const x0 = Math.max(0, shiftX + art.minX);
-  const y0 = Math.max(0, shiftY + art.minY);
-  const x1 = Math.min(number(mediaWidth), shiftX + art.maxX);
-  const y1 = Math.min(number(mediaHeight), shiftY + art.maxY);
+  // The edges are rounded away from the art and then limited to the media box as written, so the box written holds the bounds of the art the page draws within it.
+  const x0 = Math.max(0, outward(shiftX + art.minX, fractionDigits, 'down'));
+  const y0 = Math.max(0, outward(shiftY + art.minY, fractionDigits, 'down'));
+  const x1 = Math.min(written(mediaWidth, fractionDigits), outward(shiftX + art.maxX, fractionDigits, 'up'));
+  const y1 = Math.min(written(mediaHeight, fractionDigits), outward(shiftY + art.maxY, fractionDigits, 'up'));
   const options: PageOptions = {
     mediaBox,
     cropBox: mediaBox,
