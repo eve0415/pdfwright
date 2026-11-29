@@ -24,9 +24,9 @@ import { registeredPrintingConditions } from './printingConditions.ts';
 export interface OutputIntentOptions {
   /** Output-class CMYK ICC profile embedded in the intent. */
   readonly outputProfile: Uint8Array;
-  /** Identifier of the intended printing condition, looked up in the registry as it reads once its language escapes are removed, where one that then reads as empty is refused. */
+  /** Identifier of the intended printing condition. */
   readonly outputConditionIdentifier: string;
-  /** Description required for an unregistered condition, where one that reads as empty once its language escapes are removed is refused as an absent one is. */
+  /** Description required for an unregistered condition, where one that reads back as empty is refused as an absent one is. */
   readonly info?: string;
   /** Human-readable condition, defaulting from the registry when known. */
   readonly outputCondition?: string;
@@ -161,12 +161,11 @@ interface Prepared {
   readonly internals: DocumentInternals;
   readonly root: PdfReference;
   readonly catalog: PdfDictionaryEntries;
-  readonly identifier: string;
   readonly condition: PrintingCondition | undefined;
   readonly existing: ReadonlyArray<ExistingIntent>;
 }
 
-// A language escape marks the language of the text after it (ISO 32000-1:2008, 7.9.2.2), and readTextString drops it, so the identifier is looked up, and Info measured, as each reads back once written.
+// A language escape marks the language of the text after it (ISO 32000-1:2008, 7.9.2.2), and readTextString drops it, so text is compared as it reads back once written, as checkPdfX4 reads it.
 const writtenText = (value: string): string => {
   const written = pdfTextString(value);
   return written.kind === 'string' ? readTextString(written.bytes).text : value;
@@ -181,10 +180,12 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   if (destination.header.profileClass !== 'output' || destination.header.colorSpace !== 'CMYK') {
     throw new ValidationError('the output intent needs an output-class CMYK ICC profile', 'color-space');
   }
-  const identifier = writtenText(options.outputConditionIdentifier);
-  const condition = registeredPrintingConditions.find(entry => entry.identifier === identifier);
-  // ISO 32000-1:2008, 14.11.5, Table 365: Info is required for a condition that is not a recognized standard, and "shall be used for further human-readable identification", so an empty one is refused as an absent one is.
-  if (identifier.length === 0 || (condition === undefined && (options.info === undefined || writtenText(options.info).length === 0))) {
+  const condition = registeredPrintingConditions.find(entry => entry.identifier === options.outputConditionIdentifier);
+  // ISO 32000-1:2008, 14.11.5, Table 365: Info is required for a condition that is not a recognized standard, where it "shall be used for further human-readable identification", so one that reads back as empty is refused for an identifier that reads back as unregistered.
+  const readBack = writtenText(options.outputConditionIdentifier);
+  const empty =
+    options.info !== undefined && writtenText(options.info).length === 0 && !registeredPrintingConditions.some(entry => entry.identifier === readBack);
+  if (options.outputConditionIdentifier.length === 0 || (condition === undefined && options.info === undefined) || empty) {
     throw new ValidationError('an unregistered output condition needs an identifier and Info', 'output-intent-conflict');
   }
   const root = internals.structure.trailer.get(key('Root'));
@@ -199,12 +200,11 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
     throw new ValidationError('PDF extensions prevent PDF/X-4 version lowering', 'pdf-extensions');
   }
   const existing = readExisting({ internals, catalog: catalog.entries, destination, replacement: options.existing === 'replace' });
-  return { internals, root, catalog: catalog.entries, identifier, condition, existing };
+  return { internals, root, catalog: catalog.entries, condition, existing };
 };
 
 interface NewEntriesInput {
   readonly options: OutputIntentOptions;
-  readonly identifier: string;
   readonly condition: PrintingCondition | undefined;
   readonly sameGts: ExistingIntent | undefined;
   readonly profile: PdfReference;
@@ -212,10 +212,10 @@ interface NewEntriesInput {
 
 const describing = ['Info', 'OutputCondition', 'RegistryName'];
 
-const newEntries = ({ options, identifier, condition, sameGts, profile }: NewEntriesInput): PdfDictionaryEntries => {
+const newEntries = ({ options, condition, sameGts, profile }: NewEntriesInput): PdfDictionaryEntries => {
   const entries = new Entries(sameGts === undefined ? [] : [...sameGts.entries.entries()]);
-  // ISO 32000-1:2008, Table 365: Info, OutputCondition and RegistryName describe the condition OutputConditionIdentifier names, so they are kept only while it reads the same.
-  const kept = sameGts !== undefined && sameGts.identifier === identifier;
+  // ISO 32000-1:2008, Table 365: Info, OutputCondition and RegistryName describe the condition OutputConditionIdentifier names, so they are kept only while it is unchanged.
+  const kept = sameGts !== undefined && sameGts.identifier === options.outputConditionIdentifier;
   if (!kept) {
     for (const name of describing) {
       entries.delete(key(name));
@@ -246,12 +246,12 @@ interface PlaceInput {
 }
 
 const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): boolean => {
-  const { catalog, root, existing, internals, identifier, condition } = prepared;
+  const { catalog, root, existing, internals, condition } = prepared;
   const unparsed = unparsedBehind(
     internals,
     existing.filter(intent => !intent.matches),
   );
-  const entries = newEntries({ options, identifier, condition, sameGts, profile });
+  const entries = newEntries({ options, condition, sameGts, profile });
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
   if (intentReference !== undefined) {
