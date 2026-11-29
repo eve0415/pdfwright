@@ -114,8 +114,16 @@ const streamText = (document: LoadedDocument, value: PdfObject | undefined): str
 
 const objectText = (document: LoadedDocument, number: number): string => streamText(document, document.get(pdfReference(number, 0)));
 
+/** A value as `resolvedValue` gives it. */
+type ResolvedValue =
+  | Exclude<PdfObject, { kind: 'reference' | 'array' | 'dictionary' | 'stream' }>
+  | ReadonlyArray<ResolvedValue>
+  | ReadonlyArray<readonly [string, ResolvedValue]>
+  | { readonly dictionary: ResolvedValue; readonly data: string }
+  | undefined;
+
 /** `value` with every reference replaced by what it names and every stream by its dictionary and decoded data, so that equal content in different objects compares equal. */
-const resolvedValue = (document: LoadedDocument, value: PdfObject | undefined): unknown => {
+const resolvedValue = (document: LoadedDocument, value: PdfObject | undefined): ResolvedValue => {
   if (value?.kind === 'reference') {
     return resolvedValue(document, document.get(value));
   }
@@ -123,7 +131,7 @@ const resolvedValue = (document: LoadedDocument, value: PdfObject | undefined): 
     return value.items.map(item => resolvedValue(document, item));
   }
   if (value?.kind === 'dictionary') {
-    return [...value.entries.entries()].map(([key, item]) => [latin1Text(key), resolvedValue(document, item)]);
+    return [...value.entries.entries()].map(([key, item]) => [latin1Text(key), resolvedValue(document, item)] as const);
   }
   return value?.kind === 'stream'
     ? { dictionary: resolvedValue(document, { kind: 'dictionary', entries: value.dictionary }), data: streamText(document, value) }
@@ -414,6 +422,24 @@ const twoIntentPattern = (paint: string) => (): LoadedDocument =>
     ],
   );
 
+/** A page that paints pattern 10, which has no Resources and paints red after `state` and then the page's direct shading Sh1 after an ri operator. */
+const pageShadingPatternPdf = (state: string) => (): LoadedDocument =>
+  pdf(
+    [{ page: `/Resources<</Pattern<</P 10 0 R>>/Shading<</Sh1 ${SHADING}>>/ExtGState<</GS ${OVERPRINT}>>>>`, content: '/Pattern cs /P scn 0 0 5 5 re f' }],
+    [{ number: 10, body: streamBody(PATTERN, `${state}${RED} /Perceptual ri /Sh1 sh`) }],
+  );
+
+/** The sample of the Sh1 that pattern 10's Resources hold, or the page's when it has none. */
+const ownOrPageShadingSample = (document: LoadedDocument): ReadonlyArray<number> =>
+  functionValue(document, at(document, 10, ['Resources', 'Shading', 'Sh1']) ?? at(document, 20, ['Resources', 'Shading', 'Sh1']));
+
+/** A page that paints pattern 10, which has no Resources and selects the page's overprint state GS before painting red. */
+const overprintPatternPdf = (): LoadedDocument =>
+  pdf(
+    [{ page: `/Resources<</Pattern<</P 10 0 R>>/ExtGState<</GS ${OVERPRINT}>>>>`, content: '/Pattern cs /P scn 0 0 5 5 re f' }],
+    [{ number: 10, body: streamBody(PATTERN, `/GS gs ${RED}`) }],
+  );
+
 /** A colour space that the Indexed or the spot pass converts in the resources that hold it, with the position of the space it converts in its array. */
 const SCOPE_SPACES = [
   { kind: 'an Indexed space over DeviceRGB', space: '[/Indexed/DeviceRGB 0 <ff0000>]', base: 1 },
@@ -599,26 +625,14 @@ describe('coloured tiling patterns', () => {
     { adds: 'adds nothing', state: '' },
     { adds: 'adds overprint states', state: '/GS gs ' },
   ])('samples the page shading that a pattern without Resources paints after an ri operator with that intent when its conversion $adds', ({ state }) => {
-    const build = (): LoadedDocument =>
-      pdf(
-        [{ page: `/Resources<</Pattern<</P 10 0 R>>/Shading<</Sh1 ${SHADING}>>/ExtGState<</GS ${OVERPRINT}>>>>`, content: '/Pattern cs /P scn 0 0 5 5 re f' }],
-        [{ number: 10, body: streamBody(PATTERN, `${state}${RED} /Perceptual ri /Sh1 sh`) }],
-      );
-    const sample = (document: LoadedDocument): ReadonlyArray<number> =>
-      functionValue(document, at(document, 10, ['Resources', 'Shading', 'Sh1']) ?? at(document, 20, ['Resources', 'Shading', 'Sh1']));
-    const outcome = byIntent(build, sample, 'perceptual', 'relativeColorimetric');
+    const outcome = byIntent(pageShadingPatternPdf(state), ownOrPageShadingSample, 'perceptual', 'relativeColorimetric');
     expect(outcome.document).toStrictEqual(outcome.intent);
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
 
   it('converts a pattern without Resources whose conversion adds overprint states with the resources it paints in when the carrier pass plans it alone, and refuses a plan that the form pass did not give it Resources from', () => {
-    const build = (): LoadedDocument =>
-      pdf(
-        [{ page: `/Resources<</Pattern<</P 10 0 R>>/ExtGState<</GS ${OVERPRINT}>>>>`, content: '/Pattern cs /P scn 0 0 5 5 re f' }],
-        [{ number: 10, body: streamBody(PATTERN, `/GS gs ${RED}`) }],
-      );
-    const alone = build();
-    const planned = build();
+    const alone = overprintPatternPdf();
+    const planned = overprintPatternPdf();
     expect(convertOtherCarriers(alone, PASS).patterns).toBe(1);
     expect(at(alone, 10, ['Resources', 'ExtGState', 'GS'])).toStrictEqual(at(alone, 20, ['Resources', 'ExtGState', 'GS']));
     expect(() => convertOtherCarriers(planned, PASS, scanPaint(planned, PASS))).toThrow(ValidationError);
@@ -971,6 +985,28 @@ const CMYK_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/Colo
 const MASK_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1', 'a');
 const RGB_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode', 'ff0000 00ff80>');
 
+/** Three pages that fill form 10 with a pattern; pages 1 and 3 share resource dictionary 40, in which the glyph that the form shows paints an image mask, and page 2's 41 gives it an image; only page 3 selects pattern 12, which paints RGB image 30 after an ri operator. */
+const thirdPagePatternPdf = (): LoadedDocument =>
+  pdf(
+    [
+      { page: '/Resources 40 0 R', content: '/Pattern cs /P1 scn /Fm Do' },
+      { page: '/Resources 41 0 R', content: '/Pattern cs /P2 scn /Fm Do' },
+      { page: '/Resources 40 0 R', content: '/Pattern cs /P3 scn /Fm Do' },
+    ],
+    [
+      { number: 40, body: '<</XObject<</Fm 10 0 R/Im 31 0 R>>/Pattern<</P1 13 0 R/P3 12 0 R>>>>' },
+      { number: 41, body: '<</XObject<</Fm 10 0 R/Im 32 0 R>>/Pattern<</P2 13 0 R>>>>' },
+      { number: 10, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
+      { number: 5, body: type3('/A 6 0 R') },
+      { number: 6, body: streamBody('', '1000 0 d0 /Im Do') },
+      { number: 31, body: MASK_IMAGE },
+      { number: 32, body: grayPixel(1) },
+      { number: 13, body: streamBody(PATTERN, '0 0 1 1 re f') },
+      { number: 12, body: streamBody(`${PATTERN}/Resources<</XObject<</Img 30 0 R>>>>`, '/Perceptual ri /Img Do') },
+      { number: 30, body: RGB_IMAGE },
+    ],
+  );
+
 describe('content that only a carrier paints', () => {
   // ISO 32000-1:2008, 8.6.5.8: the rendering intent applies to colours converted from a source space, which an image in DeviceCMYK, the output space, does not need, and an image mask paints with the fill colour rather than colours of its own (8.9.6.2).
   it.each(
@@ -987,27 +1023,7 @@ describe('content that only a carrier paints', () => {
 
   // Pages 1 and 3 share one resource dictionary, in which the glyph's Do paints an image mask, which fills with the pattern that selects it (ISO 32000-1:2008, 8.9.6.2); page 2's names an image, which paints colours of its own.
   it('converts an image with the intent of a pattern that only the third page fills a form with, through a glyph that its resources give an image mask to paint', () => {
-    const build = (): LoadedDocument =>
-      pdf(
-        [
-          { page: '/Resources 40 0 R', content: '/Pattern cs /P1 scn /Fm Do' },
-          { page: '/Resources 41 0 R', content: '/Pattern cs /P2 scn /Fm Do' },
-          { page: '/Resources 40 0 R', content: '/Pattern cs /P3 scn /Fm Do' },
-        ],
-        [
-          { number: 40, body: '<</XObject<</Fm 10 0 R/Im 31 0 R>>/Pattern<</P1 13 0 R/P3 12 0 R>>>>' },
-          { number: 41, body: '<</XObject<</Fm 10 0 R/Im 32 0 R>>/Pattern<</P2 13 0 R>>>>' },
-          { number: 10, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
-          { number: 5, body: type3('/A 6 0 R') },
-          { number: 6, body: streamBody('', '1000 0 d0 /Im Do') },
-          { number: 31, body: MASK_IMAGE },
-          { number: 32, body: grayPixel(1) },
-          { number: 13, body: streamBody(PATTERN, '0 0 1 1 re f') },
-          { number: 12, body: streamBody(`${PATTERN}/Resources<</XObject<</Img 30 0 R>>>>`, '/Perceptual ri /Img Do') },
-          { number: 30, body: RGB_IMAGE },
-        ],
-      );
-    const outcome = byIntent(build, imageSamples, 'perceptual', 'relativeColorimetric');
+    const outcome = byIntent(thirdPagePatternPdf, imageSamples, 'perceptual', 'relativeColorimetric');
     expect(outcome.document).toStrictEqual(outcome.intent);
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
