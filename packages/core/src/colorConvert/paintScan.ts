@@ -284,7 +284,7 @@ interface Facts {
   bytes: Uint8Array | undefined;
   reached: boolean;
   interpreted: boolean;
-  /** The values of its lookups were found for a reach, so finding them for another is charged. */
+  /** The values of its lookups were computed for a reach, so computing them for another is charged. */
   footprinted: boolean;
 }
 
@@ -309,7 +309,7 @@ interface Reach {
   readonly dos: Array<{ readonly use: FormUse; readonly child: Reach }>;
   /** The forms and patterns without Resources of their own that its content paints, which look their names up in its scope, from its first visit. */
   readonly inheriting: Array<Reach>;
-  /** As `PaintScan.footprint` found it. */
+  /** As `PaintScan.footprint` computed it. */
   footprint: number | undefined;
   /** The page bindings it was visited for, as `binding` gives them. */
   readonly pages: Set<number>;
@@ -860,7 +860,7 @@ class PaintScan {
 
   /**
    * A small integer that two reaches of one stream share only when every name its content looks up in its scope names an equal value there, as `entryValue` compares them, and so does every name that the forms and patterns without Resources of their own that it paints look up, as they look them up in the same scope; Resources that the form pass writes for one of them from its scope then serve the other.
-   * Finding it for a reach of a stream after the first costs a step for each lookup and each such form or pattern.
+   * Computing it for a reach of a stream after the first costs a step for each lookup and each such form or pattern.
    */
   footprint(reach: Reach): number {
     const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach, expanded: false }];
