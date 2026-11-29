@@ -368,18 +368,29 @@ interface Sink {
   readonly paints: Array<Paints | undefined>;
 }
 
-const SHAPE_FILL = new Set(['f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'BI', 'Do', 'Tj', 'TJ', "'", '"']);
-const SHAPE_STROKE = new Set(['S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'Tj', 'TJ', "'", '"']);
+const SHAPE_FILL = new Set(['f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'BI', 'Tj', 'TJ', "'", '"']);
+const SHAPE_STROKE = new Set(['S', 's', 'B', 'B*', 'b', 'b*', 'Tj', 'TJ', "'", '"']);
 
-// ISO 32000-1:2008, Table 113: a d1 glyph "specifies only shape", which its paths, image masks and anything it paints draw in the colours of the text that shows it; what an XObject or text in it paints is not followed, so it counts as painting with both.
-const shapePaint = (bytes: Uint8Array, maxNesting: number): Paints => {
+/** What a d1 glyph paints with the colours of the text that shows it: its paths, inline image masks and text, and the names of the XObjects its Do operators paint, which its resources decide. */
+interface Shape {
+  readonly paints: Paints;
+  readonly names: ReadonlyArray<Uint8Array>;
+}
+
+// ISO 32000-1:2008, Table 113: a d1 glyph "specifies only shape", which its paths, image masks and anything it paints draw in the colours of the text that shows it; what text in it paints is not followed, so it counts as painting with both.
+const shapeOf = (bytes: Uint8Array, maxNesting: number): Shape => {
   let fill = false;
   let stroke = false;
-  for (const { operator } of readContent(bytes, maxNesting)) {
+  const names = new Map<string, Uint8Array>();
+  for (const { operator, operands } of readContent(bytes, maxNesting)) {
     fill ||= SHAPE_FILL.has(operator);
     stroke ||= SHAPE_STROKE.has(operator);
+    const [name] = operands;
+    if (operator === 'Do' && name?.kind === 'name') {
+      names.set(hex(name.bytes), name.bytes);
+    }
   }
-  return { fill, stroke };
+  return { paints: { fill, stroke }, names: [...names.values()] };
 };
 
 const isPattern = (color: SiteColor): color is Uint8Array => color !== undefined && color !== 'inherited';
@@ -626,8 +637,12 @@ class PaintScan {
   readonly pageReaches: Array<Reach> = [];
   readonly painted = new Set<string>();
   private readonly fallbacks = new Set<string>();
-  /** Glyph procedures that do not start with d0, by `referenceKey`, with whether their shapes paint with the fill or the stroke colour. */
-  private readonly shapes = new Map<string, Paints>();
+  /** Glyph procedures that do not start with d0, by `referenceKey`, with what their shapes paint. */
+  private readonly shapes = new Map<string, Shape>();
+  /** What each such procedure paints in each XObject category its Do operators look their names up in, by `referenceKey` and category. */
+  private readonly shapePaints = new Map<string, Paints>();
+  /** The procedures whose Do operators have looked their names up in some XObject category. */
+  private readonly shapesResolved = new Set<string>();
   private readonly objects = new Map<string, PdfObject | undefined>();
   private readonly facts = new Map<string, Facts | undefined>();
   private readonly interpretations = new Map<string, Interpretation>();
@@ -1034,7 +1049,7 @@ class PaintScan {
     if (invocation.kind === 'glyph' && first?.operator !== 'd0') {
       // A glyph that starts with d1 describes only a shape and its colour operators are ignored, so it is read once and not kept.
       this.facts.set(key, undefined);
-      this.shapes.set(invocation.id, shapePaint(data, this.internals.maxNesting));
+      this.shapes.set(invocation.id, shapeOf(data, this.internals.maxNesting));
       if (invocation.reference !== undefined) {
         this.objects.delete(referenceKey(invocation.reference));
       }
@@ -1432,9 +1447,11 @@ class PaintScan {
       const scope = type3.scope ?? invocation.page.scope;
       for (const value of this.glyphsShown(font, type3.entries, type3.charProcs, use.codes)) {
         // A procedure already found to start with d1 is not looked up again.
-        const shape = this.shapes.get(referenceKey(value));
+        const id = referenceKey(value);
+        const shape = this.shapes.get(id);
         if (shape !== undefined) {
-          sink.paints[site] = { fill: (sink.paints[site]?.fill ?? false) || shape.fill, stroke: (sink.paints[site]?.stroke ?? false) || shape.stroke };
+          const paints = this.shapePaint(id, shape, scope);
+          sink.paints[site] = { fill: (sink.paints[site]?.fill ?? false) || paints.fill, stroke: (sink.paints[site]?.stroke ?? false) || paints.stroke };
           continue;
         }
         const stream = this.lookUp(value);
@@ -1492,6 +1509,41 @@ class PaintScan {
     const glyphs = [...shown.values()];
     this.shownGlyphs.set(key, glyphs);
     return glyphs;
+  }
+
+  /**
+   * What the shape of d1 glyph `id` paints with the colours of the text that shows it when its names resolve in `scope`, found once for each XObject category: an image mask that Do paints paints with the nonstroking colour, an image with colours of its own, and what a form paints is not followed, so a form counts as painting with both (ISO 32000-1:2008, 8.9.6.2).
+   * Looking its names up in a further category costs a step for each name.
+   */
+  private shapePaint(id: string, shape: Shape, scope: Scope): Paints {
+    if (shape.names.length === 0) {
+      return shape.paints;
+    }
+    const key = `${id}|${this.categoryId(scope, XOBJECT)}`;
+    const known = this.shapePaints.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    if (this.shapesResolved.has(id)) {
+      this.budget.charge(shape.names.length);
+    }
+    this.shapesResolved.add(id);
+    let { fill, stroke } = shape.paints;
+    const forms = this.dictionary(scope.entries.get(XOBJECT));
+    for (const name of shape.names) {
+      const stream = this.lookUp(forms?.get(name));
+      const entries = stream?.kind === 'stream' ? stream.dictionary : undefined;
+      if (nameIs(this.lookUp(entries?.get(SUBTYPE)), 'Image')) {
+        const mask = this.lookUp(entries?.get(IMAGE_MASK));
+        fill ||= mask?.kind === 'boolean' && mask.value;
+      } else {
+        fill = true;
+        stroke = true;
+      }
+    }
+    const paints = { fill, stroke };
+    this.shapePaints.set(key, paints);
+    return paints;
   }
 
   /** The reach of `invocation`, interpreting its stream when no earlier invocation converts alike, or undefined for a glyph the scan does not follow. */
@@ -1614,7 +1666,8 @@ class PaintScan {
       }
       const reached = this.reachOf(child.invocation);
       if (reached === undefined) {
-        addPaints(frame, child.site, this.shapes.get(child.invocation.id));
+        const shape = this.shapes.get(child.invocation.id);
+        addPaints(frame, child.site, shape === undefined ? undefined : this.shapePaint(child.invocation.id, shape, child.invocation.scope));
         continue;
       }
       const { reach } = reached;
