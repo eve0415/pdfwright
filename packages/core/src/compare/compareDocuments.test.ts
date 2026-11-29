@@ -131,7 +131,7 @@ describe('document comparison: objects that cannot be parsed', () => {
     );
   });
 
-  // The first half of the pages name object 150 as their own Resources and the rest object 151, neither of which can be parsed.
+  // Alternate pages name object 150 and object 151 as their own Resources, neither of which can be parsed.
   it.each([
     [4, undefined, 4],
     [6, undefined, 6],
@@ -139,7 +139,7 @@ describe('document comparison: objects that cannot be parsed', () => {
     [6, ['pageAttributes'], 0],
   ] as const)('parses each Resources that cannot be parsed once per document when %i pages name it, including %o', (pages, include, reported) => {
     const bytes = textPdfBytes({
-      pages: Array.from({ length: pages }, (_, index) => ({ entries: `/Resources ${index < pages / 2 ? '150' : '151'} 0 R` })),
+      pages: Array.from({ length: pages }, (_, index) => ({ entries: `/Resources ${index % 2 === 0 ? '150' : '151'} 0 R` })),
       objects: [
         { number: 150, body: '<</A [ 1 2' },
         { number: 151, body: '<</B [ 3 4' },

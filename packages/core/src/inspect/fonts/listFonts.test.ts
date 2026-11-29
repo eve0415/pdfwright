@@ -557,7 +557,7 @@ describe('font inventory', () => {
     ]);
   });
 
-  // The first half of the pages name object 150 as their own Resources and the rest object 151, neither of which can be read.
+  // Alternate pages name object 150 and object 151 as their own Resources, neither of which can be read.
   it.each([
     [4, {}],
     [6, {}],
@@ -566,7 +566,7 @@ describe('font inventory', () => {
   ] as const)('parses each Resources that cannot be read once when %i pages name it as their own, with options %o', (pages, options) => {
     const document = loadDocument(
       textPdfBytes({
-        pages: Array.from({ length: pages }, (_, index) => ({ entries: `/Resources ${index < pages / 2 ? '150' : '151'} 0 R`, content: 'BT ET' })),
+        pages: Array.from({ length: pages }, (_, index) => ({ entries: `/Resources ${index % 2 === 0 ? '150' : '151'} 0 R`, content: 'BT ET' })),
         objects: [DAMAGED, { number: 151, body: '<</B [ 3 4' }],
       }),
     );

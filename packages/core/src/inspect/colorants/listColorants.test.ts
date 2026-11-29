@@ -408,11 +408,11 @@ describe('damaged colour spaces', () => {
     expect([page?.complete, page?.colorants, page?.warnings.map(warning => warning.code)]).toStrictEqual([false, [], [code]]);
   });
 
-  // The first half of the pages name object 150 as their own Resources and the rest object 151, neither of which can be read.
+  // Alternate pages name object 150 and object 151 as their own Resources, neither of which can be read.
   it.each([4, 6])('parses each Resources that cannot be read once when %i pages name it as their own, and reports it on every page', pages => {
     const document = loadDocument(
       textPdfBytes({
-        pages: Array.from({ length: pages }, (_, index) => ({ entries: `/Resources ${index < pages / 2 ? '150' : '151'} 0 R`, content: '0 0 1 1 re f' })),
+        pages: Array.from({ length: pages }, (_, index) => ({ entries: `/Resources ${index % 2 === 0 ? '150' : '151'} 0 R`, content: '0 0 1 1 re f' })),
         objects: [DAMAGED, { number: 151, body: '<</B [ 3 4' }],
       }),
     );
