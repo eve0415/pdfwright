@@ -289,6 +289,9 @@ describe('Type 3 glyphs shown in a graphics state', () => {
 
 const PAINTED_PATTERN = { number: 9, body: streamBody(`${PATTERN}/Resources<</Shading<</Sh1 ${SHADING}>>>>`, `/Sh1 sh ${RED}`) };
 
+/** A 40 by 40 inline RGB image, which conversion moves to an image XObject that the form pass adds to the Resources of the form that draws it. */
+const MOVED_IMAGE = `q BI /W 40 /H 40 /CS /RGB /BPC 8 /F /AHx ID ${'ff0000'.repeat(1600)}> EI Q`;
+
 /** Form 8 with Resources that define pattern 9 and form 7, which has no Resources, runs `content`, and form 7 paints the pattern. */
 const OUTER_FORM = (content: string): ReadonlyArray<TestObject> => [
   { number: 8, body: streamBody(`${FORM}/Resources<</Pattern<</P 9 0 R>>/XObject<</In 7 0 R>>>>`, content) },
@@ -320,6 +323,14 @@ const patternPainters: ReadonlyArray<{
     page: '/Resources<</Pattern<</P 9 0 R>>/XObject<</Fm 8 0 R>>>>',
     content: '/Perceptual ri /Fm Do',
     objects: [{ number: 8, body: streamBody(FORM, '/Pattern cs /P scn 0 0 5 5 re f') }],
+  },
+  {
+    painter: 'a form without Resources that the page paints after an ri operator and whose conversion gives it Resources of its own',
+    expected: 'relativeColorimetric',
+    other: 'perceptual',
+    page: '/Resources<</Pattern<</P 9 0 R>>/XObject<</Fm 8 0 R>>>>',
+    content: '/Perceptual ri /Fm Do',
+    objects: [{ number: 8, body: streamBody(FORM, `/Pattern cs /P scn 0 0 5 5 re f ${MOVED_IMAGE}`) }],
   },
   {
     painter: 'a form without Resources that a page inheriting the pattern and the form from the Pages node paints after an ri operator',
@@ -536,8 +547,11 @@ describe('shading patterns', () => {
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
 
-  it('samples a shading pattern that the page defines with the intent the page starts with where a form without Resources selects it', () => {
-    const form = [{ number: 8, body: streamBody(FORM, '/Pattern cs /SP scn 0 0 5 5 re f') }];
+  it.each([
+    { form: 'a form without Resources', content: '/Pattern cs /SP scn 0 0 5 5 re f' },
+    { form: 'a form without Resources whose conversion gives it Resources of its own', content: `/Pattern cs /SP scn 0 0 5 5 re f ${MOVED_IMAGE}` },
+  ])('samples a shading pattern that the page defines with the intent the page starts with where $form selects it', ({ content }) => {
+    const form = [{ number: 8, body: streamBody(FORM, content) }];
     const build = shadingPattern('', '/Resources<</Pattern<</SP 9 0 R>>/XObject<</Fm 8 0 R>>>>', '/Perceptual ri /Fm Do', form);
     const outcome = byIntent(build, patternSample, 'relativeColorimetric', 'perceptual');
     expect(outcome.document).toStrictEqual(outcome.intent);
