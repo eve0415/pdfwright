@@ -305,7 +305,8 @@ class FormWriter {
       if (old?.kind === 'reference') {
         discarded = old;
       }
-      if (old === undefined) {
+      // ISO 32000-1:2008, 7.3.7: an entry whose value is null, as a reference to a missing object is (7.3.10), is treated as absent, so such a form looked its names up in its painter's resources.
+      if (this.internals.objects.deref(old)?.kind !== 'dictionary') {
         this.plan.inherited.add(referenceKey(outputReference(plan)));
       }
       const resources = new PdfDictionaryEntries((mapped ?? plan.resources).entries());
