@@ -115,6 +115,23 @@ describe('image XObjects', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 11.6.5.3, Table 145: without Matte, a soft mask's Width and Height are "independent of" the parent image's, and both map to the unit square.
+  it('writes a soft mask with its own dimensions', () => {
+    const document = createDocument();
+    const image = document.image({ ...gray(1, 1, 1), softMask: { width: 2, height: 3, samples: Uint8Array.of(0, 51, 102, 153, 204, 255) } });
+    document.addPage({ mediaBox: box }).draw(content => {
+      content.image(image, [20, 0, 0, 20, 0, 0]);
+    });
+    const saved = reload(document.save());
+    const written = pageResource(saved, 0, 'XObject', 'Im1');
+    const mask = entry(saved, written, 'SMask');
+    expect([image8(saved, written), image8(saved, mask), keys(mask).includes('Matte')]).toStrictEqual([
+      [pdfName('Image'), pdfName('DeviceGray'), pdfInteger(8), pdfInteger(1), pdfInteger(1), pdfName('FlateDecode'), [0]],
+      [pdfName('Image'), pdfName('DeviceGray'), pdfInteger(8), pdfInteger(2), pdfInteger(3), pdfName('FlateDecode'), [0, 51, 102, 153, 204, 255]],
+      false,
+    ]);
+  });
+
   // ISO 32000-1:2008, 8.9.5.2 and 8.6.6.4, NOTE 5: Separation samples are ink amounts, so only a Separation image needs Decode [0 1].
   it('writes an explicit ink decode range for a Separation image and none for a device image', () => {
     const document = createDocument();

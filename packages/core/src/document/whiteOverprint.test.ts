@@ -8,6 +8,7 @@ import { pt } from '../length/length.ts';
 
 import { cmyk, gray } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
+import { pageContent, reload } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
@@ -119,6 +120,61 @@ describe('white overprint guard', () => {
     expect(() => {
       content.fillAndStroke('evenodd');
     }).not.toThrow();
+  });
+
+  // ISO 32000-1:2008, 8.9.6.2: a stencil marks the page "with the current colour", so a white stencil under OPM 1 prints on no plate, as a white fill does.
+  it('lets a stencil image acknowledge white overprint for that paint only', () => {
+    const document = createDocument();
+    const stencil = document.image({ width: 1, height: 1, colorSpace: 'ImageMask', bitsPerComponent: 1, samples: Uint8Array.of(0x80) });
+    overprintPage(document)(content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      expect(() => {
+        content.image(stencil, [20, 0, 0, 20, 0, 0]);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+      content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: true });
+      expect(() => {
+        content.image(stencil, [20, 0, 0, 20, 0, 0]);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+      expect(() => {
+        content.image(stencil, [20, 0, 0, 20, 0, 0], {});
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+      expect(() => {
+        content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: false });
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    });
+    // A rejected paint writes nothing, so the stream holds only the acknowledged one.
+    expect(pageContent(reload(document.save()), 0)).toBe('q\n/GS1 gs\n0 0 0 0 k\nq\n20 0 0 20 0 0 cm\n/Im1 Do\nQ\nQ\n');
+  });
+
+  it('still refuses a white fill after an acknowledged stencil', () => {
+    const document = createDocument();
+    const stencil = document.image({ width: 1, height: 1, colorSpace: 'ImageMask', bitsPerComponent: 1, samples: Uint8Array.of(0x80) });
+    overprintPage(document)(content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: true });
+      expect(() => {
+        fillBox(content);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    });
+  });
+
+  it('leaves no requirement from an acknowledged stencil inside a group', () => {
+    const document = createDocument();
+    const stencil = document.image({ width: 1, height: 1, colorSpace: 'ImageMask', bitsPerComponent: 1, samples: Uint8Array.of(0x80) });
+    const acknowledged = document.group({ bbox: BOX }, content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.image(stencil, [20, 0, 0, 20, 0, 0], { acknowledgeInvisibleOverprint: true });
+    });
+    const unacknowledged = document.group({ bbox: BOX }, content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.image(stencil, [20, 0, 0, 20, 0, 0]);
+    });
+    overprintPage(document)(content => {
+      content.group(acknowledged, IDENTITY);
+      expect(() => {
+        content.group(unacknowledged, IDENTITY);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    });
   });
 });
 

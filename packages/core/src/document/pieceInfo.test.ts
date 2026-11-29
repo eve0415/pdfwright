@@ -1,4 +1,4 @@
-import type { PieceData } from './pieceInfo.ts';
+import type { PieceData, PieceDataEntries } from './pieceInfo.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -15,6 +15,26 @@ import { rect } from './rect.ts';
 
 const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 const lastModified = pdfDate({ year: 2024, month: 3, day: 2, hour: 1, minute: 4, second: 5, offset: 'Z' });
+const date = 'LastModified(D:20240302010405Z)';
+const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
+const piece = (value: number): PieceData => ({ private: { kind: 'integer', value } });
+
+// Replaces a page's piece data with `data`: whether InvalidArgumentError refused it, and the PieceInfo the save writes.
+const replacePieceInfo = (data: PieceDataEntries): [boolean, string] => {
+  const document = createDocument();
+  const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(20), pt(20)) });
+  page.pieceInfo({ lastModified, data: { Kept: piece(0) } });
+  let refused = false;
+  try {
+    page.pieceInfo({ lastModified, data });
+  } catch (error: unknown) {
+    if (!(error instanceof InvalidArgumentError)) {
+      throw error;
+    }
+    refused = true;
+  }
+  return [refused, /\/PieceInfo<<.*?>>>>/u.exec(ascii(document.save().toBytes()))?.[0] ?? 'missing'];
+};
 
 describe('page-piece data and indirect objects', () => {
   it('preserves form PieceInfo and its private stream through a page edit', () => {
@@ -141,5 +161,78 @@ describe('page-piece data and indirect objects', () => {
     };
     // ISO 32000-1:2008, 7.3.5: a name has no null byte; Annex C, Table C.1 limits it to 127 bytes.
     expect(add()).toBe(accepted ? 'written' : 'refused');
+  });
+
+  // ISO 32000-1:2008, 7.3.5: names made of "the same sequence of characters" are the same name, and 7.3.7: "Multiple entries in the same dictionary shall not have the same key".
+  it.each([
+    {
+      names: 'a string and its UTF-8 bytes',
+      data: new Map<string | Uint8Array, PieceData>([
+        ['App', piece(1)],
+        [utf8('App'), piece(2)],
+      ]),
+      expected: [true, `/PieceInfo<</Kept<</${date}/Private 0>>>>`],
+    },
+    {
+      names: 'two arrays with the same bytes',
+      data: new Map([
+        [Uint8Array.of(0x82, 0xa0), piece(1)],
+        [Uint8Array.of(0x82, 0xa0), piece(2)],
+      ]),
+      expected: [true, `/PieceInfo<</Kept<</${date}/Private 0>>>>`],
+    },
+    {
+      names: 'two lone surrogates that both encode as U+FFFD',
+      data: { '\uD800': piece(1), '\uDC00': piece(2) },
+      expected: [true, `/PieceInfo<</Kept<</${date}/Private 0>>>>`],
+    },
+    {
+      names: 'names that differ in case',
+      data: { App: piece(1), app: piece(2) },
+      expected: [false, `/PieceInfo<</App<</${date}/Private 1>>/app<</${date}/Private 2>>>>`],
+    },
+    {
+      names: 'two different byte names that are not UTF-8',
+      data: new Map([
+        [Uint8Array.of(0x82, 0xa0), piece(1)],
+        [Uint8Array.of(0x82, 0xa1), piece(2)],
+      ]),
+      expected: [false, `/PieceInfo<</#82#A0<</${date}/Private 1>>/#82#A1<</${date}/Private 2>>>>`],
+    },
+    {
+      names: 'a name and its prefix',
+      data: new Map<string | Uint8Array, PieceData>([
+        ['App', piece(1)],
+        [utf8('Ap'), piece(2)],
+      ]),
+      expected: [false, `/PieceInfo<</App<</${date}/Private 1>>/Ap<</${date}/Private 2>>>>`],
+    },
+    {
+      names: 'a number sign byte and the text #23',
+      data: new Map<string | Uint8Array, PieceData>([
+        [Uint8Array.of(0x23), piece(1)],
+        ['#23', piece(2)],
+      ]),
+      expected: [false, `/PieceInfo<</#23<</${date}/Private 1>>/#2323<</${date}/Private 2>>>>`],
+    },
+  ])('compares application names by their bytes: $names', ({ data, expected }) => {
+    expect(replacePieceInfo(data)).toStrictEqual(expected);
+  });
+
+  it('refuses colliding application names in form and document data', () => {
+    const document = createDocument({ info: { modificationDate: lastModified } });
+    const group = document.group({ bbox: rect(pt(0), pt(0), pt(20), pt(20)) }, content => {
+      content.path(path => path.rect(0, 0, 20, 20));
+    });
+    const data = new Map<string | Uint8Array, PieceData>([
+      ['App', piece(1)],
+      [utf8('App'), piece(2)],
+    ]);
+    expect(() => {
+      group.pieceInfo({ lastModified, data });
+    }).toThrow(InvalidArgumentError);
+    expect(() => {
+      document.pieceInfo({ data });
+    }).toThrow(InvalidArgumentError);
   });
 });

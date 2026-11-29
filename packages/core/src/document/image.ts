@@ -11,7 +11,7 @@ import { separationObject } from './separation.ts';
 /** A device colour space or document-owned Separation for an image XObject under ISO 32000-1:2008, 8.9.5.1, Table 89. */
 export type ImageColorSpace = 'DeviceRGB' | 'DeviceCMYK' | 'DeviceGray' | Separation;
 
-/** Pixel dimensions and samples for a new image: ordinary images use 8-bit components, stencils use packed 1-bit rows, and an optional gray soft mask matches its dimensions; invalid sizes raise ValidationError without a reason under ISO 32000-1:2008, 8.9.5.1 and 11.6.5. */
+/** Pixel dimensions and samples for a new image: ordinary images use 8-bit components, stencils use packed 1-bit rows, and an optional gray soft mask has its own dimensions; invalid sizes raise ValidationError without a reason under ISO 32000-1:2008, 8.9.5.1 and 11.6.5. */
 export type ImageOptions = {
   /** Image width in pixels. */
   width: number;
@@ -19,7 +19,7 @@ export type ImageOptions = {
   height: number;
   /** One byte per component for an ordinary image, or packed rows of one-bit stencil samples. For a Separation space each byte is an ink amount, 255 meaning tint 1 (ISO 32000-1:2008, 8.9.5.2 and 8.6.6.4, NOTE 5). */
   samples: Uint8Array;
-  /** Optional grayscale alpha samples with the same pixel dimensions. */
+  /** Optional grayscale alpha samples, one byte per pixel of the mask's own width and height, which may differ from the image's; the mask is written without Matte, and both images map to the unit square (ISO 32000-1:2008, 11.6.5.3, Table 145). */
   softMask?: { width: number; height: number; samples: Uint8Array };
 } & (
   | { /** Eight-bit samples in a named colour space. */ colorSpace: ImageColorSpace; bitsPerComponent: 8 }

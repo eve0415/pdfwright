@@ -30,7 +30,42 @@ const makePdf = (mode: 0 | 1): Uint8Array => {
   return document.save().toBytes();
 };
 
+// A cyan page with a white stencil over its middle half, from x 10 to 30.
+const makeStencilPdf = (mode: 0 | 1): Uint8Array => {
+  const document = createDocument();
+  const stencil = document.image({ width: 1, height: 1, colorSpace: 'ImageMask', bitsPerComponent: 1, samples: Uint8Array.of(0x80) });
+  const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(40), pt(20)), group: { colorSpace: 'DeviceCMYK' } });
+  page.draw(content => {
+    content.fillColor(cmyk(1, 0, 0, 0));
+    content.path(p => p.rect(0, 0, 40, 20));
+    content.fill('nonzero');
+    content.graphicsState({ overprintFill: true, overprintMode: mode });
+    content.fillColor(cmyk(0, 0, 0, 0));
+    content.image(stencil, [20, 0, 0, 20, 10, 0], { acknowledgeInvisibleOverprint: mode === 1 });
+  });
+  return document.save().toBytes();
+};
+
 describe('white overprint plates', () => {
+  it('leaves cyan under an acknowledged white stencil in OPM 1 and knocks it out in OPM 0', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-white-stencil-'));
+    try {
+      const cyan = async (mode: 0 | 1): Promise<{ inside: number; outside: number }> => {
+        const file = path.join(directory, `opm${String(mode)}.pdf`);
+        await writeFile(file, makeStencilPdf(mode));
+        const plate = await readPlate(await renderPlates(file, path.join(directory, `mode${String(mode)}`), true), new TextEncoder().encode('Cyan'));
+        return { inside: plate.inkAt(20, 10), outside: plate.inkAt(5, 10) };
+      };
+      const [one, zero] = [await cyan(1), await cyan(0)];
+      expect(one.inside).toBeGreaterThan(250);
+      expect(one.outside).toBeGreaterThan(250);
+      expect(zero.inside).toBeLessThan(5);
+      expect(zero.outside).toBeGreaterThan(250);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('leaves cyan under OPM 1 and knocks cyan out under OPM 0', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-white-overprint-'));
     try {

@@ -107,7 +107,8 @@ export interface ContentBuilder {
   fillColor: (color: DeviceColor | Separation, tint?: number) => void;
   strokeColor: (color: DeviceColor | Separation, tint?: number) => void;
   graphicsState: (options: GraphicsStateOptions) => void;
-  image: (image: PdfImage, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber]) => void;
+  /** Paints an image XObject into the unit square under `matrix`; a stencil paints with the current nonstroking colour (ISO 32000-1:2008, 8.9.5.1, Table 89), so it takes `PaintOptions` as a fill does, and an image with its own colour space ignores them. */
+  image: (image: PdfImage, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
   group: (group: PdfGroup, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
 }
 
@@ -457,10 +458,10 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       }
       push(`/${name} gs\n`);
     },
-    image: (image, matrix): void => {
+    image: (image, matrix, options): void => {
       ensureOpen();
       if (hooks.imageMask?.(image) === true) {
-        checkWhiteOverprint(false);
+        checkWhiteOverprint(false, options);
       }
       reach(depth + 1);
       let name = localImages.get(image);

@@ -48,7 +48,7 @@ export const writePrintPage = (): SavedPdf => {
 
 ## Colorant names and overprint
 
-A colorant name can be supplied as raw PDF name bytes, so its original byte spelling survives the save. `/All` and `/None` require matching `allow` values. Painting zero DeviceCMYK under fill overprint mode 1 raises `ValidationError` with reason `invisible-overprint` unless the caller acknowledges it.
+A colorant name can be supplied as raw PDF name bytes, so its original byte spelling survives the save. `/All` and `/None` require matching `allow` values. Painting zero DeviceCMYK under fill overprint mode 1 raises `ValidationError` with reason `invisible-overprint` unless the caller acknowledges it. A stencil `image` paints with the current fill colour, so it is checked as a fill and takes `{ acknowledgeInvisibleOverprint: true }` on its own call; an image with its own colour space is not checked.
 
 ```ts
 import type { PageColorants, SavedPdf } from '@pdfwright/core';
@@ -103,7 +103,7 @@ export const writeColorants = (): ColorantExample => {
 
 ## Page-piece data
 
-A page-piece entry carries a caller-supplied LastModified date and opaque private data. Editing the page box leaves that application data intact.
+A page-piece entry carries a caller-supplied LastModified date and opaque private data. Editing the page box leaves that application data intact. An application name is given as a string, written as UTF-8, or as raw name bytes, and two names with the same bytes, such as `'App'` and `new TextEncoder().encode('App')`, raise `InvalidArgumentError`.
 
 ```ts
 import type { SavedPdf } from '@pdfwright/core';
@@ -145,6 +145,7 @@ export const preservePagePieceData = (): PieceInfoExample => {
 Its `maxPageTreeDepth` load option limits page tree levels from the root through a page to 256 by default and throws `ResourceLimitError` when exceeded.
 Edits change only the objects they touch: this example sets a trim box and adds a Varnish plate to the first page.
 `save({ fractionDigits })` validates changed page boxes using the coordinates it will write and throws `ValidationError` if a changed box has zero area or extends outside MediaBox; unchanged input boxes are preserved without validation.
+The low-level `delete(reference)` throws `InvalidArgumentError` when the reference names no object in use, or names an object stream that holds objects in use. Other references to the object are not checked and read as null, so `save()` may then throw or write a file that fails to load.
 `save()` appends the changes to an intact file as an incremental update, and rewrites the whole file when its structure had to be repaired or an edit such as colour conversion requires it; its `mode` option (`'auto'`, `'incremental'` or `'full'`) chooses one, and `'incremental'` throws `InvalidArgumentError` for an edit that requires a rewrite. Either way it returns views of the input plus the new bytes, so the input is never copied.
 A full rewrite gives every object number from 0 to the highest an entry. It writes a compressed cross-reference stream when the source is PDF 1.5 or later or used one, and a classic table otherwise. The save options `maxTableGapEntries` (default 100,000) and `maxGeneratedXrefEntries` (default 10,000,000) limit the entries a table or a stream may hold for unused object numbers, and `save()` throws `ResourceLimitError` past them.
 A rewrite that writes a cross-reference stream raises a header below 1.5 to 1.5, and new content that uses transparency sets the catalog `Version` to 1.4 when the file declares less; `save()` reports either as a `version-raised` warning.
