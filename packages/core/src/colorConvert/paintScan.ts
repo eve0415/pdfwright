@@ -210,7 +210,7 @@ interface Start {
   readonly intentKnown: boolean;
 }
 
-/** The start of page content and of annotation appearances (ISO 32000-1:2008, 8.4.1, Table 52). */
+/** The start of page content, the default graphics state (ISO 32000-1:2008, 8.4.1, Table 52), which annotation appearance streams also start in, as the standard defines no start state of their own. */
 const PAGE_START: Start = { state: DEFAULT_STATE, font: OTHER_FONT, intentKnown: true };
 
 type StreamKind = 'page' | 'appearance' | 'form' | 'pattern' | 'glyph';
