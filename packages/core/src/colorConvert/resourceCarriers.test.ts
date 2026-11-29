@@ -1823,34 +1823,37 @@ const sharedCharProcsLookups = (fonts: number): number => {
   return resolve.mock.calls.filter(([number]) => number === 100).length;
 };
 
+// Each reach of the form after the first costs one step, as it reads nothing, and each of the two further intents reads it again, which costs its encoded and decoded length.
+const THREE_INTENT_REREADS = 2 * (1 + 2 * READ_LENGTH);
+
 describe('the limit on reading content again for shading scans', () => {
-  // A stream read again for another start state costs its encoded and decoded length, and content visited again for another scope costs its sites.
+  // A stream read again for another start state costs its encoded and decoded length, reaching a stream again costs one step and one for each name it reads, and content visited again for another scope costs its sites.
   it('converts a form that one page paints with three intents when reading it again twice takes as many steps as maxDecodedBytes', () => {
-    expect(convertRereads(1, THREE_INTENTS, 4 * READ_LENGTH, SHADED_FORM).shadings).toBe(0);
+    expect(convertRereads(1, THREE_INTENTS, THREE_INTENT_REREADS, SHADED_FORM).shadings).toBe(0);
   });
 
   it('refuses a form that one page paints with three intents when reading it again takes one step more than maxDecodedBytes', () => {
-    const convert = (): ShadingConversionReport => convertRereads(1, THREE_INTENTS, 4 * READ_LENGTH - 1, SHADED_FORM);
+    const convert = (): ShadingConversionReport => convertRereads(1, THREE_INTENTS, THREE_INTENT_REREADS - 1, SHADED_FORM);
     expect(convert).toThrow(ResourceLimitError);
-    expect(convert).toThrow(rereadLimit(4 * READ_LENGTH - 1));
+    expect(convert).toThrow(rereadLimit(THREE_INTENT_REREADS - 1));
   });
 
   it('converts a form that eight pages paint with one intent when maxDecodedBytes is the form’s length', () => {
     expect(convertRereads(8, '/Fm Do', READ_LENGTH, SHADED_FORM).shadings).toBe(0);
   });
 
-  // A form without Resources names the resources of the page that paints it, so its sites are visited again for each page.
+  // A form without Resources names the resources of the page that paints it, so each page after the first reaches it again and visits its sites again.
   it('converts and refuses a form without Resources that many pages paint at the limit and one step past it', () => {
-    const limit = (SITES_PAGES - 1) * SITES;
+    const limit = (SITES_PAGES - 1) * (1 + SITES);
     expect(formSitesRereads(limit).shadings).toBe(0);
     expect(() => formSitesRereads(limit - 1)).toThrow(ResourceLimitError);
     expect(() => formSitesRereads(limit - 1)).toThrow(rereadLimit(limit - 1));
   });
 
   it('converts and refuses a glyph that three fonts with Resources of their own show under three intents at the limit and one step past it', () => {
-    expect(sharedGlyphRereads(4 * READ_LENGTH).shadings).toBe(0);
-    expect(() => sharedGlyphRereads(4 * READ_LENGTH - 1)).toThrow(ResourceLimitError);
-    expect(() => sharedGlyphRereads(4 * READ_LENGTH - 1)).toThrow(rereadLimit(4 * READ_LENGTH - 1));
+    expect(sharedGlyphRereads(THREE_INTENT_REREADS).shadings).toBe(0);
+    expect(() => sharedGlyphRereads(THREE_INTENT_REREADS - 1)).toThrow(ResourceLimitError);
+    expect(() => sharedGlyphRereads(THREE_INTENT_REREADS - 1)).toThrow(rereadLimit(THREE_INTENT_REREADS - 1));
   });
 
   it('looks a d1 glyph procedure of a CharProcs dictionary that two fonts show up as often as one font does', () => {
@@ -1862,8 +1865,8 @@ const FOUR_INTENTS = ['Perceptual', 'Saturation', 'AbsoluteColorimetric', 'Relat
   .map(intent => `/${intent} ri BT /F 1 Tf (A) Tj ET`)
   .join('\n');
 
-/** The steps of reading glyph 6 again, which pages show with four intents: it is read once for each intent, whatever the pages, and each read after the first costs its encoded and decoded length. */
-const GLYPH_REREADS = 3 * 2 * READ_LENGTH;
+/** The steps of reading glyph 6 again, which `pages` pages show with four intents: it is read once for each intent, whatever the pages, and each read after the first costs its encoded and decoded length; each reach after the first costs one step, as it reads nothing. */
+const glyphRereads = (pages: number): number => 3 * 2 * READ_LENGTH + 4 * pages - 1;
 
 /** Converts, with the document intent and `maxDecodedBytes`, pages that each name a shading and colour space CS1, object 300, and show glyph 6 of Type 3 font 5, which has no Resources, with four intents; glyph 6 is READ_LENGTH bytes long and selects CS1 twice. Returns the report and how often the conversion read object 300. */
 const glyphSpaceScan = (pages: number, maxDecodedBytes: number) => {
@@ -1888,14 +1891,14 @@ const glyphSpaceScan = (pages: number, maxDecodedBytes: number) => {
 describe('colour spaces that a shown Type 3 glyph selects in shading scans', () => {
   // A scan records where content paints, so it does not resolve the colour spaces content selects, and pages that show the glyph in one state read it once.
   it('reads the colour space as often for four pages as for two, each at the limit on reading the glyph again', () => {
-    const two = glyphSpaceScan(2, GLYPH_REREADS);
-    const four = glyphSpaceScan(4, GLYPH_REREADS);
+    const two = glyphSpaceScan(2, glyphRereads(2));
+    const four = glyphSpaceScan(4, glyphRereads(4));
     expect(four.report.shadings).toBe(0);
     expect(four.reads).toBe(two.reads);
   });
 
   it('refuses the four pages one step past that limit', () => {
-    const limit = GLYPH_REREADS - 1;
+    const limit = glyphRereads(4) - 1;
     expect(() => glyphSpaceScan(4, limit)).toThrow(ResourceLimitError);
     expect(() => glyphSpaceScan(4, limit)).toThrow(rereadLimit(limit));
   });

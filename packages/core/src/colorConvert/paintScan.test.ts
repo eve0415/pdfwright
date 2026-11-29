@@ -1097,8 +1097,8 @@ describe('the limit on repeated work of the carrier scan', () => {
   });
 
   it('charges each page after the first a form without Resources whose colour space it defines differently its reads and its encoded and decoded length', () => {
-    // The form reads CS1 and the first free overprint state names, and its unfiltered content is its encoded and decoded length.
-    const runs = limitRuns(options => formPagesPdf(index => String(1 + index / 10), options), (PAGES - 1) * (2 + 2 * PADDED_FORM.length));
+    // Reaching the form again costs one step and its two reads, CS1 and the first free overprint state names, and its unfiltered content is its encoded and decoded length.
+    const runs = limitRuns(options => formPagesPdf(index => String(1 + index / 10), options), (PAGES - 1) * (1 + 2 + 2 * PADDED_FORM.length));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
@@ -1118,16 +1118,16 @@ describe('the limit on repeated work of the carrier scan', () => {
     { encoding: 'ASCIIHex digits', spacing: '' },
     { encoding: 'ASCIIHex digits with a space after each', spacing: ' ' },
   ])('charges each further start state of a form encoded as $encoding its reads and its encoded and decoded length', ({ spacing }) => {
-    // Each further state costs the one read of the free overprint state names and a decode of the form.
-    const runs = limitRuns(options => hexFormPdf(spacing, options), (STATES - 1) * (1 + hexEncoded(spacing).length + HEX_DECODED.length));
+    // Each further state costs reaching the form again, one step and the one read of the free overprint state names, and a decode of the form.
+    const runs = limitRuns(options => hexFormPdf(spacing, options), (STATES - 1) * (1 + 1 + hexEncoded(spacing).length + HEX_DECODED.length));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
   });
 
   it('charges each page after the first the sites of a carrier with Resources of its own whose text shows a font without Resources', () => {
-    // The form's glyph resolves in each page's resources, so each page after the first costs the form's one read and one text site.
-    const runs = limitRuns(carrierPagesPdf, (CARRIER_PAGES - 1) * (1 + 1));
+    // The form's glyph resolves in each page's resources, so each page after the first costs reaching the form again with its one read, its one text site, and reaching the glyph again.
+    const runs = limitRuns(carrierPagesPdf, (CARRIER_PAGES - 1) * (1 + 1 + 1 + 1));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
@@ -1141,18 +1141,18 @@ describe('the limit on repeated work of the carrier scan', () => {
   });
 
   it('charges keying every reach again when copying one form without Resources makes the form that paints it take copies too', () => {
-    // The second page reads each form again (one name for form 8, three for form 7) and resolves form 8's Do again; form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes.
+    // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7) and resolves form 8's Do again; form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes.
     const written = '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs';
-    const runs = limitRuns(cascadePdf, 1 + 1 + 3 + 6 + 2 * CASCADE_OUTER.length + CASCADE_INNER.length + written.length);
+    const runs = limitRuns(cascadePdf, 1 + 1 + 1 + 1 + 3 + 6 + 2 * CASCADE_OUTER.length + CASCADE_INNER.length + written.length);
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
   });
 
   it('charges every copy of a form without Resources after the first that one interpretation writes its decoded and written length', () => {
-    // Each page after the first costs the form's three reads (GS1, DefaultRGB and the free overprint state names); each copy after the first costs the content it converts and the content it writes, which brackets the fill with the two generated states.
+    // Each page after the first costs reaching the form again, one step and its three reads (GS1, DefaultRGB and the free overprint state names); each copy after the first costs the content it converts and the content it writes, which brackets the fill with the two generated states.
     const written = `/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs %${'x'.repeat(2000)}`.length;
-    const runs = limitRuns(overprintPagesPdf, (OVERPRINT_PAGES - 1) * (3 + OVERPRINT_FORM.length + written));
+    const runs = limitRuns(overprintPagesPdf, (OVERPRINT_PAGES - 1) * (1 + 3 + OVERPRINT_FORM.length + written));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);

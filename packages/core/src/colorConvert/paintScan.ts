@@ -9,7 +9,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, TextFont } from './rewriteContent.ts';
-import type { SpaceCache } from './sourceSpace.ts';
+import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { readContent, readContentSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
@@ -156,6 +156,8 @@ export const useKey = (scope: string, name: Uint8Array): string => `${scope} ${h
 interface Scope {
   readonly entries: PdfDictionaryEntries;
   readonly id: string;
+  /** `id` as a small integer, which keys contain in its place. */
+  readonly uid: number;
   /** The key of the page or carrier whose own Resources this is, as `directFontKey` takes it. */
   readonly holder: string;
   /** The key under which a direct shading in this dictionary is planned: the page's `referenceKey`, or the carrier's key. */
@@ -166,10 +168,12 @@ interface Scope {
 /** The font a graphics state shows text in, resolved: `id` tells fonts apart for keys, and a Type 3 font also carries what showing its glyphs reads. */
 interface ShownFont {
   readonly id: string;
+  /** `id` as a small integer, which keys contain in its place. */
+  readonly uid: number;
   readonly type3?: { readonly entries: PdfDictionaryEntries; readonly scope: Scope | undefined; readonly charProcs: PdfDictionaryEntries | undefined };
 }
 
-const OTHER_FONT: ShownFont = { id: 'other' };
+const OTHER_FONT: ShownFont = { id: 'other', uid: -1 };
 
 interface Start {
   readonly state: ColorEntryState;
@@ -202,14 +206,20 @@ interface Invocation {
   readonly follow: 'all' | 'forms' | 'none';
 }
 
-type Read =
+/** A name whose value conversion reads, with `slot`, a small integer for its kind and name, which keys contain in place of the name. */
+type Read = (
   | { readonly kind: 'space'; readonly name: Uint8Array }
   | { readonly kind: 'default-rgb' }
   | { readonly kind: 'state'; readonly name: Uint8Array }
   | { readonly kind: 'overprint-names' }
-  | { readonly kind: 'image-names' };
+  | { readonly kind: 'image-names' }
+) & { readonly slot: number };
+
+type Intern = (text: string) => number;
 
 interface Facts {
+  /** A small integer for the stream and the way it is read, which keys contain in their place. */
+  readonly id: number;
   readonly encoded: number;
   readonly decoded: number;
   readonly first: string | undefined;
@@ -220,6 +230,7 @@ interface Facts {
 }
 
 interface Interpretation {
+  readonly id: number;
   readonly uses: ContentUses;
   /** The font the content was interpreted starting with; a use that holds it shows the font each invocation starts with. */
   readonly startFont: TextFont | undefined;
@@ -306,21 +317,30 @@ const withoutInlineImages = (bytes: Uint8Array, maxNesting: number): Uint8Array 
   return blanked ?? bytes;
 };
 
-const nameRead = (reads: Map<string, Read>, kind: 'space' | 'state', name: Uint8Array): void => {
-  reads.set(`${kind} ${hex(name)}`, { kind, name });
+const nameRead = (reads: Map<string, Read>, intern: Intern, kind: 'space' | 'state', name: Uint8Array): void => {
+  const text = `${kind} ${hex(name)}`;
+  if (!reads.has(text)) {
+    reads.set(text, { kind, name, slot: intern(text) });
+  }
 };
 
-const spaceRead = (reads: Map<string, Read>, value: PdfDirectObject | undefined): void => {
+const fixedRead = (reads: Map<string, Read>, intern: Intern, kind: 'default-rgb' | 'overprint-names' | 'image-names'): void => {
+  if (!reads.has(kind)) {
+    reads.set(kind, { kind, slot: intern(kind) });
+  }
+};
+
+const spaceRead = (reads: Map<string, Read>, intern: Intern, value: PdfDirectObject | undefined): void => {
   if (value?.kind === 'name') {
     const text = latin1(value.bytes);
     if (RGB_SPACES.has(text)) {
-      reads.set('default-rgb', { kind: 'default-rgb' });
+      fixedRead(reads, intern, 'default-rgb');
     } else if (!DEVICE_SPACES.has(text)) {
-      nameRead(reads, 'space', value.bytes);
+      nameRead(reads, intern, 'space', value.bytes);
     }
   } else if (value?.kind === 'array') {
     for (const item of value.items) {
-      spaceRead(reads, item);
+      spaceRead(reads, intern, item);
     }
   }
 };
@@ -329,25 +349,26 @@ const spaceRead = (reads: Map<string, Read>, value: PdfDirectObject | undefined)
  * The names whose values in its scope a stream's conversion depends on, taken from the operators that resolve them: the colour spaces cs, CS and inline images name, DefaultRGB where content reaches DeviceRGB, the graphics states gs selects, and, for content whose conversion adds overprint states or image XObjects, the names those take.
  * Names that Do, Tf, scn, SCN and sh select are not reads, because they select what the content paints rather than how it converts, and names in other operands are not read at all.
  */
-const readsOf = (bytes: Uint8Array, mode: Mode, kind: StreamKind, maxNesting: number): Array<Read> => {
+const readsOf = (bytes: Uint8Array, config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern }): Array<Read> => {
+  const { mode, kind, maxNesting, intern } = config;
   const reads = new Map<string, Read>();
   for (const operation of readContent(bytes, maxNesting)) {
     const { operator } = operation;
     const [operand] = operation.operands;
     if (operator === 'gs' && operand?.kind === 'name') {
-      nameRead(reads, 'state', operand.bytes);
+      nameRead(reads, intern, 'state', operand.bytes);
     }
     if (mode === 'intents') {
       continue;
     }
     if ((operator === 'cs' || operator === 'CS') && operand?.kind === 'name') {
-      spaceRead(reads, operand);
+      spaceRead(reads, intern, operand);
     } else if (operator === 'rg' || operator === 'RG') {
-      reads.set('default-rgb', { kind: 'default-rgb' });
+      fixedRead(reads, intern, 'default-rgb');
     } else if (operator === 'BI' && operation.inlineImage !== undefined) {
       // ISO 32000-1:2008, 8.9.7, Table 93: an inline image names its colour space by CS or ColorSpace, and converting one in RGB or in an Indexed space over RGB reads DefaultRGB.
-      reads.set('default-rgb', { kind: 'default-rgb' });
-      reads.set('image-names', { kind: 'image-names' });
+      fixedRead(reads, intern, 'default-rgb');
+      fixedRead(reads, intern, 'image-names');
       const { parameters } = operation.inlineImage;
       for (let index = 0; index + 1 < parameters.length; index += 2) {
         const key = parameters[index];
@@ -358,13 +379,13 @@ const readsOf = (bytes: Uint8Array, mode: Mode, kind: StreamKind, maxNesting: nu
           value !== undefined &&
           value.kind !== 'stray-delimiter'
         ) {
-          spaceRead(reads, value);
+          spaceRead(reads, intern, value);
         }
       }
     }
   }
   if (mode === 'plan' && kind !== 'page' && kind !== 'glyph') {
-    reads.set('overprint-names', { kind: 'overprint-names' });
+    fixedRead(reads, intern, 'overprint-names');
   }
   return [...reads.values()];
 };
@@ -372,8 +393,8 @@ const readsOf = (bytes: Uint8Array, mode: Mode, kind: StreamKind, maxNesting: nu
 const TEXT_FILL = new Set([0, 2, 4, 6]);
 const TEXT_STROKE = new Set([1, 2, 5, 6]);
 
-/** The parts of a start state that conversion of a stream reads, as text. */
-const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, cache: SpaceCache): string => {
+/** The parts of a start state that conversion of a stream reads, as text whose colour spaces are the small integers `spaceId` gives them. */
+const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, spaceId: (space: SourceSpace) => number): string => {
   const { state } = start;
   // ISO 32000-1:2008, 9.3.6: only rendering mode 3 changes how a Type 3 font paints, and the other modes matter to conversion only through whether text fills or strokes.
   const mode3 = state.textRenderMode === 3;
@@ -382,8 +403,8 @@ const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, cache:
   }
   const intent = options.intent === undefined || options.intent === 'document' ? state.intent : '';
   return [
-    spaceKey(state.fill, cache),
-    spaceKey(state.stroke, cache),
+    spaceId(state.fill),
+    spaceId(state.stroke),
     intent,
     state.fillOverprint,
     state.strokeOverprint,
@@ -410,9 +431,6 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 
 const nameIs = (value: PdfObject | undefined, text: string): boolean => value?.kind === 'name' && latin1(value.bytes) === text;
 
-/** Builds the scope of resources that `key`, a carrier key, holds. */
-const ownScope = (entries: PdfDictionaryEntries, key: string): Scope => ({ entries, id: key, holder: key, useScope: key, page: false });
-
 class PaintScan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
@@ -431,11 +449,15 @@ class PaintScan {
   private readonly facts = new Map<string, Facts | undefined>();
   private readonly interpretations = new Map<string, Interpretation>();
   private readonly reachKeys = new Map<string, Reach>();
-  private readonly values = new Map<string, string>();
+  /** The value each read takes in each category, as the small integer of its text. */
+  private readonly values = new Map<string, number>();
+  /** The small integer of each text that keys contain, so that a key holds an integer in place of a resolved value, a colour space or an identity however long their text is. */
+  private readonly ids = new Map<string, number>();
+  private readonly spaceIds = new WeakMap<SourceSpace, number>();
   private readonly fonts = new Map<string, ShownFont>();
-  private readonly glyphNames = new Map<string, EncodingTable>();
-  /** The glyph procedure each code of a font names, by font id, or null for a code that names none. */
-  private readonly glyphs = new Map<string, Array<PdfReference | null>>();
+  private readonly glyphNames = new Map<number, EncodingTable>();
+  /** The glyph procedure each code of a font names, by font, or null for a code that names none. */
+  private readonly glyphs = new Map<number, Array<PdfReference | null>>();
   private readonly shownGlyphs = new Map<string, ReadonlyArray<PdfReference>>();
   private readonly walked = new Set<PdfObject>();
   private readonly outputs = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
@@ -454,6 +476,34 @@ class PaintScan {
     this.mode = run.mode;
     this.budget = run.budget;
     this.cache = run.cache;
+  }
+
+  intern(text: string): number {
+    let id = this.ids.get(text);
+    if (id === undefined) {
+      id = this.ids.size;
+      this.ids.set(text, id);
+    }
+    return id;
+  }
+
+  private spaceId(space: SourceSpace): number {
+    let id = this.spaceIds.get(space);
+    if (id === undefined) {
+      id = this.intern(`space ${spaceKey(space, this.cache)}`);
+      this.spaceIds.set(space, id);
+    }
+    return id;
+  }
+
+  /** The scope of resources `entries` with identity `id`, which the page or carrier `holder` holds. */
+  scope(entries: PdfDictionaryEntries, id: string, holder: string, useScope: string, page: boolean): Scope {
+    return { entries, id, uid: this.intern(`scope ${id}`), holder, useScope, page };
+  }
+
+  /** The scope of resources that `key`, a carrier key, holds. */
+  ownScope(entries: PdfDictionaryEntries, key: string): Scope {
+    return this.scope(entries, key, key, key, false);
   }
 
   /** `value`, or the object it refers to, looked up once for the scan, because the parsed object cache parses an object too large for it again on each lookup. */
@@ -478,18 +528,17 @@ class PaintScan {
   /** The text of a category of `scope` that identifies it wherever it is named. */
   private categoryId(scope: Scope, key: Uint8Array): string {
     const value = scope.entries.get(key);
-    return value?.kind === 'reference' ? `ref ${referenceKey(value)}` : `${scope.id} ${latin1(key)}`;
+    return value?.kind === 'reference' ? `ref ${referenceKey(value)}` : `${String(scope.uid)} ${latin1(key)}`;
   }
 
-  private value(scope: Scope, read: Read): string {
+  private value(scope: Scope, read: Read): number {
     const category = read.kind === 'state' ? EXT_G_STATE : read.kind === 'overprint-names' ? EXT_G_STATE : read.kind === 'image-names' ? XOBJECT : COLOR_SPACE;
-    const name = read.kind === 'space' || read.kind === 'state' ? hex(read.name) : read.kind;
-    const key = `${this.categoryId(scope, category)}|${name}`;
+    const key = `${this.categoryId(scope, category)}|${String(read.slot)}`;
     const known = this.values.get(key);
     if (known !== undefined) {
       return known;
     }
-    const value = this.computeValue(scope, read);
+    const value = this.intern(`value ${this.computeValue(scope, read)}`);
     this.values.set(key, value);
     return value;
   }
@@ -575,10 +624,14 @@ class PaintScan {
       return undefined;
     }
     const facts: Facts = {
+      id: this.intern(`facts ${key}`),
       encoded: invocation.stream?.data.length ?? data.length,
       decoded: data.length,
       first: first?.operator,
-      reads: invocation.kind === 'page' ? [] : readsOf(data, this.mode, invocation.kind, this.internals.maxNesting),
+      reads:
+        invocation.kind === 'page'
+          ? []
+          : readsOf(data, { mode: this.mode, kind: invocation.kind, maxNesting: this.internals.maxNesting, intern: text => this.intern(text) }),
       bytes: data,
       reached: false,
       interpreted: false,
@@ -654,7 +707,7 @@ class PaintScan {
     }
     const font = state.font;
     const needsFont = uses.patternUses.length > 0 || uses.textUses.some(use => use.font === font) || uses.formUses.some(use => use.entry.font === font);
-    return { uses, startFont: font, output, needsFont, reached: false };
+    return { id: this.interpretations.size, uses, startFont: font, output, needsFont, reached: false };
   }
 
   /** The font that `font`, held by a use of `interpretation`, names for `invocation`: the font the invocation starts with, or one its content selects in its own scope. */
@@ -695,12 +748,14 @@ class PaintScan {
       this.fonts.set(id, OTHER_FONT);
       return OTHER_FONT;
     }
+    const uid = this.intern(`font ${id}`);
     const resourcesValue = entries.get(RESOURCES);
     const own = this.dictionary(resourcesValue);
     const key = value?.kind !== 'reference' && resourcesValue?.kind === 'reference' ? referenceKey(resourcesValue) : id;
     const font: ShownFont = {
       id,
-      type3: { entries, scope: own === undefined ? undefined : ownScope(own, key), charProcs: this.dictionary(entries.get(CHAR_PROCS)) },
+      uid,
+      type3: { entries, scope: own === undefined ? undefined : this.ownScope(own, key), charProcs: this.dictionary(entries.get(CHAR_PROCS)) },
     };
     this.fonts.set(id, font);
     return font;
@@ -711,7 +766,7 @@ class PaintScan {
    * ISO 32000-1:2008, 9.6.6.1: they come from the Differences array of the font's encoding dictionary, which fonts can share, so walking an array that another font walked costs a step per item.
    */
   private namesOf(font: ShownFont, entries: PdfDictionaryEntries): EncodingTable {
-    const known = this.glyphNames.get(font.id);
+    const known = this.glyphNames.get(font.uid);
     if (known !== undefined) {
       return known;
     }
@@ -750,7 +805,7 @@ class PaintScan {
       subtype: 'Type3',
       descriptor: NO_DESCRIPTOR,
     });
-    this.glyphNames.set(font.id, names);
+    this.glyphNames.set(font.uid, names);
     return names;
   }
 
@@ -800,7 +855,7 @@ class PaintScan {
         font: this.bind(invocation, interpretation, use.entry.font),
         intentKnown: start.intentKnown || !use.inherited,
       };
-      const childScope = own === undefined ? scope : ownScope(own, referenceKey(value));
+      const childScope = own === undefined ? scope : this.ownScope(own, referenceKey(value));
       children.push({
         edge: 'do',
         use,
@@ -841,7 +896,7 @@ class PaintScan {
       // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) sets its colours in its content; an uncoloured one shall not.
       if (pattern?.kind === 'stream' && value?.kind === 'reference' && integerIs(type, 1) && integerIs(this.lookUp(pattern.dictionary.get(PAINT_TYPE)), 1)) {
         const own = this.dictionary(pattern.dictionary.get(RESOURCES));
-        const patternScope = own === undefined ? scope : ownScope(own, referenceKey(value));
+        const patternScope = own === undefined ? scope : this.ownScope(own, referenceKey(value));
         children.push({
           edge: 'pattern',
           invocation: this.child(invocation, {
@@ -908,15 +963,15 @@ class PaintScan {
 
   /** The distinct glyph procedures that the codes `codes` of `font` name, each code looked up in the font's Encoding and CharProcs once for the scan and each set of codes resolved once. */
   private glyphsShown(font: ShownFont, entries: PdfDictionaryEntries, charProcs: PdfDictionaryEntries, codes: Uint8Array): ReadonlyArray<PdfReference> {
-    const key = `${font.id}\u0001${hex(codes)}`;
+    const key = `${String(font.uid)} ${hex(codes)}`;
     const known = this.shownGlyphs.get(key);
     if (known !== undefined) {
       return known;
     }
-    let procedures = this.glyphs.get(font.id);
+    let procedures = this.glyphs.get(font.uid);
     if (procedures === undefined) {
       procedures = [];
-      this.glyphs.set(font.id, procedures);
+      this.glyphs.set(font.uid, procedures);
     }
     const names = this.namesOf(font, entries);
     const shown = new Map<string, PdfReference>();
@@ -947,24 +1002,25 @@ class PaintScan {
     if (facts === undefined) {
       return undefined;
     }
+    // Reaching a stream again looks up the value of each of its reads and two keys of a few integers each.
     if (facts.reached) {
-      this.budget.charge(facts.reads.length);
+      this.budget.charge(1 + facts.reads.length);
     }
     facts.reached = true;
-    const values = facts.reads.map(read => this.value(invocation.scope, read)).join('\u0000');
-    const conversion = `${factsKey(invocation)}\u0001${values}\u0001${startKey(invocation.start, this.mode, this.options, this.cache)}`;
+    const values = facts.reads.map(read => String(this.value(invocation.scope, read))).join(',');
+    const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}`;
     let interpretation = this.interpretations.get(conversion);
     if (interpretation === undefined) {
       interpretation = this.interpret(invocation, facts);
       this.interpretations.set(conversion, interpretation);
     }
     const key = [
-      conversion,
-      invocation.scope.id,
-      interpretation.needsFont ? invocation.start.font.id : '',
+      interpretation.id,
+      invocation.scope.uid,
+      interpretation.needsFont ? invocation.start.font.uid : '',
       invocation.fallback ? 'fallback' : '',
       invocation.follow,
-    ].join('\u0001');
+    ].join('|');
     const known = this.reachKeys.get(key);
     if (known !== undefined) {
       return { reach: known, fresh: false };
@@ -1049,7 +1105,7 @@ class PaintScan {
       // A reach is page dependent when content below it names a page's resources that it does not, or when it is part of a cycle, whose other reaches are not complete.
       if (!reach.complete && !reached.fresh) {
         frame.reach.pageDependent = true;
-      } else if ((child.invocation.scope.page && child.invocation.scope.id !== frame.reach.invocation.scope.id) || reach.pageDependent) {
+      } else if ((child.invocation.scope.page && child.invocation.scope.uid !== frame.reach.invocation.scope.uid) || reach.pageDependent) {
         frame.reach.pageDependent = true;
       }
       if (reached.fresh || (reach.complete && reach.pageDependent && !reach.pages.has(child.invocation.page.index))) {
@@ -1082,7 +1138,7 @@ class PaintScan {
     return {
       index,
       reference: entry.reference,
-      scope: { entries: resources, id, holder: pageHolderKey(index), useScope: referenceKey(entry.reference), page: true },
+      scope: this.scope(resources, id, pageHolderKey(index), referenceKey(entry.reference), true),
     };
   }
 
@@ -1150,7 +1206,7 @@ class PaintScan {
       id: referenceKey(value),
       reference: value,
       stream,
-      scope: own === undefined ? page.scope : ownScope(own, referenceKey(value)),
+      scope: own === undefined ? page.scope : this.ownScope(own, referenceKey(value)),
       ownResources: own !== undefined,
       start,
       page,
@@ -1207,7 +1263,7 @@ class PaintScan {
       id = `visit ${String(this.outputCount++)}`;
       this.fallbackScopes.set(entries, id);
     }
-    return { entries, id, holder: id, useScope: id, page: false };
+    return this.scope(entries, id, id, id, false);
   }
 
   /** The coloured tiling patterns of `resources`, and the d0 glyphs of its Type 3 fonts, as fallback roots: the pattern's or font's own Resources, or `resources` when it has none. */
@@ -1230,7 +1286,7 @@ class PaintScan {
         kind: 'pattern',
         reference: value,
         stream: pattern,
-        scope: own === undefined ? scope : ownScope(own, referenceKey(value)),
+        scope: own === undefined ? scope : this.ownScope(own, referenceKey(value)),
         ownResources: own !== undefined,
         page,
       });
@@ -1327,7 +1383,7 @@ export const scanShadingIntents = (document: LoadedDocument, options: RewriteCol
     const root = scan.pageRoot(page, entry);
     for (const carrier of carriers) {
       const { owner } = carrier;
-      const scope = ownScope(carrier.resources, carrier.key);
+      const scope = scan.ownScope(carrier.resources, carrier.key);
       for (const object of carrier.objects) {
         if (
           carrier.role === 'tiling-pattern' &&
@@ -1415,7 +1471,7 @@ class Planner {
       pending.pop();
       const { invocation, interpretation, dos } = top.reach;
       const children = dos.map(({ child }) => `${child.invocation.id}:${this.toOriginal(child) ? 'original' : String(this.keys.get(child) ?? -1)}`).join(',');
-      const pin = this.pinned.has(invocation.id) ? invocation.scope.id : '';
+      const pin = this.pinned.has(invocation.id) ? String(invocation.scope.uid) : '';
       const text = `${String(interpretation.output?.id ?? -1)}|${children}|${pin}`;
       let id = this.keyIds.get(text);
       if (id === undefined) {
