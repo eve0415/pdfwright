@@ -749,6 +749,18 @@ const borrowedNamePdf = (painter: 'glyph' | 'form') => (): LoadedDocument =>
     ],
   );
 
+const BORROWED_OBJECTS = [
+  { number: 5, body: type3('/A 6 0 R') },
+  { number: 6, body: streamBody('', '1000 0 d0 /Fm Do') },
+  { number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+  { number: 9, body: '<</Font<</F 5 0 R>>/XObject<</Fm 8 0 R>>>>' },
+];
+const BORROWED_CONTENT = 'BT /F 12 Tf (A) Tj ET /Perceptual ri /Fm Do';
+
+/** The text of the form that name `name` of page `index`'s resources, its own or inherited, names. */
+const pageForm = (document: LoadedDocument, index: number, name: string): string =>
+  streamText(document, deref(document, entriesOf(deref(document, document.page(index).resources().get(pdfName('XObject').bytes)))?.get(pdfName(name).bytes)));
+
 /** A page whose annotation's appearance 14, which has no Resources, paints form 8 under two intents and then fills with an overprinted black that the page's GS1 selects. */
 const appearanceCopyPdf = (): LoadedDocument =>
   pdf(
@@ -859,6 +871,25 @@ describe('names that content without Resources of its own looks up in its painte
       ]).toStrictEqual([onPage('', '', RED), onPage('', '/Perceptual ri', RED)]);
     },
   );
+
+  it.each([
+    { sharing: 'name one resource dictionary', pages: '/Resources 9 0 R', tree: '' },
+    { sharing: 'inherit one resource dictionary', pages: '', tree: '/Resources 9 0 R' },
+  ])('keeps the form that a glyph without Resources names on each of two pages that $sharing', ({ pages, tree }) => {
+    const document = pdf(
+      [0, 1].map(() => ({ page: pages, content: BORROWED_CONTENT })),
+      BORROWED_OBJECTS,
+      {},
+      tree,
+    );
+    convertToCmyk(document, FULL);
+    const shown = [0, 1].map(index => {
+      const [, renamed] = /\/Perceptual ri \/(\S+) Do/u.exec(pageText(document, index)) ?? [];
+      return [pageForm(document, index, 'Fm'), renamed === undefined ? 'no Do' : pageForm(document, index, renamed)];
+    });
+    const expected = [onPage('', '', RED), onPage('', '/Perceptual ri', RED)];
+    expect(shown).toStrictEqual([expected, expected]);
+  });
 });
 
 describe('direct shadings that carriers reached from several holders paint', () => {
