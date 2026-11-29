@@ -143,9 +143,9 @@ const applyNameEdits = (bytes: Uint8Array, edits: ReadonlyArray<NameEdit>): Uint
 
 const NOTHING_KEPT: ReadonlySet<string> = new Set();
 
-const newScope = (resources: PdfDictionaryEntries, source: () => Uint8Array, plan: PaintPlan): Scope => ({
-  resources,
-  kept: plan.borrowed.get(resources) ?? NOTHING_KEPT,
+const newScope = (planned: { readonly resources: PdfDictionaryEntries; readonly scope: number }, source: () => Uint8Array, plan: PaintPlan): Scope => ({
+  resources: planned.resources,
+  kept: plan.borrowed.get(planned.scope) ?? NOTHING_KEPT,
   assignments: new Map(),
   source,
   nameEdits: [],
@@ -170,7 +170,7 @@ class FormWriter {
     const byPlanned = new Map<PlannedForm, FormPlan>();
     for (const planned of plan.forms) {
       const form: FormPlan = {
-        ...newScope(planned.resources, () => this.decoded(planned.stream), plan),
+        ...newScope(planned, () => this.decoded(planned.stream), plan),
         planned,
         original: planned.reference,
         stream: planned.stream,
@@ -197,7 +197,7 @@ class FormWriter {
       }
     }
     for (const page of plan.pages) {
-      const scope: PageScope = { ...newScope(page.resources, () => this.pageSource(page.index), plan), reference: page.reference };
+      const scope: PageScope = { ...newScope(page, () => this.pageSource(page.index), plan), reference: page.reference };
       for (const { use, form } of page.dos) {
         assign(internals, scope, use, planOf(form));
       }
@@ -209,7 +209,7 @@ class FormWriter {
         continue;
       }
       const scope: CarrierScope = {
-        ...newScope(carrier.resources, () => this.decoded(carrier.stream), plan),
+        ...newScope(carrier, () => this.decoded(carrier.stream), plan),
         reference: carrier.reference,
         stream: carrier.stream,
       };

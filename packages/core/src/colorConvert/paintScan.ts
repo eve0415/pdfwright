@@ -72,6 +72,8 @@ export interface PlannedForm {
   readonly stream: PdfStream;
   /** The resource dictionary its names resolve in: its own Resources, or its painter's. */
   readonly resources: PdfDictionaryEntries;
+  /** The identity of `resources` that `PaintPlan.borrowed` is keyed by. */
+  readonly scope: number;
   readonly start: ColorEntryState;
   readonly output: PlannedOutput;
   readonly dos: ReadonlyArray<PlannedDo>;
@@ -86,6 +88,8 @@ export interface PlannedPage {
   readonly index: number;
   readonly reference: PdfReference;
   readonly resources: PdfDictionaryEntries;
+  /** The identity of `resources` that `PaintPlan.borrowed` is keyed by, which pages that share one resource dictionary share. */
+  readonly scope: number;
   readonly dos: ReadonlyArray<PlannedDo>;
 }
 
@@ -98,6 +102,8 @@ export interface PlannedCarrier {
   readonly page: number;
   /** The resource dictionary its names resolve in when the plan was made: its own Resources, or its painter's or its page's. */
   readonly resources: PdfDictionaryEntries;
+  /** The identity of `resources` that `PaintPlan.borrowed` is keyed by. */
+  readonly scope: number;
   readonly start: ColorEntryState;
   readonly output: PlannedOutput;
   readonly dos: ReadonlyArray<PlannedDo>;
@@ -108,8 +114,8 @@ export interface PaintPlan {
   readonly forms: ReadonlyArray<PlannedForm>;
   readonly pages: ReadonlyArray<PlannedPage>;
   readonly carriers: ReadonlyArray<PlannedCarrier>;
-  /** For each resource dictionary, the names, in hexadecimal, that Do operators of content without Resources of its own look up in it, which must keep the forms they name. */
-  readonly borrowed: ReadonlyMap<PdfDictionaryEntries, ReadonlySet<string>>;
+  /** For each resource dictionary, by the identity of its scope, the names, in hexadecimal, that Do operators of content without Resources of its own look up in it, which must keep the forms they name. */
+  readonly borrowed: ReadonlyMap<number, ReadonlySet<string>>;
   readonly budget: WorkBudget;
   readonly cache: SpaceCache;
 }
@@ -1654,6 +1660,7 @@ class Planner {
       reference,
       stream,
       resources: representative.invocation.scope.entries,
+      scope: representative.invocation.scope.uid,
       start: representative.invocation.start.state,
       output,
       dos: this.dosOf(representative),
@@ -1750,6 +1757,7 @@ export const scanPaint = (
       stream: invocation.stream,
       page: invocation.page.index,
       resources: invocation.scope.entries,
+      scope: invocation.scope.uid,
       start: invocation.start.state,
       output,
       dos: planner.dosOf(chosen),
@@ -1759,19 +1767,20 @@ export const scanPaint = (
     index: reach.invocation.page.index,
     reference: reach.invocation.page.reference,
     resources: reach.invocation.scope.entries,
+    scope: reach.invocation.scope.uid,
     dos: planner.dosOf(reach),
   }));
-  // ISO 32000-1:2008, 7.8.3 and Table 112: a form or glyph without Resources of its own looks its names up in the resources of the content that paints it, so a copy that content paints is given a new name rather than the one they look up.
-  const borrowed = new Map<PdfDictionaryEntries, Set<string>>();
+  // ISO 32000-1:2008, 7.8.3 and Table 112: a form or glyph without Resources of its own looks its names up in the resources of the content that paints it, so a copy that content paints is given a new name rather than the one they look up; pages that share one resource dictionary share these names, as they share the reaches that found them.
+  const borrowed = new Map<number, Set<string>>();
   for (const { invocation, dos } of scan.reaches) {
     if (invocation.ownResources || invocation.kind === 'page') {
       continue;
     }
-    const names = borrowed.get(invocation.scope.entries) ?? new Set();
+    const names = borrowed.get(invocation.scope.uid) ?? new Set();
     for (const { use } of dos) {
       names.add(hex(use.name));
     }
-    borrowed.set(invocation.scope.entries, names);
+    borrowed.set(invocation.scope.uid, names);
   }
   return { forms: planner.forms, pages, carriers, borrowed, budget, cache };
 };
