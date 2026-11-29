@@ -17,7 +17,7 @@ const COLORANTS = pdfName('Colorants').bytes;
 // Nested spaces (an Indexed base, a Pattern base, a DeviceN colorant's Separation) are followed this deep, which ends cycles through references.
 const MAX_DEPTH = 8;
 
-// A colour space is read again whenever its object is parsed again, so the entries of its Colorants dictionary can be read once for each operation that uses it.
+// A colour space is read again whenever its object is parsed again, and a DeviceN space can name one component many times, so the entries of a Colorants dictionary can be read once for each operation and for each name.
 const MAX_COLORANTS_ENTRIES = 65_536;
 
 /** The count of Colorants dictionary entries read for one page, whichever colour spaces hold them: reading fails once the count passes 65,536. */
@@ -214,10 +214,6 @@ class Reader {
       return;
     }
     const { process, colorants } = this.attributes(attributes);
-    this.budget.entries += colorants?.size ?? 0;
-    if (this.budget.entries > MAX_COLORANTS_ENTRIES) {
-      throw new ResourceLimitError(`the page's colour spaces read more than ${String(MAX_COLORANTS_ENTRIES)} Colorants entries`);
-    }
     const listed = new Set<string>();
     for (const item of names.items) {
       const name = this.deref(item);
@@ -239,12 +235,12 @@ class Reader {
       this.colorants.push({ name: name.bytes, kind, component: true, alternate: this.colorantAlternate(colorants, name.bytes) });
     }
     // Table 71, Colorants: "This dictionary may also include additional colorants not used by this colour space"; 8.6.6.5: a definition of a process colorant in the colorants dictionary "shall be ignored if the colorant is also present in the process dictionary".
-    for (const [key, value] of colorants?.entries() ?? []) {
+    for (const [key] of colorants?.entries() ?? []) {
       const text = latin1(key);
       if (listed.has(text) || process.has(text)) {
         continue;
       }
-      const separation = this.deref(value);
+      const separation = this.colorantsEntry(colorants, key);
       // 7.3.7: an entry whose value is null "shall be treated the same as if the entry does not exist", and 7.3.10 reads a reference to an undefined object as one to the null object.
       if (separation?.kind === 'null') {
         continue;
@@ -254,9 +250,21 @@ class Reader {
     }
   }
 
+  // Each entry read counts against the page's budget, however often a space is read again or names a component.
+  private colorantsEntry(colorants: PdfDictionaryEntries | undefined, name: Uint8Array): PdfObject | undefined {
+    const value = colorants?.get(name);
+    if (value === undefined) {
+      return undefined;
+    }
+    if (++this.budget.entries > MAX_COLORANTS_ENTRIES) {
+      throw new ResourceLimitError(`the page's colour spaces read more than ${String(MAX_COLORANTS_ENTRIES)} Colorants entries`);
+    }
+    return this.deref(value);
+  }
+
   // Table 71, Colorants: each value is "an array defining a Separation colour space for that colorant".
   private colorantAlternate(colorants: PdfDictionaryEntries | undefined, name: Uint8Array): AlternateSummary | undefined {
-    const separation = this.deref(colorants?.get(name));
+    const separation = this.colorantsEntry(colorants, name);
     if (separation?.kind !== 'array') {
       return undefined;
     }
@@ -268,7 +276,7 @@ class Reader {
 /**
  * The colorants a colour space names (ISO 32000-1:2008, 8.6.6): a Separation space's colorant, a DeviceN space's components and the colorants its attributes' Colorants dictionary lists, and those of an Indexed or Pattern space's base.
  * Device, CIE-based and ICC-based spaces name none. The space is a value as a resource dictionary or an operand holds it, resolved; names stay bytes.
- * The entries of each Colorants dictionary read are added to `budget`, and reading throws ResourceLimitError once it passes 65,536.
+ * Each Colorants entry read, once for every time it is read, is counted in `budget`, and reading throws ResourceLimitError once the count passes 65,536.
  */
 export const colorSpaceColorants = (resolver: ObjectResolver, space: PdfObject | undefined, budget: ColorantsBudget = { entries: 0 }): SpaceColorants => {
   const reader = new Reader(resolver, budget);
