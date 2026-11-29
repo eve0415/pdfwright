@@ -430,6 +430,32 @@ describe('coloured tiling patterns', () => {
     expect(objectText(document, 8)).toBe(`/Pattern cs /P scn 0 0 5 5 re f ${onPage('', '', RED)}`);
   });
 
+  it.each([
+    { glyph: 'fills its shape, shown in rendering mode 1', expected: 'perceptual', other: 'relativeColorimetric', mode: '1', paint: '0 0 1 1 re f' },
+    { glyph: 'only strokes its shape, shown in rendering mode 0', expected: 'relativeColorimetric', other: 'perceptual', mode: '0', paint: '0 0 m 1 1 l S' },
+  ] as const)(
+    'converts a pattern that a form with Resources defines and fills text with in the intent the form starts with only where a d1 glyph that $glyph paints it',
+    ({ expected, other, mode, paint }) => {
+      // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so its glyph paints its shape as its own operators do; a pattern that nothing paints keeps the default state.
+      const build = (): LoadedDocument =>
+        pdf(
+          [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Perceptual ri /Fm Do' }],
+          [
+            { number: 5, body: type3('/A 6 0 R', '/Resources<<>>') },
+            { number: 6, body: streamBody('', `1000 0 0 0 1000 1000 d1 ${paint}`) },
+            {
+              number: 8,
+              body: streamBody(`${FORM}/Resources<</Pattern<</P 9 0 R>>/Font<</F 5 0 R>>>>`, `/Pattern cs /P scn BT ${mode} Tr /F 12 Tf (A) Tj ET`),
+            },
+            PAINTED_PATTERN,
+          ],
+        );
+      const outcome = byIntent(build, patternResult, expected, other);
+      expect(outcome.document).toStrictEqual(outcome.intent);
+      expect(outcome.document).not.toStrictEqual(outcome.other);
+    },
+  );
+
   it('leaves an uncoloured pattern and a d1 glyph as they are', () => {
     // ISO 32000-1:2008, Table 75: an uncoloured pattern's content "shall not invoke operators that specify colours"; Table 113: in a d1 glyph "any use of such operators shall be ignored".
     const document = pdf(
@@ -529,6 +555,49 @@ describe('shading patterns', () => {
       );
       expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
       expect(run.unchanged()).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      painter: 'an image',
+      paints: false,
+      objects: [{ number: 30, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a') }],
+    },
+    { painter: 'an image mask', paints: true, objects: [{ number: 30, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true', 'a') }] },
+    {
+      painter: 'a form that sets its own fill colour',
+      paints: false,
+      objects: [{ number: 30, body: streamBody(`${FORM}/Resources<<>>`, '0 g 0 0 1 1 re f') }],
+    },
+    {
+      painter: 'a form that fills with the colour it inherits',
+      paints: true,
+      objects: [{ number: 30, body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f') }],
+    },
+  ])(
+    'samples a shading by its sh intent when content selects a shading pattern of it and paints $painter, unless that paints with the pattern',
+    ({ paints, objects }) => {
+      // ISO 32000-1:2008, 8.9.6.2: an image mask is painted with the nonstroking colour, while an image paints with colours of its own, and a form paints with the colour it inherits only where its content does.
+      const build = (): LoadedDocument =>
+        pdf(
+          [
+            {
+              page: '/Resources<</Pattern<</SP 9 0 R>>/Shading<</Sh 7 0 R>>/XObject<</X 30 0 R>>>>',
+              content: '/Pattern cs /SP scn /X Do /Perceptual ri /Sh sh',
+            },
+          ],
+          [{ number: 7, body: SHADING }, { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' }, ...objects],
+        );
+      if (paints) {
+        const run = attempt(build);
+        expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+        expect(run.unchanged()).toBe(true);
+        return;
+      }
+      const outcome = byIntent(build, document => functionValue(document, document.get(pdfReference(7, 0))), 'perceptual', 'relativeColorimetric');
+      expect(outcome.document).toStrictEqual(outcome.intent);
+      expect(outcome.document).not.toStrictEqual(outcome.other);
     },
   );
 
