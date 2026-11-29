@@ -1,0 +1,1621 @@
+import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { PageEntry } from '../document/pageTree.ts';
+import type { EncodingTable } from '../font/encoding/simpleEncodings.ts';
+import type { Descriptor } from '../font/fontDescriptor.ts';
+import type { PdfStream } from '../font/fontValues.ts';
+import type { RenderingIntent } from '../icc/iccStructure.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { NamedInlineImage } from './inlineResources.ts';
+import type { ResourceCarrier } from './resourceCarriers.ts';
+import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, TextFont } from './rewriteContent.ts';
+import type { SpaceCache } from './sourceSpace.ts';
+
+import { readContent, readContentSpans } from '../content/contentOperations.ts';
+import { pageContent } from '../content/pageContent.ts';
+import { internalsOf } from '../document/documentInternals.ts';
+import { inherited } from '../document/loadedPage.ts';
+import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { ValidationError } from '../error/validationError.ts';
+import { decodeStream } from '../filter/decodeStream.ts';
+import { simpleGlyphNames } from '../font/simpleFont.ts';
+import { md5 } from '../hash/md5.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { walkResources } from '../resourceGraph/walkResources.ts';
+
+import { combineContentStreams } from './combinedContent.ts';
+import { chooseOverprintNames } from './overprintResources.ts';
+import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
+import { contentUses, DEFAULT_STATE, glyphStartState, rewriteContentColors } from './rewriteContent.ts';
+import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+
+/** The repeated work one conversion may do while scanning content that carriers paint, in steps; every scan of the conversion charges the same budget. */
+export class WorkBudget {
+  readonly limit: number;
+  used: number;
+
+  constructor(limit: number) {
+    this.limit = limit;
+    this.used = 0;
+  }
+
+  charge(steps: number): void {
+    this.used += steps;
+    if (this.used > this.limit) {
+      throw new ResourceLimitError(`repeated carrier work takes more than maxDecodedBytes (${String(this.limit)}) steps`);
+    }
+  }
+}
+
+/** What one conversion of a content stream writes. */
+export interface PlannedOutput {
+  /** Whether conversion rewrote any operator or added any overprint state. */
+  readonly changed: boolean;
+  readonly bytes: Uint8Array;
+  readonly overprintAdjustments: number;
+  readonly newInlineImages: ReadonlyArray<NamedInlineImage>;
+  readonly overprintNames: OverprintNames;
+}
+
+/** A Do operator of planned content and the converted form it paints. */
+export interface PlannedDo {
+  readonly use: FormUse;
+  readonly form: PlannedForm;
+}
+
+/** One converted version of a form XObject: the original object, or a copy when another version keeps it. */
+export interface PlannedForm {
+  readonly reference: PdfReference;
+  readonly stream: PdfStream;
+  /** The resource dictionary its names resolve in: its own Resources, or its painter's. */
+  readonly resources: PdfDictionaryEntries;
+  readonly start: ColorEntryState;
+  readonly output: PlannedOutput;
+  readonly dos: ReadonlyArray<PlannedDo>;
+  readonly clone: boolean;
+  /** The decoded length of its content, and whether an earlier planned form came from the same conversion of it, which writing this one repeats. */
+  readonly decodedLength: number;
+  readonly repeated: boolean;
+}
+
+/** The Do operators of a page's content and the converted forms they paint. */
+export interface PlannedPage {
+  readonly index: number;
+  readonly reference: PdfReference;
+  readonly resources: PdfDictionaryEntries;
+  readonly dos: ReadonlyArray<PlannedDo>;
+}
+
+/** A coloured tiling pattern, annotation appearance or d0 Type 3 glyph and the one conversion every place that paints it agrees on. */
+export interface PlannedCarrier {
+  readonly kind: 'pattern' | 'appearance' | 'glyph';
+  readonly reference: PdfReference;
+  readonly stream: PdfStream;
+  /** Whether `resources` is the stream's own Resources, rather than its painter's or its page's. */
+  readonly ownResources: boolean;
+  readonly resources: PdfDictionaryEntries;
+  readonly start: ColorEntryState;
+  readonly output: PlannedOutput;
+  readonly dos: ReadonlyArray<PlannedDo>;
+}
+
+/** What the plan scan decided: every converted form, the forms each page paints, and the carriers converted once. */
+export interface PaintPlan {
+  readonly forms: ReadonlyArray<PlannedForm>;
+  readonly pages: ReadonlyArray<PlannedPage>;
+  readonly carriers: ReadonlyArray<PlannedCarrier>;
+  readonly budget: WorkBudget;
+  readonly cache: SpaceCache;
+}
+
+/** The rendering intents that content paints each shading with: indirect shadings by object number, direct shadings by `useKey` of the scope that holds them, and the direct shadings of shading patterns by the pattern's object number. */
+export interface ShadingIntents {
+  readonly indirect: Map<number, RenderingIntent>;
+  readonly direct: Map<string, RenderingIntent>;
+  readonly patterns: Map<number, RenderingIntent>;
+}
+
+const XOBJECT = pdfName('XObject').bytes;
+const PATTERN = pdfName('Pattern').bytes;
+const SHADING = pdfName('Shading').bytes;
+const FONT = pdfName('Font').bytes;
+const EXT_G_STATE = pdfName('ExtGState').bytes;
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
+const RESOURCES = pdfName('Resources').bytes;
+const SUBTYPE = pdfName('Subtype').bytes;
+const PATTERN_TYPE = pdfName('PatternType').bytes;
+const PAINT_TYPE = pdfName('PaintType').bytes;
+const CHAR_PROCS = pdfName('CharProcs').bytes;
+const ENCODING = pdfName('Encoding').bytes;
+const DIFFERENCES = pdfName('Differences').bytes;
+const BASE_ENCODING = pdfName('BaseEncoding').bytes;
+const RENDERING_INTENT = pdfName('RI').bytes;
+const ANNOTS = pdfName('Annots').bytes;
+const AP = pdfName('AP').bytes;
+const APPEARANCE_STATES = ['N', 'R', 'D'].map(state => pdfName(state).bytes);
+const PAGE_OVERPRINT_NAMES = { off: 'PWOPM0', on: 'PWOPM1' } as const satisfies OverprintNames;
+// A converted glyph that needs overprint states is refused, so the names those states would take never reach its content.
+const GLYPH_OVERPRINT_NAMES = PAGE_OVERPRINT_NAMES;
+// ISO 32000-1:2008, 9.6.6.3: a Type 3 font's glyph names come from its Encoding alone, so its font descriptor is not read for them.
+const NO_DESCRIPTOR = { dictionary: undefined, symbolic: false, nonsymbolic: false, missingWidth: 0 } as const satisfies Descriptor;
+const NULL = { kind: 'null' } as const satisfies PdfDirectObject;
+const DEVICE_SPACES = new Set(['DeviceGray', 'G', 'DeviceCMYK', 'CMYK', 'Pattern', 'Lab']);
+const RGB_SPACES = new Set(['DeviceRGB', 'RGB']);
+
+const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
+const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
+
+// A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`. Scopes and names can both contain spaces, so the name is written in hexadecimal, which has none, and the key's last space separates the two.
+export const useKey = (scope: string, name: Uint8Array): string => `${scope} ${hex(name)}`;
+
+/** A resource dictionary that content's names resolve in, with the identity the scan memoises by and the keys that the resource carrier listing gives its holder. */
+interface Scope {
+  readonly entries: PdfDictionaryEntries;
+  readonly id: string;
+  /** The key of the page or carrier whose own Resources this is, as `directFontKey` takes it. */
+  readonly holder: string;
+  /** The key under which a direct shading in this dictionary is planned: the page's `referenceKey`, or the carrier's key. */
+  readonly useScope: string;
+  readonly page: boolean;
+}
+
+/** The font a graphics state shows text in, resolved: `id` tells fonts apart for keys, and a Type 3 font also carries what showing its glyphs reads. */
+interface ShownFont {
+  readonly id: string;
+  readonly type3?: { readonly entries: PdfDictionaryEntries; readonly scope: Scope | undefined; readonly charProcs: PdfDictionaryEntries | undefined };
+}
+
+const OTHER_FONT: ShownFont = { id: 'other' };
+
+interface Start {
+  readonly state: ColorEntryState;
+  readonly font: ShownFont;
+  /** False for a carrier scanned from its own start for shading intents, whose start intent is that of content the scan does not know. */
+  readonly intentKnown: boolean;
+}
+
+type StreamKind = 'page' | 'appearance' | 'form' | 'pattern' | 'glyph';
+
+interface PageRoot {
+  readonly index: number;
+  readonly reference: PdfReference;
+  readonly scope: Scope;
+}
+
+interface Invocation {
+  readonly kind: StreamKind;
+  /** `referenceKey` of the stream, or `page:<index>` for page contents. */
+  readonly id: string;
+  readonly reference: PdfReference | undefined;
+  readonly stream: PdfStream | undefined;
+  readonly scope: Scope;
+  readonly ownResources: boolean;
+  readonly start: Start;
+  readonly page: PageRoot;
+  /** Reached from a carrier that nothing paints, which keeps the conversion that converts it on its own. */
+  readonly fallback: boolean;
+  /** What the scan follows from the content: everything it paints, only the forms it paints, or nothing, as for carriers that nothing paints. */
+  readonly follow: 'all' | 'forms' | 'none';
+}
+
+type Read =
+  | { readonly kind: 'space'; readonly name: Uint8Array }
+  | { readonly kind: 'default-rgb' }
+  | { readonly kind: 'state'; readonly name: Uint8Array }
+  | { readonly kind: 'overprint-names' }
+  | { readonly kind: 'image-names' };
+
+interface Facts {
+  readonly encoded: number;
+  readonly decoded: number;
+  readonly first: string | undefined;
+  readonly reads: ReadonlyArray<Read>;
+  bytes: Uint8Array | undefined;
+  reached: boolean;
+  interpreted: boolean;
+}
+
+interface Interpretation {
+  readonly uses: ContentUses;
+  /** The font the content was interpreted starting with; a use that holds it shows the font each invocation starts with. */
+  readonly startFont: TextFont | undefined;
+  readonly output: (PlannedOutput & { readonly id: number }) | undefined;
+  /** A site's children depend on the font the content starts with. */
+  readonly needsFont: boolean;
+  reached: boolean;
+}
+
+interface Reach {
+  readonly invocation: Invocation;
+  readonly interpretation: Interpretation;
+  /** The forms the content's Do operators paint, from its first visit. */
+  readonly dos: Array<{ readonly use: FormUse; readonly child: Reach }>;
+  readonly pages: Set<number>;
+  pageDependent: boolean;
+  complete: boolean;
+  /** Its sites have been resolved once. */
+  visited: boolean;
+}
+
+type Edge = 'root' | 'do' | 'pattern' | 'glyph';
+
+interface Child {
+  readonly invocation: Invocation;
+  readonly edge: Edge;
+  readonly use?: FormUse | undefined;
+}
+
+interface Frame {
+  readonly reach: Reach;
+  readonly edge: Edge;
+  readonly first: boolean;
+  readonly children: ReadonlyArray<Child>;
+  next: number;
+  readonly depth: number;
+}
+
+type Mode = 'plan' | 'intents';
+
+const invalid = (detail: string): never => {
+  throw new ValidationError(detail, 'color-operator');
+};
+
+/** The decoded data of `stream` with its Filter and DecodeParms looked up through `lookUp`, or the reason it cannot be decoded. */
+const decoded = (
+  internals: DocumentInternals,
+  stream: PdfStream,
+  lookUp: (value: PdfDirectObject | undefined) => PdfObject | undefined,
+): Uint8Array | string => {
+  try {
+    return decodeStream(stream, {
+      maxDecodedBytes: internals.maxDecodedBytes,
+      warn: (): void => {
+        // Flate trailer warnings leave the decoded data usable; reading the data reports what it lacks.
+      },
+      deref: value => lookUp(value),
+    });
+  } catch (error) {
+    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+      return error.message;
+    }
+    throw error;
+  }
+};
+
+// Page discovery needs only the graphics state at each Do. An inline image paints without changing that state, so its bytes become spaces of the same length, which keeps every Do offset, and only the page pass converts it.
+// The span of an inline image starts at any operands left on the stack before BI, which the content reader discards with the image, so blanking the span keeps them from the next operator.
+const withoutInlineImages = (bytes: Uint8Array, maxNesting: number): Uint8Array => {
+  let mayHoldImage = false;
+  for (let index = bytes.indexOf(0x42); index !== -1 && !mayHoldImage; index = bytes.indexOf(0x42, index + 1)) {
+    mayHoldImage = bytes[index + 1] === 0x49;
+  }
+  if (!mayHoldImage) {
+    return bytes;
+  }
+  let blanked: Uint8Array | undefined;
+  for (const operation of readContentSpans(bytes, maxNesting)) {
+    if (operation.operator === 'BI' && operation.inlineImage !== undefined) {
+      blanked ??= Uint8Array.from(bytes);
+      blanked.fill(0x20, operation.start, operation.end);
+    }
+  }
+  return blanked ?? bytes;
+};
+
+const nameRead = (reads: Map<string, Read>, kind: 'space' | 'state', name: Uint8Array): void => {
+  reads.set(`${kind} ${hex(name)}`, { kind, name });
+};
+
+const spaceRead = (reads: Map<string, Read>, value: PdfDirectObject | undefined): void => {
+  if (value?.kind === 'name') {
+    const text = latin1(value.bytes);
+    if (RGB_SPACES.has(text)) {
+      reads.set('default-rgb', { kind: 'default-rgb' });
+    } else if (!DEVICE_SPACES.has(text)) {
+      nameRead(reads, 'space', value.bytes);
+    }
+  } else if (value?.kind === 'array') {
+    for (const item of value.items) {
+      spaceRead(reads, item);
+    }
+  }
+};
+
+/**
+ * The names whose values in its scope a stream's conversion depends on, taken from the operators that resolve them: the colour spaces cs, CS and inline images name, DefaultRGB where content reaches DeviceRGB, the graphics states gs selects, and, for content whose conversion adds overprint states or image XObjects, the names those take.
+ * Names that Do, Tf, scn, SCN and sh select are not reads, because they select what the content paints rather than how it converts, and names in other operands are not read at all.
+ */
+const readsOf = (bytes: Uint8Array, mode: Mode, kind: StreamKind, maxNesting: number): Array<Read> => {
+  const reads = new Map<string, Read>();
+  for (const operation of readContent(bytes, maxNesting)) {
+    const { operator } = operation;
+    const [operand] = operation.operands;
+    if (operator === 'gs' && operand?.kind === 'name') {
+      nameRead(reads, 'state', operand.bytes);
+    }
+    if (mode === 'intents') {
+      continue;
+    }
+    if ((operator === 'cs' || operator === 'CS') && operand?.kind === 'name') {
+      spaceRead(reads, operand);
+    } else if (operator === 'rg' || operator === 'RG') {
+      reads.set('default-rgb', { kind: 'default-rgb' });
+    } else if (operator === 'BI' && operation.inlineImage !== undefined) {
+      // ISO 32000-1:2008, 8.9.7, Table 93: an inline image names its colour space by CS or ColorSpace, and converting one in RGB or in an Indexed space over RGB reads DefaultRGB.
+      reads.set('default-rgb', { kind: 'default-rgb' });
+      reads.set('image-names', { kind: 'image-names' });
+      const { parameters } = operation.inlineImage;
+      for (let index = 0; index + 1 < parameters.length; index += 2) {
+        const key = parameters[index];
+        const value = parameters[index + 1];
+        if (
+          key?.kind === 'name' &&
+          (latin1(key.bytes) === 'CS' || latin1(key.bytes) === 'ColorSpace') &&
+          value !== undefined &&
+          value.kind !== 'stray-delimiter'
+        ) {
+          spaceRead(reads, value);
+        }
+      }
+    }
+  }
+  if (mode === 'plan' && kind !== 'page' && kind !== 'glyph') {
+    reads.set('overprint-names', { kind: 'overprint-names' });
+  }
+  return [...reads.values()];
+};
+
+const TEXT_FILL = new Set([0, 2, 4, 6]);
+const TEXT_STROKE = new Set([1, 2, 5, 6]);
+
+/** The parts of a start state that conversion of a stream reads, as text. */
+const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, cache: SpaceCache): string => {
+  const { state } = start;
+  // ISO 32000-1:2008, 9.3.6: only rendering mode 3 changes how a Type 3 font paints, and the other modes matter to conversion only through whether text fills or strokes.
+  const mode3 = state.textRenderMode === 3;
+  if (mode === 'intents') {
+    return `${start.intentKnown ? state.intent : '?'}|${String(mode3)}`;
+  }
+  const intent = options.intent === undefined || options.intent === 'document' ? state.intent : '';
+  return [
+    spaceKey(state.fill, cache),
+    spaceKey(state.stroke, cache),
+    intent,
+    state.fillOverprint,
+    state.strokeOverprint,
+    state.overprintMode === 1,
+    state.fillConvertedZero,
+    state.strokeConvertedZero,
+    TEXT_FILL.has(state.textRenderMode),
+    TEXT_STROKE.has(state.textRenderMode),
+    mode3,
+  ].join('|');
+};
+
+const integerIs = (value: PdfObject | undefined, expected: number): boolean => value?.kind === 'integer' && value.value === expected;
+
+const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
+  if (value?.kind === 'dictionary') {
+    return value.entries;
+  }
+  return value?.kind === 'stream' ? value.dictionary : undefined;
+};
+
+const nameIs = (value: PdfObject | undefined, text: string): boolean => value?.kind === 'name' && latin1(value.bytes) === text;
+
+/** Builds the scope of resources that `key`, a carrier key, holds. */
+const ownScope = (entries: PdfDictionaryEntries, key: string): Scope => ({ entries, id: key, holder: key, useScope: key, page: false });
+
+class PaintScan {
+  readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
+  readonly options: RewriteColorOptions;
+  readonly mode: Mode;
+  readonly budget: WorkBudget;
+  readonly cache: SpaceCache;
+  readonly intents: ShadingIntents = { indirect: new Map(), direct: new Map(), patterns: new Map() };
+  readonly reaches: Array<Reach> = [];
+  readonly pageReaches: Array<Reach> = [];
+  readonly painted = new Set<string>();
+  private readonly fallbacks = new Set<string>();
+  /** Glyph procedures that do not start with d0, by `referenceKey`. */
+  private readonly shapes = new Set<string>();
+  private readonly objects = new Map<string, PdfObject | undefined>();
+  private readonly facts = new Map<string, Facts | undefined>();
+  private readonly interpretations = new Map<string, Interpretation>();
+  private readonly reachKeys = new Map<string, Reach>();
+  private readonly values = new Map<string, string>();
+  private readonly fonts = new Map<string, ShownFont>();
+  private readonly glyphNames = new Map<string, EncodingTable>();
+  private readonly walked = new Set<PdfObject>();
+  private readonly outputs = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
+  private readonly fallbackScopes = new WeakMap<PdfDictionaryEntries, string>();
+  private outputCount = 0;
+  phase: 'painted' | 'fallback' = 'painted';
+
+  constructor(
+    document: LoadedDocument,
+    internals: DocumentInternals,
+    run: { readonly options: RewriteColorOptions; readonly mode: Mode; readonly budget: WorkBudget; readonly cache: SpaceCache },
+  ) {
+    this.document = document;
+    this.internals = internals;
+    this.options = run.options;
+    this.mode = run.mode;
+    this.budget = run.budget;
+    this.cache = run.cache;
+  }
+
+  /** `value`, or the object it refers to, looked up once for the scan, because the parsed object cache parses an object too large for it again on each lookup. */
+  lookUp(value: PdfDirectObject | undefined): PdfObject | undefined {
+    if (value?.kind !== 'reference') {
+      return value;
+    }
+    const key = referenceKey(value);
+    if (this.objects.has(key)) {
+      return this.objects.get(key);
+    }
+    const object = this.internals.objects.deref(value);
+    this.objects.set(key, object);
+    return object;
+  }
+
+  private dictionary(value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined {
+    const found = this.lookUp(value);
+    return found?.kind === 'dictionary' ? found.entries : undefined;
+  }
+
+  /** The text of a category of `scope` that identifies it wherever it is named. */
+  private categoryId(scope: Scope, key: Uint8Array): string {
+    const value = scope.entries.get(key);
+    return value?.kind === 'reference' ? `ref ${referenceKey(value)}` : `${scope.id} ${latin1(key)}`;
+  }
+
+  private value(scope: Scope, read: Read): string {
+    const category = read.kind === 'state' ? EXT_G_STATE : read.kind === 'overprint-names' ? EXT_G_STATE : read.kind === 'image-names' ? XOBJECT : COLOR_SPACE;
+    const name = read.kind === 'space' || read.kind === 'state' ? hex(read.name) : read.kind;
+    const key = `${this.categoryId(scope, category)}|${name}`;
+    const known = this.values.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const value = this.computeValue(scope, read);
+    this.values.set(key, value);
+    return value;
+  }
+
+  private computeValue(scope: Scope, read: Read): string {
+    if (read.kind === 'space' || read.kind === 'default-rgb') {
+      const name = read.kind === 'space' ? read.name : pdfName('DeviceRGB').bytes;
+      try {
+        const space = resolveSourceSpace(
+          this.document,
+          { kind: 'name', bytes: name },
+          {
+            resources: scope.entries,
+            sourceRgbProfile: this.options.sourceRgbProfile,
+            options: { iccGray: this.options.iccGray ?? 'convert' },
+            cache: this.cache,
+            lookUp: value => this.lookUp(value),
+          },
+        );
+        return spaceKey(space, this.cache);
+      } catch (error) {
+        // Converting the content raises the same error when it reaches this name, so the error tells the scopes that raise it apart.
+        if (error instanceof Error) {
+          return `!${error.name} ${error.message}`;
+        }
+        throw error;
+      }
+    }
+    if (read.kind === 'state') {
+      const state = this.dictionary(this.dictionary(scope.entries.get(EXT_G_STATE))?.get(read.name));
+      if (state === undefined) {
+        return '-';
+      }
+      const part = (key: string): string => {
+        const found = this.lookUp(state.get(pdfName(key).bytes));
+        if (found?.kind === 'name') {
+          return `/${hex(found.bytes)}`;
+        }
+        return found?.kind === 'boolean' || found?.kind === 'integer' ? String(found.value) : '-';
+      };
+      // ISO 32000-1:2008, Table 58: Font is an array whose first element is an indirect reference to a font, which text after gs shows.
+      const font = this.lookUp(state.get(FONT));
+      const [selected] = font?.kind === 'array' ? font.items : [];
+      const fontPart = selected?.kind === 'reference' ? referenceKey(selected) : '-';
+      return [...(this.mode === 'intents' ? ['RI'] : ['RI', 'op', 'OP', 'OPM']).map(key => part(key)), fontPart].join(',');
+    }
+    if (read.kind === 'overprint-names') {
+      return chooseOverprintNames(this.document, scope.entries).off;
+    }
+    const images = this.dictionary(scope.entries.get(XOBJECT));
+    return [...(images?.entries() ?? [])]
+      .flatMap(([key]) => (latin1(key).startsWith('PWIM') ? [latin1(key)] : []))
+      .toSorted()
+      .join(',');
+  }
+
+  /** What reading `invocation`'s stream once tells: its lengths, first operator and reads; undefined for a glyph procedure that does not start with d0 (ISO 32000-1:2008, Table 113), which the scan does not follow. */
+  private factsOf(invocation: Invocation, bytes: Uint8Array | undefined): Facts | undefined {
+    if (this.facts.has(invocation.id)) {
+      return this.facts.get(invocation.id);
+    }
+    let data = bytes;
+    if (data === undefined) {
+      const { stream } = invocation;
+      if (stream === undefined) {
+        return invalid('content stream is missing');
+      }
+      const read = decoded(this.internals, stream, value => this.lookUp(value));
+      if (typeof read === 'string') {
+        return invalid(`${invocation.kind === 'glyph' ? 'Type 3 glyph' : invocation.kind} content cannot be read: ${read}`);
+      }
+      data = read;
+    }
+    const [first] = readContent(data, this.internals.maxNesting);
+    if (invocation.kind === 'glyph' && first?.operator !== 'd0') {
+      // A glyph that starts with d1 describes only a shape and its colour operators are ignored, so it is read once and not kept.
+      this.facts.set(invocation.id, undefined);
+      this.shapes.add(invocation.id);
+      if (invocation.reference !== undefined) {
+        this.objects.delete(referenceKey(invocation.reference));
+      }
+      return undefined;
+    }
+    const facts: Facts = {
+      encoded: invocation.stream?.data.length ?? data.length,
+      decoded: data.length,
+      first: first?.operator,
+      reads: invocation.kind === 'page' ? [] : readsOf(data, this.mode, invocation.kind, this.internals.maxNesting),
+      bytes: data,
+      reached: false,
+      interpreted: false,
+    };
+    this.facts.set(invocation.id, facts);
+    return facts;
+  }
+
+  private bytesFor(invocation: Invocation, facts: Facts): Uint8Array {
+    const { bytes } = facts;
+    if (bytes !== undefined) {
+      facts.bytes = undefined;
+      return bytes;
+    }
+    // A stream converted again under another key is decoded again, which costs its encoded and its decoded length.
+    this.budget.charge(facts.encoded + facts.decoded);
+    const { stream } = invocation;
+    const read = stream === undefined ? 'content stream is missing' : decoded(this.internals, stream, value => this.lookUp(value));
+    return typeof read === 'string' ? invalid(`${invocation.kind} content cannot be read: ${read}`) : read;
+  }
+
+  private outputId(bytes: Uint8Array, adjustments: number, images: ReadonlyArray<NamedInlineImage>): number {
+    const imageText = images.map(image => `${image.name}:${hex(md5(image.data))}`).join(',');
+    const key = `${hex(md5(bytes))}|${String(bytes.length)}|${String(adjustments)}|${imageText}`;
+    const group = this.outputs.get(key) ?? [];
+    // Equal digests group outputs, and the bytes decide, so that a collision cannot merge different content.
+    const found = group.find(item => sameBytes(item.bytes, bytes));
+    if (found !== undefined) {
+      return found.id;
+    }
+    const id = this.outputCount++;
+    group.push({ bytes, id });
+    this.outputs.set(key, group);
+    return id;
+  }
+
+  private interpret(invocation: Invocation, facts: Facts): Interpretation {
+    const bytes = this.bytesFor(invocation, facts);
+    facts.interpreted = true;
+    const { state } = invocation.start;
+    const lookUp = (value: PdfDirectObject | undefined): PdfObject | undefined => this.lookUp(value);
+    let uses: ContentUses;
+    let output: Interpretation['output'];
+    if (this.mode === 'intents') {
+      uses = contentUses(this.document, bytes, { resources: invocation.scope.entries, options: this.options, initialState: state, lookUp });
+    } else {
+      let names: OverprintNames = PAGE_OVERPRINT_NAMES;
+      if (invocation.kind === 'glyph') {
+        names = GLYPH_OVERPRINT_NAMES;
+      } else if (invocation.kind !== 'page') {
+        names = chooseOverprintNames(this.document, invocation.scope.entries);
+      }
+      const content = invocation.kind === 'page' ? withoutInlineImages(bytes, this.internals.maxNesting) : bytes;
+      const rewritten = rewriteContentColors(this.document, content, {
+        resources: invocation.scope.entries,
+        options: this.options,
+        initialState: state,
+        overprintNames: names,
+        lookUp,
+        cache: this.cache,
+      });
+      uses = rewritten;
+      if (invocation.kind !== 'page') {
+        output = {
+          changed: rewritten.operators > 0 || rewritten.overprintAdjustments > 0,
+          bytes: rewritten.bytes,
+          overprintAdjustments: rewritten.overprintAdjustments,
+          newInlineImages: rewritten.newInlineImages,
+          overprintNames: names,
+          id: this.outputId(rewritten.bytes, rewritten.overprintAdjustments, rewritten.newInlineImages),
+        };
+      }
+    }
+    const font = state.font;
+    const needsFont = uses.patternUses.length > 0 || uses.textUses.some(use => use.font === font) || uses.formUses.some(use => use.entry.font === font);
+    return { uses, startFont: font, output, needsFont, reached: false };
+  }
+
+  /** The font that `font`, held by a use of `interpretation`, names for `invocation`: the font the invocation starts with, or one its content selects in its own scope. */
+  private bind(invocation: Invocation, interpretation: Interpretation, font: TextFont | undefined): ShownFont {
+    if (font === interpretation.startFont) {
+      return invocation.start.font;
+    }
+    if (font === undefined) {
+      return OTHER_FONT;
+    }
+    if (font.kind === 'state') {
+      return this.fontFor(font.font, { category: undefined, name: undefined, scope: invocation.scope });
+    }
+    // Invocations that convert alike share one interpretation, so a font that Tf selects is looked up in the invocation's own scope.
+    const category = invocation.scope.entries.get(FONT);
+    return this.fontFor(this.dictionary(category)?.get(font.name), { category, name: font.name, scope: invocation.scope });
+  }
+
+  // ISO 32000-1:2008, Table 112: a Type 3 font's glyphs name the resources of its Resources; a font whose Resources is missing takes the page's.
+  private fontFor(value: PdfDirectObject | undefined, place: { category: PdfDirectObject | undefined; name: Uint8Array | undefined; scope: Scope }): ShownFont {
+    const { category, name, scope } = place;
+    let id: string | undefined;
+    if (value?.kind === 'reference') {
+      id = referenceKey(value);
+    } else if (name !== undefined) {
+      // A font stored directly has no reference, so the carrier listing keys it by the Font category it sits in, or for a direct category by its holder.
+      id = directFontKey(category?.kind === 'reference' ? referenceKey(category) : scope.holder, name);
+    }
+    if (id === undefined) {
+      return OTHER_FONT;
+    }
+    const known = this.fonts.get(id);
+    if (known !== undefined) {
+      return known;
+    }
+    const entries = entriesOf(this.lookUp(value));
+    if (entries === undefined || !nameIs(this.lookUp(entries.get(SUBTYPE)), 'Type3')) {
+      this.fonts.set(id, OTHER_FONT);
+      return OTHER_FONT;
+    }
+    const resourcesValue = entries.get(RESOURCES);
+    const own = this.dictionary(resourcesValue);
+    const key = value?.kind !== 'reference' && resourcesValue?.kind === 'reference' ? referenceKey(resourcesValue) : id;
+    const font: ShownFont = {
+      id,
+      type3: { entries, scope: own === undefined ? undefined : ownScope(own, key), charProcs: this.dictionary(entries.get(CHAR_PROCS)) },
+    };
+    this.fonts.set(id, font);
+    return font;
+  }
+
+  /**
+   * The glyph names of a Type 3 font by character code, read once per font.
+   * ISO 32000-1:2008, 9.6.6.1: they come from the Differences array of the font's encoding dictionary, which fonts can share, so walking an array that another font walked costs a step per item.
+   */
+  private namesOf(font: ShownFont, entries: PdfDictionaryEntries): EncodingTable {
+    const known = this.glyphNames.get(font.id);
+    if (known !== undefined) {
+      return known;
+    }
+    const encoding = this.lookUp(entries.get(ENCODING));
+    const differences = encoding?.kind === 'dictionary' ? this.lookUp(encoding.entries.get(DIFFERENCES)) : undefined;
+    if (differences?.kind === 'array') {
+      if (this.walked.has(differences)) {
+        this.budget.charge(differences.items.length);
+      }
+      this.walked.add(differences);
+    }
+    // The Encoding is handed over with the parts the scan looked up in place of their references, so that reading it looks nothing up again.
+    let read: PdfDirectObject | undefined = encoding?.kind === 'name' ? encoding : undefined;
+    if (encoding?.kind === 'dictionary') {
+      const shown = new PdfDictionaryEntries();
+      const base = this.lookUp(encoding.entries.get(BASE_ENCODING));
+      if (base?.kind === 'name') {
+        shown.set(BASE_ENCODING, base);
+      }
+      if (differences?.kind === 'array') {
+        shown.set(
+          DIFFERENCES,
+          pdfArray(
+            differences.items.map(item => {
+              const found = this.lookUp(item);
+              return found?.kind === 'integer' || found?.kind === 'name' ? found : NULL;
+            }),
+          ),
+        );
+      }
+      read = pdfDictionary(shown);
+    }
+    const { names } = simpleGlyphNames({
+      source: this.internals,
+      font: new PdfDictionaryEntries(read === undefined ? [] : [[ENCODING, read]]),
+      subtype: 'Type3',
+      descriptor: NO_DESCRIPTOR,
+    });
+    this.glyphNames.set(font.id, names);
+    return names;
+  }
+
+  private rememberIntent<Key>(values: Map<Key, RenderingIntent>, key: Key, intent: RenderingIntent): void {
+    const previous = values.get(key);
+    if (previous !== undefined && previous !== intent) {
+      throw new ValidationError('one shading is used with different rendering intents', 'color-space');
+    }
+    values.set(key, intent);
+  }
+
+  private child(
+    invocation: Invocation,
+    spec: { kind: StreamKind; reference: PdfReference; stream: PdfStream; scope: Scope; ownResources: boolean; start: Start },
+  ): Invocation {
+    return {
+      ...spec,
+      id: referenceKey(spec.reference),
+      page: invocation.page,
+      fallback: invocation.fallback,
+      follow: invocation.follow,
+    };
+  }
+
+  /** What the sites of `invocation` paint: the forms its Do operators paint, the coloured tiling patterns it paints with, and the d0 glyphs its text shows; in intents mode it also records the intents of the shadings it paints. */
+  private sites(invocation: Invocation, interpretation: Interpretation): Array<Child> {
+    const { uses } = interpretation;
+    const { scope, start } = invocation;
+    const children: Array<Child> = [];
+    if (invocation.follow === 'none') {
+      return children;
+    }
+    const forms = this.dictionary(scope.entries.get(XOBJECT));
+    for (const use of forms === undefined ? [] : uses.formUses) {
+      const value = forms?.get(use.name);
+      const stream = this.lookUp(value);
+      if (stream?.kind !== 'stream' || !nameIs(this.lookUp(stream.dictionary.get(SUBTYPE)), 'Form')) {
+        continue;
+      }
+      if (value?.kind !== 'reference') {
+        return invalid('form XObject must be an indirect stream');
+      }
+      const own = this.dictionary(stream.dictionary.get(RESOURCES));
+      // ISO 32000-1:2008, 8.10.1: a form inherits the graphics state in effect at Do.
+      const childStart: Start = {
+        state: use.entry,
+        font: this.bind(invocation, interpretation, use.entry.font),
+        intentKnown: start.intentKnown || !use.inherited,
+      };
+      const childScope = own === undefined ? scope : ownScope(own, referenceKey(value));
+      children.push({
+        edge: 'do',
+        use,
+        invocation: this.child(invocation, { kind: 'form', reference: value, stream, scope: childScope, ownResources: own !== undefined, start: childStart }),
+      });
+    }
+    if (invocation.follow === 'forms') {
+      return children;
+    }
+    this.patternSites(invocation, uses, children);
+    this.textSites(invocation, interpretation, children);
+    if (this.mode === 'intents') {
+      const shadings = this.dictionary(scope.entries.get(SHADING));
+      for (const use of shadings === undefined ? [] : uses.shadingUses) {
+        if (!start.intentKnown && use.inherited) {
+          continue;
+        }
+        const value = shadings?.get(use.name);
+        if (value?.kind === 'reference') {
+          this.rememberIntent(this.intents.indirect, value.objectNumber, use.intent);
+        } else if (value?.kind === 'dictionary') {
+          this.rememberIntent(this.intents.direct, useKey(scope.useScope, use.name), use.intent);
+        }
+      }
+    }
+    return children;
+  }
+
+  // ISO 32000-1:2008, 8.7.3.1 b) and 8.7.2 NOTE 2: a tiling pattern starts in the graphics state its parent content stream started in, and in PDF a pattern is local to the content that uses it, so it starts with the start of the content whose scn or SCN selects it, a form without Resources included.
+  private patternSites(invocation: Invocation, uses: ContentUses, children: Array<Child>): void {
+    const { scope, start } = invocation;
+    const patterns = this.dictionary(scope.entries.get(PATTERN));
+    for (const name of patterns === undefined ? [] : uses.patternUses) {
+      const value = patterns?.get(name);
+      const pattern = this.lookUp(value);
+      const entries = entriesOf(pattern);
+      const type = this.lookUp(entries?.get(PATTERN_TYPE));
+      // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) sets its colours in its content; an uncoloured one shall not.
+      if (pattern?.kind === 'stream' && value?.kind === 'reference' && integerIs(type, 1) && integerIs(this.lookUp(pattern.dictionary.get(PAINT_TYPE)), 1)) {
+        const own = this.dictionary(pattern.dictionary.get(RESOURCES));
+        const patternScope = own === undefined ? scope : ownScope(own, referenceKey(value));
+        children.push({
+          edge: 'pattern',
+          invocation: this.child(invocation, {
+            kind: 'pattern',
+            reference: value,
+            stream: pattern,
+            scope: patternScope,
+            ownResources: own !== undefined,
+            start,
+          }),
+        });
+      } else if (this.mode === 'intents' && entries !== undefined && integerIs(type, 2)) {
+        this.shadingPattern(value, entries, start);
+      }
+    }
+  }
+
+  // ISO 32000-1:2008, 11.6.7 and Table 76: a shading pattern paints with the parameters its parent content stream started with, augmented by its ExtGState, of which only those that affect sh, such as the rendering intent, are used.
+  private shadingPattern(value: PdfDirectObject | undefined, entries: PdfDictionaryEntries, start: Start): void {
+    const state = this.dictionary(entries.get(EXT_G_STATE));
+    const own = this.lookUp(state?.get(RENDERING_INTENT));
+    let intent: RenderingIntent | undefined = start.intentKnown ? start.state.intent : undefined;
+    if (own?.kind === 'name') {
+      intent = intentOf(own.bytes);
+    }
+    const shading = entries.get(SHADING);
+    if (intent === undefined) {
+      return;
+    }
+    if (shading?.kind === 'reference') {
+      this.rememberIntent(this.intents.indirect, shading.objectNumber, intent);
+    } else if (shading?.kind === 'dictionary' && value?.kind === 'reference') {
+      this.rememberIntent(this.intents.patterns, value.objectNumber, intent);
+    }
+  }
+
+  // ISO 32000-1:2008, 9.6.5 and 9.6.6.3: each code a text-showing operator shows names a glyph through the font's Encoding, whose procedure in CharProcs runs in the graphics state of that operator with the font's Resources, or the page's when it has none (Table 112).
+  private textSites(invocation: Invocation, interpretation: Interpretation, children: Array<Child>): void {
+    for (const use of interpretation.uses.textUses) {
+      // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", and it paints no glyph.
+      if (use.entry.textRenderMode === 3) {
+        continue;
+      }
+      const font = this.bind(invocation, interpretation, use.font);
+      const type3 = font.type3;
+      if (type3?.charProcs === undefined) {
+        continue;
+      }
+      const names = this.namesOf(font, type3.entries);
+      const start: Start = { state: glyphStartState(use.entry), font, intentKnown: invocation.start.intentKnown || !use.inherited };
+      const scope = type3.scope ?? invocation.page.scope;
+      for (let code = 0; code < 256; code++) {
+        const name = ((use.codes[code >> 3] ?? 0) & (1 << (code % 8))) === 0 ? undefined : names[code];
+        const value = name === undefined ? undefined : type3.charProcs.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+        // A procedure already found to start with d1 is not looked up again.
+        const stream = value?.kind === 'reference' && !this.shapes.has(referenceKey(value)) ? this.lookUp(value) : undefined;
+        if (value?.kind !== 'reference' || stream?.kind !== 'stream') {
+          continue;
+        }
+        children.push({
+          edge: 'glyph',
+          invocation: this.child(invocation, { kind: 'glyph', reference: value, stream, scope, ownResources: type3.scope !== undefined, start }),
+        });
+      }
+    }
+  }
+
+  /** The reach of `invocation`, interpreting its stream when no earlier invocation converts alike, or undefined for a glyph the scan does not follow. */
+  private reachOf(invocation: Invocation, bytes?: Uint8Array): { reach: Reach; fresh: boolean } | undefined {
+    const facts = this.factsOf(invocation, bytes);
+    if (facts === undefined) {
+      return undefined;
+    }
+    if (facts.reached) {
+      this.budget.charge(facts.reads.length);
+    }
+    facts.reached = true;
+    const values = facts.reads.map(read => this.value(invocation.scope, read)).join('\u0000');
+    const conversion = `${invocation.id}\u0001${values}\u0001${startKey(invocation.start, this.mode, this.options, this.cache)}`;
+    let interpretation = this.interpretations.get(conversion);
+    if (interpretation === undefined) {
+      interpretation = this.interpret(invocation, facts);
+      this.interpretations.set(conversion, interpretation);
+    }
+    const key = [
+      conversion,
+      invocation.scope.id,
+      interpretation.needsFont ? invocation.start.font.id : '',
+      invocation.fallback ? 'fallback' : '',
+      invocation.follow,
+    ].join('\u0001');
+    const known = this.reachKeys.get(key);
+    if (known !== undefined) {
+      return { reach: known, fresh: false };
+    }
+    if (interpretation.reached) {
+      this.budget.charge(this.siteCount(interpretation));
+    }
+    interpretation.reached = true;
+    const reach: Reach = { invocation, interpretation, dos: [], pages: new Set(), pageDependent: false, complete: false, visited: false };
+    this.reachKeys.set(key, reach);
+    this.reaches.push(reach);
+    return { reach, fresh: true };
+  }
+
+  private siteCount(interpretation: Interpretation): number {
+    const { uses } = interpretation;
+    return uses.formUses.length + uses.patternUses.length + uses.textUses.length + uses.shadingUses.length;
+  }
+
+  private activeDo(stack: ReadonlyArray<Frame>, id: string): boolean {
+    // ISO 32000-1:2008, 8.10.1: a form that paints itself through Do operators alone never ends, while a cycle through a pattern or glyph ends where its state repeats.
+    for (let index = stack.length - 1; index >= 0; index--) {
+      const frame = stack[index];
+      if (frame === undefined) {
+        break;
+      }
+      if (frame.reach.invocation.id === id) {
+        return true;
+      }
+      if (frame.edge !== 'do') {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /** Visits `root` and everything it paints, depth first with an explicit stack so that nesting does not deepen the call stack. */
+  visit(root: Invocation, bytes?: Uint8Array): Reach | undefined {
+    const found = this.reachOf(root, bytes);
+    if (found === undefined) {
+      return undefined;
+    }
+    const stack: Array<Frame> = [];
+    const { reach: rootReach, fresh } = found;
+    // A root reached before, such as an appearance that annotations on several pages name, is visited again only for a page whose resources it reaches.
+    if (!fresh && !(rootReach.pageDependent && !rootReach.pages.has(root.page.index))) {
+      return rootReach;
+    }
+    if (!fresh) {
+      this.budget.charge(this.siteCount(rootReach.interpretation));
+    }
+    this.enter(stack, rootReach, 'root', 0, root);
+    while (stack.length > 0) {
+      const frame = stack.at(-1);
+      if (frame === undefined) {
+        break;
+      }
+      const child = frame.children[frame.next++];
+      if (child === undefined) {
+        stack.pop();
+        frame.reach.complete = true;
+        const parent = stack.at(-1);
+        if (parent !== undefined && frame.reach.pageDependent) {
+          parent.reach.pageDependent = true;
+        }
+        continue;
+      }
+      if (child.edge === 'do' && this.activeDo(stack, child.invocation.id)) {
+        throw new ResourceLimitError('recursive form XObject conversion is unsupported');
+      }
+      if (frame.depth + 1 > this.internals.maxNesting) {
+        throw new ResourceLimitError(`content that carriers paint nests deeper than maxNesting (${String(this.internals.maxNesting)})`);
+      }
+      const reached = this.reachOf(child.invocation);
+      if (reached === undefined) {
+        continue;
+      }
+      const { reach } = reached;
+      if (frame.first && child.edge === 'do' && child.use !== undefined) {
+        frame.reach.dos.push({ use: child.use, child: reach });
+      }
+      // A reach is page dependent when content below it names a page's resources that it does not, or when it is part of a cycle, whose other reaches are not complete.
+      if (!reach.complete && !reached.fresh) {
+        frame.reach.pageDependent = true;
+      } else if ((child.invocation.scope.page && child.invocation.scope.id !== frame.reach.invocation.scope.id) || reach.pageDependent) {
+        frame.reach.pageDependent = true;
+      }
+      if (reached.fresh || (reach.complete && reach.pageDependent && !reach.pages.has(child.invocation.page.index))) {
+        if (!reached.fresh) {
+          // A page-dependent reach is visited again for each further page, which costs its sites again.
+          this.budget.charge(this.siteCount(reach.interpretation));
+        }
+        this.enter(stack, reach, child.edge, frame.depth + 1, child.invocation);
+      }
+    }
+    return found.reach;
+  }
+
+  private enter(stack: Array<Frame>, reach: Reach, edge: Edge, depth: number, invocation: Invocation = reach.invocation): void {
+    const first = !reach.visited;
+    reach.visited = true;
+    reach.pages.add(invocation.page.index);
+    if (this.phase === 'painted') {
+      this.painted.add(invocation.id);
+    }
+    stack.push({ reach, edge, first, children: this.sites(invocation, reach.interpretation), next: 0, depth });
+  }
+
+  /** The scope of page `index`'s resources, with the identity that the carrier listing and the shading plans give the page. */
+  pageRoot(index: number, entry: PageEntry): PageRoot {
+    const resources = this.document.page(index).resources();
+    // Pages that name or inherit one indirect Resources dictionary convert content in it alike, but the shading plans give each page its own copy of a direct shading, so shading intents are kept per page.
+    const named = inherited(this.internals.objects, entry, { key: RESOURCES })?.value;
+    const id = this.mode === 'plan' && named?.kind === 'reference' ? `ref ${referenceKey(named)}` : `page:${String(index)}`;
+    return {
+      index,
+      reference: entry.reference,
+      scope: { entries: resources, id, holder: pageHolderKey(index), useScope: referenceKey(entry.reference), page: true },
+    };
+  }
+
+  /** Visits page `index`: its contents and each appearance stream of its annotations, which start in the default graphics state. */
+  visitPage(index: number): void {
+    const entry = this.internals.pages[index];
+    if (entry === undefined) {
+      return invalid('page entry is missing');
+    }
+    const page = this.pageRoot(index, entry);
+    const content = pageContent(this.internals, entry);
+    if (content.problems.length > 0) {
+      throw new ValidationError(`page content cannot be read: ${content.problems.join('; ')}`, this.mode === 'plan' ? 'color-operator' : 'color-space');
+    }
+    const start: Start = { state: DEFAULT_STATE, font: OTHER_FONT, intentKnown: true };
+    const root: Invocation = {
+      kind: 'page',
+      id: `page:${String(index)}`,
+      reference: entry.reference,
+      stream: undefined,
+      scope: page.scope,
+      ownResources: true,
+      start,
+      page,
+      fallback: false,
+      follow: 'all',
+    };
+    const reach = this.visit(root, combineContentStreams(content.streams));
+    if (reach !== undefined) {
+      this.pageReaches.push(reach);
+    }
+    const annotations = this.lookUp(entriesOf(this.lookUp(entry.reference))?.get(ANNOTS));
+    for (const annotation of annotations?.kind === 'array' ? annotations.items : []) {
+      const appearances = this.dictionary(entriesOf(this.lookUp(annotation))?.get(AP));
+      // ISO 32000-1:2008, Table 168: each appearance entry is a stream or a subdictionary of streams keyed by appearance state.
+      for (const state of appearances === undefined ? [] : APPEARANCE_STATES) {
+        const value = appearances?.get(state);
+        const found = this.lookUp(value);
+        if (found?.kind !== 'dictionary') {
+          this.visitAppearance(page, value, start, false);
+          continue;
+        }
+        for (const [, item] of found.entries.entries()) {
+          this.visitAppearance(page, item, start, true);
+        }
+      }
+    }
+  }
+
+  private visitAppearance(page: PageRoot, value: PdfDirectObject | undefined, start: Start, variant: boolean): void {
+    const stream = value?.kind === 'reference' ? this.lookUp(value) : undefined;
+    if (value?.kind !== 'reference') {
+      return;
+    }
+    if (stream?.kind !== 'stream') {
+      // ISO 32000-1:2008, Table 168: an appearance subdictionary maps appearance states to appearance streams, so conversion refuses an entry that is not one; finding shading intents only skips it.
+      if (variant && this.mode === 'plan') {
+        throw new ValidationError('appearance is not a stream', 'color-space');
+      }
+      return;
+    }
+    const own = this.dictionary(stream.dictionary.get(RESOURCES));
+    this.visit({
+      kind: 'appearance',
+      id: referenceKey(value),
+      reference: value,
+      stream,
+      scope: own === undefined ? page.scope : ownScope(own, referenceKey(value)),
+      ownResources: own !== undefined,
+      start,
+      page,
+      fallback: false,
+      follow: 'all',
+    });
+  }
+
+  /** Visits a carrier that nothing painted, from its own start. */
+  visitFallback(spec: { kind: 'pattern' | 'glyph'; reference: PdfReference; stream: PdfStream; scope: Scope; ownResources: boolean; page: PageRoot }): void {
+    // A carrier that content paints keeps the conversion painting gives it, and one that nothing paints keeps the first, so each is visited from one fallback root.
+    const id = referenceKey(spec.reference);
+    if (this.painted.has(id) || this.fallbacks.has(id)) {
+      return;
+    }
+    this.fallbacks.add(id);
+    // Conversion converts such a pattern and the forms it paints, and such a glyph, in the default state; the shading scan follows everything, from a start whose intent it does not know.
+    let follow: Invocation['follow'] = 'all';
+    if (this.mode === 'plan') {
+      follow = spec.kind === 'pattern' ? 'forms' : 'none';
+    }
+    this.visit({
+      ...spec,
+      id: referenceKey(spec.reference),
+      start: { state: DEFAULT_STATE, font: OTHER_FONT, intentKnown: this.mode === 'plan' },
+      fallback: true,
+      follow,
+    });
+  }
+
+  /** Visits glyph procedure `value` from its own start when no earlier root reached it, looking it up only then. */
+  fallbackGlyph(value: PdfDirectObject, place: { scope: Scope; ownResources: boolean; page: PageRoot }): void {
+    if (value.kind !== 'reference') {
+      return;
+    }
+    const id = referenceKey(value);
+    if (this.painted.has(id) || this.fallbacks.has(id) || this.shapes.has(id)) {
+      return;
+    }
+    const stream = this.lookUp(value);
+    if (stream?.kind === 'stream') {
+      this.visitFallback({ kind: 'glyph', reference: value, stream, ...place });
+    }
+  }
+
+  /** The decoded length of the stream with id `id`, as its first read found it. */
+  lengthOf(id: string): number {
+    return this.facts.get(id)?.decoded ?? 0;
+  }
+
+  fallbackScope(entries: PdfDictionaryEntries): Scope {
+    let id = this.fallbackScopes.get(entries);
+    if (id === undefined) {
+      id = `visit ${String(this.outputCount++)}`;
+      this.fallbackScopes.set(entries, id);
+    }
+    return { entries, id, holder: id, useScope: id, page: false };
+  }
+
+  /** The coloured tiling patterns of `resources`, and the d0 glyphs of its Type 3 fonts, as fallback roots: the pattern's or font's own Resources, or `resources` when it has none. */
+  fallbackRoots(resources: PdfDictionaryEntries, page: PageRoot): void {
+    const scope = this.fallbackScope(resources);
+    const patterns = this.dictionary(resources.get(PATTERN));
+    for (const [, value] of patterns?.entries() ?? []) {
+      const pattern = value.kind === 'reference' ? this.lookUp(value) : undefined;
+      // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) sets its colours in its content.
+      if (
+        value.kind !== 'reference' ||
+        pattern?.kind !== 'stream' ||
+        !integerIs(this.lookUp(pattern.dictionary.get(PATTERN_TYPE)), 1) ||
+        !integerIs(this.lookUp(pattern.dictionary.get(PAINT_TYPE)), 1)
+      ) {
+        continue;
+      }
+      const own = this.dictionary(pattern.dictionary.get(RESOURCES));
+      this.visitFallback({
+        kind: 'pattern',
+        reference: value,
+        stream: pattern,
+        scope: own === undefined ? scope : ownScope(own, referenceKey(value)),
+        ownResources: own !== undefined,
+        page,
+      });
+    }
+    const fonts: Array<PdfDirectObject | undefined> = [...(this.dictionary(resources.get(FONT))?.entries() ?? [])].map(([, value]) => value);
+    // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary.
+    for (const [, value] of this.dictionary(resources.get(EXT_G_STATE))?.entries() ?? []) {
+      const font = this.lookUp(entriesOf(this.lookUp(value))?.get(FONT));
+      if (font?.kind === 'array') {
+        fonts.push(font.items[0]);
+      }
+    }
+    for (const value of fonts) {
+      const entries = entriesOf(this.lookUp(value));
+      if (entries === undefined || !nameIs(this.lookUp(entries.get(SUBTYPE)), 'Type3')) {
+        continue;
+      }
+      // ISO 32000-1:2008, Table 112: the glyphs of a font without Resources name the resources of the page on which the font is used.
+      const own = this.dictionary(entries.get(RESOURCES));
+      const glyphScope = own === undefined ? page.scope : this.fallbackScope(own);
+      for (const [, glyph] of this.dictionary(entries.get(CHAR_PROCS))?.entries() ?? []) {
+        this.fallbackGlyph(glyph, { scope: glyphScope, ownResources: own !== undefined, page });
+      }
+    }
+  }
+}
+
+const intentOf = (bytes: Uint8Array): RenderingIntent => {
+  const name = latin1(bytes);
+  if (name === 'Perceptual') {
+    return 'perceptual';
+  }
+  if (name === 'Saturation') {
+    return 'saturation';
+  }
+  if (name === 'AbsoluteColorimetric') {
+    return 'absoluteColorimetric';
+  }
+  // ISO 32000-1:2008, 8.6.5.8: an unrecognised intent defaults to RelativeColorimetric.
+  return 'relativeColorimetric';
+};
+
+const internalsFor = (document: LoadedDocument): DocumentInternals => {
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new ValidationError('document internals are unavailable');
+  }
+  return internals;
+};
+
+/**
+ * The rendering intents with which content paints shadings, found by following, from every page and annotation appearance, the forms that content paints, the coloured tiling patterns it paints with and the d0 glyphs of Type 3 fonts its text shows, each in the graphics state it starts in, and then the patterns and glyphs of carriers that nothing paints from their own start, where only intents their content selects are known.
+ * A direct shading is recorded under the page or carrier key of the resource dictionary its sh resolves in, as the shading plans key it.
+ * Throws ValidationError `color-space` when one shading is painted with different intents.
+ */
+export const scanShadingIntents = (document: LoadedDocument, options: RewriteColorOptions, budget: WorkBudget): ShadingIntents => {
+  const internals = internalsFor(document);
+  const scan = new PaintScan(document, internals, { options, mode: 'intents', budget, cache: spaceCache() });
+  const seen = carrierSeen();
+  const listed: Array<{ readonly page: number; readonly carriers: ReadonlyArray<ResourceCarrier> }> = [];
+  let shaded = false;
+  const names = (resources: PdfDictionaryEntries): boolean => {
+    if (resources.has(SHADING)) {
+      return true;
+    }
+    const patterns = scan.lookUp(resources.get(PATTERN));
+    return [...(patterns?.kind === 'dictionary' ? patterns.entries.entries() : [])].some(([, value]) =>
+      integerIs(scan.lookUp(entriesOf(scan.lookUp(value))?.get(PATTERN_TYPE)), 2),
+    );
+  };
+  for (let index = 0; index < document.pageCount; index++) {
+    const entry = internals.pages[index];
+    if (entry === undefined) {
+      throw new ValidationError('page entry is missing', 'color-space');
+    }
+    const resources = document.page(index).resources();
+    const carriers = resourceCarriers(internals, { index, reference: entry.reference, resources }, seen);
+    listed.push({ page: index, carriers });
+    shaded ||= names(resources) || carriers.some(carrier => names(carrier.resources));
+  }
+  // Content can paint a shading only when some page or carrier names one, so documents without one do not pay for reading every carrier.
+  if (!shaded) {
+    return scan.intents;
+  }
+  for (let index = 0; index < document.pageCount; index++) {
+    scan.visitPage(index);
+  }
+  scan.phase = 'fallback';
+  for (const { page, carriers } of listed) {
+    const entry = internals.pages[page];
+    if (entry === undefined) {
+      continue;
+    }
+    const root = scan.pageRoot(page, entry);
+    for (const carrier of carriers) {
+      const { owner } = carrier;
+      const scope = ownScope(carrier.resources, carrier.key);
+      for (const object of carrier.objects) {
+        if (
+          carrier.role === 'tiling-pattern' &&
+          object.kind === 'stream' &&
+          owner.kind === 'object' &&
+          integerIs(scan.lookUp(object.dictionary.get(PAINT_TYPE)), 1)
+        ) {
+          scan.visitFallback({ kind: 'pattern', reference: owner.reference, stream: object, scope, ownResources: true, page: root });
+        } else if (carrier.role === 'type3') {
+          for (const [, glyph] of entriesOf(scan.lookUp(entriesOf(object)?.get(CHAR_PROCS)))?.entries() ?? []) {
+            scan.fallbackGlyph(glyph, { scope, ownResources: true, page: root });
+          }
+        }
+      }
+    }
+  }
+  return scan.intents;
+};
+
+/** Decides, from the outputs of the reaches the plan scan found, which converted forms to write and which conversion each carrier keeps. */
+class Planner {
+  readonly forms: Array<PlannedForm> = [];
+  private readonly scan: PaintScan;
+  private readonly streams = new Map<string, Array<Reach>>();
+  private readonly keys = new Map<Reach, string>();
+  private readonly pinned = new Set<string>();
+  private readonly groups = new Map<string, Map<string, Reach>>();
+  private readonly originals = new Map<string, string>();
+  private readonly planned = new Map<string, PlannedForm>();
+  private readonly written = new Set<Interpretation>();
+
+  constructor(scan: PaintScan) {
+    this.scan = scan;
+    for (const reach of scan.reaches) {
+      const list = this.streams.get(reach.invocation.id) ?? [];
+      list.push(reach);
+      this.streams.set(reach.invocation.id, list);
+    }
+  }
+
+  get streamReaches(): ReadonlyMap<string, ReadonlyArray<Reach>> {
+    return this.streams;
+  }
+
+  /** The reaches of a stream that decide its conversion: those that painted content reached, or, for a stream that nothing paints, those of the carriers that name it. */
+  relevant(id: string): Array<Reach> {
+    const reaches = this.streams.get(id) ?? [];
+    const painted = reaches.filter(reach => !reach.invocation.fallback);
+    return painted.length > 0 ? painted : reaches;
+  }
+
+  isForm(id: string): boolean {
+    return (this.streams.get(id) ?? []).some(reach => reach.invocation.kind === 'form');
+  }
+
+  /** Whether a Do operator that reaches `child` names the original of a form that painted content converts, as one in a carrier that nothing paints does. */
+  private toOriginal(child: Reach): boolean {
+    return child.invocation.fallback && this.scan.painted.has(child.invocation.id);
+  }
+
+  /** The text that two reaches of a stream share exactly when they write the same conversion of it: the output of its interpretation and the forms its Do operators paint, and its scope when its conversion takes that scope's resources with it. */
+  key(reach: Reach): string {
+    // Do operators nest as deep as content does, so the forms they paint are keyed first from an explicit stack.
+    const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach, expanded: false }];
+    while (pending.length > 0) {
+      const top = pending.at(-1);
+      if (top === undefined) {
+        break;
+      }
+      if (this.keys.has(top.reach)) {
+        pending.pop();
+        continue;
+      }
+      if (!top.expanded) {
+        top.expanded = true;
+        for (const { child } of top.reach.dos) {
+          if (!this.toOriginal(child) && !this.keys.has(child)) {
+            pending.push({ reach: child, expanded: false });
+          }
+        }
+        continue;
+      }
+      pending.pop();
+      const { invocation, interpretation, dos } = top.reach;
+      const children = dos.map(({ child }) => `${child.invocation.id}:${this.toOriginal(child) ? 'original' : (this.keys.get(child) ?? '')}`).join(',');
+      const pin = this.pinned.has(invocation.id) ? invocation.scope.id : '';
+      this.keys.set(top.reach, `${String(interpretation.output?.id ?? -1)}|${children}|${pin}`);
+    }
+    return this.keys.get(reach) ?? '';
+  }
+
+  /** The reaches of each distinct conversion of stream `id`, first reached first. */
+  private groupsOf(id: string): Map<string, Reach> {
+    let groups = this.groups.get(id);
+    if (groups === undefined) {
+      groups = new Map();
+      for (const reach of this.relevant(id)) {
+        const key = this.key(reach);
+        if (!groups.has(key)) {
+          groups.set(key, reach);
+        }
+      }
+      this.groups.set(id, groups);
+    }
+    return groups;
+  }
+
+  plan(): void {
+    const forms = [...this.streams.keys()].filter(id => this.isForm(id));
+    // A form without Resources that writes Resources of its own takes those of the scope it was converted in, so each scope gets its own copy; it writes them when it adds overprint states or image XObjects, or names a form that has more than one copy.
+    for (let changed = true; changed;) {
+      changed = false;
+      this.keys.clear();
+      this.groups.clear();
+      for (const id of forms) {
+        const reaches = this.relevant(id);
+        if (this.pinned.has(id) || reaches.some(reach => reach.invocation.ownResources)) {
+          continue;
+        }
+        const pin = reaches.some(
+          reach =>
+            (reach.interpretation.output?.overprintAdjustments ?? 0) > 0 ||
+            (reach.interpretation.output?.newInlineImages.length ?? 0) > 0 ||
+            reach.dos.some(({ child }) => this.groupsOf(child.invocation.id).size > 1),
+        );
+        if (pin) {
+          this.pinned.add(id);
+          changed = true;
+        }
+      }
+    }
+    for (const id of forms) {
+      this.chooseOriginal(id);
+    }
+  }
+
+  // A glyph names forms in its font's or page's resources, which cannot name a generated copy (ISO 32000-1:2008, Table 112), and an annotation, a Pattern category or CharProcs names its appearance, pattern or glyph by the original object, so those uses keep the original.
+  private chooseOriginal(id: string): void {
+    const required = new Set<string>();
+    for (const glyph of this.scan.reaches) {
+      if (glyph.invocation.kind !== 'glyph' || glyph.invocation.fallback) {
+        continue;
+      }
+      for (const { child } of glyph.dos) {
+        if (child.invocation.id === id) {
+          required.add(this.key(child));
+        }
+      }
+    }
+    for (const reach of this.relevant(id)) {
+      if (reach.invocation.kind !== 'form') {
+        required.add(this.key(reach));
+      }
+    }
+    if (required.size > 1) {
+      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently');
+    }
+    const [original] = required.size === 0 ? this.groupsOf(id).keys() : required;
+    if (original !== undefined) {
+      this.originals.set(id, original);
+    }
+  }
+
+  /** The reach whose conversion a Do operator that reaches `child` paints. */
+  private target(child: Reach): Reach {
+    if (!this.toOriginal(child)) {
+      return child;
+    }
+    const id = child.invocation.id;
+    const original = this.originals.get(id);
+    return (original === undefined ? undefined : this.groupsOf(id).get(original)) ?? child;
+  }
+
+  /** The planned form `reach` converts to, planned after the forms its Do operators paint. */
+  formOf(reach: Reach): PlannedForm {
+    const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach: this.target(reach), expanded: false }];
+    let result: PlannedForm | undefined;
+    while (pending.length > 0) {
+      const top = pending.at(-1);
+      if (top === undefined) {
+        break;
+      }
+      const id = `${top.reach.invocation.id}\u0001${this.key(top.reach)}`;
+      const known = this.planned.get(id);
+      if (known !== undefined) {
+        pending.pop();
+        result = known;
+        continue;
+      }
+      if (!top.expanded) {
+        top.expanded = true;
+        for (const { child } of top.reach.dos) {
+          pending.push({ reach: this.target(child), expanded: false });
+        }
+        continue;
+      }
+      pending.pop();
+      result = this.create(top.reach);
+      this.planned.set(id, result);
+    }
+    if (result === undefined) {
+      return invalid('planned form is missing');
+    }
+    return result;
+  }
+
+  private create(reach: Reach): PlannedForm {
+    const { invocation, interpretation } = reach;
+    const key = this.key(reach);
+    const representative = this.groupsOf(invocation.id).get(key) ?? reach;
+    const { reference, stream } = invocation;
+    const { output } = interpretation;
+    if (reference === undefined || stream === undefined || output === undefined) {
+      return invalid('planned form has no content');
+    }
+    const repeated = this.written.has(interpretation);
+    this.written.add(interpretation);
+    const form: PlannedForm = {
+      reference,
+      stream,
+      resources: representative.invocation.scope.entries,
+      start: representative.invocation.start.state,
+      output,
+      dos: this.dosOf(representative),
+      clone: key !== this.originals.get(invocation.id),
+      decodedLength: this.scan.lengthOf(invocation.id),
+      repeated,
+    };
+    this.forms.push(form);
+    return form;
+  }
+
+  /** The Do operators of `reach` and the planned forms they paint, which are planned already. */
+  dosOf(reach: Reach): Array<PlannedDo> {
+    return reach.dos.map(({ use, child }) => {
+      const target = this.target(child);
+      const form = this.planned.get(`${target.invocation.id}\u0001${this.key(target)}`) ?? this.formOf(target);
+      return { use, form };
+    });
+  }
+
+  /** The reach whose conversion a pattern, appearance or glyph stream keeps, refusing one that painted content converts in more than one way. */
+  carrier(id: string): Reach | undefined {
+    const reaches = this.relevant(id);
+    const [first] = reaches;
+    if (first !== undefined && !first.invocation.fallback && new Set(reaches.map(reach => this.key(reach))).size > 1) {
+      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently');
+    }
+    return first;
+  }
+}
+
+/**
+ * Plans the conversion of everything that pages and annotation appearances paint: each form XObject in each graphics state and resource scope it is painted in, the coloured tiling patterns content paints with and the d0 glyphs of Type 3 fonts its text shows, each in the state it starts in (ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5), and then the coloured tiling patterns and d0 glyphs that nothing paints, in the default state with the resources that name them.
+ * Throws UnsupportedFeatureError when painted content converts one pattern, appearance or glyph in more than one way, or two glyphs need different conversions of one form; ValidationError `overprint-mode-change` or `color-operator` when a converted glyph would need an overprint state or an image XObject, which its font cannot name; ValidationError `color-operator` for unreadable content; and ResourceLimitError for a recursive form, content nested deeper than maxNesting, or repeated work past `budget`.
+ */
+export const scanPaint = (
+  document: LoadedDocument,
+  options: RewriteColorOptions,
+  budget: WorkBudget = new WorkBudget(internalsFor(document).maxDecodedBytes),
+): PaintPlan => {
+  const internals = internalsFor(document);
+  const cache = spaceCache();
+  const scan = new PaintScan(document, internals, { options, mode: 'plan', budget, cache });
+  for (let index = 0; index < document.pageCount; index++) {
+    scan.visitPage(index);
+  }
+  scan.phase = 'fallback';
+  for (let index = 0; index < document.pageCount; index++) {
+    const entry = internals.pages[index];
+    if (entry === undefined) {
+      continue;
+    }
+    const page = scan.pageRoot(index, entry);
+    const unreadable = walkResources(internals, entry, {
+      resources: pdfDictionary(page.scope.entries),
+      visit: visit => {
+        scan.fallbackRoots(visit.resources, page);
+      },
+    });
+    if (unreadable.length > 0) {
+      throw new ValidationError('painted resources cannot be read', 'unreadable-resource');
+    }
+  }
+  const planner = new Planner(scan);
+  planner.plan();
+  const carriers: Array<PlannedCarrier> = [];
+  for (const id of planner.streamReaches.keys()) {
+    if (planner.isForm(id)) {
+      for (const reach of planner.relevant(id)) {
+        planner.formOf(reach);
+      }
+      continue;
+    }
+    const chosen = planner.carrier(id);
+    const invocation = chosen?.invocation;
+    const output = chosen?.interpretation.output;
+    if (chosen === undefined || invocation === undefined || output === undefined || invocation.reference === undefined || invocation.stream === undefined) {
+      continue;
+    }
+    const { kind } = invocation;
+    if (kind === 'page' || kind === 'form') {
+      continue;
+    }
+    // ISO 32000-1:2008, Table 112: glyph descriptions look names up in the font's Resources, or the page's when the font has none, never in the glyph stream, so a glyph cannot name the overprint states or image XObjects its conversion would add.
+    if (kind === 'glyph' && output.overprintAdjustments > 0) {
+      throw new ValidationError('a converted Type 3 glyph would need overprint states that its font cannot name', 'overprint-mode-change');
+    }
+    if (kind === 'glyph' && output.newInlineImages.length > 0) {
+      throw new ValidationError('a converted Type 3 glyph would need an image XObject that its font cannot name', 'color-operator');
+    }
+    carriers.push({
+      kind,
+      reference: invocation.reference,
+      stream: invocation.stream,
+      ownResources: invocation.ownResources,
+      resources: invocation.scope.entries,
+      start: invocation.start.state,
+      output,
+      dos: planner.dosOf(chosen),
+    });
+  }
+  const pages = scan.pageReaches.map(reach => ({
+    index: reach.invocation.page.index,
+    reference: reach.invocation.page.reference,
+    resources: reach.invocation.scope.entries,
+    dos: planner.dosOf(reach),
+  }));
+  return { forms: planner.forms, pages, carriers, budget, cache };
+};

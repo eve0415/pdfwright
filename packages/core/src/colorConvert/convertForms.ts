@@ -3,10 +3,10 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
+import type { PaintPlan, PlannedForm } from './paintScan.ts';
 import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { readContentSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -15,15 +15,14 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { addInlineXObjects } from './inlineResources.ts';
-import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
+import { addOverprintStates } from './overprintResources.ts';
+import { scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
-import { spaceKey } from './sourceSpace.ts';
 
 export interface FormConversionReport {
   readonly forms: number;
@@ -38,7 +37,8 @@ interface Assignment {
 interface Scope {
   readonly resources: PdfDictionaryEntries;
   readonly assignments: Map<string, Assignment>;
-  readonly sourceBytes: Uint8Array;
+  /** The decoded content that renaming Do operators edits. */
+  readonly source: () => Uint8Array;
   readonly nameEdits: Array<NameEdit>;
   readonly generated: GeneratedNames;
 }
@@ -65,6 +65,7 @@ interface CarrierScope extends Scope {
 }
 
 interface FormPlan extends Scope {
+  readonly planned: PlannedForm;
   readonly original: PdfReference;
   readonly stream: PdfStream;
   readonly data: Uint8Array;
@@ -77,70 +78,19 @@ interface FormPlan extends Scope {
 }
 
 const XOBJECT = pdfName('XObject').bytes;
-const SUBTYPE = pdfName('Subtype').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const LENGTH = pdfName('Length').bytes;
 const CONTENTS = pdfName('Contents').bytes;
-const PATTERN = pdfName('Pattern').bytes;
-const PATTERN_TYPE = pdfName('PatternType').bytes;
-const PAINT_TYPE = pdfName('PaintType').bytes;
-const ANNOTS = pdfName('Annots').bytes;
-const AP = pdfName('AP').bytes;
 
 const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)}:${String(reference.generation)}`;
-
-const stateKey = (state: ColorEntryState): string =>
-  JSON.stringify([
-    spaceKey(state.fill),
-    spaceKey(state.stroke),
-    state.intent,
-    state.fillOverprint,
-    state.strokeOverprint,
-    state.overprintMode,
-    state.fillConvertedZero,
-    state.strokeConvertedZero,
-    state.textRenderMode,
-  ]);
 
 const outputReference = (plan: FormPlan): PdfReference => {
   if (plan.output === undefined) {
     throw new ValidationError('converted form has no output reference', 'color-operator');
   }
   return plan.output;
-};
-
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
-
-const samePlan = (left: FormPlan, right: FormPlan): boolean => {
-  if (
-    !sameBytes(left.data, right.data) ||
-    left.assignments.size !== right.assignments.size ||
-    left.nameEdits.length !== right.nameEdits.length ||
-    left.newInlineImages.length !== right.newInlineImages.length
-  ) {
-    return false;
-  }
-  for (const [index, image] of left.newInlineImages.entries()) {
-    const other = right.newInlineImages[index];
-    if (other?.name !== image.name || !sameBytes(other.data, image.data)) {
-      return false;
-    }
-  }
-  for (const [key, assignment] of left.assignments) {
-    if (right.assignments.get(key)?.plan !== assignment.plan) {
-      return false;
-    }
-  }
-  for (const [index, edit] of left.nameEdits.entries()) {
-    const other = right.nameEdits[index];
-    if (other?.start !== edit.start || other.end !== edit.end || other.text !== edit.text) {
-      return false;
-    }
-  }
-  return true;
 };
 
 const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: FormPlan): void => {
@@ -170,26 +120,6 @@ const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: 
   scope.assignments.set(key, { name: Uint8Array.from(use.name), plan });
 };
 
-// Page discovery needs only the graphics state at each Do. An inline image paints without changing that state, so its bytes become spaces of the same length, which keeps every Do offset, and only the page pass converts it.
-// The span of an inline image starts at any operands left on the stack before BI, which the content reader discards with the image, so blanking the span keeps them from the next operator.
-const withoutInlineImages = (bytes: Uint8Array, maxNesting: number): Uint8Array => {
-  let mayHoldImage = false;
-  for (let index = bytes.indexOf(0x42); index !== -1 && !mayHoldImage; index = bytes.indexOf(0x42, index + 1)) {
-    mayHoldImage = bytes[index + 1] === 0x49;
-  }
-  if (!mayHoldImage) {
-    return bytes;
-  }
-  let blanked: Uint8Array | undefined;
-  for (const operation of readContentSpans(bytes, maxNesting)) {
-    if (operation.operator === 'BI' && operation.inlineImage !== undefined) {
-      blanked ??= Uint8Array.from(bytes);
-      blanked.fill(0x20, operation.start, operation.end);
-    }
-  }
-  return blanked ?? bytes;
-};
-
 const applyNameEdits = (bytes: Uint8Array, edits: ReadonlyArray<NameEdit>): Uint8Array => {
   if (edits.length === 0) {
     return bytes;
@@ -208,252 +138,96 @@ const applyNameEdits = (bytes: Uint8Array, edits: ReadonlyArray<NameEdit>): Uint
   return writer.toUint8Array();
 };
 
-class FormPlanner {
-  readonly plans: Array<FormPlan> = [];
-  private readonly variants = new Map<string, Map<string, FormPlan>>();
-  private readonly active = new Set<string>();
+const newScope = (resources: PdfDictionaryEntries, source: () => Uint8Array): Scope => ({
+  resources,
+  assignments: new Map(),
+  source,
+  nameEdits: [],
+  generated: { names: new Map(), next: 0 },
+});
+
+/** Writes the converted forms a paint plan chose, and points each page, form and carrier that paints them at its version. */
+class FormWriter {
+  private readonly plans: Array<FormPlan> = [];
+  private readonly pages: Array<PageScope> = [];
+  private readonly carriers: Array<CarrierScope> = [];
   private readonly document: LoadedDocument;
   private readonly internals: DocumentInternals;
   private readonly options: RewriteColorOptions;
-  private readonly seenCarriers = new Set<number>();
+  private readonly plan: PaintPlan;
 
-  constructor(document: LoadedDocument, internals: DocumentInternals, options: RewriteColorOptions) {
+  constructor(document: LoadedDocument, internals: DocumentInternals, options: RewriteColorOptions, plan: PaintPlan) {
     this.document = document;
     this.internals = internals;
     this.options = options;
+    this.plan = plan;
+    const byPlanned = new Map<PlannedForm, FormPlan>();
+    for (const planned of plan.forms) {
+      const form: FormPlan = {
+        ...newScope(planned.resources, () => this.decoded(planned.stream)),
+        planned,
+        original: planned.reference,
+        stream: planned.stream,
+        data: planned.output.bytes,
+        entry: planned.start,
+        overprintNames: planned.output.overprintNames,
+        overprintAdjustments: planned.output.overprintAdjustments,
+        newInlineImages: planned.output.newInlineImages,
+        clone: planned.clone,
+      };
+      byPlanned.set(planned, form);
+      this.plans.push(form);
+    }
+    const planOf = (planned: PlannedForm): FormPlan => {
+      const form = byPlanned.get(planned);
+      if (form === undefined) {
+        throw new ValidationError('converted form is not planned', 'color-operator');
+      }
+      return form;
+    };
+    for (const form of this.plans) {
+      for (const { use, form: child } of form.planned.dos) {
+        assign(internals, form, use, planOf(child));
+      }
+    }
+    for (const page of plan.pages) {
+      const scope: PageScope = { ...newScope(page.resources, () => this.pageSource(page.index)), reference: page.reference };
+      for (const { use, form } of page.dos) {
+        assign(internals, scope, use, planOf(form));
+      }
+      this.pages.push(scope);
+    }
+    // A glyph names only the original of a form, which the plan keeps for it, so only patterns and appearances name copies.
+    for (const carrier of plan.carriers) {
+      if (carrier.kind === 'glyph' || carrier.dos.length === 0) {
+        continue;
+      }
+      const scope: CarrierScope = { ...newScope(carrier.resources, () => this.decoded(carrier.stream)), reference: carrier.reference, stream: carrier.stream };
+      for (const { use, form } of carrier.dos) {
+        assign(internals, scope, use, planOf(form));
+      }
+      this.carriers.push(scope);
+    }
   }
 
-  private form(resources: PdfDictionaryEntries, name: Uint8Array): { reference: PdfReference; stream: PdfStream } | undefined {
-    const category = this.internals.objects.deref(resources.get(XOBJECT));
-    if (category?.kind !== 'dictionary') {
-      return undefined;
-    }
-    const value = category.entries.get(name);
-    const stream = this.internals.objects.deref(value);
-    if (stream?.kind !== 'stream') {
-      return undefined;
-    }
-    const subtype = this.internals.objects.deref(stream.dictionary.get(SUBTYPE));
-    if (subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'Form') {
-      return undefined;
-    }
-    if (value?.kind !== 'reference') {
-      throw new ValidationError('form XObject must be an indirect stream', 'color-operator');
-    }
-    return { reference: value, stream };
-  }
-
-  private planForm(spec: { reference: PdfReference; stream: PdfStream; inherited: PdfDictionaryEntries; entry: ColorEntryState; clone: boolean }): FormPlan {
-    // ISO 32000-1:2008, 8.10.1: a form inherits the graphics state in effect at Do.
-    const { reference, stream, inherited, entry, clone } = spec;
-    const own = this.internals.objects.deref(stream.dictionary.get(RESOURCES));
-    const resources = own?.kind === 'dictionary' ? own.entries : inherited;
+  private decoded(stream: PdfStream): Uint8Array {
     const bytes = decodedData(this.internals, stream);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be converted: ${bytes}`, 'color-operator');
     }
-    const names = chooseOverprintNames(this.document, resources);
-    const rewritten = rewriteContentColors(this.document, bytes, {
-      resources,
-      options: this.options,
-      initialState: entry,
-      overprintNames: names,
-    });
-    const plan: FormPlan = {
-      original: reference,
-      stream,
-      resources,
-      sourceBytes: bytes,
-      data: rewritten.bytes,
-      entry,
-      overprintNames: names,
-      overprintAdjustments: rewritten.overprintAdjustments,
-      newInlineImages: rewritten.newInlineImages,
-      clone,
-      assignments: new Map(),
-      nameEdits: [],
-      generated: { names: new Map(), next: 0 },
-    };
-    const key = referenceKey(reference);
-    this.active.add(key);
-    try {
-      this.scanUses(plan, rewritten.formUses);
-    } finally {
-      this.active.delete(key);
-    }
-    return plan;
+    return bytes;
   }
 
-  private scanUses(scope: Scope, uses: ReadonlyArray<FormUse>): void {
-    for (const use of uses) {
-      const found = this.form(scope.resources, use.name);
-      if (found === undefined) {
-        continue;
-      }
-      const key = referenceKey(found.reference);
-      if (this.active.has(key)) {
-        throw new ResourceLimitError('recursive form XObject conversion is unsupported');
-      }
-      let variants = this.variants.get(key);
-      if (variants === undefined) {
-        variants = new Map();
-        this.variants.set(key, variants);
-      }
-      const entry = stateKey(use.entry);
-      let plan = variants.get(entry);
-      if (plan === undefined) {
-        const candidate = this.planForm({
-          reference: found.reference,
-          stream: found.stream,
-          inherited: scope.resources,
-          entry: use.entry,
-          clone: variants.size > 0,
-        });
-        plan = [...new Set(variants.values())].find(previous => samePlan(previous, candidate)) ?? candidate;
-        variants.set(entry, plan);
-        if (plan === candidate) {
-          this.plans.push(plan);
-        }
-      }
-      assign(this.internals, scope, use, plan);
+  private pageSource(index: number): Uint8Array {
+    const entry = this.internals.pages[index];
+    if (entry === undefined) {
+      throw new ValidationError('page entry is missing', 'color-operator');
     }
-  }
-
-  pageScopes(): Array<PageScope> {
-    const scopes: Array<PageScope> = [];
-    for (let page = 0; page < this.document.pageCount; page++) {
-      const entry = this.internals.pages[page];
-      if (entry === undefined) {
-        throw new ValidationError('page entry is missing', 'color-operator');
-      }
-      const content = pageContent(this.internals, entry);
-      if (content.problems.length > 0) {
-        throw new ValidationError(`page content cannot be read: ${content.problems.join('; ')}`, 'color-operator');
-      }
-      const resources = this.document.page(page).resources();
-      const sourceBytes = combineContentStreams(content.streams);
-      const rewritten = rewriteContentColors(this.document, withoutInlineImages(sourceBytes, this.internals.maxNesting), {
-        resources,
-        options: this.options,
-        overprintNames: { off: 'PWOPM0', on: 'PWOPM1' },
-      });
-      const scope: PageScope = {
-        reference: entry.reference,
-        resources,
-        sourceBytes,
-        assignments: new Map(),
-        nameEdits: [],
-        generated: { names: new Map(), next: 0 },
-      };
-      this.scanUses(scope, rewritten.formUses);
-      scopes.push(scope);
+    const content = pageContent(this.internals, entry);
+    if (content.problems.length > 0) {
+      throw new ValidationError(`page content cannot be read: ${content.problems.join('; ')}`, 'color-operator');
     }
-    return scopes;
-  }
-
-  private carrier(reference: PdfReference, inherited: PdfDictionaryEntries, scopes: Array<CarrierScope>): void {
-    if (this.seenCarriers.has(reference.objectNumber)) {
-      return;
-    }
-    const stream = this.internals.objects.deref(reference);
-    if (stream?.kind !== 'stream') {
-      return;
-    }
-    this.seenCarriers.add(reference.objectNumber);
-    const own = this.internals.objects.deref(stream.dictionary.get(RESOURCES));
-    const resources = own?.kind === 'dictionary' ? own.entries : inherited;
-    const sourceBytes = decodedData(this.internals, stream);
-    if (typeof sourceBytes === 'string') {
-      throw new ValidationError(`carrier content cannot be read: ${sourceBytes}`, 'color-operator');
-    }
-    const rewritten = rewriteContentColors(this.document, sourceBytes, {
-      resources,
-      options: this.options,
-      overprintNames: { off: 'PWOPM0', on: 'PWOPM1' },
-    });
-    const scope: CarrierScope = { reference, stream, resources, sourceBytes, assignments: new Map(), nameEdits: [], generated: { names: new Map(), next: 0 } };
-    this.scanUses(scope, rewritten.formUses);
-    scopes.push(scope);
-  }
-
-  private patterns(resources: PdfDictionaryEntries, scopes: Array<CarrierScope>): void {
-    const category = this.internals.objects.deref(resources.get(PATTERN));
-    if (category?.kind !== 'dictionary') {
-      return;
-    }
-    for (const [, value] of category.entries.entries()) {
-      if (value.kind !== 'reference') {
-        continue;
-      }
-      const pattern = this.internals.objects.deref(value);
-      if (pattern?.kind !== 'stream') {
-        continue;
-      }
-      const type = pattern.dictionary.get(PATTERN_TYPE);
-      const paint = pattern.dictionary.get(PAINT_TYPE);
-      if (type?.kind === 'integer' && type.value === 1 && paint?.kind === 'integer' && paint.value === 1) {
-        this.carrier(value, resources, scopes);
-      }
-    }
-  }
-
-  private appearances(page: PdfReference, resources: PdfDictionaryEntries, scopes: Array<CarrierScope>): void {
-    const owner = this.internals.objects.deref(page);
-    if (owner?.kind !== 'dictionary') {
-      return;
-    }
-    const annotations = this.internals.objects.deref(owner.entries.get(ANNOTS));
-    if (annotations?.kind !== 'array') {
-      return;
-    }
-    for (const annotation of annotations.items) {
-      const item = this.internals.objects.deref(annotation);
-      if (item?.kind !== 'dictionary') {
-        continue;
-      }
-      const appearance = this.internals.objects.deref(item.entries.get(AP));
-      if (appearance?.kind !== 'dictionary') {
-        continue;
-      }
-      for (const state of ['N', 'R', 'D']) {
-        const entry = appearance.entries.get(pdfName(state).bytes);
-        if (entry?.kind === 'reference') {
-          this.carrier(entry, resources, scopes);
-        }
-        const variants = this.internals.objects.deref(entry);
-        if (variants?.kind !== 'dictionary') {
-          continue;
-        }
-        for (const [, value] of variants.entries.entries()) {
-          if (value.kind === 'reference') {
-            this.carrier(value, resources, scopes);
-          }
-        }
-      }
-    }
-  }
-
-  carrierScopes(): Array<CarrierScope> {
-    const scopes: Array<CarrierScope> = [];
-    for (let page = 0; page < this.document.pageCount; page++) {
-      const entry = this.internals.pages[page];
-      if (entry === undefined) {
-        throw new ValidationError('page entry is missing', 'color-operator');
-      }
-      const resources = this.document.page(page).resources();
-      this.patterns(resources, scopes);
-      this.appearances(entry.reference, resources, scopes);
-      const unreadable = walkResources(this.internals, entry, {
-        resources: pdfDictionary(resources),
-        visit: visit => {
-          this.patterns(visit.resources, scopes);
-        },
-      });
-      if (unreadable.length > 0) {
-        throw new ValidationError('form carriers cannot be read', 'unreadable-resource');
-      }
-    }
-    return scopes;
+    return combineContentStreams(content.streams);
   }
 
   private mappedResources(scope: Scope): PdfDictionaryEntries | undefined {
@@ -481,18 +255,22 @@ class FormPlanner {
   }
 
   private finalFormData(plan: FormPlan): Uint8Array {
-    const renamed = applyNameEdits(plan.sourceBytes, plan.nameEdits);
     const data =
       plan.nameEdits.length === 0
         ? plan.data
-        : rewriteContentColors(this.document, renamed, {
+        : rewriteContentColors(this.document, applyNameEdits(plan.source(), plan.nameEdits), {
             resources: plan.resources,
             options: this.options,
             initialState: plan.entry,
             overprintNames: plan.overprintNames,
+            cache: this.plan.cache,
           }).bytes;
     if (data.length > this.internals.maxDecodedBytes) {
       throw new ResourceLimitError('converted form exceeds maxDecodedBytes');
+    }
+    // A copy that one conversion of a form gives more than one scope repeats that conversion's writing, which costs the content it converts and the content it writes.
+    if (plan.planned.repeated) {
+      this.plan.budget.charge(plan.planned.decodedLength + data.length);
     }
     return data;
   }
@@ -562,12 +340,9 @@ class FormPlanner {
     return discarded;
   }
 
-  private writeCarrier(scope: CarrierScope): Array<PdfReference> {
-    if (this.plans.some(plan => plan.original.objectNumber === scope.reference.objectNumber)) {
-      return [];
-    }
+  private writeCarrier(scope: CarrierScope, renamed: Uint8Array | undefined): Array<PdfReference> {
     const resources = this.mappedResources(scope);
-    if (resources === undefined && scope.nameEdits.length === 0) {
+    if (resources === undefined && renamed === undefined) {
       return [];
     }
     const dictionary = new PdfDictionaryEntries(scope.stream.dictionary.entries());
@@ -580,11 +355,7 @@ class FormPlanner {
       dictionary.set(RESOURCES, pdfDictionary(resources));
     }
     let { data } = scope.stream;
-    if (scope.nameEdits.length > 0) {
-      const renamed = applyNameEdits(scope.sourceBytes, scope.nameEdits);
-      if (renamed.length > this.internals.maxDecodedBytes) {
-        throw new ResourceLimitError('renamed carrier content exceeds maxDecodedBytes');
-      }
+    if (renamed !== undefined) {
       data = deflateZlib(renamed);
       dictionary.set(FILTER, pdfName('FlateDecode'));
       dictionary.delete(DECODE_PARMS);
@@ -594,19 +365,22 @@ class FormPlanner {
     return discarded;
   }
 
-  write(pages: ReadonlyArray<PageScope>, carriers: ReadonlyArray<CarrierScope>): FormConversionReport {
-    const formData = new Map(this.plans.map(plan => [plan, this.finalFormData(plan)] as const));
-    const pageData = new Map<PageScope, Uint8Array>();
-    for (const page of pages) {
-      if (page.nameEdits.length === 0) {
-        continue;
-      }
-      const data = applyNameEdits(page.sourceBytes, page.nameEdits);
-      if (data.length > this.internals.maxDecodedBytes) {
-        throw new ResourceLimitError('renamed page content exceeds maxDecodedBytes');
-      }
-      pageData.set(page, data);
+  private renamed(scope: Scope, what: string): Uint8Array | undefined {
+    if (scope.nameEdits.length === 0) {
+      return undefined;
     }
+    const data = applyNameEdits(scope.source(), scope.nameEdits);
+    if (data.length > this.internals.maxDecodedBytes) {
+      throw new ResourceLimitError(`renamed ${what} content exceeds maxDecodedBytes`);
+    }
+    return data;
+  }
+
+  write(): FormConversionReport {
+    // Every refusal of writing is decided before the first write, so a refused conversion leaves the document as it was.
+    const formData = new Map(this.plans.map(plan => [plan, this.finalFormData(plan)] as const));
+    const pageData = new Map(this.pages.map(page => [page, this.renamed(page, 'page')] as const));
+    const carrierData = new Map(this.carriers.map(carrier => [carrier, this.renamed(carrier, 'carrier')] as const));
     for (const plan of this.plans) {
       plan.output = plan.clone ? this.document.object({ kind: 'null' }) : plan.original;
     }
@@ -621,11 +395,15 @@ class FormPlanner {
         discarded.push(oldResources);
       }
     }
-    for (const page of pages) {
-      discarded.push(...this.writePage(page, pageData.get(page)));
+    for (const page of this.pages) {
+      for (const reference of this.writePage(page, pageData.get(page))) {
+        discarded.push(reference);
+      }
     }
-    for (const carrier of carriers) {
-      discarded.push(...this.writeCarrier(carrier));
+    for (const carrier of this.carriers) {
+      for (const reference of this.writeCarrier(carrier, carrierData.get(carrier))) {
+        discarded.push(reference);
+      }
     }
     deleteDiscarded(this.document, this.internals, discarded);
     if (this.plans.length > 0) {
@@ -635,15 +413,15 @@ class FormPlanner {
   }
 }
 
-/** Converts forms for each distinct graphics state inherited at Do. */
-export const convertForms = (document: LoadedDocument, options: RewriteColorOptions): FormConversionReport => {
+/**
+ * Converts each form XObject that pages, annotation appearances, coloured tiling patterns and shown Type 3 glyphs paint, once for each graphics state inherited at Do (ISO 32000-1:2008, 8.10.1) and resource scope that converts it differently, giving a copy to every painter beyond the first, as `scanPaint` plans it.
+ * Throws every refusal of the plan before writing anything.
+ */
+export const convertForms = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): FormConversionReport => {
   checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const planner = new FormPlanner(document, internals, options);
-  const pages = planner.pageScopes();
-  const carriers = planner.carrierScopes();
-  return planner.write(pages, carriers);
+  return new FormWriter(document, internals, options, plan ?? scanPaint(document, options)).write();
 };

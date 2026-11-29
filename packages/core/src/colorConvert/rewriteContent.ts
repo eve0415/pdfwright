@@ -6,7 +6,7 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
-import type { SourceSpace } from './sourceSpace.ts';
+import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
@@ -73,7 +73,7 @@ export type TextFont =
   | { readonly kind: 'resource'; readonly name: Uint8Array; readonly resources: PdfDictionaryEntries }
   | { readonly kind: 'state'; readonly font: PdfDirectObject };
 
-/** Text-showing operators that show glyphs of a selected font, with the graphics state they start in; consecutive operators with the font that one Tf or graphics state selected and the same intent are recorded as one use, and a font selected again is a use of its own, because conversion gives each holder that shares one Resources dictionary its own copy of the fonts in it. */
+/** Text-showing operators that show glyphs of a selected font, with the graphics state they start in; consecutive operators in one graphics state are recorded as one use, and a font selected again is a use of its own. */
 export interface TextUse {
   readonly font: TextFont;
   readonly entry: ColorEntryState;
@@ -115,6 +115,7 @@ interface RewriteContext {
   /** `convert` rewrites colours and records uses; `uses` only records uses and the graphics state they start in. */
   readonly mode: 'convert' | 'uses';
   readonly lookUp: LookUp;
+  readonly cache: SpaceCache | undefined;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly transforms: Map<string, ColorTransform>;
@@ -272,6 +273,8 @@ const sourceFor = (context: RewriteContext, value: PdfDirectObject): SourceSpace
     resources: context.resources,
     sourceRgbProfile: context.options.sourceRgbProfile,
     options: { iccGray: context.options.iccGray ?? 'convert' },
+    cache: context.cache,
+    lookUp: context.cache === undefined ? undefined : context.lookUp,
   });
 
 const setColorSpace = (context: RewriteContext, operation: SpannedContentOperation): string | undefined => {
@@ -417,13 +420,14 @@ const markCodes = (codes: Uint8Array, operand: ContentOperand | undefined): void
 
 // ISO 32000-1:2008, Table 109: Tj, ' and " show the string that is their last operand, and TJ the strings in the array that is.
 const recordText = (context: RewriteContext, operation: SpannedContentOperation): void => {
-  const { font, intent } = context.state;
+  const { font } = context.state;
   if (font === undefined) {
     return;
   }
   const last = context.textUses.at(-1);
+  // Glyphs start in the whole graphics state of the operator that shows them (ISO 32000-1:2008, 9.6.5), so only operators in one state are one use.
   const use =
-    last !== undefined && last.font === font && last.entry.intent === intent && last.inherited === context.intentInherited
+    last?.entry === context.state && last.inherited === context.intentInherited
       ? last
       : { font, entry: context.state, codes: new Uint8Array(32), inherited: context.intentInherited };
   if (use !== last) {
@@ -570,7 +574,15 @@ const recordPaint = (context: RewriteContext, operation: SpannedContentOperation
   }
 };
 
-const DEFAULT_STATE = {
+/** The graphics state the glyphs that text in `state` shows start in: a text-showing operator that converted paint would change under overprint mode 1 is bracketed by states that set mode 0 (ISO 32000-1:2008, 8.6.7), so its glyphs run in mode 0. */
+export const glyphStartState = (state: ColorEntryState): ColorEntryState => {
+  const fill = TEXT_FILL.has(state.textRenderMode) && state.fillOverprint && state.fillConvertedZero;
+  const stroke = TEXT_STROKE.has(state.textRenderMode) && state.strokeOverprint && state.strokeConvertedZero;
+  return state.overprintMode === 1 && (fill || stroke) ? { ...state, overprintMode: 0 } : state;
+};
+
+/** The graphics state a page starts in (ISO 32000-1:2008, 8.4.1, Table 52). */
+export const DEFAULT_STATE: ColorEntryState = {
   fill: { kind: 'deviceGray' },
   stroke: { kind: 'deviceGray' },
   intent: 'relativeColorimetric',
@@ -580,18 +592,23 @@ const DEFAULT_STATE = {
   fillConvertedZero: false,
   strokeConvertedZero: false,
   textRenderMode: 0,
-} as const satisfies ColorEntryState;
+};
 
 interface ContextConfig {
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly overprintNames?: OverprintNames | undefined;
   readonly initialState?: ColorEntryState | undefined;
+  /** Looks up the objects that content names; the document's own lookup when absent. */
+  readonly lookUp?: LookUp | undefined;
+  /** Keeps the colour spaces that conversion decodes for the whole conversion. */
+  readonly cache?: SpaceCache | undefined;
 }
 
 const newContext = (document: LoadedDocument, config: ContextConfig, reading: { mode: RewriteContext['mode']; lookUp: LookUp }): RewriteContext => ({
   document,
   ...reading,
+  cache: config.cache,
   resources: config.resources,
   options: config.options,
   transforms: new Map(),
@@ -629,13 +646,15 @@ export const contentUses = (
 
 /** Rewrites only colour-setting operations; all other bytes are copied directly from the source stream. */
 export const rewriteContentColors = (document: LoadedDocument, bytes: Uint8Array, config: ContextConfig): RewrittenContent => {
-  const lookUp: LookUp = value => {
-    const internals = internalsOf(document);
-    if (internals === undefined) {
-      return invalid('document internals are unavailable');
-    }
-    return internals.objects.deref(value);
-  };
+  const lookUp: LookUp =
+    config.lookUp ??
+    (value => {
+      const internals = internalsOf(document);
+      if (internals === undefined) {
+        return invalid('document internals are unavailable');
+      }
+      return internals.objects.deref(value);
+    });
   const context = newContext(document, config, { mode: 'convert', lookUp });
   let operators = 0;
   for (const operation of readContentSpans(bytes, 256)) {

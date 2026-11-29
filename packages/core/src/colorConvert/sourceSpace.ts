@@ -44,6 +44,7 @@ interface ResolveContext {
   readonly depth: number;
   readonly allowDefault: boolean;
   readonly cache: SpaceCache | undefined;
+  readonly lookUp: ((value: PdfDirectObject | undefined) => PdfObject | undefined) | undefined;
 }
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
@@ -57,6 +58,9 @@ const invalid = (detail: string): never => {
 const child = (context: ResolveContext, allowDefault = true): ResolveContext => ({ ...context, depth: context.depth + 1, allowDefault });
 
 const deref = (context: ResolveContext, value: PdfDirectObject | undefined): PdfObject | undefined => {
+  if (context.lookUp !== undefined) {
+    return context.lookUp(value);
+  }
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -328,14 +332,36 @@ export const resolveSourceSpace = (
     readonly sourceRgbProfile: IccProfile;
     readonly options?: SourceSpaceOptions | undefined;
     readonly cache?: SpaceCache | undefined;
+    /** Looks up the objects the space names; the document's own lookup when absent. */
+    readonly lookUp?: ((value: PdfDirectObject | undefined) => PdfObject | undefined) | undefined;
   },
 ): SourceSpace =>
   resolve(
-    { document, resources: config.resources, fallback: config.sourceRgbProfile, options: config.options ?? {}, depth: 0, allowDefault: true, cache: config.cache },
+    {
+      document,
+      resources: config.resources,
+      fallback: config.sourceRgbProfile,
+      options: config.options ?? {},
+      depth: 0,
+      allowDefault: true,
+      cache: config.cache,
+      lookUp: config.lookUp,
+    },
     value,
   );
 
 const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+// ISO 32000-1:2008, 8.6.6.3: "The colour table data shall be m × (hival + 1) bytes long", and conversion reads only those bytes of an RGB or gray lookup and none of any other, so bytes past them do not tell spaces apart; the length does, because conversion refuses a lookup of another length.
+const lookupKey = (space: Extract<SourceSpace, { kind: 'indexed' }>): string => {
+  let channels = 0;
+  if (space.base.kind === 'rgb') {
+    channels = 3;
+  } else if (space.base.kind === 'gray') {
+    channels = 1;
+  }
+  return `${String(space.lookup.length)}:${bytesKey(space.lookup.subarray(0, channels * (space.hival + 1)))}`;
+};
 
 const computeSpaceKey = (space: SourceSpace, cache: SpaceCache | undefined): string => {
   if (space.kind === 'rgb' || space.kind === 'gray') {
@@ -343,7 +369,7 @@ const computeSpaceKey = (space: SourceSpace, cache: SpaceCache | undefined): str
     return `${space.kind}:${source.kind === 'icc' ? bytesKey(source.profile.identity) : JSON.stringify(source)}`;
   }
   if (space.kind === 'indexed') {
-    return `indexed:${spaceKey(space.base, cache)}:${String(space.hival)}:${bytesKey(space.lookup)}`;
+    return `indexed:${spaceKey(space.base, cache)}:${String(space.hival)}:${lookupKey(space)}`;
   }
   if (space.kind === 'separation' || space.kind === 'deviceN') {
     return `${space.kind}:${space.names.map(name => bytesKey(name)).join(',')}:${spaceKey(space.alternate, cache)}`;
