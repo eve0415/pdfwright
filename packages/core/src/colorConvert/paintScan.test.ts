@@ -810,6 +810,33 @@ describe('content that only a carrier paints', () => {
     expect(document.get(pdfReference(30, 0))).toStrictEqual(build().get(pdfReference(30, 0)));
   });
 
+  // Pages 1 and 3 share one resource dictionary, in which the glyph's Do paints an image mask, which fills with the pattern that selects it (ISO 32000-1:2008, 8.9.6.2); page 2's names an image, which paints colours of its own.
+  it('converts an image with the intent of a pattern that only the third page fills a form with, through a glyph that its resources give an image mask to paint', () => {
+    const build = (): LoadedDocument =>
+      pdf(
+        [
+          { page: '/Resources 40 0 R', content: '/Pattern cs /P1 scn /Fm Do' },
+          { page: '/Resources 41 0 R', content: '/Pattern cs /P2 scn /Fm Do' },
+          { page: '/Resources 40 0 R', content: '/Pattern cs /P3 scn /Fm Do' },
+        ],
+        [
+          { number: 40, body: '<</XObject<</Fm 10 0 R/Im 31 0 R>>/Pattern<</P1 13 0 R/P3 12 0 R>>>>' },
+          { number: 41, body: '<</XObject<</Fm 10 0 R/Im 32 0 R>>/Pattern<</P2 13 0 R>>>>' },
+          { number: 10, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
+          { number: 5, body: type3('/A 6 0 R') },
+          { number: 6, body: streamBody('', '1000 0 d0 /Im Do') },
+          { number: 31, body: MASK_IMAGE },
+          { number: 32, body: grayPixel(1) },
+          { number: 13, body: streamBody(PATTERN, '0 0 1 1 re f') },
+          { number: 12, body: streamBody(`${PATTERN}/Resources<</XObject<</Img 30 0 R>>>>`, '/Perceptual ri /Img Do') },
+          { number: 30, body: RGB_IMAGE },
+        ],
+      );
+    const outcome = byIntent(build, imageSamples, 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
   it.each(IMAGE_SITES)('refuses an RGB image that $site paints in the default state and the page paints after an ri operator', ({ content }) => {
     const run = attempt(imageSitePdf(content, RGB_IMAGE));
     expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
