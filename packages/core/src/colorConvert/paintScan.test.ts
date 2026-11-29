@@ -1376,6 +1376,22 @@ describe('content without Resources of its own that pages with resource dictiona
     ]);
   });
 
+  // The form's black converts alike under both intents, but an image takes the intent in force at the Do that paints it, which differs on the two pages, so the image the second page names cannot stand in for the first page's however equal their content.
+  it('gives a form without Resources whose conversion adds overprint states a copy for a page that names another image object of the same content', () => {
+    const document = pdf(
+      [30, 31].map((image, index) => ({
+        page: `/Resources<</XObject<</Fm 9 0 R/Im ${String(image)} 0 R>>/ExtGState<</GS 12 0 R>>>>`,
+        content: index === 0 ? '/Fm Do' : '/Perceptual ri /Fm Do',
+      })),
+      [
+        { number: 9, body: streamBody(FORM, '/GS gs 0 0 0 rg 0 0 1 1 re f /Im Do') },
+        { number: 12, body: OVERPRINT },
+        ...[30, 31].map(number => ({ number, body: grayPixel(1) })),
+      ],
+    );
+    expect(convertForms(document, PASS)).toStrictEqual({ forms: 2, clones: 1 });
+  });
+
   it('converts an appearance without Resources whose conversion adds overprint states once for pages that name the same image', () => {
     const document = imageAppearancePdf([30, 30]);
     convertToCmyk(document, FULL);
