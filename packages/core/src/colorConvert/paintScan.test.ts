@@ -1982,6 +1982,15 @@ const CALRGB_PARAMETERS = '<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]/Matr
 const INDIRECT_VALUES = [
   { value: 'a CalRGB dictionary', space: '[/CalRGB 30 0 R]', state: OVERPRINT, objects: [{ number: 30, body: CALRGB_PARAMETERS }] },
   { value: 'a colour space array', space: '30 0 R', state: OVERPRINT, objects: [{ number: 30, body: CALRGB }] },
+  {
+    value: 'a colour space array and its CalRGB dictionary each',
+    space: '31 0 R',
+    state: OVERPRINT,
+    objects: [
+      { number: 31, body: '[/CalRGB 30 0 R]' },
+      { number: 30, body: CALRGB_PARAMETERS },
+    ],
+  },
   { value: 'an overprint mode', space: CALRGB, state: '<</Type/ExtGState/OP true/op true/OPM 30 0 R>>', objects: [{ number: 30, body: '1' }] },
 ];
 
