@@ -666,7 +666,10 @@ class PaintScan {
   }
 
   private outputId(bytes: Uint8Array, adjustments: number, images: ReadonlyArray<NamedInlineImage>): number {
-    const imageText = images.map(image => `${image.name}:${hex(md5(image.data))}`).join(',');
+    // An image XObject that conversion writes holds the image data, the profile it keeps and, for a transcoded JPEG, samples that the intent and source space produce.
+    const imageText = images
+      .map(image => `${image.name}:${hex(md5(image.data))}:${image.keptProfile === undefined ? '' : hex(md5(image.keptProfile))}:${image.produced ?? ''}`)
+      .join(',');
     const key = `${hex(md5(bytes))}|${String(bytes.length)}|${String(adjustments)}|${imageText}`;
     const group = this.outputs.get(key) ?? [];
     // Equal digests group outputs, and the bytes decide, so that a collision cannot merge different content.

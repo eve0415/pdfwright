@@ -23,7 +23,7 @@ import { convertIndexedColorSpace } from './convertIndexed.ts';
 import { drainRows } from './drainRows.ts';
 import { convertImageRow } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 
 export interface ConvertedInlineImage {
   readonly replacement: string;
@@ -36,6 +36,8 @@ export interface ConvertedInlineImage {
   readonly keptFilter?: PdfDirectObject | undefined;
   readonly keptDecodeParms?: PdfDirectObject | undefined;
   readonly produce?: StreamProducer;
+  /** What `produce` writes depends on beyond the content and the conversion options: the rendering intent and the source colour space. */
+  readonly produced?: string;
 }
 
 interface InlineConfig {
@@ -218,7 +220,16 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
     }
     yield deflater.finish();
   };
-  return { replacement: `/${config.xObjectName} Do`, width, height, bits: 8, data: new Uint8Array(), asXObject: true, produce };
+  return {
+    replacement: `/${config.xObjectName} Do`,
+    width,
+    height,
+    bits: 8,
+    data: new Uint8Array(),
+    asXObject: true,
+    produce,
+    produced: `${intent} ${spaceKey(space)}`,
+  };
 };
 
 const compressedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDirectObject>): ConvertedInlineImage | undefined => {
