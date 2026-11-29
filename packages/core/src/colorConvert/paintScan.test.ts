@@ -879,29 +879,44 @@ const nestedStencilPdf =
       ],
     );
 
-/** Pages with resource dictionary 40 or 41 that run `content`, in which form 14 shows d1 glyph 6 of font 5, whose Resources name form 10, without Resources, as Outer; form 10 paints Inner, which 40 names as form 11, which strokes, and 41 as form 13, which fills; both name tiling pattern 12 as T, shading pattern 9 of shading 7 as S and shading 7 as Sh. */
-const nestedStencilPagesPdf = (pages: ReadonlyArray<{ readonly resources: 40 | 41; readonly content: string }>) => (): LoadedDocument =>
-  pdf(
-    pages.map(({ resources, content }) => ({ page: `/Resources ${String(resources)} 0 R`, content })),
-    [
-      ...[
-        { number: 40, inner: 11 },
-        { number: 41, inner: 13 },
-      ].map(({ number, inner }) => ({
-        number,
-        body: `<</XObject<</Fm 14 0 R/Inner ${String(inner)} 0 R>>/Pattern<</T 12 0 R/S 9 0 R>>/Shading<</Sh 7 0 R>>>>`,
-      })),
-      { number: 14, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
-      { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Outer 10 0 R>>>>') },
-      { number: 6, body: streamBody('', '1000 0 0 0 1000 1000 d1 /Outer Do') },
-      { number: 7, body: SHADING },
-      { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
-      { number: 10, body: streamBody(FORM, '/Inner Do') },
-      { number: 11, body: streamBody(`${FORM}/Resources<<>>`, '0 0 m 1 1 l S') },
-      { number: 13, body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f') },
-      { number: 12, body: streamBody(`${PATTERN}/Resources<<>>`, '0 0 1 1 re f') },
-    ],
-  );
+/** Pages with resource dictionary 40 or 41 that run `content`, in which form 14 shows d1 glyph 6 of font 5, whose Resources name form 10, without Resources, as Outer; form 10 runs `outer`, which paints Inner, which 40 names as form 11, which strokes, and 41 as form 13, which fills; both name tiling pattern 12 as T, shading pattern 9 of shading 7 as S and shading 7 as Sh. */
+const nestedStencilPagesPdf =
+  (pages: ReadonlyArray<{ readonly resources: 40 | 41; readonly content: string }>, outer = '/Inner Do') =>
+  (): LoadedDocument =>
+    pdf(
+      pages.map(({ resources, content }) => ({ page: `/Resources ${String(resources)} 0 R`, content })),
+      [
+        ...[
+          { number: 40, inner: 11 },
+          { number: 41, inner: 13 },
+        ].map(({ number, inner }) => ({
+          number,
+          body: `<</XObject<</Fm 14 0 R/Inner ${String(inner)} 0 R>>/Pattern<</T 12 0 R/S 9 0 R>>/Shading<</Sh 7 0 R>>>>`,
+        })),
+        { number: 14, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
+        { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Outer 10 0 R>>>>') },
+        { number: 6, body: streamBody('', '1000 0 0 0 1000 1000 d1 /Outer Do') },
+        { number: 7, body: SHADING },
+        { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
+        { number: 10, body: streamBody(FORM, outer) },
+        { number: 11, body: streamBody(`${FORM}/Resources<<>>`, '0 0 m 1 1 l S') },
+        { number: 13, body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f') },
+        { number: 12, body: streamBody(`${PATTERN}/Resources<<>>`, '0 0 1 1 re f') },
+      ],
+    );
+
+/** The steps of repeated work that the plan scan of two pages of `nestedStencilPagesPdf` that paint form 14 charges, with form 10 running `outer`. */
+const nestedStencilSteps = (outer: string): number =>
+  scanPaint(
+    nestedStencilPagesPdf(
+      [
+        { resources: 40, content: '/Fm Do' },
+        { resources: 41, content: '/Fm Do' },
+      ],
+      outer,
+    )(),
+    PASS,
+  ).budget.used;
 
 describe('shading patterns', () => {
   // ISO 32000-1:2008, 11.6.7: a pattern's parameters "shall be initialized to their values at the beginning of the content stream ... in which the pattern shall be defined as a resource", augmented by its ExtGState (Table 76).
@@ -2993,6 +3008,11 @@ describe('repeated work of the carrier scan', () => {
   it('visits the sites of a form whose glyphs take the page resources once for pages that share one resource dictionary', () => {
     // The first page reaches the glyph again from each text operator after the first, and each further page only reaches the form again, one step and its one read.
     expect(scanPaint(allCodesPagesPdf(4, 8), PASS).budget.used).toBe(7 + 3 * (1 + 1));
+  });
+
+  it('charges looking up again for another page each name of a form without Resources that a d1 glyph paints', () => {
+    // The second page looks up again the glyph's one name and every name of form 10; only the latter grows with the three added names.
+    expect(nestedStencilSteps('/Inner Do /M1 Do /M2 Do /M3 Do') - nestedStencilSteps('/Inner Do')).toBe(3);
   });
 
   it('charges each further reach of a known glyph one step whatever the length of the colorant name of the space its text fills with', () => {
