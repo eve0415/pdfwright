@@ -4,6 +4,7 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfObject } from '../../object/pdfObject.ts';
 
 import { unreadable } from '../../content/unreadable.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { md5 } from '../../hash/md5.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -15,6 +16,14 @@ const COLORANTS = pdfName('Colorants').bytes;
 
 // Nested spaces (an Indexed base, a Pattern base, a DeviceN colorant's Separation) are followed this deep, which ends cycles through references.
 const MAX_DEPTH = 8;
+
+// A colour space is read again whenever its object is parsed again, so the entries of its Colorants dictionary can be read once for each operation that uses it.
+const MAX_COLORANTS_ENTRIES = 65_536;
+
+/** The count of Colorants dictionary entries read for one page, whichever colour spaces hold them: reading fails once the count passes 65,536. */
+export interface ColorantsBudget {
+  entries: number;
+}
 
 /** What a colorant is: a spot colorant, a process colorant, or one of the special names All and None of ISO 32000-1:2008, 8.6.6.4. */
 export type ColorantKind = 'spot' | 'process' | 'all' | 'none';
@@ -94,11 +103,13 @@ const latin1Bytes = (text: string): Uint8Array => Uint8Array.from(text, characte
 
 class Reader {
   private readonly resolver: ObjectResolver;
+  private readonly budget: ColorantsBudget;
   readonly colorants: Array<SpaceColorant> = [];
   readonly warnings: Array<InspectWarning> = [];
 
-  constructor(resolver: ObjectResolver) {
+  constructor(resolver: ObjectResolver, budget: ColorantsBudget) {
     this.resolver = resolver;
+    this.budget = budget;
   }
 
   // An object that cannot be read is reported and read as absent, so that the rest of the space is still read.
@@ -203,6 +214,10 @@ class Reader {
       return;
     }
     const { process, colorants } = this.attributes(attributes);
+    this.budget.entries += colorants?.size ?? 0;
+    if (this.budget.entries > MAX_COLORANTS_ENTRIES) {
+      throw new ResourceLimitError(`the page's colour spaces read more than ${String(MAX_COLORANTS_ENTRIES)} Colorants entries`);
+    }
     const listed = new Set<string>();
     for (const item of names.items) {
       const name = this.deref(item);
@@ -253,9 +268,10 @@ class Reader {
 /**
  * The colorants a colour space names (ISO 32000-1:2008, 8.6.6): a Separation space's colorant, a DeviceN space's components and the colorants its attributes' Colorants dictionary lists, and those of an Indexed or Pattern space's base.
  * Device, CIE-based and ICC-based spaces name none. The space is a value as a resource dictionary or an operand holds it, resolved; names stay bytes.
+ * The entries of each Colorants dictionary read are added to `budget`, and reading throws ResourceLimitError once it passes 65,536.
  */
-export const colorSpaceColorants = (resolver: ObjectResolver, space: PdfObject | undefined): SpaceColorants => {
-  const reader = new Reader(resolver);
+export const colorSpaceColorants = (resolver: ObjectResolver, space: PdfObject | undefined, budget: ColorantsBudget = { entries: 0 }): SpaceColorants => {
+  const reader = new Reader(resolver, budget);
   reader.read(space, 0);
   return { colorants: reader.colorants, warnings: reader.warnings };
 };

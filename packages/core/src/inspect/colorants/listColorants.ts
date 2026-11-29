@@ -5,7 +5,7 @@ import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
-import type { AlternateSummary, ColorantKind, SpaceColorant } from './colorSpaceColorants.ts';
+import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { interpretPage } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -210,6 +210,7 @@ class PageScan {
   private readonly uses = new Map<string, Use>();
   /** The components of each colour space read, the colorants the operations in it mark. */
   private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
+  private readonly budget: ColorantsBudget = { entries: 0 };
   readonly warnings: Array<InspectWarning> = [];
   private readonly reported = new Set<string>();
   complete = true;
@@ -252,7 +253,7 @@ class PageScan {
     }
     let colorants: ReadonlyArray<SpaceColorant> = [];
     try {
-      const result = colorSpaceColorants(this.document.objects, space);
+      const result = colorSpaceColorants(this.document.objects, space, this.budget);
       for (const warning of result.warnings) {
         this.warn(warning, warning.code === 'colorspace-unreadable');
       }
