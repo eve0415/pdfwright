@@ -273,7 +273,10 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
     existing.filter(intent => !intent.matches),
   );
   const entries = newEntries({ options, condition, sameGts, profile });
-  const replacedText = options.pdfx === false ? [] : lowerKeptText(internals, entries);
+  // ISO 32000-1:2008, 7.7.2, Table 28: the catalog Version is the document's version when it is later than the header's, and the text is re-encoded only from a PDF 2.0 file, since before it the same bytes are PDFDocEncoding.
+  const catalogVersion = nameOf(catalog.get(key('Version')));
+  const inputVersion = Math.max(versionNumber(internals.structure.headerVersion), catalogVersion === undefined ? 0 : versionNumber(catalogVersion));
+  const replacedText = options.pdfx === false || inputVersion < 20 ? [] : lowerKeptText(internals, entries);
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
   if (intentReference !== undefined) {
@@ -287,7 +290,6 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
     }
   }
   catalog.set(key('OutputIntents'), pdfArray(items));
-  const catalogVersion = nameOf(catalog.get(key('Version')));
   const catalogLowered = options.pdfx !== false && catalogVersion !== undefined && versionNumber(catalogVersion) > 16;
   if (catalogLowered) {
     catalog.set(key('Version'), pdfName('1.6'));
