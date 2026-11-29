@@ -2493,6 +2493,26 @@ const inheritedStatePdf = (pages: number, items: number) => (): LoadedDocument =
     `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS <</Type/ExtGState/OP true/op true/OPM 1/X[${Array.from({ length: items }, (_, index) => String(index)).join(' ')}]>>>>>>`,
   );
 
+const INDEXED_LOOKUP = 'ff0000'.repeat(256);
+const INDEXED_IMAGE = streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace[/Indexed/DeviceRGB 255 <${INDEXED_LOOKUP}>]/BitsPerComponent 8`, 'a');
+
+/** `pages` pages with resource dictionaries of their own that name image 30, whose object is `image`, as E, and paint pattern 9, which has no Resources, selects the overprint state GS, paints red and paints E. */
+const sameImagePdf = (image: string, pages: number) => (): LoadedDocument =>
+  pdf(
+    Array.from({ length: pages }, () => ({
+      page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS 15 0 R>>/XObject<</E 30 0 R>>>>`,
+      content: '/Pattern cs /P scn 0 0 10 10 re f',
+    })),
+    [
+      { number: 15, body: OVERPRINT },
+      { number: 9, body: streamBody(PATTERN, `/GS gs ${RED} /E Do`) },
+      { number: 30, body: image },
+    ],
+  );
+
+/** The steps that a third page of `sameImagePdf` adds to the plan scan. */
+const furtherImageSteps = (image: string): number => planSteps(sameImagePdf(image, 3)) - planSteps(sameImagePdf(image, 2));
+
 /** The steps the plan scan of a document from `build` charges. */
 const planSteps = (build: () => LoadedDocument): number => {
   const budget = new WorkBudget(Number.MAX_SAFE_INTEGER);
@@ -2543,6 +2563,11 @@ describe('values that content without Resources of its own looks up in resource 
     const document = widthStatePdf('100 0 R')();
     convertToCmyk(document, FULL);
     expect(objectText(document, 9)).toBe('/GS gs 0 0.9477 0.96311 0.00032 k 0 0 1 1 re f');
+  });
+
+  // Resolving an Indexed space costs a step for it, one for its base and one for each byte of its lookup, and a DeviceGray space one step.
+  it('charges resolving the colour space of an image that a further page names again in its own resources one step for each space it holds and each byte of its lookup', () => {
+    expect(furtherImageSteps(INDEXED_IMAGE) - furtherImageSteps(grayPixel(1))).toBe(INDEXED_LOOKUP.length / 2 + 1);
   });
 
   // ISO 32000-1:2008, 7.7.3.4: a page without Resources inherits them from the page tree, so the pages hold one dictionary however many name it.
