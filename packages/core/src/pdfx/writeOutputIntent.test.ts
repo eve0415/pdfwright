@@ -425,6 +425,7 @@ describe('gts pdfx output intent', () => {
       ['the metadata, then the intent', '2.0', false, [writeMetadata, writeIntent(true)], lowered],
       ['the intent with pdfx false', '2.0', false, [writeIntent(false)], stored],
       ['the intent in a PDF 1.7 file', '1.7', false, [writeIntent(true)], stored],
+      ['the metadata, then the intent, in a PDF 1.7 file', '1.7', false, [writeMetadata, writeIntent(true)], stored],
       ['the intent with a direct Info dictionary', '2.0', true, [writeIntent(true)], lowered],
     ])('are written for %s', (_name, header, direct, steps, expected) => {
       const document = withInfo(header, direct);
