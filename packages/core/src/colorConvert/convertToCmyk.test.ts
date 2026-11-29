@@ -31,6 +31,7 @@ import { convertTransparencyGroups } from './convertGroups.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
+import { scanPaint, WorkBudget } from './paintScan.ts';
 
 const pageWithResources = (resources: string, content: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
   loadDocument(
@@ -120,12 +121,14 @@ describe('resources in a shading pattern graphics state', () => {
     {
       number: 7,
       body: streamBody(
-        `/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</ColorSpace<</MaskTint[/Separation/MaskInk/DeviceRGB${rgbTint}]>>>>`,
+        `/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</ColorSpace<</MaskTint[/Separation/MaskInk/DeviceRGB${rgbTint}]>>/XObject<</Indexed 10 0 R/Spot 11 0 R>>>>`,
         '0.3 g 0 0 10 10 re f',
       ),
     },
     { number: 8, body: '2' },
     { number: 9, body: streamBody('', '1 0 d0 1 0 0 rg 0 0 1 1 re f') },
+    { number: 10, body: streamBody('/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/Indexed/DeviceRGB 0<ff8040>]', '\0') },
+    { number: 11, body: streamBody('/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/MaskTint', '\0') },
   ];
   const resources = '/Pattern<</P 5 0 R>>';
 
@@ -139,12 +142,12 @@ describe('resources in a shading pattern graphics state', () => {
     ).toStrictEqual(['Ink', 'MaskInk'].map(name => ({ name: pdfName(name).bytes, declared: ['resources'], painted: [], selected: [] })));
   });
 
-  it.each(['2', '8 0 R'])('converts the glyph and font resources of shading pattern type %s', type => {
+  it.each(['2', '8 0 R'])('converts the glyph, its font resources and the images in the mask of shading pattern type %s', type => {
     const { report } = converted(resources, '/Pattern cs /P scn 0 0 5 5 re f', objects(type));
     expect({ glyphs: report.otherCarriers.glyphs, indexed: report.indexed.indexed, separations: report.spots.separations }).toStrictEqual({
       glyphs: 1,
-      indexed: 1,
-      separations: 1,
+      indexed: 2,
+      separations: 2,
     });
   });
 
@@ -155,6 +158,23 @@ describe('resources in a shading pattern graphics state', () => {
       indexed: 0,
       separations: 0,
     });
+  });
+
+  it('plans the glyph once when many pattern names share one graphics state', () => {
+    const options = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) };
+    const scan = (aliases: number, limit: number) => {
+      const names = Array.from({ length: aliases }, (_, index) => `/P${String(index)} ${String(20 + index)} 0 R`).join('');
+      const patterns = Array.from({ length: aliases }, (_, index) => ({ number: 20 + index, body: `<</PatternType 2${shading}/ExtGState 12 0 R>>` }));
+      const document = pageWithResources(`/Pattern<<${names}>>`, '', [...objects('2'), { number: 12, body: '<</Font[6 0 R 1]>>' }, ...patterns]);
+      return scanPaint(document, options, new WorkBudget(limit));
+    };
+    const { budget } = scan(1, Number.MAX_SAFE_INTEGER);
+    const plan = scan(32, budget.used);
+    expect(plan.carriers.map(carrier => carrier.reference)).toStrictEqual([pdfReference(9, 0)]);
+    expect(plan.budget.used).toBe(budget.used);
+    const pastLimit = () => scan(32, budget.used - 1);
+    expect(pastLimit).toThrow(ResourceLimitError);
+    expect(pastLimit).toThrow(expect.objectContaining({ code: 'resource-limit' }));
   });
 });
 
