@@ -73,13 +73,23 @@ describe('direct object parser', () => {
   it('uses the last of duplicate keys and warns', () => {
     const { value, warnings } = parse('<</MediaBox[0 0 100 100]/MediaBox[0 0 300 300]>>');
     expect(entryText(value, 'MediaBox')).toBe('[0 0 300 300]');
-    // The warning names the key; the rest of its wording is not part of the contract.
-    expect(warnings.map(warning => [warning.code, warning.offset, warning.detail.includes('/MediaBox')])).toStrictEqual([['duplicate-key', 24, true]]);
+    expect(warnings).toStrictEqual([expect.objectContaining({ code: 'duplicate-key', offset: 24, key: pdfName('MediaBox').bytes })]);
+  });
+
+  it('gives a duplicate-key warning a key that changing does not change the dictionary', () => {
+    const { value, warnings } = parse('<</K 1 /K 2>>');
+    for (const warning of warnings) {
+      warning.key?.fill(0x58);
+    }
+    expect([warnings.length, entryText(value, 'K')]).toStrictEqual([1, '2']);
   });
 
   it('detects duplicate keys by their decoded bytes and warns at each repeat', () => {
     const spelt = parse('<</AB 1 /A#42 2>>');
-    expect([entryText(spelt.value, 'AB'), spelt.warnings.map(warning => [warning.code, warning.offset])]).toStrictEqual(['2', [['duplicate-key', 8]]]);
+    expect([entryText(spelt.value, 'AB'), spelt.warnings]).toStrictEqual([
+      '2',
+      [expect.objectContaining({ code: 'duplicate-key', offset: 8, key: pdfName('AB').bytes })],
+    ]);
     const three = parse('<</K 1 /K 2 /K 3>>');
     expect([entryText(three.value, 'K'), three.warnings.map(warning => [warning.code, warning.offset])]).toStrictEqual([
       '3',
