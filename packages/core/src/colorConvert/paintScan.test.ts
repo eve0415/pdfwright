@@ -730,23 +730,25 @@ const textThenShading = (text: string) => (): LoadedDocument =>
 
 const shadingSample = (document: LoadedDocument): ReadonlyArray<number> => functionValue(document, document.get(pdfReference(7, 0)));
 
-/** A page that strokes with a shading pattern of shading 7 while it shows d1 glyph 6, whose shape is `procedure`, of font 5 with `resources`, and then paints the shading with sh after an ri operator. */
-const strokedGlyphThenShading = (procedure: string, resources: string) => (): LoadedDocument =>
-  pdf(
-    [
-      {
-        page: '/Resources<</Pattern<</SP 9 0 R>>/Shading<</Sh 7 0 R>>/Font<</F 5 0 R>>/XObject<</M 30 0 R>>>>',
-        content: '/Pattern CS /SP SCN BT /F 12 Tf (A) Tj ET /Perceptual ri /Sh sh',
-      },
-    ],
-    [
-      { number: 5, body: type3('/A 6 0 R', resources) },
-      { number: 6, body: streamBody('', `1000 0 0 0 1000 1000 d1 ${procedure}`) },
-      { number: 7, body: SHADING },
-      { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
-      { number: 30, body: MASK_IMAGE },
-    ],
-  );
+/** A page that strokes with a shading pattern of shading 7 while it shows d1 glyph 6, whose shape is `procedure`, of font 5 with `resources`, and then paints the shading with sh after an ri operator; the page names `named`, an image mask unless given, as M. */
+const strokedGlyphThenShading =
+  (procedure: string, resources: string, named = MASK_IMAGE) =>
+  (): LoadedDocument =>
+    pdf(
+      [
+        {
+          page: '/Resources<</Pattern<</SP 9 0 R>>/Shading<</Sh 7 0 R>>/Font<</F 5 0 R>>/XObject<</M 30 0 R>>>>',
+          content: '/Pattern CS /SP SCN BT /F 12 Tf (A) Tj ET /Perceptual ri /Sh sh',
+        },
+      ],
+      [
+        { number: 5, body: type3('/A 6 0 R', resources) },
+        { number: 6, body: streamBody('', `1000 0 0 0 1000 1000 d1 ${procedure}`) },
+        { number: 7, body: SHADING },
+        { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
+        { number: 30, body: named },
+      ],
+    );
 
 describe('shading patterns', () => {
   // ISO 32000-1:2008, 11.6.7: a pattern's parameters "shall be initialized to their values at the beginning of the content stream ... in which the pattern shall be defined as a resource", augmented by its ExtGState (Table 76).
@@ -873,6 +875,16 @@ describe('shading patterns', () => {
       expect(outcome.document).not.toStrictEqual(outcome.other);
     },
   );
+
+  // ISO 32000-1:2008, Table 113: a form that a d1 glyph paints paints in the colours of the text that shows it as its own operators do, so one that only fills paints nothing with the stroking colour.
+  it('samples a shading by its sh intent when content strokes with a shading pattern of it and shows a d1 glyph that paints a form that only fills, and refuses one whose form strokes', () => {
+    const outcome = byIntent(strokedGlyphThenShading('/M Do', '', streamBody(FORM, '0 0 1 1 re f')), shadingSample, 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+    const run = attempt(strokedGlyphThenShading('/M Do', '', streamBody(FORM, '0 0 1 1 re S')));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
 
   it('refuses a shading that sh paints with one intent when content strokes with a shading pattern of it under another and shows a d1 glyph that strokes a path', () => {
     const run = attempt(strokedGlyphThenShading('0 0 1 1 re S', ''));
