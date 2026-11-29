@@ -67,7 +67,7 @@ export interface ColorantUse {
   readonly selected: ReadonlyArray<SelectedBy>;
   /** Every reason that applies, including for a painted colorant, except `resources`, which is given only for a colorant not painted. */
   readonly declared: ReadonlyArray<DeclaredOnlyReason>;
-  /** The distinct alternate definitions the colorant appears with, so that one colorant defined two ways can be found. */
+  /** The distinct alternate definitions the colorant appears with, so that one colorant defined two ways can be found. An entry of a Colorants dictionary that is not a Separation space for the colorant it is the key of adds none, and is reported as a `colorspace-unreadable` warning. */
   readonly alternates: ReadonlyArray<AlternateSummary>;
 }
 

@@ -222,6 +222,7 @@ A colorant is `painted` when a painting operator reaches it in content, forms, p
 `painted` is what separations print.
 Tints and geometry are not considered: a colorant painted at tint 0, outside the CropBox or wholly clipped away is painted.
 `All` and `None` have the kinds `all` and `none`, Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`, and `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
+A `Colorants` entry that is not a Separation space for the colorant it is the key of defines no alternate and makes the page incomplete with a `colorspace-unreadable` warning.
 A name that any colour space on the page gives as a spot, as a component or as an extra `Colorants` entry, is `spot` even where an NChannel space's `Process` dictionary also lists it, and its `painted`, `selected` and `declared` then include its uses as that process component.
 A `SeparationInfo` device colorant takes its kind from the colour spaces that name it, and from its name only where none does.
 

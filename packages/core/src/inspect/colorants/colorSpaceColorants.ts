@@ -102,7 +102,7 @@ const latin1Bytes = (text: string): Uint8Array => Uint8Array.from(text, characte
 
 /** What has been read of one Colorants dictionary, by colorant name. */
 export interface ColorantDictionaryState {
-  /** The alternate of each entry summarised so far; undefined for an entry that is not an array. */
+  /** The alternate of each entry summarised so far; undefined for an entry that is not a Separation space for the colorant it is the key of. */
   readonly alternates: Map<string, AlternateSummary | undefined>;
   /** The entries not yet listed as a colorant that is not a component of its space, with their names as bytes. */
   readonly pending: Map<string, Uint8Array>;
