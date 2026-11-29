@@ -391,14 +391,17 @@ describe('gts pdfx output intent', () => {
     });
 
     // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an identifier stored as the bytes 239, 187, 191 and FOGRA39 reads ï»¿FOGRA39, another condition, whose descriptions the registered FOGRA39 ones replace.
+    // The same identifier in UTF-16BE names FOGRA39 in every version.
+    const utf16Identifier = Uint8Array.of(0xfe, 0xff, 0x00, 0x46, 0x00, 0x4f, 0x00, 0x47, 0x00, 0x52, 0x00, 0x41, 0x00, 0x33, 0x00, 0x39);
     it.each([
-      ['a 1.7 header', '1.7', undefined, false],
-      ['a 2.0 header', '2.0', undefined, true],
-      ['a 1.7 header and catalog Version 2.0', '1.7', '2.0', true],
-    ])('are kept for an identifier stored in UTF-8 only in a PDF 2.0 file, as for %s', (_name, header, version, kept) => {
+      ['a 1.7 header', '1.7', undefined, utf8('FOGRA39'), false],
+      ['a 2.0 header', '2.0', undefined, utf8('FOGRA39'), true],
+      ['a 1.7 header and catalog Version 2.0', '1.7', '2.0', utf8('FOGRA39'), true],
+      ['a 1.7 header and an identifier in UTF-16BE', '1.7', undefined, utf16Identifier, true],
+    ])('are kept for an identifier stored in UTF-8 only in a PDF 2.0 file, as for %s', (_name, header, version, identifier, kept) => {
       const fogra39 = registeredPrintingConditions.find(entry => entry.identifier === 'FOGRA39');
       const registered = ['FOGRA39', `${fogra39?.designation ?? ''} — ${fogra39?.media ?? ''}`];
-      const [stored, description, lookup] = written({ pdfx: false, header, version, identifier: utf8('FOGRA39') });
+      const [stored, description, lookup] = written({ pdfx: false, header, version, identifier });
       expect([[stored, description].map(bytes => readTextString(bytes ?? new Uint8Array()).text), lookup]).toStrictEqual([
         kept ? ['日本 😀', 'Coated'] : registered,
         condition,
