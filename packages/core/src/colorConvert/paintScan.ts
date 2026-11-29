@@ -159,7 +159,7 @@ const RGB_SPACES = new Set(['DeviceRGB', 'RGB']);
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
-/** The overprint state names that conversion in a resource dictionary adds, and the steps of finding them. */
+/** The overprint state names that conversion in a resource dictionary adds, and the steps the search takes. */
 interface OverprintSearch {
   readonly names: OverprintNames;
   readonly steps: number;

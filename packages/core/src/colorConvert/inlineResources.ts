@@ -20,7 +20,7 @@ const generatedIndex = (name: string): number | undefined => {
   return Number.isSafeInteger(index) ? index : undefined;
 };
 
-/** The generated image names an XObject category holds, as ascending indexes, the entries finding them examined, and the first index from a start on that it does not hold. */
+/** The generated image names an XObject category holds, as ascending indexes, the entries the search examined, and the first index from a start on that it does not hold. */
 export interface InlineNameIndex {
   readonly held: ReadonlyArray<number>;
   readonly steps: number;
