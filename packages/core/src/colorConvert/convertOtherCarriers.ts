@@ -292,7 +292,8 @@ const apply = (scan: Scan): OtherCarrierReport => {
 
 /**
  * Converts colours in annotation arrays, and in the appearance streams, coloured tiling patterns and d0 Type 3 glyphs that `scanPaint` plans, each in the graphics state it starts in where content paints it, or in the default state when nothing paints it.
- * Plans every conversion before writing anything, and throws the plan's refusals: UnsupportedFeatureError when painted content converts one carrier in more than one way, and ValidationError `overprint-mode-change` or `color-operator` when a converted glyph would need an overprint state or an image XObject.
+ * Plans every conversion before writing anything, and throws the plan's refusals: UnsupportedFeatureError when painted content converts one carrier in more than one way, or would give a carrier without Resources of its own Resources that do not serve every resource dictionary that paints it, and ValidationError `overprint-mode-change` or `color-operator` when a converted glyph would need an overprint state or an image XObject.
+ * A carrier without Resources of its own is converted with the resources of the page or carrier it takes its names from as the earlier passes left them.
  */
 export const convertOtherCarriers = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): OtherCarrierReport => {
   checkConversionRefusals(document, options.outputProfile);
