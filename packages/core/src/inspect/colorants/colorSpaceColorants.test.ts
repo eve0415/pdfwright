@@ -258,6 +258,12 @@ describe('colorants of colour spaces', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 7.3.7: a dictionary entry whose value is null "shall be treated the same as if the entry does not exist".
+  it('reads a Colorants entry that refers to the null object as absent', () => {
+    const result = colorants(`[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants<</Gold 101 0 R>>>>]`, [{ number: 101, body: 'null' }]);
+    expect([summary(result), result.warnings]).toStrictEqual([['Gold:spot'], []]);
+  });
+
   // 8.6.6.3 and 8.7.3.3 nest one space in another; nesting is followed eight levels deep, which ends a cycle through references.
   it('follows nested bases eight levels deep, and a cycle through references ends without colorants', () => {
     const cycle = colorants('[/Indexed 100 0 R 1 <00FF>]');
