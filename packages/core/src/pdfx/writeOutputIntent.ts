@@ -316,19 +316,40 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
   const entries = newEntries({ options, condition, sameGts, profile });
   // The text is re-encoded only from a PDF 2.0 file: a file before PDF 2.0 is left with the bytes it already holds.
   const catalogVersion = nameOf(catalog.get(key('Version')));
-  const replacedText =
-    options.pdfx === false || !pdf20 ? [] : [...lowerText(internals, entries, describing.map(key)).replaced, ...lowerInfoText(document, internals)];
+  const lowering = options.pdfx !== false && pdf20;
+  const replacedText = lowering ? [...lowerText(internals, entries, describing.map(key)).replaced, ...lowerInfoText(document, internals)] : [];
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
   if (intentReference !== undefined) {
     document.set(intentReference, pdfDictionary(entries));
   }
+  // Each other kept intent goes into the same file, so its text strings, which Table 365 gives as OutputConditionIdentifier and the descriptions, are re-encoded too: in a copy written back to its object, once for an object the array lists twice and never over the GTS_PDFX intent written above.
+  const loweredIntents = new Set(intentReference === undefined ? [] : [intentReference.objectNumber]);
+  const keptEntries = (intent: ExistingIntent): PdfDictionaryEntries => {
+    const copy = new Entries([...intent.entries.entries()]);
+    const { changed, replaced } = lowerText(internals, copy, ['OutputConditionIdentifier', ...describing].map(key));
+    replacedText.push(...replaced);
+    if (changed && intent.reference !== undefined) {
+      document.set(intent.reference, pdfDictionary(copy));
+    }
+    return copy;
+  };
   const items: Array<PdfDirectObject> = [updated];
   for (const intent of existing) {
     // ISO 32000-1:2008, Table 28 and 7.3.10: OutputIntents holds output intent dictionaries, each written directly or as an indirect reference.
-    if (intent.matches && intent !== sameGts) {
-      items.push(intent.reference ?? pdfDictionary(intent.entries));
+    const { reference } = intent;
+    if (!intent.matches || intent === sameGts) {
+      continue;
     }
+    if (reference === undefined) {
+      items.push(pdfDictionary(lowering ? keptEntries(intent) : intent.entries));
+      continue;
+    }
+    if (lowering && !loweredIntents.has(reference.objectNumber)) {
+      loweredIntents.add(reference.objectNumber);
+      keptEntries(intent);
+    }
+    items.push(reference);
   }
   catalog.set(key('OutputIntents'), pdfArray(items));
   const catalogLowered = options.pdfx !== false && catalogVersion !== undefined && versionNumber(catalogVersion) > 16;
