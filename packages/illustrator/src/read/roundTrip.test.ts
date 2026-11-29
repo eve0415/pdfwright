@@ -309,6 +309,19 @@ describe('native header bounds from stored numbers', () => {
       topLeft: ['%%BoundingBox: 10 -90 20 -90', '%%HiResBoundingBox: 10 -90 20 -90'],
     },
     {
+      // The stored width 3.0000000001 reaches 1.50000000005 either side of the line, half a stored unit beyond the whole numbers 40 and 43, so both boxes take the edge beyond it.
+      case: 'a stroke that ends half a stored unit beyond a whole number',
+      model: board([
+        {
+          kind: 'path',
+          geometry: { subpaths: [{ start: [41.5, 10], segments: [{ kind: 'line', to: [41.5, 20] }] }] },
+          stroke: { paint: black, width: 3.0000000001 },
+        },
+      ]),
+      bottomLeft: ['%%BoundingBox: 39 8 44 22', '%%HiResBoundingBox: 39.9999999999 8.4999999999 43.0000000001 21.5000000001'],
+      topLeft: ['%%BoundingBox: 39 -92 44 -78', '%%HiResBoundingBox: 39.9999999999 -91.5000000001 43.0000000001 -78.4999999999'],
+    },
+    {
       // The quadratic is written as a cubic whose controls, two thirds of the way from each end to the quadratic's control, are stored as (0, 22.2122395833) and (0, 25.5026041667); the top of that stored cubic lies at 19.55607943085.
       case: 'a quadratic whose cubic controls fall at thirds',
       model: board([
