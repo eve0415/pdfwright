@@ -509,6 +509,14 @@ describe('jpeg header segments', () => {
   it('refuses a frame of height 0 without a DNL segment as malformed', () => {
     const zeroHeight = sof({ height: 0, width: 8, components: [[1, 0x11, 0]] });
     expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, AC_EOB, zeroHeight, GRAY_SCAN], [0x3f])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, AC_EOB, zeroHeight, GRAY_SCAN], [0x3f, ...GRAY_SCAN, 0x3f])))).toStrictEqual({
+      type: 'parse',
+      reason: 'image-invalid',
+    });
+    expect(failure(() => decodeJpeg(Uint8Array.from([0xff, 0xd8, Q_ONE, DC_ZERO, AC_EOB, zeroHeight, GRAY_SCAN, [0x3f, 0xff, 0xda]].flat())))).toStrictEqual({
+      type: 'parse',
+      reason: 'image-invalid',
+    });
     expect(failure(() => decodeJpeg(Uint8Array.from([0xff, 0xd8, Q_ONE, DC_ZERO, AC_EOB, zeroHeight, GRAY_SCAN, [0x3f]].flat())))).toStrictEqual({
       type: 'parse',
       reason: 'image-truncated',
