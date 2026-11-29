@@ -142,7 +142,6 @@ const PROPERTIES = pdfName('Properties').bytes;
 const DEFAULT_RGB = pdfName('DefaultRGB').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
-const TYPE = pdfName('Type').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
@@ -629,6 +628,8 @@ interface ValueFrame {
   readonly steps: number;
   readonly head: string;
   readonly tail: string;
+  /** Whether the references it holds stand for the content of what they name. */
+  readonly content: boolean;
   /** Its own label in the text of the value that holds it. */
   readonly label: string;
   readonly memo: { readonly kind: 'object'; readonly key: string } | { readonly kind: 'direct'; readonly value: object };
@@ -887,23 +888,19 @@ class PaintScan {
 
   /** Whether `object`, which a reference names, is compared by its identity even by content: a Type 3 font or a form or PostScript XObject, which the passes convert by identity. */
   private comparedByIdentity(object: PdfObject | undefined): boolean {
-    const entries = entriesOf(object);
-    return (
-      (nameIs(this.lookUp(entries?.get(TYPE)), 'Font') && nameIs(this.lookUp(entries?.get(SUBTYPE)), 'Type3')) ||
-      (object?.kind === 'stream' && IDENTITY_XOBJECTS.has(latin1(nameBytes(this.lookUp(entries?.get(SUBTYPE))))))
-    );
+    const subtype = latin1(nameBytes(this.lookUp(entriesOf(object)?.get(SUBTYPE))));
+    return (object?.kind === 'dictionary' && subtype === 'Type3') || (object?.kind === 'stream' && IDENTITY_XOBJECTS.has(subtype));
   }
 
   /**
    * A short token that two values share only when they are equal: an array or dictionary stands for the small integer of its canonical text, in which every token starts with a character that tells its kind and holds no space, and a dictionary lists its entries in the order of their keys (ISO 32000-1:2008, 7.3.7: a dictionary is an associative table).
-   * With `content`, a reference stands for the canonical text of the object it names, so that equal objects held in different objects are equal; a reference to an object compared by identity, met again inside the object it names, or to an object that cannot be read stands for its own identity, which only the same reference shares, as every reference does without `content`.
+   * With `content`, a reference stands for the canonical text of the object it names, so that equal objects held in different objects are equal; a reference to an object compared by identity, met again inside the object it names, or to an object that cannot be read stands for its own identity, which only the same reference shares, as every reference does without `content`, and inside a Type 3 font stored directly, whose glyphs the passes convert by their identity.
    * The walk keeps its own stack, so nesting does not deepen the call stack, and finds each indirect object and each direct array or dictionary once for the scan; finding one costs a step for each value it holds and for each byte of its keys, of the names and strings it holds, and of its stream data.
    */
   private canonical(root: PdfDirectObject, content: boolean): string {
-    const memo = content ? this.directValues.content : this.directValues.identity;
     const active = new Set<string>();
     const stack: Array<ValueFrame> = [];
-    let result = this.open(root, { content, memo, active, stack, label: '' });
+    let result = this.open(root, { content, active, stack, label: '' });
     while (stack.length > 0) {
       const top = stack.at(-1);
       if (top === undefined) {
@@ -913,7 +910,7 @@ class PaintScan {
       if (part !== undefined) {
         top.next++;
         const [label, value] = part;
-        const token = this.open(value, { content, memo, active, stack, label });
+        const token = this.open(value, { content: top.content, active, stack, label });
         if (token !== undefined) {
           top.tokens.push(`${label}${token}`);
         }
@@ -925,7 +922,7 @@ class PaintScan {
         this.objectValues.set(top.memo.key, id);
         active.delete(top.memo.key);
       } else {
-        memo.set(top.memo.value, id);
+        (top.content ? this.directValues.content : this.directValues.identity).set(top.memo.value, id);
       }
       const token = `${top.memo.kind === 'object' ? '#' : '@'}${String(id)}`;
       const parent = stack.at(-1);
@@ -941,15 +938,9 @@ class PaintScan {
   /** The token of `value` when it needs no walk, or undefined after putting the walk of what it holds on `place.stack`. */
   private open(
     value: PdfDirectObject,
-    place: {
-      readonly content: boolean;
-      readonly memo: WeakMap<object, number>;
-      readonly active: Set<string>;
-      readonly stack: Array<ValueFrame>;
-      readonly label: string;
-    },
+    place: { readonly content: boolean; readonly active: Set<string>; readonly stack: Array<ValueFrame>; readonly label: string },
   ): string | undefined {
-    const { content, memo, active, stack, label } = place;
+    const { content, active, stack, label } = place;
     if (value.kind === 'reference') {
       const key = referenceKey(value);
       const known = content ? this.objectValues.get(key) : undefined;
@@ -976,12 +967,19 @@ class PaintScan {
         // Equal dictionaries and equal encoded data decode alike.
         this.budget.charge(object.data.length);
         active.add(key);
-        this.push(stack, { ...entryParts(object.dictionary), head: 'S<', tail: `>${String(this.dataId(object.data))}`, label, memo: { kind: 'object', key } });
+        this.push(stack, {
+          ...entryParts(object.dictionary),
+          head: 'S<',
+          tail: `>${String(this.dataId(object.data))}`,
+          label,
+          content,
+          memo: { kind: 'object', key },
+        });
         return undefined;
       }
       if (object?.kind === 'array' || object?.kind === 'dictionary') {
         active.add(key);
-        this.push(stack, { ...compositeParts(object), label, memo: { kind: 'object', key } });
+        this.push(stack, { ...compositeParts(object), label, content, memo: { kind: 'object', key } });
         return undefined;
       }
       if (object?.kind === 'reference') {
@@ -992,12 +990,14 @@ class PaintScan {
       return `#${String(id)}`;
     }
     if (value.kind === 'array' || value.kind === 'dictionary') {
+      // A Type 3 font stored directly has no identity of its own, so what it holds is compared by identity: its glyphs are converted as the objects they are.
+      const walked = content && !(value.kind === 'dictionary' && this.comparedByIdentity(value));
       const target = value.kind === 'array' ? value : value.entries;
-      const known = memo.get(target);
+      const known = (walked ? this.directValues.content : this.directValues.identity).get(target);
       if (known !== undefined) {
         return `@${String(known)}`;
       }
-      this.push(stack, { ...compositeParts(value), label, memo: { kind: 'direct', value: target } });
+      this.push(stack, { ...compositeParts(value), label, content: walked, memo: { kind: 'direct', value: target } });
       return undefined;
     }
     return this.scalarText(value);
