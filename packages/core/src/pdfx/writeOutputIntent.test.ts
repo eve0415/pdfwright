@@ -250,6 +250,29 @@ describe('gts pdfx output intent', () => {
     expect(textOf(intentOf(document), 'OutputCondition')).toBe('Sheet-fed coated');
   });
 
+  it.each<[string, string, string, Array<string>]>([
+    ['the same identifier after a language escape', 'FOGRA39', '\u001B敮\u001BFOGRA39', ['FOGRA39', 'Coated press', 'Sheet-fed', 'urn:x']],
+    [
+      'the same identifier without the language escape it was written with',
+      '\u001B敮\u001BFOGRA39',
+      'FOGRA39',
+      ['FOGRA39', 'Coated press', 'Sheet-fed', 'urn:x'],
+    ],
+    ['another registered identifier', 'FOGRA39', 'FOGRA28', ['FOGRA28', 'FOGRA28', 'OFCOM 3 Altona — Gloss coated web, (LWC) 60 g/m2', 'http://www.color.org']],
+  ])('keeps the descriptions of an existing intent only while its identifier reads the same, updating it with %s', (_, first, second, expected) => {
+    const document = loadDocument(base().bytes);
+    writeGtsPdfxOutputIntent(document, {
+      outputProfile: profile,
+      outputConditionIdentifier: first,
+      info: 'Coated press',
+      outputCondition: 'Sheet-fed',
+      registryName: 'urn:x',
+    });
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: second });
+    const intent = intentOf(document);
+    expect(['OutputConditionIdentifier', 'Info', 'OutputCondition', 'RegistryName'].map(name => textOf(intent, name))).toStrictEqual(expected);
+  });
+
   it('embeds unchanged profile bytes and lowers a 1.7 header', () => {
     const document = loadDocument(base().bytes);
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
