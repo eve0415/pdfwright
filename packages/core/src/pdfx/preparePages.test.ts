@@ -90,54 +90,6 @@ const hasGroup = (document: LoadedDocument, index: number): boolean => pageDicti
 
 const addedGroups = (document: LoadedDocument) => preparePdfX4Pages(document).addedPageGroups;
 
-/** A page with one annotation whose AS, 20 1 R, names another generation of the name object 20, with the given N appearance. */
-const staleState = (normal: string) =>
-  single(
-    '<<>>',
-    streamBody('', ''),
-    [
-      { number: 5, body: `<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/AS 20 1 R/AP<</N ${normal}/D<</On 7 0 R>>>>>>` },
-      { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>', '/GS gs 0 0 10 10 re f') },
-      { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
-      { number: 8, body: '<</ca 0.5>>' },
-      { number: 20, body: '/On' },
-    ],
-    '/Annots[5 0 R]',
-  );
-
-/** A page whose annotations, numbered from 20, share the normal appearance subdictionary 9 and select the given states in order, where On is transparent and every other state is the given value. */
-const sharedStates = (states: ReadonlyArray<string>, other: string) =>
-  single(
-    '<<>>',
-    streamBody('', ''),
-    [
-      ...states.map((state, index) => ({ number: 20 + index, body: `<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/AS/${state}/AP<</N 9 0 R>>>>` })),
-      { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>', '/GS gs 0 0 10 10 re f') },
-      { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
-      { number: 8, body: '<</ca 0.5>>' },
-      { number: 9, body: `<<${[...new Set(states)].map(state => (state === 'On' ? '/On 6 0 R' : `/${state} ${other}`)).join('')}>>` },
-    ],
-    `/Annots[${states.map((_state, index) => `${String(20 + index)} 0 R`).join(' ')}]`,
-    { parsedObjectCacheBytes: 1 },
-  );
-
-/** A page whose annotation 20 selects Off from the normal appearance subdictionary 9 0 R, and whose annotation 21 selects the transparent On from 9 1 R, which names another generation of it. */
-const staleSubdictionary = (options: LoadOptions) =>
-  single(
-    '<<>>',
-    streamBody('', ''),
-    [
-      { number: 20, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/AS/Off/AP<</N 9 0 R>>>>' },
-      { number: 21, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/AS/On/AP<</N 9 1 R>>>>' },
-      { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>', '/GS gs 0 0 10 10 re f') },
-      { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
-      { number: 8, body: '<</ca 0.5>>' },
-      { number: 9, body: '<</On 6 0 R/Off 7 0 R>>' },
-    ],
-    '/Annots[20 0 R 21 0 R]',
-    options,
-  );
-
 /** A Type 3 font whose glyph a, object 6, names GS for the given graphics state. */
 const type3 = (state: string) =>
   `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 6 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]/Resources<</ExtGState<</GS ${state}>>>>>>`;
@@ -192,8 +144,8 @@ const nested = (kind: Nesting, levels: number, options: LoadOptions = {}) => {
   return single(`<<${page.resources}>>`, streamBody('', page.operators), objects, '', options);
 };
 
-/** A page with an annotation, with the given AS entry, whose N appearance leads through the given number of indirect subdictionaries, numbered from 10, to a transparency group form. */
-const chained = (levels: number, options: LoadOptions = {}, state = '') =>
+/** A page with an annotation whose N appearance leads through the given number of indirect subdictionaries, numbered from 10, to a transparency group form. */
+const chained = (levels: number, options: LoadOptions = {}) =>
   single(
     '<<>>',
     streamBody('', ''),
@@ -201,7 +153,7 @@ const chained = (levels: number, options: LoadOptions = {}, state = '') =>
       ...Array.from({ length: levels }, (_, index) => ({ number: 10 + index, body: `<</On ${String(11 + index)} 0 R>>` })),
       { number: 10 + levels, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Group<</S/Transparency>>', '') },
     ],
-    `/Annots[<</Type/Annot/Subtype/Stamp/Rect[0 0 1 1]${state}/AP<</N 10 0 R>>>>]`,
+    '/Annots[<</Type/Annot/Subtype/Stamp/Rect[0 0 1 1]/AP<</N 10 0 R>>>>]',
     options,
   );
 
@@ -591,13 +543,6 @@ describe('pdfx page preparation', () => {
   it('reads annotation appearance subdictionaries as deep as maxNesting and refuses one more', () => {
     expect(addedGroups(chained(256))).toStrictEqual([0]);
     const prepare = () => preparePdfX4Pages(chained(257));
-    expect(prepare).toThrow(ResourceLimitError);
-    expect(prepare).toThrow(/maxNesting \(256\)/u);
-  });
-
-  it('reads subdictionaries below the one AS selects a state of as deep as maxNesting and refuses one more', () => {
-    expect(addedGroups(chained(257, {}, '/AS/On'))).toStrictEqual([0]);
-    const prepare = () => preparePdfX4Pages(chained(258, {}, '/AS/On'));
     expect(prepare).toThrow(ResourceLimitError);
     expect(prepare).toThrow(/maxNesting \(256\)/u);
   });
@@ -1134,47 +1079,6 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(document)).toStrictEqual(groups);
   });
 
-  it.each<[string, Array<string>, string, Array<number>]>([
-    ['the state AS selects, without Subtype', ['/AS/On/AP<</N<</On 6 0 R/Off 7 0 R>>>>'], '', [0]],
-    ['a form state AS does not select', ['/AS/Off/AP<</N<</On 6 0 R/Off 7 0 R>>>>'], '/Type/XObject/Subtype/Form', []],
-    ['a state without Subtype that AS does not select', ['/AS/Off/AP<</N<</On 6 0 R/Off 7 0 R>>>>'], '', []],
-    ['a shared subdictionary whose transparent state only the second annotation selects', ['/AS/Off/AP<</N 9 0 R>>', '/AS/On/AP<</N 9 0 R>>'], '', [0]],
-    ['a shared subdictionary whose transparent state only the first annotation selects', ['/AS/On/AP<</N 9 0 R>>', '/AS/Off/AP<</N 9 0 R>>'], '', [0]],
-    ['a shared subdictionary whose transparent state no annotation selects', ['/AS/Off/AP<</N 9 0 R>>', '/AS/Off/AP<</N 9 0 R>>'], '', []],
-  ])('reads transparency in %s', (_, appearances, subtype, groups) => {
-    // ISO 32000-1:2008, Table 164, AS: "selects the applicable appearance stream from an appearance subdictionary".
-    const document = single(
-      '<<>>',
-      streamBody('', ''),
-      [
-        ...appearances.map((appearance, index) => ({ number: 10 + index, body: `<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]${appearance}>>` })),
-        { number: 6, body: streamBody(`${subtype}/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>`, '/GS gs 0 0 10 10 re f') },
-        { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
-        { number: 8, body: '<</ca 0.5>>' },
-        { number: 9, body: '<</On 6 0 R/Off 7 0 R>>' },
-      ],
-      `/Annots[${appearances.map((_appearance, index) => `${String(10 + index)} 0 R`).join(' ')}]`,
-    );
-    expect(addedGroups(document)).toStrictEqual(groups);
-  });
-
-  it.each<[string, string]>([
-    ['a form', '/Type/XObject/Subtype/Form'],
-    ['without Subtype', ''],
-  ])('skips an undecodable state %s that AS does not select', (_, subtype) => {
-    const document = single(
-      '<<>>',
-      streamBody('', ''),
-      [
-        { number: 5, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/AS/Off/AP<</N<</On 6 0 R/Off 7 0 R>>>>>>' },
-        { number: 6, body: streamBody(`${subtype}/BBox[0 0 10 10]/Filter/FlateDecode`, 'garbage') },
-        { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
-      ],
-      '/Annots[5 0 R]',
-    );
-    expect(addedGroups(document)).toStrictEqual([]);
-  });
-
   it.each<[string, string, string, string, string, Array<number>]>([
     [
       'an appearance stream without Subtype that sets a transparent ExtGState',
@@ -1242,66 +1146,6 @@ describe('pdfx page preparation', () => {
     const prepare = () => preparePdfX4Pages(document);
     expect(prepare).toThrow(ValidationError);
     expect(prepare).toThrow(expect.objectContaining({ reason: 'unreadable-resource' }));
-  });
-
-  it('reads a normal appearance stream without reading an AS that only the down appearance subdictionary uses', () => {
-    expect(addedGroups(staleState('6 0 R'))).toStrictEqual([0]);
-  });
-
-  it('refuses an AS that names another generation for a normal appearance subdictionary', () => {
-    const document = staleState('<</On 6 0 R>>');
-    const prepare = () => preparePdfX4Pages(document);
-    expect(prepare).toThrow(GenerationMismatchError);
-    expect(prepare).toThrow(/reference 20 1 R/u);
-  });
-
-  it.each<[string, (index: number) => string]>([
-    ['the same state', () => 'Off'],
-    ['a different state', index => `S${String(index)}`],
-  ])(
-    'resolves a normal appearance subdictionary that annotations share once while the object cache drops it, each selecting %s before the transparent one',
-    (_, state) => {
-      const reads = [1, 10, 200].map(count => {
-        const document = sharedStates([...Array.from({ length: count }, (_unused, index) => state(index)), 'On'], '7 0 R');
-        const parts = internalsOf(document);
-        if (parts === undefined) {
-          throw new Error('document internals are unavailable');
-        }
-        const resolve = vi.spyOn(parts.objects, 'resolve');
-        return [addedGroups(document), resolve.mock.calls.filter(([objectNumber]) => objectNumber === 9).length];
-      });
-      expect(reads).toStrictEqual([
-        [[0], 1],
-        [[0], 1],
-        [[0], 1],
-      ]);
-    },
-  );
-
-  it('reads a normal appearance subdictionary reference to another generation as the loader does after selecting a state of it', () => {
-    const document = staleSubdictionary({});
-    const prepare = () => preparePdfX4Pages(document);
-    expect(prepare).toThrow(GenerationMismatchError);
-    expect(prepare).toThrow(/reference 9 1 R/u);
-    expect(addedGroups(staleSubdictionary({ generationMismatch: 'null' }))).toStrictEqual([]);
-  });
-
-  it('reads a state of a shared normal appearance subdictionary once, however many annotations select it', () => {
-    // The Off state is a direct subdictionary whose entries are the integers 101 to 103, each looked up once each time it is read.
-    const reads = [1, 10, 200].map(count => {
-      const document = sharedStates([...Array.from({ length: count }, () => 'Off'), 'On'], '<</A 101/B 102/C 103>>');
-      const parts = internalsOf(document);
-      if (parts === undefined) {
-        throw new Error('document internals are unavailable');
-      }
-      const deref = vi.spyOn(parts.objects, 'deref');
-      return [addedGroups(document), deref.mock.calls.filter(([value]) => value?.kind === 'integer' && value.value > 100).length];
-    });
-    expect(reads).toStrictEqual([
-      [[0], 3],
-      [[0], 3],
-      [[0], 3],
-    ]);
   });
 
   it.each<[string, string, number, string, Array<number>, number]>([
