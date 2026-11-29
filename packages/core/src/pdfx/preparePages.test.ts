@@ -1176,6 +1176,59 @@ describe('pdfx page preparation', () => {
     expect(resolve.mock.calls.filter(([objectNumber]) => objectNumber === 6)).toHaveLength(reads);
   });
 
+  it.each<[string, number, Array<number>]>([
+    ['transparent', 8, [0]],
+    ['opaque', 9, []],
+  ])('reads a %s appearance after another appearance draws a reference to another generation of it', (_, state, groups) => {
+    // Annotation 5's appearance, object 6, draws 7 1 R, which the document reads as null; annotation 10 names object 7 itself as its appearance.
+    const document = single(
+      '<<>>',
+      streamBody('', ''),
+      [
+        { number: 5, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP<</N 6 0 R>>>>' },
+        { number: 6, body: streamBody('/BBox[0 0 10 10]/Resources<</XObject<</X 7 1 R>>>>', '/X Do') },
+        {
+          number: 7,
+          body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</ExtGState<</GS ${String(state)} 0 R>>>>`, '/GS gs 0 0 10 10 re f'),
+        },
+        { number: 8, body: '<</ca 0.5>>' },
+        { number: 9, body: '<</ca 1>>' },
+        { number: 10, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP<</N 7 0 R>>>>' },
+      ],
+      '/Annots[5 0 R 10 0 R]',
+      { generationMismatch: 'null' },
+    );
+    expect(addedGroups(document)).toStrictEqual(groups);
+  });
+
+  it.each<[string, number, Array<number>]>([
+    ['transparent', 8, [0]],
+    ['opaque', 9, []],
+  ])('reads a %s tiling pattern that an appearance paints after another appearance draws it with Do', (_, state, groups) => {
+    // Annotation 5's appearance, object 6, names tiling pattern 7 as an XObject, which Do does not draw; annotation 10's appearance, object 11, paints 7 as a pattern.
+    const document = single(
+      '<<>>',
+      streamBody('', ''),
+      [
+        { number: 5, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP<</N 6 0 R>>>>' },
+        { number: 6, body: streamBody('/BBox[0 0 10 10]/Resources<</XObject<</P 7 0 R>>>>', '/P Do') },
+        {
+          number: 7,
+          body: streamBody(
+            `/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<</ExtGState<</GS ${String(state)} 0 R>>>>`,
+            '/GS gs 0 0 1 1 re f',
+          ),
+        },
+        { number: 8, body: '<</ca 0.5>>' },
+        { number: 9, body: '<</ca 1>>' },
+        { number: 10, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP<</N 11 0 R>>>>' },
+        { number: 11, body: streamBody('/Subtype/Form/BBox[0 0 10 10]/Resources<</Pattern<</P 7 0 R>>>>', '/Pattern cs /P scn 0 0 10 10 re f') },
+      ],
+      '/Annots[5 0 R 10 0 R]',
+    );
+    expect(addedGroups(document)).toStrictEqual(groups);
+  });
+
   describe('properties', () => {
     // Coordinates are integers in units of 1e-8 pt, so the exact intersection and its inward rounding to 5 decimals can be computed without floating point.
     const UNIT = 100_000_000;

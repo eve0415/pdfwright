@@ -10,6 +10,8 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { ObjectStore } from '../../document/objectStore.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { pdfReference } from '../../object/pdfObject.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
@@ -434,6 +436,9 @@ describe('colorant names and kinds', () => {
   });
 });
 
+// The names prefix0 to prefix(length - 1).
+const names = (prefix: string, length: number): Array<string> => Array.from({ length }, (_, index) => `${prefix}${String(index)}`);
+
 describe('Colorants dictionaries several DeviceN spaces share', () => {
   // Gold is a component of A and Silver of B, and each is an extra colorant of the other space.
   const objects: ReadonlyArray<TestObject> = [
@@ -473,6 +478,78 @@ describe('Colorants dictionaries several DeviceN spaces share', () => {
     const once = declarations(1);
     expect([once >= 10, declarations(8)]).toStrictEqual([true, once]);
   });
+
+  // 257 spaces share one Colorants dictionary of 256 entries, so reading the entries again for each space would read 65,792 of them.
+  it.each([
+    ['extra colorants', '', 'extras'],
+    ['extra colorants', '/Subtype/NChannel', 'extras'],
+    ['components', '', 'components'],
+    ['components', '/Subtype/NChannel', 'components'],
+  ] as const)('reads a Colorants dictionary 257 spaces share once, whose entries are %s of each space: attributes <<%s>>', (_, subtype, shape) => {
+    const entries = names('C', 256);
+    const components = (index: number): Array<string> => (shape === 'extras' ? [`X${String(index)}`] : entries);
+    const spaces = Array.from(
+      { length: 257 },
+      (__, index) =>
+        `/D${String(index)}[/DeviceN[${components(index)
+          .map(name => `/${name}`)
+          .join('')}]/DeviceCMYK ${TINT} 300 0 R]`,
+    );
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 300, body: `<<${subtype}/Colorants 301 0 R>>` },
+      { number: 301, body: `<<${entries.map(name => `/${name} ${separation(name)}`).join('')}>>` },
+    ];
+    const [page] = pagesOf([{ content: '', resources: `/ColorSpace<<${spaces.join('')}>>` }], objects);
+    // Each expected colorant as its name, its declared reasons and the families of its alternates; the page lists them in byte order, which is code unit order for these names.
+    const expected: Array<[string, string, Array<string>]> =
+      shape === 'extras'
+        ? [
+            ...entries.map((name): [string, string, Array<string>] => [name, 'nchannel-colorants', ['DeviceCMYK']]),
+            ...names('X', 257).map((name): [string, string, Array<string>] => [name, 'resources', []]),
+          ]
+        : entries.map(name => [name, 'resources', ['DeviceCMYK']]);
+    expect(page?.colorants.map(use => [describeUse(use), use.alternates.map(alternate => alternate.family)])).toStrictEqual(
+      expected.toSorted(([left], [right]) => (left < right ? -1 : 1)).map(([name, reason, families]) => [`${name} spot p= s= d=${reason}`, families]),
+    );
+  });
+
+  // The shared dictionary is object 301, whose entry Marker is an extra colorant of every space; its 64 other entries are null, or name process components of each space's NChannel Process dictionary.
+  it.each([
+    ['null', '', (name: string) => `/${name} null`],
+    [
+      'process components',
+      `/Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[${names('P', 64)
+        .map(name => `/${name}`)
+        .join('')}]>>`,
+      (name: string) => `/${name} ${separation(name)}`,
+    ],
+  ])('walks a Colorants dictionary several spaces share as often for eight spaces as for two, when its other entries are %s', (_, attributes, entry) => {
+    const walks = (count: number): number => {
+      const spaces = Array.from({ length: count }, (__, index) => `/D${String(index)}[/DeviceN[/X${String(index)}]/DeviceCMYK ${TINT} 300 0 R]`).join('');
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 300, body: `<<${attributes}/Colorants 301 0 R>>` },
+        {
+          number: 301,
+          body: `<</Marker ${separation('Marker')}${names(attributes === '' ? 'C' : 'P', 64)
+            .map(entry)
+            .join('')}>>`,
+        },
+      ];
+      const document = loadDocument(textPdfBytes({ pages: [{ content: '', resources: `/ColorSpace<<${spaces}>>` }], objects }));
+      // The parsed-object cache gives the listing this same dictionary.
+      const shared = internalsOf(document)?.objects.deref(pdfReference(301, 0));
+      const walk = vi.spyOn(PdfDictionaryEntries.prototype, 'entries');
+      try {
+        expect(listColorants(document)[0]?.colorants).toHaveLength(count + 1);
+        return walk.mock.contexts.filter(dictionary => shared?.kind === 'dictionary' && dictionary === shared.entries).length;
+      } finally {
+        walk.mockRestore();
+      }
+    };
+    // The dictionary is walked at least once, so the counter sees the walks.
+    const two = walks(2);
+    expect([two >= 1, walks(8)]).toStrictEqual([true, two]);
+  });
 });
 
 // Whether listing the colorants failed with ResourceLimitError, and how often the object the Colorants entries refer to was resolved.
@@ -481,10 +558,10 @@ interface EntryResolutions {
   readonly resolutions: number;
 }
 
-// The DeviceN space is object 100, which each `cs` operation that selects it reads again because a parsed-object cache of 1 byte keeps nothing. Either its Colorants dictionary has 1,024 entries, or its one component is named 1,024 times and has one entry; each entry refers to the null object 200, which is resolved once for each time an entry is read and, being small, costs little to parse again.
-const entryResolutions = (selections: number, shape: 'entries' | 'components'): EntryResolutions => {
+// The DeviceN space is object 100, which each `cs` operation that selects it reads again because a parsed-object cache of 1 byte keeps nothing. Either its Colorants dictionary has 1,024 entries, or it has one entry for its one component, which is named once or 1,024 times; each entry refers to the null object 200, which is resolved once for each time an entry is read and, being small, costs little to parse again.
+const entryResolutions = (selections: number, shape: 'entries' | 'component' | 'components'): EntryResolutions => {
   const count = Array.from({ length: 1024 }, (_, index) => index);
-  const names = shape === 'entries' ? '/C0' : count.map(() => '/C0').join('');
+  const names = shape === 'components' ? count.map(() => '/C0').join('') : '/C0';
   const entries = shape === 'entries' ? count.map(index => `/C${String(index)} 200 0 R`).join('') : '/C0 200 0 R';
   const objects: Array<TestObject> = [
     { number: 100, body: `[/DeviceN[${names}]/DeviceCMYK ${TINT}<</Colorants<<${entries}>>>>]` },
@@ -510,13 +587,16 @@ const entryResolutions = (selections: number, shape: 'entries' | 'components'): 
 };
 
 describe('the Colorants entries a page reads', () => {
-  it.each([
-    ['many entries', 'entries'],
-    ['one entry for a component named many times', 'components'],
-  ] as const)('reads at most 65,536 Colorants entries for a page, and fails past that with ResourceLimitError: %s', (_, shape) => {
-    const few = entryResolutions(16, shape);
-    const many = entryResolutions(128, shape);
+  it('reads at most 65,536 Colorants entries for a page, and fails past that with ResourceLimitError', () => {
+    const few = entryResolutions(16, 'entries');
+    const many = entryResolutions(128, 'entries');
     expect([few.limited, few.resolutions > 16_384, many.limited, many.resolutions <= 65_536]).toStrictEqual([false, true, true, true]);
+  });
+
+  it('reads the Colorants entry of a component named 1,024 times as often as that of a component named once', () => {
+    const once = entryResolutions(128, 'component');
+    // The entry is read at least once for each of the 128 selections, so the counter sees the reads.
+    expect([once.limited, once.resolutions >= 128, entryResolutions(128, 'components')]).toStrictEqual([false, true, once]);
   });
 });
 

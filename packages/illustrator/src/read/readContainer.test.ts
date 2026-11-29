@@ -303,6 +303,26 @@ describe('NumBlock', () => {
     });
     expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
   });
+
+  // EF BB BF is the UTF-8 byte order mark, so these names are AIPDFPrivateData1 behind three more bytes: a different name, which a decoder that drops the mark reads as block 1.
+  it.each([
+    {
+      name: 'another entry',
+      input: {
+        streams: [...blockStreams(['1', '2', '3']), { key: '#EF#BB#BFAIPDFPrivateData1', stored: encoder.encode('other') }],
+        privateEntries: '/NumBlock 3',
+      },
+    },
+    {
+      name: 'a repeated entry',
+      input: { streams: blockStreams(['1', '2', '3']), privateEntries: '/#EF#BB#BFAIPDFPrivateData1 1 /#EF#BB#BFAIPDFPrivateData1 2 /NumBlock 3' },
+    },
+  ])('reads counted blocks beside a name that is a block key behind a byte order mark in $name', ({ input }) => {
+    const pdf = illustratorShapedPdf(input);
+    const facts = readIllustratorContainer(pdf, decompress);
+    expect(facts.blockLengths).toStrictEqual(pieces.map(piece => piece.length));
+    expect(facts.native).toStrictEqual(content);
+  });
 });
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
