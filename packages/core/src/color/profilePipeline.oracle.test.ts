@@ -1,27 +1,15 @@
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { text as streamText } from 'node:stream/consumers';
 
 import { describe, expect, it } from 'vitest';
 
+import { runText } from '../../../../scripts/readerOracle.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { gammaCurveTag, iccProfileBytes, matrixLutTag, sampledCurveTag, xyzTag } from '../testing/iccProfileBytes.ts';
 
 import { createColorTransform } from './createColorTransform.ts';
 import { largestDifference } from './testing/largestDifference.ts';
-
-const execute = async (file: string, args: ReadonlyArray<string>, input: string): Promise<string> => {
-  const child = spawn(file, [...args]);
-  child.stdin.end(input);
-  const [stdout, stderr, close] = await Promise.all([streamText(child.stdout), streamText(child.stderr), once(child, 'close')]);
-  if (close[0] !== 0) {
-    throw new Error(`${file} exited with ${String(close[0])}: ${stderr}`);
-  }
-  return stdout;
-};
 
 // transicc prints four decimals on its 0–255 scale, and both engines read the same s15Fixed16 profile values, so they agree far inside this limit.
 const TOLERANCE = 1e-4;
@@ -35,7 +23,7 @@ const transicc = async (source: Uint8Array, destination: Uint8Array, colors: Rea
     await writeFile(sourcePath, source);
     await writeFile(destinationPath, destination);
     const input = colors.map(color => color.map(value => (value * 255).toPrecision(17)).join(' ')).join('\n');
-    const stdout = await execute('transicc', ['-n', `-i${sourcePath}`, `-o${destinationPath}`, '-t1', '-c0'], `${input}\n`);
+    const stdout = await runText('transicc', ['-n', `-i${sourcePath}`, `-o${destinationPath}`, '-t1', '-c0'], `${input}\n`);
     return stdout
       .trim()
       .split(/\r?\n/u)

@@ -1,15 +1,13 @@
 import type { IccColorSource } from '../color/createColorTransform.ts';
 
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { text as streamText } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { runText } from '../../../../scripts/readerOracle.ts';
 import { samples } from '../../../../tests/fixtures/icc/samples.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
@@ -35,16 +33,6 @@ const intentName = (value: number): 'perceptual' | 'relativeColorimetric' | 'sat
   return 'absoluteColorimetric';
 };
 
-const execute = async (file: string, args: ReadonlyArray<string>, input = ''): Promise<string> => {
-  const child = spawn(file, [...args]);
-  child.stdin.end(input);
-  const [stdout, stderr, close] = await Promise.all([streamText(child.stdout), streamText(child.stderr), once(child, 'close')]);
-  if (close[0] !== 0) {
-    throw new Error(`${file} exited with ${String(close[0])}: ${stderr}`);
-  }
-  return stdout;
-};
-
 const runOracle = async (config: {
   source: string;
   destination: string;
@@ -58,12 +46,12 @@ const runOracle = async (config: {
     const executable = path.join(directory, 'lcmsOracle');
     const input = path.join(directory, 'samples.txt');
     await writeFile(input, `${config.rows.join('\n')}\n`);
-    await execute('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', fixturePath('lcmsOracle.c'), '-llcms2', '-lm', '-o', executable]);
+    await runText('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', fixturePath('lcmsOracle.c'), '-llcms2', '-lm', '-o', executable]);
     const args = [fixturePath(config.source), fixturePath(config.destination), String(config.intent), String(config.bpc), input];
     if (config.reference === 'input') {
       args.push('input');
     }
-    const stdout = await execute(executable, args);
+    const stdout = await runText(executable, args);
     return stdout.trim().split(/\s+/u).map(Number);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -100,7 +88,7 @@ const cases = ['sRGB2014.icc', 'sRGB.icm', 'sRGB-v4.icc', 'DisplayP3-v4.icc', 'R
 describe('littlecms oracle harness', () => {
   it('measures no difference for transicc output and the full shift of one moved channel', async () => {
     const colors = samples();
-    const output = await execute(
+    const output = await runText(
       'transicc',
       ['-n', `-i${fixturePath('sRGB.icm')}`, `-o${fixturePath('fogra28l.icc')}`, '-t1', '-c0'],
       `${colors.map(color => color.join(' ')).join('\n')}\n`,
@@ -213,8 +201,8 @@ describe('argyllcms independent conversion comparison', () => {
       const rgbInput = colors
         .map(([red, green, blue]) => `${(red / 255).toPrecision(17)} ${(green / 255).toPrecision(17)} ${(blue / 255).toPrecision(17)}`)
         .join('\n');
-      const labOutput = await execute('xicclu', ['-v0', '-ff', `-i${flag}`, '-pl', fixturePath(source)], `${rgbInput}\n`);
-      const deviceOutput = await execute('xicclu', ['-v0', '-fb', `-i${flag}`, '-pl', fixturePath(destination)], labOutput);
+      const labOutput = await runText('xicclu', ['-v0', '-ff', `-i${flag}`, '-pl', fixturePath(source)], `${rgbInput}\n`);
+      const deviceOutput = await runText('xicclu', ['-v0', '-fb', `-i${flag}`, '-pl', fixturePath(destination)], labOutput);
       const reference = argyllRows(deviceOutput);
       const rgb = parseIccProfile(await readFile(fixturePath(source)));
       const cmyk = parseIccProfile(await readFile(fixturePath(destination)));

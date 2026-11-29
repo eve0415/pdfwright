@@ -57,10 +57,17 @@ export const runChecked = async (command: string, args: ReadonlyArray<string>, i
   if (closed[0] !== 0) {
     throw new Error(`${command} exited ${String(closed[0])}: ${stderr}`);
   }
-  if (unread !== undefined) {
+  // With no input there is nothing for the tool to leave unread, so a write error on the closing pipe says nothing.
+  if (unread !== undefined && input !== undefined && input.length > 0) {
     throw new Error(`${command} exited 0 without reading all of its input`, { cause: unread });
   }
   return { stdout: new Uint8Array(stdout), stderr };
+};
+
+/** Runs a tool with `input` as UTF-8 standard input like `runChecked`, and returns its stdout decoded as UTF-8. */
+export const runText = async (command: string, args: ReadonlyArray<string>, input?: string): Promise<string> => {
+  const run = await runChecked(command, args, input === undefined ? undefined : new TextEncoder().encode(input));
+  return new TextDecoder().decode(run.stdout);
 };
 
 /** Runs qpdf and returns its stdout and stderr as text, rejecting unless it exits 0 (qpdf exits 3 when it only warns). */
