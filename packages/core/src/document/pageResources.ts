@@ -111,47 +111,38 @@ const resourcesDictionary = (objects: ObjectResolver, page: PageEntry, found: { 
 const sameReference = (left: PdfDirectObject | undefined, right: PdfReference): boolean =>
   left?.kind === 'reference' && left.objectNumber === right.objectNumber && left.generation === right.generation;
 
-// The Resources value that applies to each page other than `page`, or DAMAGED for a page whose Resources does not parse; as when reading that page, no ancestor's Resources applies to it instead. Pages are read as the values are asked for and each is read once for one change, and an object that does not parse is parsed once however many pages name it.
+// A page whose Resources does not parse, as opposed to one with none.
 const DAMAGED = Symbol('damaged');
-type OtherResource = PdfDirectObject | typeof DAMAGED;
-type OtherResources = () => Generator<OtherResource, void>;
 
-const otherPagesResources = (context: ResourceContext, page: PageEntry): OtherResources => {
-  const failures: Failures = new Map();
-  const read = (other: PageEntry): OtherResource | undefined => {
-    try {
-      return resourcesEntry(context.objects, other, failures)?.value;
-    } catch (error: unknown) {
-      if (!(error instanceof ParseError) || error instanceof GenerationMismatchError) {
-        throw error;
-      }
-      return DAMAGED;
+// The Resources value that applies to a page other than the one changed; as when reading that page, no ancestor's Resources applies instead of one that does not parse.
+const otherResources = (objects: ObjectResolver, other: PageEntry, failures: Failures): PdfDirectObject | typeof DAMAGED | undefined => {
+  try {
+    return resourcesEntry(objects, other, failures)?.value;
+  } catch (error: unknown) {
+    if (!(error instanceof ParseError) || error instanceof GenerationMismatchError) {
+      throw error;
     }
-  };
-  const values: Array<OtherResource> = [];
-  let position = 0;
-  return function* known() {
-    yield* values;
-    while (position < context.pages.length) {
-      const other = context.pages[position++];
-      const value = other === undefined || other.reference.objectNumber === page.reference.objectNumber ? undefined : read(other);
-      if (value !== undefined) {
-        values.push(value);
-        yield value;
-      }
-    }
-  };
+    return DAMAGED;
+  }
 };
 
-// Whether a page other than the one changed reaches `reference` as its Resources or as one category of them.
+// Whether a page other than `page` reaches `reference` as its Resources or as one category of them. An object that does not parse is parsed once for one change however many pages name it.
 interface Sharing {
   readonly reference: PdfReference;
   /** The category key, when the question is about one category of the resources. */
   readonly category?: Uint8Array;
+  readonly failures: Failures;
 }
 
-const sharedWithOtherPages = (context: ResourceContext, others: OtherResources, { reference, category }: Sharing): boolean =>
-  others().some(value => {
+const sharedWithOtherPages = (context: ResourceContext, page: PageEntry, { reference, category, failures }: Sharing): boolean =>
+  context.pages.some(other => {
+    if (other.reference.objectNumber === page.reference.objectNumber) {
+      return false;
+    }
+    const value = otherResources(context.objects, other, failures);
+    if (value === undefined) {
+      return false;
+    }
     if (category === undefined) {
       return value !== DAMAGED && sameReference(value, reference);
     }
@@ -182,7 +173,7 @@ interface Target {
 }
 
 // ISO 32000-1:2008, 7.8.3: a page's resources are the dictionary its Resources entry names, own or inherited. An indirect dictionary that other pages share is copied before it changes, so that they keep what they had.
-const pageResourcesTarget = (context: ResourceContext, page: PageEntry, others: OtherResources): Target => {
+const pageResourcesTarget = (context: ResourceContext, page: PageEntry, failures: Failures): Target => {
   const { objects } = context;
   const found = resourcesEntry(objects, page);
   const pageEntries = (): PdfDictionaryEntries => {
@@ -205,7 +196,7 @@ const pageResourcesTarget = (context: ResourceContext, page: PageEntry, others: 
   if (found === undefined || found.inherited || reference === undefined) {
     return { entries, store: inline };
   }
-  if (sharedWithOtherPages(context, others, { reference })) {
+  if (sharedWithOtherPages(context, page, { reference, failures })) {
     return {
       entries,
       store: changed => {
@@ -233,8 +224,8 @@ export const addPageResources = (context: ResourceContext, page: PageEntry, addi
     return;
   }
   const { objects } = context;
-  const others = otherPagesResources(context, page);
-  const resources = pageResourcesTarget(context, page, others);
+  const failures: Failures = new Map();
+  const resources = pageResourcesTarget(context, page, failures);
   let resourcesChanged = false;
   for (const category of new Set(additions.map(addition => addition.category))) {
     const categoryKey = pdfName(category).bytes;
@@ -247,7 +238,7 @@ export const addPageResources = (context: ResourceContext, page: PageEntry, addi
     }
     const changed = { kind: 'dictionary', entries } as const;
     // A category object that no other page reaches changes in place, and the resources dictionary that names it stays as it is.
-    if (current?.kind === 'reference' && !sharedWithOtherPages(context, others, { reference: current, category: categoryKey })) {
+    if (current?.kind === 'reference' && !sharedWithOtherPages(context, page, { reference: current, category: categoryKey, failures })) {
       objects.set(current, changed);
     } else {
       resources.entries.set(categoryKey, current?.kind === 'reference' ? objects.add(changed) : changed);
