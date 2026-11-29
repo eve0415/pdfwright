@@ -49,15 +49,17 @@ const sharedFormPdf = (pages: number): LoadedDocument =>
     ]).bytes,
   );
 
+/** How many times the plan scan of `sharedFormPdf(pages)` hashes data as long as form 7's. */
+const formHashes = (pages: number): number => {
+  const document = sharedFormPdf(pages);
+  vi.mocked(md5).mockClear();
+  scanPaint(document, PASS);
+  return vi.mocked(md5).mock.calls.filter(([bytes]) => bytes.length >= FORM_LENGTH).length;
+};
+
 describe('digests the carrier scan computes', () => {
   // ISO 32000-1:2008, 7.3.8.1: a stream is an indirect object, so the scan reads the data of form 7 once however many resource dictionaries name it.
   it('hashes the data of a form that pages with resource dictionaries of their own name as often for eight pages as for two', () => {
-    const formHashes = (pages: number): number => {
-      const document = sharedFormPdf(pages);
-      vi.mocked(md5).mockClear();
-      scanPaint(document, PASS);
-      return vi.mocked(md5).mock.calls.filter(([bytes]) => bytes.length >= FORM_LENGTH).length;
-    };
     expect([formHashes(2), formHashes(8)]).toStrictEqual([2, 2]);
   });
 });
