@@ -275,6 +275,25 @@ describe('splicing managed properties into an existing packet', () => {
           `${start}<rdf:Description rdf:about="" ${DC} ${PDF}>${value}</rdf:Description>${managedDescription({ ...VALUES, title: undefined }, { about: '', resetLanguage: false })}\n</rdf:RDF>`,
         );
       });
+
+      // XMP Part 1 7.4 has every top-level rdf:Description name one subject, an empty rdf:about counting as the same, and the new description names the first; a property moved there from a description that names another would describe another resource.
+      describe('in a packet that names two subjects', () => {
+        const named = `<rdf:Description rdf:about="urn:first" xmlns:p="urn:p"><p:a>1</p:a></rdf:Description>`;
+
+        it('leaves it in place in a description that names the other subject', () => {
+          const body = `${named}<rdf:Description rdf:about="urn:second" ${DC} ${PDF}>${single}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
+          expect(keptTitle(body, new Set(['Title']))).toBe(
+            `${start}${named}<rdf:Description rdf:about="urn:second" ${DC} ${PDF}>${single}</rdf:Description>${managedDescription({ ...VALUES, title: undefined }, { about: 'urn:first', resetLanguage: false })}\n</rdf:RDF>`,
+          );
+        });
+
+        it('moves it from a description whose rdf:about is empty', () => {
+          const body = `${named}<rdf:Description rdf:about="" ${DC} ${PDF}>${single}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
+          expect(keptTitle(body, new Set(['Title']))).toBe(
+            `${start}${named}${managedDescription({ ...VALUES, title: 'Kept' }, { about: 'urn:first', resetLanguage: false })}\n</rdf:RDF>`,
+          );
+        });
+      });
     });
 
     it('is removed beside a description it leaves as it is', () => {
