@@ -59,7 +59,7 @@ export interface MetricFormat<T> {
 
 /**
  * Reads the groups of a W or W2 array (ISO 32000-1:2008, 9.7.4.3): `c [m1 m2 …]`, consecutive CIDs from c each taking `size` numbers, or `cfirst clast m`, one metric of `size` numbers for a range.
- * The clause says nothing of malformed groups, which are read as follows. CIDs are checked by their numeric value, so a real such as `2.0` is read as the CID 2 although the clause requires an integer object (7.3.3 keeps the two types apart).
+ * The clause says nothing of malformed groups, which are read as follows. CIDs are checked by their numeric value, so a real such as `2.0` is read as the CID 2, although for the first W format the clause says c "shall be an integer" and 7.3.3 makes `2.0` a real object.
  * In a `c [ … ]` group, a value that is not a number ends that group: the metrics before it are kept, the rest of its array is dropped, and reading goes on with the next group. Numbers left over after the last complete metric of such an array are dropped.
  * The whole reading ends, keeping the groups before it, at a starting CID that is not a number whose value is a non-negative integer, and at a `cfirst clast m` group whose clast is not a number whose value is an integer no less than cfirst, or which is not followed by `size` numbers.
  */
