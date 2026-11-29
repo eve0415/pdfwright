@@ -79,6 +79,11 @@ export class EditedObjects implements ObjectResolver {
     return this.next;
   }
 
+  /** Whether `objectNumber` was assigned by `add` rather than read from the source file. */
+  added(objectNumber: number): boolean {
+    return objectNumber >= this.store.index.size && objectNumber < this.next;
+  }
+
   /** The generation of the in-use object `objectNumber`, or undefined when it is free or absent. */
   generationOf(objectNumber: number): number | undefined {
     const change = this.changes.get(objectNumber);

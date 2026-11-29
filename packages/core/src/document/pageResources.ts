@@ -18,6 +18,8 @@ export interface ResourceObjects extends ObjectResolver {
   get: (reference: PdfReference) => PdfObject;
   set: (reference: PdfReference, value: PdfObject) => void;
   add: (value: PdfObject) => PdfReference;
+  /** Whether the object was added since loading, so that no object of the source file names it. */
+  added: (objectNumber: number) => boolean;
 }
 
 export interface ResourceContext {
@@ -140,9 +142,9 @@ const sharedWithOtherPages = (context: ResourceContext, others: OtherResources, 
     if (category === undefined) {
       return value !== DAMAGED && sameReference(value, reference);
     }
-    // Resources that do not parse may still name the category object, so it is treated as shared and copied rather than changed.
+    // Resources that do not parse may still name a category object of the file, so it is treated as shared and copied rather than changed; they cannot name an object added since loading, such as that copy.
     if (value === DAMAGED) {
-      return true;
+      return !context.objects.added(reference.objectNumber);
     }
     const resources = context.objects.deref(value);
     return resources?.kind === 'dictionary' && sameReference(resources.entries.get(category), reference);
