@@ -16,6 +16,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
@@ -56,6 +57,38 @@ const convert = (resources: string, content: string, objects: ReadonlyArray<Test
   const { report } = converted(resources, content, objects);
   return { shadings: report.shadings.shadings, meshes: report.meshes.meshes, separations: report.spots.separations };
 };
+
+const convertRgbImage = (data: Uint8Array, entries: string) =>
+  converted('/XObject<</Im 5 0 R>>', '/Im Do', [
+    { number: 5, body: streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB${entries}`, latin1Text(data)) },
+  ]).report.images;
+
+describe('RGB image sample length', () => {
+  it.each([
+    { filter: 'unfiltered', encode: (bytes: Uint8Array) => bytes, entries: '', prefix: [] },
+    { filter: 'Flate', encode: deflateZlib, entries: '/Filter/FlateDecode', prefix: [] },
+    {
+      filter: 'Flate with PNG prediction',
+      encode: deflateZlib,
+      entries: '/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 3/Columns 2>>',
+      prefix: [0],
+    },
+  ])('accepts exactly one $filter row and refuses one excess byte', ({ encode, entries, prefix }) => {
+    const row = [...prefix, 0, 30, 90, 255, 128, 64];
+    expect(convertRgbImage(encode(Uint8Array.from(row)), entries)).toStrictEqual({ converted: 1, keptRgbImages: [] });
+    const convertOverlong = () => convertRgbImage(encode(Uint8Array.of(...row, 0)), entries);
+    expect(convertOverlong).toThrow(ValidationError);
+    expect(convertOverlong).toThrow(expect.objectContaining({ reason: 'color-space' }));
+  });
+
+  it('stops inflating at the first excess sample byte', () => {
+    // The stored block declares eight bytes but has only seven, so reading one more byte would report a truncated block.
+    const data = Uint8Array.of(0x78, 0x01, 0x01, 8, 0, 247, 255, 0, 30, 90, 255, 128, 64, 0);
+    const run = () => convertRgbImage(data, '/Filter/FlateDecode');
+    expect(run).toThrow(ValidationError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'color-space' }));
+  });
+});
 
 const axial = (functionObjects: ReadonlyArray<TestObject>) =>
   convert('/Shading<</Sh 5 0 R>>', '/Sh sh', [
