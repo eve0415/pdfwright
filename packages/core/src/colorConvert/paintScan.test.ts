@@ -1967,6 +1967,22 @@ const refusals = [
       ),
   },
   {
+    // Form 8 paints form 9, which paints with pattern 11, which paints form 10, which paints form 8 again; form 8 then paints form 10 directly, so 8 and 10 paint each other through Do operators alone.
+    refusal: 'a form that paints itself through a form that a pattern reached first',
+    expected: { constructor: ResourceLimitError },
+    message: /recursive form XObject/u,
+    build: (): LoadedDocument =>
+      pdf(
+        [{ page: '/Resources<</XObject<</A 8 0 R>>>>', content: '/A Do' }],
+        [
+          { number: 8, body: streamBody(`${FORM}/Resources<</XObject<</Y 9 0 R/B 10 0 R>>>>`, '/Y Do /B Do') },
+          { number: 9, body: streamBody(`${FORM}/Resources<</Pattern<</P 11 0 R>>>>`, '/Pattern cs /P scn 0 0 1 1 re f') },
+          { number: 10, body: streamBody(`${FORM}/Resources<</XObject<</A 8 0 R>>>>`, '/A Do') },
+          { number: 11, body: streamBody(`${PATTERN}/Resources<</XObject<</B 10 0 R>>>>`, '/B Do') },
+        ],
+      ),
+  },
+  {
     refusal: 'forms nested deeper than maxNesting',
     expected: { constructor: ResourceLimitError },
     message: /maxNesting \(4\)/u,
