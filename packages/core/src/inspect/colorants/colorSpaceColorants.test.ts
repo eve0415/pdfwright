@@ -191,6 +191,16 @@ describe('colorants of colour spaces', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, Table 71: Colorants is a dictionary, so the dictionary of a stream in its place lists no colorants.
+  it.each([
+    ['no Subtype', ''],
+    ['the Subtype NChannel', '/Subtype/NChannel'],
+  ])('lists no colorants from a stream in place of the Colorants dictionary of a DeviceN space with %s', (_, subtype) => {
+    const stream = streamBody(`/Silver[/Separation/Silver/DeviceGray ${TINT}]`, '');
+    const result = colorants(`[/DeviceN[/Gold]/DeviceCMYK ${TINT}<<${subtype}/Colorants 101 0 R>>]`, [{ number: 101, body: stream }]);
+    expect([summary(result), result.warnings]).toStrictEqual([['Gold:spot'], []]);
+  });
+
   // ISO 32000-1:2008, 7.3.7: a dictionary entry whose value is null "shall be treated the same as if the entry does not exist"; 7.3.10: a reference to an undefined object "shall be treated as a reference to the null object".
   it.each([
     ['no Subtype', ''],
