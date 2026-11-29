@@ -1768,6 +1768,16 @@ describe('content without Resources of its own that pages with resource dictiona
     expect(convertForms(document, PASS)).toStrictEqual({ forms: 2, clones: 1 });
   });
 
+  // A Type 3 glyph is converted in the state of the text that shows it, which differs on the two pages, so a font stored in the second page's resources cannot stand in for the first page's however equal their content, as its glyph is an object of its own.
+  it('gives a form without Resources whose conversion adds overprint states a copy for a page that stores a Type 3 font of the same content in its resources', () => {
+    expect(convertForms(directType3Pdf(), PASS)).toStrictEqual({ forms: 2, clones: 1 });
+  });
+
+  // ISO 32000-1:2008, 7.3.8.1: a stream is an indirect object, so the scan reads its data once whatever names it; finding that two images hold equal data reads nothing again.
+  it('charges nothing for the data of the images that pages name in objects of their own when comparing them', () => {
+    expect(equalImagesSteps(2000)).toBe(equalImagesSteps(1000));
+  });
+
   // The second page's DefaultRGB is the base of its Indexed space, so the lookup that the Indexed pass converts in each page's resources differs although the two spaces are equal arrays and the form's bytes convert alike.
   it('gives a form without Resources whose Do operator names a copy a copy for a page whose DefaultRGB changes the Indexed space it selects', () => {
     const document = pdf(
@@ -2463,6 +2473,39 @@ const chain = (first: number, count: number, levels: number): ReadonlyArray<Test
     number: first + index,
     body: nested(levels, index === count - 1 ? '0' : `${String(first + index + 1)} 0 R`),
   }));
+
+/** Two pages with resource dictionaries of their own that each store in their Font category a Type 3 font whose glyph A is an object of its own, glyphs 30 and 31 of equal content, and paint form 9, which has no Resources, sets overprint mode 1, paints black and shows A, the second page after an ri operator. */
+const directType3Pdf = (): LoadedDocument =>
+  pdf(
+    [30, 31].map((number, index) => ({
+      page: `/Resources<</XObject<</Fm 9 0 R>>/ExtGState<</GS 12 0 R>>/Font<</F ${type3(`/A ${String(number)} 0 R`, '/Resources<<>>')}>>>>`,
+      content: index === 0 ? '/Fm Do' : '/Perceptual ri /Fm Do',
+    })),
+    [
+      { number: 9, body: streamBody(FORM, '/GS gs 0 0 0 rg 0 0 1 1 re f BT /F 12 Tf (A) Tj ET') },
+      { number: 12, body: OVERPRINT },
+      ...[30, 31].map(number => glyph(number, RED)),
+    ],
+  );
+
+/** The steps of the plan scan for two pages that name, as E, images of their own of equal content with `pixels` gray samples each, and paint pattern 9, which has no Resources, sets overprint mode 1, paints red and paints E. */
+const equalImagesSteps = (pixels: number): number =>
+  planSteps(() =>
+    pdf(
+      [30, 31].map(number => ({
+        page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS 15 0 R>>/XObject<</E ${String(number)} 0 R>>>>`,
+        content: '/Pattern cs /P scn 0 0 10 10 re f',
+      })),
+      [
+        { number: 15, body: OVERPRINT },
+        { number: 9, body: streamBody(PATTERN, `/GS gs ${RED} /E Do`) },
+        ...[30, 31].map(number => ({
+          number,
+          body: streamBody(`/Type/XObject/Subtype/Image/Width ${String(pixels)}/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8`, 'a'.repeat(pixels)),
+        })),
+      ],
+    ),
+  );
 
 /** Two pages with resource dictionaries of their own whose graphics state GS, which sets overprint mode 1, holds `value(page)` under a key that conversion does not read, and that paint pattern 9, which has no Resources and sets GS before painting red. */
 const deepStatePdf = (value: (page: number) => string, objects: ReadonlyArray<TestObject>) => (): LoadedDocument =>
