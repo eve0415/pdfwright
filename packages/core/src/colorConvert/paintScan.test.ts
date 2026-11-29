@@ -2149,7 +2149,7 @@ describe('content without Resources of its own that pages with resource dictiona
       const written = (defaults: boolean): ReadonlyArray<unknown> => {
         const document = unreadDefaultsPdf(kind, { paint, second }, defaults);
         convertToCmyk(document, FULL);
-        return [objectText(document, number), resolvedValue(document, at(document, number, ['Resources']))];
+        return [objectText(document, number), at(document, number, ['Resources'])];
       };
       expect(written(true)).toStrictEqual(written(false));
     },
