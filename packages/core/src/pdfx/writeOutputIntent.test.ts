@@ -340,6 +340,19 @@ describe('gts pdfx output intent', () => {
     expect(write).toThrow(expect.objectContaining({ reason: 'output-intent-conflict' }));
   });
 
+  it.each<[string, string]>([
+    ['a language escape', '\u001B敮\u001B'],
+    ['a language and country escape', '\u001B敮啓\u001B'],
+  ])('refuses an identifier that holds only %s even with Info, before editing', (_, outputConditionIdentifier) => {
+    // An escape is U+001B, a 2-byte ISO 639 language code, an optional 2-byte ISO 3166 country code and U+001B (ISO 32000-1:2008, 7.9.2.2), and readTextString drops it, so this identifier reads back as empty. U+656E and U+5553 are written as the bytes of en and US.
+    const { bytes } = base();
+    const document = loadDocument(bytes);
+    const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier, info: 'x' });
+    expect(write).toThrow(ValidationError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'output-intent-conflict' }));
+    expect(document.save().toBytes()).toStrictEqual(bytes);
+  });
+
   it.each<[string, Uint8Array]>([
     ['a display RGB profile', srgb],
     ['an output-class RGB profile', iccProfileBytes({ profileClass: 'prtr', colorSpace: 'RGB ', pcs: 'Lab ', tags: [] })],
