@@ -3,7 +3,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { PdfDictionaryEntries, pdfArray, pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -11,6 +11,7 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Text } from '../testing/pdfBuilder.ts';
 
 import { loadDocument } from './loadDocument.ts';
+import { ObjectStore } from './objectStore.ts';
 
 const load = (objects: ReadonlyArray<TestObject>): LoadedDocument =>
   loadDocument(buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' }, ...objects], trailer: '/Root 1 0 R' }]).bytes);
@@ -176,6 +177,63 @@ describe('page resources', () => {
     const document = load([...twoPages('/Resources 9 0 R'), ...objects]);
     expect(() => document.page(0).addResource('ColorSpace', spot)).toThrow(ParseError);
     expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources 9 0 R>>');
+  });
+
+  // Page 3 has the indirect resources 8, and page 4 names or inherits object 9, which does not parse.
+  const besideDamaged = (node: string, page: string, resources = '<</ProcSet[/PDF]>>'): LoadedDocument =>
+    load([
+      { number: 2, body: `<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 10 10]${node}>>` },
+      { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources 8 0 R>>' },
+      { number: 4, body: `<</Type/Page/Parent 2 0 R${page}>>` },
+      { number: 7, body: '<</CS1[/DeviceGray]>>' },
+      { number: 8, body: resources },
+      { number: 9, body: '<</ColorSpace 7 0 R/A [ 1 2' },
+    ]);
+
+  // A page whose Resources does not parse has that object as its resources, so it shares no other resources object.
+  it.each([
+    ['names', '', '/Resources 9 0 R'],
+    ['inherits', '/Resources 9 0 R', ''],
+  ])('changes in place the indirect resources of a page beside a page that %s Resources that do not parse', (_, node, page) => {
+    const document = besideDamaged(node, page);
+    expect(name(document.page(0).addResource('ColorSpace', spot))).toBe('CS1');
+    expect([object(document, 3), object(document, 8), document.get(pdfReference(10, 0))]).toStrictEqual([
+      '<</Type/Page/Parent 2 0 R/Resources 8 0 R>>',
+      '<</ProcSet[/PDF]/ColorSpace<</CS1[/Separation /Spot /DeviceCMYK 20 0 R]>>>>',
+      { kind: 'null' },
+    ]);
+  });
+
+  // Whether resources that do not parse name the category object is unknown, so each addition writes a changed copy instead.
+  it('copies a category object on each addition while another page has Resources that do not parse', () => {
+    const document = besideDamaged('', '/Resources 9 0 R', '<</ColorSpace 7 0 R>>');
+    expect([name(document.page(0).addResource('ColorSpace', spot)), name(document.page(0).addResource('ColorSpace', spot))]).toStrictEqual(['CS2', 'CS3']);
+    expect([7, 8, 10, 11].map(number => object(document, number))).toStrictEqual([
+      '<</CS1[/DeviceGray]>>',
+      '<</ColorSpace 11 0 R>>',
+      '<</CS1[/DeviceGray]/CS2[/Separation /Spot /DeviceCMYK 20 0 R]>>',
+      '<</CS1[/DeviceGray]/CS2[/Separation /Spot /DeviceCMYK 20 0 R]/CS3[/Separation /Spot /DeviceCMYK 20 0 R]>>',
+    ]);
+  });
+
+  // Page 3 has the indirect resources 8, whose ColorSpace is the indirect object 7, and the other pages name object 9 as their Resources, which does not parse.
+  it.each([3, 5])('parses Resources that do not parse once per addition when %i other pages name them', pages => {
+    const others = Array.from({ length: pages }, (_, index) => 10 + index);
+    const document = load([
+      { number: 2, body: `<</Type/Pages/Kids[3 0 R ${others.map(number => `${String(number)} 0 R`).join(' ')}]/Count ${String(pages + 1)}/MediaBox[0 0 10 10]>>` },
+      { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources 8 0 R>>' },
+      { number: 7, body: '<</CS1[/DeviceGray]>>' },
+      { number: 8, body: '<</ColorSpace 7 0 R>>' },
+      { number: 9, body: '<</A [ 1 2' },
+      ...others.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R/Resources 9 0 R>>' })),
+    ]);
+    const parse = vi.spyOn(ObjectStore.prototype, 'parse');
+    onTestFinished(() => {
+      parse.mockRestore();
+    });
+    document.page(0).addResource('ColorSpace', spot);
+    document.page(0).addResource('ColorSpace', spot);
+    expect(parse.mock.calls.filter(([objectNumber]) => objectNumber === 9).length).toBe(2);
   });
 
   it('refuses to add to a page edited to have Resources that is not a dictionary', () => {
