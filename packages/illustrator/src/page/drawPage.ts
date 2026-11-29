@@ -6,7 +6,7 @@ import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, P
 
 import { DEFAULT_FRACTION_DIGITS, UnsupportedFeatureError, add, cmyk, formatLength, formatNumber, negate, pt, rect } from '@pdfwright/core';
 
-import { artBounds } from '../geometry/bounds.ts';
+import { artBounds, roundOutward } from '../geometry/bounds.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
@@ -40,27 +40,6 @@ const pageNumbers = (fractionDigits: number): WrittenNumbers => ({
     height: written(bounds.height, fractionDigits),
   }),
 });
-
-// The most fractional digits a page writes a number with.
-const FINEST_FRACTION_DIGITS = 10;
-
-// Rounds an edge down or up to a whole number of units at the page's precision.
-// The edge is first taken at the finest precision, which absorbs the binary rounding of the sums behind it, so an edge the written numbers reach exactly stays where it is.
-const outward = (value: number, fractionDigits: number, toward: 'down' | 'up'): number => {
-  const { numerator, denominator } = pt(Number(formatNumber(value, FINEST_FRACTION_DIGITS)));
-  const scale = 10n ** BigInt(fractionDigits);
-  const scaled = numerator * scale;
-  // Dividing bigints truncates toward zero.
-  let units = scaled / denominator;
-  if (scaled % denominator !== 0n) {
-    if (toward === 'down' && scaled < 0n) {
-      units -= 1n;
-    } else if (toward === 'up' && scaled > 0n) {
-      units += 1n;
-    }
-  }
-  return Number(units) / Number(scale);
-};
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -219,10 +198,10 @@ export const drawPage = (
   const shiftX = written(left, fractionDigits);
   const shiftY = written(bottom, fractionDigits);
   // The edges are rounded away from the art and then limited to the media box as written, so the box written holds the bounds of the art the page draws within it.
-  const x0 = Math.max(0, outward(shiftX + art.minX, fractionDigits, 'down'));
-  const y0 = Math.max(0, outward(shiftY + art.minY, fractionDigits, 'down'));
-  const x1 = Math.min(written(mediaWidth, fractionDigits), outward(shiftX + art.maxX, fractionDigits, 'up'));
-  const y1 = Math.min(written(mediaHeight, fractionDigits), outward(shiftY + art.maxY, fractionDigits, 'up'));
+  const x0 = Math.max(0, roundOutward(shiftX + art.minX, fractionDigits, 'down'));
+  const y0 = Math.max(0, roundOutward(shiftY + art.minY, fractionDigits, 'down'));
+  const x1 = Math.min(written(mediaWidth, fractionDigits), roundOutward(shiftX + art.maxX, fractionDigits, 'up'));
+  const y1 = Math.min(written(mediaHeight, fractionDigits), roundOutward(shiftY + art.maxY, fractionDigits, 'up'));
   const options: PageOptions = {
     mediaBox,
     cropBox: mediaBox,
