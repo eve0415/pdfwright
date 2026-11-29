@@ -3,7 +3,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
-import type { PaintPlan, PlannedCarrier } from './paintScan.ts';
+import type { PaintPlan, PlannedCarrier, ScopeOwner } from './paintScan.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 import type { SpaceCache } from './sourceSpace.ts';
 
@@ -105,7 +105,19 @@ const remembered = <T>(memo: Map<string, T>, key: string | undefined, find: () =
   return found;
 };
 
-/** Plans a pattern or appearance with the start state the paint plan gives it, from its content and Resources as earlier passes left them: the form pass renames its Do operators and can give it Resources of its own, and the Indexed and spot passes replace its Resources or its page's. */
+/** The resource dictionary that `owner` holds as earlier passes left it, or undefined when the plan cannot name it again. */
+const currentResources = (scan: Scan, owner: ScopeOwner): PdfDictionaryEntries | undefined => {
+  if (owner.kind === 'page') {
+    return scan.document.page(owner.index).resources();
+  }
+  if (owner.kind === 'none') {
+    return undefined;
+  }
+  const resources = scan.internals.objects.deref(dictionaryOf(scan.document.get(owner.reference))?.get(RESOURCES));
+  return resources?.kind === 'dictionary' ? resources.entries : undefined;
+};
+
+/** Plans a pattern or appearance with the start state the paint plan gives it, from its content and Resources as earlier passes left them: the form pass renames its Do operators and can give it Resources of its own, and the Indexed and spot passes replace its Resources or those of the page or carrier it takes its names from. */
 const planCurrent = (scan: Scan, carrier: PlannedCarrier, cache: SpaceCache): void => {
   const stream = scan.document.get(carrier.reference);
   if (stream.kind !== 'stream') {
@@ -113,12 +125,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, cache: SpaceCache): vo
   }
   const value = stream.dictionary.get(RESOURCES);
   const own = scan.internals.objects.deref(value);
-  let resources = carrier.resources;
-  if (own?.kind === 'dictionary') {
-    resources = own.entries;
-  } else if (carrier.kind === 'appearance') {
-    resources = scan.document.page(carrier.page).resources();
-  }
+  const resources = own?.kind === 'dictionary' ? own.entries : (currentResources(scan, carrier.owner) ?? carrier.resources);
   // Carriers that share a resource dictionary search its categories for free names once.
   const named = own?.kind === 'dictionary' ? value : undefined;
   const bytes = decodedData(scan.internals, stream);

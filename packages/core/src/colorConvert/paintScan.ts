@@ -7,6 +7,7 @@ import type { Descriptor } from '../font/fontDescriptor.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { ResourceOrigin } from '../resourceGraph/walkResources.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
@@ -94,15 +95,23 @@ export interface PlannedPage {
   readonly dos: ReadonlyArray<PlannedDo>;
 }
 
+/** What holds a resource dictionary, so that a later pass can read the dictionary as earlier passes left it: a page, or an indirect stream or font dictionary whose Resources entry it is; `none` for one the scan cannot name again. */
+export type ScopeOwner =
+  | { readonly kind: 'page'; readonly index: number }
+  | { readonly kind: 'object'; readonly reference: PdfReference }
+  | { readonly kind: 'none' };
+
+const NO_OWNER: ScopeOwner = { kind: 'none' };
+
 /** A coloured tiling pattern, annotation appearance or d0 Type 3 glyph and the one conversion every place that paints it agrees on. */
 export interface PlannedCarrier {
   readonly kind: 'pattern' | 'appearance' | 'glyph';
   readonly reference: PdfReference;
   readonly stream: PdfStream;
-  /** The index of the first page that paints it. */
-  readonly page: number;
   /** The resource dictionary its names resolve in when the plan was made: its own Resources, or its painter's or its page's. */
   readonly resources: PdfDictionaryEntries;
+  /** What holds `resources`. */
+  readonly owner: ScopeOwner;
   /** The identity of `resources` that `PaintPlan.borrowed` is keyed by. */
   readonly scope: number;
   readonly start: ColorEntryState;
@@ -189,6 +198,7 @@ interface Scope {
   /** The key under which a direct shading in this dictionary is planned: the page's `referenceKey`, or the carrier's key. */
   readonly useScope: string;
   readonly page: boolean;
+  readonly owner: ScopeOwner;
 }
 
 /** The font a graphics state shows text in, resolved: `id` tells fonts apart for keys, and a Type 3 font also carries what showing its glyphs reads. */
@@ -684,26 +694,29 @@ class PaintScan {
   }
 
   /** The scope of resources `entries` with identity `id`, which the page or carrier `holder` holds, in the dictionary that `dictionary` identifies. */
-  scope(entries: PdfDictionaryEntries, place: { id: string; dictionary: string; holder: string; useScope: string; page: boolean }): Scope {
-    const { id, dictionary, holder, useScope, page } = place;
-    return { entries, id, uid: this.intern(`scope ${id}`), dictionary: this.intern(`dictionary ${dictionary}`), holder, useScope, page };
+  scope(entries: PdfDictionaryEntries, place: { id: string; dictionary: string; holder: string; useScope: string; page: boolean; owner: ScopeOwner }): Scope {
+    const { id, dictionary, holder, useScope, page, owner } = place;
+    return { entries, id, uid: this.intern(`scope ${id}`), dictionary: this.intern(`dictionary ${dictionary}`), holder, useScope, page, owner };
   }
 
-  /** The scope of resources that `key`, a carrier key, holds, which `value` names when it refers to them. */
-  ownScope(entries: PdfDictionaryEntries, key: string, value?: PdfDirectObject): Scope {
+  /** The scope of resources that `key`, a carrier key, holds, which `value` names when it refers to them, and that `owner` holds. */
+  ownScope(entries: PdfDictionaryEntries, key: string, value?: PdfDirectObject, owner: ScopeOwner = NO_OWNER): Scope {
     return this.scope(entries, {
       id: key,
       dictionary: value?.kind === 'reference' ? `ref ${referenceKey(value)}` : key,
       holder: key,
       useScope: key,
       page: false,
+      owner,
     });
   }
 
-  /** The scope of the Resources entry `value` of the carrier with key `key`, or undefined when it names no dictionary. */
-  private resourcesScope(value: PdfDirectObject | undefined, key: string): Scope | undefined {
+  /** The scope of the Resources entry `value` of the carrier with key `key`, the object `holder` when it is indirect, or undefined when it names no dictionary. */
+  private resourcesScope(value: PdfDirectObject | undefined, key: string, holder: PdfDirectObject | undefined): Scope | undefined {
     const entries = this.dictionary(value);
-    return entries === undefined ? undefined : this.ownScope(entries, key, value);
+    return entries === undefined
+      ? undefined
+      : this.ownScope(entries, key, value, holder?.kind === 'reference' ? { kind: 'object', reference: holder } : NO_OWNER);
   }
 
   /** `value`, or the object it refers to, looked up once for the scan, because the parsed object cache parses an object too large for it again on each lookup. */
@@ -1150,7 +1163,7 @@ class PaintScan {
     const font: ShownFont = {
       id,
       uid,
-      type3: { entries, scope: this.resourcesScope(resourcesValue, key), charProcs: this.dictionary(entries.get(CHAR_PROCS)) },
+      type3: { entries, scope: this.resourcesScope(resourcesValue, key, value), charProcs: this.dictionary(entries.get(CHAR_PROCS)) },
     };
     this.fonts.set(id, font);
     return font;
@@ -1260,7 +1273,7 @@ class PaintScan {
       if (value?.kind !== 'reference') {
         return invalid('form XObject must be an indirect stream');
       }
-      const ownScope = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(value));
+      const ownScope = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(value), value);
       // A form whose Resources the form pass made from its painter's scope looks its names up there, as it did before.
       const inherits = ownScope === undefined || this.inherited.has(referenceKey(value));
       charge(this.bindCost(interpretation, use.entry.font));
@@ -1333,7 +1346,7 @@ class PaintScan {
       const type = this.lookUp(entries?.get(PATTERN_TYPE));
       // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) sets its colours in its content; an uncoloured one shall not.
       if (pattern?.kind === 'stream' && value?.kind === 'reference' && integerIs(type, 1) && integerIs(this.lookUp(pattern.dictionary.get(PAINT_TYPE)), 1)) {
-        const own = this.resourcesScope(pattern.dictionary.get(RESOURCES), referenceKey(value));
+        const own = this.resourcesScope(pattern.dictionary.get(RESOURCES), referenceKey(value), value);
         children.push({
           edge: 'pattern',
           invocation: this.child(invocation, {
@@ -1712,7 +1725,14 @@ class PaintScan {
     return {
       index,
       reference: entry.reference,
-      scope: this.scope(resources, { id, dictionary, holder: pageHolderKey(index), useScope: referenceKey(entry.reference), page: true }),
+      scope: this.scope(resources, {
+        id,
+        dictionary,
+        holder: pageHolderKey(index),
+        useScope: referenceKey(entry.reference),
+        page: true,
+        owner: { kind: 'page', index },
+      }),
     };
   }
 
@@ -1775,7 +1795,7 @@ class PaintScan {
       }
       return;
     }
-    const own = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(value));
+    const own = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(value), value);
     this.visit({
       kind: 'appearance',
       id: referenceKey(value),
@@ -1835,18 +1855,18 @@ class PaintScan {
     return this.facts.get(`${id}\u0001content`)?.decoded ?? 0;
   }
 
-  fallbackScope(entries: PdfDictionaryEntries): Scope {
+  fallbackScope(entries: PdfDictionaryEntries, owner: ScopeOwner): Scope {
     let id = this.fallbackScopes.get(entries);
     if (id === undefined) {
       id = `visit ${String(this.outputCount++)}`;
       this.fallbackScopes.set(entries, id);
     }
-    return this.scope(entries, { id, dictionary: id, holder: id, useScope: id, page: false });
+    return this.scope(entries, { id, dictionary: id, holder: id, useScope: id, page: false, owner });
   }
 
-  /** The coloured tiling patterns of `resources`, and the d0 glyphs of its Type 3 fonts, as fallback roots: the pattern's or font's own Resources, or `resources` when it has none. */
-  fallbackRoots(resources: PdfDictionaryEntries, page: PageRoot): void {
-    const scope = this.fallbackScope(resources);
+  /** The coloured tiling patterns of `resources`, which `owner` holds, and the d0 glyphs of its Type 3 fonts, as fallback roots: the pattern's or font's own Resources, or `resources` when it has none. */
+  fallbackRoots(resources: PdfDictionaryEntries, page: PageRoot, owner: ScopeOwner): void {
+    const scope = this.fallbackScope(resources, owner);
     const patterns = this.dictionary(resources.get(PATTERN));
     for (const [, value] of patterns?.entries() ?? []) {
       const pattern = value.kind === 'reference' ? this.lookUp(value) : undefined;
@@ -1859,7 +1879,7 @@ class PaintScan {
       ) {
         continue;
       }
-      const own = this.resourcesScope(pattern.dictionary.get(RESOURCES), referenceKey(value));
+      const own = this.resourcesScope(pattern.dictionary.get(RESOURCES), referenceKey(value), value);
       this.visitFallback({
         kind: 'pattern',
         reference: value,
@@ -1884,7 +1904,8 @@ class PaintScan {
       }
       // A glyph that nothing shows paints nothing, so it keeps the conversion it had before shown glyphs were followed: with its font's Resources, or the resource dictionary that names a font without them.
       const own = this.dictionary(entries.get(RESOURCES));
-      this.fallbackFont(entries, value, { scope: own === undefined ? scope : this.fallbackScope(own), ownResources: own !== undefined, page });
+      const fontOwner: ScopeOwner = value?.kind === 'reference' ? { kind: 'object', reference: value } : NO_OWNER;
+      this.fallbackFont(entries, value, { scope: own === undefined ? scope : this.fallbackScope(own, fontOwner), ownResources: own !== undefined, page });
     }
   }
 
@@ -1923,6 +1944,24 @@ const intentOf = (bytes: Uint8Array): RenderingIntent => {
   }
   // ISO 32000-1:2008, 8.6.5.8: an unrecognised intent defaults to RelativeColorimetric.
   return 'relativeColorimetric';
+};
+
+/** What holds a resource dictionary that the walk of page `page` reached through `origins`, as the first origin names it. */
+const visitOwner = (origins: ReadonlyArray<ResourceOrigin>, page: number): ScopeOwner => {
+  const [origin] = origins;
+  // A Type 3 font without Resources takes the page's (ISO 32000-1:2008, Table 112).
+  if (origin?.kind === 'page' || (origin?.kind === 'type3' && origin.inheritsPageResources)) {
+    return { kind: 'page', index: page };
+  }
+  let reference: PdfReference | undefined;
+  if (origin?.kind === 'form' || origin?.kind === 'tiling-pattern') {
+    reference = origin.reference;
+  } else if (origin?.kind === 'type3') {
+    reference = origin.font;
+  } else if (origin?.kind === 'soft-mask') {
+    reference = origin.group;
+  }
+  return reference === undefined ? NO_OWNER : { kind: 'object', reference };
 };
 
 const internalsFor = (document: LoadedDocument): DocumentInternals => {
@@ -2332,7 +2371,7 @@ export const scanPaint = (
     const unreadable = walkResources(internals, entry, {
       resources: pdfDictionary(page.scope.entries),
       visit: visit => {
-        scan.fallbackRoots(visit.resources, page);
+        scan.fallbackRoots(visit.resources, page, visitOwner(visit.origins, index));
       },
     });
     if (unreadable.length > 0) {
@@ -2371,8 +2410,8 @@ export const scanPaint = (
       kind,
       reference: invocation.reference,
       stream: invocation.stream,
-      page: invocation.page.index,
       resources: invocation.scope.entries,
+      owner: invocation.scope.owner,
       scope: invocation.scope.uid,
       start: invocation.start.state,
       output,
