@@ -859,7 +859,7 @@ class PaintScan {
   }
 
   /**
-   * A small integer that two reaches of one stream share only when every name its content looks up in its scope names an equal value there, as `entryValue` compares them, and so does every name that the forms and patterns without Resources of their own that it paints look up, as they look them up in the same scope; Resources that the form pass writes for one of them from its scope then serve the other.
+   * A small integer that two reaches of one stream share only when its reads take the same values in their scopes and every name its content looks up there names an equal value, as `entryValue` compares them, and so does every name that the forms and patterns without Resources of their own that it paints look up, as they look them up in the same scope; Resources that the form pass writes for one of them from its scope then serve the other.
    * Computing it for a reach of a stream after the first costs a step for each lookup and each such form or pattern.
    */
   footprint(reach: Reach): number {
@@ -895,10 +895,12 @@ class PaintScan {
       if (facts !== undefined) {
         facts.footprinted = true;
       }
+      // The values that conversion reads hold what an entry resolves to through other names of the scope, such as the DefaultRGB that an Indexed space over DeviceRGB takes as its base, which later passes convert into the entry; reaching the stream computed them already.
+      const reads = (facts?.reads ?? []).map(read => String(this.value(invocation.scope, read)));
       const values = lookups.map(lookup => String(this.entryValue(invocation.scope, lookup)));
       // A pattern or form that paints the content that paints it is told by its place in the scan, which separates any two reaches that do not share it.
       const children = inheriting.map(child => (child.footprint === undefined ? `@${String(child.index)}` : String(child.footprint)));
-      top.reach.footprint = this.intern(`footprint ${values.join(',')}|${children.join(',')}`);
+      top.reach.footprint = this.intern(`footprint ${reads.join(',')}|${values.join(',')}|${children.join(',')}`);
     }
     return reach.footprint ?? -1;
   }
