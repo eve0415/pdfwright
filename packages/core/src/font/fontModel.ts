@@ -93,13 +93,13 @@ export interface FontGlyph {
 }
 
 /**
- * A font's Encoding entry: for a simple font a predefined encoding name, an encoding dictionary with the count of names its Differences array gives, or none, when the font program's built-in encoding applies (ISO 32000-1:2008, 9.6.6); for a Type 0 font its CMap (9.7.5), predefined or embedded as a stream.
+ * A font's Encoding entry: for a simple font an encoding name, which is `other` unless it is MacRomanEncoding, WinAnsiEncoding or MacExpertEncoding (StandardEncoding is not a predefined encoding, Annex D, Table D.1), an encoding dictionary with the count of names its Differences array gives, or none, when the font program's built-in encoding applies (ISO 32000-1:2008, 9.6.6); for a Type 0 font its CMap (9.7.5), predefined or embedded as a stream.
  * `available` says whether a predefined CMap other than Identity-H and Identity-V, and any CMap a usecmap names, was supplied by the CMap provider.
  */
 export type FontEncodingSummary =
   | {
       readonly kind: 'named';
-      readonly name: 'StandardEncoding' | 'MacRomanEncoding' | 'WinAnsiEncoding' | 'MacExpertEncoding' | 'other';
+      readonly name: 'MacRomanEncoding' | 'WinAnsiEncoding' | 'MacExpertEncoding' | 'other';
       readonly bytes: Uint8Array;
     }
   | { readonly kind: 'differences'; readonly base: Uint8Array | undefined; readonly differences: number }

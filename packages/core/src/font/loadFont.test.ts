@@ -474,6 +474,23 @@ describe('simple font encodings and widths', () => {
     expect([pick(glyphsOf(font, "'A"), 'glyphName'), warningCodes(font)]).toStrictEqual([['quoteright', 'A'], ['font-unreadable']]);
   });
 
+  it('reads the name StandardEncoding as no predefined encoding, in the summary and in the glyph names', () => {
+    // Annex D, Table D.1: "Conforming readers shall not have a predefined encoding named StandardEncoding."
+    const fonts = [
+      { encoding: '/StandardEncoding', flags: 4 },
+      { encoding: '/StandardEncoding', flags: 32 },
+      { encoding: '<</BaseEncoding/StandardEncoding>>', flags: 4 },
+      { encoding: '/MacRomanEncoding', flags: 4 },
+    ].map(({ encoding, flags }) => fontOf(`<</Type/Font/Subtype/Type1/BaseFont/Test/Encoding${encoding}${SIMPLE_WIDTHS}>>`, [descriptorObject(flags)]));
+    const standard = { kind: 'named', name: 'other', bytes: latin1Bytes('StandardEncoding') };
+    expect(fonts.map(font => [font.encoding, pick(glyphsOf(font, "'A"), 'glyphName'), warningCodes(font)])).toStrictEqual([
+      [standard, [undefined, undefined], ['font-unreadable']],
+      [standard, ['quoteright', 'A'], ['font-unreadable']],
+      [{ kind: 'differences', base: latin1Bytes('StandardEncoding'), differences: 0 }, [undefined, undefined], ['font-unreadable']],
+      [{ kind: 'named', name: 'MacRomanEncoding', bytes: latin1Bytes('MacRomanEncoding') }, ['quotesingle', 'A'], []],
+    ]);
+  });
+
   it('applies Differences without a BaseEncoding to StandardEncoding in a nonsymbolic font and to nothing in a symbolic one', () => {
     // Table 114, BaseEncoding: "If this entry is absent, the Differences entry shall describe differences from an implicit base encoding."
     const encoding = `/Encoding<</Differences[65/B]>>${SIMPLE_WIDTHS}`;
