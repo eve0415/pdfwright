@@ -1392,6 +1392,22 @@ describe('content without Resources of its own that pages with resource dictiona
     expect(convertForms(document, PASS)).toStrictEqual({ forms: 2, clones: 1 });
   });
 
+  // The second page's DefaultRGB is the base of its Indexed space, so the lookup that the Indexed pass converts in each page's resources differs although the two spaces are equal arrays and the form's bytes convert alike.
+  it('gives a form without Resources whose Do operator names a copy a copy for a page whose DefaultRGB changes the Indexed space it selects', () => {
+    const document = pdf(
+      [0, 1].map(index => ({
+        page: `/Resources<</XObject<</G 8 0 R/Fm 9 0 R>>/ColorSpace<</CS1[/Indexed/DeviceRGB 0 <ff0000>]${index === 0 ? '' : '/DefaultRGB[/ICCBased 201 0 R]'}>>>>`,
+        content: '/Perceptual ri /G Do /RelativeColorimetric ri /Fm Do',
+      })),
+      [
+        { number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+        { number: 9, body: streamBody(FORM, '/CS1 cs 0 sc 0 0 1 1 re f /G Do') },
+        { number: 201, body: streamBody('/N 3', latin1Text(displayP3Bytes)) },
+      ],
+    );
+    expect(convertForms(document, PASS)).toStrictEqual({ forms: 4, clones: 2 });
+  });
+
   it('converts an appearance without Resources whose conversion adds overprint states once for pages that name the same image', () => {
     const document = imageAppearancePdf([30, 30]);
     convertToCmyk(document, FULL);
