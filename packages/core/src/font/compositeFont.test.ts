@@ -70,12 +70,12 @@ describe('CIDFont metrics', () => {
   });
 
   it('keeps the W2 groups before a cfirst clast range that ends with fewer than three numbers, and gives that range DW2', () => {
-    const vertical = cidVertical(...cidFont('<</W2[1 2 -800 3 4 5 6 -700 7]>>'));
+    const vertical = cidVertical(...cidFont('<</W2[1 2 -800 3 4 5 6 -700 7]/DW2[900 -1100]>>'));
     expect([1, 2, 5, 6].map(cid => vertical(cid, 600))).toStrictEqual([
       { w1: -800, vx: 3, vy: 4 },
       { w1: -800, vx: 3, vy: 4 },
-      { w1: -1000, vx: 300, vy: 880 },
-      { w1: -1000, vx: 300, vy: 880 },
+      { w1: -1100, vx: 300, vy: 900 },
+      { w1: -1100, vx: 300, vy: 900 },
     ]);
   });
 });
