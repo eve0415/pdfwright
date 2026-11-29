@@ -1,6 +1,6 @@
 import { ValidationError } from '@pdfwright/core';
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { parseNativeLiteral } from '../read/nativeTokenizer.ts';
 
@@ -73,6 +73,17 @@ describe('native strings', () => {
 
   it('numbers a later layer whose escaped name an earlier, non-adjacent layer uses', () => {
     expect(layerXmlIdentifiers(['A%', 'B', 'A x25 '])).toStrictEqual(['A_x25_', 'B', 'A_x25__1_']);
+  });
+
+  // Each of ten percent signs can be written as itself or as the text of its escape, so 1,024 names escape to the same XML name, and trying the numbers from 1 for each of them would make about a million lookups.
+  it('numbers many layers whose escaped names agree in a number of lookups linear in the layer count', () => {
+    const names = Array.from({ length: 1024 }, (_, index) => `A${Array.from({ length: 10 }, (_, bit) => ((index >> bit) & 1 ? ' x25 ' : '%')).join('')}`);
+    const escaped = escapeXmlIdentifier(names[0] ?? '');
+    using lookups = vi.spyOn(Set.prototype, 'has');
+    const identifiers = layerXmlIdentifiers(names);
+    const count = lookups.mock.calls.length;
+    expect(identifiers).toStrictEqual([escaped, ...Array.from({ length: 1023 }, (_, index) => `${escaped}_${String(index + 1)}_`)]);
+    expect(count).toBeLessThanOrEqual(3 * names.length);
   });
 
   it('keeps a space apart from an underscore and a percent sign apart from its escape text', () => {
