@@ -224,7 +224,7 @@ describe('calculator programs', () => {
     expect(calculator(`{ ${body} }`, 0, expected.length)([])).toStrictEqual(expected);
   });
 
-  // ISO 32000-1:2008, 7.10.5.2 and the PostScript Language Reference, third edition, name the error kinds: a name is not an operator, an operator lacks operands, an operand has the wrong type or is out of range, or the result is undefined.
+  // ISO 32000-1:2008, 7.10.5.2 and the PostScript Language Reference, third edition, name the error kinds: a name is not an operator, an operator lacks operands, an operand has the wrong type or is out of range, or the result is undefined; for copy, index and roll a negative count is out of range and a count past the stack lacks operands.
   it.each([
     ['foo', 'calculator-syntax'],
     ['1.2.3', 'calculator-syntax'],
