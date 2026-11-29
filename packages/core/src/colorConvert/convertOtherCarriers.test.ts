@@ -202,19 +202,19 @@ const generatedResources = [
   },
 ] as const;
 
-const generatedPdf = (select: string, objects: ReadonlyArray<TestObject>, glyph: string): LoadedDocument =>
-  carrierPdf(`/Resources<<${select}>>`, [
-    ...objects,
-    { number: 5, body: type3(6, '/Resources<</ExtGState<</OP<</OP true/op true/OPM 1>>>>>>') },
-    { number: 6, body: streamBody('', glyph) },
-  ]);
+const generatedPdf = (select: string, objects: ReadonlyArray<TestObject>, glyph: string, show?: string): LoadedDocument =>
+  carrierPdf(
+    `/Resources<<${select}>>`,
+    [...objects, { number: 5, body: type3(6, '/Resources<</ExtGState<</OP<</OP true/op true/OPM 1>>>>>>') }, { number: 6, body: streamBody('', glyph) }],
+    show,
+  );
 
 describe('Type 3 glyphs whose conversion needs a generated resource', () => {
   // ISO 32000-1:2008, Table 112: glyph descriptions look names up in the font's Resources, or the page's when it has none, so a resource the converter adds to the glyph stream itself names nothing.
   it.each(routes.flatMap(route => generatedResources.map(item => ({ ...route, ...item }))))(
-    'refuses a glyph that needs $needs, selected through $route, before writing it',
-    ({ select, objects, glyph, reason }) => {
-      const document = generatedPdf(select, objects, glyph);
+    'refuses a glyph that needs $needs, shown through $route, before writing it',
+    ({ select, objects, glyph, reason, show }) => {
+      const document = generatedPdf(select, objects, glyph, show);
       expect(() => convertOtherCarriers(document, OPTIONS)).toThrow(expect.objectContaining({ constructor: ValidationError, reason }));
       expect(streamText(document, 6)).toBe(glyph);
     },
