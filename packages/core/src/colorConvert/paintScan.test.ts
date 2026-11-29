@@ -616,6 +616,13 @@ describe('shading patterns', () => {
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
 
+  // ISO 32000-1:2008, 9.4.3: a text-showing operator paints a glyph for each character code its string holds, so an empty string or a TJ array of only adjustments paints nothing.
+  it.each(['() Tj', '[-250 100] TJ', "() '"])('samples a shading by its sh intent when text that shows no characters, %s, selects a shading pattern of it', text => {
+    const outcome = byIntent(textThenShading(`/Pattern cs /SP scn ${text}`), shadingSample, 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
   it('refuses a shading that sh paints with one intent when text fills with a shading pattern of it under another after text in another colour', () => {
     const run = attempt(textThenShading('0 g (A) Tj /Pattern cs /SP scn (B) Tj'));
     expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
