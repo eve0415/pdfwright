@@ -19,6 +19,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pdfTextString, readTextString } from '../metadata/documentInfo.ts';
+import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { iccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
@@ -283,6 +284,37 @@ describe('gts pdfx output intent', () => {
     document.set(intents.items[0], pdfDictionary(intent));
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
     expect(textOf(intentOf(document), 'Info')).toBe(kept ? 'Kept' : 'FOGRA39');
+  });
+
+  // A PDF 2.0 file that PDF/X lowers to 1.6 holds the text strings of a PDF 1.6 file from then on, before and after it is saved, so an Info Producer stored as the bytes 239, 187, 191 and P reads ï»¿P (ISO 32000-1:2008, 7.9.2.2).
+  it.each([
+    ['a 2.0 header', '2.0', '', true, 'ï»¿P'],
+    ['a 1.7 header and catalog Version 2.0', '1.7', '/Version/2.0', true, 'ï»¿P'],
+    ['a 2.0 header with pdfx false', '2.0', '', false, 'P'],
+  ])('reads Info text as the saved file does once the intent is written, for %s', (_name, header, version, pdfx, producer) => {
+    const document = loadDocument(
+      buildPdf(
+        [
+          {
+            xref: 'classic',
+            objects: [
+              { number: 1, body: `<</Type/Catalog/Pages 2 0 R${version}>>` },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>>>' },
+              { number: 4, body: '<</Producer<EFBBBF50>>>' },
+            ],
+            trailer: '/Root 1 0 R/Info 4 0 R',
+          },
+        ],
+        { header: `%PDF-${header}` },
+      ).bytes,
+    );
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
+    const producerOf = (read: LoadedDocument): string | undefined => {
+      const value = readMetadata(read).info?.values.get('Producer');
+      return value?.kind === 'text' ? value.text : undefined;
+    };
+    expect([producerOf(document), producerOf(loadDocument(document.save().toBytes()))]).toStrictEqual([producer, producer]);
   });
 
   it('embeds unchanged profile bytes and lowers a 1.7 header', () => {
