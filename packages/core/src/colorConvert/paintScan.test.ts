@@ -1611,7 +1611,95 @@ const ownStatesPdf = (state: (index: number) => string): LoadedDocument =>
     ],
   );
 
+/** What content names under E in each page's resources, and how it paints it: an image, a font that is not a Type 3 font, a Type 3 font and a form, each in two objects of equal content. */
+const EQUAL_ENTRIES = [
+  { entry: 'images', category: 'XObject', body: grayPixel(1), paint: '/E Do', content: true },
+  { entry: 'Type1 fonts', category: 'Font', body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', paint: 'BT /E 12 Tf (x) Tj ET', content: true },
+  { entry: 'Type 3 fonts', category: 'Font', body: type3('/A 6 0 R', '/Resources<<>>'), paint: 'BT /E 12 Tf (A) Tj ET', content: false },
+  { entry: 'forms', category: 'XObject', body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f'), paint: '/E Do', content: false },
+] as const;
+
+/** Two pages with resource dictionaries of their own that name the overprint state 15 as GS and objects `named` as E in `category`, and paint content without Resources, a pattern, an appearance or a form, that selects GS, paints red and then `paint`. */
+const equalEntriesPdf = (
+  carrier: 'pattern' | 'appearance' | 'form',
+  entry: { readonly category: string; readonly body: string; readonly paint: string },
+  named: readonly [number, number],
+): LoadedDocument => {
+  const paint = `/GS gs ${RED} ${entry.paint}`;
+  const forms = carrier === 'form' ? '/Fm 8 0 R' : '';
+  return pdf(
+    named.map(number => {
+      const xobjects = entry.category === 'XObject' ? `/XObject<<${forms}/E ${String(number)} 0 R>>` : `/XObject<<${forms}>>/Font<</E ${String(number)} 0 R>>`;
+      return {
+        page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS 15 0 R>>${xobjects}>>${carrier === 'appearance' ? '/Annots[13 0 R]' : ''}`,
+        content: { pattern: '/Pattern cs /P scn 0 0 10 10 re f', appearance: '0 0 1 1 re f', form: '/Fm Do' }[carrier],
+      };
+    }),
+    [
+      { number: 15, body: OVERPRINT },
+      { number: 9, body: streamBody(PATTERN, paint) },
+      { number: 8, body: streamBody(FORM, paint) },
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(FORM, paint) },
+      { number: 6, body: streamBody('', '1000 0 d0 0 0 1 1 re f') },
+      ...[30, 31].map(number => ({ number, body: entry.body })),
+    ],
+  );
+};
+
+/** What converting a document with pattern 9 or appearance 14 writes for it: its content and the object its Resources name as E. */
+const carrierWritten = (document: LoadedDocument, number: number, category: string): ReadonlyArray<unknown> => [
+  objectText(document, number),
+  entriesOf(at(document, number, ['Resources', category]))?.get(pdfName('E').bytes),
+];
+
 describe('content without Resources of its own that pages with resource dictionaries of their own paint', () => {
+  // An image converts from its own content and the intent at the Do that paints it, and a font other than a Type 3 font paints from its content alone, so Resources written from the first page's dictionary serve the second; a Type 3 font's glyphs and a form are converted as the objects they are.
+  it.each(EQUAL_ENTRIES.flatMap(entry => (['pattern', 'appearance'] as const).map(carrier => ({ ...entry, carrier }))))(
+    'converts a $carrier without Resources whose conversion adds overprint states on pages that name equal $entry in objects of their own as when they name one, or refuses it for $entry that convert by identity',
+    entry => {
+      const number = entry.carrier === 'pattern' ? 9 : 14;
+      const shared = equalEntriesPdf(entry.carrier, entry, [30, 30]);
+      convertToCmyk(shared, FULL);
+      if (entry.content) {
+        const separate = equalEntriesPdf(entry.carrier, entry, [30, 31]);
+        convertToCmyk(separate, FULL);
+        expect(carrierWritten(separate, number, entry.category)).toStrictEqual(carrierWritten(shared, number, entry.category));
+      } else {
+        const run = attempt(() => equalEntriesPdf(entry.carrier, entry, [30, 31]));
+        expect(run.convert).toThrow(expect.objectContaining(SHARED));
+        expect(run.unchanged()).toBe(true);
+      }
+    },
+  );
+
+  it.each(EQUAL_ENTRIES)(
+    'gives a form without Resources whose conversion adds overprint states a copy for a page that names equal $entry in an object of its own only when they convert by identity',
+    entry => {
+      const shared = convertForms(equalEntriesPdf('form', entry, [30, 30]), PASS);
+      expect(convertForms(equalEntriesPdf('form', entry, [30, 31]), PASS).clones).toBe(shared.clones + (entry.content ? 0 : 1));
+    },
+  );
+
+  // ISO 32000-1:2008, 8.6.5.6: an image in DeviceRGB is painted in the DefaultRGB of the resource dictionary its name resolves in, so a page whose DefaultRGB differs paints the equal image differently, although the pattern's own colours read no DefaultRGB.
+  it('refuses a pattern without Resources whose conversion adds overprint states on pages that name equal DeviceRGB images in objects of their own and hold different DefaultRGB spaces', () => {
+    const run = attempt(() =>
+      pdf(
+        [30, 31].map(number => ({
+          page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS 15 0 R>>/XObject<</E ${String(number)} 0 R>>/ColorSpace<</CS1 ${CALRGB}${number === 31 ? `/DefaultRGB ${CALRGB}` : ''}>>>>`,
+          content: '/Pattern cs /P scn 0 0 10 10 re f',
+        })),
+        [
+          { number: 15, body: OVERPRINT },
+          { number: 9, body: streamBody(PATTERN, '/GS gs /CS1 cs 1 0 0 sc 0 0 1 1 re f /E Do') },
+          ...[30, 31].map(number => ({ number, body: RGB_IMAGE })),
+        ],
+      ),
+    );
+    expect(run.convert).toThrow(expect.objectContaining(SHARED));
+    expect(run.unchanged()).toBe(true);
+  });
+
   it.each(propertiesCarriers)(
     'converts once a form without Resources that $carrier without Resources paints on pages whose resources differ only in names it does not look up',
     ({ build, number }) => {
