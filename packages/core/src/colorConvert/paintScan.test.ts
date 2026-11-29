@@ -1351,7 +1351,7 @@ describe('repeated work of the carrier scan', () => {
   });
 
   it('reads a chain of forms that each paint the next twice linearly in its depth when it collects the intents images are painted with', () => {
-    const [six, nine, twelve] = [6, 9, 12].map(depth => imageScanGets(doublingChainPdf(depth)));
+    const [six, nine, twelve] = [imageScanGets(doublingChainPdf(6)), imageScanGets(doublingChainPdf(9)), imageScanGets(doublingChainPdf(12))];
     expect(twelve - nine).toBe(nine - six);
   });
 
