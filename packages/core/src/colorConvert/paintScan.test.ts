@@ -535,6 +535,24 @@ const textThenShading = (text: string) => (): LoadedDocument =>
 
 const shadingSample = (document: LoadedDocument): ReadonlyArray<number> => functionValue(document, document.get(pdfReference(7, 0)));
 
+/** A page that strokes with a shading pattern of shading 7 while it shows d1 glyph 6, whose shape is `procedure`, of font 5 with `resources`, and then paints the shading with sh after an ri operator. */
+const strokedGlyphThenShading = (procedure: string, resources: string) => (): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: '/Resources<</Pattern<</SP 9 0 R>>/Shading<</Sh 7 0 R>>/Font<</F 5 0 R>>/XObject<</M 30 0 R>>>>',
+        content: '/Pattern CS /SP SCN BT /F 12 Tf (A) Tj ET /Perceptual ri /Sh sh',
+      },
+    ],
+    [
+      { number: 5, body: type3('/A 6 0 R', resources) },
+      { number: 6, body: streamBody('', `1000 0 0 0 1000 1000 d1 ${procedure}`) },
+      { number: 7, body: SHADING },
+      { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
+      { number: 30, body: MASK_IMAGE },
+    ],
+  );
+
 describe('shading patterns', () => {
   // ISO 32000-1:2008, 11.6.7: a pattern's parameters "shall be initialized to their values at the beginning of the content stream ... in which the pattern shall be defined as a resource", augmented by its ExtGState (Table 76).
   it('samples a shading pattern defined in a form with the intent the form starts with', () => {
@@ -644,6 +662,25 @@ describe('shading patterns', () => {
     { painter: 'a form that paints a form that fills with the colour it inherits', body: streamBody(`${FORM}/Resources<</XObject<</Y 31 0 R>>>>`, '/Y Do') },
   ])('refuses a shading that sh paints with one intent when content paints $painter with a shading pattern of it under another', ({ body }) => {
     const run = attempt(patternThenShading([{ number: 30, body }, INHERITING_FORM]));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
+  // ISO 32000-1:2008, Table 113 and 8.9.6.2: a d1 glyph paints its shape in the colours of the text that shows it, and an image mask in its shape paints with the nonstroking colour alone.
+  it.each([
+    { font: 'a font without Resources, which looks the mask up in the page resources', resources: '' },
+    { font: 'a font whose Resources name the mask', resources: '/Resources<</XObject<</M 30 0 R>>>>' },
+  ])(
+    'samples a shading by its sh intent when content strokes with a shading pattern of it and shows a d1 glyph of $font that paints an image mask',
+    ({ resources }) => {
+      const outcome = byIntent(strokedGlyphThenShading('/M Do', resources), shadingSample, 'perceptual', 'relativeColorimetric');
+      expect(outcome.document).toStrictEqual(outcome.intent);
+      expect(outcome.document).not.toStrictEqual(outcome.other);
+    },
+  );
+
+  it('refuses a shading that sh paints with one intent when content strokes with a shading pattern of it under another and shows a d1 glyph that strokes a path', () => {
+    const run = attempt(strokedGlyphThenShading('0 0 1 1 re S', ''));
     expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
     expect(run.unchanged()).toBe(true);
   });
