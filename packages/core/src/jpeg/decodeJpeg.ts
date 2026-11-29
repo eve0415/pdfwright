@@ -228,7 +228,6 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
   if (count !== 1 && count !== 3) {
     return unsupported('jpeg-sampling');
   }
-  // ITU-T T.81 (1992), B.2.2: X is at least 1, while Y = 0 defers the number of lines to a DNL segment at the end of the first scan, which firstScanDnl checks.
   if (width === 0 || end - start !== 6 + count * 3) {
     return invalid(start, 'frame geometry is invalid');
   }
@@ -240,6 +239,10 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
       return invalid(position, 'duplicate component identifier');
     }
     components.push(component);
+  }
+  // ITU-T T.81 (1992), B.2.2: Y = 0 means the number of lines is defined by a DNL segment at the end of the first scan.
+  if (height === 0) {
+    return unsupported('jpeg-process');
   }
   const maxHorizontal = Math.max(...components.map(component => component.horizontal));
   const maxVertical = Math.max(...components.map(component => component.vertical));
@@ -329,65 +332,6 @@ const huffmanTables = (
   }
 };
 
-interface ScanTerminator extends MarkerLocation {
-  readonly position: number;
-}
-
-// Finds the first marker after the entropy-coded data that starts at `start`.
-const entropyEnd = (data: Uint8Array, start: number): ScanTerminator => {
-  // ITU-T T.81 (1992), B.1.1.5 and B.2.1: FF00 is entropy data, RSTn separates intervals, and EOI closes the frame.
-  for (let position = start; position < data.length;) {
-    if (data[position] !== 0xff) {
-      position++;
-      continue;
-    }
-    let markerPosition = position + 1;
-    while (data[markerPosition] === 0xff) {
-      markerPosition++;
-    }
-    const marker = byte(data, markerPosition);
-    if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
-      position = markerPosition + 1;
-      continue;
-    }
-    return { position, marker, next: markerPosition + 1 };
-  }
-  return invalid(data.length, 'missing end of image', 'image-truncated');
-};
-
-// ITU-T T.81 (1992), B.2.4: DQT, DHT, DAC, DRI, COM and APPn are the table-specification and miscellaneous segments.
-const isTableOrMiscellaneous = (marker: number): boolean =>
-  marker === 0xdb || marker === 0xc4 || marker === 0xcc || marker === 0xdd || marker === 0xfe || (marker >= 0xe0 && marker <= 0xef);
-
-// `covered` tells whether the first scan holds every frame component.
-const firstScanDnl = (data: Uint8Array, terminator: ScanTerminator, covered: boolean): void => {
-  // ITU-T T.81 (1992), B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment, which is then mandatory and immediately follows the first scan.
-  if (terminator.marker !== 0xdc) {
-    invalid(terminator.position, 'frame of height 0 has no DNL segment after its first scan');
-  }
-  // ITU-T T.81 (1992), B.2.5 and Table B.10: Ld = 4 and NL is at least 1.
-  const bounds = segment(data, terminator.next);
-  if (bounds.end - bounds.start !== 2 || word(data, bounds.start) === 0) {
-    invalid(bounds.start, 'DNL segment is invalid');
-  }
-  // ITU-T T.81 (1992), 3.1.116 and B.2.1: a sequential process codes each component in a single scan, so EOI follows a scan of every component, and otherwise a next scan follows, preceded by any table or miscellaneous segments (B.2.4).
-  let position = bounds.end;
-  let next = markerAt(data, position);
-  if (covered) {
-    if (next.marker !== 0xd9) {
-      invalid(position, 'unexpected marker after DNL segment');
-    }
-    return;
-  }
-  while (isTableOrMiscellaneous(next.marker)) {
-    position = segment(data, next.next).end;
-    next = markerAt(data, position);
-  }
-  if (next.marker !== 0xda) {
-    invalid(position, 'components are missing a scan after the DNL segment');
-  }
-};
-
 const scanHeader = (
   data: Uint8Array,
   bounds: SegmentBounds,
@@ -400,9 +344,12 @@ const scanHeader = (
 ): Array<ScanComponent> => {
   const { start, end } = bounds;
   const { frame, quantization, dc, ac } = setup;
+  // ITU-T T.81 (1992), B.2.3: one SOS with every frame component is an interleaved sequential scan.
   const count = byte(data, start);
-  // ITU-T T.81 (1992), B.2.3 and Table B.3: Ns is 1 to 4 and Ls is 6 + 2 × Ns.
-  if (count === 0 || end - start !== 1 + count * 2 + 3) {
+  if (count !== frame.components.length) {
+    return unsupported('jpeg-multi-scan');
+  }
+  if (end - start !== 1 + count * 2 + 3) {
     return invalid(start, 'scan header length is invalid');
   }
   const components: Array<ScanComponent> = [];
@@ -422,14 +369,6 @@ const scanHeader = (
     }
     components.push({ component, dc: dcTable, ac: acTable, quantization: quantizationTable });
   }
-  // ITU-T T.81 (1992), B.2.3: one SOS with every frame component is an interleaved sequential scan.
-  if (count !== frame.components.length) {
-    // ITU-T T.81 (1992), B.2.5: the DNL segment that Y = 0 requires follows the first scan whichever components it holds.
-    if (frame.height === 0) {
-      firstScanDnl(data, entropyEnd(data, end), false);
-    }
-    return unsupported('jpeg-multi-scan');
-  }
   const spectralStart = byte(data, end - 3);
   const spectralEnd = byte(data, end - 2);
   const approximation = byte(data, end - 1);
@@ -439,20 +378,35 @@ const scanHeader = (
   return components;
 };
 
-const scanEnd = (data: Uint8Array, start: number, height: number): number => {
-  const terminator = entropyEnd(data, start);
-  // ITU-T T.81 (1992), B.2.5: a DNL segment at the end of the first scan defines or redefines the number of lines.
-  if (height === 0 || terminator.marker === 0xdc) {
-    firstScanDnl(data, terminator, true);
-    return unsupported('jpeg-process');
+const scanEnd = (data: Uint8Array, start: number): number => {
+  // ITU-T T.81 (1992), B.1.1.5 and B.2.1: FF00 is entropy data, RSTn separates intervals, and EOI closes the frame.
+  for (let position = start; position < data.length;) {
+    if (data[position] !== 0xff) {
+      position++;
+      continue;
+    }
+    let markerPosition = position + 1;
+    while (data[markerPosition] === 0xff) {
+      markerPosition++;
+    }
+    const marker = byte(data, markerPosition);
+    if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
+      position = markerPosition + 1;
+      continue;
+    }
+    if (marker === 0xd9) {
+      return position;
+    }
+    if (marker === 0xda) {
+      return unsupported('jpeg-multi-scan');
+    }
+    // ITU-T T.81 (1992), B.2.5: a DNL segment at the end of the first scan defines or redefines the number of lines.
+    if (marker === 0xdc) {
+      return unsupported('jpeg-process');
+    }
+    return invalid(position, 'unexpected marker after entropy data');
   }
-  if (terminator.marker === 0xd9) {
-    return terminator.position;
-  }
-  if (terminator.marker === 0xda) {
-    return unsupported('jpeg-multi-scan');
-  }
-  return invalid(terminator.position, 'unexpected marker after entropy data');
+  return invalid(data.length, 'missing end of image', 'image-truncated');
 };
 
 class EntropyReader {
@@ -759,7 +713,7 @@ const finishScan = (input: {
     return invalid(bounds.start, 'scan has no frame');
   }
   const components = scanHeader(data, bounds, { frame, quantization, dc, ac });
-  const end = scanEnd(data, start, frame.height);
+  const end = scanEnd(data, start);
   const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
   const rowBytes =
     mcuColumns * 64 * frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0) + frame.width * frame.components.length;
@@ -809,7 +763,7 @@ const checkFrameMarker = (marker: number): void => {
 
 /**
  * Reads a baseline or extended sequential 8-bit Huffman JPEG with one interleaved scan (ITU-T T.81 (1992), B.2 and Annex F), grey or three-component, and returns its headers with a row decoder.
- * Progressive, lossless, arithmetic-coded, 12-bit, four-component and multi-scan files, and files whose first scan holds every component and ends with a DNL segment, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
+ * Progressive, lossless, arithmetic-coded, 12-bit, four-component and multi-scan files, and files with a frame of height 0 or a DNL segment after the scan, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): DecodedJpeg => {
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {
