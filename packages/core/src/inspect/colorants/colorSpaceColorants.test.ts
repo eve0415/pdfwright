@@ -191,10 +191,14 @@ describe('colorants of colour spaces', () => {
     ]);
   });
 
-  // ISO 32000-1:2008, 7.3.7: a dictionary entry whose value is null "shall be treated the same as if the entry does not exist".
-  it('reads a Colorants entry that refers to the null object as absent', () => {
-    const result = colorants(`[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants<</Gold 101 0 R>>>>]`, [{ number: 101, body: 'null' }]);
-    expect([summary(result), result.warnings]).toStrictEqual([['Gold:spot'], []]);
+  // ISO 32000-1:2008, 7.3.7: a dictionary entry whose value is null "shall be treated the same as if the entry does not exist"; 7.3.10: a reference to an undefined object "shall be treated as a reference to the null object".
+  it.each([
+    ['no Subtype', ''],
+    ['the Subtype NChannel', '/Subtype/NChannel'],
+  ])('reads Colorants entries of a DeviceN space with %s that refer to the null object or to no object as absent', (_, subtype) => {
+    const entries = `/Gold 101 0 R/Ghost 101 0 R/Missing 999 0 R/Silver[/Separation/Silver/DeviceGray ${TINT}]`;
+    const result = colorants(`[/DeviceN[/Gold]/DeviceCMYK ${TINT}<<${subtype}/Colorants<<${entries}>>>>]`, [{ number: 101, body: 'null' }]);
+    expect([summary(result), result.warnings]).toStrictEqual([['Gold:spot', 'Silver:spot:listed:DeviceGray'], []]);
   });
 
   // 8.6.6.3 and 8.7.3.3 nest one space in another; nesting is followed eight levels deep, which ends a cycle through references.

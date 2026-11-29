@@ -409,6 +409,16 @@ describe('colorant names and kinds', () => {
     expect(usesOfR('/N cs 1 1 scn 0 0 1 1 re f', `/N ${NCHANNEL}`)).toStrictEqual([['R process p=fill s= d=', []]]);
   });
 
+  // The second space's Colorants entry for R refers to the null object or to no object, so it does not exist (ISO 32000-1:2008, 7.3.7 and 7.3.10) and gives R no spot use.
+  it.each([
+    ['the null object', '101 0 R'],
+    ['no object', '999 0 R'],
+  ])('keeps a painted process component process beside a Colorants entry for its name that refers to %s', (_, value) => {
+    const spaces = `/N ${NCHANNEL}/B[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants<</R ${value}>>>>]`;
+    const [page] = pagesOf([{ content: '/N cs 1 1 scn 0 0 1 1 re f', resources: `/ColorSpace<<${spaces}>>` }], [{ number: 101, body: 'null' }]);
+    expect(page?.colorants.map(use => describeUse(use))).toStrictEqual(['Gold spot p=fill s= d=', 'R process p=fill s= d=']);
+  });
+
   // A painted space with the process component G, and a space only in the resources whose Colorants dictionary also defines G, which its Process dictionary lists.
   const PAINTED_G = `/A[/DeviceN[/G]/DeviceRGB ${TINT}<</Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<<>>>>]`;
   const DEFINES_G = `/B[/DeviceN[/R]/DeviceRGB ${TINT}<</Subtype/NChannel/Process<</ColorSpace/DeviceRGB/Components[/R/G/B]>>/Colorants<</G ${separation('G')}>>>>]`;
