@@ -18,6 +18,7 @@ export type UnsupportedFeatureReason =
   | 'jpeg-color-transform'
   | 'jpeg-process'
   | 'device-n-components'
+  | 'device-n-stitching'
   | 'nchannel-process'
   | 'shared-carrier';
 
