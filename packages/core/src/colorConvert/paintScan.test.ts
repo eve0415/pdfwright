@@ -1502,6 +1502,23 @@ const appearanceFormPdf = (): LoadedDocument =>
     ],
   );
 
+/** A page whose annotation 10 has form 7 as its appearance, which runs `content` and, when `glyph`, then shows after an ri operator a d0 glyph of font 5 that paints form 7 as Fm of the font's Resources. */
+const appearanceFormGlyphPdf = (content: string, glyph: boolean) => (): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: '/Resources<</XObject<</Fm 7 0 R>>/Font<</T 5 0 R>>>>/Annots[10 0 R]',
+        content: `${content}${glyph ? ' q /Perceptual ri BT /T 12 Tf (A) Tj ET Q' : ''}`,
+      },
+    ],
+    [
+      { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Fm 7 0 R>>>>') },
+      { number: 6, body: streamBody('', '1000 0 d0 /Fm Do') },
+      { number: 7, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+      { number: 10, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 7 0 R>>>>' },
+    ],
+  );
+
 /** Two pages whose XObject categories name forms 9 and `second` as Fm, and which paint them through `paint`: a glyph of font 5, without Resources, that the page shows; glyph 6 that fonts 5 and 7 share, whose Resources name forms 9 and `second`; or appearance 14, without Resources, that annotations on both pages name. Forms 9 and 11 run `content`. */
 const sharedSitePdf = (paint: 'page glyph' | 'font glyph' | 'appearance', second: number, content: string) => (): LoadedDocument => {
   const forms = [9, 11].map(number => ({ number, body: streamBody(`${FORM}/Resources<<>>`, `%mark\n${content}`) }));
@@ -1653,6 +1670,20 @@ describe('streams painted in more than one way', () => {
       converted(appearanceFormPdf, 'relativeColorimetric', copy => objectText(copy, 7)),
       converted(appearanceFormPdf, 'perceptual', copy => objectText(copy, 7)),
     ]);
+  });
+
+  it('refuses a form that is an appearance and that a glyph paints under another intent, also when the page paints it in the state the appearance starts in', () => {
+    for (const content of ['', '/Fm Do']) {
+      const run = attempt(appearanceFormGlyphPdf(content, true));
+      expect(run.convert).toThrow(expect.objectContaining(SHARED));
+      expect(run.unchanged()).toBe(true);
+    }
+    const document = appearanceFormGlyphPdf('/Fm Do', false)();
+    expect([convertToCmyk(document, FULL).forms, objectText(document, 7)]).toStrictEqual([
+      { forms: 1, clones: 0 },
+      converted(appearanceFormGlyphPdf('/Fm Do', false), 'relativeColorimetric', copy => objectText(copy, 7)),
+    ]);
+    expect(objectText(document, 7)).not.toBe(converted(appearanceFormGlyphPdf('/Fm Do', false), 'perceptual', copy => objectText(copy, 7)));
   });
 });
 
