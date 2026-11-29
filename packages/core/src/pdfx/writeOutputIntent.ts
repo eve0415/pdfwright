@@ -183,7 +183,7 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   const identifier = writtenText(options.outputConditionIdentifier);
   const condition = registeredPrintingConditions.find(entry => entry.identifier === identifier);
   // ISO 32000-1:2008, 14.11.5, Table 365: Info is required for a condition that is not a recognized standard, and "shall be used for further human-readable identification", so an empty one is refused as an absent one is.
-  if (options.outputConditionIdentifier.length === 0 || (condition === undefined && (options.info === undefined || writtenText(options.info).length === 0))) {
+  if (identifier.length === 0 || (condition === undefined && (options.info === undefined || writtenText(options.info).length === 0))) {
     throw new ValidationError('an unregistered output condition needs an identifier and Info', 'output-intent-conflict');
   }
   const root = internals.structure.trailer.get(key('Root'));
