@@ -809,7 +809,7 @@ const checkFrameMarker = (marker: number): void => {
 
 /**
  * Reads a baseline or extended sequential 8-bit Huffman JPEG with one interleaved scan (ITU-T T.81 (1992), B.2 and Annex F), grey or three-component, and returns its headers with a row decoder.
- * Progressive, lossless, arithmetic-coded, 12-bit, four-component and multi-scan files, and files whose number of lines a DNL segment defines, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
+ * Progressive, lossless, arithmetic-coded, 12-bit, four-component and multi-scan files, and files whose first scan holds every component and ends with a DNL segment, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): DecodedJpeg => {
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {
