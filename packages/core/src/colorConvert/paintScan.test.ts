@@ -1480,7 +1480,37 @@ const imageScanGets = (document: LoadedDocument): number => {
   }
 };
 
+/** A page that shows glyph A of font 5, whose Resources are empty, after selecting each of `count` CalRGB spaces whose red gammas differ, so that the glyph starts in `count` states. */
+const glyphStatesPdf = (count: number): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: `/Resources<</ColorSpace<<${Array.from({ length: count }, (_, index) => `/C${String(index)}[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[${String(1 + index / 1000)} 1.8 1.8]>>]`).join('')}>>/Font<</F 5 0 R>>>>`,
+        content: Array.from({ length: count }, (_, index) => `/C${String(index)} cs BT /F 12 Tf (A) Tj ET`).join('\n'),
+      },
+    ],
+    [
+      { number: 5, body: type3('/A 6 0 R', '/Resources<<>>') },
+      { number: 6, body: streamBody('', '1000 0 d0 0 0 1 1 re f') },
+    ],
+  );
+
+/** The `Array.prototype.filter` calls that planning `document` makes. */
+const filterCalls = (document: LoadedDocument): number => {
+  const filters = vi.spyOn(Array.prototype, 'filter');
+  try {
+    scanPaint(document, PASS);
+    return filters.mock.calls.length;
+  } finally {
+    filters.mockRestore();
+  }
+};
+
 describe('repeated work of the carrier scan', () => {
+  it('sorts the reaches of a glyph that text shows in 40 states as often as those of one shown in 20', () => {
+    expect(filterCalls(glyphStatesPdf(40))).toBe(filterCalls(glyphStatesPdf(20)));
+  });
+
   it('looks up the procedure that a code of a font names once however many text operators on however many pages show it', () => {
     expect(getsOf('g7', () => scanPaint(allCodesPagesPdf(4, 8), PASS))).toBe(1);
   });
