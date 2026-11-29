@@ -124,6 +124,25 @@ describe('reading document metadata', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an Info Producer stored as the bytes 239, 187, 191 and P reads ï»¿P, which differs from the packet's P; the catalog Version counts where it is later than the header (7.5.2), written directly or as an indirect object.
+  it.each([
+    ['a PDF 1.7 file', '', 'ï»¿P', 'differ'],
+    ['a catalog Version 2.0', '/Version/2.0', 'P', 'agree'],
+    ['a catalog Version 2.0 in an indirect object', '/Version 9 0 R', 'P', 'agree'],
+  ])('compares an Info value stored as UTF-8 with the packet as %s holds it', (_name, version, info, agreement) => {
+    const metadata = read(
+      `/Metadata 4 0 R${version}`,
+      [
+        { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', PRODUCER) },
+        { number: 5, body: '<</Producer<EFBBBF50>>>' },
+        { number: 9, body: '/2.0' },
+      ],
+      '/Info 5 0 R',
+    );
+    const producer = metadata.properties.find(property => property.key === 'Producer');
+    expect([producer?.info, producer?.agreement]).toStrictEqual([info, agreement]);
+  });
+
   it('reads Info and the document packet, maps them, and lists components, orphans and scanned packets', () => {
     const metadata = read(
       '/Metadata 4 0 R',

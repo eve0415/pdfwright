@@ -56,9 +56,10 @@ const intentOf = (document: LoadedDocument) => {
   return intent.entries;
 };
 
+// The text these tests read is ASCII or UTF-16BE, which a PDF 1.7 file reads as every version does.
 const textOf = (value: ReturnType<typeof intentOf>, key: string): string | undefined => {
   const entry = value.get(pdfName(key).bytes);
-  return entry?.kind === 'string' ? readTextString(entry.bytes).text : undefined;
+  return entry?.kind === 'string' ? readTextString(entry.bytes, 17).text : undefined;
 };
 
 const profileStream = (document: LoadedDocument) => {
@@ -264,6 +265,7 @@ describe('gts pdfx output intent', () => {
     ['a 1.7 header', '1.7', 'none', utf8Identifier, false],
     ['a 2.0 header', '2.0', 'none', utf8Identifier, true],
     ['a 1.7 header and catalog Version 2.0', '1.7', 'direct', utf8Identifier, true],
+    ['a 1.7 header and catalog Version 2.0 in an indirect object', '1.7', 'indirect', utf8Identifier, true],
     ['a 1.7 header and an identifier in UTF-16BE', '1.7', 'none', utf16Identifier, true],
   ])('keeps the descriptions of an identifier stored in UTF-8 only in a PDF 2.0 file, as for %s', (_name, header, version, identifier, kept) => {
     const document = loadDocument(base(header).bytes);

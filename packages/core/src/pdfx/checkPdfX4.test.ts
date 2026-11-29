@@ -10,7 +10,7 @@ import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import { pdfDate } from '../date/pdfDate.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { pt } from '../length/length.ts';
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfString } from '../object/pdfObject.ts';
 import { iccProfileBytes, matrixLutTag } from '../testing/iccProfileBytes.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -257,6 +257,20 @@ describe('pdfx structural checker', () => {
         'X4-OI-ENTRIES',
       );
       expect([entry?.status, /RegistryName/.test(entry?.detail ?? '')]).toStrictEqual([status, recommendsRegistry]);
+    });
+
+    // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an identifier stored as the bytes 239, 187, 191 and FOGRA39 reads ï»¿FOGRA39, an unregistered condition that needs Info; the catalog Version counts where it is later than the header (7.5.2).
+    it.each([
+      ['a PDF 1.7 file', undefined, 'violation'],
+      ['a catalog Version 2.0', 'direct', 'passed'],
+      ['a catalog Version 2.0 in an indirect object', 'indirect', 'passed'],
+    ] as const)('reads an identifier stored as UTF-8 without Info as %s holds it', (_name, version, status) => {
+      const identifier = pdfString(Uint8Array.of(0xef, 0xbb, 0xbf, ...new TextEncoder().encode('FOGRA39')));
+      const document = withIntents(document => [pdfxIntent(document, [['OutputConditionIdentifier', identifier]])]);
+      if (version !== undefined) {
+        setCatalogEntry(document, 'Version', version === 'direct' ? pdfName('2.0') : document.object(pdfName('2.0')));
+      }
+      expect(statusOf(document, 'X4-OI-ENTRIES')).toBe(status);
     });
 
     it('finds the GTS_PDFX intent after an intent of another subtype', () => {
