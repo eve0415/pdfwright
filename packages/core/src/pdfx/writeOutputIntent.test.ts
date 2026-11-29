@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgb from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import other from '../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
+import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
@@ -26,6 +27,7 @@ import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 import { checkPdfX4 } from './checkPdfX4.ts';
 import { registeredPrintingConditions } from './printingConditions.ts';
 import { setCatalogEntry, setPageEntry } from './testing/pdfxDocument.ts';
+import { writePdfX4Metadata } from './writeMetadata.ts';
 import { writeGtsPdfxOutputIntent } from './writeOutputIntent.ts';
 
 const base = (header = '1.7') =>
@@ -351,6 +353,76 @@ describe('gts pdfx output intent', () => {
       const entry = intentOf(document).get(name('RegistryName'));
       const stored = entry?.kind === 'reference' ? document.get(entry) : entry;
       expect([stored?.kind === 'string' ? stored.bytes : undefined, document.get(reference)]).toStrictEqual(expected);
+    });
+  });
+
+  // ISO 32000-1:2008, 14.3.3: every Info value but the dates and Trapped is a text string, so the ones a PDF 2.0 file stores in UTF-8 are re-encoded for PDF/X too, whichever of the intent and the metadata is written first.
+  describe('Info text stored in UTF-8', () => {
+    const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    const title = utf8('Proof');
+    // Custom is an indirect string, which Table 317 does not name.
+    const custom = utf8('日本');
+    const date = new TextEncoder().encode('D:20200101000000Z');
+    const withInfo = (header: string): LoadedDocument =>
+      loadDocument(
+        buildPdf(
+          [
+            {
+              xref: 'classic',
+              objects: [
+                { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+                { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+                { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>>>' },
+                { number: 4, body: `<</Title <${hex(title)}>/Custom 5 0 R/CreationDate (D:20200101000000Z)>>` },
+                { number: 5, body: `<${hex(custom)}>` },
+              ],
+              trailer: '/Root 1 0 R/Info 4 0 R',
+            },
+          ],
+          { header: `%PDF-${header}` },
+        ).bytes,
+      );
+    const savedInfo = (document: LoadedDocument): ReadonlyArray<Uint8Array | undefined> => {
+      const saved = loadDocument(document.save().toBytes());
+      const reference = saved.structure.trailer.get(pdfName('Info').bytes);
+      const info = reference?.kind === 'reference' ? saved.get(reference) : undefined;
+      return ['Title', 'Custom', 'CreationDate'].map(key => {
+        const value = info?.kind === 'dictionary' ? info.entries.get(pdfName(key).bytes) : undefined;
+        const resolved = value?.kind === 'reference' ? saved.get(value) : value;
+        return resolved?.kind === 'string' ? resolved.bytes : undefined;
+      });
+    };
+    const intent =
+      (pdfx: boolean) =>
+      (document: LoadedDocument): void => {
+        writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
+      };
+    const metadata = (document: LoadedDocument): void => {
+      writePdfX4Metadata(document, {
+        metadataDate: pdfDate({ year: 2024, month: 3, day: 1, hour: 12, minute: 0, second: 0, offset: { sign: '+', hours: 9, minutes: 0 } }),
+        trapped: 'False',
+        documentId: 'uuid:00000000-0000-0000-0000-000000000001',
+      });
+    };
+    const lowered = [
+      Uint8Array.of(0xfe, 0xff, 0x00, 0x50, 0x00, 0x72, 0x00, 0x6f, 0x00, 0x6f, 0x00, 0x66),
+      Uint8Array.of(0xfe, 0xff, 0x65, 0xe5, 0x67, 0x2c),
+      date,
+    ];
+    const stored = [title, custom, date];
+
+    it.each([
+      ['the intent alone', '2.0', [intent(true)], lowered],
+      ['the intent, then the metadata', '2.0', [intent(true), metadata], lowered],
+      ['the metadata, then the intent', '2.0', [metadata, intent(true)], lowered],
+      ['the intent with pdfx false', '2.0', [intent(false)], stored],
+      ['the intent in a PDF 1.7 file', '1.7', [intent(true)], stored],
+    ])('are written for %s', (_name, header, steps, expected) => {
+      const document = withInfo(header);
+      for (const step of steps) {
+        step(document);
+      }
+      expect(savedInfo(document)).toStrictEqual(expected);
     });
   });
 
