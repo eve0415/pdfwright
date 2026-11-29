@@ -553,6 +553,17 @@ describe('jpeg header segments', () => {
     expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...segment(0xdc, [0, 8]), 0x00])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
   });
 
+  // ITU-T T.81 (1992), 3.1.116 and B.2.1: a sequential scan that holds every component is the last scan, so the end of the image follows its DNL segment.
+  it.each([
+    ['a second DNL segment', segment(0xdc, [0, 8])],
+    ['a scan', [...GRAY_SCAN, 0x3f]],
+    ['a comment segment', segment(0xfe, [0x41])],
+  ])('refuses a DNL segment after a scan of every component followed by %s as invalid', (_, rest) => {
+    const dnl = segment(0xdc, [0, 8]);
+    expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...dnl, ...rest])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    expect(failure(() => decodeJpeg(zeroHeightJpeg([0x3f, ...dnl, ...rest])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+  });
+
   describe('a three-component frame of height 0 whose first scan holds one component', () => {
     const header = [
       Q_ONE,
@@ -590,6 +601,21 @@ describe('jpeg header segments', () => {
     // The scan header comes before the DNL segment, so the separate scans are the feature reported.
     it('refuses a first scan followed by a valid DNL segment and the remaining scans as jpeg-multi-scan', () => {
       const entropy = [0x3f, ...segment(0xdc, [0, 8]), ...sos([[2, 0x00]]), 0x3f, ...sos([[3, 0x00]]), 0x3f];
+      expect(failure(() => decodeJpeg(jpeg(header, entropy)))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-multi-scan' });
+    });
+
+    // ITU-T T.81 (1992), 3.1.116, B.2.1 and B.2.4: the remaining components need a next scan, which table and miscellaneous segments may precede.
+    it.each([
+      ['the end of the image', []],
+      ['a comment segment and the end of the image', segment(0xfe, [0x41])],
+      ['a second DNL segment and the remaining scans', [...segment(0xdc, [0, 8]), ...sos([[2, 0x00]]), 0x3f, ...sos([[3, 0x00]]), 0x3f]],
+    ])('refuses a first scan whose DNL segment is followed by %s as invalid', (_, rest) => {
+      expect(failure(() => decodeJpeg(jpeg(header, [0x3f, ...segment(0xdc, [0, 8]), ...rest])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    });
+
+    it('refuses a first scan whose DNL segment is followed by table and miscellaneous segments and the remaining scans as jpeg-multi-scan', () => {
+      const tables = [...segment(0xfe, [0x41]), ...Q_ONE, ...DC_ZERO, ...dri(1), ...segment(0xe1, [0x41])];
+      const entropy = [0x3f, ...segment(0xdc, [0, 8]), ...tables, ...sos([[2, 0x00]]), 0x3f, ...sos([[3, 0x00]]), 0x3f];
       expect(failure(() => decodeJpeg(jpeg(header, entropy)))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-multi-scan' });
     });
   });
