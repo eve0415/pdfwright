@@ -389,6 +389,40 @@ describe('object store', () => {
       ['in file', 'in file', false, true],
     ]);
   });
+
+  it('keeps no warning or duplicate key from an object that does not parse, in the file or in an object stream', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [
+          { number: 1, body: '<</A 1/A 2/B [ 1 2' },
+          { number: 2, body: '<</A 1/A 2>>' },
+        ],
+        objectStreams: [
+          {
+            number: 5,
+            members: [
+              { number: 3, body: '<</C 1/C 2/D [ 1 2' },
+              { number: 4, body: '<</C 1/C 2>>' },
+            ],
+          },
+        ],
+      },
+    ]);
+    const { store, warnings } = storeFrom(pdf.bytes, lastSection(pdf.sections));
+    const kinds = [1, 2, 3, 4].map(number => {
+      try {
+        return store.resolve(number, 0).kind;
+      } catch (error: unknown) {
+        return error instanceof ParseError ? 'ParseError' : 'other';
+      }
+    });
+    expect([kinds, [1, 2, 3, 4].map(number => store.hasDuplicateKeys(number)), warnings.map(warning => warning.code)]).toStrictEqual([
+      ['ParseError', 'dictionary', 'ParseError', 'dictionary'],
+      [false, true, false, true],
+      ['duplicate-key', 'duplicate-key'],
+    ]);
+  });
 });
 
 describe('properties', () => {
