@@ -64,6 +64,15 @@ describe('illustrator PDF writer', () => {
     }
   });
 
+  // With no visible art the ArtBox is the artboard, so at any precision it is written as the TrimBox is: here the trim edges 0.7 and 10.8 are written as 1 and 11.
+  it('writes the ArtBox of an artboard with no art as its TrimBox', () => {
+    const empty: IllustratorDocument = { ...model, artboard: { width: 10.1, height: 10, bleed: { top: 0, right: 1, bottom: 0, left: 0.7 } }, layers: [] };
+    const boxes = loadDocument(writeIllustratorPdf(empty, { fractionDigits: 0 }))
+      .page(0)
+      .boxes();
+    expect({ trim: boxes.TrimBox.rect, art: boxes.ArtBox.rect }).toStrictEqual({ trim: [1, 0, 11, 10], art: [1, 0, 11, 10] });
+  });
+
   it.each([
     { name: 'a locked empty layer', layer: { name: 'Die', locked: true, items: [] } },
     { name: 'a locked hidden empty layer', layer: { name: 'Die', locked: true, visible: false, items: [] } },
