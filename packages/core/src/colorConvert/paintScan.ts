@@ -1629,7 +1629,8 @@ class PaintScan {
             owner,
           }),
         });
-      } else if (this.mode === 'intents' && entries !== undefined && integerIs(type, 2)) {
+      } else if (this.mode === 'intents' && !invocation.fallback && entries !== undefined && integerIs(type, 2)) {
+        // A shading pattern that content nothing paints selects paints nothing, so only painted content gives it an intent.
         this.shadingPattern(value, entries, owner);
       }
     }
