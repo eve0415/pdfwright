@@ -1740,25 +1740,40 @@ class Planner {
         }
       }
     }
-    const glyphForms = new Map<string, Array<Reach>>();
-    for (const glyph of this.scan.reaches) {
-      if (glyph.invocation.kind !== 'glyph' || glyph.invocation.fallback) {
+    const fixed = new Map<string, Array<Reach>>();
+    for (const carrier of this.scan.reaches) {
+      const { id, kind } = carrier.invocation;
+      if (kind === 'page' || this.isForm(id) || carrier.invocation.fallback || this.renamable(id)) {
         continue;
       }
-      for (const { child } of glyph.dos) {
-        const list = glyphForms.get(child.invocation.id) ?? [];
+      for (const { child } of carrier.dos) {
+        const list = fixed.get(child.invocation.id) ?? [];
         list.push(child);
-        glyphForms.set(child.invocation.id, list);
+        fixed.set(child.invocation.id, list);
       }
     }
     for (const id of forms) {
-      this.chooseOriginal(id, glyphForms.get(id) ?? []);
+      this.chooseOriginal(id, fixed.get(id) ?? []);
     }
   }
 
-  // A glyph names forms in its font's or page's resources, which cannot name a generated copy (ISO 32000-1:2008, Table 112), and an annotation, a Pattern category or CharProcs names its appearance, pattern or glyph by the original object, so those uses keep the original.
-  private chooseOriginal(id: string, glyphForms: ReadonlyArray<Reach>): void {
-    const required = new Set(glyphForms.map(child => this.key(child)));
+  /**
+   * Whether the Do operators of the pattern or appearance `id` can name a copy of a form: a glyph's cannot, and neither can those of a carrier without Resources of its own that content paints in more than one resource dictionary, because the one name each writes would have to name a copy in each.
+   * ISO 32000-1:2008, Table 112: a glyph looks its names up in its font's or its page's resources, never in a dictionary of its own.
+   */
+  renamable(id: string): boolean {
+    const reaches = this.relevant(id);
+    const [first] = reaches;
+    return (
+      first !== undefined &&
+      first.invocation.kind !== 'glyph' &&
+      (reaches.every(reach => reach.invocation.ownResources) || reaches.every(reach => reach.invocation.scope.uid === first.invocation.scope.uid))
+    );
+  }
+
+  // A Do operator that cannot name a copy needs the original of the form it names, and an annotation, a Pattern category or CharProcs names its appearance, pattern or glyph by the original object, so those uses keep the original.
+  private chooseOriginal(id: string, fixed: ReadonlyArray<Reach>): void {
+    const required = new Set(fixed.map(child => this.key(child)));
     for (const reach of this.relevant(id)) {
       if (reach.invocation.kind !== 'form') {
         required.add(this.key(reach));
@@ -1856,10 +1871,23 @@ class Planner {
   carrier(id: string): Reach | undefined {
     const reaches = this.relevant(id);
     const [first] = reaches;
-    if (first !== undefined && !first.invocation.fallback && new Set(reaches.map(reach => this.key(reach))).size > 1) {
+    if (first !== undefined && !first.invocation.fallback && new Set(reaches.map(reach => this.carrierKey(reach))).size > 1) {
       throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently');
     }
     return first;
+  }
+
+  /**
+   * The text that two reaches of a pattern, appearance or glyph share exactly when the one conversion written for it serves both: its output, and at each Do operator whether the form that the name resolves to there keeps its original or which copy it needs.
+   * The name resolves in the reach's own resource dictionary, so reaches painted in different dictionaries can need the originals of different forms.
+   */
+  private carrierKey(reach: Reach): string {
+    const sites = reach.dos.map(({ child }) => {
+      const target = this.target(child);
+      const key = this.key(target);
+      return key === this.originals.get(target.invocation.id) ? 'original' : `${target.invocation.id}:${String(key)}`;
+    });
+    return `${String(reach.interpretation.output?.id ?? -1)}|${sites.join(',')}`;
   }
 }
 
@@ -1931,7 +1959,8 @@ export const scanPaint = (
       scope: invocation.scope.uid,
       start: invocation.start.state,
       output,
-      dos: planner.dosOf(chosen),
+      // A carrier whose Do operators cannot name a copy keeps every name, which then names an original that the plan keeps.
+      dos: planner.renamable(id) ? planner.dosOf(chosen) : [],
     });
   }
   const pages = scan.pageReaches.map(reach => ({
