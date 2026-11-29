@@ -182,8 +182,7 @@ const binary = (operator: string, left: number, right: number): number | boolean
       return deterministicExp(left, right);
     }
     case 'atan': {
-      // PostScript Language Reference, third edition, atan: num and den may each be 0 "but not both", an undefined result that ISO 32000-1:2008, 7.10.5.2 requires to be reported.
-      return left === 0 && right === 0 ? Number.NaN : deterministicAtanDegrees(left, right);
+      return deterministicAtanDegrees(left, right);
     }
     case 'lt': {
       return left < right;
@@ -355,7 +354,7 @@ const arithmeticOperation = (operator: string, stack: Array<Value>): boolean => 
   if (['add', 'sub', 'mul', 'div', 'idiv', 'mod', 'exp', 'atan', 'lt', 'le', 'gt', 'ge'].includes(operator)) {
     const right = number(stack);
     const result = binary(operator, number(stack), right);
-    // PostScript Language Reference, third edition: add, sub, mul, div, idiv, mod, exp and atan raise undefinedresult.
+    // PostScript Language Reference, third edition: add, sub, mul, div, idiv, mod and exp raise undefinedresult.
     if (result === undefined || (typeof result === 'number' && !Number.isFinite(result))) {
       throw error('invalid arithmetic result', 'calculator-undefined-result');
     }
