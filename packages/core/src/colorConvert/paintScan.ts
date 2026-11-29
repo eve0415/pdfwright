@@ -1849,6 +1849,8 @@ class PaintScan {
       this.interpretations.set(conversion, interpretation);
     }
     const key = [
+      // An annotation names its appearance by the original object, which a form that Do paints alike need not keep, so the two are kept apart.
+      invocation.kind,
       interpretation.id,
       invocation.scope.uid,
       interpretation.needsFont ? invocation.start.font.uid : '',
