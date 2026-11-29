@@ -301,12 +301,20 @@ describe('gts pdfx output intent', () => {
     // Info opens with a language escape, U+001B "ja" U+001B, and OutputCondition is an indirect object that is also the lookup of an Indexed colour space: three RGB colours whose first bytes happen to be the ones that mark UTF-8.
     const info = utf8(0x1b, 'ja', 0x1b, '日本 😀');
     const condition = utf8('Coated');
-    const written = (
-      pdfx: boolean,
+    interface Written {
+      readonly pdfx: boolean;
+      readonly header?: string;
+      readonly version?: string;
+      readonly infoBytes?: Uint8Array;
+      readonly identifier?: Uint8Array;
+    }
+    const written = ({
+      pdfx,
       header = '2.0',
-      version?: string,
+      version,
       infoBytes = info,
-    ): readonly [Uint8Array | undefined, Uint8Array | undefined, Uint8Array | undefined] => {
+      identifier,
+    }: Written): readonly [Uint8Array | undefined, Uint8Array | undefined, Uint8Array | undefined] => {
       const document = loadDocument(base(header).bytes);
       if (version !== undefined) {
         setCatalogEntry(document, 'Version', pdfName(version));
@@ -321,7 +329,9 @@ describe('gts pdfx output intent', () => {
         'Resources',
         pdfDictionary(new PdfDictionaryEntries([[nameKey('ColorSpace'), pdfDictionary(new PdfDictionaryEntries([[nameKey('CS0'), indexed]]))]])),
       );
-      intent.set(nameKey('OutputConditionIdentifier'), pdfString(utf8('FOGRA39')));
+      if (identifier !== undefined) {
+        intent.set(nameKey('OutputConditionIdentifier'), pdfString(identifier));
+      }
       intent.set(nameKey('Info'), pdfString(infoBytes));
       intent.set(nameKey('OutputCondition'), reference);
       const intents = document.catalog().get(nameKey('OutputIntents'));
@@ -352,7 +362,7 @@ describe('gts pdfx output intent', () => {
     ];
 
     it('are written in UTF-16BE, language escapes included, for PDF/X, leaving the object they share as it is', () => {
-      const [stored, kept, lookup] = written(true);
+      const [stored, kept, lookup] = written({ pdfx: true });
       expect([stored, kept, lookup]).toStrictEqual(lowered);
       const read = [stored, kept].map(bytes => readTextString(bytes ?? new Uint8Array()));
       expect(read.map(({ text, languages }) => [text, languages])).toStrictEqual([
@@ -362,11 +372,11 @@ describe('gts pdfx output intent', () => {
     });
 
     it('are kept as stored with pdfx false', () => {
-      expect(written(false)).toStrictEqual([info, condition, condition]);
+      expect(written({ pdfx: false })).toStrictEqual([info, condition, condition]);
     });
 
     it.each(unlowerable)('leave a description holding %s as stored while the other is re-encoded', (_name, bytes) => {
-      expect(written(true, '2.0', undefined, bytes)).toStrictEqual([bytes, lowered[1], condition]);
+      expect(written({ pdfx: true, infoBytes: bytes })).toStrictEqual([bytes, lowered[1], condition]);
     });
 
     // Before PDF 2.0 the same bytes are PDFDocEncoding text that starts with ï»¿, and the catalog Version counts where it is later than the header (ISO 32000-1:2008, 7.7.2, Table 28).
@@ -375,7 +385,22 @@ describe('gts pdfx output intent', () => {
       ['a 1.7 header', '1.7', undefined, [info, condition, condition]],
       ['a 1.7 header and catalog Version 2.0', '1.7', '2.0', lowered],
     ])('are re-encoded for PDF/X only in a PDF 2.0 file, as for %s', (_name, header, version, expected) => {
-      expect(written(true, header, version)).toStrictEqual(expected);
+      expect(written({ pdfx: true, header, version })).toStrictEqual(expected);
+    });
+
+    // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an identifier stored as the bytes 239, 187, 191 and FOGRA39 reads ï»¿FOGRA39, another condition, whose descriptions the registered FOGRA39 ones replace.
+    it.each([
+      ['a 1.7 header', '1.7', undefined, false],
+      ['a 2.0 header', '2.0', undefined, true],
+      ['a 1.7 header and catalog Version 2.0', '1.7', '2.0', true],
+    ])('are kept for an identifier stored in UTF-8 only in a PDF 2.0 file, as for %s', (_name, header, version, kept) => {
+      const fogra39 = registeredPrintingConditions.find(entry => entry.identifier === 'FOGRA39');
+      const registered = ['FOGRA39', `${fogra39?.designation ?? ''} — ${fogra39?.media ?? ''}`];
+      const [stored, description, lookup] = written({ pdfx: false, header, version, identifier: utf8('FOGRA39') });
+      expect([[stored, description].map(bytes => readTextString(bytes ?? new Uint8Array()).text), lookup]).toStrictEqual([
+        kept ? ['日本 😀', 'Coated'] : registered,
+        condition,
+      ]);
     });
 
     // RegistryName is an indirect object nothing else uses, which the re-encoded string in the intent leaves unused.
