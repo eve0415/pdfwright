@@ -2349,8 +2349,13 @@ class Planner {
    * ISO 32000-1:2008, Table 112: a glyph looks its names up in its font's or its page's resources, never in a dictionary of its own.
    */
   renamable(id: string): boolean {
-    const [first] = this.relevant(id);
-    return first !== undefined && first.invocation.kind !== 'glyph' && this.takesResources(id);
+    const reaches = this.relevant(id);
+    const [first] = reaches;
+    if (first === undefined || first.invocation.kind === 'glyph') {
+      return false;
+    }
+    // Content that paints no form has no Do operator to rename, so its scopes are not compared for it.
+    return reaches.every(reach => reach.dos.length === 0) || this.takesResources(id);
   }
 
   /** Whether the reaches of stream `id` that decide its conversion look its names up in more than one resource dictionary, which a stream with Resources of its own never does. */
