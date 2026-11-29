@@ -481,11 +481,13 @@ interface EntryResolutions {
   readonly resolutions: number;
 }
 
-// The DeviceN space is object 100, which each `cs` operation that selects it reads again because a parsed-object cache of 1 byte keeps nothing, with 1,024 Colorants entries that each refer to the null object 200, which is resolved once for each entry read and, being small, costs little to parse again.
-const entryResolutions = (selections: number): EntryResolutions => {
-  const entries = Array.from({ length: 1024 }, (_, index) => `/C${String(index)} 200 0 R`).join('');
+// The DeviceN space is object 100, which each `cs` operation that selects it reads again because a parsed-object cache of 1 byte keeps nothing. Either its Colorants dictionary has 1,024 entries, or its one component is named 1,024 times and has one entry; each entry refers to the null object 200, which is resolved once for each time an entry is read and, being small, costs little to parse again.
+const entryResolutions = (selections: number, shape: 'entries' | 'components'): EntryResolutions => {
+  const count = Array.from({ length: 1024 }, (_, index) => index);
+  const names = shape === 'entries' ? '/C0' : count.map(() => '/C0').join('');
+  const entries = shape === 'entries' ? count.map(index => `/C${String(index)} 200 0 R`).join('') : '/C0 200 0 R';
   const objects: Array<TestObject> = [
-    { number: 100, body: `[/DeviceN[/C0]/DeviceCMYK ${TINT}<</Colorants<<${entries}>>>>]` },
+    { number: 100, body: `[/DeviceN[${names}]/DeviceCMYK ${TINT}<</Colorants<<${entries}>>>>]` },
     { number: 200, body: 'null' },
   ];
   const content = '/D cs 1 scn 0 0 1 1 re f '.repeat(selections);
@@ -508,9 +510,12 @@ const entryResolutions = (selections: number): EntryResolutions => {
 };
 
 describe('the Colorants entries a page reads', () => {
-  it('reads at most 65,536 Colorants entries for a page, and fails past that with ResourceLimitError', () => {
-    const few = entryResolutions(16);
-    const many = entryResolutions(128);
+  it.each([
+    ['many entries', 'entries'],
+    ['one entry for a component named many times', 'components'],
+  ] as const)('reads at most 65,536 Colorants entries for a page, and fails past that with ResourceLimitError: %s', (_, shape) => {
+    const few = entryResolutions(16, shape);
+    const many = entryResolutions(128, shape);
     expect([few.limited, few.resolutions > 16_384, many.limited, many.resolutions <= 65_536]).toStrictEqual([false, true, true, true]);
   });
 });
