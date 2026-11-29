@@ -133,7 +133,15 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   const rulerX = topLeft ? 8191.5 - width / 2 : Math.floor(8191.5 - width / 2);
   const rulerY = topLeft ? 8191.5 + height / 2 : Math.floor(8191.5 - height / 2);
   // The bounding boxes are taken from the numbers the artwork lines store, so a document read back from those lines writes the same boxes.
-  const art = nativeArtBounds(document.layers, topLeft ? -height : 0) ?? { minX: 0, minY: topLeft ? -height : 0, maxX: width, maxY: topLeft ? 0 : height };
+  // Without art the boxes are the artboard as the cropmarks store it, which a document read back has.
+  const storedWidth = Number(formatNativeNumber(width));
+  const storedHeight = Number(formatNativeNumber(height));
+  const art = nativeArtBounds(document.layers, topLeft ? -height : 0) ?? {
+    minX: 0,
+    minY: topLeft ? -storedHeight : 0,
+    maxX: storedWidth,
+    maxY: topLeft ? 0 : storedHeight,
+  };
   // Document Structuring Conventions 3.0, 5.1: %%BoundingBox "encloses all marks painted", so each high-resolution edge is rounded away from the art, and the integer box encloses the high-resolution box as written.
   const hiRes = { minX: edge(art.minX, 'down'), minY: edge(art.minY, 'down'), maxX: edge(art.maxX, 'up'), maxY: edge(art.maxY, 'up') };
   const [minX, minY, maxX, maxY] = integerBounds({ minX: Number(hiRes.minX), minY: Number(hiRes.minY), maxX: Number(hiRes.maxX), maxY: Number(hiRes.maxY) });
