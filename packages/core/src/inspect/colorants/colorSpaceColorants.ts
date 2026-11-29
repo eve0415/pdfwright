@@ -33,7 +33,7 @@ export interface SpaceColorant {
   readonly kind: ColorantKind;
   /** False for a colorant the Colorants dictionary of a DeviceN space's attributes lists without it being a component of the space; in an NChannel space, the entry for a colorant the space's own Process dictionary names is ignored. */
   readonly component: boolean;
-  /** The alternate of the Separation space that defines the colorant alone: the space itself, or its entry in the Colorants dictionary of a DeviceN space's attributes, whatever their Subtype, except an entry an NChannel space's own Process dictionary names, which is ignored. */
+  /** The alternate of the Separation space that defines the colorant alone: the space itself, or its entry in the Colorants dictionary of a DeviceN space's attributes, whatever their Subtype, except an entry an NChannel space's own Process dictionary names, which is ignored; undefined where there is no such space, and for an entry that is not a Separation space for the colorant it is the key of. */
   readonly alternate: AlternateSummary | undefined;
 }
 
@@ -180,7 +180,7 @@ class Reader {
   }
 
   // 8.6.6.4: "The special colorant name All shall refer collectively to all colorants available on an output device"; "The special colorant name None shall not produce any visible output".
-  separation(name: PdfObject | undefined, alternate: () => AlternateSummary, component: boolean): void {
+  separation(name: PdfObject | undefined, alternate: () => AlternateSummary | undefined, component: boolean): void {
     if (name?.kind !== 'name') {
       this.unreadable('the colorant of a Separation space is not a name');
       return;
@@ -257,11 +257,11 @@ class Reader {
         continue;
       }
       pending.delete(text);
-      this.separation({ kind: 'name', bytes: key }, () => this.colorantAlternate(colorants, key) ?? this.alternate(undefined, undefined), false);
+      this.separation({ kind: 'name', bytes: key }, () => this.colorantAlternate(colorants, key), false);
     }
   }
 
-  // Table 71, Colorants: each value is "an array defining a Separation colour space for that colorant".
+  // Table 71, Colorants: each value is "an array defining a Separation colour space for that colorant", and "The key shall match the colorant name given in that colour space"; any other value defines nothing and is reported.
   private colorantAlternate(colorants: PdfDictionaryEntries | undefined, name: Uint8Array): AlternateSummary | undefined {
     if (colorants === undefined) {
       return undefined;
@@ -272,10 +272,14 @@ class Reader {
       return alternates.get(text);
     }
     const separation = this.deref(colorants.get(name));
+    const [family, colorant, alternate, tint] = separation?.kind === 'array' ? separation.items : [];
+    const familyName = this.deref(family);
+    const colorantName = this.deref(colorant);
     let summary: AlternateSummary | undefined;
-    if (separation?.kind === 'array') {
-      const [alternate, tint] = separation.items.slice(2);
+    if (familyName?.kind === 'name' && latin1(familyName.bytes) === 'Separation' && colorantName?.kind === 'name' && latin1(colorantName.bytes) === text) {
       summary = this.alternate(alternate, tint);
+    } else if (separation !== undefined && separation.kind !== 'null') {
+      this.unreadable('an entry of the Colorants dictionary of a DeviceN space is not a Separation space for its colorant');
     }
     alternates.set(text, summary);
     return summary;
