@@ -423,6 +423,63 @@ describe('gts pdfx output intent', () => {
       const stored = entry?.kind === 'reference' ? document.get(entry) : entry;
       expect([stored?.kind === 'string' ? stored.bytes : undefined, document.get(reference)]).toStrictEqual(expected);
     });
+
+    // Table 365 types OutputConditionIdentifier, Info, OutputCondition and RegistryName as text strings, and an intent kept beside the GTS_PDFX one, as a GTS_PDFA1 intent with the same profile, goes into the PDF 1.6 file too.
+    describe('of another kept intent', () => {
+      const ascii = (text: string): Uint8Array => new TextEncoder().encode(text);
+      // The Info and OutputConditionIdentifier strings of each saved intent, in the order OutputIntents lists them.
+      const writtenIntents = (pdfx: boolean, header: string, direct: boolean): ReadonlyArray<ReadonlyArray<Uint8Array | undefined>> => {
+        const document = loadDocument(base(header).bytes);
+        const profileReference = document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data: profile });
+        const intent = (subtype: string, identifier: Uint8Array, text: Uint8Array) =>
+          pdfDictionary(
+            new PdfDictionaryEntries([
+              [nameKey('Type'), pdfName('OutputIntent')],
+              [nameKey('S'), pdfName(subtype)],
+              [nameKey('DestOutputProfile'), profileReference],
+              [nameKey('OutputConditionIdentifier'), pdfString(identifier)],
+              [nameKey('Info'), pdfString(text)],
+            ]),
+          );
+        const pdfxIntent = document.object(intent('GTS_PDFX', ascii('FOGRA39'), utf8('日本')));
+        const pdfaIntent = intent('GTS_PDFA1', utf8('Custom'), utf8('sRGB 😀'));
+        setCatalogEntry(document, 'OutputIntents', pdfArray([pdfxIntent, direct ? pdfaIntent : document.object(pdfaIntent)]));
+        writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
+        const saved = loadDocument(document.save().toBytes());
+        const intents = saved.catalog().get(nameKey('OutputIntents'));
+        return (intents?.kind === 'array' ? intents.items : []).map(item => {
+          const value = item.kind === 'reference' ? saved.get(item) : item;
+          return ['Info', 'OutputConditionIdentifier'].map(name => {
+            const entry = value.kind === 'dictionary' ? value.entries.get(nameKey(name)) : undefined;
+            return entry?.kind === 'string' ? entry.bytes : undefined;
+          });
+        });
+      };
+      const stored = [
+        [utf8('日本'), ascii('FOGRA39')],
+        [utf8('sRGB 😀'), utf8('Custom')],
+      ];
+
+      it.each([
+        ['indirect', false],
+        ['direct', true],
+      ])('has its text strings re-encoded for PDF/X when it is %s', (_name, direct) => {
+        expect(writtenIntents(true, '2.0', direct)).toStrictEqual([
+          [Uint8Array.of(0xfe, 0xff, 0x65, 0xe5, 0x67, 0x2c), ascii('FOGRA39')],
+          [
+            Uint8Array.of(0xfe, 0xff, 0x00, 0x73, 0x00, 0x52, 0x00, 0x47, 0x00, 0x42, 0x00, 0x20, 0xd8, 0x3d, 0xde, 0x00),
+            Uint8Array.of(0xfe, 0xff, 0x00, 0x43, 0x00, 0x75, 0x00, 0x73, 0x00, 0x74, 0x00, 0x6f, 0x00, 0x6d),
+          ],
+        ]);
+      });
+
+      it.each([
+        ['with pdfx false', false, '2.0'],
+        ['in a PDF 1.7 file', true, '1.7'],
+      ])('keeps its text strings as stored %s', (_name, pdfx, header) => {
+        expect(writtenIntents(pdfx, header, false)).toStrictEqual(stored);
+      });
+    });
   });
 
   // ISO 32000-1:2008, 14.3.3: every Info value but the dates and Trapped is a text string, so the ones a PDF 2.0 file stores in UTF-8 are re-encoded for PDF/X too, whichever of the intent and the metadata is written first.
