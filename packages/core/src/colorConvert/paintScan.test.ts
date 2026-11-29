@@ -509,6 +509,29 @@ describe('shading patterns', () => {
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
 
+  it.each([
+    { order: 'stroking text first', content: '1 Tr /Fm Do 0 Tr /Fm Do' },
+    { order: 'filling text first', content: '0 Tr /Fm Do 1 Tr /Fm Do' },
+  ])(
+    'refuses a shading that sh paints with one intent and a shading pattern of it with another where a form fills text with the pattern, painted with $order',
+    ({ content }) => {
+      // ISO 32000-1:2008, 9.3.6: text in rendering mode 1 strokes and fills nothing, so only the painting in mode 0 fills with the pattern.
+      const run = attempt(() =>
+        pdf(
+          [{ page: '/Resources<</XObject<</Fm 8 0 R>>/Shading<</Sh 7 0 R>>>>', content: `${content} /Perceptual ri /Sh sh` }],
+          [
+            { number: 7, body: SHADING },
+            { number: 8, body: streamBody(`${FORM}/Resources<</Pattern<</SP 9 0 R>>/Font<</F 10 0 R>>>>`, '/Pattern cs /SP scn BT /F 12 Tf (A) Tj ET') },
+            { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
+            { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+          ],
+        ),
+      );
+      expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+      expect(run.unchanged()).toBe(true);
+    },
+  );
+
   it('refuses a shading that sh paints with one intent and a shading pattern with another', () => {
     const run = attempt(() =>
       pdf(
