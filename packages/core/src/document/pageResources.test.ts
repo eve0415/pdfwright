@@ -8,7 +8,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { PdfDictionaryEntries, pdfArray, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
-import { buildPdf, latin1Text } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { cmyk } from './color.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -97,6 +97,29 @@ describe('page resources', () => {
       '<</CS1[/DeviceGray]>>',
       '<</CS1[/DeviceGray]/CS2[/Separation /Spot /DeviceCMYK 20 0 R]>>',
     ]);
+  });
+
+  // Content interpretation reads the dictionary of a stream given as Resources, so a category object it names is shared.
+  it.each([
+    { resources: 'a stream whose dictionary names it', body: streamBody('/ColorSpace 7 0 R', ''), shared: true },
+    { resources: 'a dictionary that names it', body: '<</ColorSpace 7 0 R>>', shared: true },
+    { resources: 'a stream whose dictionary names another object', body: streamBody('/ColorSpace 8 0 R', ''), shared: false },
+  ])('treats a category object as shared when the other page’s Resources is $resources', ({ body, shared }) => {
+    const document = load([
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 10 10]>>' },
+      { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<</ColorSpace 7 0 R>>>>' },
+      { number: 4, body: '<</Type/Page/Parent 2 0 R/Resources 9 0 R>>' },
+      { number: 7, body: '<</CS1[/DeviceGray]>>' },
+      { number: 8, body: '<</CS1[/DeviceRGB]>>' },
+      { number: 9, body },
+    ]);
+    document.page(0).addResource('ColorSpace', spot);
+    const changed = '<</CS1[/DeviceGray]/CS2[/Separation /Spot /DeviceCMYK 20 0 R]>>';
+    expect([object(document, 3), object(document, 7), shared ? object(document, 10) : document.get(pdfReference(10, 0))]).toStrictEqual(
+      shared
+        ? ['<</Type/Page/Parent 2 0 R/Resources<</ColorSpace 10 0 R>>>>', '<</CS1[/DeviceGray]>>', changed]
+        : ['<</Type/Page/Parent 2 0 R/Resources<</ColorSpace 7 0 R>>>>', changed, { kind: 'null' }],
+    );
   });
 
   it('adds a stream value as a new object', () => {
