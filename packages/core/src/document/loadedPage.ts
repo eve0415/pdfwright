@@ -129,9 +129,11 @@ type Inheritance = { readonly found: Found | undefined } | { readonly error: unk
 export interface InheritedCache {
   readonly pages: WeakMap<PageEntry, Map<string, Inheritance>>;
   readonly ancestors: WeakMap<TreeNode, Map<string, Inheritance>>;
+  /** What following a reference threw, by object number and generation, so that an object several pages name is parsed once even when it cannot be. */
+  readonly failed: Map<string, { readonly error: unknown }>;
 }
 
-export const createInheritedCache = (): InheritedCache => ({ pages: new WeakMap(), ancestors: new WeakMap() });
+export const createInheritedCache = (): InheritedCache => ({ pages: new WeakMap(), ancestors: new WeakMap(), failed: new Map() });
 
 const keyText = (key: Uint8Array): string => {
   let text = '';
@@ -161,6 +163,24 @@ const settle = (inheritance: Inheritance): Found | undefined => {
 const present = (resolver: ObjectResolver, value: PdfDirectObject | undefined): value is PdfDirectObject =>
   value !== undefined && resolver.deref(value)?.kind !== 'null';
 
+// As present, throwing again what following the same reference threw before rather than parsing its object again.
+const presentOnce = (resolver: ObjectResolver, value: PdfDirectObject | undefined, cache: InheritedCache | undefined): value is PdfDirectObject => {
+  if (cache === undefined || value?.kind !== 'reference') {
+    return present(resolver, value);
+  }
+  const key = `${String(value.objectNumber)} ${String(value.generation)}`;
+  const known = cache.failed.get(key);
+  if (known !== undefined) {
+    throw known.error;
+  }
+  try {
+    return present(resolver, value);
+  } catch (error: unknown) {
+    cache.failed.set(key, { error });
+    throw error;
+  }
+};
+
 // The nearest ancestor value of a page. Every node read is remembered with what it inherits, an error included, so that no page reads it again.
 const fromAncestors = (
   resolver: ObjectResolver,
@@ -179,7 +199,7 @@ const fromAncestors = (
     visited.push(node);
     try {
       const value = dictionaryOf(resolver, node.reference).get(key);
-      if (present(resolver, value)) {
+      if (presentOnce(resolver, value, cache)) {
         inheritance = { found: { value, from: node.reference } };
         break;
       }
@@ -210,7 +230,7 @@ export const inherited = (
   let inheritance: Inheritance;
   try {
     const own = dictionaryOf(resolver, entry.reference).get(key);
-    inheritance = present(resolver, own) ? { found: { value: own } } : fromAncestors(resolver, entry, key, { name, cache });
+    inheritance = presentOnce(resolver, own, cache) ? { found: { value: own } } : fromAncestors(resolver, entry, key, { name, cache });
   } catch (error: unknown) {
     inheritance = { error };
   }
