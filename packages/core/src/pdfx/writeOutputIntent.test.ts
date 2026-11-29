@@ -317,6 +317,27 @@ describe('gts pdfx output intent', () => {
     it('are kept as stored with pdfx false', () => {
       expect(written(false)).toStrictEqual([info, condition, condition]);
     });
+
+    // RegistryName is an indirect object nothing else uses, which the re-encoded string in the intent leaves unused.
+    it.each([
+      [true, [Uint8Array.of(0xfe, 0xff, 0x00, 0x75, 0x00, 0x72, 0x00, 0x6e), { kind: 'null' }]],
+      [false, [utf8('urn'), pdfString(utf8('urn'))]],
+    ])('removes a description object nothing else uses once it is re-encoded, with pdfx %s', (pdfx, expected) => {
+      const document = loadDocument(base('2.0').bytes);
+      writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
+      const intent = intentOf(document);
+      const reference = document.object(pdfString(utf8('urn')));
+      intent.set(name('RegistryName'), reference);
+      const intents = document.catalog().get(name('OutputIntents'));
+      if (intents?.kind !== 'array' || intents.items[0]?.kind !== 'reference') {
+        throw new Error('missing output intent');
+      }
+      document.set(intents.items[0], pdfDictionary(intent));
+      writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
+      const entry = intentOf(document).get(name('RegistryName'));
+      const stored = entry?.kind === 'reference' ? document.get(entry) : entry;
+      expect([stored?.kind === 'string' ? stored.bytes : undefined, document.get(reference)]).toStrictEqual(expected);
+    });
   });
 
   it('embeds unchanged profile bytes and lowers a 1.7 header', () => {
