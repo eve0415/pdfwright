@@ -16,9 +16,12 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { listColorants } from '../inspect/colorants/listColorants.ts';
+import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { pdfArray, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
@@ -28,22 +31,27 @@ import { convertTransparencyGroups } from './convertGroups.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
+import { scanPaint, WorkBudget } from './paintScan.ts';
+
+const pageWithResources = (resources: string, content: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<${resources}>>/Contents 4 0 R>>` },
+          { number: 4, body: streamBody('', content) },
+          ...objects,
+        ],
+      },
+    ]).bytes,
+  );
 
 const converted = (resources: string, content: string, objects: ReadonlyArray<TestObject>) => {
-  const { bytes } = buildPdf([
-    {
-      xref: 'classic',
-      trailer: '/Root 1 0 R',
-      objects: [
-        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<${resources}>>/Contents 4 0 R>>` },
-        { number: 4, body: streamBody('', content) },
-        ...objects,
-      ],
-    },
-  ]);
-  const document = loadDocument(bytes);
+  const document = pageWithResources(resources, content, objects);
   const report = convertToCmyk(document, {
     sourceRgbProfile: srgbBytes,
     outputProfile: fograBytes,
@@ -57,6 +65,38 @@ const convert = (resources: string, content: string, objects: ReadonlyArray<Test
   return { shadings: report.shadings.shadings, meshes: report.meshes.meshes, separations: report.spots.separations };
 };
 
+const convertRgbImage = (data: Uint8Array, entries: string) =>
+  converted('/XObject<</Im 5 0 R>>', '/Im Do', [
+    { number: 5, body: streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB${entries}`, latin1Text(data)) },
+  ]).report.images;
+
+describe('RGB image sample length', () => {
+  it.each([
+    { filter: 'unfiltered', encode: (bytes: Uint8Array) => bytes, entries: '', prefix: [] },
+    { filter: 'Flate', encode: deflateZlib, entries: '/Filter/FlateDecode', prefix: [] },
+    {
+      filter: 'Flate with PNG prediction',
+      encode: deflateZlib,
+      entries: '/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 3/Columns 2>>',
+      prefix: [0],
+    },
+  ])('accepts exactly one $filter row and refuses one excess byte', ({ encode, entries, prefix }) => {
+    const row = [...prefix, 0, 30, 90, 255, 128, 64];
+    expect(convertRgbImage(encode(Uint8Array.from(row)), entries)).toStrictEqual({ converted: 1, keptRgbImages: [] });
+    const convertOverlong = () => convertRgbImage(encode(Uint8Array.of(...row, 0)), entries);
+    expect(convertOverlong).toThrow(ValidationError);
+    expect(convertOverlong).toThrow(expect.objectContaining({ reason: 'color-space' }));
+  });
+
+  it('stops inflating at the first excess sample byte', () => {
+    // The stored block declares eight bytes but has only seven, so reading one more byte would report a truncated block.
+    const data = Uint8Array.of(0x78, 0x01, 0x01, 8, 0, 247, 255, 0, 30, 90, 255, 128, 64, 0);
+    const run = () => convertRgbImage(data, '/Filter/FlateDecode');
+    expect(run).toThrow(ValidationError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'color-space' }));
+  });
+});
+
 const axial = (functionObjects: ReadonlyArray<TestObject>) =>
   convert('/Shading<</Sh 5 0 R>>', '/Sh sh', [
     { number: 5, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function 6 0 R>>' },
@@ -68,6 +108,75 @@ const triangle = String.fromCodePoint(0, 0, 0, 0, 0, 100, 0, 128, 0, 0, 100, 255
 
 // A one-input exponential function from C0 to C1.
 const exponential = (c0: string, c1: string): string => `<</FunctionType 2/Domain[0 1]/C0[${c0}]/C1[${c1}]/N 1>>`;
+
+describe('resources in a shading pattern graphics state', () => {
+  const rgbTint = exponential('1 1 1', '1 0 0');
+  const shading = `/Shading<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function${exponential('0', '1')}>>`;
+  const type3 =
+    '/Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A 9 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]';
+  const colorSpaces = `/ColorSpace<</Tint[/Separation/Ink/DeviceRGB${rgbTint}]/Palette[/Indexed/DeviceRGB 0<ff8040>]>>`;
+  const objects = (type: string): ReadonlyArray<TestObject> => [
+    { number: 5, body: `<</PatternType ${type}${shading}/ExtGState<</Font[6 0 R 1]/SMask<</S/Luminosity/G 7 0 R>>>>>>` },
+    { number: 6, body: `<<${type3}/Resources<<${colorSpaces}>>>>` },
+    {
+      number: 7,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</ColorSpace<</MaskTint[/Separation/MaskInk/DeviceRGB${rgbTint}]>>/XObject<</Indexed 10 0 R/Spot 11 0 R>>>>`,
+        '0.3 g 0 0 10 10 re f',
+      ),
+    },
+    { number: 8, body: '2' },
+    { number: 9, body: streamBody('', '1 0 d0 1 0 0 rg 0 0 1 1 re f') },
+    { number: 10, body: streamBody('/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/Indexed/DeviceRGB 0<ff8040>]', '\0') },
+    { number: 11, body: streamBody(`/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/Separation/MaskInk/DeviceRGB${rgbTint}]`, '\0') },
+  ];
+  const resources = '/Pattern<</P 5 0 R>>';
+
+  it('lists a font and colorants reachable only through the pattern as resources', () => {
+    const document = pageWithResources(resources, '', objects('2'));
+    expect(listFonts(document).fonts.map(font => ({ reference: font.reference, pages: font.pages, shownOn: font.shownOn }))).toStrictEqual([
+      { reference: pdfReference(6, 0), pages: [0], shownOn: [] },
+    ]);
+    expect(
+      listColorants(document).flatMap(page => page.colorants.map(({ name, declared, painted, selected }) => ({ name, declared, painted, selected }))),
+    ).toStrictEqual(['Ink', 'MaskInk'].map(name => ({ name: pdfName(name).bytes, declared: ['resources'], painted: [], selected: [] })));
+  });
+
+  it.each(['2', '8 0 R'])('converts the glyph, its font resources and the images in the mask of shading pattern type %s', type => {
+    const { report } = converted(resources, '/Pattern cs /P scn 0 0 5 5 re f', objects(type));
+    expect({ glyphs: report.otherCarriers.glyphs, indexed: report.indexed.indexed, separations: report.spots.separations }).toStrictEqual({
+      glyphs: 1,
+      indexed: 2,
+      separations: 2,
+    });
+  });
+
+  it('does not follow a state entry on another pattern type', () => {
+    const { report } = converted(resources, '', objects('1'));
+    expect({ glyphs: report.otherCarriers.glyphs, indexed: report.indexed.indexed, separations: report.spots.separations }).toStrictEqual({
+      glyphs: 0,
+      indexed: 0,
+      separations: 0,
+    });
+  });
+
+  it('plans the glyph once when many pattern names share one graphics state', () => {
+    const options = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) };
+    const scan = (aliases: number, limit: number) => {
+      const names = Array.from({ length: aliases }, (_, index) => `/P${String(index)} ${String(20 + index)} 0 R`).join('');
+      const patterns = Array.from({ length: aliases }, (_, index) => ({ number: 20 + index, body: `<</PatternType 2${shading}/ExtGState 12 0 R>>` }));
+      const document = pageWithResources(`/Pattern<<${names}>>`, '', [...objects('2'), { number: 12, body: '<</Font[6 0 R 1]>>' }, ...patterns]);
+      return scanPaint(document, options, new WorkBudget(limit));
+    };
+    const { budget } = scan(1, Number.MAX_SAFE_INTEGER);
+    const plan = scan(32, budget.used);
+    expect(plan.carriers.map(carrier => carrier.reference)).toStrictEqual([pdfReference(9, 0)]);
+    expect(plan.budget.used).toBe(budget.used);
+    const pastLimit = () => scan(32, budget.used - 1);
+    expect(pastLimit).toThrow(ResourceLimitError);
+    expect(pastLimit).toThrow(expect.objectContaining({ code: 'resource-limit' }));
+  });
+});
 
 describe('function dictionaries with indirect entries', () => {
   it('converts an axial shading whose exponential function has indirect entries', () => {

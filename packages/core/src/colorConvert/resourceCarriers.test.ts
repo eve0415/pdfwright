@@ -812,6 +812,25 @@ describe('the step limit of the carrier walk', () => {
   });
 });
 
+describe('shading pattern graphics states in the carrier walk', () => {
+  it('lists the font once through aliases of two patterns sharing a state, at the step limit', () => {
+    const names = Array.from({ length: 32 }, (_, index) => `/P${String(index)} ${index % 2 === 0 ? '5' : '6'} 0 R`).join('');
+    const pattern =
+      '<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/N 1>>>>/ExtGState 7 0 R>>';
+    const document = carrierPdf(`/Resources<</Pattern<<${names}>>>>`, [
+      { number: 5, body: pattern },
+      { number: 6, body: pattern },
+      { number: 7, body: '<</Font[8 0 R 12]>>' },
+      { number: 8, body: `<<${TYPE3}/Resources<<>>>>` },
+    ]);
+    const walk = (limit: number) => walkPage(document, 0, carrierSeen(limit)).map(carrier => carrier.key);
+    expect(walk(33)).toStrictEqual(['8 0 R']);
+    const pastLimit = () => walk(32);
+    expect(pastLimit).toThrow(ResourceLimitError);
+    expect(pastLimit).toThrow(expect.objectContaining({ code: 'resource-limit' }));
+  });
+});
+
 const SHARERS = 100;
 const sharerForms = Array.from({ length: SHARERS }, (_, index) => `/F${String(index)} ${String(5 + index)} 0 R`).join('');
 

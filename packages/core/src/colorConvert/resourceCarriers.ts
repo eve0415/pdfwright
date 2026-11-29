@@ -8,6 +8,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 /** What holds a resource dictionary that a carrier is reached from: a page, or another carrier. */
 export type CarrierHolder = { readonly kind: 'page'; readonly index: number; readonly reference: PdfReference } | ResourceCarrier;
@@ -142,7 +143,7 @@ const carrierRole = (internals: DocumentInternals, object: PdfObject): 'form' | 
 
 // `depth` is how many carriers deep the entry sits below the page, counting itself.
 type PendingCarrier =
-  | { readonly kind: 'owner'; readonly value: PdfDirectObject | undefined; readonly appearance: boolean; readonly depth: number }
+  | { readonly kind: 'owner' | 'pattern'; readonly value: PdfDirectObject | undefined; readonly appearance: boolean; readonly depth: number }
   | { readonly kind: 'font'; readonly slot: FontSlot; readonly name: Uint8Array; readonly font: PdfObject; readonly depth: number };
 
 // An explicit stack instead of recursion, so nesting depth is bounded by maxNesting rather than the call stack. Entries are pushed in reverse and checked against `seen` when popped, which keeps the order a depth-first recursion would list; an indirect Font category is checked when its holder is walked.
@@ -160,18 +161,21 @@ class CarrierWalk {
     this.seen = seen;
   }
 
-  private owner(value: PdfDirectObject | undefined, appearance: boolean, queued: number): void {
-    if (value?.kind !== 'reference') {
+  private owner({ kind, value, appearance, depth: queued }: Extract<PendingCarrier, { kind: 'owner' | 'pattern' }>): void {
+    if (kind === 'pattern' ? !this.firstPattern(value, 'pattern') : value?.kind !== 'reference') {
       return;
     }
-    if (this.seen.objects.has(value.objectNumber)) {
+    if (value?.kind === 'reference' && this.seen.objects.has(value.objectNumber)) {
       if (appearance && !readsAsNull(this.internals, this.seen, value)) {
         this.seen.appearances.add(value.objectNumber);
       }
       return;
     }
     const object = this.internals.objects.deref(value);
-    if (object === undefined || object.kind === 'null') {
+    if (kind === 'pattern') {
+      this.patternFont(object, queued);
+    }
+    if (value?.kind !== 'reference' || object === undefined || object.kind === 'null') {
       return;
     }
     if (appearance) {
@@ -184,6 +188,31 @@ class CarrierWalk {
     this.seen.objects.add(value.objectNumber);
     const depth = Math.min(queued, this.depths.get(value.objectNumber) ?? queued);
     this.list({ kind: 'carrier', role, objects: new Set([object]), key: referenceKey(value), owner: { kind: 'object', reference: value } }, object, depth);
+  }
+
+  private firstPattern(value: PdfDirectObject | undefined, role: 'pattern' | 'pattern-state'): boolean {
+    if (value?.kind !== 'reference') {
+      return true;
+    }
+    const key = `${role} ${referenceKey(value)}`;
+    if (this.seen.expanded.has(key)) {
+      return false;
+    }
+    this.seen.expanded.add(key);
+    return true;
+  }
+
+  private patternFont(pattern: PdfObject | undefined, depth: number): void {
+    const read = (value: PdfDirectObject | undefined): PdfObject | undefined => this.internals.objects.deref(value);
+    const state = shadingPatternState(pattern, read);
+    if (state === undefined || !this.firstPattern(state, 'pattern-state')) {
+      return;
+    }
+    this.step();
+    const font = read(entriesOf(read(state))?.get(FONT));
+    if (font?.kind === 'array') {
+      this.queue({ kind: 'owner', value: font.items[0], appearance: false, depth });
+    }
   }
 
   private directFont(slot: FontSlot, name: Uint8Array, font: PdfObject, depth: number): void {
@@ -276,7 +305,7 @@ class CarrierWalk {
     for (const key of fresh ? [XOBJECT, PATTERN] : []) {
       const category = this.expand(resources.get(key), 'category') ? this.internals.objects.deref(resources.get(key)) : undefined;
       for (const [, value] of category?.kind === 'dictionary' ? category.entries.entries() : []) {
-        this.found(found, { kind: 'owner', value, appearance: false, depth });
+        this.found(found, { kind: key === PATTERN ? 'pattern' : 'owner', value, appearance: false, depth });
       }
     }
     const slot = this.fontSlot(resources.get(FONT), holder);
@@ -325,7 +354,7 @@ class CarrierWalk {
   }
 
   private queue(item: PendingCarrier): void {
-    if (item.kind === 'owner' && item.value?.kind === 'reference') {
+    if (item.kind !== 'font' && item.value?.kind === 'reference') {
       const known = this.depths.get(item.value.objectNumber);
       if (known === undefined || item.depth < known) {
         this.depths.set(item.value.objectNumber, item.depth);
@@ -351,7 +380,7 @@ class CarrierWalk {
       if (item.kind === 'font') {
         this.directFont(item.slot, item.name, item.font, item.depth);
       } else {
-        this.owner(item.value, item.appearance, item.depth);
+        this.owner(item);
       }
     }
   }

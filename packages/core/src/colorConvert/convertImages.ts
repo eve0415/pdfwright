@@ -430,9 +430,21 @@ class ImageChunkCursor {
   }
 }
 
+const flateImageChunks = function* (data: Uint8Array, expected: number): Generator<Uint8Array> {
+  try {
+    yield* inflateChunks(data, { maxOutputBytes: expected, copyInput: false });
+  } catch (error: unknown) {
+    // ISO 32000-1:2008, 8.9.3 and 7.4.4.4: the image dimensions and predictor determine the number of bytes in the rows.
+    if (error instanceof ResourceLimitError) {
+      invalid('decoded image length does not match its dimensions');
+    }
+    throw error;
+  }
+};
+
 const imageChunks = (image: PdfStream, filters: ReadonlyArray<string>, expected: number): Iterable<Uint8Array> | undefined => {
   if (filters.length === 1 && filters[0] === 'FlateDecode') {
-    return inflateChunks(image.data, { maxOutputBytes: expected, copyInput: false });
+    return flateImageChunks(image.data, expected);
   }
   if (filters.length === 0) {
     return [image.data];

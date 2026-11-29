@@ -148,8 +148,12 @@ const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'sepa
 };
 
 const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: PdfFunctionReader): StitchedCmykFunction => {
-  if (space.kind !== 'separation') {
-    return invalid('DeviceN stitching functions are unsupported');
+  if (space.kind === 'deviceN') {
+    // ISO 32000-1:2008, 7.10.4 and 8.6.6.5: a stitching function takes one input and a DeviceN tint transform takes one input per colorant.
+    if (space.names.length !== 1) {
+      return invalid('tint function Domain has the wrong dimensions');
+    }
+    throw new UnsupportedFeatureError('DeviceN stitching functions are unsupported', 'device-n-stitching');
   }
   return stitchCmykFunction(context.document, space.tint, child => sampleFunction(context, { ...space, tint: child }, read));
 };
@@ -162,7 +166,8 @@ const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separ
   } else if (tint.kind === 'stream') {
     ({ dictionary: entries } = tint);
   }
-  const type = entries?.get(pdfName('FunctionType').bytes);
+  const typeEntry = entries?.get(pdfName('FunctionType').bytes);
+  const type = space.kind === 'deviceN' ? internalsOf(context.document)?.objects.deref(typeEntry) : typeEntry;
   const read = functionReader(context.document);
   return type?.kind === 'integer' && type.value === 3 ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
 };

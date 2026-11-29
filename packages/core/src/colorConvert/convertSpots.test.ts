@@ -10,6 +10,8 @@ import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
@@ -81,6 +83,42 @@ const pageSpace = (document: LoadedDocument, name: string): ReadonlyArray<PdfDir
   }
   return value.items;
 };
+
+describe('DeviceN tint transforms', () => {
+  const tint = '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>';
+  const withTint = (family: string, functionType: string) =>
+    deviceNDocument(
+      `/ColorSpace<</CS2[${family}/DeviceRGB 6 0 R]>>`,
+      [
+        { number: 6, body: `<</FunctionType ${functionType}/Domain[0 1]/Functions[${tint}]/Bounds[]/Encode[0 1]>>` },
+        { number: 7, body: '3' },
+      ],
+      '',
+    );
+  const options = { sourceRgbProfile: source, outputProfile: destination };
+
+  it.each(['3', '7 0 R'])('refuses a one-colorant DeviceN stitching function of type %s as unsupported', functionType => {
+    const run = () => convertSpotSpaces(withTint('/DeviceN[/A]', functionType), options);
+    expect(run).toThrow(UnsupportedFeatureError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'device-n-stitching' }));
+  });
+
+  it('rejects a one-input stitching function for a two-colorant DeviceN as invalid', () => {
+    const document = withTint('/DeviceN[/A/B]', '3');
+    const run = () => convertSpotSpaces(document, options);
+    expect(run).toThrow(ValidationError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'color-space' }));
+  });
+
+  it('converts the same stitching function for a Separation', () => {
+    const document = withTint('/Separation/A', '3');
+    convertSpotSpaces(document, options);
+    const [family, name, alternate, stitching] = pageSpace(document, 'CS2');
+    expect([family, name, alternate]).toStrictEqual([pdfName('Separation'), pdfName('A'), pdfName('DeviceCMYK')]);
+    const evaluate = functionOf(document, stitching);
+    expect([close(evaluate([0]), cmykOf(1, 1, 1)), close(evaluate([1]), cmykOf(1, 0, 0))]).toStrictEqual([true, true]);
+  });
+});
 
 const colorantsOf = (document: LoadedDocument, items: ReadonlyArray<PdfDirectObject>): PdfObject | undefined => {
   const internals = internalsOf(document);
