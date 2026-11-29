@@ -207,6 +207,47 @@ describe('visible Illustrator page', () => {
     expect(loaded.page(0).boxes().ArtBox.rect).toStrictEqual([11, 10, 21, 20]);
   });
 
+  // Each row strokes a vertical line from (x, 10) to (x, 20), and the page writes x and the width at its precision before the stroke reaches half the width either side.
+  it.each([
+    {
+      // Written as x = 102 and width 1, the stroke reaches from x = 101.5 to the media box's edge at 102, and from y = 9.5 to 20.5.
+      case: 'rounds the ArtBox away from a stroke that ends between whole points',
+      fractionDigits: 0,
+      artboard: { width: 102, height: 100 },
+      x: 101.6,
+      width: 0.6,
+      art: { rect: [101, 9, 102, 21], explicit: true },
+    },
+    {
+      // The stroke's left edge 10.6 − 0.3 is exactly 10.3, which binary subtraction puts a little below it.
+      case: 'keeps an ArtBox edge that the written numbers reach exactly',
+      fractionDigits: 1,
+      artboard: { width: 100, height: 100 },
+      x: 10.6,
+      width: 0.6,
+      art: { rect: [10.3, 9.7, 10.9, 20.3], explicit: true },
+    },
+    {
+      // The media box is written 100.4 wide, and the stroke from x = 100.45 to 100.55 lies beyond it.
+      case: 'leaves out the ArtBox of a stroke beyond the media box as the page writes it',
+      fractionDigits: 1,
+      artboard: { width: 100.44, height: 100 },
+      x: 100.5,
+      width: 0.1,
+      art: { rect: [0, 0, 100.4, 100], explicit: false },
+    },
+  ])('$case', ({ fractionDigits, artboard, x, width, art }) => {
+    const line: Item = {
+      kind: 'path',
+      geometry: { subpaths: [{ start: [x, 10], segments: [{ kind: 'line', to: [x, 20] }] }] },
+      stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width },
+    };
+    const { rect, explicit } = renderAt(model([{ name: 'Art', items: [line] }], artboard), fractionDigits)
+      .page(0)
+      .boxes().ArtBox;
+    expect({ rect, explicit }).toStrictEqual(art);
+  });
+
   it('draws every subpath of a compound path and clip into one path painted by its fill rule', () => {
     const hole: Subpath = { start: [20, 15], segments: [{ kind: 'quadratic', control: [26, 27], to: [32, 15] }] };
     const pieces: PathGeometry = { subpaths: [outline, hole] };
