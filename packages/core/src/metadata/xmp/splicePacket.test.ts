@@ -39,6 +39,8 @@ const properties = (bytes: Uint8Array | undefined): ReadonlyArray<readonly [stri
   return read.ok ? read.packet.properties.map(property => [`${property.namespace}${property.localName}`, property.value] as const) : [];
 };
 
+const titleOf = (items: string): string => `<dc:title><rdf:Alt>${items}</rdf:Alt></dc:title>`;
+
 const escaped = (value: string): string => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 const unmanagedOf = (bytes: Uint8Array | undefined): ReadonlyArray<readonly [string, unknown]> =>
@@ -199,6 +201,12 @@ describe('splicing managed properties into an existing packet', () => {
     const PDF = 'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"';
     const start = `<rdf:RDF xmlns:rdf="${RDF}">`;
     const spliced = (body: string): string => new TextDecoder().decode(splice(`${start}${body}</rdf:RDF>`)?.bytes);
+    const DC = 'xmlns:dc="http://purl.org/dc/elements/1.1/"';
+    // The packet of `body` spliced with Title kept, and movable when `movable` names it.
+    const keptTitle = (body: string, movable: ReadonlySet<'Title'>): string => {
+      const read = readXmp(encode(`${start}${body}</rdf:RDF>`));
+      return read.ok ? new TextDecoder().decode(splicePacket(read.packet, { ...VALUES, title: undefined }, { kept: new Set(['Title']), movable }).bytes) : '';
+    };
     const description = managedDescription(VALUES, { about: '', resetLanguage: false });
 
     it.each([
@@ -247,14 +255,8 @@ describe('splicing managed properties into an existing packet', () => {
 
     // A kept property of a movable key is written into the new description only in the one form that description writes, here a single x-default item.
     describe('holding a kept property', () => {
-      const DC = 'xmlns:dc="http://purl.org/dc/elements/1.1/"';
-      const keptTitle = (body: string, movable: ReadonlySet<'Title'>): string => {
-        const read = readXmp(encode(`${start}${body}</rdf:RDF>`));
-        return read.ok ? new TextDecoder().decode(splicePacket(read.packet, { ...VALUES, title: undefined }, { kept: new Set(['Title']), movable }).bytes) : '';
-      };
-      const title = (items: string): string => `<dc:title><rdf:Alt>${items}</rdf:Alt></dc:title>`;
-      const single = title('<rdf:li xml:lang="x-default">Kept</rdf:li>');
-      const two = title('<rdf:li xml:lang="x-default">Kept</rdf:li><rdf:li xml:lang="de">Behalten</rdf:li>');
+      const single = titleOf('<rdf:li xml:lang="x-default">Kept</rdf:li>');
+      const two = titleOf('<rdf:li xml:lang="x-default">Kept</rdf:li><rdf:li xml:lang="de">Behalten</rdf:li>');
 
       it('moves it into the new description when the key is movable', () => {
         const body = `<rdf:Description rdf:about="" ${DC} ${PDF}>${single}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
@@ -266,7 +268,7 @@ describe('splicing managed properties into an existing packet', () => {
       it.each([
         ['a key that is not movable', single, new Set<'Title'>()],
         ['a value with a second language', two, new Set<'Title'>(['Title'])],
-        ['a single item in another language', title('<rdf:li xml:lang="de">Behalten</rdf:li>'), new Set<'Title'>(['Title'])],
+        ['a single item in another language', titleOf('<rdf:li xml:lang="de">Behalten</rdf:li>'), new Set<'Title'>(['Title'])],
       ])('leaves it in place for %s', (_name, value, movable) => {
         const body = `<rdf:Description rdf:about="" ${DC} ${PDF}>${value}<pdf:Producer>a</pdf:Producer></rdf:Description>`;
         expect(keptTitle(body, movable)).toBe(

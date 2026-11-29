@@ -111,6 +111,36 @@ const utf8 = (...parts: ReadonlyArray<string | number>): Uint8Array =>
 // Two files compared as a length and a flag, since a diff of two files holding a profile takes minutes to print.
 const same = (left: Uint8Array, right: Uint8Array): readonly [number, boolean] => [left.length, left.every((byte, index) => byte === right[index])];
 
+const nameKey = (text: string): Uint8Array => pdfName(text).bytes;
+
+const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+// The Title, Custom and CreationDate strings of the saved file's Info dictionary.
+const savedInfo = (document: LoadedDocument): ReadonlyArray<Uint8Array | undefined> => {
+  const saved = loadDocument(document.save().toBytes());
+  const reference = saved.structure.trailer.get(pdfName('Info').bytes);
+  const info = reference?.kind === 'reference' ? saved.get(reference) : reference;
+  return ['Title', 'Custom', 'CreationDate'].map(key => {
+    const value = info?.kind === 'dictionary' ? info.entries.get(pdfName(key).bytes) : undefined;
+    const resolved = value?.kind === 'reference' ? saved.get(value) : value;
+    return resolved?.kind === 'string' ? resolved.bytes : undefined;
+  });
+};
+
+const writeIntent =
+  (pdfx: boolean) =>
+  (document: LoadedDocument): void => {
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
+  };
+
+const writeMetadata = (document: LoadedDocument): void => {
+  writePdfX4Metadata(document, {
+    metadataDate: pdfDate({ year: 2024, month: 3, day: 1, hour: 12, minute: 0, second: 0, offset: { sign: '+', hours: 9, minutes: 0 } }),
+    trapped: 'False',
+    documentId: 'uuid:00000000-0000-0000-0000-000000000001',
+  });
+};
+
 const versionLowered = (document: LoadedDocument): boolean => document.save().warnings.some(warning => warning.code === 'version-lowered');
 
 const compressedIntent = (maxDecodedBytes: number) => {
@@ -265,7 +295,6 @@ describe('gts pdfx output intent', () => {
     // Info opens with a language escape, U+001B "ja" U+001B, and OutputCondition is an indirect object that is also the lookup of an Indexed colour space: three RGB colours whose first bytes happen to be the ones that mark UTF-8.
     const info = utf8(0x1b, 'ja', 0x1b, '日本 😀');
     const condition = utf8('Coated');
-    const name = (text: string): Uint8Array => pdfName(text).bytes;
     const written = (pdfx: boolean, header = '2.0', version?: string): readonly [Uint8Array | undefined, Uint8Array | undefined, Uint8Array | undefined] => {
       const document = loadDocument(base(header).bytes);
       if (version !== undefined) {
@@ -279,12 +308,12 @@ describe('gts pdfx output intent', () => {
         document,
         0,
         'Resources',
-        pdfDictionary(new PdfDictionaryEntries([[name('ColorSpace'), pdfDictionary(new PdfDictionaryEntries([[name('CS0'), indexed]]))]])),
+        pdfDictionary(new PdfDictionaryEntries([[nameKey('ColorSpace'), pdfDictionary(new PdfDictionaryEntries([[nameKey('CS0'), indexed]]))]])),
       );
-      intent.set(name('OutputConditionIdentifier'), pdfString(utf8('FOGRA39')));
-      intent.set(name('Info'), pdfString(info));
-      intent.set(name('OutputCondition'), reference);
-      const intents = document.catalog().get(name('OutputIntents'));
+      intent.set(nameKey('OutputConditionIdentifier'), pdfString(utf8('FOGRA39')));
+      intent.set(nameKey('Info'), pdfString(info));
+      intent.set(nameKey('OutputCondition'), reference);
+      const intents = document.catalog().get(nameKey('OutputIntents'));
       if (intents?.kind !== 'array' || intents.items[0]?.kind !== 'reference') {
         throw new Error('missing output intent');
       }
@@ -295,12 +324,12 @@ describe('gts pdfx output intent', () => {
         const resolved = value?.kind === 'reference' ? saved.get(value) : value;
         return resolved?.kind === 'string' ? resolved.bytes : undefined;
       };
-      const spaces = saved.page(0).resources().get(name('ColorSpace'));
-      const space = spaces?.kind === 'dictionary' ? spaces.entries.get(name('CS0')) : undefined;
+      const spaces = saved.page(0).resources().get(nameKey('ColorSpace'));
+      const space = spaces?.kind === 'dictionary' ? spaces.entries.get(nameKey('CS0')) : undefined;
       const savedIntent = intentOf(saved);
       return [
-        bytesOf(savedIntent.get(name('Info'))),
-        bytesOf(savedIntent.get(name('OutputCondition'))),
+        bytesOf(savedIntent.get(nameKey('Info'))),
+        bytesOf(savedIntent.get(nameKey('OutputCondition'))),
         bytesOf(space?.kind === 'array' ? space.items[3] : undefined),
       ];
     };
@@ -343,14 +372,14 @@ describe('gts pdfx output intent', () => {
       writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
       const intent = intentOf(document);
       const reference = document.object(pdfString(utf8('urn')));
-      intent.set(name('RegistryName'), reference);
-      const intents = document.catalog().get(name('OutputIntents'));
+      intent.set(nameKey('RegistryName'), reference);
+      const intents = document.catalog().get(nameKey('OutputIntents'));
       if (intents?.kind !== 'array' || intents.items[0]?.kind !== 'reference') {
         throw new Error('missing output intent');
       }
       document.set(intents.items[0], pdfDictionary(intent));
       writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
-      const entry = intentOf(document).get(name('RegistryName'));
+      const entry = intentOf(document).get(nameKey('RegistryName'));
       const stored = entry?.kind === 'reference' ? document.get(entry) : entry;
       expect([stored?.kind === 'string' ? stored.bytes : undefined, document.get(reference)]).toStrictEqual(expected);
     });
@@ -358,7 +387,6 @@ describe('gts pdfx output intent', () => {
 
   // ISO 32000-1:2008, 14.3.3: every Info value but the dates and Trapped is a text string, so the ones a PDF 2.0 file stores in UTF-8 are re-encoded for PDF/X too, whichever of the intent and the metadata is written first.
   describe('Info text stored in UTF-8', () => {
-    const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
     const title = utf8('Proof');
     // Custom is an indirect string, which Table 317 does not name.
     const custom = utf8('日本');
@@ -384,28 +412,6 @@ describe('gts pdfx output intent', () => {
           { header: `%PDF-${header}` },
         ).bytes,
       );
-    const savedInfo = (document: LoadedDocument): ReadonlyArray<Uint8Array | undefined> => {
-      const saved = loadDocument(document.save().toBytes());
-      const reference = saved.structure.trailer.get(pdfName('Info').bytes);
-      const info = reference?.kind === 'reference' ? saved.get(reference) : reference;
-      return ['Title', 'Custom', 'CreationDate'].map(key => {
-        const value = info?.kind === 'dictionary' ? info.entries.get(pdfName(key).bytes) : undefined;
-        const resolved = value?.kind === 'reference' ? saved.get(value) : value;
-        return resolved?.kind === 'string' ? resolved.bytes : undefined;
-      });
-    };
-    const intent =
-      (pdfx: boolean) =>
-      (document: LoadedDocument): void => {
-        writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
-      };
-    const metadata = (document: LoadedDocument): void => {
-      writePdfX4Metadata(document, {
-        metadataDate: pdfDate({ year: 2024, month: 3, day: 1, hour: 12, minute: 0, second: 0, offset: { sign: '+', hours: 9, minutes: 0 } }),
-        trapped: 'False',
-        documentId: 'uuid:00000000-0000-0000-0000-000000000001',
-      });
-    };
     const lowered = [
       Uint8Array.of(0xfe, 0xff, 0x00, 0x50, 0x00, 0x72, 0x00, 0x6f, 0x00, 0x6f, 0x00, 0x66),
       Uint8Array.of(0xfe, 0xff, 0x65, 0xe5, 0x67, 0x2c),
@@ -414,12 +420,12 @@ describe('gts pdfx output intent', () => {
     const stored = [title, custom, date];
 
     it.each([
-      ['the intent alone', '2.0', false, [intent(true)], lowered],
-      ['the intent, then the metadata', '2.0', false, [intent(true), metadata], lowered],
-      ['the metadata, then the intent', '2.0', false, [metadata, intent(true)], lowered],
-      ['the intent with pdfx false', '2.0', false, [intent(false)], stored],
-      ['the intent in a PDF 1.7 file', '1.7', false, [intent(true)], stored],
-      ['the intent with a direct Info dictionary', '2.0', true, [intent(true)], lowered],
+      ['the intent alone', '2.0', false, [writeIntent(true)], lowered],
+      ['the intent, then the metadata', '2.0', false, [writeIntent(true), writeMetadata], lowered],
+      ['the metadata, then the intent', '2.0', false, [writeMetadata, writeIntent(true)], lowered],
+      ['the intent with pdfx false', '2.0', false, [writeIntent(false)], stored],
+      ['the intent in a PDF 1.7 file', '1.7', false, [writeIntent(true)], stored],
+      ['the intent with a direct Info dictionary', '2.0', true, [writeIntent(true)], lowered],
     ])('are written for %s', (_name, header, direct, steps, expected) => {
       const document = withInfo(header, direct);
       for (const step of steps) {
