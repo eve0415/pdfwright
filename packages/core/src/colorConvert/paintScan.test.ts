@@ -696,6 +696,21 @@ const imageSamples = (document: LoadedDocument): ReadonlyArray<number> => {
   return [...data];
 };
 
+/** A page whose indirect resources name form 8 and image 30 and which paints the form under two intents, so that the form pass gives the page a copy of the form and new resources in place of those that name the image. */
+const replacedResourcesImagePdf = (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources 9 0 R', content: '/Fm Do /Perceptual ri /Fm Do /Im Do' }],
+    [
+      { number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+      { number: 9, body: '<</XObject 10 0 R>>' },
+      { number: 10, body: '<</Fm 8 0 R/Im 30 0 R>>' },
+      {
+        number: 30,
+        body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode', 'ff0000 00ff80>'),
+      },
+    ],
+  );
+
 describe('content that only a carrier paints', () => {
   // ISO 32000-1:2008, 8.6.5.8: an image without an Intent entry is painted with the intent in force where Do paints it.
   it('converts an image that only an appearance paints after an ri operator with that intent', () => {
@@ -705,21 +720,7 @@ describe('content that only a carrier paints', () => {
   });
 
   it('converts an image that the page paints after an ri operator with that intent when the form pass replaces the resources that name it', () => {
-    // The page paints form 8 under two intents, so the form pass gives the page a copy of the form and new resources in place of the indirect ones that name the image.
-    const build = (): LoadedDocument =>
-      pdf(
-        [{ page: '/Resources 9 0 R', content: '/Fm Do /Perceptual ri /Fm Do /Im Do' }],
-        [
-          { number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) },
-          { number: 9, body: '<</XObject 10 0 R>>' },
-          { number: 10, body: '<</Fm 8 0 R/Im 30 0 R>>' },
-          {
-            number: 30,
-            body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode', 'ff0000 00ff80>'),
-          },
-        ],
-      );
-    const outcome = byIntent(build, imageSamples, 'perceptual', 'relativeColorimetric');
+    const outcome = byIntent(replacedResourcesImagePdf, imageSamples, 'perceptual', 'relativeColorimetric');
     expect(outcome.document).toStrictEqual(outcome.intent);
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
