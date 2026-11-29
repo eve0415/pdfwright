@@ -269,17 +269,9 @@ const readUtf8 = (bytes: Uint8Array): TextString => {
   return { text: text.text(), encoding: 'utf8', languages, replaced };
 };
 
-/**
- * Decodes a text string (ISO 32000-1:2008, 7.9.2.2, with UTF-8 from ISO 32000-2:2020, Table 35 and 7.9.2.2): UTF-16BE after the bytes 254 and 255, UTF-8 after the bytes 239, 187 and 191, each with language escapes removed, and PDFDocEncoding through Annex D otherwise.
- * UTF-8 is read whatever version the file declares: ISO 32000-2:2020, 7.9.2.2.1, NOTE 4 says the marker "precludes beginning a string using PDFDocEncoding" with the characters it would spell there, ï»¿.
- */
-export const readTextString = (bytes: Uint8Array): TextString => {
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
-    return readUtf16(bytes);
-  }
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-    return readUtf8(bytes);
-  }
+const utf8Marked = (bytes: Uint8Array): boolean => bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+
+const readPdfDoc = (bytes: Uint8Array): TextString => {
   const text = new TextBuilder();
   let replaced = 0;
   for (const byte of bytes) {
@@ -291,6 +283,23 @@ export const readTextString = (bytes: Uint8Array): TextString => {
   }
   return { text: text.text(), encoding: 'pdfdoc', languages: [], replaced };
 };
+
+/**
+ * Decodes a text string (ISO 32000-1:2008, 7.9.2.2, with UTF-8 from ISO 32000-2:2020, Table 35 and 7.9.2.2): UTF-16BE after the bytes 254 and 255, UTF-8 after the bytes 239, 187 and 191, each with language escapes removed, and PDFDocEncoding through Annex D otherwise.
+ * UTF-8 is read whatever version the file declares: ISO 32000-2:2020, 7.9.2.2.1, NOTE 4 says the marker "precludes beginning a string using PDFDocEncoding" with the characters it would spell there, ï»¿.
+ */
+export const readTextString = (bytes: Uint8Array): TextString => {
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return readUtf16(bytes);
+  }
+  if (utf8Marked(bytes)) {
+    return readUtf8(bytes);
+  }
+  return readPdfDoc(bytes);
+};
+
+/** Decodes a text string as a file of a version before PDF 2.0 holds it, where ISO 32000-1:2008, 7.9.2.2 has "either PDFDocEncoding or the UTF-16BE Unicode character encoding scheme", so a string that starts with the bytes 239, 187 and 191 is PDFDocEncoding text that starts with ï»¿. */
+export const readTextStringBeforePdf20 = (bytes: Uint8Array): TextString => (utf8Marked(bytes) ? readPdfDoc(bytes) : readTextString(bytes));
 
 /**
  * Re-encodes a UTF-8 text string as UTF-16BE, its language escapes included, for a file of a version before PDF 2.0, where a text string is "encoded in either PDFDocEncoding or the UTF-16BE Unicode character encoding scheme" (ISO 32000-1:2008, 7.9.2.2); any other string is returned as it is.

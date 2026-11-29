@@ -14,7 +14,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { pdfTextString, readTextString, textStringBeforePdf20 } from '../metadata/documentInfo.ts';
+import { pdfTextString, readTextString, readTextStringBeforePdf20, textStringBeforePdf20 } from '../metadata/documentInfo.ts';
 import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 
@@ -63,6 +63,7 @@ interface ReadExistingInput {
   readonly catalog: PdfDictionaryEntries;
   readonly destination: IccProfile;
   readonly replacement: boolean;
+  readonly pdf20: boolean;
 }
 
 // A profile whose object cannot be read, or that cannot be decoded within the limits or parsed, differs from the destination, so under `replace` it is removed rather than read.
@@ -129,7 +130,7 @@ const unparsedBehind = (internals: DocumentInternals, intents: ReadonlyArray<Exi
   return unparsed;
 };
 
-const readExisting = ({ internals, catalog, destination, replacement }: ReadExistingInput): Array<ExistingIntent> => {
+const readExisting = ({ internals, catalog, destination, replacement, pdf20 }: ReadExistingInput): Array<ExistingIntent> => {
   const { objects } = internals;
   const intents = objects.deref(catalog.get(key('OutputIntents')));
   if (intents !== undefined && intents.kind !== 'array') {
@@ -151,7 +152,7 @@ const readExisting = ({ internals, catalog, destination, replacement }: ReadExis
     const subtype = subtypeOf(internals, value.entries.get(key('S')), !matches);
     // Only a kept intent's identifier is compared with the new one, so the identifier of an intent about to be removed is not read.
     const identifierValue = matches ? objects.deref(value.entries.get(key('OutputConditionIdentifier'))) : undefined;
-    const identifier = identifierValue?.kind === 'string' ? readTextString(identifierValue.bytes).text : undefined;
+    const identifier = identifierValue?.kind === 'string' ? (pdf20 ? readTextString : readTextStringBeforePdf20)(identifierValue.bytes).text : undefined;
     existing.push({ reference, entries: value.entries, identifier, profile, matches, subtype });
   }
   return existing;
@@ -163,6 +164,8 @@ interface Prepared {
   readonly catalog: PdfDictionaryEntries;
   readonly condition: PrintingCondition | undefined;
   readonly existing: ReadonlyArray<ExistingIntent>;
+  /** Whether the input is a PDF 2.0 file, whose text strings may be UTF-8. */
+  readonly pdf20: boolean;
 }
 
 const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepared => {
@@ -195,8 +198,11 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   if (options.pdfx !== false && catalog.entries.has(key('Extensions'))) {
     throw new ValidationError('PDF extensions prevent PDF/X-4 version lowering', 'pdf-extensions');
   }
-  const existing = readExisting({ internals, catalog: catalog.entries, destination, replacement: options.existing === 'replace' });
-  return { internals, root, catalog: catalog.entries, condition, existing };
+  // ISO 32000-1:2008, 7.7.2, Table 28: the catalog Version is the document's version when it is later than the header's, and 7.9.2.2 has no UTF-8, so the text of a file before PDF 2.0 is read without it.
+  const catalogVersion = nameOf(catalog.entries.get(key('Version')));
+  const pdf20 = Math.max(versionNumber(internals.structure.headerVersion), catalogVersion === undefined ? 0 : versionNumber(catalogVersion)) >= 20;
+  const existing = readExisting({ internals, catalog: catalog.entries, destination, replacement: options.existing === 'replace', pdf20 });
+  return { internals, root, catalog: catalog.entries, condition, existing, pdf20 };
 };
 
 interface NewEntriesInput {
@@ -302,17 +308,16 @@ interface PlaceInput {
 }
 
 const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): boolean => {
-  const { catalog, root, existing, internals, condition } = prepared;
+  const { catalog, root, existing, internals, condition, pdf20 } = prepared;
   const unparsed = unparsedBehind(
     internals,
     existing.filter(intent => !intent.matches),
   );
   const entries = newEntries({ options, condition, sameGts, profile });
-  // ISO 32000-1:2008, 7.7.2, Table 28: the catalog Version is the document's version when it is later than the header's, and the text is re-encoded only from a PDF 2.0 file, since 7.9.2.2 has no UTF-8 and a file before PDF 2.0 is left with the bytes it already holds.
+  // The text is re-encoded only from a PDF 2.0 file: a file before PDF 2.0 is left with the bytes it already holds.
   const catalogVersion = nameOf(catalog.get(key('Version')));
-  const inputVersion = Math.max(versionNumber(internals.structure.headerVersion), catalogVersion === undefined ? 0 : versionNumber(catalogVersion));
   const replacedText =
-    options.pdfx === false || inputVersion < 20 ? [] : [...lowerText(internals, entries, describing.map(key)).replaced, ...lowerInfoText(document, internals)];
+    options.pdfx === false || !pdf20 ? [] : [...lowerText(internals, entries, describing.map(key)).replaced, ...lowerInfoText(document, internals)];
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
   if (intentReference !== undefined) {
