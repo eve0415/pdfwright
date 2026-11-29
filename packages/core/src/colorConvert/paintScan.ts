@@ -300,7 +300,7 @@ interface Reach {
   readonly interpretation: Interpretation;
   /** The forms the content's Do operators paint, from its first visit. */
   readonly dos: Array<{ readonly use: FormUse; readonly child: Reach }>;
-  /** The forms and patterns without Resources of their own that its content paints, which look their names up in its scope, from its first visit. */
+  /** The tiling patterns without Resources of their own that its content paints, and in content that nothing paints the forms without them, which look their names up in its scope and so in Resources written for it, from its first visit. */
   readonly inheriting: Array<Reach>;
   /** The coloured tiling patterns its content paints with, by the name, in hexadecimal, that selects each, from its first visit. */
   readonly patterns: Array<{ readonly name: string; readonly child: Reach }>;
@@ -617,6 +617,9 @@ const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, spaceI
     mode3,
   ].join('|');
 };
+
+// ISO 32000-1:2008, 7.8.3: the resources of a form without Resources "shall be inherited from the resource dictionary of the page on which they are used", whatever Resources the content that paints it has or is given, while a carrier that nothing paints keeps the conversion it had before painted content was followed, in which such a form looks its names up in the resources of the content that paints it.
+const looksUpInPage = (invocation: Invocation): boolean => invocation.kind === 'form' && !invocation.ownResources && !invocation.fallback;
 
 // A glyph procedure is read as a glyph, which only d0 content paints, and converted with fixed overprint state names, while the same stream painted as a form or pattern is read as content of its own, so the two are kept apart.
 const factsKey = (invocation: Invocation): string => `${invocation.id}\u0001${invocation.kind === 'glyph' ? 'glyph' : 'content'}`;
@@ -1128,8 +1131,8 @@ class PaintScan {
   }
 
   /**
-   * A small integer that two reaches of one stream share only when its reads take the same values in their scopes and every name its content looks up there names an equal value, as `entryValue` compares them, and so does every name that the forms and patterns without Resources of their own that it paints look up, as they look them up in the same scope; Resources that the form pass writes for one of them from its scope then serve the other.
-   * Computing it for a reach of a stream after the first costs a step for each lookup and each such form or pattern.
+   * A small integer that two reaches of one stream share only when its reads take the same values in their scopes and every name its content looks up there names an equal value, as `entryValue` compares them, and so does every name that the tiling patterns without Resources of their own that it paints look up, and in content that nothing paints the forms without them, as they look them up in the same scope; Resources that the form pass writes for one of them from its scope then serve the other.
+   * Computing it for a reach of a stream after the first costs a step for each lookup and each such pattern or form.
    */
   footprint(reach: Reach): number {
     const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach, expanded: false }];
@@ -1967,12 +1970,12 @@ class PaintScan {
       if (frame.first && child.edge === 'pattern' && child.name !== undefined) {
         frame.reach.patterns.push({ name: hex(child.name), child: reach });
       }
-      // A tiling pattern without Resources, which this scan accepts although ISO 32000-1:2008, Table 75 requires them, looks its names up in the scope of the content that paints it, and so does a form without them where that scope is the page's (7.8.3).
+      // A tiling pattern without Resources, which this scan accepts although ISO 32000-1:2008, Table 75 requires them, looks its names up in the scope of the content that paints it, and so in Resources written for that content, and so does a form without them in content that nothing paints; one that content paints looks them up in the page's resources whatever Resources the content that paints it is given (7.8.3).
       if (
         frame.first &&
         !child.invocation.ownResources &&
         child.invocation.scope.uid === frame.invocation.scope.uid &&
-        (child.edge === 'do' || child.edge === 'pattern')
+        (child.edge === 'pattern' || (child.edge === 'do' && !looksUpInPage(child.invocation)))
       ) {
         frame.reach.inheriting.push(reach);
       }
@@ -2863,12 +2866,16 @@ class Planner {
 
   /**
    * A small integer that two reaches share when everything their content paints is written alike: the output of their interpretation, the conversion of each form their Do operators paint, by its key, and what each coloured tiling pattern they paint with, by the name that selects it, writes, down to what those paint in turn.
+   * A form without Resources of its own stands for its key alone, as it looks its names up in the page's resources whatever Resources the content that paints it is given, and a form that one of them needs a copy of makes it take Resources and a copy of its own, which its key shows.
    * A reach whose content paints content that paints it again stands for its place in the scan where that content meets it, which only it shares.
    */
   private deep(root: Reach): number {
     const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach: root, expanded: false }];
     const active = new Set<Reach>();
-    const children = (reach: Reach): Array<Reach> => [...reach.dos.map(({ child }) => child), ...reach.patterns.map(({ child }) => child)];
+    const children = (reach: Reach): Array<Reach> => [
+      ...reach.dos.flatMap(({ child }) => (looksUpInPage(child.invocation) ? [] : [child])),
+      ...reach.patterns.map(({ child }) => child),
+    ];
     while (pending.length > 0) {
       const top = pending.at(-1);
       if (top === undefined) {
@@ -2891,7 +2898,7 @@ class Planner {
       pending.pop();
       active.delete(top.reach);
       const token = (reach: Reach): string => String(this.deeps.get(reach) ?? `@${String(reach.index)}`);
-      const dos = top.reach.dos.map(({ child }) => `${String(this.key(child))}:${token(child)}`);
+      const dos = top.reach.dos.map(({ child }) => (looksUpInPage(child.invocation) ? String(this.key(child)) : `${String(this.key(child))}:${token(child)}`));
       const patterns = top.reach.patterns.map(({ name, child }) => `${name}=${token(child)}`).toSorted();
       const text = `${String(top.reach.interpretation.output?.id ?? -1)}|${dos.join(',')}|${patterns.join(',')}`;
       let id = this.deepIds.get(text);
