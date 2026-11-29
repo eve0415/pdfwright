@@ -351,12 +351,7 @@ describe('gts pdfx output intent', () => {
     expect(document.save().mode).toBe('incremental');
   });
 
-  it.each<[string, string]>([
-    ['an empty Info', ''],
-    // A language escape is U+001B, "A 2- byte ISO 639 language code", an optional 2-byte country code and U+001B again (ISO 32000-1:2008, 7.9.2.2), and readTextString drops it, so Info that holds only one reads back as empty. U+6A61 is written as the bytes of ja, and U+656E and U+5553 as those of en and US.
-    ['an Info that holds only a language escape', '\u001B\u6A61\u001B'],
-    ['an Info that holds only a language and country escape', '\u001B\u656E\u5553\u001B'],
-  ])('refuses %s for an unregistered identifier before editing', (_, info) => {
+  it.each<[string, string]>([['an empty Info', '']])('refuses %s for an unregistered identifier before editing', (_, info) => {
     // ISO 32000-1:2008, 14.11.5, Table 365: for a condition that is not a recognized standard, Info "shall be used for further human-readable identification", which an empty string gives none of.
     const { bytes } = base();
     const document = loadDocument(bytes);
@@ -366,34 +361,27 @@ describe('gts pdfx output intent', () => {
     expect(document.save().toBytes()).toStrictEqual(bytes);
   });
 
-  it.each<[string, string, string]>([
-    ['a one-character Info', 'x', 'x'],
-    ['an Info with text after a language escape', '\u001B\u6A61\u001Bx', 'x'],
-  ])('writes %s for an unregistered identifier, which the checker accepts', (_, info, text) => {
-    const document = loadDocument(base().bytes);
-    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'Custom', info });
-    const entries = checkPdfX4(document).findings.find(finding => finding.rule === 'X4-OI-ENTRIES');
-    expect([textOf(intentOf(document), 'Info'), entries?.status]).toStrictEqual([text, 'passed']);
-  });
+  it.each<[string, string, string]>([['a one-character Info', 'x', 'x']])(
+    'writes %s for an unregistered identifier, which the checker accepts',
+    (_, info, text) => {
+      const document = loadDocument(base().bytes);
+      writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'Custom', info });
+      const entries = checkPdfX4(document).findings.find(finding => finding.rule === 'X4-OI-ENTRIES');
+      expect([textOf(intentOf(document), 'Info'), entries?.status]).toStrictEqual([text, 'passed']);
+    },
+  );
 
-  it('writes an empty Info for a registered identifier after a language escape, which the checker accepts', () => {
-    // readTextString drops the language escape, so the identifier reads back as the registered FOGRA39, which needs no Info.
-    const document = loadDocument(base().bytes);
-    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: '\u001B\u656E\u001BFOGRA39', info: '' });
-    const entries = checkPdfX4(document).findings.find(finding => finding.rule === 'X4-OI-ENTRIES');
-    expect([textOf(intentOf(document), 'OutputConditionIdentifier'), textOf(intentOf(document), 'Info'), entries?.status]).toStrictEqual([
-      'FOGRA39',
-      '',
-      'passed',
-    ]);
-  });
-
-  it('refuses an empty Info for an unregistered identifier after a language escape', () => {
+  // A language escape is U+001B, "A 2- byte ISO 639 language code", an optional 2-byte country code and U+001B again (ISO 32000-1:2008, 7.9.2.2), and no text string can hold the character that opens it. U+6A61 is the bytes of ja, and U+656E and U+5553 those of en and US.
+  it.each<[string, { outputConditionIdentifier: string; info?: string }]>([
+    ['an Info that holds only a language escape', { outputConditionIdentifier: 'Custom', info: '\u001B\u6A61\u001B' }],
+    ['an Info that holds only a language and country escape', { outputConditionIdentifier: 'Custom', info: '\u001B\u656E\u5553\u001B' }],
+    ['an Info with text after a language escape', { outputConditionIdentifier: 'Custom', info: '\u001B\u6A61\u001Bx' }],
+    ['an identifier after a language escape', { outputConditionIdentifier: '\u001B\u656E\u001BFOGRA39', info: '' }],
+  ])('refuses %s before editing', (_, texts) => {
     const { bytes } = base();
     const document = loadDocument(bytes);
-    const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: '\u001B\u656E\u001BCustom', info: '' });
-    expect(write).toThrow(ValidationError);
-    expect(write).toThrow(expect.objectContaining({ reason: 'output-intent-conflict' }));
+    const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, ...texts });
+    expect(write).toThrow(InvalidArgumentError);
     expect(document.save().toBytes()).toStrictEqual(bytes);
   });
 
