@@ -205,7 +205,7 @@ The inspection functions bound content interpretation as follows. A form, tiling
 | `matchText` comparisons and search steps            |  2,000,000 | Fixed           | `ResourceLimitError` |
 | Opaque-rectangle comparisons per page               |  4,000,000 | Fixed           | `ResourceLimitError` |
 | TrueType format 14 variation entries                |     16,384 | Fixed           | `ResourceLimitError` |
-| `listColorants` DeviceN Colorants entries per page  |     65,536 | Fixed           | `ResourceLimitError` |
+| `listColorants` Colorants entries read per page     |     65,536 | Fixed           | `ResourceLimitError` |
 
 Identical codespace ranges and opaque fills under the same clip are indexed once. Inherited codespace ranges are shared between CMaps instead of copied into each child.
 
