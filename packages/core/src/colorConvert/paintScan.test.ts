@@ -906,7 +906,38 @@ const keepAppearanceProfile = (second: number) => (): void => {
   convertToCmyk(jpegAppearancePdf(second), FULL);
 };
 
+/** Two pages that paint form 8, which has no Resources and draws a 40 by 40 inline RGB image that conversion moves to an image XObject, with `first` and `second` as the rest of their XObject categories. */
+const occupiedNamesPdf = (first: string, second: string): LoadedDocument =>
+  pdf(
+    [first, second].map(names => ({ page: `/Resources<</XObject<</Fm 8 0 R${names}>>>>`, content: '/Fm Do' })),
+    [
+      { number: 8, body: streamBody(FORM, `BI /W 40 /H 40 /CS /RGB /BPC 8 /F /AHx ID ${'ff0000'.repeat(1600)}> EI`) },
+      { number: 30, body: '<</Type/ExtGState>>' },
+    ],
+  );
+
+/** The XObject that the Do operator of the form page `index` paints names in that form's resources, by its Subtype and colour space. */
+const movedImage = (document: LoadedDocument, index: number): ReadonlyArray<unknown> => {
+  const [, formName] = /\/(\S+) Do/u.exec(pageText(document, index)) ?? [];
+  const form = deref(document, entriesOf(deref(document, document.page(index).resources().get(pdfName('XObject').bytes)))?.get(pdfName(formName ?? '').bytes));
+  const [, imageName] = /\/(\S+) Do/u.exec(streamText(document, form)) ?? [];
+  const image = deref(
+    document,
+    entriesOf(deref(document, entriesOf(deref(document, entriesOf(form)?.get(pdfName('Resources').bytes)))?.get(pdfName('XObject').bytes)))?.get(
+      pdfName(imageName ?? '').bytes,
+    ),
+  );
+  return ['Subtype', 'ColorSpace'].map(key => entriesOf(image)?.get(pdfName(key).bytes));
+};
+
 describe('inline images that carrier content converts', () => {
+  it('gives the image XObject of a form without Resources a free name on each page when one page holds a name with a comma and the other the names it joins', () => {
+    const document = occupiedNamesPdf('/PWIM0,PWIM1 30 0 R', '/PWIM0 30 0 R/PWIM1 30 0 R');
+    convertToCmyk(document, FULL);
+    const expected = [pdfName('Image'), pdfName('DeviceCMYK')];
+    expect([movedImage(document, 0), movedImage(document, 1)]).toStrictEqual([expected, expected]);
+  });
+
   it('refuses a pattern whose transcoded inline JPEG two intents convert differently, and converts one that one intent paints', () => {
     expect(transcodePattern('/Fm Do /Perceptual ri /Fm Do')).toThrow(expect.objectContaining(SHARED));
     expect(transcodePattern('/Fm Do /Perceptual ri /Fm Do')).toThrow(SHARED_MESSAGE);
@@ -1157,6 +1188,35 @@ const colorantPdf = (length: number): LoadedDocument =>
     [{ number: 5, body: ALL_CODES_FONT }, ALL_CODES_GLYPH, { number: 8, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, showAllCodes(8)) }],
   );
 
+/** A page that paints forms 100 to 99 + `forms`, which each run `content` with Resources 9, holding `category`; `names` entries named `prefix` and 0 up to `names` - 1 in it name object 30. */
+const sharedResourcesPdf = (shape: { forms: number; names: number; category: string; prefix: string; content: string }): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: `/Resources<</XObject<<${Array.from({ length: shape.forms }, (_, index) => `/F${String(index)} ${String(100 + index)} 0 R`).join('')}>>>>`,
+        content: Array.from({ length: shape.forms }, (_, index) => `/F${String(index)} Do`).join(' '),
+      },
+    ],
+    [
+      { number: 9, body: `<</${shape.category}<<${Array.from({ length: shape.names }, (_, index) => `/${shape.prefix}${String(index)} 30 0 R`).join('')}>>>>` },
+      { number: 30, body: '<</Type/ExtGState>>' },
+      ...Array.from({ length: shape.forms }, (_, index) => ({ number: 100 + index, body: streamBody(`${FORM}/Resources 9 0 R`, shape.content) })),
+    ],
+  );
+
+/** The `PdfDictionaryEntries.has` calls that planning the paint of `document` makes. */
+const hasCalls = (document: LoadedDocument): number => {
+  const has = vi.spyOn(PdfDictionaryEntries.prototype, 'has');
+  try {
+    scanPaint(document, PASS);
+    return has.mock.calls.length;
+  } finally {
+    has.mockRestore();
+  }
+};
+
+const INLINE_RGB = 'BI /W 1 /H 1 /CS /RGB /BPC 8 /F /AHx ID ff0000> EI';
+
 describe('repeated work of the carrier scan', () => {
   it('looks up the procedure that a code of a font names once however many text operators on however many pages show it', () => {
     expect(getsOf('g7', () => scanPaint(allCodesPagesPdf(4, 8), PASS))).toBe(1);
@@ -1202,6 +1262,15 @@ describe('repeated work of the carrier scan', () => {
 
   it('resolves the profile of a pattern that sets its ICCBased space 1,000 times as often as one that sets it twice', () => {
     expect(profileResolves(1000)).toBe(profileResolves(2));
+  });
+
+  it.each([
+    { search: 'free overprint state names', category: 'ExtGState', prefix: 'PWOPM', content: RED },
+    { search: 'free inline image names', category: 'XObject', prefix: 'PWIM', content: `${RED} ${INLINE_RGB}` },
+  ])('searches the $search of a direct category in a resource dictionary that forms share once, not once for each form', shape => {
+    // Each further form costs the same whatever the number of names the search passes over.
+    const calls = (forms: number, names: number): number => hasCalls(sharedResourcesPdf({ ...shape, forms, names }));
+    expect(calls(20, 400) - calls(10, 400)).toBe(calls(20, 200) - calls(10, 200));
   });
 
   it('reads a glyph of a font without Resources that pages sharing one resource dictionary show linearly in the pages and not at all for its dash array names', () => {
