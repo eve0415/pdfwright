@@ -516,7 +516,9 @@ describe('Colorants dictionaries several DeviceN spaces share', () => {
         add.mockRestore();
       }
     };
-    expect(declarations(8)).toBe(declarations(1));
+    // Each of the ten extra entries is declared at least once, so the counter sees the declarations.
+    const once = declarations(1);
+    expect([once >= 10, declarations(8)]).toStrictEqual([true, once]);
   });
 });
 
