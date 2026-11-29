@@ -5,9 +5,11 @@ import type { ColorantUse, ListColorantsOptions, PageColorants } from './listCol
 import fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ObjectStore } from '../../document/objectStore.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
@@ -470,6 +472,46 @@ describe('Colorants dictionaries several DeviceN spaces share', () => {
     // Each of the ten extra entries is declared at least once, so the counter sees the declarations.
     const once = declarations(1);
     expect([once >= 10, declarations(8)]).toStrictEqual([true, once]);
+  });
+});
+
+// Whether listing the colorants failed with ResourceLimitError, and how often the tint transform object was resolved.
+interface TintResolutions {
+  readonly limited: boolean;
+  readonly resolutions: number;
+}
+
+// The DeviceN space is object 100, read again for each fill because a parsed-object cache of 1 byte keeps nothing, with 1,024 Colorants entries that each refer to the tint transform object 200, which is resolved once for each entry read.
+const tintResolutions = (fills: number): TintResolutions => {
+  const entries = Array.from({ length: 1024 }, (_, index) => `/C${String(index)}[/Separation/C${String(index)}/DeviceCMYK 200 0 R]`).join('');
+  const objects: Array<TestObject> = [
+    { number: 100, body: `[/DeviceN[/C0]/DeviceCMYK ${TINT}<</Colorants<<${entries}>>>>]` },
+    { number: 200, body: TINT },
+  ];
+  const content = `/D cs 1 scn ${'0 0 1 1 re f '.repeat(fills)}`;
+  const document = loadDocument(textPdfBytes({ pages: [{ content, resources: '/ColorSpace<</D 100 0 R>>' }], objects }), { parsedObjectCacheBytes: 1 });
+  const parts = internalsOf(document);
+  if (parts === undefined) {
+    throw new Error('document internals are unavailable');
+  }
+  const resolve = vi.spyOn(parts.objects, 'resolve');
+  const resolutions = (): number => resolve.mock.calls.filter(([objectNumber]) => objectNumber === 200).length;
+  try {
+    expect(listColorants(document)[0]?.colorants).toHaveLength(1024);
+    return { limited: false, resolutions: resolutions() };
+  } catch (error: unknown) {
+    if (!(error instanceof ResourceLimitError)) {
+      throw error;
+    }
+    return { limited: true, resolutions: resolutions() };
+  }
+};
+
+describe('the Colorants entries a page reads', () => {
+  it('reads at most 65,536 Colorants entries for a page, and fails past that with ResourceLimitError', () => {
+    const few = tintResolutions(16);
+    const many = tintResolutions(128);
+    expect([few.limited, few.resolutions > 16_384, many.limited, many.resolutions <= 65_536]).toStrictEqual([false, true, true, true]);
   });
 });
 
