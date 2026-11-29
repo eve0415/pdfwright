@@ -400,16 +400,9 @@ const scanHeader = (
 ): Array<ScanComponent> => {
   const { start, end } = bounds;
   const { frame, quantization, dc, ac } = setup;
-  // ITU-T T.81 (1992), B.2.3: one SOS with every frame component is an interleaved sequential scan.
   const count = byte(data, start);
-  if (count !== frame.components.length) {
-    // ITU-T T.81 (1992), B.2.5: the DNL segment that Y = 0 requires follows the first scan whichever components it holds.
-    if (frame.height === 0) {
-      firstScanDnl(data, entropyEnd(data, end), false);
-    }
-    return unsupported('jpeg-multi-scan');
-  }
-  if (end - start !== 1 + count * 2 + 3) {
+  // ITU-T T.81 (1992), B.2.3 and Table B.3: Ns is 1 to 4 and Ls is 6 + 2 × Ns.
+  if (count === 0 || end - start !== 1 + count * 2 + 3) {
     return invalid(start, 'scan header length is invalid');
   }
   const components: Array<ScanComponent> = [];
@@ -428,6 +421,14 @@ const scanHeader = (
       return invalid(position, 'scan table is missing');
     }
     components.push({ component, dc: dcTable, ac: acTable, quantization: quantizationTable });
+  }
+  // ITU-T T.81 (1992), B.2.3: one SOS with every frame component is an interleaved sequential scan.
+  if (count !== frame.components.length) {
+    // ITU-T T.81 (1992), B.2.5: the DNL segment that Y = 0 requires follows the first scan whichever components it holds.
+    if (frame.height === 0) {
+      firstScanDnl(data, entropyEnd(data, end), false);
+    }
+    return unsupported('jpeg-multi-scan');
   }
   const spectralStart = byte(data, end - 3);
   const spectralEnd = byte(data, end - 2);
