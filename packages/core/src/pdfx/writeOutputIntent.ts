@@ -14,8 +14,8 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { pdfTextString, readTextString, readTextStringBeforePdf20, textStringBeforePdf20 } from '../metadata/documentInfo.ts';
-import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
+import { pdfTextString, readTextString, readTextStringBeforePdf20 } from '../metadata/documentInfo.ts';
+import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 
 import { registeredPrintingConditions } from './printingConditions.ts';
@@ -34,7 +34,7 @@ export interface OutputIntentOptions {
   readonly registryName?: string;
   /** Whether to refuse or replace a conflicting intent; defaults to refuse. */
   readonly existing?: 'refuse' | 'replace';
-  /** Whether to write PDF version 1.6 in place of a higher catalog Version and header version, for PDF/X-4, refusing a catalog with Extensions and, in a PDF 2.0 file, re-encoding the UTF-8 text strings of the Info dictionary and of the kept output intents as UTF-16BE; defaults to true. */
+  /** Whether to write PDF version 1.6 in place of a higher catalog Version and header version, for PDF/X-4, refusing a catalog with Extensions; defaults to true. */
   readonly pdfx?: boolean;
 }
 
@@ -164,8 +164,6 @@ interface Prepared {
   readonly catalog: PdfDictionaryEntries;
   readonly condition: PrintingCondition | undefined;
   readonly existing: ReadonlyArray<ExistingIntent>;
-  /** Whether the input is a PDF 2.0 file, whose text strings may be UTF-8. */
-  readonly pdf20: boolean;
 }
 
 const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepared => {
@@ -202,7 +200,7 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   const catalogVersion = nameOf(catalog.entries.get(key('Version')));
   const pdf20 = Math.max(versionNumber(internals.structure.headerVersion), catalogVersion === undefined ? 0 : versionNumber(catalogVersion)) >= 20;
   const existing = readExisting({ internals, catalog: catalog.entries, destination, replacement: options.existing === 'replace', pdf20 });
-  return { internals, root, catalog: catalog.entries, condition, existing, pdf20 };
+  return { internals, root, catalog: catalog.entries, condition, existing };
 };
 
 interface NewEntriesInput {
@@ -239,66 +237,6 @@ const newEntries = ({ options, condition, sameGts, profile }: NewEntriesInput): 
   return entries;
 };
 
-// ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so the text kept from a PDF 2.0 file, which may be UTF-8, is re-encoded for the PDF 1.6 file PDF/X-4 writes.
-// The re-encoded string is written into the dictionary itself, since an indirect one may be shared, as the lookup of an Indexed colour space for instance, and the objects it replaces are listed; one that cannot be read is left for the save to report, and one with no UTF-16BE form that reads the same is left as stored.
-/** Whether any text was re-encoded, and the indirect objects whose place it took. */
-interface LoweredText {
-  readonly changed: boolean;
-  readonly replaced: Array<PdfReference>;
-}
-
-const lowerText = (internals: DocumentInternals, entries: PdfDictionaryEntries, names: ReadonlyArray<Uint8Array>): LoweredText => {
-  const replaced: Array<PdfReference> = [];
-  let changed = false;
-  for (const name of names) {
-    const stored = entries.get(name);
-    let value: PdfObject | undefined;
-    try {
-      value = internals.objects.deref(stored);
-    } catch (error: unknown) {
-      if (!(error instanceof PdfwrightError)) {
-        throw error;
-      }
-    }
-    const bytes = value?.kind === 'string' ? textStringBeforePdf20(value.bytes) : undefined;
-    if (value?.kind === 'string' && bytes !== undefined && bytes !== value.bytes) {
-      entries.set(name, pdfString(bytes, 'hex'));
-      changed = true;
-      if (stored?.kind === 'reference') {
-        replaced.push(stored);
-      }
-    }
-  }
-  return { changed, replaced };
-};
-
-const DATES = new Set(['CreationDate', 'ModDate']);
-
-// ISO 32000-1:2008, 14.3.3: "The value associated with any key not specifically mentioned in Table 317 shall be a text string", and so are the Table 317 entries other than the two dates and Trapped, a name.
-const lowerInfoText = (document: LoadedDocument, internals: DocumentInternals): Array<PdfReference> => {
-  const stored = internals.objects.trailer(internals.structure.trailer).get(key('Info'));
-  let info: PdfObject | undefined;
-  try {
-    info = internals.objects.deref(stored);
-  } catch (error: unknown) {
-    if (!(error instanceof PdfwrightError)) {
-      throw error;
-    }
-  }
-  if (stored === undefined || info?.kind !== 'dictionary') {
-    return [];
-  }
-  const entries = new Entries([...info.entries.entries()]);
-  const names = [...entries.entries()].flatMap(([name]) => (DATES.has(new TextDecoder('latin1').decode(name)) ? [] : [name]));
-  const { changed, replaced } = lowerText(internals, entries, names);
-  if (changed && stored.kind === 'reference') {
-    document.set(stored, pdfDictionary(entries));
-  } else if (changed) {
-    internals.objects.setTrailerEntry(key('Info'), pdfDictionary(entries));
-  }
-  return replaced;
-};
-
 interface PlaceInput {
   readonly document: LoadedDocument;
   readonly prepared: Prepared;
@@ -308,50 +246,26 @@ interface PlaceInput {
 }
 
 const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): boolean => {
-  const { catalog, root, existing, internals, condition, pdf20 } = prepared;
+  const { catalog, root, existing, internals, condition } = prepared;
   const unparsed = unparsedBehind(
     internals,
     existing.filter(intent => !intent.matches),
   );
   const entries = newEntries({ options, condition, sameGts, profile });
-  // The text is re-encoded only from a PDF 2.0 file: a file before PDF 2.0 is left with the bytes it already holds.
-  const catalogVersion = nameOf(catalog.get(key('Version')));
-  const lowering = options.pdfx !== false && pdf20;
-  const replacedText = lowering ? [...lowerText(internals, entries, describing.map(key)).replaced, ...lowerInfoText(document, internals)] : [];
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
   if (intentReference !== undefined) {
     document.set(intentReference, pdfDictionary(entries));
   }
-  // Each other kept intent goes into the same file, so its text strings, which Table 365 gives as OutputConditionIdentifier and the descriptions, are re-encoded too: in a copy written back to its object, once for an object the array lists twice and never over the GTS_PDFX intent written above.
-  const loweredIntents = new Set(intentReference === undefined ? [] : [intentReference.objectNumber]);
-  const keptEntries = (intent: ExistingIntent): PdfDictionaryEntries => {
-    const copy = new Entries([...intent.entries.entries()]);
-    const { changed, replaced } = lowerText(internals, copy, ['OutputConditionIdentifier', ...describing].map(key));
-    replacedText.push(...replaced);
-    if (changed && intent.reference !== undefined) {
-      document.set(intent.reference, pdfDictionary(copy));
-    }
-    return copy;
-  };
   const items: Array<PdfDirectObject> = [updated];
   for (const intent of existing) {
     // ISO 32000-1:2008, Table 28 and 7.3.10: OutputIntents holds output intent dictionaries, each written directly or as an indirect reference.
-    const { reference } = intent;
-    if (!intent.matches || intent === sameGts) {
-      continue;
+    if (intent.matches && intent !== sameGts) {
+      items.push(intent.reference ?? pdfDictionary(intent.entries));
     }
-    if (reference === undefined) {
-      items.push(pdfDictionary(lowering ? keptEntries(intent) : intent.entries));
-      continue;
-    }
-    if (lowering && !loweredIntents.has(reference.objectNumber)) {
-      loweredIntents.add(reference.objectNumber);
-      keptEntries(intent);
-    }
-    items.push(reference);
   }
   catalog.set(key('OutputIntents'), pdfArray(items));
+  const catalogVersion = nameOf(catalog.get(key('Version')));
   const catalogLowered = options.pdfx !== false && catalogVersion !== undefined && versionNumber(catalogVersion) > 16;
   if (catalogLowered) {
     catalog.set(key('Version'), pdfName('1.6'));
@@ -378,7 +292,7 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
       remove(intent.profile);
     }
   }
-  for (const reference of [...unparsed, ...replacedText]) {
+  for (const reference of unparsed) {
     if (!reachable.has(reference.objectNumber)) {
       remove(reference);
     }

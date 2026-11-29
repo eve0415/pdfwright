@@ -8,7 +8,6 @@ import { describe, expect, it, vi } from 'vitest';
 import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgb from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import other from '../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
-import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
@@ -27,7 +26,6 @@ import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 import { checkPdfX4 } from './checkPdfX4.ts';
 import { registeredPrintingConditions } from './printingConditions.ts';
 import { setCatalogEntry, setPageEntry } from './testing/pdfxDocument.ts';
-import { writePdfX4Metadata } from './writeMetadata.ts';
 import { writeGtsPdfxOutputIntent } from './writeOutputIntent.ts';
 
 const base = (header = '1.7') =>
@@ -104,50 +102,10 @@ const subtypesOf = (document: LoadedDocument): Array<string | undefined> => {
   });
 };
 
-// A UTF-8 text string from its parts, numbers as bytes, after the bytes 239, 187 and 191 that mark it in PDF 2.0.
-const utf8 = (...parts: ReadonlyArray<string | number>): Uint8Array =>
-  Uint8Array.from([0xef, 0xbb, 0xbf, ...parts.flatMap(part => (typeof part === 'number' ? [part] : [...new TextEncoder().encode(part)]))]);
-
 const ascii = (text: string): Uint8Array => new TextEncoder().encode(text);
-
-// UTF-8 text strings with no UTF-16BE form that reads the same: ill-formed UTF-8, read as U+FFFD, and a byte 27 outside a language escape, which UTF-16BE would read as the start of one.
-const unlowerable = [
-  ['ill-formed UTF-8', utf8('a', 0xff, 'b')],
-  ['a byte 27 outside a language escape', utf8('a', 0x1b, 'b')],
-] as const;
 
 // Two files compared as a length and a flag, since a diff of two files holding a profile takes minutes to print.
 const same = (left: Uint8Array, right: Uint8Array): readonly [number, boolean] => [left.length, left.every((byte, index) => byte === right[index])];
-
-const nameKey = (text: string): Uint8Array => pdfName(text).bytes;
-
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
-// The Title, Custom and CreationDate strings of the saved file's Info dictionary.
-const savedInfo = (document: LoadedDocument): ReadonlyArray<Uint8Array | undefined> => {
-  const saved = loadDocument(document.save().toBytes());
-  const reference = saved.structure.trailer.get(pdfName('Info').bytes);
-  const info = reference?.kind === 'reference' ? saved.get(reference) : reference;
-  return ['Title', 'Custom', 'CreationDate'].map(key => {
-    const value = info?.kind === 'dictionary' ? info.entries.get(pdfName(key).bytes) : undefined;
-    const resolved = value?.kind === 'reference' ? saved.get(value) : value;
-    return resolved?.kind === 'string' ? resolved.bytes : undefined;
-  });
-};
-
-const writeIntent =
-  (pdfx: boolean) =>
-  (document: LoadedDocument): void => {
-    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
-  };
-
-const writeMetadata = (document: LoadedDocument): void => {
-  writePdfX4Metadata(document, {
-    metadataDate: pdfDate({ year: 2024, month: 3, day: 1, hour: 12, minute: 0, second: 0, offset: { sign: '+', hours: 9, minutes: 0 } }),
-    trapped: 'False',
-    documentId: 'uuid:00000000-0000-0000-0000-000000000001',
-  });
-};
 
 const versionLowered = (document: LoadedDocument): boolean => document.save().warnings.some(warning => warning.code === 'version-lowered');
 
@@ -298,261 +256,31 @@ describe('gts pdfx output intent', () => {
     expect(textOf(intentOf(document), 'OutputCondition')).toBe('Sheet-fed coated');
   });
 
-  // PDF 2.0 adds UTF-8 text strings, and ISO 32000-1:2008, 7.9.2.2 has only PDFDocEncoding and UTF-16BE, so the kept descriptions of a PDF 2.0 intent are re-encoded for the PDF 1.6 file PDF/X-4 writes.
-  describe('kept descriptions stored in UTF-8', () => {
-    // Info opens with a language escape, U+001B "ja" U+001B, and OutputCondition is an indirect object that is also the lookup of an Indexed colour space: three RGB colours whose first bytes happen to be the ones that mark UTF-8.
-    const info = utf8(0x1b, 'ja', 0x1b, '日本 😀');
-    const condition = utf8('Coated');
-    interface Written {
-      readonly pdfx: boolean;
-      readonly header?: string;
-      readonly version?: string | undefined;
-      readonly infoBytes?: Uint8Array;
-      readonly identifier?: Uint8Array;
+  // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an identifier stored as the bytes 239, 187, 191 and FOGRA39 reads ï»¿FOGRA39, another condition, whose descriptions the registered FOGRA39 ones replace.
+  // The same identifier in UTF-16BE names FOGRA39 in every version, and the catalog Version counts where it is later than the header (7.7.2, Table 28).
+  const utf8Identifier = Uint8Array.of(0xef, 0xbb, 0xbf, ...ascii('FOGRA39'));
+  const utf16Identifier = Uint8Array.of(0xfe, 0xff, 0x00, 0x46, 0x00, 0x4f, 0x00, 0x47, 0x00, 0x52, 0x00, 0x41, 0x00, 0x33, 0x00, 0x39);
+  it.each<[string, string, 'none' | 'direct' | 'indirect', Uint8Array, boolean]>([
+    ['a 1.7 header', '1.7', 'none', utf8Identifier, false],
+    ['a 2.0 header', '2.0', 'none', utf8Identifier, true],
+    ['a 1.7 header and catalog Version 2.0', '1.7', 'direct', utf8Identifier, true],
+    ['a 1.7 header and an identifier in UTF-16BE', '1.7', 'none', utf16Identifier, true],
+  ])('keeps the descriptions of an identifier stored in UTF-8 only in a PDF 2.0 file, as for %s', (_name, header, version, identifier, kept) => {
+    const document = loadDocument(base(header).bytes);
+    if (version !== 'none') {
+      setCatalogEntry(document, 'Version', version === 'direct' ? pdfName('2.0') : document.object(pdfName('2.0')));
     }
-    const written = ({
-      pdfx,
-      header = '2.0',
-      version,
-      infoBytes = info,
-      identifier,
-    }: Written): readonly [Uint8Array | undefined, Uint8Array | undefined, Uint8Array | undefined] => {
-      const document = loadDocument(base(header).bytes);
-      if (version !== undefined) {
-        setCatalogEntry(document, 'Version', pdfName(version));
-      }
-      writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
-      const intent = intentOf(document);
-      const reference = document.object(pdfString(condition));
-      const indexed = pdfArray([pdfName('Indexed'), pdfName('DeviceRGB'), pdfInteger(2), reference]);
-      setPageEntry(
-        document,
-        0,
-        'Resources',
-        pdfDictionary(new PdfDictionaryEntries([[nameKey('ColorSpace'), pdfDictionary(new PdfDictionaryEntries([[nameKey('CS0'), indexed]]))]])),
-      );
-      if (identifier !== undefined) {
-        intent.set(nameKey('OutputConditionIdentifier'), pdfString(identifier));
-      }
-      intent.set(nameKey('Info'), pdfString(infoBytes));
-      intent.set(nameKey('OutputCondition'), reference);
-      const intents = document.catalog().get(nameKey('OutputIntents'));
-      if (intents?.kind !== 'array' || intents.items[0]?.kind !== 'reference') {
-        throw new Error('missing output intent');
-      }
-      document.set(intents.items[0], pdfDictionary(intent));
-      writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
-      const saved = loadDocument(document.save().toBytes());
-      const bytesOf = (value: PdfDirectObject | undefined): Uint8Array | undefined => {
-        const resolved = value?.kind === 'reference' ? saved.get(value) : value;
-        return resolved?.kind === 'string' ? resolved.bytes : undefined;
-      };
-      const spaces = saved.page(0).resources().get(nameKey('ColorSpace'));
-      const space = spaces?.kind === 'dictionary' ? spaces.entries.get(nameKey('CS0')) : undefined;
-      const savedIntent = intentOf(saved);
-      return [
-        bytesOf(savedIntent.get(nameKey('Info'))),
-        bytesOf(savedIntent.get(nameKey('OutputCondition'))),
-        bytesOf(space?.kind === 'array' ? space.items[3] : undefined),
-      ];
-    };
-
-    const lowered = [
-      Uint8Array.of(0xfe, 0xff, 0x00, 0x1b, 0x6a, 0x61, 0x00, 0x1b, 0x65, 0xe5, 0x67, 0x2c, 0x00, 0x20, 0xd8, 0x3d, 0xde, 0x00),
-      Uint8Array.of(0xfe, 0xff, 0x00, 0x43, 0x00, 0x6f, 0x00, 0x61, 0x00, 0x74, 0x00, 0x65, 0x00, 0x64),
-      condition,
-    ];
-
-    it('are written in UTF-16BE, language escapes included, for PDF/X, leaving the object they share as it is', () => {
-      const [stored, kept, lookup] = written({ pdfx: true });
-      expect([stored, kept, lookup]).toStrictEqual(lowered);
-      const read = [stored, kept].map(bytes => readTextString(bytes ?? new Uint8Array()));
-      expect(read.map(({ text, languages }) => [text, languages])).toStrictEqual([
-        ['日本 😀', ['ja']],
-        ['Coated', []],
-      ]);
-    });
-
-    it('are kept as stored with pdfx false', () => {
-      expect(written({ pdfx: false })).toStrictEqual([info, condition, condition]);
-    });
-
-    it.each(unlowerable)('leave a description holding %s as stored while the other is re-encoded', (_name, bytes) => {
-      expect(written({ pdfx: true, infoBytes: bytes })).toStrictEqual([bytes, lowered[1], condition]);
-    });
-
-    // Before PDF 2.0 the same bytes are PDFDocEncoding text that starts with ï»¿, and the catalog Version counts where it is later than the header (ISO 32000-1:2008, 7.7.2, Table 28).
-    it.each([
-      ['a 1.6 header', '1.6', undefined, [info, condition, condition]],
-      ['a 1.7 header', '1.7', undefined, [info, condition, condition]],
-      ['a 1.7 header and catalog Version 2.0', '1.7', '2.0', lowered],
-    ])('are re-encoded for PDF/X only in a PDF 2.0 file, as for %s', (_name, header, version, expected) => {
-      expect(written({ pdfx: true, header, version })).toStrictEqual(expected);
-    });
-
-    // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an identifier stored as the bytes 239, 187, 191 and FOGRA39 reads ï»¿FOGRA39, another condition, whose descriptions the registered FOGRA39 ones replace.
-    // The same identifier in UTF-16BE names FOGRA39 in every version.
-    const utf16Identifier = Uint8Array.of(0xfe, 0xff, 0x00, 0x46, 0x00, 0x4f, 0x00, 0x47, 0x00, 0x52, 0x00, 0x41, 0x00, 0x33, 0x00, 0x39);
-    it.each([
-      ['a 1.7 header', '1.7', undefined, utf8('FOGRA39'), false],
-      ['a 2.0 header', '2.0', undefined, utf8('FOGRA39'), true],
-      ['a 1.7 header and catalog Version 2.0', '1.7', '2.0', utf8('FOGRA39'), true],
-      ['a 1.7 header and an identifier in UTF-16BE', '1.7', undefined, utf16Identifier, true],
-    ])('are kept for an identifier stored in UTF-8 only in a PDF 2.0 file, as for %s', (_name, header, version, identifier, kept) => {
-      const fogra39 = registeredPrintingConditions.find(entry => entry.identifier === 'FOGRA39');
-      const registered = ['FOGRA39', `${fogra39?.designation ?? ''} — ${fogra39?.media ?? ''}`];
-      const [stored, description, lookup] = written({ pdfx: false, header, version, identifier });
-      expect([[stored, description].map(bytes => readTextString(bytes ?? new Uint8Array()).text), lookup]).toStrictEqual([
-        kept ? ['日本 😀', 'Coated'] : registered,
-        condition,
-      ]);
-    });
-
-    // RegistryName is an indirect object nothing else uses, which the re-encoded string in the intent leaves unused.
-    it.each([
-      [true, [Uint8Array.of(0xfe, 0xff, 0x00, 0x75, 0x00, 0x72, 0x00, 0x6e), { kind: 'null' }]],
-      [false, [utf8('urn'), pdfString(utf8('urn'))]],
-    ])('removes a description object nothing else uses once it is re-encoded, with pdfx %s', (pdfx, expected) => {
-      const document = loadDocument(base('2.0').bytes);
-      writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
-      const intent = intentOf(document);
-      const reference = document.object(pdfString(utf8('urn')));
-      intent.set(nameKey('RegistryName'), reference);
-      const intents = document.catalog().get(nameKey('OutputIntents'));
-      if (intents?.kind !== 'array' || intents.items[0]?.kind !== 'reference') {
-        throw new Error('missing output intent');
-      }
-      document.set(intents.items[0], pdfDictionary(intent));
-      writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
-      const entry = intentOf(document).get(nameKey('RegistryName'));
-      const stored = entry?.kind === 'reference' ? document.get(entry) : entry;
-      expect([stored?.kind === 'string' ? stored.bytes : undefined, document.get(reference)]).toStrictEqual(expected);
-    });
-
-    // Table 365 types OutputConditionIdentifier, Info, OutputCondition and RegistryName as text strings, and an intent kept beside the GTS_PDFX one, as a GTS_PDFA1 intent with the same profile, goes into the PDF 1.6 file too.
-    describe('of another kept intent', () => {
-      // The Info and OutputConditionIdentifier strings of each saved intent, in the order OutputIntents lists them.
-      // The GTS_PDFA1 intent is listed after the GTS_PDFX one as an indirect object or directly, or the GTS_PDFX intent is listed twice in its place.
-      const writtenIntents = (
-        pdfx: boolean,
-        header: string,
-        layout: 'indirect' | 'direct' | 'gts-pdfx-twice',
-      ): ReadonlyArray<ReadonlyArray<Uint8Array | undefined>> => {
-        const document = loadDocument(base(header).bytes);
-        const profileReference = document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data: profile });
-        const intent = (subtype: string, identifier: Uint8Array, text: Uint8Array) =>
-          pdfDictionary(
-            new PdfDictionaryEntries([
-              [nameKey('Type'), pdfName('OutputIntent')],
-              [nameKey('S'), pdfName(subtype)],
-              [nameKey('DestOutputProfile'), profileReference],
-              [nameKey('OutputConditionIdentifier'), pdfString(identifier)],
-              [nameKey('Info'), pdfString(text)],
-            ]),
-          );
-        const pdfxIntent = document.object(
-          layout === 'gts-pdfx-twice' ? intent('GTS_PDFX', utf8('Custom'), utf8('日本')) : intent('GTS_PDFX', ascii('FOGRA39'), utf8('日本')),
-        );
-        const pdfaIntent = intent('GTS_PDFA1', utf8('Custom'), utf8('sRGB 😀'));
-        const second = { indirect: () => document.object(pdfaIntent), direct: () => pdfaIntent, 'gts-pdfx-twice': () => pdfxIntent }[layout]();
-        setCatalogEntry(document, 'OutputIntents', pdfArray([pdfxIntent, second]));
-        writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
-        const saved = loadDocument(document.save().toBytes());
-        const intents = saved.catalog().get(nameKey('OutputIntents'));
-        return (intents?.kind === 'array' ? intents.items : []).map(item => {
-          const value = item.kind === 'reference' ? saved.get(item) : item;
-          return ['Info', 'OutputConditionIdentifier'].map(name => {
-            const entry = value.kind === 'dictionary' ? value.entries.get(nameKey(name)) : undefined;
-            return entry?.kind === 'string' ? entry.bytes : undefined;
-          });
-        });
-      };
-      const stored = [
-        [utf8('日本'), ascii('FOGRA39')],
-        [utf8('sRGB 😀'), utf8('Custom')],
-      ];
-
-      it.each(['indirect', 'direct'] as const)('has its text strings re-encoded for PDF/X when it is %s', layout => {
-        expect(writtenIntents(true, '2.0', layout)).toStrictEqual([
-          [Uint8Array.of(0xfe, 0xff, 0x65, 0xe5, 0x67, 0x2c), ascii('FOGRA39')],
-          [
-            Uint8Array.of(0xfe, 0xff, 0x00, 0x73, 0x00, 0x52, 0x00, 0x47, 0x00, 0x42, 0x00, 0x20, 0xd8, 0x3d, 0xde, 0x00),
-            Uint8Array.of(0xfe, 0xff, 0x00, 0x43, 0x00, 0x75, 0x00, 0x73, 0x00, 0x74, 0x00, 0x6f, 0x00, 0x6d),
-          ],
-        ]);
-      });
-
-      it.each([
-        ['with pdfx false', false, '2.0'],
-        ['in a PDF 1.7 file', true, '1.7'],
-      ])('keeps its text strings as stored %s', (_name, pdfx, header) => {
-        expect(writtenIntents(pdfx, header, 'indirect')).toStrictEqual(stored);
-      });
-
-      // The new identifier replaces the descriptions, which the intent's earlier entries, re-encoded, would bring back.
-      it('leaves the GTS_PDFX intent as written when OutputIntents lists it twice', () => {
-        const written = [ascii('FOGRA39'), ascii('FOGRA39')];
-        expect(writtenIntents(true, '2.0', 'gts-pdfx-twice')).toStrictEqual([written, written]);
-      });
-    });
-  });
-
-  // ISO 32000-1:2008, 14.3.3: every Info value but the dates and Trapped is a text string, so the ones a PDF 2.0 file stores in UTF-8 are re-encoded for PDF/X too, whichever of the intent and the metadata is written first.
-  describe('Info text stored in UTF-8', () => {
-    const title = utf8('Proof');
-    // Custom is an indirect string, which Table 317 does not name.
-    const custom = utf8('日本');
-    const date = new TextEncoder().encode('D:20200101000000Z');
-    // A direct Info dictionary, which Table 15 does not allow, is re-encoded too.
-    const withInfo = (header: string, direct = false, titleBytes = title): LoadedDocument => {
-      const infoBody = `<</Title <${hex(titleBytes)}>/Custom 5 0 R/CreationDate (D:20200101000000Z)>>`;
-      return loadDocument(
-        buildPdf(
-          [
-            {
-              xref: 'classic',
-              objects: [
-                { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-                { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-                { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>>>' },
-                ...(direct ? [] : [{ number: 4, body: infoBody }]),
-                { number: 5, body: `<${hex(custom)}>` },
-              ],
-              trailer: `/Root 1 0 R/Info ${direct ? infoBody : '4 0 R'}`,
-            },
-          ],
-          { header: `%PDF-${header}` },
-        ).bytes,
-      );
-    };
-    const lowered = [
-      Uint8Array.of(0xfe, 0xff, 0x00, 0x50, 0x00, 0x72, 0x00, 0x6f, 0x00, 0x6f, 0x00, 0x66),
-      Uint8Array.of(0xfe, 0xff, 0x65, 0xe5, 0x67, 0x2c),
-      date,
-    ];
-    const stored = [title, custom, date];
-
-    it.each([
-      ['the intent alone', '2.0', false, [writeIntent(true)], lowered],
-      ['the intent, then the metadata', '2.0', false, [writeIntent(true), writeMetadata], lowered],
-      ['the metadata, then the intent', '2.0', false, [writeMetadata, writeIntent(true)], lowered],
-      ['the intent with pdfx false', '2.0', false, [writeIntent(false)], stored],
-      ['the intent in a PDF 1.7 file', '1.7', false, [writeIntent(true)], stored],
-      ['the metadata, then the intent, in a PDF 1.7 file', '1.7', false, [writeMetadata, writeIntent(true)], stored],
-      ['the intent with a direct Info dictionary', '2.0', true, [writeIntent(true)], lowered],
-    ])('are written for %s', (_name, header, direct, steps, expected) => {
-      const document = withInfo(header, direct);
-      for (const step of steps) {
-        step(document);
-      }
-      expect(savedInfo(document)).toStrictEqual(expected);
-    });
-
-    it.each(unlowerable)('leave a value holding %s as stored while the others are re-encoded', (_name, bytes) => {
-      const document = withInfo('2.0', false, bytes);
-      writeIntent(true)(document);
-      expect(savedInfo(document)).toStrictEqual([bytes, lowered[1], date]);
-    });
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
+    const intent = intentOf(document);
+    intent.set(pdfName('OutputConditionIdentifier').bytes, pdfString(identifier));
+    intent.set(pdfName('Info').bytes, pdfString(ascii('Kept')));
+    const intents = document.catalog().get(pdfName('OutputIntents').bytes);
+    if (intents?.kind !== 'array' || intents.items[0]?.kind !== 'reference') {
+      throw new Error('missing output intent');
+    }
+    document.set(intents.items[0], pdfDictionary(intent));
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
+    expect(textOf(intentOf(document), 'Info')).toBe(kept ? 'Kept' : 'FOGRA39');
   });
 
   it('embeds unchanged profile bytes and lowers a 1.7 header', () => {
