@@ -22,6 +22,7 @@ import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { convertForms } from './convertForms.ts';
+import { convertImages } from './convertImages.ts';
 import { convertOtherCarriers } from './convertOtherCarriers.ts';
 import { convertShadings } from './convertShadings.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
@@ -1269,6 +1270,30 @@ const hasCalls = (document: LoadedDocument): number => {
 
 const INLINE_RGB = 'BI /W 1 /H 1 /CS /RGB /BPC 8 /F /AHx ID ff0000> EI';
 
+/** A page that paints form 100, the first of `depth` forms that each paint the next twice, the last of which sets an RGB colour. */
+const doublingChainPdf = (depth: number): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</XObject<</N 100 0 R>>>>', content: '/N Do' }],
+    Array.from({ length: depth + 1 }, (_, index) => ({
+      number: 100 + index,
+      body:
+        index === depth
+          ? streamBody(`${FORM}/Resources<<>>`, RED)
+          : streamBody(`${FORM}/Resources<</XObject<</N ${String(101 + index)} 0 R>>>>`, '/N Do /N Do'),
+    })),
+  );
+
+/** The `PdfDictionaryEntries.get` calls that collecting the intents images are painted with makes for `document`. */
+const imageScanGets = (document: LoadedDocument): number => {
+  const gets = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
+  try {
+    convertImages(document, PASS);
+    return gets.mock.calls.length;
+  } finally {
+    gets.mockRestore();
+  }
+};
+
 describe('repeated work of the carrier scan', () => {
   it('looks up the procedure that a code of a font names once however many text operators on however many pages show it', () => {
     expect(getsOf('g7', () => scanPaint(allCodesPagesPdf(4, 8), PASS))).toBe(1);
@@ -1323,6 +1348,11 @@ describe('repeated work of the carrier scan', () => {
     // Each further form costs the same whatever the number of names the search passes over.
     const calls = (forms: number, names: number): number => hasCalls(sharedResourcesPdf({ ...shape, forms, names }));
     expect(calls(20, 400) - calls(10, 400)).toBe(calls(20, 200) - calls(10, 200));
+  });
+
+  it('reads a chain of forms that each paint the next twice linearly in its depth when it collects the intents images are painted with', () => {
+    const [six, nine, twelve] = [6, 9, 12].map(depth => imageScanGets(doublingChainPdf(depth)));
+    expect(twelve - nine).toBe(nine - six);
   });
 
   it('reads a glyph of a font without Resources that pages sharing one resource dictionary show linearly in the pages and not at all for its dash array names', () => {
