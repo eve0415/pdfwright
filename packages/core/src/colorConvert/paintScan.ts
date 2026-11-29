@@ -1893,7 +1893,7 @@ class Planner {
 
 /**
  * Plans the conversion of everything that pages and annotation appearances paint: each form XObject in each graphics state and resource scope it is painted in, the coloured tiling patterns content paints with and the d0 glyphs of Type 3 fonts its text shows, each in the state it starts in (ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5), and then the coloured tiling patterns and d0 glyphs that nothing paints, in the default state with the resources that name them.
- * Throws UnsupportedFeatureError when painted content converts one pattern, appearance or glyph in more than one way, or two glyphs need different conversions of one form; ValidationError `overprint-mode-change` or `color-operator` when a converted glyph would need an overprint state or an image XObject, which its font cannot name; ValidationError `color-operator` for unreadable content; and ResourceLimitError for a recursive form, content nested deeper than maxNesting, or repeated work past `budget`.
+ * Throws UnsupportedFeatureError when painted content converts one pattern, appearance or glyph to different content or needs different conversions of a form at one of its Do operators, or when Do operators that cannot name a copy need two conversions of one form; ValidationError `overprint-mode-change` or `color-operator` when a converted glyph would need an overprint state or an image XObject, which its font cannot name; ValidationError `color-operator` for unreadable content; and ResourceLimitError for a recursive form, content nested deeper than maxNesting, or repeated work past `budget`.
  */
 export const scanPaint = (
   document: LoadedDocument,
