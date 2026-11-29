@@ -254,6 +254,14 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   if (input.changes.size === 0 && input.trailerChanges.length === 0 && input.fileIdentifier === 'derive') {
     return savedPdf(store.source.segments, { mode: 'incremental', warnings });
   }
+  // New objects, their Length objects and a cross-reference stream are numbered above every number the source uses, up to the stream's number at Size; one past the largest number a reference holds would get an entry that pdfwright itself does not read back. The limit is checked before any object, and so any reference to a new one, is written.
+  const highest = structure.lastSectionKind === 'stream' ? input.size : input.size - 1;
+  if (highest > MAX_OBJECT_NUMBER) {
+    throw new InvalidArgumentError(
+      `the update would write object ${String(highest)}, above ${String(MAX_OBJECT_NUMBER)}, the largest object number a reference holds`,
+      'object-number-limit',
+    );
+  }
   // Annex F, Table F.1, L: "A mismatch indicates that the file is not linearized and shall be treated as ordinary PDF, ignoring linearization information."
   if (structure.linearized) {
     warn({ code: 'linearization-invalidated', detail: 'the update makes the file an ordinary PDF; its linearization data no longer applies' });
@@ -269,14 +277,6 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const appendStart = emitter.offset;
   const written = writeObjects(emitter, input, warn);
   const entries = [...written.entries, ...freeEntries(store, written.freed)].toSorted((left, right) => left.objectNumber - right.objectNumber);
-  // New objects, and a cross-reference stream, are numbered above every number the source uses; one past the largest number a reference holds would get an entry that pdfwright itself does not read back.
-  const highest = structure.lastSectionKind === 'stream' ? input.size : (entries.at(-1)?.objectNumber ?? 0);
-  if (highest > MAX_OBJECT_NUMBER) {
-    throw new InvalidArgumentError(
-      `the update would write object ${String(highest)}, above ${String(MAX_OBJECT_NUMBER)}, the largest object number a reference holds`,
-      'object-number-limit',
-    );
-  }
   const request = { appendStart, previousSection: newest.offset, entries, warn };
   const xrefOffset = structure.lastSectionKind === 'stream' ? writeStreamSection(emitter, input, request) : writeClassicSection(emitter, input, request);
   // 7.5.5: the file ends with startxref, the offset of the last cross-reference section, and %%EOF.
