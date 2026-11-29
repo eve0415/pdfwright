@@ -559,7 +559,48 @@ const glyphAndFormPdf = (): LoadedDocument =>
     ],
   );
 
+/** A page whose annotation's appearance 14, with Resources of its own, paints RGB image 30 after `state`, and which paints the image itself after `page` when `page` is given. */
+const appearanceImagePdf = (state: string, page?: string) => (): LoadedDocument =>
+  pdf(
+    [{ page: `/Resources<</XObject<</Im 30 0 R>>>>/Annots[13 0 R]`, content: page === undefined ? '0 0 1 1 re f' : `${page} /Im Do` }],
+    [
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(`${FORM}/Resources<</XObject<</Im 30 0 R>>>>`, `${state} /Im Do`) },
+      {
+        number: 30,
+        body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode', 'ff0000 00ff80>'),
+      },
+    ],
+  );
+
+/** The samples of image 30 after saving and loading `document` again. */
+const imageSamples = (document: LoadedDocument): ReadonlyArray<number> => {
+  const reloaded = loadDocument(saved(document));
+  const image = reloaded.get(pdfReference(30, 0));
+  if (image.kind !== 'stream') {
+    throw new Error('image is missing');
+  }
+  const data = decodedData(internalsFor(reloaded), image);
+  if (typeof data === 'string') {
+    throw new TypeError(data);
+  }
+  return [...data];
+};
+
 describe('content that only a carrier paints', () => {
+  // ISO 32000-1:2008, 8.6.5.8: an image without an Intent entry is painted with the intent in force where Do paints it.
+  it('converts an image that only an appearance paints after an ri operator with that intent', () => {
+    const outcome = byIntent(appearanceImagePdf('/Perceptual ri'), imageSamples, 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('refuses an image that an appearance paints with one intent and the page with another', () => {
+    const run = attempt(appearanceImagePdf('', '/Perceptual ri'));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
   it('samples a page shading that a glyph of a font without Resources paints, shown from an appearance with Resources of its own', () => {
     const outcome = byIntent(
       appearanceGlyphPdf,
