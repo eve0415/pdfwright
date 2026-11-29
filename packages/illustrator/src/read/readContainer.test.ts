@@ -220,6 +220,33 @@ describe('NumBlock', () => {
     expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
     expect(() => readIllustratorContainer(pdf, decompress)).toThrow(/NumBlock/u);
   });
+
+  // The dictionary as read keeps only the last of a repeated key, so blocks 1, 1, 2 and 3 read as three blocks numbered 1 to 3.
+  const repeated = blockStreams(['1', '1', '2', '3']);
+  const directPrivate = `/LastModified(${SHAPED_DATE})/Private << /AIPDFPrivateData1 10 0 R /AIPDFPrivateData1 11 0 R /AIPDFPrivateData2 12 0 R /AIPDFPrivateData3 13 0 R /NumBlock 3 >>`;
+  it.each([
+    { name: 'its own object', input: { streams: repeated, privateEntries: '/NumBlock 3' } },
+    { name: 'the page-piece dictionary that holds it directly', input: { streams: repeated, applicationEntries: directPrivate } },
+  ])('refuses a block key repeated in the Private dictionary of $name before decoding', ({ input }) => {
+    const pdf = illustratorShapedPdf(input);
+    const calls: Array<Uint8Array> = [];
+    const zstandard = (frame: Uint8Array): Uint8Array => {
+      calls.push(frame);
+      return decompress(frame);
+    };
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(/NumBlock/u);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reads counted blocks when a key is repeated in another object', () => {
+    const pdf = illustratorShapedPdf({
+      streams: blockStreams(['1', '2', '3']),
+      privateEntries: '/NumBlock 3',
+      pieceInfo: '<< /Illustrator 5 0 R /Illustrator 5 0 R >>',
+    });
+    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+  });
 });
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
