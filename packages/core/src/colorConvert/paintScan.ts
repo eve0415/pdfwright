@@ -1366,8 +1366,8 @@ class PaintScan {
     for (const [index, use] of textUses.entries()) {
       const site = formUses.length + index;
       charge(1);
-      // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", and it paints no glyph.
-      if (use.entry.textRenderMode === 3) {
+      // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", and it paints no glyph; and text that shows no character code paints nothing in any font (9.4.3).
+      if (use.entry.textRenderMode === 3 || use.codes.every(byte => byte === 0)) {
         continue;
       }
       charge(this.bindCost(interpretation, use.font));
