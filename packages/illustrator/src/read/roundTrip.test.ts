@@ -266,6 +266,14 @@ const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
   layers: [{ name: 'Art', items: [...items] }],
   lastModified: date,
 });
+const placed = (width: number, height: number, bounds: RasterItem['bounds']): Item => ({
+  kind: 'raster',
+  width,
+  height,
+  bounds,
+  color: { space: 'cmyk', samples: new Uint8Array(4 * width * height) },
+  alpha: new Uint8Array(width * height),
+});
 const boundsLines = (bytes: Uint8Array): Array<string> =>
   new TextDecoder()
     .decode(bytes)
@@ -312,6 +320,27 @@ describe('native header bounds from stored numbers', () => {
       ]),
       bottomLeft: ['%%BoundingBox: 0 0 0 20', '%%HiResBoundingBox: 0 0 0 19.5560794309'],
       topLeft: ['%%BoundingBox: 0 -100 0 -80', '%%HiResBoundingBox: 0 -100 0 -80.4439205691'],
+    },
+    {
+      // The stored scale 0.07 times 100 pixels is exactly 7, which binary multiplication makes 7.000000000000001.
+      case: 'a raster whose stored scale times its pixels is a whole width',
+      model: board([placed(100, 1, { x: 0, y: 0, width: 7, height: 1 })]),
+      bottomLeft: ['%%BoundingBox: 0 0 7 1', '%%HiResBoundingBox: 0 0 7 1'],
+      topLeft: ['%%BoundingBox: 0 -100 7 -99', '%%HiResBoundingBox: 0 -100 7 -99'],
+    },
+    {
+      // The stored top 0.3 less three pixels at the stored scale 0.1 is exactly 0, which binary arithmetic makes a little below 0.
+      case: 'a raster whose stored top less its height is a whole bottom',
+      model: board([placed(1, 3, { x: 0, y: 0, width: 1, height: 0.3 })]),
+      bottomLeft: ['%%BoundingBox: 0 0 1 1', '%%HiResBoundingBox: 0 0 1 0.3'],
+      topLeft: ['%%BoundingBox: 0 -100 1 -99', '%%HiResBoundingBox: 0 -100 1 -99.7'],
+    },
+    {
+      // The stored scale 1.1 times 50 pixels from x = 5 ends at exactly 60, which binary arithmetic puts a little beyond it, and likewise the bottom at y = 1.
+      case: 'a raster placed at whole edges with a stored scale of 1.1',
+      model: board([placed(50, 50, { x: 5, y: 1, width: 55, height: 55 })]),
+      bottomLeft: ['%%BoundingBox: 5 1 60 56', '%%HiResBoundingBox: 5 1 60 56'],
+      topLeft: ['%%BoundingBox: 5 -99 60 -44', '%%HiResBoundingBox: 5 -99 60 -44'],
     },
   ] as const satisfies Array<{ case: string; model: IllustratorDocument; bottomLeft: Array<string>; topLeft: Array<string> }>;
 
