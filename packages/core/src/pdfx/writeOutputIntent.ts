@@ -34,7 +34,7 @@ export interface OutputIntentOptions {
   readonly registryName?: string;
   /** Whether to refuse or replace a conflicting intent; defaults to refuse. */
   readonly existing?: 'refuse' | 'replace';
-  /** Whether to write PDF version 1.6 in place of a higher catalog Version and header version, for PDF/X-4, refusing a catalog with Extensions and re-encoding UTF-8 descriptions kept from an existing intent as UTF-16BE; defaults to true. */
+  /** Whether to write PDF version 1.6 in place of a higher catalog Version and header version, for PDF/X-4, refusing a catalog with Extensions and, in a PDF 2.0 file, re-encoding the UTF-8 text strings of the Info dictionary and of the descriptions kept from an existing intent as UTF-16BE; defaults to true. */
   readonly pdfx?: boolean;
 }
 
