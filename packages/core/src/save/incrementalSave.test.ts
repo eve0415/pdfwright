@@ -423,16 +423,16 @@ describe('incremental save', () => {
     if (change === 'adds an object') {
       document.object(edited);
     }
-    const refusal = ((): unknown => {
+    // One save, so that the class and the reason are read from the same error.
+    const refusal = ((): string => {
       try {
         document.save({ mode: 'incremental' });
       } catch (error: unknown) {
-        return error;
+        return error instanceof InvalidArgumentError ? `InvalidArgumentError ${String(error.reason)}` : String(error);
       }
-      return undefined;
+      return 'no error';
     })();
-    expect(refusal).toBeInstanceOf(InvalidArgumentError);
-    expect(refusal).toHaveProperty('reason', 'object-number-limit');
+    expect(refusal).toBe('InvalidArgumentError object-number-limit');
   });
 
   it('writes integers beyond the range pdfInteger accepts that an edit copies from the file', () => {
