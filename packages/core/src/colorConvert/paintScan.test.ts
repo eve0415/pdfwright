@@ -3203,7 +3203,7 @@ describe('the limit on repeated work of the carrier scan', () => {
   it('limits repeated carrier work by maxCarrierScanSteps rather than by maxDecodedBytes, which limits each decoded stream', () => {
     const padding = ' '.repeat(1000);
     // The repeated work of these pages takes more steps than the decoded length of any of their streams.
-    const steps = 6303;
+    const steps = 6299;
     expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxDecodedBytes: steps - 1 }, padding), PASS)).not.toThrow();
     expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxCarrierScanSteps: steps - 1 }, padding), PASS)).toThrow(REPEATED);
     expect(() => pdf([{ content: '' }], [], { maxCarrierScanSteps: -1 })).toThrow(InvalidArgumentError);
@@ -3273,7 +3273,7 @@ describe('the limit on repeated work of the carrier scan', () => {
   it('charges each copy after the first of a filtered form without Resources the content it converts and writes, which it decodes once for every copy', () => {
     // The first page resolves the free overprint state names again in form 8's resources (one step), reaches form 8 again under its second intent (one step and its two reads, DefaultRGB and the free overprint state names) and converts it again (its unfiltered length twice).
     // Each page after the first reaches form 9 again (one step and its two reads, GS and the free overprint state names), resolves both in its own resources (one step each), resolves its Do again (one step and the name G), reaches form 8 again from it and from the page (one step and its two reads each time) and looks up again the objects that form 9's two names, GS and G, name; each copy of form 9 after the first costs the content it converts and writes, which names form 8's copy by a generated name.
-    // Comparing what GS names walks each page's state once: a step for each of its two entries and each byte of its keys and of the name ExtGState; comparing what G names walks form 8 once, and resolves DeviceRGB again in each page's resources (one step each), as what a form paints converts in the DefaultRGB of the dictionary that names it.
+    // Comparing what GS names walks each page's state once: a step for each of its two entries and each byte of its keys and of the name ExtGState; comparing what G names walks form 8 once.
     const padding = ' '.repeat(1000);
     const decoded = `/GS gs /G Do${padding}`.length;
     const written = `/GS gs /PWFORM0 Do${padding}`.length;
@@ -3284,7 +3284,6 @@ describe('the limit on repeated work of the carrier scan', () => {
       2 * RED.length +
       COPY_PAGES * walk +
       formWalk(['Type', 'Subtype', 'BBox', 'Resources', 'Length']) +
-      COPY_PAGES +
       (COPY_PAGES - 1) * (3 + 2 + 2 + 3 + 3 + 2 + decoded + written);
     const runs = limitRuns(options => hexCopiesPdf(COPY_PAGES, options, padding), limit);
     expect(runs.atLimit).not.toThrow();

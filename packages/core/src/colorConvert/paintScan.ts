@@ -142,6 +142,7 @@ const DEFAULT_RGB = pdfName('DefaultRGB').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
+const SHADING_TYPE = pdfName('ShadingType').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
 const INTENT = pdfName('Intent').bytes;
@@ -723,8 +724,8 @@ class PaintScan {
   private readonly dataIds = new WeakMap<Uint8Array, number>();
   /** The reads whose value has been resolved in some resource dictionary. */
   private readonly resolvedSlots = new Set<number>();
-  /** The XObject lookups whose image has taken its colour space in some resource dictionary. */
-  private readonly resolvedImages = new Set<number>();
+  /** The lookups whose image or shading has taken its colour space in some resource dictionary. */
+  private readonly resolvedSpaces = new Set<number>();
   /** The small integer of each text that keys contain, so that a key holds an integer in place of a resolved value, a colour space or an identity however long their text is. */
   private readonly ids = new Map<string, number>();
   private readonly spaceIds = new WeakMap<SourceSpace, number>();
@@ -836,7 +837,7 @@ class PaintScan {
 
   /**
    * The small integer of the canonical text of the entry that `lookup` names in `scope`, found once for each category, and for an XObject, shading or pattern once for each pair of that category and the ColorSpace category.
-   * Colour spaces, graphics states, images, fonts other than Type 3 fonts, forms, shadings and patterns are compared by content: they paint alike wherever equal ones are named, as the later passes convert an image from its content, the colour space its ColorSpace entry takes in the dictionary that names it (ISO 32000-1:2008, 8.6.5.6) and the intent at the Do that paints it, which `footprint` adds, convert a shading in the DefaultRGB of the dictionary that names it, which is added for forms, shadings and patterns, no pass converts a font other than a Type 3 font, and a form or pattern converts from its content where it is painted, which the plan compares where it decides to write Resources from one scope for several.
+   * Colour spaces, graphics states, images, fonts other than Type 3 fonts, forms, shadings and patterns are compared by content: they paint alike wherever equal ones are named, as the later passes convert an image from its content, the colour space its ColorSpace entry takes in the dictionary that names it (ISO 32000-1:2008, 8.6.5.6) and the intent at the Do that paints it, which `footprint` adds, convert a shading, also one that a shading pattern names, from its content and the colour space its ColorSpace entry takes in the dictionary that names it, which is added for them, no pass converts a font other than a Type 3 font, and a form or tiling pattern converts from its content where it is painted, in its own Resources or, without them, where its names resolve, which the plan compares where it decides to write Resources from one scope for several.
    * Type 3 fonts and PostScript XObjects are compared as references, because a pass converts a Type 3 glyph by the text that shows it, and so are property lists, whose identity means something itself, as that of an optional content group does.
    */
   private entryValue(scope: Scope, lookup: Lookup): EntryValue {
@@ -847,12 +848,13 @@ class PaintScan {
     if (value === undefined) {
       const entry = this.dictionary(scope.entries.get(lookup.category))?.get(lookup.name);
       const image = xobject ? this.paintedImage(entry, scope) : undefined;
-      // An image named again in another resource dictionary takes its colour space there again, which costs what resolving it reads.
-      if (image !== undefined && this.resolvedImages.has(lookup.slot)) {
-        this.budget.charge(image.steps);
+      const painted = xobject ? image : spaced ? this.paintedShading(entry, scope) : undefined;
+      // An image or shading named again in another resource dictionary takes its colour space there again, which costs what resolving it reads.
+      if (painted !== undefined && this.resolvedSpaces.has(lookup.slot)) {
+        this.budget.charge(painted.steps);
       }
-      if (image !== undefined) {
-        this.resolvedImages.add(lookup.slot);
+      if (painted !== undefined) {
+        this.resolvedSpaces.add(lookup.slot);
       }
       const named = this.lookUp(entry);
       const form = xobject && named?.kind === 'stream' && nameIs(this.lookUp(named.dictionary.get(SUBTYPE)), 'Form') ? named : undefined;
@@ -861,15 +863,45 @@ class PaintScan {
         // A form is compared by its dictionary and data, though a reference to one that a value holds stands for its identity.
         text = `F${this.canonical({ kind: 'dictionary', entries: form.dictionary }, true)}|${String(this.dataId(form.data))}`;
       }
-      const defaults =
-        form !== undefined || (spaced && !xobject) ? `|${String(this.value(scope, { kind: 'default-rgb', slot: this.intern('default-rgb') }))}` : '';
       value = {
-        id: this.intern(`entry ${text}|${image?.space ?? ''}${defaults}`),
+        id: this.intern(`entry ${text}|${painted?.space ?? ''}`),
         image: image?.intent === true,
       };
       this.entryValues.set(key, value);
     }
     return value;
+  }
+
+  /**
+   * For a shading that `entry` names, or a shading pattern that names one, the text of the colour space its ColorSpace entry takes in `scope` with the steps of resolving it, as `spaceSteps` counts them, which reads the DefaultRGB of `scope` only where it reaches DeviceRGB (ISO 32000-1:2008, 8.6.5.6); undefined for anything else.
+   * ISO 32000-1:2008, Table 76: a shading pattern (PatternType 2) names its shading in its Shading entry; Table 78: a shading dictionary has a ShadingType and a ColorSpace.
+   */
+  private paintedShading(entry: PdfDirectObject | undefined, scope: Scope): { readonly space: string; readonly steps: number } | undefined {
+    const named = entriesOf(this.lookUp(entry));
+    const shading = integerIs(this.lookUp(named?.get(PATTERN_TYPE)), 2) ? entriesOf(this.lookUp(named?.get(SHADING))) : named;
+    if (shading === undefined || this.lookUp(shading.get(SHADING_TYPE))?.kind !== 'integer') {
+      return undefined;
+    }
+    const color = shading.get(COLOR_SPACE);
+    if (color === undefined) {
+      return { space: '', steps: 0 };
+    }
+    try {
+      const space = resolveSourceSpace(this.document, color, {
+        resources: scope.entries,
+        sourceRgbProfile: this.options.sourceRgbProfile,
+        options: { iccGray: this.options.iccGray ?? 'convert' },
+        cache: this.cache,
+        lookUp: value => this.lookUp(value),
+      });
+      return { space: spaceKey(space, this.cache), steps: spaceSteps(space) };
+    } catch (error) {
+      // The shading pass raises the same error for the shading in this dictionary.
+      if (error instanceof Error) {
+        return { space: `!${error.name} ${error.message}`, steps: 1 };
+      }
+      throw error;
+    }
   }
 
   /** For an image that `entry` names, the text of the colour space its ColorSpace entry takes in `scope` with the steps of resolving it, as `spaceSteps` counts them, and whether the intent at its Do converts it, which an image mask, an image with an Intent entry and an image whose samples the image pass keeps do not take; undefined for anything else. */
