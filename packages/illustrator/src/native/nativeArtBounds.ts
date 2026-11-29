@@ -13,11 +13,12 @@ const nativeNumbers = (yOffset: number): WrittenNumbers => ({
     return [Number(x), Number(y)];
   },
   width: width => Number(formatNativeNumber(width)),
+  // A stored scale times a whole pixel count, and a stored top less that height, are numbers at native precision, so rounding them there removes only the binary rounding of the arithmetic.
   raster: item => {
     const [scaleX, , , scaleY, tx, ty] = rasterMatrix(item, yOffset);
-    const width = Number(scaleX) * item.width;
-    const height = Number(scaleY) * item.height;
-    return { x: Number(tx), y: Number(ty) - height, width, height };
+    const width = Number(formatNativeNumber(Number(scaleX) * item.width));
+    const height = Number(formatNativeNumber(Number(scaleY) * item.height));
+    return { x: Number(tx), y: Number(formatNativeNumber(Number(ty) - height)), width, height };
   },
 });
 

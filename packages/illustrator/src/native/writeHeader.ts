@@ -163,9 +163,14 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
     maxX: storedWidth,
     maxY: topLeft ? 0 : storedHeight,
   };
-  // Document Structuring Conventions 3.0, 5.1: %%BoundingBox "encloses all marks painted", so each high-resolution edge is rounded away from the art, and the integer box encloses the high-resolution box as written.
+  // Document Structuring Conventions 3.0, 5.1: %%BoundingBox "encloses all marks painted", so each high-resolution edge is rounded away from the art, and the integer box encloses both the art, which can reach between the units the high-resolution edges are taken to, and the high-resolution box as written.
   const hiRes = { minX: edge(art.minX, 'down'), minY: edge(art.minY, 'down'), maxX: edge(art.maxX, 'up'), maxY: edge(art.maxY, 'up') };
-  const [minX, minY, maxX, maxY] = integerBounds({ minX: Number(hiRes.minX), minY: Number(hiRes.minY), maxX: Number(hiRes.maxX), maxY: Number(hiRes.maxY) });
+  const [minX, minY, maxX, maxY] = integerBounds({
+    minX: Math.min(art.minX, Number(hiRes.minX)),
+    minY: Math.min(art.minY, Number(hiRes.minY)),
+    maxX: Math.max(art.maxX, Number(hiRes.maxX)),
+    maxY: Math.max(art.maxY, Number(hiRes.maxY)),
+  });
   writer.line('%!PS-Adobe-3.0 ');
   writer.line(`%%Creator: ${creator}`);
   writer.line('%%AI8_CreatorVersion: 30.8.2');
