@@ -390,6 +390,14 @@ const patternPainters: ReadonlyArray<{
     objects: OUTER_FORM('/RelativeColorimetric ri /In Do'),
   },
   {
+    painter: 'a form without Resources that a form with Resources paints after an ri operator, on a page that defines it as the form does',
+    expected: 'relativeColorimetric',
+    other: 'perceptual',
+    page: '/Resources<</Pattern<</P 9 0 R>>/XObject<</Fm 8 0 R>>>>',
+    content: '/Perceptual ri /Fm Do',
+    objects: OUTER_FORM('/In Do'),
+  },
+  {
     painter: 'a glyph of a font without Resources shown after an ri operator',
     expected: 'relativeColorimetric',
     other: 'perceptual',
@@ -656,6 +664,45 @@ describe('coloured tiling patterns', () => {
     );
     convertToCmyk(document, FULL);
     expect([glyph6(document), objectText(document, 9)]).toStrictEqual([`1000 0 0 0 1000 1000 d1 ${RED}`, RED]);
+  });
+});
+
+/** A page with `resources` that paints form 8 after an ri operator; form 8 has Resources of its own with `formResources` and paints form 7, which has no Resources and runs `paint` after a mark. */
+const nestedInheritingPdf =
+  (resources: string, formResources: string, paint: string, objects: ReadonlyArray<TestObject> = []) =>
+  (): LoadedDocument =>
+    pdf(
+      [{ page: `/Resources<<${resources}/XObject<</G 8 0 R>>>>`, content: '/Perceptual ri /G Do' }],
+      [
+        { number: 8, body: streamBody(`${FORM}/Resources<<${formResources}/XObject<</In 7 0 R>>>>`, '/In Do') },
+        { number: 7, body: streamBody(FORM, `%mark\n${paint}`) },
+        ...objects,
+      ],
+    );
+
+const GAMMA_ONE = '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]';
+
+// ISO 32000-1:2008, 7.8.3: the resources that forms without Resources of their own reference "shall be inherited from the resource dictionary of the page on which they are used", whatever content paints them.
+describe('forms without Resources painted by content with Resources of its own', () => {
+  it('converts a form without Resources that a form with Resources paints with the colour space of the page, not of the form that paints it', () => {
+    const document = nestedInheritingPdf(`/ColorSpace<</CS1 ${CALRGB}>>`, `/ColorSpace<</CS1 ${GAMMA_ONE}>>`, CS1_PAINT)();
+    convertToCmyk(document, FULL);
+    expect(afterMark(objectText(document, 7))).toBe(onPage(`/ColorSpace<</CS1 ${CALRGB}>>`, '/Perceptual ri', CS1_PAINT));
+  });
+
+  it('samples a shading pattern that the page defines, which a form without Resources painted by a form with Resources selects, with the intent the page starts with', () => {
+    const build = nestedInheritingPdf('/Pattern<</SP 9 0 R>>', '/Pattern<</SP 9 0 R>>', '/Pattern cs /SP scn 0 0 5 5 re f', [
+      { number: 9, body: `<</PatternType 2/Shading ${SHADING}>>` },
+    ]);
+    const outcome = byIntent(build, patternSample, 'relativeColorimetric', 'perceptual');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('refuses a form without Resources that names a colour space only the form with Resources that paints it defines, and leaves the document unchanged', () => {
+    const run = attempt(nestedInheritingPdf('', `/ColorSpace<</CS1 ${CALRGB}>>`, CS1_PAINT));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
   });
 });
 
