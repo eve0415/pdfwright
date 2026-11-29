@@ -28,6 +28,12 @@ const render = (model: IllustratorDocument): LoadedDocument => {
   return loadDocument(document.save().toBytes());
 };
 
+const renderAt = (model: IllustratorDocument, fractionDigits: number): LoadedDocument => {
+  const document = createDocument({ fractionDigits });
+  drawPage(document, model, undefined, fractionDigits);
+  return loadDocument(document.save().toBytes());
+};
+
 const resolved = (loaded: LoadedDocument, value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? loaded.get(value) : value);
 
 const dictionaryOf = (loaded: LoadedDocument, value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
@@ -177,6 +183,28 @@ describe('visible Illustrator page', () => {
       .page(0)
       .boxes().ArtBox;
     expect({ rect, explicit }).toStrictEqual(art);
+  });
+
+  // The page writes every number with no fractional digits, so the half-point bleed translates the content by 0, and the rectangle is drawn from x = 11 to 21.
+  it('bounds the art by the bleed translation the page writes', () => {
+    const rectangle: Subpath = {
+      start: [10.6, 10],
+      segments: [
+        { kind: 'line', to: [21.4, 10] },
+        { kind: 'line', to: [21.4, 20] },
+        { kind: 'line', to: [10.6, 20] },
+      ],
+    };
+    const loaded = renderAt(
+      model([{ name: 'Art', items: [{ kind: 'path', geometry: { subpaths: [rectangle] }, fill }] }], {
+        width: 100,
+        height: 100,
+        bleed: { top: 0, right: 0, bottom: 0, left: 0.5 },
+      }),
+      0,
+    );
+    expect(pageContent(loaded).startsWith('q\n1 0 0 1 0 0 cm\n')).toBe(true);
+    expect(loaded.page(0).boxes().ArtBox.rect).toStrictEqual([11, 10, 21, 20]);
   });
 
   it('draws every subpath of a compound path and clip into one path painted by its fill rule', () => {
