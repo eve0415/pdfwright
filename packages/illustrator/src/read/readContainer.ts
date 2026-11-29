@@ -170,7 +170,7 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
     throw new ValidationError('the Illustrator page-piece data has no native private-data blocks');
   }
   const numBlock = optionalInteger(loaded, privateData, 'NumBlock');
-  // A NumBlock entry counts the blocks, which are numbered from 1, so any gap, duplicate or extra block is refused before a block is read or decoded.
+  // A NumBlock entry counts the blocks, which are numbered from 1, so a gap, an extra block or two keys for one number, such as 1 and 01, is refused before a block is read or decoded.
   if (numBlock !== undefined && (indexed.length !== numBlock || indexed.some((block, position) => block.index !== position + 1))) {
     throw new ParseError(`Illustrator AIPDFPrivateData blocks are not numbered 1 to NumBlock ${String(numBlock)}`, 0);
   }
