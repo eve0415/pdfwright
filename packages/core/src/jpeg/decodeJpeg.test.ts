@@ -115,6 +115,16 @@ const GRAY_SCAN = sos([[1, 0x00]]);
 const grayJpeg = (entropy: ReadonlyArray<number>): Uint8Array => jpeg([Q_ONE, DC_ZERO, AC_EOB, GRAY_FRAME, GRAY_SCAN], entropy);
 const ZERO_HEIGHT_FRAME = sof({ height: 0, width: 8, components: [[1, 0x11, 0]] });
 const zeroHeightJpeg = (entropy: ReadonlyArray<number>): Uint8Array => jpeg([Q_ONE, DC_ZERO, AC_EOB, ZERO_HEIGHT_FRAME, GRAY_SCAN], entropy);
+const colourFrame = (height: number): Array<number> =>
+  sof({
+    height,
+    width: 8,
+    components: [
+      [1, 0x11, 0],
+      [2, 0x11, 0],
+      [3, 0x11, 0],
+    ],
+  });
 
 // ITU-T T.81 (1992), F.1.2.1.1: a DC difference is its category's code followed by the category's count of magnitude bits, negative values in ones' complement.
 const dcBits = (difference: number): string => {
@@ -435,17 +445,6 @@ describe('jpeg header segments', () => {
   });
 
   describe('a scan header that holds some of the components of a three-component frame', () => {
-    const colourFrame = (height: number): Array<number> =>
-      sof({
-        height,
-        width: 8,
-        components: [
-          [1, 0x11, 0],
-          [2, 0x11, 0],
-          [3, 0x11, 0],
-        ],
-      });
-
     it('refuses a valid scan header as jpeg-multi-scan', () => {
       expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, AC_EOB, colourFrame(8), sos([[1, 0x00]])], [0x3f])))).toStrictEqual({
         type: 'unsupported',
