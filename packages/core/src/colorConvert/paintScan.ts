@@ -27,7 +27,6 @@ import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
-import { chooseOverprintNames } from './overprintResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { contentUses, DEFAULT_STATE, glyphStartState, rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
@@ -155,6 +154,51 @@ const DEVICE_SPACES = new Set(['DeviceGray', 'G', 'DeviceCMYK', 'CMYK', 'Pattern
 const RGB_SPACES = new Set(['DeviceRGB', 'RGB']);
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
+
+/** The index `n` of a name that is `PWIM` followed by `String(n)`, which moving an inline image to an image XObject can generate, or undefined. */
+const generatedIndex = (name: string): number | undefined => {
+  const digits = name.startsWith('PWIM') ? name.slice('PWIM'.length) : '';
+  const index = /^(?:0|[1-9]\d*)$/u.test(digits) ? Number(digits) : Number.NaN;
+  return Number.isSafeInteger(index) ? index : undefined;
+};
+
+/** The overprint state names that conversion in a resource dictionary adds, and the steps of finding them. */
+interface OverprintSearch {
+  readonly names: OverprintNames;
+  readonly steps: number;
+}
+
+/** The generated image names an XObject category holds, in ascending order, the entries finding them examined, and the first index from a start on that it does not hold. */
+interface ImageNames {
+  readonly held: ReadonlyArray<number>;
+  readonly steps: number;
+  readonly free: (start: number) => number;
+}
+
+const imageNames = (held: ReadonlyArray<number>, steps: number): ImageNames => {
+  // For each held index, the first index past the run of consecutive held indexes it starts, so that finding a free index costs a binary search.
+  const after: Array<number> = [];
+  for (let index = held.length - 1; index >= 0; index--) {
+    const value = held[index] ?? 0;
+    after[index] = held[index + 1] === value + 1 ? (after[index + 1] ?? value + 1) : value + 1;
+  }
+  return {
+    held,
+    steps,
+    free: start => {
+      let low = 0;
+      for (let high = held.length; low < high;) {
+        const middle = (low + high) >> 1;
+        if ((held[middle] ?? 0) < start) {
+          low = middle + 1;
+        } else {
+          high = middle;
+        }
+      }
+      return held[low] === start ? (after[low] ?? start) : start;
+    },
+  };
+};
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
@@ -167,6 +211,8 @@ interface Scope {
   readonly id: string;
   /** `id` as a small integer, which keys contain in its place. */
   readonly uid: number;
+  /** A small integer for the dictionary itself, which streams that share one indirect Resources dictionary share, so that the values of its categories are found once for all of them. */
+  readonly dictionary: number;
   /** The key of the page or carrier whose own Resources this is, as `directFontKey` takes it. */
   readonly holder: string;
   /** The key under which a direct shading in this dictionary is planned: the page's `referenceKey`, or the carrier's key. */
@@ -507,6 +553,8 @@ class PaintScan {
   private readonly walked = new Set<PdfObject>();
   private readonly outputs = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
   private readonly fallbackScopes = new WeakMap<PdfDictionaryEntries, string>();
+  private readonly overprintNames = new Map<string, OverprintSearch>();
+  private readonly imageNames = new Map<string, ImageNames>();
   private outputCount = 0;
   phase: 'painted' | 'fallback' = 'painted';
 
@@ -541,14 +589,27 @@ class PaintScan {
     return id;
   }
 
-  /** The scope of resources `entries` with identity `id`, which the page or carrier `holder` holds. */
-  scope(entries: PdfDictionaryEntries, id: string, holder: string, useScope: string, page: boolean): Scope {
-    return { entries, id, uid: this.intern(`scope ${id}`), holder, useScope, page };
+  /** The scope of resources `entries` with identity `id`, which the page or carrier `holder` holds, in the dictionary that `dictionary` identifies. */
+  scope(entries: PdfDictionaryEntries, place: { id: string; dictionary: string; holder: string; useScope: string; page: boolean }): Scope {
+    const { id, dictionary, holder, useScope, page } = place;
+    return { entries, id, uid: this.intern(`scope ${id}`), dictionary: this.intern(`dictionary ${dictionary}`), holder, useScope, page };
   }
 
-  /** The scope of resources that `key`, a carrier key, holds. */
-  ownScope(entries: PdfDictionaryEntries, key: string): Scope {
-    return this.scope(entries, key, key, key, false);
+  /** The scope of resources that `key`, a carrier key, holds, which `value` names when it refers to them. */
+  ownScope(entries: PdfDictionaryEntries, key: string, value?: PdfDirectObject): Scope {
+    return this.scope(entries, {
+      id: key,
+      dictionary: value?.kind === 'reference' ? `ref ${referenceKey(value)}` : key,
+      holder: key,
+      useScope: key,
+      page: false,
+    });
+  }
+
+  /** The scope of the Resources entry `value` of the carrier with key `key`, or undefined when it names no dictionary. */
+  private resourcesScope(value: PdfDirectObject | undefined, key: string): Scope | undefined {
+    const entries = this.dictionary(value);
+    return entries === undefined ? undefined : this.ownScope(entries, key, value);
   }
 
   /** `value`, or the object it refers to, looked up once for the scan, because the parsed object cache parses an object too large for it again on each lookup. */
@@ -573,7 +634,55 @@ class PaintScan {
   /** The text of a category of `scope` that identifies it wherever it is named. */
   private categoryId(scope: Scope, key: Uint8Array): string {
     const value = scope.entries.get(key);
-    return value?.kind === 'reference' ? `ref ${referenceKey(value)}` : `${String(scope.uid)} ${latin1(key)}`;
+    return value?.kind === 'reference' ? `ref ${referenceKey(value)}` : `${String(scope.dictionary)} ${latin1(key)}`;
+  }
+
+  /** The overprint state names that conversion in `scope` adds, found once for each ExtGState category, and the pairs of names the search examined. */
+  private overprintNamesIn(scope: Scope): OverprintSearch {
+    const id = this.categoryId(scope, EXT_G_STATE);
+    const known = this.overprintNames.get(id);
+    if (known !== undefined) {
+      return known;
+    }
+    const states = this.dictionary(scope.entries.get(EXT_G_STATE));
+    let steps = 0;
+    let found: OverprintNames | undefined;
+    for (let index = 0; found === undefined; index += 2) {
+      const names = { off: `PWOPM${String(index)}`, on: `PWOPM${String(index + 1)}` };
+      steps++;
+      // The same search as `chooseOverprintNames`, which the writers of the other passes use.
+      if (states?.has(pdfName(names.off).bytes) !== true && states?.has(pdfName(names.on).bytes) !== true) {
+        found = names;
+      }
+    }
+    const result = { names: found, steps };
+    this.overprintNames.set(id, result);
+    return result;
+  }
+
+  /** The indexes of the `PWIM` names that the XObject category of `scope` holds, the only names that moving inline images to image XObjects can take, found once for each category. */
+  private imageNamesIn(scope: Scope): ImageNames {
+    const id = this.categoryId(scope, XOBJECT);
+    const known = this.imageNames.get(id);
+    if (known !== undefined) {
+      return known;
+    }
+    const images = this.dictionary(scope.entries.get(XOBJECT));
+    const held: Array<number> = [];
+    let steps = 0;
+    for (const [key] of images?.entries() ?? []) {
+      steps++;
+      const index = generatedIndex(latin1(key));
+      if (index !== undefined) {
+        held.push(index);
+      }
+    }
+    const result = imageNames(
+      held.toSorted((left, right) => left - right),
+      steps,
+    );
+    this.imageNames.set(id, result);
+    return result;
   }
 
   private value(scope: Scope, read: Read): number {
@@ -641,14 +750,11 @@ class PaintScan {
       return { text, steps };
     }
     if (read.kind === 'overprint-names') {
-      return { text: chooseOverprintNames(this.document, scope.entries).off, steps: 1 };
+      const { names, steps } = this.overprintNamesIn(scope);
+      return { text: names.off, steps };
     }
-    const images = this.dictionary(scope.entries.get(XOBJECT));
-    const text = [...(images?.entries() ?? [])]
-      .flatMap(([key]) => (latin1(key).startsWith('PWIM') ? [latin1(key)] : []))
-      .toSorted()
-      .join(',');
-    return { text, steps: 1 };
+    const { held, steps } = this.imageNamesIn(scope);
+    return { text: held.join(','), steps };
   }
 
   /** What reading `invocation`'s stream once tells: its lengths, first operator and reads; undefined for a glyph procedure that does not start with d0 (ISO 32000-1:2008, Table 113), which the scan does not follow. */
@@ -741,14 +847,16 @@ class PaintScan {
       if (invocation.kind === 'glyph') {
         names = GLYPH_OVERPRINT_NAMES;
       } else if (invocation.kind !== 'page') {
-        names = chooseOverprintNames(this.document, invocation.scope.entries);
+        names = this.overprintNamesIn(invocation.scope).names;
       }
       const content = invocation.kind === 'page' ? withoutInlineImages(bytes, this.internals.maxNesting) : bytes;
+      const { scope } = invocation;
       const rewritten = rewriteContentColors(this.document, content, {
-        resources: invocation.scope.entries,
+        resources: scope.entries,
         options: this.options,
         initialState: state,
         overprintNames: names,
+        inlineNames: start => this.imageNamesIn(scope).free(start),
         lookUp,
         cache: this.cache,
       });
@@ -809,12 +917,11 @@ class PaintScan {
     }
     const uid = this.intern(`font ${id}`);
     const resourcesValue = entries.get(RESOURCES);
-    const own = this.dictionary(resourcesValue);
     const key = value?.kind !== 'reference' && resourcesValue?.kind === 'reference' ? referenceKey(resourcesValue) : id;
     const font: ShownFont = {
       id,
       uid,
-      type3: { entries, scope: own === undefined ? undefined : this.ownScope(own, key), charProcs: this.dictionary(entries.get(CHAR_PROCS)) },
+      type3: { entries, scope: this.resourcesScope(resourcesValue, key), charProcs: this.dictionary(entries.get(CHAR_PROCS)) },
     };
     this.fonts.set(id, font);
     return font;
@@ -917,7 +1024,7 @@ class PaintScan {
       if (value?.kind !== 'reference') {
         return invalid('form XObject must be an indirect stream');
       }
-      const own = this.dictionary(stream.dictionary.get(RESOURCES));
+      const ownScope = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(value));
       charge(this.bindCost(interpretation, use.entry.font));
       // ISO 32000-1:2008, 8.10.1: a form inherits the graphics state in effect at Do.
       const childStart: Start = {
@@ -925,7 +1032,6 @@ class PaintScan {
         font: this.bind(invocation, interpretation, use.entry.font),
         intentKnown: start.intentKnown || !use.inherited,
       };
-      const childScope = own === undefined ? scope : this.ownScope(own, referenceKey(value));
       children.push({
         edge: 'do',
         use,
@@ -933,11 +1039,11 @@ class PaintScan {
           kind: 'form',
           reference: value,
           stream,
-          scope: childScope,
-          ownResources: own !== undefined,
+          scope: ownScope ?? scope,
+          ownResources: ownScope !== undefined,
           start: childStart,
           // A form without Resources looks its names up in the scope of the content that paints it, so a pattern it finds there starts with that scope's owner.
-          owner: own === undefined ? invocation.owner : childStart,
+          owner: ownScope === undefined ? invocation.owner : childStart,
         }),
       });
     }
@@ -988,15 +1094,14 @@ class PaintScan {
       const type = this.lookUp(entries?.get(PATTERN_TYPE));
       // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) sets its colours in its content; an uncoloured one shall not.
       if (pattern?.kind === 'stream' && value?.kind === 'reference' && integerIs(type, 1) && integerIs(this.lookUp(pattern.dictionary.get(PAINT_TYPE)), 1)) {
-        const own = this.dictionary(pattern.dictionary.get(RESOURCES));
-        const patternScope = own === undefined ? scope : this.ownScope(own, referenceKey(value));
+        const own = this.resourcesScope(pattern.dictionary.get(RESOURCES), referenceKey(value));
         children.push({
           edge: 'pattern',
           invocation: this.child(invocation, {
             kind: 'pattern',
             reference: value,
             stream: pattern,
-            scope: patternScope,
+            scope: own ?? scope,
             ownResources: own !== undefined,
             start: owner,
             owner,
@@ -1237,11 +1342,12 @@ class PaintScan {
     const resources = this.document.page(index).resources();
     // Pages that name or inherit one indirect Resources dictionary convert content in it alike, but the shading plans give each page its own copy of a direct shading, so shading intents are kept per page.
     const named = inherited(this.internals.objects, entry, { key: RESOURCES })?.value;
-    const id = this.mode === 'plan' && named?.kind === 'reference' ? `ref ${referenceKey(named)}` : `page:${String(index)}`;
+    const dictionary = named?.kind === 'reference' ? `ref ${referenceKey(named)}` : `page:${String(index)}`;
+    const id = this.mode === 'plan' ? dictionary : `page:${String(index)}`;
     return {
       index,
       reference: entry.reference,
-      scope: this.scope(resources, id, pageHolderKey(index), referenceKey(entry.reference), true),
+      scope: this.scope(resources, { id, dictionary, holder: pageHolderKey(index), useScope: referenceKey(entry.reference), page: true }),
     };
   }
 
@@ -1304,13 +1410,13 @@ class PaintScan {
       }
       return;
     }
-    const own = this.dictionary(stream.dictionary.get(RESOURCES));
+    const own = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(value));
     this.visit({
       kind: 'appearance',
       id: referenceKey(value),
       reference: value,
       stream,
-      scope: own === undefined ? page.scope : this.ownScope(own, referenceKey(value)),
+      scope: own ?? page.scope,
       ownResources: own !== undefined,
       start,
       owner: start,
@@ -1370,7 +1476,7 @@ class PaintScan {
       id = `visit ${String(this.outputCount++)}`;
       this.fallbackScopes.set(entries, id);
     }
-    return this.scope(entries, id, id, id, false);
+    return this.scope(entries, { id, dictionary: id, holder: id, useScope: id, page: false });
   }
 
   /** The coloured tiling patterns of `resources`, and the d0 glyphs of its Type 3 fonts, as fallback roots: the pattern's or font's own Resources, or `resources` when it has none. */
@@ -1388,12 +1494,12 @@ class PaintScan {
       ) {
         continue;
       }
-      const own = this.dictionary(pattern.dictionary.get(RESOURCES));
+      const own = this.resourcesScope(pattern.dictionary.get(RESOURCES), referenceKey(value));
       this.visitFallback({
         kind: 'pattern',
         reference: value,
         stream: pattern,
-        scope: own === undefined ? scope : this.ownScope(own, referenceKey(value)),
+        scope: own ?? scope,
         ownResources: own !== undefined,
         page,
       });

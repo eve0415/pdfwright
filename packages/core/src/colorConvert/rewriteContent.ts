@@ -111,6 +111,9 @@ export type ContentUses = Pick<RewrittenContent, 'formUses' | 'shadingUses' | 'p
 
 type LookUp = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
+/** The first index from `start` on whose `PWIM` name the XObject category of the content's resources does not hold. */
+export type InlineNames = (start: number) => number;
+
 interface RewriteContext {
   readonly document: LoadedDocument;
   /** `convert` rewrites colours and records uses; `uses` only records uses and the graphics state they start in. */
@@ -127,6 +130,9 @@ interface RewriteContext {
   readonly textUses: Array<TextUse>;
   readonly newInlineImages: Array<ConvertedInlineImage & { readonly name: string }>;
   readonly overprintNames: OverprintNames | undefined;
+  readonly inlineNames: InlineNames | undefined;
+  /** The index of the last name an image XObject that this content's inline images move to took, or -1. */
+  lastImageName: number;
   kOnly: number;
   inlineImages: number;
   overprintAdjustments: number;
@@ -353,6 +359,10 @@ const directGray = (context: RewriteContext, operation: SpannedContentOperation)
 };
 
 const inlineResourceName = (context: RewriteContext): string => {
+  if (context.inlineNames !== undefined) {
+    // Names that earlier images of this content took are below the last one, so the first free index past both the images converted so far and that name is the one the search below finds.
+    return `PWIM${String(context.inlineNames(Math.max(context.inlineImages, context.lastImageName + 1)))}`;
+  }
   const category = deref(context, context.resources.get(XOBJECT));
   const entries = category?.kind === 'dictionary' ? category.entries : undefined;
   for (let index = context.inlineImages; ; index++) {
@@ -481,6 +491,7 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
     context.inlineImages++;
     if (converted.asXObject) {
       context.newInlineImages.push({ ...converted, name });
+      context.lastImageName = Number(name.slice('PWIM'.length));
     }
     return converted.replacement;
   }
@@ -647,6 +658,8 @@ interface ContextConfig {
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly overprintNames?: OverprintNames | undefined;
+  /** Finds the names of the image XObjects that inline images move to without searching the XObject category; it searches when absent. */
+  readonly inlineNames?: InlineNames | undefined;
   readonly initialState?: ColorEntryState | undefined;
   /** Looks up the objects that content names; the document's own lookup when absent. */
   readonly lookUp?: LookUp | undefined;
@@ -668,6 +681,8 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: { 
   textUses: [],
   newInlineImages: [],
   overprintNames: config.overprintNames,
+  inlineNames: config.inlineNames,
+  lastImageName: -1,
   kOnly: 0,
   inlineImages: 0,
   overprintAdjustments: 0,
