@@ -2881,16 +2881,16 @@ class Planner {
   }
 
   /**
-   * The text that two reaches of a pattern, appearance or glyph share exactly when the one conversion written for it serves both: its output, and at each Do operator whether the form that the name resolves to there keeps its original or which copy it needs.
-   * The name resolves in the reach's own resource dictionary, so reaches painted in different dictionaries can need the originals of different forms.
+   * The text that two reaches of a pattern, appearance or glyph share exactly when the one conversion written for it serves both: its output, and each Do operator, by its place in the content, whose name resolves there to a form that needs a copy, with that copy.
+   * The name resolves in the reach's own resource dictionary, so reaches painted in different dictionaries can resolve it to different forms, or to none; a name that resolves to a form that keeps its original, or to nothing, keeps its name, whichever form that is.
    */
   private carrierKey(reach: Reach): string {
-    const sites = reach.dos.map(({ child }) => {
+    const copies = reach.dos.flatMap(({ use, child }) => {
       const target = this.target(child);
       const key = this.key(target);
-      return key === this.originals.get(target.invocation.id) ? 'original' : `${target.invocation.id}:${String(key)}`;
+      return key === this.originals.get(target.invocation.id) ? [] : [`${String(use.start)}:${target.invocation.id}:${String(key)}`];
     });
-    return `${String(reach.interpretation.output?.id ?? -1)}|${sites.join(',')}`;
+    return `${String(reach.interpretation.output?.id ?? -1)}|${copies.join(',')}`;
   }
 }
 
