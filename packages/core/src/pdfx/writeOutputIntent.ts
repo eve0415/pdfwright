@@ -235,11 +235,13 @@ const newEntries = ({ options, condition, sameGts, profile }: NewEntriesInput): 
 
 // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so the text kept from a PDF 2.0 file, which may be UTF-8, is re-encoded for the PDF 1.6 file PDF/X-4 writes.
 // The re-encoded string is written into the dictionary itself, since an indirect one may be shared, as the lookup of an Indexed colour space for instance, and the objects it replaces are listed; one that cannot be read is left for the save to report, and one with no UTF-16BE form that reads the same is left as stored.
-const lowerText = (
-  internals: DocumentInternals,
-  entries: PdfDictionaryEntries,
-  names: ReadonlyArray<Uint8Array>,
-): { changed: boolean; replaced: Array<PdfReference> } => {
+/** Whether any text was re-encoded, and the indirect objects whose place it took. */
+interface LoweredText {
+  readonly changed: boolean;
+  readonly replaced: Array<PdfReference>;
+}
+
+const lowerText = (internals: DocumentInternals, entries: PdfDictionaryEntries, names: ReadonlyArray<Uint8Array>): LoweredText => {
   const replaced: Array<PdfReference> = [];
   let changed = false;
   for (const name of names) {
@@ -281,7 +283,7 @@ const lowerInfoText = (document: LoadedDocument, internals: DocumentInternals): 
     return [];
   }
   const entries = new Entries([...info.entries.entries()]);
-  const names = [...entries.entries()].map(([name]) => name).filter(name => !DATES.has(new TextDecoder('latin1').decode(name)));
+  const names = [...entries.entries()].flatMap(([name]) => (DATES.has(new TextDecoder('latin1').decode(name)) ? [] : [name]));
   const { changed, replaced } = lowerText(internals, entries, names);
   if (changed && stored.kind === 'reference') {
     document.set(stored, pdfDictionary(entries));
