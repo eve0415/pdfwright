@@ -60,8 +60,13 @@ const streamText = (document: LoadedDocument, number: number): string => {
 
 /** How a resource dictionary selects Type 3 font 5: from its Font category, or only through a graphics state's Font entry (ISO 32000-1:2008, Table 58). */
 const routes = [
-  { route: 'its Font resources', select: '/Font<</F 5 0 R>>', objects: [] },
-  { route: 'a graphics state', select: '/ExtGState<</GS1 8 0 R>>', objects: [{ number: 8, body: '<</Type/ExtGState/Font[5 0 R 12]>>' }] },
+  { route: 'its Font resources', select: '/Font<</F 5 0 R>>', show: 'BT /F 12 Tf (A) Tj ET', objects: [] },
+  {
+    route: 'a graphics state',
+    select: '/ExtGState<</GS1 8 0 R>>',
+    show: '/GS1 gs BT (A) Tj ET',
+    objects: [{ number: 8, body: '<</Type/ExtGState/Font[5 0 R 12]>>' }],
+  },
 ] as const;
 
 const RED_GLYPH = { number: 6, body: streamBody('', '1000 0 d0 1 0 0 rg 0 0 5 5 re f') };
@@ -99,21 +104,24 @@ const ownSpaceGlyph = (space: string): string => {
 
 describe('Type 3 fonts without Resources that a form selects', () => {
   // ISO 32000-1:2008, Table 112: when a Type 3 font has no Resources, its glyph descriptions look names up in the resource dictionary of the page on which the font is used.
-  it.each(routes)('converts a glyph with the colour space the page names when the form selects the font through $route', ({ select, objects }) => {
-    const document = carrierPdf(
-      '/Resources<</ColorSpace<</CS1/DeviceRGB>>/XObject<</Fm 9 0 R>>>>',
-      [
-        ...objects,
-        NAMED_GLYPH,
-        { number: 5, body: type3(6, '') },
-        { number: 9, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1 ${CAL_RGB}>>${select}>>`, '') },
-      ],
-      '/Fm Do',
-    );
-    convertOtherCarriers(document, OPTIONS);
-    expect(ownSpaceGlyph('/DeviceRGB')).not.toBe(ownSpaceGlyph(CAL_RGB));
-    expect(streamText(document, 6)).toBe(ownSpaceGlyph('/DeviceRGB'));
-  });
+  it.each(routes)(
+    'converts a glyph with the colour space the page names when the form shows the font it selects through $route',
+    ({ select, show, objects }) => {
+      const document = carrierPdf(
+        '/Resources<</ColorSpace<</CS1/DeviceRGB>>/XObject<</Fm 9 0 R>>>>',
+        [
+          ...objects,
+          NAMED_GLYPH,
+          { number: 5, body: type3(6, '') },
+          { number: 9, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1 ${CAL_RGB}>>${select}>>`, show) },
+        ],
+        '/Fm Do',
+      );
+      convertOtherCarriers(document, OPTIONS);
+      expect(ownSpaceGlyph('/DeviceRGB')).not.toBe(ownSpaceGlyph(CAL_RGB));
+      expect(streamText(document, 6)).toBe(ownSpaceGlyph('/DeviceRGB'));
+    },
+  );
 });
 
 /** How the page selects Type 3 fonts 5 and 7, which share glyph 6, and shows the glyph with each: from its Font category, or only through graphics states. */

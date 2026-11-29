@@ -22,6 +22,7 @@ import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { combineContentStreams } from './combinedContent.ts';
 import { convertForms } from './convertForms.ts';
 import { convertOtherCarriers } from './convertOtherCarriers.ts';
+import { convertShadings } from './convertShadings.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
 
 const FULL = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } } as const;
@@ -210,10 +211,23 @@ const shownGlyph =
       [{ number: 5, body: type3('/A 6 0 R/B 7 0 R', '/Resources<<>>') }, glyph(6, paint), glyph(7, '0 0 1 1 re f'), ...extra],
     );
 
+/** A form with Resources of its own that shows text in the font it inherits, painted before and after the page selects Type 3 font 5. */
+const inheritedFontPdf = (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</Font<</F 5 0 R>>/XObject<</Fm 8 0 R>>>>', content: '/Perceptual ri /Fm Do /F 12 Tf /Fm Do' }],
+    [{ number: 5, body: type3('/A 6 0 R', '/Resources<<>>') }, glyph(6, RED), { number: 8, body: streamBody(`${FORM}/Resources<<>>`, 'BT (A) Tj ET') }],
+  );
+
 describe('Type 3 glyphs shown in a graphics state', () => {
   // ISO 32000-1:2008, 9.6.5: "Aside from the CTM, the graphics state shall be inherited from the environment of the text-showing operator that caused the glyph description to be invoked."
   it('converts the colours of a glyph shown after an ri operator with that intent', () => {
     const outcome = byIntent(shownGlyph('/Perceptual ri BT /F 12 Tf (A) Tj ET'), glyph6, 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('converts a glyph that a form shows in the font it inherits when content paints the form before selecting a font', () => {
+    const outcome = byIntent(inheritedFontPdf, glyph6, 'perceptual', 'relativeColorimetric');
     expect(outcome.document).toStrictEqual(outcome.intent);
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
@@ -931,7 +945,28 @@ const indexedPagesPdf = (first: string, second: string, options: LoadOptions): L
     options,
   );
 
+// The form is long enough that the limit leaves room for decoding the output intent profile the conversion writes.
+const BUDGET_FORM = `0 0 1 1 re f %${'x'.repeat(60_000)}`;
+const CMYK_SHADING = '<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>>>>';
+
+/** A page that paints form 8, which holds a shading and converts alike in every state, under three intents. */
+const sharedBudgetPdf = (options: LoadOptions): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do /Perceptual ri /Fm Do /Saturation ri /Fm Do' }],
+    [{ number: 8, body: streamBody(`${FORM}/Resources<</Shading<</Sh1 ${CMYK_SHADING}>>>>`, BUDGET_FORM) }],
+    options,
+  );
+
 describe('the limit on repeated work of the carrier scan', () => {
+  it('draws the form plan and the scan for shading intents from one limit', () => {
+    // The form plan reads the form again for two further intents, which costs about four times its length, and so does the scan for shading intents, which reads it as the form pass wrote it; a limit of five lengths takes either scan alone but not both.
+    const length = BUDGET_FORM.length;
+    expect(convertForms(sharedBudgetPdf({ maxDecodedBytes: 5 * length }), PASS)).toStrictEqual({ forms: 1, clones: 0 });
+    expect(convertShadings(sharedBudgetPdf({ maxDecodedBytes: 5 * length }), PASS).shadings).toBe(0);
+    expect(() => convertToCmyk(sharedBudgetPdf({ maxDecodedBytes: 5 * length }), FULL)).toThrow(REPEATED);
+    expect(convertToCmyk(sharedBudgetPdf({ maxDecodedBytes: 7 * length }), FULL).forms.forms).toBe(1);
+  });
+
   // ISO 32000-1:2008, 8.6.6.3: "The colour table data shall be m × (hival + 1) bytes long", so bytes past it do not change a conversion, and a second interpretation would cost more than this limit.
   it('converts a form without Resources once for pages whose Indexed lookups differ only past the colour table, and again for lookups that differ in it', () => {
     const limit = INDEXED_FORM.length + 10;
