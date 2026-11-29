@@ -1219,6 +1219,83 @@ describe('names that content without Resources of its own looks up in its painte
   });
 });
 
+/** Two pages with resource dictionaries of their own that differ only in a Properties entry no content names, each holding `page` and the overprint state GS, and painting `content`; form 9, which has no Resources, sets GS before a mark and then paints red. */
+const propertiesPagesPdf = (page: (index: number) => string, content: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+  pdf(
+    [0, 1].map(index => ({ page: `/Resources<</XObject<</Fm 9 0 R>>/ExtGState<</GS 12 0 R>>/Properties<</X${String(index)} 1>>${page(index)}`, content })),
+    [{ number: 9, body: streamBody(FORM, `/GS gs\n%mark\n${RED}`) }, { number: 12, body: OVERPRINT }, ...objects],
+  );
+
+const propertiesCarriers = [
+  {
+    carrier: 'an appearance',
+    number: 13,
+    build: (): LoadedDocument =>
+      propertiesPagesPdf(index => `>>/Annots[${String(15 + index)} 0 R]`, '0 0 1 1 re f', [
+        { number: 13, body: streamBody(FORM, '/Fm Do') },
+        ...[15, 16].map(number => ({ number, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 13 0 R>>>>' })),
+      ]),
+  },
+  {
+    carrier: 'a coloured tiling pattern',
+    number: 10,
+    build: (): LoadedDocument =>
+      propertiesPagesPdf(() => '/Pattern<</P 10 0 R>>>>', '/Pattern cs /P scn 0 0 1 1 re f', [{ number: 10, body: streamBody(PATTERN, '/Fm Do') }]),
+  },
+];
+
+const COPY_PAGES = 4;
+
+/** COPY_PAGES pages with resource dictionaries of their own that differ only in a Properties entry no content names, and paint form 8 after Perceptual and form 9, which has no Resources and runs `form`, after RelativeColorimetric. */
+const sharedCopyPdf = (form: string): LoadedDocument =>
+  pdf(
+    Array.from({ length: COPY_PAGES }, (_, index) => ({
+      page: `/Resources<</XObject<</G 8 0 R/Fm 9 0 R>>/ExtGState<</GS 12 0 R>>/Properties<</X${String(index)} 1>>>>`,
+      content: '/Perceptual ri /G Do /RelativeColorimetric ri /Fm Do',
+    })),
+    [{ number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) }, { number: 9, body: streamBody(FORM, form) }, { number: 12, body: OVERPRINT }],
+  );
+
+/** Two pages whose resource dictionaries of their own name images `images` as Im and the overprint state GS1, and that each show annotation 13, whose appearance 14 has no Resources, sets GS1, paints black and then Im. */
+const imageAppearancePdf = (images: readonly [number, number]): LoadedDocument =>
+  pdf(
+    images.map(image => ({ page: `/Resources<</XObject<</Im ${String(image)} 0 R>>/ExtGState<</GS1 12 0 R>>>>/Annots[13 0 R]`, content: '0 0 1 1 re f' })),
+    [
+      { number: 12, body: OVERPRINT },
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(FORM, '/GS1 gs 0 0 0 rg 0 0 1 1 re f /Im Do') },
+      ...[30, 31].map(number => ({ number, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a') })),
+    ],
+  );
+
+describe('content without Resources of its own that pages with resource dictionaries of their own paint', () => {
+  it.each(propertiesCarriers)(
+    'converts once a form without Resources that $carrier without Resources paints on pages whose resources differ only in names it does not look up',
+    ({ build, number }) => {
+      const document = build();
+      expect(convertToCmyk(document, FULL).forms).toStrictEqual({ forms: 1, clones: 0 });
+      expect([objectText(document, number), afterMark(objectText(document, 9))]).toStrictEqual(['/Fm Do', onPage(`/ExtGState<</GS ${OVERPRINT}>>`, '/GS gs', RED)]);
+    },
+  );
+
+  it.each([
+    { conversion: 'names a copy of the form it paints', form: '/G Do', report: { forms: 3, clones: 1 } },
+    { conversion: 'adds overprint states', form: `/GS gs ${RED}`, report: { forms: 2, clones: 0 } },
+    { conversion: 'moves an inline image to an image XObject', form: `q BI /W 40 /H 40 /CS /RGB /BPC 8 /F /AHx ID ${'ff0000'.repeat(1600)}> EI Q`, report: { forms: 2, clones: 0 } },
+  ])('writes one form without Resources whose conversion $conversion for pages whose resources differ only in names it does not look up', ({ form, report }) => {
+    expect(convertForms(sharedCopyPdf(form), PASS)).toStrictEqual(report);
+  });
+
+  it('converts an appearance without Resources whose conversion adds overprint states once for pages that name the same image', () => {
+    const document = imageAppearancePdf([30, 30]);
+    convertToCmyk(document, FULL);
+    expect([objectText(document, 14), entriesOf(at(document, 14, ['Resources', 'XObject']))?.get(pdfName('Im').bytes)]).toStrictEqual([
+      '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs /Im Do',
+      pdfReference(30, 0),
+    ]);
+  });
+});
+
 describe('direct shadings that carriers reached from several holders paint', () => {
   it('samples the shading of a direct Type 3 font in a resource dictionary that two forms share for both forms', () => {
     // Each holder of a shared resource dictionary gets its own copy of a directly stored font, so each copy's shading takes the intent of the text that shows it.
@@ -1918,6 +1995,12 @@ const refusals = [
           })),
         ],
       ),
+  },
+  {
+    refusal: 'an appearance without Resources whose conversion adds overprint states on pages that name different images',
+    expected: SHARED,
+    message: SHARED_MESSAGE,
+    build: (): LoadedDocument => imageAppearancePdf([30, 31]),
   },
   {
     refusal: 'a glyph that needs overprint states',
