@@ -1209,9 +1209,9 @@ class PaintScan {
       if (entries === undefined || !nameIs(this.lookUp(entries.get(SUBTYPE)), 'Type3')) {
         continue;
       }
-      // ISO 32000-1:2008, Table 112: the glyphs of a font without Resources name the resources of the page on which the font is used.
+      // A glyph that nothing shows paints nothing, so it keeps the conversion it had before shown glyphs were followed: with its font's Resources, or the resource dictionary that names a font without them.
       const own = this.dictionary(entries.get(RESOURCES));
-      const glyphScope = own === undefined ? page.scope : this.fallbackScope(own);
+      const glyphScope = own === undefined ? scope : this.fallbackScope(own);
       for (const [, glyph] of this.dictionary(entries.get(CHAR_PROCS))?.entries() ?? []) {
         this.fallbackGlyph(glyph, { scope: glyphScope, ownResources: own !== undefined, page });
       }
