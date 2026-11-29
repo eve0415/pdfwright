@@ -133,20 +133,24 @@ export class ObjectStore {
 
   private parseCompressed(objectNumber: number, streamNumber: number, index: number): StoredObject {
     const stream = this.objectStream(streamNumber);
-    let clean = true;
+    // Warnings are held until the member parses, so that one that does not leaves none, as an object outside an object stream does.
+    const warnings: Array<LoadWarning> = [];
     const value = parseMember(
       stream,
       { objectNumber, index },
       {
         ...this.context,
         warn: warning => {
-          clean = false;
-          this.noteDuplicateKey(objectNumber, warning);
-          this.context.warn(warning);
+          warnings.push(warning);
         },
       },
     );
+    for (const warning of warnings) {
+      this.noteDuplicateKey(objectNumber, warning);
+      this.context.warn(warning);
+    }
     const member = stream.members[index];
+    const clean = warnings.length === 0;
     const source: CompressedSource = { kind: 'compressed', streamNumber, index, valueStart: member?.start ?? 0, valueEnd: member?.end ?? 0, clean };
     return { objectNumber, generation: 0, value, source };
   }
