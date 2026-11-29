@@ -40,6 +40,8 @@ const PATTERN = '/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1
 const CALRGB = '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]/Matrix[0.4497 0.2446 0.0252 0.3163 0.672 0.1412 0.1845 0.0833 0.9227]>>]';
 const SHADING = '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>';
 const OVERPRINT = '<</Type/ExtGState/OP true/op true/OPM 1>>';
+/** An overprint state whose line width, which conversion does not read, is `width`. */
+const overprintWidth = (width: number): string => `<</Type/ExtGState/OP true/op true/OPM 1/LW ${String(width)}>>`;
 const RED = '1 0 0 rg 0 0 1 1 re f';
 
 /** A Type 3 font whose glyphs A and B are the procedures `charProcs` names, with `rest` appended to its dictionary. */
@@ -1253,8 +1255,16 @@ const sharedCopyPdf = (form: string): LoadedDocument =>
       page: `/Resources<</XObject<</G 8 0 R/Fm 9 0 R>>/ExtGState<</GS 12 0 R>>/Properties<</X${String(index)} 1>>>>`,
       content: '/Perceptual ri /G Do /RelativeColorimetric ri /Fm Do',
     })),
-    [{ number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) }, { number: 9, body: streamBody(FORM, form) }, { number: 12, body: OVERPRINT }],
+    [
+      { number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+      { number: 9, body: streamBody(FORM, form) },
+      { number: 12, body: OVERPRINT },
+    ],
   );
+
+/** A one-pixel gray image whose sample is `value`, so that images of different values differ. */
+const grayPixel = (value: number): string =>
+  streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', String.fromCodePoint(value));
 
 /** Two pages whose resource dictionaries of their own name images `images` as Im and the overprint state GS1, and that each show annotation 13, whose appearance 14 has no Resources, sets GS1, paints black and then Im. */
 const imageAppearancePdf = (images: readonly [number, number]): LoadedDocument =>
@@ -1264,7 +1274,20 @@ const imageAppearancePdf = (images: readonly [number, number]): LoadedDocument =
       { number: 12, body: OVERPRINT },
       { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
       { number: 14, body: streamBody(FORM, '/GS1 gs 0 0 0 rg 0 0 1 1 re f /Im Do') },
-      ...[30, 31].map(number => ({ number, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a') })),
+      ...[30, 31].map(number => ({ number, body: grayPixel(number) })),
+    ],
+  );
+
+/** COPY_PAGES pages with resource dictionaries of their own that each name, as GS, an overprint state of their own whose text `state` gives, and paint form 9, which has no Resources, sets GS and paints red. */
+const ownStatesPdf = (state: (index: number) => string): LoadedDocument =>
+  pdf(
+    Array.from({ length: COPY_PAGES }, (_, index) => ({
+      page: `/Resources<</XObject<</Fm 9 0 R>>/ExtGState<</GS ${String(200 + index)} 0 R>>>>`,
+      content: '/Fm Do',
+    })),
+    [
+      { number: 9, body: streamBody(FORM, `/GS gs ${RED}`) },
+      ...Array.from({ length: COPY_PAGES }, (_, index) => ({ number: 200 + index, body: state(index) })),
     ],
   );
 
@@ -1274,16 +1297,42 @@ describe('content without Resources of its own that pages with resource dictiona
     ({ build, number }) => {
       const document = build();
       expect(convertToCmyk(document, FULL).forms).toStrictEqual({ forms: 1, clones: 0 });
-      expect([objectText(document, number), afterMark(objectText(document, 9))]).toStrictEqual(['/Fm Do', onPage(`/ExtGState<</GS ${OVERPRINT}>>`, '/GS gs', RED)]);
+      expect([objectText(document, number), afterMark(objectText(document, 9))]).toStrictEqual([
+        '/Fm Do',
+        onPage(`/ExtGState<</GS ${OVERPRINT}>>`, '/GS gs', RED),
+      ]);
     },
   );
 
   it.each([
     { conversion: 'names a copy of the form it paints', form: '/G Do', report: { forms: 3, clones: 1 } },
     { conversion: 'adds overprint states', form: `/GS gs ${RED}`, report: { forms: 2, clones: 0 } },
-    { conversion: 'moves an inline image to an image XObject', form: `q BI /W 40 /H 40 /CS /RGB /BPC 8 /F /AHx ID ${'ff0000'.repeat(1600)}> EI Q`, report: { forms: 2, clones: 0 } },
-  ])('writes one form without Resources whose conversion $conversion for pages whose resources differ only in names it does not look up', ({ form, report }) => {
-    expect(convertForms(sharedCopyPdf(form), PASS)).toStrictEqual(report);
+    {
+      conversion: 'moves an inline image to an image XObject',
+      form: `q BI /W 40 /H 40 /CS /RGB /BPC 8 /F /AHx ID ${'ff0000'.repeat(1600)}> EI Q`,
+      report: { forms: 2, clones: 0 },
+    },
+  ])(
+    'writes one form without Resources whose conversion $conversion for pages whose resources differ only in names it does not look up',
+    ({ form, report }) => {
+      expect(convertForms(sharedCopyPdf(form), PASS)).toStrictEqual(report);
+    },
+  );
+
+  it('writes one form without Resources whose conversion adds overprint states for pages that name equal overprint states in objects of their own, and one for each page whose state differs in an entry conversion does not read', () => {
+    expect([
+      convertForms(
+        ownStatesPdf(() => OVERPRINT),
+        PASS,
+      ),
+      convertForms(
+        ownStatesPdf(index => overprintWidth(index)),
+        PASS,
+      ),
+    ]).toStrictEqual([
+      { forms: 1, clones: 0 },
+      { forms: COPY_PAGES, clones: COPY_PAGES - 1 },
+    ]);
   });
 
   it('converts an appearance without Resources whose conversion adds overprint states once for pages that name the same image', () => {
@@ -1795,12 +1844,17 @@ const spotPagesPdf = (options: LoadOptions): LoadedDocument =>
 
 const OVERPRINT_PAGES = 8;
 const OVERPRINT_FORM = `/GS1 gs 0 0 0 rg 0 0 1 1 re f %${'x'.repeat(2000)}`;
+
+/** Pages with resource dictionaries of their own that each name, as GS1, an overprint state of their own that differs from the others only in its line width, and paint form 8, which has no Resources and selects GS1. */
 const overprintPagesPdf = (options: LoadOptions): LoadedDocument =>
   pdf(
-    Array.from({ length: OVERPRINT_PAGES }, () => ({ page: '/Resources<</ExtGState<</GS1 9 0 R>>/XObject<</Fm 8 0 R>>>>', content: '/Fm Do' })),
+    Array.from({ length: OVERPRINT_PAGES }, (_, index) => ({
+      page: `/Resources<</ExtGState<</GS1 ${String(200 + index)} 0 R>>/XObject<</Fm 8 0 R>>>>`,
+      content: '/Fm Do',
+    })),
     [
       { number: 8, body: streamBody(FORM, OVERPRINT_FORM) },
-      { number: 9, body: OVERPRINT },
+      ...Array.from({ length: OVERPRINT_PAGES }, (_, index) => ({ number: 200 + index, body: overprintWidth(index) })),
     ],
     options,
   );
@@ -1830,14 +1884,15 @@ const sharedBudgetPdf = (options: LoadOptions): LoadedDocument =>
 const CASCADE_INNER = '/GS1 gs 0 0 0 rg 0 0 1 1 re f';
 const CASCADE_OUTER = '/Fm2 Do';
 
-/** Two pages with resource dictionaries of their own that paint form 8, without Resources, which paints form 7, also without Resources, whose conversion adds overprint states. */
+/** Two pages with resource dictionaries of their own, which name as GS1 overprint states 9 and 10 that differ only in their line width, and paint form 8, without Resources, which paints form 7, also without Resources, whose conversion adds overprint states. */
 const cascadePdf = (options: LoadOptions): LoadedDocument =>
   pdf(
-    [0, 1].map(() => ({ page: '/Resources<</ExtGState<</GS1 9 0 R>>/XObject<</Fm1 8 0 R/Fm2 7 0 R>>>>', content: '/Fm1 Do' })),
+    [9, 10].map(state => ({ page: `/Resources<</ExtGState<</GS1 ${String(state)} 0 R>>/XObject<</Fm1 8 0 R/Fm2 7 0 R>>>>`, content: '/Fm1 Do' })),
     [
       { number: 7, body: streamBody(FORM, CASCADE_INNER) },
       { number: 8, body: streamBody(FORM, CASCADE_OUTER) },
-      { number: 9, body: OVERPRINT },
+      { number: 9, body: overprintWidth(1) },
+      { number: 10, body: overprintWidth(2) },
     ],
     options,
   );
@@ -1847,11 +1902,12 @@ const CASCADE_IMAGE = `/Fm2 Do q BI /W 40 /H 40 /CS /RGB /BPC 8 /F /AHx ID ${'ff
 /** The two pages of `cascadePdf`, whose form 8 also draws a 40 by 40 inline RGB image that conversion moves to an image XObject. */
 const cascadeImagePdf = (options: LoadOptions): LoadedDocument =>
   pdf(
-    [0, 1].map(() => ({ page: '/Resources<</ExtGState<</GS1 9 0 R>>/XObject<</Fm1 8 0 R/Fm2 7 0 R>>>>', content: '/Fm1 Do' })),
+    [9, 10].map(state => ({ page: `/Resources<</ExtGState<</GS1 ${String(state)} 0 R>>/XObject<</Fm1 8 0 R/Fm2 7 0 R>>>>`, content: '/Fm1 Do' })),
     [
       { number: 7, body: streamBody(FORM, CASCADE_INNER) },
       { number: 8, body: streamBody(FORM, CASCADE_IMAGE) },
-      { number: 9, body: OVERPRINT },
+      { number: 9, body: overprintWidth(1) },
+      { number: 10, body: overprintWidth(2) },
     ],
     options,
   );
@@ -1942,20 +1998,34 @@ describe('the limit on repeated work of the carrier scan', () => {
   });
 
   it('charges keying every reach again when copying one form without Resources makes the form that paints it take copies too', () => {
-    // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7), resolves the three distinct names they read, the free overprint state names, GS1 and DefaultRGB, in its own resources (one step each) and resolves form 8's Do again (one step and the name Fm2); form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes, which for form 8 names form 7's copy by a generated name, as form 8 looks Fm2 up in the page's resources.
+    // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7), resolves the three distinct names they read, the free overprint state names, GS1 and DefaultRGB, in its own resources (one step each) and resolves form 8's Do again (one step and the name Fm2); form 7 takes a copy for each page because it adds overprint states and the pages name different objects as GS1, so form 8 does too, which a further pass over the six reaches finds; finding again the objects each form looks up costs form 7 its two names, GS1 and DefaultRGB, and form 8 its one name and form 7; each second copy costs the content it converts and writes, which for form 8 names form 7's copy by a generated name, as form 8 looks Fm2 up in the page's resources.
     const written = '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs';
-    const runs = limitRuns(cascadePdf, 1 + 1 + (1 + 3) + 1 + 3 + 3 + 6 + CASCADE_OUTER.length + '/PWFORM0 Do'.length + CASCADE_INNER.length + written.length);
+    const runs = limitRuns(
+      cascadePdf,
+      1 + 1 + (1 + 3) + 1 + 3 + 3 + 6 + 2 + (1 + 1) + CASCADE_OUTER.length + '/PWFORM0 Do'.length + CASCADE_INNER.length + written.length,
+    );
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
   });
 
   it('charges the copy that renames a form without Resources again the samples of the inline image it converts again', () => {
-    // The second page reaches form 8 again (one step and its three reads, the free overprint state and image names and DefaultRGB) and form 7 (one step and its three reads), resolves the four distinct names in its own resources (one step each, and one for each of the two entries of its XObject category for the image names) and resolves form 8's Do again (one step and the name Fm2); both forms take a copy for each page in the first pass, and form 8's second copy names form 7's copy by a generated name, so it is converted again, which costs its content, the 40 by 40 RGB samples of its image and what it writes.
+    // The second page reaches form 8 again (one step and its three reads, the free overprint state and image names and DefaultRGB) and form 7 (one step and its three reads), resolves the four distinct names in its own resources (one step each, and one for each of the two entries of its XObject category for the image names) and resolves form 8's Do again (one step and the name Fm2); both forms take a copy for each page in the first pass, as the pages name different objects as GS1, and finding again the objects each looks up costs form 7 its two names, GS1 and DefaultRGB, and form 8 its two names, Fm2 and DefaultRGB, and form 7; form 8's second copy names form 7's copy by a generated name, so it is converted again, which costs its content, the 40 by 40 RGB samples of its image and what it writes.
     const written = '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs';
     const runs = limitRuns(
       cascadeImagePdf,
-      1 + 3 + (1 + 3) + (3 + 2) + (1 + 3) + CASCADE_IMAGE.length + 3 * 40 * 40 + '/PWFORM0 Do q /PWIM0 Do Q'.length + CASCADE_INNER.length + written.length,
+      1 +
+        3 +
+        (1 + 3) +
+        (3 + 2) +
+        (1 + 3) +
+        2 +
+        (2 + 1) +
+        CASCADE_IMAGE.length +
+        3 * 40 * 40 +
+        '/PWFORM0 Do q /PWIM0 Do Q'.length +
+        CASCADE_INNER.length +
+        written.length,
     );
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
@@ -1963,9 +2033,9 @@ describe('the limit on repeated work of the carrier scan', () => {
   });
 
   it('charges every copy of a form without Resources after the first that one interpretation writes its decoded and written length', () => {
-    // Each page after the first costs reaching the form again, one step and its three reads (GS1, DefaultRGB and the free overprint state names), and resolving each of the three in its own resources, one step each; each copy after the first costs the content it converts and the content it writes, which brackets the fill with the two generated states.
+    // Each page after the first costs reaching the form again, one step and its three reads (GS1, DefaultRGB and the free overprint state names), resolving each of the three in its own resources, one step each, and finding again the objects its two names, GS1 and DefaultRGB, name, which differ for GS1; each copy after the first costs the content it converts and the content it writes, which brackets the fill with the two generated states.
     const written = `/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs %${'x'.repeat(2000)}`.length;
-    const runs = limitRuns(overprintPagesPdf, (OVERPRINT_PAGES - 1) * (1 + 3 + 3 + OVERPRINT_FORM.length + written));
+    const runs = limitRuns(overprintPagesPdf, (OVERPRINT_PAGES - 1) * (1 + 3 + 3 + 2 + OVERPRINT_FORM.length + written));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
@@ -1989,10 +2059,7 @@ const refusals = [
           { number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) },
           { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
           { number: 14, body: streamBody(FORM, '/Fm Do /Im Do') },
-          ...[30, 31].map(number => ({
-            number,
-            body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a'),
-          })),
+          ...[30, 31].map(number => ({ number, body: grayPixel(number) })),
         ],
       ),
   },
