@@ -203,7 +203,7 @@ class TransparencyScan {
   // Streams that Do skipped, kept apart from the ones read, so that Do looks each up once while an annotation naming one as its appearance still reads it.
   private readonly skipped = new Set<number>();
   // An indirect appearance subdictionary that AS selects from is kept for the page with the states read from it, so that annotations sharing it resolve it once and read each state once.
-  private readonly selections = new Map<number, { readonly entries: PdfDictionaryEntries; readonly read: Set<string> }>();
+  private readonly selections = new Map<string, { readonly entries: PdfDictionaryEntries; readonly read: Set<string> }>();
   private readonly procedures = new Set<string>();
   // Fonts are remembered apart from forms, patterns and appearances, so that an object a font selection names is still read when Do, scn or an annotation draws it.
   private readonly fontObjects = new Set<string>();
@@ -510,7 +510,7 @@ class TransparencyScan {
     if (value?.kind === 'reference' && this.seen.has(value.objectNumber)) {
       return false;
     }
-    const kept = value?.kind === 'reference' ? this.selections.get(value.objectNumber) : undefined;
+    const kept = value?.kind === 'reference' ? this.selections.get(referenceText(value)) : undefined;
     const object = kept === undefined ? this.internals.objects.deref(value) : undefined;
     if (object?.kind === 'stream') {
       return this.xobject(value, true);
@@ -522,7 +522,7 @@ class TransparencyScan {
     if (selected !== undefined && state?.kind === 'name' && entries !== undefined) {
       if (value?.kind === 'reference') {
         const selection = kept ?? { entries, read: new Set<string>() };
-        this.selections.set(value.objectNumber, selection);
+        this.selections.set(referenceText(value), selection);
         const name = latin1.decode(state.bytes);
         if (selection.read.has(name)) {
           return false;
@@ -533,7 +533,7 @@ class TransparencyScan {
     }
     if (value?.kind === 'reference') {
       this.seen.add(value.objectNumber);
-      this.selections.delete(value.objectNumber);
+      this.selections.delete(referenceText(value));
     }
     if (entries === undefined) {
       return false;
