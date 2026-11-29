@@ -10,6 +10,7 @@ import { PdfDictionaryEntries, pdfArray, pdfName, pdfReference } from '../object
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Text } from '../testing/pdfBuilder.ts';
 
+import { cmyk } from './color.ts';
 import { loadDocument } from './loadDocument.ts';
 import { ObjectStore } from './objectStore.ts';
 
@@ -204,15 +205,47 @@ describe('page resources', () => {
     ]);
   });
 
-  // Whether resources that do not parse name the category object is unknown, so each addition writes a changed copy instead.
-  it('copies a category object on each addition while another page has Resources that do not parse', () => {
-    const document = besideDamaged('', '/Resources 9 0 R', '<</ColorSpace 7 0 R>>');
-    expect([name(document.page(0).addResource('ColorSpace', spot)), name(document.page(0).addResource('ColorSpace', spot))]).toStrictEqual(['CS2', 'CS3']);
-    expect([7, 8, 10, 11].map(number => object(document, number))).toStrictEqual([
-      '<</CS1[/DeviceGray]>>',
-      '<</ColorSpace 11 0 R>>',
-      '<</CS1[/DeviceGray]/CS2[/Separation /Spot /DeviceCMYK 20 0 R]>>',
-      '<</CS1[/DeviceGray]/CS2[/Separation /Spot /DeviceCMYK 20 0 R]/CS3[/Separation /Spot /DeviceCMYK 20 0 R]>>',
+  // Whether resources that do not parse name a category object of the file is unknown, so the first addition writes a changed copy; they cannot name that copy, so later additions change it in place.
+  it.each([
+    {
+      entry: 'addResource',
+      add: (document: LoadedDocument): void => {
+        document.page(0).addResource('ColorSpace', spot);
+      },
+    },
+    {
+      entry: 'appendContent',
+      add: (document: LoadedDocument, ordinal: number): void => {
+        const separation = document.separation({ name: `Spot${String(ordinal)}`, alternate: cmyk(0, 0.5, 0, 0) });
+        document.page(0).appendContent(builder => {
+          builder.fillColor(separation, 1);
+        });
+      },
+    },
+  ])('copies a category object once over many additions through $entry while another page has Resources that do not parse', ({ add }) => {
+    // After the additions: the file's category object, the object the page's resources name as ColorSpace, how many names it holds, and every new object holding CS1, a name only the file's category object and its copies hold.
+    const after = (additions: number): { file: string; named: number | undefined; names: number; holders: Array<number> } => {
+      const document = besideDamaged('', '/Resources 9 0 R', '<</ColorSpace 7 0 R>>');
+      for (let ordinal = 1; ordinal <= additions; ordinal++) {
+        add(document, ordinal);
+      }
+      const resources = document.get(pdfReference(8, 0));
+      const named = resources.kind === 'dictionary' ? resources.entries.get(pdfName('ColorSpace').bytes) : undefined;
+      const category = named?.kind === 'reference' ? document.get(named) : undefined;
+      return {
+        file: object(document, 7),
+        named: named?.kind === 'reference' ? named.objectNumber : undefined,
+        names: category?.kind === 'dictionary' ? category.entries.size : 0,
+        holders: Array.from({ length: 60 }, (_, index) => 10 + index).filter(number => {
+          const value = document.get(pdfReference(number, 0));
+          return value.kind === 'dictionary' && value.entries.has(pdfName('CS1').bytes);
+        }),
+      };
+    };
+    const [two, three] = [after(2), after(3)];
+    expect([two, three]).toStrictEqual([
+      { file: '<</CS1[/DeviceGray]>>', named: two.named, names: 3, holders: [two.named] },
+      { file: '<</CS1[/DeviceGray]>>', named: two.named, names: 4, holders: [two.named] },
     ]);
   });
 
