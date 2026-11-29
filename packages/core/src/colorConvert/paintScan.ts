@@ -94,8 +94,9 @@ export interface PlannedCarrier {
   readonly kind: 'pattern' | 'appearance' | 'glyph';
   readonly reference: PdfReference;
   readonly stream: PdfStream;
-  /** Whether `resources` is the stream's own Resources, rather than its painter's or its page's. */
-  readonly ownResources: boolean;
+  /** The index of the first page that paints it. */
+  readonly page: number;
+  /** The resource dictionary its names resolve in when the plan was made: its own Resources, or its painter's or its page's. */
   readonly resources: PdfDictionaryEntries;
   readonly start: ColorEntryState;
   readonly output: PlannedOutput;
@@ -1744,7 +1745,7 @@ export const scanPaint = (
       kind,
       reference: invocation.reference,
       stream: invocation.stream,
-      ownResources: invocation.ownResources,
+      page: invocation.page.index,
       resources: invocation.scope.entries,
       start: invocation.start.state,
       output,

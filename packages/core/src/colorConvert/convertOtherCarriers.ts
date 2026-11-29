@@ -78,14 +78,19 @@ const numberOf = (value: PdfDirectObject): number => {
   throw new ValidationError('annotation colour component is not numeric', 'color-space');
 };
 
-/** Plans a pattern or appearance with the start state the paint plan gives it, from its content and Resources as earlier passes left them: the form pass renames its Do operators and the Indexed and spot passes replace its Resources. */
+/** Plans a pattern or appearance with the start state the paint plan gives it, from its content and Resources as earlier passes left them: the form pass renames its Do operators and can give it Resources of its own, and the Indexed and spot passes replace its Resources or its page's. */
 const planCurrent = (scan: Scan, carrier: PlannedCarrier, cache: SpaceCache): void => {
   const stream = scan.document.get(carrier.reference);
   if (stream.kind !== 'stream') {
     throw new ValidationError(`${carrier.kind} is not a stream`, 'color-space');
   }
   const own = scan.internals.objects.deref(stream.dictionary.get(RESOURCES));
-  const resources = carrier.ownResources && own?.kind === 'dictionary' ? own.entries : carrier.resources;
+  let resources = carrier.resources;
+  if (own?.kind === 'dictionary') {
+    resources = own.entries;
+  } else if (carrier.kind === 'appearance') {
+    resources = scan.document.page(carrier.page).resources();
+  }
   const bytes = decodedData(scan.internals, stream);
   if (typeof bytes === 'string') {
     throw new ValidationError(`${carrier.kind} content cannot be read: ${bytes}`, 'color-operator');
