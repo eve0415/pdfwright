@@ -275,11 +275,11 @@ describe('NumBlock', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('reads counted blocks when a key is repeated in another object', () => {
+  it('reads counted blocks when a block key is repeated in another object', () => {
     const pdf = illustratorShapedPdf({
       streams: blockStreams(['1', '2', '3']),
       privateEntries: '/NumBlock 3',
-      pieceInfo: '<< /Illustrator 5 0 R /Illustrator 5 0 R >>',
+      pieceInfo: '<< /Illustrator 5 0 R /Other << /AIPDFPrivateData1 1 /AIPDFPrivateData1 2 >> >>',
     });
     expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
   });

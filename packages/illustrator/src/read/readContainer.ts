@@ -41,6 +41,7 @@ const key = (name: string): Uint8Array => pdfName(name).bytes;
 const ZSTANDARD_WRAPPER = '%AI24_ZStandard_Data';
 const ZLIB_WRAPPER = '%AI12_CompressedData';
 const WRAPPER_LENGTH = 20;
+const BLOCK_KEY = /^AIPDFPrivateData(\d+)$/u;
 
 const resolve = (loaded: LoadedDocument, value: PdfObject | undefined, what: string): PdfObject => {
   if (value === undefined) {
@@ -149,7 +150,8 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
   }
   const page = loaded.page(0);
   // ISO 32000-1:2008, 14.5: page-piece data lives in the page's PieceInfo dictionary, keyed by the conforming product's name.
-  const pieceInfo = page.pieceInfo();
+  // The entry is taken as the page writes it, so that the object holding the Private dictionary is known.
+  const pieceInfo = dictionary(loaded, page.reference, 'page').get(key('PieceInfo'));
   if (pieceInfo === undefined) {
     throw new ValidationError('the first page has no page-piece data');
   }
@@ -167,7 +169,7 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
   const privateKeys = [...privateData.entries()].map(([name]) => decoder.decode(name));
   const indexed = privateKeys
     .flatMap(name => {
-      const match = /^AIPDFPrivateData(\d+)$/u.exec(name);
+      const match = BLOCK_KEY.exec(name);
       return match === null ? [] : [{ name, index: Number(match[1]) }];
     })
     .toSorted((left, right) => left.index - right.index);
@@ -175,10 +177,13 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
     throw new ValidationError('the Illustrator page-piece data has no native private-data blocks');
   }
   const numBlock = optionalInteger(loaded, privateData, 'NumBlock');
-  // ISO 32000-1:2008, 7.3.7: "Multiple entries in the same dictionary shall not have the same key", and the dictionary as read keeps only the last of them, so a key repeated in the object that holds it leaves the blocks it counts unknown.
-  const repeatedKey = loaded.warnings.some(warning => warning.code === 'duplicate-key' && warning.objectNumber === privateObject);
-  // A NumBlock entry counts the blocks, which are numbered from 1, so a gap, an extra block, two keys for one number, such as 1 and 01, or a repeated key is refused before a block is read or decoded.
-  if (numBlock !== undefined && (repeatedKey || indexed.length !== numBlock || indexed.some((block, position) => block.index !== position + 1))) {
+  // The dictionary as read keeps only the last value of a repeated key, so a block key repeated in the object that holds Private leaves the blocks NumBlock counts unknown.
+  const repeatedBlock = loaded.warnings.some(
+    warning =>
+      warning.code === 'duplicate-key' && warning.objectNumber === privateObject && warning.key !== undefined && BLOCK_KEY.test(decoder.decode(warning.key)),
+  );
+  // A NumBlock entry counts the blocks, which are numbered from 1, so a gap, an extra block, two keys for one number, such as 1 and 01, or a repeated block key is refused before a block is read or decoded.
+  if (numBlock !== undefined && (repeatedBlock || indexed.length !== numBlock || indexed.some((block, position) => block.index !== position + 1))) {
     throw new ParseError(`Illustrator AIPDFPrivateData blocks are not numbered 1 to NumBlock ${String(numBlock)}`, 0);
   }
   const blocks = indexed.map(({ name }) => stream(loaded, privateData.get(key(name)), name));
