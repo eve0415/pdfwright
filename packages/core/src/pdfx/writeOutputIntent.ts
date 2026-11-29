@@ -233,12 +233,17 @@ const newEntries = ({ options, condition, sameGts, profile }: NewEntriesInput): 
   return entries;
 };
 
-// ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so the descriptions kept from an intent of a PDF 2.0 file, which may be UTF-8, are re-encoded for the PDF 1.6 file PDF/X-4 writes.
-// The re-encoded string is written into the intent itself, since an indirect one may be shared, as the lookup of an Indexed colour space for instance, and the objects it replaces are returned; one that cannot be read is left for the save to report, and one with no UTF-16BE form that reads the same is left as stored.
-const lowerKeptText = (internals: DocumentInternals, entries: PdfDictionaryEntries): Array<PdfReference> => {
+// ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so the text kept from a PDF 2.0 file, which may be UTF-8, is re-encoded for the PDF 1.6 file PDF/X-4 writes.
+// The re-encoded string is written into the dictionary itself, since an indirect one may be shared, as the lookup of an Indexed colour space for instance, and the objects it replaces are listed; one that cannot be read is left for the save to report, and one with no UTF-16BE form that reads the same is left as stored.
+const lowerText = (
+  internals: DocumentInternals,
+  entries: PdfDictionaryEntries,
+  names: ReadonlyArray<Uint8Array>,
+): { changed: boolean; replaced: Array<PdfReference> } => {
   const replaced: Array<PdfReference> = [];
-  for (const name of describing) {
-    const stored = entries.get(key(name));
+  let changed = false;
+  for (const name of names) {
+    const stored = entries.get(name);
     let value: PdfObject | undefined;
     try {
       value = internals.objects.deref(stored);
@@ -249,11 +254,39 @@ const lowerKeptText = (internals: DocumentInternals, entries: PdfDictionaryEntri
     }
     const bytes = value?.kind === 'string' ? textStringBeforePdf20(value.bytes) : undefined;
     if (value?.kind === 'string' && bytes !== undefined && bytes !== value.bytes) {
-      entries.set(key(name), pdfString(bytes, 'hex'));
+      entries.set(name, pdfString(bytes, 'hex'));
+      changed = true;
       if (stored?.kind === 'reference') {
         replaced.push(stored);
       }
     }
+  }
+  return { changed, replaced };
+};
+
+const DATES = new Set(['CreationDate', 'ModDate']);
+
+// ISO 32000-1:2008, 14.3.3: "The value associated with any key not specifically mentioned in Table 317 shall be a text string", and so are the Table 317 entries other than the two dates and Trapped, a name.
+const lowerInfoText = (document: LoadedDocument, internals: DocumentInternals): Array<PdfReference> => {
+  const stored = internals.objects.trailer(internals.structure.trailer).get(key('Info'));
+  let info: PdfObject | undefined;
+  try {
+    info = internals.objects.deref(stored);
+  } catch (error: unknown) {
+    if (!(error instanceof PdfwrightError)) {
+      throw error;
+    }
+  }
+  if (stored === undefined || info?.kind !== 'dictionary') {
+    return [];
+  }
+  const entries = new Entries([...info.entries.entries()]);
+  const names = [...entries.entries()].map(([name]) => name).filter(name => !DATES.has(new TextDecoder('latin1').decode(name)));
+  const { changed, replaced } = lowerText(internals, entries, names);
+  if (changed && stored.kind === 'reference') {
+    document.set(stored, pdfDictionary(entries));
+  } else if (changed) {
+    internals.objects.setTrailerEntry(key('Info'), pdfDictionary(entries));
   }
   return replaced;
 };
@@ -276,7 +309,8 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
   // ISO 32000-1:2008, 7.7.2, Table 28: the catalog Version is the document's version when it is later than the header's, and the text is re-encoded only from a PDF 2.0 file, since before it the same bytes are PDFDocEncoding.
   const catalogVersion = nameOf(catalog.get(key('Version')));
   const inputVersion = Math.max(versionNumber(internals.structure.headerVersion), catalogVersion === undefined ? 0 : versionNumber(catalogVersion));
-  const replacedText = options.pdfx === false || inputVersion < 20 ? [] : lowerKeptText(internals, entries);
+  const replacedText =
+    options.pdfx === false || inputVersion < 20 ? [] : [...lowerText(internals, entries, describing.map(key)).replaced, ...lowerInfoText(document, internals)];
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
   if (intentReference !== undefined) {
