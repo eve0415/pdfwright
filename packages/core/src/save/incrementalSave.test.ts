@@ -12,7 +12,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { pt } from '../length/length.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfArray, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -61,6 +61,16 @@ const highestAt = (xref: 'classic' | 'stream', highest: number): Uint8Array => {
 };
 
 const edited = pdfString(latin1Bytes('edited'));
+
+// One save, so that the class and the reason are read from the same error.
+const refusalOf = (document: LoadedDocument, mode: 'incremental' | undefined): string => {
+  try {
+    document.save(mode === undefined ? {} : { mode });
+  } catch (error: unknown) {
+    return error instanceof InvalidArgumentError ? `InvalidArgumentError ${String(error.reason)}` : String(error);
+  }
+  return 'no error';
+};
 
 const keyNames = (entries: PdfDictionaryEntries): ReadonlyArray<string> => [...entries.entries()].map(([key]) => latin1Text(key));
 
@@ -423,16 +433,60 @@ describe('incremental save', () => {
     if (change === 'adds an object') {
       document.object(edited);
     }
-    // One save, so that the class and the reason are read from the same error.
-    const refusal = ((): string => {
-      try {
-        document.save({ mode: 'incremental' });
-      } catch (error: unknown) {
-        return error instanceof InvalidArgumentError ? `InvalidArgumentError ${String(error.reason)}` : String(error);
+    expect(refusalOf(document, 'incremental')).toBe('InvalidArgumentError object-number-limit');
+  });
+
+  // A new object is normally referenced from an edit, and a produced stream's Length object is numbered after every new object, so the refusal has to come before any reference is written.
+  const referencing: Record<'set' | 'appendContent' | 'produced', (document: LoadedDocument, highest: number) => void> = {
+    set: (document, highest) => {
+      document.set(pdfReference(highest, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, document.object(edited)]])));
+    },
+    appendContent: document => {
+      document.page(0).appendContent(latin1Bytes('q Q'));
+    },
+    produced: (document, highest) => {
+      const added = internalsOf(document)?.objects.addProduced(new PdfDictionaryEntries(), function* () {
+        yield latin1Bytes('produced');
+      });
+      if (added === undefined) {
+        throw new Error('missing document internals');
       }
-      return 'no error';
-    })();
-    expect(refusal).toBe('InvalidArgumentError object-number-limit');
+      document.set(pdfReference(highest, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, added]])));
+    },
+  };
+
+  it.each([
+    ['classic', 'set', 2_147_483_647],
+    ['stream', 'set', 2_147_483_647],
+    ['classic', 'appendContent', 2_147_483_647],
+    ['stream', 'appendContent', 2_147_483_647],
+    ['classic', 'produced', 2_147_483_646],
+    ['stream', 'produced', 2_147_483_646],
+    ['stream', 'produced', 2_147_483_645],
+  ] as const)('refuses a %s update that references an object it numbers above the limit through %s from highest object %d', (xref, edit, highest) => {
+    for (const mode of ['incremental', undefined] as const) {
+      const document = loadDocument(highestAt(xref, highest));
+      referencing[edit](document, highest);
+      expect([mode, refusalOf(document, mode)]).toStrictEqual([mode, 'InvalidArgumentError object-number-limit']);
+    }
+  });
+
+  it.each([
+    ['classic', 'set', 2_147_483_646],
+    ['stream', 'set', 2_147_483_645],
+    ['classic', 'produced', 2_147_483_645],
+    ['stream', 'produced', 2_147_483_644],
+  ] as const)('saves a %s update that references a new object through %s from highest object %d and reloads it intact', (xref, edit, highest) => {
+    const document = loadDocument(highestAt(xref, highest));
+    referencing[edit](document, highest);
+    const reloaded = loadDocument(document.save({ mode: 'incremental' }).toBytes());
+    const value = reloaded.get(pdfReference(highest, 0));
+    const added = value.kind === 'dictionary' ? value.entries.get(pdfName('X').bytes) : undefined;
+    expect([reloaded.structure.status, reloaded.warnings, added?.kind === 'reference' ? reloaded.get(added).kind : 'no reference']).toStrictEqual([
+      'intact',
+      [],
+      edit === 'set' ? 'string' : 'stream',
+    ]);
   });
 
   it('writes integers beyond the range pdfInteger accepts that an edit copies from the file', () => {
