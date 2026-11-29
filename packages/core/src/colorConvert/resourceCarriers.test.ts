@@ -1844,7 +1844,8 @@ describe('the limit on reading content again for shading scans', () => {
 
   // A form without Resources names the resources of the page that paints it, so each page after the first reaches it again and visits its sites again.
   it('converts and refuses a form without Resources that many pages paint at the limit and one step past it', () => {
-    const limit = (SITES_PAGES - 1) * (1 + SITES);
+    // Each sh site costs a step and the three bytes of the name Sh1.
+    const limit = (SITES_PAGES - 1) * (1 + SITES * (1 + 3));
     expect(formSitesRereads(limit).shadings).toBe(0);
     expect(() => formSitesRereads(limit - 1)).toThrow(ResourceLimitError);
     expect(() => formSitesRereads(limit - 1)).toThrow(rereadLimit(limit - 1));

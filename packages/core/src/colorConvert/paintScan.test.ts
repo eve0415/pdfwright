@@ -1145,16 +1145,16 @@ describe('the limit on repeated work of the carrier scan', () => {
   });
 
   it('charges each page after the first the text operators of a form whose glyphs take the page resources one step and the length of the font name each', () => {
-    // Each page after the first reaches the form again (one step and its one read), visits each text operator again (one step and the font name it looks up), and reaches the glyph again from each.
-    const runs = limitRuns(revisitPdf, (REVISIT_PAGES - 1) * (1 + 1 + REVISIT_USES * (1 + LONG_FONT.length) + REVISIT_USES));
+    // The first page reaches the glyph again from each text operator after the first; each page after the first reaches the form again (one step and its one read), visits each text operator again (one step and the font name it looks up), and reaches the glyph again from each.
+    const runs = limitRuns(revisitPdf, REVISIT_USES - 1 + (REVISIT_PAGES - 1) * (1 + 1 + REVISIT_USES * (1 + LONG_FONT.length) + REVISIT_USES));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
   });
 
   it('charges each page after the first the sites of a carrier with Resources of its own whose text shows a font without Resources', () => {
-    // The form's glyph resolves in each page's resources, so each page after the first costs reaching the form again with its one read, its one text site, and reaching the glyph again.
-    const runs = limitRuns(carrierPagesPdf, (CARRIER_PAGES - 1) * (1 + 1 + 1 + 1));
+    // The form's glyph resolves in each page's resources, so each page after the first costs reaching the form again with its one read, its one text site with the one-byte name of the font it looks up, and reaching the glyph again.
+    const runs = limitRuns(carrierPagesPdf, (CARRIER_PAGES - 1) * (1 + 1 + (1 + 1) + 1));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
@@ -1168,9 +1168,9 @@ describe('the limit on repeated work of the carrier scan', () => {
   });
 
   it('charges keying every reach again when copying one form without Resources makes the form that paints it take copies too', () => {
-    // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7) and resolves form 8's Do again; form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes.
+    // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7) and resolves form 8's Do again (one step and the name Fm2); form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes.
     const written = '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs';
-    const runs = limitRuns(cascadePdf, 1 + 1 + 1 + 1 + 3 + 6 + 2 * CASCADE_OUTER.length + CASCADE_INNER.length + written.length);
+    const runs = limitRuns(cascadePdf, 1 + 1 + (1 + 3) + 1 + 3 + 6 + 2 * CASCADE_OUTER.length + CASCADE_INNER.length + written.length);
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);

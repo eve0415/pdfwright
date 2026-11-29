@@ -237,7 +237,8 @@ interface Interpretation {
   readonly output: (PlannedOutput & { readonly id: number }) | undefined;
   /** A site's children depend on the font the content starts with. */
   readonly needsFont: boolean;
-  reached: boolean;
+  /** Its sites have been resolved once, so resolving them again, in another scope or for another page, is charged. */
+  entered: boolean;
 }
 
 interface Reach {
@@ -270,6 +271,12 @@ interface Frame {
 }
 
 type Mode = 'plan' | 'intents';
+
+/** Where resolving sites puts the children it finds, and what it charges for the work. */
+interface Sink {
+  readonly children: Array<Child>;
+  readonly charge: (steps: number) => void;
+}
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-operator');
@@ -456,6 +463,7 @@ class PaintScan {
   private readonly spaceIds = new WeakMap<SourceSpace, number>();
   private readonly fonts = new Map<string, ShownFont>();
   private readonly glyphNames = new Map<number, EncodingTable>();
+  private readonly shadingKeys = new Map<string, string>();
   /** The glyph procedure each code of a font names, by font, or null for a code that names none. */
   private readonly glyphs = new Map<number, Array<PdfReference | null>>();
   private readonly shownGlyphs = new Map<string, ReadonlyArray<PdfReference>>();
@@ -707,7 +715,7 @@ class PaintScan {
     }
     const font = state.font;
     const needsFont = uses.patternUses.length > 0 || uses.textUses.some(use => use.font === font) || uses.formUses.some(use => use.entry.font === font);
-    return { id: this.interpretations.size, uses, startFont: font, output, needsFont, reached: false };
+    return { id: this.interpretations.size, uses, startFont: font, output, needsFont, entered: false };
   }
 
   /** The font that `font`, held by a use of `interpretation`, names for `invocation`: the font the invocation starts with, or one its content selects in its own scope. */
@@ -830,16 +838,30 @@ class PaintScan {
     };
   }
 
-  /** What the sites of `invocation` paint: the forms its Do operators paint, the coloured tiling patterns it paints with, and the d0 glyphs its text shows; in intents mode it also records the intents of the shadings it paints. */
-  private sites(invocation: Invocation, interpretation: Interpretation): Array<Child> {
+  /** The steps of binding `font`, held by a use of `interpretation`: a font that Tf selects is looked up by its name. */
+  private bindCost(interpretation: Interpretation, font: TextFont | undefined): number {
+    return font === undefined || font === interpretation.startFont || font.kind === 'state' ? 0 : font.name.length;
+  }
+
+  /**
+   * What the sites of `invocation` paint: the forms its Do operators paint, the coloured tiling patterns it paints with, and the d0 glyphs its text shows; in intents mode it also records the intents of the shadings it paints.
+   * When `charged`, the sites of the interpretation were resolved before, in another scope or for another page, and resolving each again costs a step and the length of each name it looks up.
+   */
+  private sites(invocation: Invocation, interpretation: Interpretation, charged: boolean): Array<Child> {
     const { uses } = interpretation;
     const { scope, start } = invocation;
     const children: Array<Child> = [];
     if (invocation.follow === 'none') {
       return children;
     }
+    const charge = (steps: number): void => {
+      if (charged) {
+        this.budget.charge(steps);
+      }
+    };
     const forms = this.dictionary(scope.entries.get(XOBJECT));
     for (const use of forms === undefined ? [] : uses.formUses) {
+      charge(1 + use.name.length);
       const value = forms?.get(use.name);
       const stream = this.lookUp(value);
       if (stream?.kind !== 'stream' || !nameIs(this.lookUp(stream.dictionary.get(SUBTYPE)), 'Form')) {
@@ -849,6 +871,7 @@ class PaintScan {
         return invalid('form XObject must be an indirect stream');
       }
       const own = this.dictionary(stream.dictionary.get(RESOURCES));
+      charge(this.bindCost(interpretation, use.entry.font));
       // ISO 32000-1:2008, 8.10.1: a form inherits the graphics state in effect at Do.
       const childStart: Start = {
         state: use.entry,
@@ -865,11 +888,12 @@ class PaintScan {
     if (invocation.follow === 'forms') {
       return children;
     }
-    this.patternSites(invocation, uses, children);
-    this.textSites(invocation, interpretation, children);
+    this.patternSites(invocation, uses, { children, charge });
+    this.textSites(invocation, interpretation, { children, charge });
     if (this.mode === 'intents') {
       const shadings = this.dictionary(scope.entries.get(SHADING));
       for (const use of shadings === undefined ? [] : uses.shadingUses) {
+        charge(1 + use.name.length);
         if (!start.intentKnown && use.inherited) {
           continue;
         }
@@ -877,18 +901,31 @@ class PaintScan {
         if (value?.kind === 'reference') {
           this.rememberIntent(this.intents.indirect, value.objectNumber, use.intent);
         } else if (value?.kind === 'dictionary') {
-          this.rememberIntent(this.intents.direct, useKey(scope.useScope, use.name), use.intent);
+          this.rememberIntent(this.intents.direct, this.directShadingKey(scope, use.name), use.intent);
         }
       }
     }
     return children;
   }
 
+  /** `useKey` of a direct shading `name` in `scope`, built once for each scope and name, as a carrier key can be as long as the name of a font. */
+  private directShadingKey(scope: Scope, name: Uint8Array): string {
+    const key = `${String(scope.uid)} ${hex(name)}`;
+    let found = this.shadingKeys.get(key);
+    if (found === undefined) {
+      found = useKey(scope.useScope, name);
+      this.shadingKeys.set(key, found);
+    }
+    return found;
+  }
+
   // ISO 32000-1:2008, 8.7.3.1 b) and 8.7.2 NOTE 2: a tiling pattern starts in the graphics state its parent content stream started in, and in PDF a pattern is local to the content that uses it, so it starts with the start of the content whose scn or SCN selects it, a form without Resources included.
-  private patternSites(invocation: Invocation, uses: ContentUses, children: Array<Child>): void {
+  private patternSites(invocation: Invocation, uses: ContentUses, sink: Sink): void {
+    const { children, charge } = sink;
     const { scope, start } = invocation;
     const patterns = this.dictionary(scope.entries.get(PATTERN));
     for (const name of patterns === undefined ? [] : uses.patternUses) {
+      charge(1 + name.length);
       const value = patterns?.get(name);
       const pattern = this.lookUp(value);
       const entries = entriesOf(pattern);
@@ -934,12 +971,15 @@ class PaintScan {
   }
 
   // ISO 32000-1:2008, 9.6.5 and 9.6.6.3: each code a text-showing operator shows names a glyph through the font's Encoding, whose procedure in CharProcs runs in the graphics state of that operator with the font's Resources, or the page's when it has none (Table 112).
-  private textSites(invocation: Invocation, interpretation: Interpretation, children: Array<Child>): void {
+  private textSites(invocation: Invocation, interpretation: Interpretation, sink: Sink): void {
+    const { children, charge } = sink;
     for (const use of interpretation.uses.textUses) {
+      charge(1);
       // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", and it paints no glyph.
       if (use.entry.textRenderMode === 3) {
         continue;
       }
+      charge(this.bindCost(interpretation, use.font));
       const font = this.bind(invocation, interpretation, use.font);
       const type3 = font.type3;
       if (type3?.charProcs === undefined) {
@@ -1025,19 +1065,10 @@ class PaintScan {
     if (known !== undefined) {
       return { reach: known, fresh: false };
     }
-    if (interpretation.reached) {
-      this.budget.charge(this.siteCount(interpretation));
-    }
-    interpretation.reached = true;
     const reach: Reach = { invocation, interpretation, dos: [], pages: new Set(), pageDependent: false, complete: false, visited: false };
     this.reachKeys.set(key, reach);
     this.reaches.push(reach);
     return { reach, fresh: true };
-  }
-
-  private siteCount(interpretation: Interpretation): number {
-    const { uses } = interpretation;
-    return uses.formUses.length + uses.patternUses.length + uses.textUses.length + uses.shadingUses.length;
   }
 
   private activeDo(stack: ReadonlyArray<Frame>, id: string): boolean {
@@ -1068,9 +1099,6 @@ class PaintScan {
     // A root reached before, such as an appearance that annotations on several pages name, is visited again only for a page whose resources it reaches.
     if (!fresh && !(rootReach.pageDependent && !rootReach.pages.has(root.page.index))) {
       return rootReach;
-    }
-    if (!fresh) {
-      this.budget.charge(this.siteCount(rootReach.interpretation));
     }
     this.enter(stack, rootReach, 'root', 0, root);
     while (stack.length > 0) {
@@ -1108,11 +1136,8 @@ class PaintScan {
       } else if ((child.invocation.scope.page && child.invocation.scope.uid !== frame.reach.invocation.scope.uid) || reach.pageDependent) {
         frame.reach.pageDependent = true;
       }
+      // A page-dependent reach is visited again for each further page.
       if (reached.fresh || (reach.complete && reach.pageDependent && !reach.pages.has(child.invocation.page.index))) {
-        if (!reached.fresh) {
-          // A page-dependent reach is visited again for each further page, which costs its sites again.
-          this.budget.charge(this.siteCount(reach.interpretation));
-        }
         this.enter(stack, reach, child.edge, frame.depth + 1, child.invocation);
       }
     }
@@ -1126,7 +1151,10 @@ class PaintScan {
     if (this.phase === 'painted') {
       this.painted.add(invocation.id);
     }
-    stack.push({ reach, edge, first, children: this.sites(invocation, reach.interpretation), next: 0, depth });
+    const { interpretation } = reach;
+    const children = this.sites(invocation, interpretation, interpretation.entered);
+    interpretation.entered = true;
+    stack.push({ reach, edge, first, children, next: 0, depth });
   }
 
   /** The scope of page `index`'s resources, with the identity that the carrier listing and the shading plans give the page. */
