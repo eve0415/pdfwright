@@ -1196,6 +1196,31 @@ describe('pdfx page preparation', () => {
     expect(prepare).toThrow(expect.objectContaining({ reason: 'unreadable-resource' }));
   });
 
+  /** A page with one annotation whose AS, 20 1 R, names another generation of the name object 20, with the given N appearance. */
+  const staleState = (normal: string) =>
+    single(
+      '<<>>',
+      streamBody('', ''),
+      [
+        { number: 5, body: `<</Type/Annot/Subtype/Widget/Rect[0 0 10 10]/AS 20 1 R/AP<</N ${normal}/D<</On 7 0 R>>>>>>` },
+        { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</ExtGState<</GS 8 0 R>>>>', '/GS gs 0 0 10 10 re f') },
+        { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 0 10 10 re f') },
+        { number: 8, body: '<</ca 0.5>>' },
+        { number: 20, body: '/On' },
+      ],
+      '/Annots[5 0 R]',
+    );
+
+  it('reads a normal appearance stream without reading an AS that only the down appearance subdictionary uses', () => {
+    expect(addedGroups(staleState('6 0 R'))).toStrictEqual([0]);
+  });
+
+  it('refuses an AS that names another generation for a normal appearance subdictionary', () => {
+    const prepare = () => preparePdfX4Pages(staleState('<</On 6 0 R>>'));
+    expect(prepare).toThrow(GenerationMismatchError);
+    expect(prepare).toThrow(/reference 20 1 R/u);
+  });
+
   it.each<[string, string, number, string, Array<number>, number]>([
     ['without Subtype, drawn twice', '', 2, '/N 7 0 R', [], 1],
     ['without Subtype, drawn twenty times', '', 20, '/N 7 0 R', [], 1],
