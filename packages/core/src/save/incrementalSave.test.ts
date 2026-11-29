@@ -5,11 +5,13 @@ import type { TestPdf, TestSection } from '../testing/pdfBuilder.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { rect } from '../document/rect.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { pt } from '../length/length.ts';
+import { setMetadata } from '../metadata/setMetadata.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
@@ -62,8 +64,10 @@ const highestAt = (xref: 'classic' | 'stream', highest: number): Uint8Array => {
 
 const edited = pdfString(latin1Bytes('edited'));
 
+const MODIFIED = pdfDate({ year: 2024, month: 3, day: 1, hour: 12, minute: 0, second: 0, offset: { sign: '+', hours: 9, minutes: 0 } });
+
 // One save, so that the class and the reason are read from the same error.
-const refusalOf = (document: LoadedDocument, mode: 'incremental' | undefined): string => {
+const refusalOf = (document: LoadedDocument, mode: 'incremental' | 'full' | undefined): string => {
   try {
     document.save(mode === undefined ? {} : { mode });
   } catch (error: unknown) {
@@ -436,8 +440,8 @@ describe('incremental save', () => {
     expect(refusalOf(document, 'incremental')).toBe('InvalidArgumentError object-number-limit');
   });
 
-  // A new object is normally referenced from an edit, and a produced stream's Length object is numbered after every new object, so the refusal has to come before any reference is written.
-  const referencing: Record<'set' | 'appendContent' | 'produced', (document: LoadedDocument, highest: number) => void> = {
+  // A new object is normally referenced from an edit, and a produced stream's Length object is numbered after every new object, so the refusal has to come before any reference is written, including the ones the metadata save hook and the page box check serialize before the writer runs.
+  const referencing: Record<'set' | 'appendContent' | 'produced' | 'metadata' | 'pageBox', (document: LoadedDocument, highest: number) => void> = {
     set: (document, highest) => {
       document.set(pdfReference(highest, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, document.object(edited)]])));
     },
@@ -453,6 +457,14 @@ describe('incremental save', () => {
       }
       document.set(pdfReference(highest, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, added]])));
     },
+    metadata: (document, highest) => {
+      setMetadata(document, { title: 'edited', modificationDate: MODIFIED }, { revisions: 'keep', documentId: { value: 'uuid:edited' } });
+      document.set(pdfReference(highest, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, document.object(edited)]])));
+    },
+    pageBox: document => {
+      trimBox(document);
+      document.page(0).appendContent(latin1Bytes('q Q'));
+    },
   };
 
   it.each([
@@ -463,8 +475,12 @@ describe('incremental save', () => {
     ['classic', 'produced', 2_147_483_646],
     ['stream', 'produced', 2_147_483_646],
     ['stream', 'produced', 2_147_483_645],
-  ] as const)('refuses a %s update that references an object it numbers above the limit through %s from highest object %d', (xref, edit, highest) => {
-    for (const mode of ['incremental', undefined] as const) {
+    ['classic', 'metadata', 2_147_483_645],
+    ['stream', 'metadata', 2_147_483_645],
+    ['classic', 'pageBox', 2_147_483_647],
+    ['stream', 'pageBox', 2_147_483_647],
+  ] as const)('refuses a %s save that references an object it numbers above the limit through %s from highest object %d', (xref, edit, highest) => {
+    for (const mode of ['incremental', undefined, 'full'] as const) {
       const document = loadDocument(highestAt(xref, highest));
       referencing[edit](document, highest);
       expect([mode, refusalOf(document, mode)]).toStrictEqual([mode, 'InvalidArgumentError object-number-limit']);
