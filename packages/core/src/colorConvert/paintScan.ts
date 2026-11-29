@@ -695,6 +695,8 @@ class PaintScan {
   private readonly data = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
   /** The reads whose value has been resolved in some resource dictionary. */
   private readonly resolvedSlots = new Set<number>();
+  /** The XObject lookups whose image has taken its colour space in some resource dictionary. */
+  private readonly resolvedImages = new Set<number>();
   /** The small integer of each text that keys contain, so that a key holds an integer in place of a resolved value, a colour space or an identity however long their text is. */
   private readonly ids = new Map<string, number>();
   private readonly spaceIds = new WeakMap<SourceSpace, number>();
@@ -815,6 +817,13 @@ class PaintScan {
       const entry = this.dictionary(scope.entries.get(lookup.category))?.get(lookup.name);
       const content = !sameBytes(lookup.category, PROPERTIES) && !sameBytes(lookup.category, PATTERN) && !sameBytes(lookup.category, SHADING);
       const image = xobject ? this.paintedImage(entry, scope) : undefined;
+      // An image named again in another resource dictionary takes its colour space there again, which costs what resolving it reads.
+      if (image !== undefined && this.resolvedImages.has(lookup.slot)) {
+        this.budget.charge(image.steps);
+      }
+      if (image !== undefined) {
+        this.resolvedImages.add(lookup.slot);
+      }
       value = {
         id: this.intern(`entry ${entry === undefined ? '-' : this.canonical(entry, content)}|${image?.space ?? ''}`),
         image: image?.intent === true,
@@ -824,8 +833,11 @@ class PaintScan {
     return value;
   }
 
-  /** For an image that `entry` names, the text of the colour space its ColorSpace entry takes in `scope`, and whether the intent at its Do converts it, which an image mask and an image with an Intent entry do not take; undefined for anything else. */
-  private paintedImage(entry: PdfDirectObject | undefined, scope: Scope): { readonly space: string; readonly intent: boolean } | undefined {
+  /** For an image that `entry` names, the text of the colour space its ColorSpace entry takes in `scope` with the steps of resolving it, as `spaceSteps` counts them, and whether the intent at its Do converts it, which an image mask and an image with an Intent entry do not take; undefined for anything else. */
+  private paintedImage(
+    entry: PdfDirectObject | undefined,
+    scope: Scope,
+  ): { readonly space: string; readonly steps: number; readonly intent: boolean } | undefined {
     const image = this.lookUp(entry);
     if (image?.kind !== 'stream' || !nameIs(this.lookUp(image.dictionary.get(SUBTYPE)), 'Image')) {
       return undefined;
@@ -833,29 +845,25 @@ class PaintScan {
     const mask = this.lookUp(image.dictionary.get(IMAGE_MASK));
     const color = image.dictionary.get(COLOR_SPACE);
     if ((mask?.kind === 'boolean' && mask.value) || color === undefined) {
-      return { space: '', intent: false };
+      return { space: '', steps: 0, intent: false };
     }
-    let space: string;
+    const intent = image.dictionary.get(INTENT) === undefined;
     try {
-      space = spaceKey(
-        resolveSourceSpace(this.document, color, {
-          resources: scope.entries,
-          sourceRgbProfile: this.options.sourceRgbProfile,
-          options: { iccGray: this.options.iccGray ?? 'convert' },
-          cache: this.cache,
-          lookUp: value => this.lookUp(value),
-        }),
-        this.cache,
-      );
+      const space = resolveSourceSpace(this.document, color, {
+        resources: scope.entries,
+        sourceRgbProfile: this.options.sourceRgbProfile,
+        options: { iccGray: this.options.iccGray ?? 'convert' },
+        cache: this.cache,
+        lookUp: value => this.lookUp(value),
+      });
+      return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent };
     } catch (error) {
       // The image pass raises the same error for the image in this dictionary.
       if (error instanceof Error) {
-        space = `!${error.name} ${error.message}`;
-      } else {
-        throw error;
+        return { space: `!${error.name} ${error.message}`, steps: 1, intent };
       }
+      throw error;
     }
-    return { space, intent: image.dictionary.get(INTENT) === undefined };
   }
 
   /** The intents in force at the Do operators of `interpretation`, by name, found once for each interpretation; empty unless conversion takes intents from the content. */
