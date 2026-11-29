@@ -754,7 +754,58 @@ const replacedResourcesImagePdf = (): LoadedDocument =>
     ],
   );
 
+/** Where an image is painted in the default graphics state, with the page's content that paints it there. */
+const IMAGE_SITES = [
+  { site: 'a pattern', content: '/Pattern cs /P scn 0 0 10 10 re f' },
+  { site: 'an appearance', content: '' },
+  { site: 'a glyph', content: 'BT /F 12 Tf (A) Tj ET' },
+  { site: 'a form', content: '/Fm Do' },
+] as const;
+
+/** A page that paints image 30, whose object is `image`, after an ri operator, and before it, with `content`, paints a pattern, an appearance, a glyph or a form, each with Resources of its own in which it paints the image. */
+const imageSitePdf = (content: string, image: string) => (): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: `/Resources<</XObject<</Im 30 0 R/Fm 8 0 R>>/Pattern<</P 9 0 R>>/Font<</F 5 0 R>>>>${content === '' ? '/Annots[13 0 R]' : ''}`,
+        content: `${content} /Perceptual ri /Im Do`,
+      },
+    ],
+    [
+      { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Im 30 0 R>>>>') },
+      { number: 6, body: streamBody('', '1000 0 d0 /Im Do') },
+      { number: 8, body: streamBody(`${FORM}/Resources<</XObject<</Im 30 0 R>>>>`, '/Im Do') },
+      { number: 9, body: streamBody(`${PATTERN}/Resources<</XObject<</Im 30 0 R>>>>`, '/Im Do') },
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(`${FORM}/Resources<</XObject<</Im 30 0 R>>>>`, '/Im Do') },
+      { number: 30, body: image },
+    ],
+  );
+
+const CMYK_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceCMYK/BitsPerComponent 8/Filter/ASCIIHexDecode', '00800000>');
+const MASK_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1', 'a');
+const RGB_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode', 'ff0000 00ff80>');
+
 describe('content that only a carrier paints', () => {
+  // ISO 32000-1:2008, 8.6.5.8: the rendering intent applies to colours converted from a source space, which an image in DeviceCMYK, the output space, does not need, and an image mask paints with the fill colour rather than colours of its own (8.9.6.2).
+  it.each(
+    IMAGE_SITES.flatMap(({ site, content }) => [
+      { site, content, image: 'a CMYK image', body: CMYK_IMAGE },
+      { site, content, image: 'an image mask', body: MASK_IMAGE },
+    ]),
+  )('leaves $image that $site paints in the default state and the page paints after an ri operator as it is', ({ content, body }) => {
+    const build = imageSitePdf(content, body);
+    const document = build();
+    convertToCmyk(document, FULL);
+    expect(document.get(pdfReference(30, 0))).toStrictEqual(build().get(pdfReference(30, 0)));
+  });
+
+  it.each(IMAGE_SITES)('refuses an RGB image that $site paints in the default state and the page paints after an ri operator', ({ content }) => {
+    const run = attempt(imageSitePdf(content, RGB_IMAGE));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
   // ISO 32000-1:2008, 8.6.5.8: an image without an Intent entry is painted with the intent in force where Do paints it.
   it('converts an image that only an appearance paints after an ri operator with that intent', () => {
     const outcome = byIntent(appearanceImagePdf('/Perceptual ri'), imageSamples, 'perceptual', 'relativeColorimetric');
