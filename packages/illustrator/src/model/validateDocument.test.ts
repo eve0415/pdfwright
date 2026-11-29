@@ -141,19 +141,14 @@ describe('illustrator document validation', () => {
     expect(validates({ ...document, layers: [{ name: '\uD800', items: [] }] })).toThrow(ValidationError);
   });
 
-  // A Set of names would tell a String object apart from the primitive it wraps.
-  it.each([
-    { case: 'a boxed layer name', layers: [{ name: boxed('Art'), items: [] }] },
-    {
-      case: 'a boxed copy of another layer name',
-      layers: [
-        { name: 'Art', items: [] },
-        { name: boxed('Art'), items: [] },
-      ],
-    },
-  ])('rejects $case', ({ layers }) => {
+  // A Set of names would tell a String object apart from the string it wraps.
+  it('rejects a String object that repeats another layer name', () => {
+    const layers = [
+      { name: 'Art', items: [] },
+      { name: boxed('Art'), items: [] },
+    ];
     expect(validates(corrupt(document, 'layers', layers))).toThrow(ValidationError);
-    expect(validates(corrupt(document, 'layers', layers))).toThrow(/layer name must be a string/u);
+    expect(validates(corrupt(document, 'layers', layers))).toThrow(/layer names must be unique/u);
   });
 
   it.each([

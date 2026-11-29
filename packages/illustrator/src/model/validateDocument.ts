@@ -45,11 +45,7 @@ const unitInterval = (value: number, name: string): void => {
   }
 };
 
-// A String object would pass the checks below and then compare by identity, so only a primitive string is a name.
-const nativeName = (value: unknown, name: string): void => {
-  if (typeof value !== 'string') {
-    throw new ValidationError(`${name} must be a string`, 'illustrator-model');
-  }
+const nativeName = (value: string, name: string): void => {
   if (value.length === 0) {
     throw new ValidationError(`${name} cannot be empty`, 'illustrator-model');
   }
@@ -345,10 +341,12 @@ export const validateDocument = (document: IllustratorDocument): void => {
     optionalBoolean(layer.visible, 'layer visible');
     optionalBoolean(layer.locked, 'layer locked');
     nativeName(layer.name, 'layer name');
-    if (layerNames.has(layer.name)) {
+    // A JavaScript caller can pass a String object, which a Set tells apart from the same text, so names are compared by the string they hold.
+    const layerName = layer.name.valueOf();
+    if (layerNames.has(layerName)) {
       throw new ValidationError('layer names must be unique', 'illustrator-model');
     }
-    layerNames.add(layer.name);
+    layerNames.add(layerName);
     if (layer.opacity !== undefined) {
       unitInterval(layer.opacity, 'layer opacity');
     }
