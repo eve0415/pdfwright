@@ -2387,9 +2387,10 @@ describe('values that content without Resources of its own looks up in resource 
   it.each(DEEP_VALUES)('writes one set of Resources for a pattern on pages whose graphics states are equal values holding $nesting', ({ value, objects }) => {
     const document = deepStatePdf(value, objects)();
     convertToCmyk(document, FULL);
-    expect([objectText(document, 9), resolvedValue(document, at(document, 9, ['Resources', 'ExtGState', 'GS']))]).toStrictEqual([
+    // The written Resources are a copy of the first page's, whose graphics state names the first page's objects.
+    expect([objectText(document, 9), at(document, 9, ['Resources', 'ExtGState', 'GS'])]).toStrictEqual([
       '/GS gs 0 0.9477 0.96311 0.00032 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs',
-      resolvedValue(document, at(document, 20, ['Resources', 'ExtGState', 'GS'])),
+      at(document, 20, ['Resources', 'ExtGState', 'GS']),
     ]);
   });
 
