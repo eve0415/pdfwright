@@ -63,7 +63,8 @@ interface ImageScan {
   readonly options: RewriteColorOptions;
   readonly plans: Array<ImagePlan>;
   readonly seen: Map<number, string>;
-  readonly uses: Map<number, RenderingIntent>;
+  /** The intent in force where content paints each image without an Intent entry, by object number, or `conflict` for one painted under more than one. */
+  readonly uses: Map<number, RenderingIntent | 'conflict'>;
   readonly transforms: Map<string, ColorTransform>;
 }
 
@@ -211,10 +212,19 @@ const intentName = (value: PdfDirectObject | PdfStream | undefined): RenderingIn
   return 'relativeColorimetric';
 };
 
+// An image's samples are converted with one intent, so an image that content paints under two is refused here, where the conversion takes its intent; an image that keeps its samples takes none.
+const paintedIntent = (scan: ImageScan, reference: PdfReference): RenderingIntent | undefined => {
+  const intent = scan.uses.get(reference.objectNumber);
+  if (intent === 'conflict') {
+    throw new ValidationError('shared image is used under different rendering intents', 'color-space');
+  }
+  return intent;
+};
+
 const transformFor = (scan: ImageScan, image: PdfStream, selection: { source: ColorSource; reference: PdfReference }): ColorTransform => {
   const intent =
     scan.options.intent === undefined || scan.options.intent === 'document'
-      ? (intentName(deref(scan, image.dictionary.get(INTENT))) ?? scan.uses.get(selection.reference.objectNumber) ?? 'relativeColorimetric')
+      ? (intentName(deref(scan, image.dictionary.get(INTENT))) ?? paintedIntent(scan, selection.reference) ?? 'relativeColorimetric')
       : scan.options.intent;
   const key = `${intent}:${selection.source.kind === 'icc' ? [...selection.source.profile.identity].join(',') : JSON.stringify(selection.source)}`;
   const cached = scan.transforms.get(key);
@@ -771,10 +781,7 @@ const collectImageIntents = (scan: ImageScan, plan: PaintPlan): void => {
         continue;
       }
       const previous = scan.uses.get(value.objectNumber);
-      if (previous !== undefined && previous !== use.entry.intent) {
-        throw new ValidationError('shared image is used under different rendering intents', 'color-space');
-      }
-      scan.uses.set(value.objectNumber, use.entry.intent);
+      scan.uses.set(value.objectNumber, previous === undefined || previous === use.entry.intent ? use.entry.intent : 'conflict');
     }
   }
 };
@@ -872,7 +879,7 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
   return { converted, keptRgbImages };
 };
 
-/** Converts bounded RGB and calibrated gray image data and tags compressed RGB images with their source profile; with the `document` intent, an image without Intent takes the intent in force where the content that `plan` follows paints it, and one painted with two intents throws ValidationError `color-space`. */
+/** Converts bounded RGB and calibrated gray image data and tags compressed RGB images with their source profile; with the `document` intent, an image without Intent takes the intent in force where the content that `plan` follows paints it, and one whose samples it converts that is painted with two intents throws ValidationError `color-space`. */
 export const convertImages = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): ImageConversionReport => {
   checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
