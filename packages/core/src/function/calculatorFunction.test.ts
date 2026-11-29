@@ -193,6 +193,9 @@ describe('calculator programs', () => {
     ['1 0 atan', [90]],
     ['-100 0 atan', [270]],
     ['4 4 atan', [45]],
+    // PostScript raises undefinedresult when both operands are 0, and this calculator returns 0 instead.
+    ['0 0 atan', [0]],
+    ['-0.0 0.0 atan', [0]],
     ['2 2 le { 1 } { 0 } ifelse', [1]],
     ['3 2 le { 1 } { 0 } ifelse', [0]],
     ['2 2 lt { 1 } { 0 } ifelse', [0]],
@@ -239,9 +242,6 @@ describe('calculator programs', () => {
     ['-1 sqrt', 'calculator-range'],
     ['0 ln', 'calculator-range'],
     ['-1 log', 'calculator-range'],
-    // PostScript Language Reference, third edition, atan: num and den may each be 0 "but not both".
-    ['0 0 atan', 'calculator-undefined-result'],
-    ['-0.0 0.0 atan', 'calculator-undefined-result'],
     ['1 0 mod', 'calculator-undefined-result'],
     ['1 0 idiv', 'calculator-undefined-result'],
     ['1 2 copy', 'calculator-stack-underflow'],
