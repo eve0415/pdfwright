@@ -243,6 +243,38 @@ describe('NumBlock', () => {
     expect(calls).toHaveLength(0);
   });
 
+  // Every block 1 to 3 is present once, so a key repeated beside them, in the same dictionary or the same object, leaves them counted.
+  const counted = (extra: string): string =>
+    `/LastModified(${SHAPED_DATE})/Private << /AIPDFPrivateData1 10 0 R /AIPDFPrivateData2 11 0 R /AIPDFPrivateData3 12 0 R /NumBlock 3 ${extra}>>`;
+  it.each([
+    { name: 'the Private dictionary', input: { privateEntries: '/NumBlock 3 /CreatorVersion 1 /CreatorVersion 2' } },
+    { name: 'the page-piece dictionary that holds Private directly', input: { applicationEntries: `${counted('')}/LastModified(${SHAPED_DATE})` } },
+    { name: 'the page that holds Private directly', input: { pieceInfo: `<< /Illustrator << ${counted('')} >> >>/Rotate 0/Rotate 0` } },
+  ])('reads counted blocks when a key other than a block key is repeated in $name', ({ input }) => {
+    const pdf = illustratorShapedPdf({ streams: blockStreams(['1', '2', '3']), ...input });
+    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+  });
+
+  it('refuses a block key repeated in a Private dictionary held directly by an indirect PieceInfo dictionary', () => {
+    const pdf = illustratorShapedPdf({
+      streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(rawZstandardFrame(content, 0x60)) }],
+      pieceInfo: '7 0 R',
+      update: [
+        {
+          number: 7,
+          body: `<< /Illustrator << /LastModified(${SHAPED_DATE})/Private << /AIPDFPrivateData1 10 0 R /AIPDFPrivateData1 10 0 R /NumBlock 1 >> >> >>`,
+        },
+      ],
+    });
+    const calls: Array<Uint8Array> = [];
+    const zstandard = (frame: Uint8Array): Uint8Array => {
+      calls.push(frame);
+      return decompress(frame);
+    };
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
+    expect(calls).toHaveLength(0);
+  });
+
   it('reads counted blocks when a key is repeated in another object', () => {
     const pdf = illustratorShapedPdf({
       streams: blockStreams(['1', '2', '3']),
