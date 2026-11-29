@@ -161,6 +161,8 @@ class FormWriter {
   private readonly internals: DocumentInternals;
   private readonly options: RewriteColorOptions;
   private readonly plan: PaintPlan;
+  /** The decoded content of each stream that renaming edits, decoded once however many copies of it are renamed. */
+  private readonly sources = new Map<PdfStream, Uint8Array>();
 
   constructor(document: LoadedDocument, internals: DocumentInternals, options: RewriteColorOptions, plan: PaintPlan) {
     this.document = document;
@@ -221,10 +223,15 @@ class FormWriter {
   }
 
   private decoded(stream: PdfStream): Uint8Array {
+    const known = this.sources.get(stream);
+    if (known !== undefined) {
+      return known;
+    }
     const bytes = decodedData(this.internals, stream);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be converted: ${bytes}`, 'color-operator');
     }
+    this.sources.set(stream, bytes);
     return bytes;
   }
 
