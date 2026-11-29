@@ -8,7 +8,7 @@ import { pdfReference } from '../../object/pdfObject.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdf } from '../../testing/textPdf.ts';
 
-import { ColorantDictionaries, colorSpaceColorants } from './colorSpaceColorants.ts';
+import { colorSpaceColorants } from './colorSpaceColorants.ts';
 
 const TINT = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>';
 
@@ -122,42 +122,6 @@ describe('colorants of colour spaces', () => {
       expect(summary(colorants(`[/DeviceN[/R/Gold]/DeviceRGB ${TINT} ${attributes}]`))).toStrictEqual(expected);
     },
   );
-
-  // DeviceN spaces as objects 100 onwards, with the components given, sharing the attributes object 300 whose Colorants dictionary defines C0 to C(entries - 1).
-  const shared = (spaces: ReadonlyArray<string>, entries: number): Array<Array<string>> => {
-    const names = Array.from({ length: entries }, (_, index) => `/C${String(index)}[/Separation/C${String(index)}/DeviceCMYK ${TINT}]`);
-    const document = textPdf({
-      pages: [{}],
-      objects: [
-        { number: 300, body: `<</Colorants<<${names.join('')}>>>>` },
-        ...spaces.map((components, index) => ({ number: 100 + index, body: `[/DeviceN[${components}]/DeviceCMYK ${TINT} 300 0 R]` })),
-      ],
-    });
-    const dictionaries = new ColorantDictionaries();
-    return spaces.map((_, index) => summary(colorSpaceColorants(document.objects, document.objects.deref(pdfReference(100 + index, 0)), dictionaries)));
-  };
-
-  it.each([
-    [4, 5],
-    [8, 10],
-  ])('lists each entry of a Colorants dictionary %i spaces share once, of %i entries', (spaces, entries) => {
-    const listed = shared(
-      Array.from({ length: spaces }, () => '/C0'),
-      entries,
-    ).flat();
-    expect(listed).toHaveLength(spaces + entries - 1);
-    expect(listed.filter(colorant => colorant.endsWith(':listed:DeviceCMYK'))).toStrictEqual(
-      Array.from({ length: entries - 1 }, (_, index) => `C${String(index + 1)}:spot:listed:DeviceCMYK`),
-    );
-  });
-
-  it('lists an entry of a shared Colorants dictionary for the first space it is not a component of', () => {
-    expect(shared(['/C0/C1', '/C1', '/C0/C2'], 3)).toStrictEqual([
-      ['C0:spot:DeviceCMYK', 'C1:spot:DeviceCMYK', 'C2:spot:listed:DeviceCMYK'],
-      ['C1:spot:DeviceCMYK', 'C0:spot:listed:DeviceCMYK'],
-      ['C0:spot:DeviceCMYK', 'C2:spot:DeviceCMYK', 'C1:spot:listed:DeviceCMYK'],
-    ]);
-  });
 
   it('reads the base of an Indexed space and of a Pattern space', () => {
     const separation = `[/Separation/Gold/DeviceCMYK ${TINT}]`;

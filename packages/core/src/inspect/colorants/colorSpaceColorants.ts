@@ -1,7 +1,7 @@
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { ObjectResolver } from '../../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
-import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { PdfObject } from '../../object/pdfObject.ts';
 
 import { unreadable } from '../../content/unreadable.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
@@ -82,58 +82,23 @@ const canonical = (resolver: ObjectResolver, value: PdfObject | undefined, depth
   return object.kind;
 };
 
-/** A Colorants dictionary, and what finds what has been read of it again: the indirect object that holds it, itself or as the attributes dictionary, so that a copy parsed again after the parsed-object cache drops it is the same dictionary; otherwise the dictionary read. */
-interface ColorantDictionary {
-  readonly entries: PdfDictionaryEntries;
-  readonly key: string | PdfDictionaryEntries;
-}
-
 // What the attributes dictionary of a DeviceN space says about its colorants.
 interface DeviceNAttributes {
   /** The names an NChannel space's Process dictionary gives its process components; empty for any other Subtype. */
   readonly process: ReadonlySet<string>;
   /** The Colorants dictionary, whatever the Subtype. */
-  readonly colorants: ColorantDictionary | undefined;
+  readonly colorants: PdfDictionaryEntries | undefined;
 }
-
-const referenceText = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)} R`;
 
 const latin1Bytes = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
-/** What has been read of one Colorants dictionary, by colorant name. */
-export interface ColorantDictionaryState {
-  /** The alternate of each entry summarised so far; undefined for an entry that is not a Separation space for the colorant it is the key of. */
-  readonly alternates: Map<string, AlternateSummary | undefined>;
-  /** The entries not yet listed as a colorant that is not a component of its space, with their names as bytes. */
-  readonly pending: Map<string, Uint8Array>;
-}
-
-/**
- * The Colorants dictionaries of DeviceN spaces read so far, shared by reads of several colour spaces.
- * Each entry's alternate is summarised once, and each entry is listed once as a colorant that is not a component, by the first space read that neither has it as a component nor, in an NChannel space, names it in its Process dictionary; spaces that share a dictionary then cost what it holds once, not once for each space.
- */
-export class ColorantDictionaries {
-  private readonly states = new Map<string | PdfDictionaryEntries, ColorantDictionaryState>();
-
-  state({ entries, key }: ColorantDictionary): ColorantDictionaryState {
-    let state = this.states.get(key);
-    if (state === undefined) {
-      state = { alternates: new Map(), pending: new Map([...entries.entries()].map(([name]) => [latin1(name), name])) };
-      this.states.set(key, state);
-    }
-    return state;
-  }
-}
-
 class Reader {
   private readonly resolver: ObjectResolver;
-  private readonly dictionaries: ColorantDictionaries;
   readonly colorants: Array<SpaceColorant> = [];
   readonly warnings: Array<InspectWarning> = [];
 
-  constructor(resolver: ObjectResolver, dictionaries: ColorantDictionaries) {
+  constructor(resolver: ObjectResolver) {
     this.resolver = resolver;
-    this.dictionaries = dictionaries;
   }
 
   // An object that cannot be read is reported and read as absent, so that the rest of the space is still read.
@@ -220,18 +185,7 @@ class Reader {
         }
       }
     }
-    const value = dictionary?.get(COLORANTS);
-    const entries = dictionaryOf(this.deref(value));
-    if (entries === undefined) {
-      return { process: names, colorants: undefined };
-    }
-    let key: string | PdfDictionaryEntries = entries;
-    if (value?.kind === 'reference') {
-      key = referenceText(value);
-    } else if (attributes?.kind === 'reference') {
-      key = `${referenceText(attributes)} Colorants`;
-    }
-    return { process: names, colorants: { entries, key } };
+    return { process: names, colorants: dictionaryOf(this.deref(dictionary?.get(COLORANTS))) };
   }
 
   // 8.6.6.5: "The special name All, used by Separation colour spaces, shall not be used"; a None component "shall never be painted on the page"; for NChannel spaces, "Any component not specified in the process dictionary shall be considered to be a spot colorant" and "The reserved names Cyan, Magenta, Yellow, and Black shall always be considered to be process colours".
@@ -267,55 +221,38 @@ class Reader {
       this.colorants.push({ name: name.bytes, kind, component: true, alternate });
     }
     // Table 71, Colorants: "This dictionary may also include additional colorants not used by this colour space"; an entry the Process dictionary lists is ignored as above.
-    if (colorants === undefined) {
-      return;
-    }
-    const { pending } = this.dictionaries.state(colorants);
-    for (const [text, key] of pending) {
+    for (const [key] of colorants?.entries() ?? []) {
+      const text = latin1(key);
       if (listed.has(text) || process.has(text)) {
         continue;
       }
-      pending.delete(text);
       this.separation({ kind: 'name', bytes: key }, () => this.colorantAlternate(colorants, key), false);
     }
   }
 
   // Table 71, Colorants: each value is "an array defining a Separation colour space for that colorant", and "The key shall match the colorant name given in that colour space"; any other value defines nothing and is reported.
-  private colorantAlternate(colorants: ColorantDictionary | undefined, name: Uint8Array): AlternateSummary | undefined {
-    if (colorants === undefined) {
-      return undefined;
-    }
-    const { alternates } = this.dictionaries.state(colorants);
+  private colorantAlternate(colorants: PdfDictionaryEntries | undefined, name: Uint8Array): AlternateSummary | undefined {
     const text = latin1(name);
-    if (alternates.has(text)) {
-      return alternates.get(text);
-    }
-    const separation = this.deref(colorants.entries.get(name));
+    const separation = this.deref(colorants?.get(name));
     const [family, colorant, alternate, tint] = separation?.kind === 'array' ? separation.items : [];
     const familyName = this.deref(family);
     const colorantName = this.deref(colorant);
-    let summary: AlternateSummary | undefined;
     if (familyName?.kind === 'name' && latin1(familyName.bytes) === 'Separation' && colorantName?.kind === 'name' && latin1(colorantName.bytes) === text) {
-      summary = this.alternate(alternate, tint);
-    } else if (separation !== undefined && separation.kind !== 'null') {
+      return this.alternate(alternate, tint);
+    }
+    if (separation !== undefined && separation.kind !== 'null') {
       this.unreadable('an entry of the Colorants dictionary of a DeviceN space is not a Separation space for its colorant');
     }
-    alternates.set(text, summary);
-    return summary;
+    return undefined;
   }
 }
 
 /**
  * The colorants a colour space names (ISO 32000-1:2008, 8.6.6): a Separation space's colorant, a DeviceN space's components and the colorants its attributes' Colorants dictionary lists, and those of an Indexed or Pattern space's base.
  * Device, CIE-based and ICC-based spaces name none. The space is a value as a resource dictionary or an operand holds it, resolved; names stay bytes.
- * With `dictionaries` shared between calls, a Colorants dictionary entry already listed as a colorant that is not a component is not listed again, and a warning about an entry already read is not repeated.
  */
-export const colorSpaceColorants = (
-  resolver: ObjectResolver,
-  space: PdfObject | undefined,
-  dictionaries: ColorantDictionaries = new ColorantDictionaries(),
-): SpaceColorants => {
-  const reader = new Reader(resolver, dictionaries);
+export const colorSpaceColorants = (resolver: ObjectResolver, space: PdfObject | undefined): SpaceColorants => {
+  const reader = new Reader(resolver);
   reader.read(space, 0);
   return { colorants: reader.colorants, warnings: reader.warnings };
 };

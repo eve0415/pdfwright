@@ -17,7 +17,7 @@ import { FontCache, pageResourcesOwner } from '../../font/loadFont.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { walkResources } from '../../resourceGraph/walkResources.ts';
 
-import { ColorantDictionaries, colorSpaceColorants } from './colorSpaceColorants.ts';
+import { colorSpaceColorants } from './colorSpaceColorants.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
@@ -210,7 +210,6 @@ class PageScan {
   private readonly uses = new Map<string, Use>();
   /** The components of each colour space read, the colorants the operations in it mark. */
   private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
-  private readonly dictionaries = new ColorantDictionaries();
   readonly warnings: Array<InspectWarning> = [];
   private readonly reported = new Set<string>();
   complete = true;
@@ -253,7 +252,7 @@ class PageScan {
     }
     let colorants: ReadonlyArray<SpaceColorant> = [];
     try {
-      const result = colorSpaceColorants(this.document.objects, space, this.dictionaries);
+      const result = colorSpaceColorants(this.document.objects, space);
       for (const warning of result.warnings) {
         this.warn(warning, warning.code === 'colorspace-unreadable');
       }
