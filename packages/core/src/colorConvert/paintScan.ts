@@ -396,6 +396,9 @@ const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, cache:
   ].join('|');
 };
 
+// A glyph procedure is read as a glyph, which only d0 content paints, and converted with fixed overprint state names, while the same stream painted as a form or pattern is read as content of its own, so the two are kept apart.
+const factsKey = (invocation: Invocation): string => `${invocation.id}\u0001${invocation.kind === 'glyph' ? 'glyph' : 'content'}`;
+
 const integerIs = (value: PdfObject | undefined, expected: number): boolean => value?.kind === 'integer' && value.value === expected;
 
 const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
@@ -542,8 +545,9 @@ class PaintScan {
 
   /** What reading `invocation`'s stream once tells: its lengths, first operator and reads; undefined for a glyph procedure that does not start with d0 (ISO 32000-1:2008, Table 113), which the scan does not follow. */
   private factsOf(invocation: Invocation, bytes: Uint8Array | undefined): Facts | undefined {
-    if (this.facts.has(invocation.id)) {
-      return this.facts.get(invocation.id);
+    const key = factsKey(invocation);
+    if (this.facts.has(key)) {
+      return this.facts.get(key);
     }
     let data = bytes;
     if (data === undefined) {
@@ -560,7 +564,7 @@ class PaintScan {
     const [first] = readContent(data, this.internals.maxNesting);
     if (invocation.kind === 'glyph' && first?.operator !== 'd0') {
       // A glyph that starts with d1 describes only a shape and its colour operators are ignored, so it is read once and not kept.
-      this.facts.set(invocation.id, undefined);
+      this.facts.set(key, undefined);
       this.shapes.add(invocation.id);
       if (invocation.reference !== undefined) {
         this.objects.delete(referenceKey(invocation.reference));
@@ -576,7 +580,7 @@ class PaintScan {
       reached: false,
       interpreted: false,
     };
-    this.facts.set(invocation.id, facts);
+    this.facts.set(key, facts);
     return facts;
   }
 
@@ -913,7 +917,7 @@ class PaintScan {
     }
     facts.reached = true;
     const values = facts.reads.map(read => this.value(invocation.scope, read)).join('\u0000');
-    const conversion = `${invocation.id}\u0001${values}\u0001${startKey(invocation.start, this.mode, this.options, this.cache)}`;
+    const conversion = `${factsKey(invocation)}\u0001${values}\u0001${startKey(invocation.start, this.mode, this.options, this.cache)}`;
     let interpretation = this.interpretations.get(conversion);
     if (interpretation === undefined) {
       interpretation = this.interpret(invocation, facts);
@@ -1159,7 +1163,7 @@ class PaintScan {
 
   /** The decoded length of the stream with id `id`, as its first read found it. */
   lengthOf(id: string): number {
-    return this.facts.get(id)?.decoded ?? 0;
+    return this.facts.get(`${id}\u0001content`)?.decoded ?? 0;
   }
 
   fallbackScope(entries: PdfDictionaryEntries): Scope {
