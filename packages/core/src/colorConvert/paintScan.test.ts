@@ -730,7 +730,29 @@ const borrowedNamePdf = (painter: 'glyph' | 'form') => (): LoadedDocument =>
     ],
   );
 
+/** A page whose annotation's appearance 14, which has no Resources, paints form 8 under two intents and then fills with an overprinted black that the page's GS1 selects. */
+const appearanceCopyPdf = (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</XObject<</Fm 8 0 R>>/ExtGState<</GS1 9 0 R>>>>/Annots[13 0 R]', content: '0 0 1 1 re f' }],
+    [
+      { number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+      { number: 9, body: OVERPRINT },
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(FORM, '/Fm Do /Perceptual ri /Fm Do /GS1 gs 0 0 0 rg 0 0 1 1 re f') },
+    ],
+  );
+
 describe('names that content without Resources of its own looks up in its painter’s resources', () => {
+  it('keeps the name the form pass gave a copy that an appearance without Resources paints when converting the appearance adds overprint states', () => {
+    const document = appearanceCopyPdf();
+    convertToCmyk(document, FULL);
+    const names = [...objectText(document, 14).matchAll(/\/(\S+) Do/gu)].map(([, name]) => name ?? '');
+    expect(names.map(name => streamText(document, at(document, 14, ['Resources', 'XObject', name])))).toStrictEqual([
+      onPage('', '', RED),
+      onPage('', '/Perceptual ri', RED),
+    ]);
+  });
+
   it.each(['glyph', 'form'] as const)(
     'keeps the form that a %s without Resources names in the page resources and gives the page its copy under another name',
     painter => {
