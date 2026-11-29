@@ -145,6 +145,7 @@ const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
 const INTENT = pdfName('Intent').bytes;
+const FILTER = pdfName('Filter').bytes;
 const CHAR_PROCS = pdfName('CharProcs').bytes;
 const ENCODING = pdfName('Encoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
@@ -855,7 +856,7 @@ class PaintScan {
     return value;
   }
 
-  /** For an image that `entry` names, the text of the colour space its ColorSpace entry takes in `scope` with the steps of resolving it, as `spaceSteps` counts them, and whether the intent at its Do converts it, which an image mask and an image with an Intent entry do not take; undefined for anything else. */
+  /** For an image that `entry` names, the text of the colour space its ColorSpace entry takes in `scope` with the steps of resolving it, as `spaceSteps` counts them, and whether the intent at its Do converts it, which an image mask, an image with an Intent entry and an image whose samples the image pass keeps do not take; undefined for anything else. */
   private paintedImage(
     entry: PdfDirectObject | undefined,
     scope: Scope,
@@ -878,7 +879,10 @@ class PaintScan {
         cache: this.cache,
         lookUp: value => this.lookUp(value),
       });
-      return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent };
+      // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them.
+      const compressed = this.filterNames(image.dictionary.get(FILTER)).some(name => name === 'DCTDecode' || name === 'JPXDecode');
+      const converted = (space.kind === 'rgb' || space.kind === 'gray') && (!compressed || this.options.compressedRgbImages === 'transcode');
+      return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent: intent && converted };
     } catch (error) {
       // The image pass raises the same error for the image in this dictionary.
       if (error instanceof Error) {
@@ -886,6 +890,13 @@ class PaintScan {
       }
       throw error;
     }
+  }
+
+  /** The names of the filters that `value`, a stream's Filter entry, names. */
+  private filterNames(value: PdfDirectObject | undefined): ReadonlyArray<string> {
+    const filters = this.lookUp(value);
+    const items = filters?.kind === 'array' ? filters.items : [value];
+    return items.map(item => latin1(nameBytes(this.lookUp(item))));
   }
 
   /** The intents in force at the Do operators of `interpretation`, by name, found once for each interpretation; empty unless conversion takes intents from the content. */
