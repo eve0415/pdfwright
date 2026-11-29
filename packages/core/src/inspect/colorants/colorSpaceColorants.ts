@@ -144,7 +144,7 @@ class Reader {
     if (familyName === 'Separation') {
       this.separation(this.deref(first), () => this.alternate(second, third), true);
     } else if (familyName === 'DeviceN') {
-      this.deviceN(this.deref(first), { alternate: second, tint: third, attributes: fourth });
+      this.deviceN(this.deref(first), { alternate: second, tint: third, attributes: this.deref(fourth) });
     }
     // 8.6.6.3: an Indexed space's base may be "(PDF 1.3) a Separation or DeviceN space"; 8.7.3.3: an uncoloured pattern paints in the Pattern space's underlying space.
     else if (familyName === 'Indexed' || familyName === 'Pattern') {
@@ -172,7 +172,7 @@ class Reader {
 
   // Table 71: a Colorants dictionary may be present whatever the Subtype, and is required for an NChannel space with spot colorants; 8.6.6.5 gives the process rules "For colour spaces that have a value of NChannel for the Subtype entry".
   private attributes(attributes: PdfObject | undefined): DeviceNAttributes {
-    const dictionary = dictionaryOf(this.deref(attributes));
+    const dictionary = dictionaryOf(attributes);
     const subtype = this.deref(dictionary?.get(SUBTYPE));
     const names = new Set<string>();
     if (subtype?.kind === 'name' && latin1(subtype.bytes) === 'NChannel') {
