@@ -1886,15 +1886,17 @@ class Planner {
       }
     }
     const fixed = new Map<string, Array<Reach>>();
-    for (const carrier of this.scan.reaches) {
-      const { id, kind } = carrier.invocation;
-      if (kind === 'page' || this.isForm(id) || carrier.invocation.fallback || this.renamable(id)) {
+    // Whether a stream's Do operators can name a copy is decided once for the stream, from all its reaches.
+    for (const [id, reaches] of this.streams) {
+      if (reaches[0]?.invocation.kind === 'page' || this.isForm(id) || this.renamable(id)) {
         continue;
       }
-      for (const { child } of carrier.dos) {
-        const list = fixed.get(child.invocation.id) ?? [];
-        list.push(child);
-        fixed.set(child.invocation.id, list);
+      for (const carrier of reaches) {
+        for (const { child } of carrier.invocation.fallback ? [] : carrier.dos) {
+          const list = fixed.get(child.invocation.id) ?? [];
+          list.push(child);
+          fixed.set(child.invocation.id, list);
+        }
       }
     }
     for (const id of forms) {
