@@ -5,10 +5,10 @@ import type { NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from '@pdfwright/core';
 
-import { integerBounds } from '../geometry/bounds.ts';
+import { integerBounds, roundOutward } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 
-import { formatNativeNumber } from './formatNativeNumber.ts';
+import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
 import { escapeNativeString } from './nativeString.ts';
 
@@ -115,6 +115,8 @@ const writeSpotComments = (writer: NativeWriter, spots: ReadonlyArray<SpotColor>
 
 const pad = (value: number, width: number): string => String(value).padStart(width, '0');
 
+const edge = (value: number, toward: 'down' | 'up'): string => formatNativeNumber(roundOutward(value, nativeFractionDigits(value), toward));
+
 /** Writes the native header through `%%EndComments` and returns its byte length for `/AIMetaData`. */
 export const writeHeader = (writer: NativeWriter, document: IllustratorDocument, options: HeaderOptions = {}): number => {
   const colors = options.prepared?.colors ?? documentColors(document);
@@ -132,13 +134,8 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   const rulerY = topLeft ? 8191.5 + height / 2 : Math.floor(8191.5 - height / 2);
   // The bounding boxes are taken from the numbers the artwork lines store, so a document read back from those lines writes the same boxes.
   const art = nativeArtBounds(document.layers, topLeft ? -height : 0) ?? { minX: 0, minY: topLeft ? -height : 0, maxX: width, maxY: topLeft ? 0 : height };
-  const hiRes = {
-    minX: formatNativeNumber(art.minX),
-    minY: formatNativeNumber(art.minY),
-    maxX: formatNativeNumber(art.maxX),
-    maxY: formatNativeNumber(art.maxY),
-  };
-  // The integer box encloses the high-resolution box as written, not the binary sums behind it, which can fall just beyond a whole number the stored decimals reach exactly.
+  // Document Structuring Conventions 3.0, 5.1: %%BoundingBox "encloses all marks painted", so each high-resolution edge is rounded away from the art, and the integer box encloses the high-resolution box as written.
+  const hiRes = { minX: edge(art.minX, 'down'), minY: edge(art.minY, 'down'), maxX: edge(art.maxX, 'up'), maxY: edge(art.maxY, 'up') };
   const [minX, minY, maxX, maxY] = integerBounds({ minX: Number(hiRes.minX), minY: Number(hiRes.minY), maxX: Number(hiRes.maxX), maxY: Number(hiRes.maxY) });
   writer.line('%!PS-Adobe-3.0 ');
   writer.line(`%%Creator: ${creator}`);
