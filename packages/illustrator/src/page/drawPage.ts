@@ -196,10 +196,13 @@ export const drawPage = (
   const mediaHeight = add(add(length(bottom), height), length(top));
   const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
   const art = artBounds(model, pageNumbers(fractionDigits));
-  const x0 = Math.max(0, number(left) + art.minX);
-  const y0 = Math.max(0, number(bottom) + art.minY);
-  const x1 = Math.min(number(mediaWidth), number(left) + art.maxX);
-  const y1 = Math.min(number(mediaHeight), number(bottom) + art.maxY);
+  // ISO 32000-1:2008, 14.11.2.1 expresses the ArtBox "in default user space units", so the art is moved by the bleed translation as the content stream's cm operator writes it.
+  const shiftX = written(left, fractionDigits);
+  const shiftY = written(bottom, fractionDigits);
+  const x0 = Math.max(0, shiftX + art.minX);
+  const y0 = Math.max(0, shiftY + art.minY);
+  const x1 = Math.min(number(mediaWidth), shiftX + art.maxX);
+  const y1 = Math.min(number(mediaHeight), shiftY + art.maxY);
   const options: PageOptions = {
     mediaBox,
     cropBox: mediaBox,
