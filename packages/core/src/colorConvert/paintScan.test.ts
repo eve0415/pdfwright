@@ -489,6 +489,22 @@ const patternThenShading = (objects: ReadonlyArray<TestObject>) => (): LoadedDoc
     [{ number: 7, body: SHADING }, { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' }, ...objects],
   );
 
+/** Form 31, which fills with the colour it inherits. */
+const INHERITING_FORM = { number: 31, body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f') };
+
+/** A page that shows text in Helvetica with `text` and then paints shading 7, which shading pattern 9 holds, after an ri operator. */
+const textThenShading = (text: string) => (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</Pattern<</SP 9 0 R>>/Shading<</Sh 7 0 R>>/Font<</F 10 0 R>>>>', content: `BT /F 12 Tf ${text} ET /Perceptual ri /Sh sh` }],
+    [
+      { number: 7, body: SHADING },
+      { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
+      { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ],
+  );
+
+const shadingSample = (document: LoadedDocument): ReadonlyArray<number> => functionValue(document, document.get(pdfReference(7, 0)));
+
 describe('shading patterns', () => {
   // ISO 32000-1:2008, 11.6.7: a pattern's parameters "shall be initialized to their values at the beginning of the content stream ... in which the pattern shall be defined as a resource", augmented by its ExtGState (Table 76).
   it('samples a shading pattern defined in a form with the intent the form starts with', () => {
@@ -569,13 +585,12 @@ describe('shading patterns', () => {
   it.each([
     { painter: 'an image', body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a') },
     { painter: 'a form that sets its own fill colour', body: streamBody(`${FORM}/Resources<<>>`, '0 g 0 0 1 1 re f') },
+    {
+      painter: 'a form that sets its own fill colour and then paints a form that fills with the colour it inherits',
+      body: streamBody(`${FORM}/Resources<</XObject<</Y 31 0 R>>>>`, '0 g /Y Do'),
+    },
   ])('samples a shading by its sh intent when content selects a shading pattern of it and paints $painter', ({ body }) => {
-    const outcome = byIntent(
-      patternThenShading([{ number: 30, body }]),
-      document => functionValue(document, document.get(pdfReference(7, 0))),
-      'perceptual',
-      'relativeColorimetric',
-    );
+    const outcome = byIntent(patternThenShading([{ number: 30, body }, INHERITING_FORM]), shadingSample, 'perceptual', 'relativeColorimetric');
     expect(outcome.document).toStrictEqual(outcome.intent);
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
@@ -583,8 +598,22 @@ describe('shading patterns', () => {
   it.each([
     { painter: 'an image mask', body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true', 'a') },
     { painter: 'a form that fills with the colour it inherits', body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f') },
+    { painter: 'a form that paints a form that fills with the colour it inherits', body: streamBody(`${FORM}/Resources<</XObject<</Y 31 0 R>>>>`, '/Y Do') },
   ])('refuses a shading that sh paints with one intent when content paints $painter with a shading pattern of it under another', ({ body }) => {
-    const run = attempt(patternThenShading([{ number: 30, body }]));
+    const run = attempt(patternThenShading([{ number: 30, body }, INHERITING_FORM]));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
+  // ISO 32000-1:2008, 9.3.6: text in rendering mode 3 neither fills nor strokes.
+  it('samples a shading by its sh intent when text shows with a shading pattern of it in rendering mode 3', () => {
+    const outcome = byIntent(textThenShading('/Pattern cs /SP scn 3 Tr (B) Tj'), shadingSample, 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('refuses a shading that sh paints with one intent when text fills with a shading pattern of it under another after text in another colour', () => {
+    const run = attempt(textThenShading('0 g (A) Tj /Pattern cs /SP scn (B) Tj'));
     expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
     expect(run.unchanged()).toBe(true);
   });
