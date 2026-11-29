@@ -504,7 +504,7 @@ class TransparencyScan {
     });
   }
 
-  private appearance(value: PdfDirectObject | undefined, state?: Uint8Array): boolean {
+  private appearance(value: PdfDirectObject | undefined, annotation?: PdfDictionaryEntries): boolean {
     if (value?.kind === 'reference' && this.seen.has(value.objectNumber)) {
       return false;
     }
@@ -512,8 +512,9 @@ class TransparencyScan {
     if (object?.kind === 'stream') {
       return this.xobject(value, true);
     }
-    // ISO 32000-1:2008, Table 164, AS: the appearance state "selects the applicable appearance stream from an appearance subdictionary", so only that state is read when AS names one; a subdictionary another annotation shares is not marked read, since that annotation can select another state.
-    const selected = object?.kind === 'dictionary' && state !== undefined ? object.entries.get(state) : undefined;
+    // ISO 32000-1:2008, Table 164, AS: the appearance state "selects the applicable appearance stream from an appearance subdictionary", so it is read only once N is one, and only that state is read when AS names one; a subdictionary another annotation shares is not marked read, since that annotation can select another state.
+    const state = object?.kind === 'dictionary' ? this.internals.objects.deref(annotation?.get(key('AS'))) : undefined;
+    const selected = object?.kind === 'dictionary' && state?.kind === 'name' ? object.entries.get(state.bytes) : undefined;
     if (selected !== undefined) {
       return this.appearance(selected);
     }
@@ -536,8 +537,7 @@ class TransparencyScan {
     for (const item of annots.items) {
       const annotation = entriesOf(this.internals, item);
       const appearances = entriesOf(this.internals, annotation?.get(key('AP')));
-      const state = this.internals.objects.deref(annotation?.get(key('AS')));
-      if (appearances !== undefined && (this.appearance(appearances.get(key('N')), state?.kind === 'name' ? state.bytes : undefined) || this.run())) {
+      if (appearances !== undefined && (this.appearance(appearances.get(key('N')), annotation) || this.run())) {
         return true;
       }
     }
