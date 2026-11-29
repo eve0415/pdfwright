@@ -228,6 +228,10 @@ class Reader {
         continue;
       }
       const separation = this.deref(value);
+      // 7.3.7: an entry whose value is null "shall be treated the same as if the entry does not exist", and 7.3.10 reads a reference to an undefined object as one to the null object.
+      if (separation?.kind === 'null') {
+        continue;
+      }
       const [alternate, tint] = separation?.kind === 'array' ? separation.items.slice(2) : [];
       this.separation({ kind: 'name', bytes: key }, { alternate, tint, component: false });
     }
