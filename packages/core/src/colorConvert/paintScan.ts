@@ -6,7 +6,7 @@ import type { Descriptor } from '../font/fontDescriptor.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
-import type { NamedInlineImage } from './inlineResources.ts';
+import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
@@ -27,6 +27,7 @@ import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
+import { inlineNameIndex } from './inlineResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { contentUses, DEFAULT_STATE, glyphStartState, rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
@@ -158,50 +159,12 @@ const RGB_SPACES = new Set(['DeviceRGB', 'RGB']);
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
-/** The index `n` of a name that is `PWIM` followed by `String(n)`, which moving an inline image to an image XObject can generate, or undefined. */
-const generatedIndex = (name: string): number | undefined => {
-  const digits = name.startsWith('PWIM') ? name.slice('PWIM'.length) : '';
-  const index = /^(?:0|[1-9]\d*)$/u.test(digits) ? Number(digits) : Number.NaN;
-  return Number.isSafeInteger(index) ? index : undefined;
-};
-
 /** The overprint state names that conversion in a resource dictionary adds, and the steps of finding them. */
 interface OverprintSearch {
   readonly names: OverprintNames;
   readonly steps: number;
 }
 
-/** The generated image names an XObject category holds, in ascending order, the entries finding them examined, and the first index from a start on that it does not hold. */
-interface ImageNames {
-  readonly held: ReadonlyArray<number>;
-  readonly steps: number;
-  readonly free: (start: number) => number;
-}
-
-const imageNames = (held: ReadonlyArray<number>, steps: number): ImageNames => {
-  // For each held index, the first index past the run of consecutive held indexes it starts, so that finding a free index costs a binary search.
-  const after: Array<number> = [];
-  for (let index = held.length - 1; index >= 0; index--) {
-    const value = held[index] ?? 0;
-    after[index] = held[index + 1] === value + 1 ? (after[index + 1] ?? value + 1) : value + 1;
-  }
-  return {
-    held,
-    steps,
-    free: start => {
-      let low = 0;
-      for (let high = held.length; low < high;) {
-        const middle = (low + high) >> 1;
-        if ((held[middle] ?? 0) < start) {
-          low = middle + 1;
-        } else {
-          high = middle;
-        }
-      }
-      return held[low] === start ? (after[low] ?? start) : start;
-    },
-  };
-};
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
@@ -608,7 +571,7 @@ class PaintScan {
   private readonly outputs = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
   private readonly fallbackScopes = new WeakMap<PdfDictionaryEntries, string>();
   private readonly overprintNames = new Map<string, OverprintSearch>();
-  private readonly imageNames = new Map<string, ImageNames>();
+  private readonly imageNames = new Map<string, InlineNameIndex>();
   private outputCount = 0;
   phase: 'painted' | 'fallback' = 'painted';
 
@@ -715,26 +678,13 @@ class PaintScan {
   }
 
   /** The indexes of the `PWIM` names that the XObject category of `scope` holds, the only names that moving inline images to image XObjects can take, found once for each category. */
-  private imageNamesIn(scope: Scope): ImageNames {
+  private imageNamesIn(scope: Scope): InlineNameIndex {
     const id = this.categoryId(scope, XOBJECT);
     const known = this.imageNames.get(id);
     if (known !== undefined) {
       return known;
     }
-    const images = this.dictionary(scope.entries.get(XOBJECT));
-    const held: Array<number> = [];
-    let steps = 0;
-    for (const [key] of images?.entries() ?? []) {
-      steps++;
-      const index = generatedIndex(latin1(key));
-      if (index !== undefined) {
-        held.push(index);
-      }
-    }
-    const result = imageNames(
-      held.toSorted((left, right) => left - right),
-      steps,
-    );
+    const result = inlineNameIndex(this.dictionary(scope.entries.get(XOBJECT)));
     this.imageNames.set(id, result);
     return result;
   }

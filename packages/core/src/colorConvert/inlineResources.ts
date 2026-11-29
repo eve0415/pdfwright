@@ -13,6 +13,56 @@ export interface NamedInlineImage extends ConvertedInlineImage {
 
 const XOBJECT = pdfName('XObject').bytes;
 
+/** The index `n` of a name that is `PWIM` followed by `String(n)`, which moving an inline image to an image XObject can generate, or undefined. */
+const generatedIndex = (name: string): number | undefined => {
+  const digits = name.startsWith('PWIM') ? name.slice('PWIM'.length) : '';
+  const index = /^(?:0|[1-9]\d*)$/u.test(digits) ? Number(digits) : Number.NaN;
+  return Number.isSafeInteger(index) ? index : undefined;
+};
+
+/** The generated image names an XObject category holds, as ascending indexes, the entries finding them examined, and the first index from a start on that it does not hold. */
+export interface InlineNameIndex {
+  readonly held: ReadonlyArray<number>;
+  readonly steps: number;
+  readonly free: (start: number) => number;
+}
+
+/** The generated image names of XObject category `category`, read once, so that each name an inline image takes is found with a binary search. */
+export const inlineNameIndex = (category: PdfDictionaryEntries | undefined): InlineNameIndex => {
+  const found: Array<number> = [];
+  let steps = 0;
+  for (const [key] of category?.entries() ?? []) {
+    steps++;
+    const index = generatedIndex(new TextDecoder('latin1').decode(key));
+    if (index !== undefined) {
+      found.push(index);
+    }
+  }
+  const held = found.toSorted((left, right) => left - right);
+  // For each held index, the first index past the run of consecutive held indexes it starts.
+  const after: Array<number> = [];
+  for (let index = held.length - 1; index >= 0; index--) {
+    const value = held[index] ?? 0;
+    after[index] = held[index + 1] === value + 1 ? (after[index + 1] ?? value + 1) : value + 1;
+  }
+  return {
+    held,
+    steps,
+    free: start => {
+      let low = 0;
+      for (let high = held.length; low < high;) {
+        const middle = (low + high) >> 1;
+        if ((held[middle] ?? 0) < start) {
+          low = middle + 1;
+        } else {
+          high = middle;
+        }
+      }
+      return held[low] === start ? (after[low] ?? start) : start;
+    },
+  };
+};
+
 export const addInlineXObjects = (document: LoadedDocument, resources: PdfDictionaryEntries, images: ReadonlyArray<NamedInlineImage>): void => {
   if (images.length === 0) {
     return;

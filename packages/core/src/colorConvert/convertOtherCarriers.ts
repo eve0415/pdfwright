@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { NamedInlineImage } from './inlineResources.ts';
+import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
 import type { PaintPlan, PlannedCarrier } from './paintScan.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 import type { SpaceCache } from './sourceSpace.ts';
@@ -17,10 +17,11 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 
 import { deleteDiscarded } from './discardedObjects.ts';
-import { addInlineXObjects } from './inlineResources.ts';
+import { addInlineXObjects, inlineNameIndex } from './inlineResources.ts';
 import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
+import { referenceKey } from './resourceCarriers.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
 export interface OtherCarrierReport {
@@ -53,9 +54,14 @@ interface Scan {
   readonly options: RewriteColorOptions;
   readonly streams: Array<StreamPlan>;
   readonly annotations: Array<AnnotationPlan>;
+  /** The free overprint state names and the generated image names of each category that carriers share, by `categoryKey`. */
+  readonly overprintNames: Map<string, OverprintNames>;
+  readonly imageNames: Map<string, InlineNameIndex>;
 }
 
 const RESOURCES = pdfName('Resources').bytes;
+const EXT_G_STATE = pdfName('ExtGState').bytes;
+const XOBJECT = pdfName('XObject').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const ANNOTS = pdfName('Annots').bytes;
@@ -78,25 +84,61 @@ const numberOf = (value: PdfDirectObject): number => {
   throw new ValidationError('annotation colour component is not numeric', 'color-space');
 };
 
+/** The identity of category `key` of `resources`, which `value` names, when carriers can share it: an indirect category, or a direct one in an indirect resource dictionary. */
+const categoryKey = (value: PdfDirectObject | undefined, resources: PdfDictionaryEntries, key: Uint8Array): string | undefined => {
+  const category = resources.get(key);
+  if (category?.kind === 'reference') {
+    return referenceKey(category);
+  }
+  return value?.kind === 'reference' ? `${referenceKey(value)} ${new TextDecoder('latin1').decode(key)}` : undefined;
+};
+
+const remembered = <T>(memo: Map<string, T>, key: string | undefined, find: () => T): T => {
+  const known = key === undefined ? undefined : memo.get(key);
+  if (known !== undefined) {
+    return known;
+  }
+  const found = find();
+  if (key !== undefined) {
+    memo.set(key, found);
+  }
+  return found;
+};
+
 /** Plans a pattern or appearance with the start state the paint plan gives it, from its content and Resources as earlier passes left them: the form pass renames its Do operators and can give it Resources of its own, and the Indexed and spot passes replace its Resources or its page's. */
 const planCurrent = (scan: Scan, carrier: PlannedCarrier, cache: SpaceCache): void => {
   const stream = scan.document.get(carrier.reference);
   if (stream.kind !== 'stream') {
     throw new ValidationError(`${carrier.kind} is not a stream`, 'color-space');
   }
-  const own = scan.internals.objects.deref(stream.dictionary.get(RESOURCES));
+  const value = stream.dictionary.get(RESOURCES);
+  const own = scan.internals.objects.deref(value);
   let resources = carrier.resources;
   if (own?.kind === 'dictionary') {
     resources = own.entries;
   } else if (carrier.kind === 'appearance') {
     resources = scan.document.page(carrier.page).resources();
   }
+  // Carriers that share a resource dictionary search its categories for free names once.
+  const named = own?.kind === 'dictionary' ? value : undefined;
   const bytes = decodedData(scan.internals, stream);
   if (typeof bytes === 'string') {
     throw new ValidationError(`${carrier.kind} content cannot be read: ${bytes}`, 'color-operator');
   }
-  const names = chooseOverprintNames(scan.document, resources);
-  const rewritten = rewriteContentColors(scan.document, bytes, { resources, options: scan.options, initialState: carrier.start, overprintNames: names, cache });
+  const names = remembered(scan.overprintNames, categoryKey(named, resources, EXT_G_STATE), () => chooseOverprintNames(scan.document, resources));
+  const images = (): InlineNameIndex =>
+    remembered(scan.imageNames, categoryKey(named, resources, XOBJECT), () => {
+      const category = scan.internals.objects.deref(resources.get(XOBJECT));
+      return inlineNameIndex(category?.kind === 'dictionary' ? category.entries : undefined);
+    });
+  const rewritten = rewriteContentColors(scan.document, bytes, {
+    resources,
+    options: scan.options,
+    initialState: carrier.start,
+    overprintNames: names,
+    inlineNames: start => images().free(start),
+    cache,
+  });
   if (rewritten.bytes.length > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError(`converted ${carrier.kind} exceeds maxDecodedBytes`);
   }
@@ -252,7 +294,7 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
     throw new ValidationError('document internals are unavailable');
   }
   const painted = plan ?? scanPaint(document, options);
-  const scan: Scan = { document, internals, options, streams: [], annotations: [] };
+  const scan: Scan = { document, internals, options, streams: [], annotations: [], overprintNames: new Map(), imageNames: new Map() };
   for (const carrier of painted.carriers) {
     if (carrier.kind === 'glyph') {
       planGlyph(scan, carrier);
