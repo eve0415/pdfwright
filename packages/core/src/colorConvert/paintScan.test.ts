@@ -1890,6 +1890,11 @@ const jpegFormPdf = (options: LoadOptions): LoadedDocument =>
     options,
   );
 
+/** Runs the form pass on `jpegFormPdf` with `maxDecodedBytes`, transcoding its inline JPEG. */
+const transcode = (maxDecodedBytes: number) => (): void => {
+  convertForms(jpegFormPdf({ maxDecodedBytes }), { ...PASS, compressedRgbImages: 'transcode' });
+};
+
 const REVISIT_PAGES = 40;
 const REVISIT_USES = 4;
 const LONG_FONT = `F${'f'.repeat(99)}`;
@@ -2080,9 +2085,6 @@ describe('the limit on repeated work of the carrier scan', () => {
   it('charges each further start state of a form the samples of the inline JPEG it transcodes again', () => {
     // Each further state costs reaching the form again, one step and its three reads (DefaultRGB, the free inline image names and the free overprint state names), a decode of the unfiltered form, its length twice, and decoding the JPEG again, three bytes for each of its 8 by 8 pixels.
     const limit = (STATES - 1) * (1 + 3 + 2 * JPEG_FORM.length + 3 * 8 * 8);
-    const transcode = (maxDecodedBytes: number) => (): void => {
-      convertForms(jpegFormPdf({ maxDecodedBytes }), { ...PASS, compressedRgbImages: 'transcode' });
-    };
     expect(transcode(limit)).not.toThrow();
     expect(transcode(limit - 1)).toThrow(ResourceLimitError);
     expect(transcode(limit - 1)).toThrow(REPEATED);
