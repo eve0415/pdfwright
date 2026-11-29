@@ -44,8 +44,8 @@ const xrefRow = (...fields: readonly [number, number, number]): string =>
     })
     .join('');
 
-// Object 3 is member `memberIndex` of object stream 4 in the original section; with `update`, a later stream section gives object 3 a new copy in the file.
-const compressedMemberFile = (memberIndex: number, update: boolean): Uint8Array => {
+// Object 3 is member `memberIndex` of object stream 4 and object 6 an annotation in the original section; a later stream section gives object 3 a new copy in the file (`replace`) or frees object 6 (`free`).
+const compressedMemberFile = (memberIndex: number, update: 'none' | 'replace' | 'free'): Uint8Array => {
   let text = '%PDF-1.7\n';
   const offsets = new Map<number, number>();
   const add = (number: number, body: string): void => {
@@ -56,17 +56,41 @@ const compressedMemberFile = (memberIndex: number, update: boolean): Uint8Array 
   add(1, catalog.body);
   add(2, pages.body);
   add(4, streamBody('/Type/ObjStm/N 1/First 5', '3 0 \n(old)'));
+  add(6, '<</Type/Annot/Subtype/Text/Rect[0 0 1 1]>>');
   const original = text.length;
-  const rows = [xrefRow(0, 0, 65_535), xrefRow(1, at(1), 0), xrefRow(1, at(2), 0), xrefRow(2, 4, memberIndex), xrefRow(1, at(4), 0), xrefRow(1, original, 0)];
-  add(5, streamBody('/Type/XRef/Size 6/W[1 4 5]/Root 1 0 R', rows.join('')));
+  const rows = [
+    xrefRow(0, 0, 65_535),
+    xrefRow(1, at(1), 0),
+    xrefRow(1, at(2), 0),
+    xrefRow(2, 4, memberIndex),
+    xrefRow(1, at(4), 0),
+    xrefRow(1, original, 0),
+    xrefRow(1, at(6), 0),
+  ];
+  add(5, streamBody('/Type/XRef/Size 7/W[1 4 5]/Root 1 0 R', rows.join('')));
   text += `startxref\n${String(original)}\n%%EOF\n`;
-  if (update) {
-    add(3, '(new)');
+  if (update !== 'none') {
+    if (update === 'replace') {
+      add(3, '(new)');
+    }
     const updated = text.length;
-    add(6, streamBody(`/Type/XRef/Size 7/W[1 4 5]/Index[3 1 6 1]/Prev ${String(original)}/Root 1 0 R`, xrefRow(1, at(3), 0) + xrefRow(1, updated, 0)));
+    // ISO 32000-1:2008, 7.5.8.3, Table 18: a type 0 entry gives "the object number of the next free object" and "the generation number to use if this object number is used again".
+    const changed =
+      update === 'replace' ? { index: '3 1 7 1', rows: xrefRow(1, at(3), 0) } : { index: '0 1 6 1 7 1', rows: xrefRow(0, 6, 65_535) + xrefRow(0, 0, 1) };
+    add(7, streamBody(`/Type/XRef/Size 8/W[1 4 5]/Index[${changed.index}]/Prev ${String(original)}/Root 1 0 R`, changed.rows + xrefRow(1, updated, 0)));
     text += `startxref\n${String(updated)}\n%%EOF\n`;
   }
   return latin1Bytes(text);
+};
+
+// The class of the error reading object 3 and the index it names, read from the same error.
+const refusedIndex = (document: LoadedDocument): { readonly index: string | undefined } | string => {
+  try {
+    document.get(pdfReference(3, 0));
+  } catch (error: unknown) {
+    return error instanceof ParseError ? { index: / at index (\d+)$/u.exec(error.message)?.[1] } : String(error);
+  }
+  return 'no error';
 };
 
 // Object 3 and the warnings, as a document loaded from the input reads them.
@@ -177,20 +201,26 @@ describe('loading documents', () => {
     expect(() => loadDocument(pdf.bytes)).toThrow(ParseError);
   });
 
-  // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed from the file", so the index an update replaces is never used; Table 18 bounds no index, and pdfwright holds at most 2^32 - 1.
-  it('reads an update that replaces an object stream member indexed at 2^32, and reconstructs a file that uses that index', () => {
-    const replaced = loadDocument(compressedMemberFile(2 ** 32, true));
-    const used = loadDocument(compressedMemberFile(2 ** 32, false));
-    const usable = loadDocument(compressedMemberFile(0, false));
+  // ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed from the file", so the index an update replaces is never used; Table 18 bounds no index, and an index no member has fails only the read of its object.
+  it('reads an update that replaces an object stream member indexed at 2^32, and refuses only that member where the index is used', () => {
+    const replaced = loadDocument(compressedMemberFile(2 ** 32, 'replace'));
+    const used = loadDocument(compressedMemberFile(2 ** 32, 'none'));
+    const freed = loadDocument(compressedMemberFile(2 ** 32, 'free'));
+    const usable = loadDocument(compressedMemberFile(0, 'none'));
+    const annotation = usable.get(pdfReference(6, 0));
     expect([
       [summary(replaced), replaced.get(pdfReference(3, 0))],
-      [summary(used), used.get(pdfReference(3, 0))],
+      [summary(used), used.get(pdfReference(6, 0))],
+      [summary(freed), freed.get(pdfReference(6, 0)), loadDocument(freed.save().chunks).get(pdfReference(6, 0))],
       [summary(usable), usable.get(pdfReference(3, 0))],
     ]).toStrictEqual([
       [['intact', []], { kind: 'string', bytes: latin1Bytes('new'), encoding: 'literal' }],
-      [['reconstructed', ['xref-reconstructed']], { kind: 'string', bytes: latin1Bytes('old'), encoding: 'literal' }],
+      [['intact', []], annotation],
+      [['intact', []], { kind: 'null' }, { kind: 'null' }],
       [['intact', []], { kind: 'string', bytes: latin1Bytes('old'), encoding: 'literal' }],
     ]);
+    expect(annotation.kind).toBe('dictionary');
+    expect([refusedIndex(used), refusedIndex(freed)]).toStrictEqual([{ index: '4294967296' }, { index: '4294967296' }]);
   });
 
   it('frees in-use entries at offset 0 and reports mixed chains', () => {
