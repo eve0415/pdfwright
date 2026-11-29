@@ -1653,12 +1653,20 @@ const ownStatesPdf = (state: (index: number) => string): LoadedDocument =>
     ],
   );
 
-/** What content names under E in each page's resources, and how it paints it: an image, a font that is not a Type 3 font, a Type 3 font and a form, each in two objects of equal content. */
+/** What content names under E in each page's resources, and how it paints it: an image, a font that is not a Type 3 font, a Type 3 font, a form, a shading and a pattern, each in two objects of equal content. */
 const EQUAL_ENTRIES = [
   { entry: 'images', category: 'XObject', body: grayPixel(1), paint: '/E Do', content: true },
   { entry: 'Type1 fonts', category: 'Font', body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', paint: 'BT /E 12 Tf (x) Tj ET', content: true },
   { entry: 'Type 3 fonts', category: 'Font', body: type3('/A 6 0 R', '/Resources<<>>'), paint: 'BT /E 12 Tf (A) Tj ET', content: false },
-  { entry: 'forms', category: 'XObject', body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f'), paint: '/E Do', content: false },
+  { entry: 'forms', category: 'XObject', body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f'), paint: '/E Do', content: true },
+  { entry: 'shadings', category: 'Shading', body: SHADING, paint: '/E sh', content: true },
+  {
+    entry: 'patterns',
+    category: 'Pattern',
+    body: streamBody(`${PATTERN}/Resources<<>>`, '0 0 1 0 k 0 0 1 1 re f'),
+    paint: '/Pattern cs /E scn 0 0 1 1 re f',
+    content: true,
+  },
 ] as const;
 
 /** Two pages with resource dictionaries of their own that name the overprint state 15 as GS and objects `named` as E in `category`, and paint content without Resources, a pattern, an appearance or a form, that selects GS, paints red and then `paint`. */
@@ -1671,9 +1679,10 @@ const equalEntriesPdf = (
   const forms = carrier === 'form' ? '/Fm 8 0 R' : '';
   return pdf(
     named.map(number => {
-      const xobjects = entry.category === 'XObject' ? `/XObject<<${forms}/E ${String(number)} 0 R>>` : `/XObject<<${forms}>>/Font<</E ${String(number)} 0 R>>`;
+      const named = (category: string): string => (entry.category === category ? `/E ${String(number)} 0 R` : '');
+      const categories = `/Pattern<</P 9 0 R${named('Pattern')}>>/XObject<<${forms}${named('XObject')}>>/Font<<${named('Font')}>>/Shading<<${named('Shading')}>>`;
       return {
-        page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS 15 0 R>>${xobjects}>>${carrier === 'appearance' ? '/Annots[13 0 R]' : ''}`,
+        page: `/Resources<<${categories}/ExtGState<</GS 15 0 R>>>>${carrier === 'appearance' ? '/Annots[13 0 R]' : ''}`,
         content: { pattern: '/Pattern cs /P scn 0 0 10 10 re f', appearance: '0 0 1 1 re f', form: '/Fm Do' }[carrier],
       };
     }),
@@ -1702,7 +1711,7 @@ const carrierWritten = (document: LoadedDocument, number: number, category: stri
 ];
 
 describe('content without Resources of its own that pages with resource dictionaries of their own paint', () => {
-  // An image converts from its own content and the intent at the Do that paints it, and a font other than a Type 3 font paints from its content alone, so Resources written from the first page's dictionary serve the second; a Type 3 font's glyphs and a form are converted as the objects they are.
+  // An image converts from its own content and the intent at the Do that paints it, a font other than a Type 3 font paints from its content alone, and equal forms, shadings and patterns that convert alike where they are painted paint alike, so Resources written from the first page's dictionary serve the second; a Type 3 font's glyphs are converted as the objects they are.
   it.each(EQUAL_ENTRIES.filter(entry => entry.content).flatMap(entry => SHARING_CARRIERS.map(carrier => ({ ...entry, ...carrier }))))(
     'converts $carrier without Resources whose conversion adds overprint states on pages that name equal $entry in objects of their own as when they name one',
     entry => {
@@ -1731,24 +1740,59 @@ describe('content without Resources of its own that pages with resource dictiona
     },
   );
 
-  // ISO 32000-1:2008, 8.6.5.6: an image in DeviceRGB is painted in the DefaultRGB of the resource dictionary its name resolves in, so a page whose DefaultRGB differs paints the equal image differently, although the pattern's own colours read no DefaultRGB.
-  it('refuses a pattern without Resources whose conversion adds overprint states on pages that name equal DeviceRGB images in objects of their own and hold different DefaultRGB spaces', () => {
-    const run = attempt(() =>
-      pdf(
-        [30, 31].map(number => ({
-          page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS 15 0 R>>/XObject<</E ${String(number)} 0 R>>/ColorSpace<</CS1 ${CALRGB}${number === 31 ? `/DefaultRGB ${CALRGB}` : ''}>>>>`,
-          content: '/Pattern cs /P scn 0 0 10 10 re f',
-        })),
-        [
-          { number: 15, body: OVERPRINT },
-          { number: 9, body: streamBody(PATTERN, '/GS gs /CS1 cs 1 0 0 sc 0 0 1 1 re f /E Do') },
-          ...[30, 31].map(number => ({ number, body: RGB_IMAGE })),
-        ],
-      ),
-    );
-    expect(run.convert).toThrow(expect.objectContaining(SHARED));
-    expect(run.unchanged()).toBe(true);
-  });
+  // ISO 32000-1:2008, 8.6.5.6: an image or shading in DeviceRGB is painted in the DefaultRGB of the resource dictionary its name resolves in, so a page whose DefaultRGB differs paints the equal image or shading differently, although the pattern's own colours read no DefaultRGB.
+  it.each([
+    { entry: 'images', category: 'XObject', body: RGB_IMAGE, paint: '/E Do' },
+    { entry: 'shadings', category: 'Shading', body: SHADING, paint: '/E sh' },
+  ])(
+    'refuses a pattern without Resources whose conversion adds overprint states on pages that name equal DeviceRGB $entry in objects of their own and hold different DefaultRGB spaces',
+    ({ category, body, paint }) => {
+      const run = attempt(() =>
+        pdf(
+          [30, 31].map(number => ({
+            page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS 15 0 R>>/${category}<</E ${String(number)} 0 R>>/ColorSpace<</CS1 ${CALRGB}${number === 31 ? `/DefaultRGB ${CALRGB}` : ''}>>>>`,
+            content: '/Pattern cs /P scn 0 0 10 10 re f',
+          })),
+          [
+            { number: 15, body: OVERPRINT },
+            { number: 9, body: streamBody(PATTERN, `/GS gs /CS1 cs 1 0 0 sc 0 0 1 1 re f ${paint}`) },
+            ...[30, 31].map(number => ({ number, body })),
+          ],
+        ),
+      );
+      expect(run.convert).toThrow(expect.objectContaining(SHARED));
+      expect(run.unchanged()).toBe(true);
+    },
+  );
+
+  // Pattern 9 is defined in forms 40 and 41, which start under different intents, and so does each pattern or form that the second names as E; equal as they are, the second's E converts under the second form's intent, which Resources written from the first form's dictionary would not give it.
+  it.each([
+    { entry: 'patterns', category: 'Pattern', body: streamBody(`${PATTERN}/Resources<<>>`, RED), paint: '/Pattern cs /E scn 0 0 1 1 re f' },
+    { entry: 'forms', category: 'XObject', body: streamBody(`${FORM}/Resources<<>>`, RED), paint: '/E Do' },
+  ])(
+    'refuses a pattern without Resources whose conversion adds overprint states in forms that start under different intents and name equal $entry in objects of their own that set an RGB colour',
+    ({ category, body, paint }) => {
+      const run = attempt(() =>
+        pdf(
+          [{ page: '/Resources<</XObject<</G1 40 0 R/G2 41 0 R>>>>', content: '/Perceptual ri /G1 Do /RelativeColorimetric ri /G2 Do' }],
+          [
+            ...[40, 41].map((number, index) => ({
+              number,
+              body: streamBody(
+                `${FORM}/Resources<<${category === 'Pattern' ? `/Pattern<</P 9 0 R/E ${String(30 + index)} 0 R>>` : `/Pattern<</P 9 0 R>>/XObject<</E ${String(30 + index)} 0 R>>`}/ExtGState<</GS 15 0 R>>>>`,
+                '/Pattern cs /P scn 0 0 5 5 re f',
+              ),
+            })),
+            { number: 15, body: OVERPRINT },
+            { number: 9, body: streamBody(PATTERN, `/GS gs 0 0 0 rg 0 0 1 1 re f ${paint}`) },
+            ...[30, 31].map(number => ({ number, body })),
+          ],
+        ),
+      );
+      expect(run.convert).toThrow(expect.objectContaining(SHARED));
+      expect(run.unchanged()).toBe(true);
+    },
+  );
 
   it.each(propertiesCarriers)(
     'converts once a form without Resources that $carrier without Resources paints on pages whose resources differ only in names it does not look up',
