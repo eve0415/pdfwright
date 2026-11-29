@@ -168,7 +168,16 @@ describe('object index', () => {
       { type: COMPRESSED, location: 9, generation: 4_294_967_295 },
       { type: IN_FILE, location: 30, generation: 0 },
     ]);
-    expect(() => ObjectIndex.fromSections([section([entry(2, 'compressed', [9, 4_294_967_296])]), others])).toThrow(ParseError);
+    // One call, so that the class and the offset are read from the same error; the refusal has no place in the file, so it reports offset 0.
+    const refusal = ((): { readonly offset: number } | string => {
+      try {
+        ObjectIndex.fromSections([section([entry(2, 'compressed', [9, 4_294_967_296])]), others]);
+      } catch (error: unknown) {
+        return error instanceof ParseError ? { offset: error.offset } : String(error);
+      }
+      return 'no error';
+    })();
+    expect(refusal).toStrictEqual({ offset: 0 });
   });
 
   it('switches to sparse numbering above four slots per entry plus 1,024', () => {
