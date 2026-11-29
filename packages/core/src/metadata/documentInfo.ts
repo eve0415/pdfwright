@@ -103,7 +103,7 @@ export const documentInfoDictionary = (info: DocumentInfo): PdfDictionaryEntries
 /** Decoded PDFDocEncoding, UTF-16BE or UTF-8 text with language tags and replacement count; malformed units become U+FFFD under ISO 32000-1:2008, 7.9.2.2 and Annex D, Table D.2, and, for UTF-8, as the WHATWG Encoding Standard's decoder replaces them. */
 export interface TextString {
   readonly text: string;
-  /** 'utf8' for a string that starts with the bytes 239, 187 and 191, an encoding ISO 32000-2:2020, Table 35 lists with the other two, "either PDFDocEncoding, UTF-16BE or UTF-8", and ISO 32000-1:2008, 7.9.2.2 does not; it is read whatever version the file declares. */
+  /** 'utf8' for a string that starts with the bytes 239, 187 and 191 in a PDF 2.0 file, an encoding ISO 32000-2:2020, Table 35 lists with the other two, "either PDFDocEncoding, UTF-16BE or UTF-8", and ISO 32000-1:2008, 7.9.2.2 does not. */
   readonly encoding: 'pdfdoc' | 'utf-16be' | 'utf8';
   /** The language escapes removed from UTF-16BE or UTF-8 text, in order, as the 2-letter language code with the 2-letter country code after a hyphen when one is given. */
   readonly languages: ReadonlyArray<string>;
@@ -120,7 +120,7 @@ export type InfoValue =
 const isAsciiLetter = (byte: number | undefined): boolean => byte !== undefined && ((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a));
 
 // ISO 32000-1:2008, 7.9.2.2: an escape is U+001B, "A 2- byte ISO 639 language code", "(Optional) A 2-byte ISO 3166 country code" and U+001B again, the codes as ASCII bytes.
-// ISO 32000-2:2020, 7.9.2.2.2 writes U+001B "for strings encoded in UTF-16BE, the byte sequence 0 followed by 27; for strings encoded in UTF-8 the byte value 27", so `width` is 2 or 1; the codes after it are read as for UTF-16BE.
+// In UTF-8, which PDF 2.0 adds, the escape character is the one byte 27 where UTF-16BE has the bytes 0 and 27, so `width` is 1 or 2; the codes after it are read as for UTF-16BE.
 const languageEscape = (bytes: Uint8Array, start: number, width: 1 | 2): { readonly code: string; readonly end: number } | undefined => {
   const letters = (from: number): boolean => isAsciiLetter(bytes[from]) && isAsciiLetter(bytes[from + 1]);
   const escapeAt = (at: number): boolean => (width === 1 ? bytes[at] === ESCAPE : bytes[at] === 0 && bytes[at + 1] === ESCAPE);
@@ -284,22 +284,21 @@ const readPdfDoc = (bytes: Uint8Array): TextString => {
   return { text: text.text(), encoding: 'pdfdoc', languages: [], replaced };
 };
 
+const PDF_2_0 = 20;
+
 /**
- * Decodes a text string (ISO 32000-1:2008, 7.9.2.2, with UTF-8 from ISO 32000-2:2020, Table 35 and 7.9.2.2): UTF-16BE after the bytes 254 and 255, UTF-8 after the bytes 239, 187 and 191, each with language escapes removed, and PDFDocEncoding through Annex D otherwise.
- * UTF-8 is read whatever version the file declares: ISO 32000-2:2020, 7.9.2.2.1, NOTE 4 says the marker "precludes beginning a string using PDFDocEncoding" with the characters it would spell there, ï»¿.
+ * Decodes a text string as a file of PDF version `version`, as `versionNumber` writes it, holds it: UTF-16BE after the bytes 254 and 255, and from PDF 2.0 UTF-8 after the bytes 239, 187 and 191, each with language escapes removed, and PDFDocEncoding through Annex D otherwise.
+ * ISO 32000-1:2008, 7.9.2.2 has text strings "encoded in either PDFDocEncoding or the UTF-16BE Unicode character encoding scheme", so before PDF 2.0 a string that starts with the bytes 239, 187 and 191 is PDFDocEncoding text that starts with ï»¿.
  */
-export const readTextString = (bytes: Uint8Array): TextString => {
+export const readTextString = (bytes: Uint8Array, version: number): TextString => {
   if (bytes[0] === 0xfe && bytes[1] === 0xff) {
     return readUtf16(bytes);
   }
-  if (utf8Marked(bytes)) {
+  if (version >= PDF_2_0 && utf8Marked(bytes)) {
     return readUtf8(bytes);
   }
   return readPdfDoc(bytes);
 };
-
-/** Decodes a text string as a file of a version before PDF 2.0 holds it, where ISO 32000-1:2008, 7.9.2.2 has "either PDFDocEncoding or the UTF-16BE Unicode character encoding scheme", so a string that starts with the bytes 239, 187 and 191 is PDFDocEncoding text that starts with ï»¿. */
-export const readTextStringBeforePdf20 = (bytes: Uint8Array): TextString => (utf8Marked(bytes) ? readPdfDoc(bytes) : readTextString(bytes));
 
 const latin1 = (bytes: Uint8Array): string => {
   let text = '';
@@ -310,8 +309,12 @@ const latin1 = (bytes: Uint8Array): string => {
 };
 
 // ISO 32000-1:2008, 14.3.3: "The value associated with any key not specifically mentioned in Table 317 shall be a text string"; Trapped is a name.
-/** The values of a document information dictionary by key, with indirect values resolved through `deref`. */
-export const readInfoValues = (entries: PdfDictionaryEntries, deref: (reference: PdfReference) => PdfObject | undefined): ReadonlyMap<string, InfoValue> => {
+/** The values of a document information dictionary by key, with indirect values resolved through `deref` and text strings decoded as a file of PDF version `version` holds them. */
+export const readInfoValues = (
+  entries: PdfDictionaryEntries,
+  deref: (reference: PdfReference) => PdfObject | undefined,
+  version: number,
+): ReadonlyMap<string, InfoValue> => {
   const values = new Map<string, InfoValue>();
   for (const [key, stored] of entries.entries()) {
     const value = stored.kind === 'reference' ? (deref(stored) ?? { kind: 'null' }) : stored;
@@ -319,7 +322,7 @@ export const readInfoValues = (entries: PdfDictionaryEntries, deref: (reference:
       continue;
     }
     if (value.kind === 'string') {
-      values.set(latin1(key), { kind: 'text', ...readTextString(value.bytes) });
+      values.set(latin1(key), { kind: 'text', ...readTextString(value.bytes, version) });
     } else if (value.kind === 'name') {
       values.set(latin1(key), { kind: 'name', name: latin1(value.bytes) });
     } else {

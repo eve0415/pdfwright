@@ -8,6 +8,7 @@ import type { PdfX4RuleId, RuleAuthority } from './pdfX4Rules.ts';
 import { readContent } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { documentVersion } from '../document/documentVersion.ts';
 import { ParseError } from '../error/parseError.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -51,11 +52,14 @@ interface Context {
   readonly metadata: DocumentMetadata;
   readonly reachable: ReadonlyMap<number, number>;
   readonly unreadable: number;
+  /** The PDF version the document conforms to, which decides how its text strings are decoded. */
+  readonly version: number;
 }
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
-const textOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'string' ? readTextString(value.bytes).text : undefined);
+const textOf = (value: PdfObject | undefined, version: number): string | undefined =>
+  value?.kind === 'string' ? readTextString(value.bytes, version).text : undefined;
 const passed = (detail: string): Outcome => ({ status: 'passed', detail });
 const violation = (detail: string, location?: string): Outcome => ({ status: 'violation', detail, location });
 const unchecked = (detail: string): Outcome => ({ status: 'not-checked', detail });
@@ -82,7 +86,7 @@ const entriesOf = (context: Context, value: PdfDirectObject | undefined): PdfDic
 const resolvedName = (context: Context, value: PdfDirectObject | undefined): string | undefined => nameOf(context.internals.objects.deref(value));
 const resolvedText = (context: Context, entries: PdfDictionaryEntries, name: string): string | undefined => {
   const stored = entries.get(key(name));
-  return textOf(context.internals.objects.deref(stored));
+  return textOf(context.internals.objects.deref(stored), context.version);
 };
 
 const outputIntent = (context: Context): PdfDictionaryEntries | undefined => {
@@ -499,6 +503,7 @@ export const checkPdfX4 = (document: LoadedDocument): PdfX4Report => {
     metadata: readMetadata(document),
     reachable: reachable.objects,
     unreadable: reachable.unreadable.length,
+    version: documentVersion(internals),
   };
   const findings: Array<PdfX4Finding> = pdfX4Rules.map(rule => {
     const outcome = checks[rule.id](context);

@@ -6,6 +6,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { PrintingCondition } from './printingConditions.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
+import { documentVersion } from '../document/documentVersion.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -14,7 +15,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { pdfTextString, readTextString, readTextStringBeforePdf20 } from '../metadata/documentInfo.ts';
+import { pdfTextString, readTextString } from '../metadata/documentInfo.ts';
 import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 
@@ -63,7 +64,8 @@ interface ReadExistingInput {
   readonly catalog: PdfDictionaryEntries;
   readonly destination: IccProfile;
   readonly replacement: boolean;
-  readonly pdf20: boolean;
+  /** The PDF version the document conforms to, which decides how its text strings are decoded. */
+  readonly version: number;
 }
 
 // A profile whose object cannot be read, or that cannot be decoded within the limits or parsed, differs from the destination, so under `replace` it is removed rather than read.
@@ -130,7 +132,7 @@ const unparsedBehind = (internals: DocumentInternals, intents: ReadonlyArray<Exi
   return unparsed;
 };
 
-const readExisting = ({ internals, catalog, destination, replacement, pdf20 }: ReadExistingInput): Array<ExistingIntent> => {
+const readExisting = ({ internals, catalog, destination, replacement, version }: ReadExistingInput): Array<ExistingIntent> => {
   const { objects } = internals;
   const intents = objects.deref(catalog.get(key('OutputIntents')));
   if (intents !== undefined && intents.kind !== 'array') {
@@ -152,7 +154,7 @@ const readExisting = ({ internals, catalog, destination, replacement, pdf20 }: R
     const subtype = subtypeOf(internals, value.entries.get(key('S')), !matches);
     // Only a kept intent's identifier is compared with the new one, so the identifier of an intent about to be removed is not read.
     const identifierValue = matches ? objects.deref(value.entries.get(key('OutputConditionIdentifier'))) : undefined;
-    const identifier = identifierValue?.kind === 'string' ? (pdf20 ? readTextString : readTextStringBeforePdf20)(identifierValue.bytes).text : undefined;
+    const identifier = identifierValue?.kind === 'string' ? readTextString(identifierValue.bytes, version).text : undefined;
     existing.push({ reference, entries: value.entries, identifier, profile, matches, subtype });
   }
   return existing;
@@ -196,10 +198,13 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   if (options.pdfx !== false && catalog.entries.has(key('Extensions'))) {
     throw new ValidationError('PDF extensions prevent PDF/X-4 version lowering', 'pdf-extensions');
   }
-  // ISO 32000-1:2008, 7.7.2, Table 28: the catalog Version is the document's version when it is later than the header's, and 7.9.2.2 has no UTF-8, so the text of a file before PDF 2.0 is read without it.
-  const catalogVersion = nameOf(catalog.entries.get(key('Version')));
-  const pdf20 = Math.max(versionNumber(internals.structure.headerVersion), catalogVersion === undefined ? 0 : versionNumber(catalogVersion)) >= 20;
-  const existing = readExisting({ internals, catalog: catalog.entries, destination, replacement: options.existing === 'replace', pdf20 });
+  const existing = readExisting({
+    internals,
+    catalog: catalog.entries,
+    destination,
+    replacement: options.existing === 'replace',
+    version: documentVersion(internals),
+  });
   return { internals, root, catalog: catalog.entries, condition, existing };
 };
 
