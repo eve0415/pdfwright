@@ -45,7 +45,7 @@ export class WorkBudget {
   charge(steps: number): void {
     this.used += steps;
     if (this.used > this.limit) {
-      throw new ResourceLimitError(`repeated carrier work takes more than maxDecodedBytes (${String(this.limit)}) steps`);
+      throw new ResourceLimitError(`repeated carrier work takes more than maxCarrierScanSteps (${String(this.limit)}) steps`);
     }
   }
 }
@@ -2619,7 +2619,7 @@ class Planner {
       }
     }
     if (required.size > 1) {
-      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently');
+      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently', 'shared-carrier');
     }
     const [original] = required.size === 0 ? this.groupsOf(id).keys() : required;
     if (original !== undefined) {
@@ -2718,13 +2718,13 @@ class Planner {
     const writesResources = (output?.overprintAdjustments ?? 0) > 0 || (output?.newInlineImages.length ?? 0) > 0;
     const carrier = first.invocation.kind !== 'glyph';
     if (carrier && writesResources && !this.takesResources(id)) {
-      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently');
+      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently', 'shared-carrier');
     }
     const renamed = this.renamable(id) && first.dos.some(({ child }) => this.copied(child));
     // Through such Resources every reach paints the forms and patterns of the first reach's scope, which must then paint what its own would.
     const written = carrier && !first.invocation.ownResources && this.spansScopes(id) && (writesResources || renamed);
     if (new Set(reaches.map(reach => (written ? String(this.deep(reach)) : this.carrierKey(reach)))).size > 1) {
-      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently');
+      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently', 'shared-carrier');
     }
     return first;
   }
@@ -2802,7 +2802,7 @@ class Planner {
 export const scanPaint = (
   document: LoadedDocument,
   options: RewriteColorOptions,
-  budget: WorkBudget = new WorkBudget(internalsFor(document).maxDecodedBytes),
+  budget: WorkBudget = new WorkBudget(internalsFor(document).maxCarrierScanSteps),
 ): PaintPlan => {
   const internals = internalsFor(document);
   const cache = spaceCache();

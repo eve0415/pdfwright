@@ -498,7 +498,7 @@ export const convertShadings = (
   }
   const usage: ShadingIntents =
     options.intent === undefined || options.intent === 'document'
-      ? scanShadingIntents(document, options, budget ?? new WorkBudget(internals.maxDecodedBytes), inherited)
+      ? scanShadingIntents(document, options, budget ?? new WorkBudget(internals.maxCarrierScanSteps), inherited)
       : { indirect: new Map(), direct: new Map(), patterns: new Map() };
   const plans = new Map<number, ShadingPlan>();
   const patternPlans = new Map<number, PatternShadingPlan>();
