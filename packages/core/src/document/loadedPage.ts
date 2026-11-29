@@ -58,7 +58,7 @@ export interface LoadedPage {
   /**
    * Adds a content stream after the existing ones, which are never rewritten: raw content bytes, or content drawn with a builder whose resources are added to the page under unused names.
    * With isolate (the default) the existing content is wrapped in q and Q, so the new content starts in the default graphics state.
-   * Drawn content that uses a resource on a page whose Resources does not parse or is not a dictionary throws ParseError before anything changes.
+   * Drawn content that uses a resource on a page whose Resources does not parse or is not a dictionary throws ParseError before anything changes; content that needs no resources is still appended, and that Resources is left as it is.
    */
   appendContent: (content: Uint8Array | ((content: ContentBuilder) => void), options?: { isolate?: boolean }) => void;
   lastModified: () => PdfObject | undefined;
