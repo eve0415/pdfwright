@@ -1379,6 +1379,23 @@ const hexFormPdf = (spacing: string, options: LoadOptions): LoadedDocument =>
     options,
   );
 
+const IMAGE_SIDE = 20;
+// The image samples are hexadecimal digits, so the form holds twice the bytes that decoding the image gives.
+const IMAGE_FORM = `0.5 0.5 0.5 sc 0 0 1 1 re f q BI /W ${String(IMAGE_SIDE)} /H ${String(IMAGE_SIDE)} /CS /RGB /BPC 8 /F /AHx ID ${'ff8000'.repeat(IMAGE_SIDE * IMAGE_SIDE)}> EI Q`;
+
+/** A page that paints form 8, unfiltered, which fills in the space it inherits and draws an inline RGB image, in STATES fill spaces. */
+const imageFormPdf = (options: LoadOptions): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: `/Resources<</XObject<</Fm 8 0 R>>/ColorSpace<<${Array.from({ length: STATES }, (_, index) => `/CS${String(index)}[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[${String(1 + index / 10)} 1.8 1.8]>>]`).join('')}>>>>`,
+        content: Array.from({ length: STATES }, (_, index) => `/CS${String(index)} cs /Fm Do`).join('\n'),
+      },
+    ],
+    [{ number: 8, body: streamBody(`${FORM}/Resources<<>>`, IMAGE_FORM) }],
+    options,
+  );
+
 const REVISIT_PAGES = 40;
 const REVISIT_USES = 4;
 const LONG_FONT = `F${'f'.repeat(99)}`;
@@ -1532,6 +1549,14 @@ describe('the limit on repeated work of the carrier scan', () => {
   ])('charges each further start state of a form encoded as $encoding its reads and its encoded and decoded length', ({ spacing }) => {
     // Each further state costs reaching the form again, one step and the one read of the free overprint state names, and a decode of the form.
     const runs = limitRuns(options => hexFormPdf(spacing, options), (STATES - 1) * (1 + 1 + hexEncoded(spacing).length + HEX_DECODED.length));
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
+  });
+
+  it('charges each further start state of a form the decoded samples of the inline images it converts again', () => {
+    // Each further state costs reaching the form again, one step and its three reads (DefaultRGB, the free inline image names and the free overprint state names), a decode of the unfiltered form, its length twice, and decoding the image again, three bytes for each pixel.
+    const runs = limitRuns(imageFormPdf, (STATES - 1) * (1 + 3 + 2 * IMAGE_FORM.length + 3 * IMAGE_SIDE * IMAGE_SIDE));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
