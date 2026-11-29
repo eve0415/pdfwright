@@ -108,6 +108,8 @@ const subtypesOf = (document: LoadedDocument): Array<string | undefined> => {
 const utf8 = (...parts: ReadonlyArray<string | number>): Uint8Array =>
   Uint8Array.from([0xef, 0xbb, 0xbf, ...parts.flatMap(part => (typeof part === 'number' ? [part] : [...new TextEncoder().encode(part)]))]);
 
+const ascii = (text: string): Uint8Array => new TextEncoder().encode(text);
+
 // UTF-8 text strings with no UTF-16BE form that reads the same: ill-formed UTF-8, read as U+FFFD, and a byte 27 outside a language escape, which UTF-16BE would read as the start of one.
 const unlowerable = [
   ['ill-formed UTF-8', utf8('a', 0xff, 'b')],
@@ -304,7 +306,7 @@ describe('gts pdfx output intent', () => {
     interface Written {
       readonly pdfx: boolean;
       readonly header?: string;
-      readonly version?: string;
+      readonly version?: string | undefined;
       readonly infoBytes?: Uint8Array;
       readonly identifier?: Uint8Array;
     }
@@ -426,7 +428,6 @@ describe('gts pdfx output intent', () => {
 
     // Table 365 types OutputConditionIdentifier, Info, OutputCondition and RegistryName as text strings, and an intent kept beside the GTS_PDFX one, as a GTS_PDFA1 intent with the same profile, goes into the PDF 1.6 file too.
     describe('of another kept intent', () => {
-      const ascii = (text: string): Uint8Array => new TextEncoder().encode(text);
       // The Info and OutputConditionIdentifier strings of each saved intent, in the order OutputIntents lists them.
       // The GTS_PDFA1 intent is listed after the GTS_PDFX one as an indirect object or directly, or the GTS_PDFX intent is listed twice in its place.
       const writtenIntents = (
