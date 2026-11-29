@@ -3112,6 +3112,28 @@ const refusals = [
   },
 ];
 
+/** A page that paints a chain of `count` forms, each with Resources of its own that name the next, either from the outermost form or from each form in turn from the innermost outwards, with `maxNesting` 4. */
+const nestingOrderPdf = (count: number, order: 'outermost first' | 'innermost first'): LoadedDocument => {
+  const names = Array.from({ length: count }, (_, index) => `/F${String(index)} ${String(200 + index)} 0 R`).join('');
+  const paints = Array.from({ length: count }, (_, index) => `/F${String(index)} Do`);
+  return pdf(
+    [{ page: `/Resources<</XObject<<${names}>>>>`, content: order === 'outermost first' ? '/F0 Do' : paints.toReversed().join(' ') }],
+    Array.from({ length: count }, (_, index) => ({
+      number: 200 + index,
+      body: streamBody(`${FORM}/Resources<</XObject<</N ${String(201 + index)} 0 R>>>>`, index === count - 1 ? RED : '/N Do'),
+    })),
+    { maxNesting: 4 },
+  );
+};
+
+describe('the nesting limit of the carrier scan', () => {
+  it.each(['outermost first', 'innermost first'] as const)('converts forms nested as deep as maxNesting and refuses one more, painted %s', order => {
+    expect(() => convertForms(nestingOrderPdf(4, order), PASS)).not.toThrow();
+    expect(() => convertForms(nestingOrderPdf(5, order), PASS)).toThrow(ResourceLimitError);
+    expect(() => convertForms(nestingOrderPdf(5, order), PASS)).toThrow(/maxNesting \(4\)/u);
+  });
+});
+
 describe('refusals of the carrier scan', () => {
   it.each(refusals)('refuses $refusal and leaves the document unchanged', ({ build, expected, message }) => {
     const run = attempt(build);
