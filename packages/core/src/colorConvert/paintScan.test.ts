@@ -284,8 +284,22 @@ describe('Type 3 glyphs shown in a graphics state', () => {
 
 const PAINTED_PATTERN = { number: 9, body: streamBody(`${PATTERN}/Resources<</Shading<</Sh1 ${SHADING}>>>>`, `/Sh1 sh ${RED}`) };
 
-// ISO 32000-1:2008, 8.7.3.1 b): the pattern cell is painted after the reader "Installs the graphics state that was in effect at the beginning of the pattern's parent content stream", and 8.7.2 NOTE 2: "in PDF, all patterns shall be local to the context in which they are defined", so a pattern used in a form, also one without Resources, starts with the form's state.
-const patternPainters = [
+/** Form 8 with Resources that define pattern 9 and form 7, which has no Resources, runs `content`, and form 7 paints the pattern. */
+const OUTER_FORM = (content: string): ReadonlyArray<TestObject> => [
+  { number: 8, body: streamBody(`${FORM}/Resources<</Pattern<</P 9 0 R>>/XObject<</In 7 0 R>>>>`, content) },
+  { number: 7, body: streamBody(FORM, '/Pattern cs /P scn 0 0 5 5 re f') },
+];
+
+// ISO 32000-1:2008, 8.7.3.1 b): the pattern cell is painted after the reader "Installs the graphics state that was in effect at the beginning of the pattern's parent content stream", which 8.7.2 defines as "the content stream in which the pattern is defined as a resource", so a pattern that a page defines starts in the page's state wherever a form or glyph without Resources of its own paints it.
+const patternPainters: ReadonlyArray<{
+  painter: string;
+  expected: Exclude<Intent, 'document'>;
+  other: Exclude<Intent, 'document'>;
+  page: string;
+  content: string;
+  objects: ReadonlyArray<TestObject>;
+  tree?: string;
+}> = [
   {
     painter: 'the page that defines it, after an ri operator',
     expected: 'relativeColorimetric',
@@ -296,11 +310,20 @@ const patternPainters = [
   },
   {
     painter: 'a form without Resources that the page paints after an ri operator',
-    expected: 'perceptual',
-    other: 'relativeColorimetric',
+    expected: 'relativeColorimetric',
+    other: 'perceptual',
     page: '/Resources<</Pattern<</P 9 0 R>>/XObject<</Fm 8 0 R>>>>',
     content: '/Perceptual ri /Fm Do',
     objects: [{ number: 8, body: streamBody(FORM, '/Pattern cs /P scn 0 0 5 5 re f') }],
+  },
+  {
+    painter: 'a form without Resources that a page inheriting the pattern and the form from the Pages node paints after an ri operator',
+    expected: 'relativeColorimetric',
+    other: 'perceptual',
+    page: '',
+    content: '/Perceptual ri /Fm Do',
+    objects: [{ number: 8, body: streamBody(FORM, '/Pattern cs /P scn 0 0 5 5 re f') }],
+    tree: '/Resources<</Pattern<</P 9 0 R>>/XObject<</Fm 8 0 R>>>>',
   },
   {
     painter: 'a form with Resources that defines it, painted after an ri operator',
@@ -311,14 +334,38 @@ const patternPainters = [
     objects: [{ number: 8, body: streamBody(`${FORM}/Resources<</Pattern<</P 9 0 R>>>>`, '/Pattern cs /P scn 0 0 5 5 re f') }],
   },
   {
-    painter: 'a glyph of a font without Resources shown after an ri operator',
+    painter: 'a form without Resources that a form with Resources defining it paints after an ri operator',
+    expected: 'relativeColorimetric',
+    other: 'perceptual',
+    page: '/Resources<</XObject<</Fm 8 0 R>>>>',
+    content: '/Fm Do',
+    objects: OUTER_FORM('/Perceptual ri /In Do'),
+  },
+  {
+    painter: 'a form without Resources that a form with Resources defining it, painted after an ri operator, paints after another',
     expected: 'perceptual',
     other: 'relativeColorimetric',
+    page: '/Resources<</XObject<</Fm 8 0 R>>>>',
+    content: '/Perceptual ri /Fm Do',
+    objects: OUTER_FORM('/RelativeColorimetric ri /In Do'),
+  },
+  {
+    painter: 'a glyph of a font without Resources shown after an ri operator',
+    expected: 'relativeColorimetric',
+    other: 'perceptual',
     page: '/Resources<</Pattern<</P 9 0 R>>/Font<</F 5 0 R>>>>',
     content: '/Perceptual ri BT /F 12 Tf (A) Tj ET',
     objects: [{ number: 5, body: type3('/A 6 0 R') }, glyph(6, '/Pattern cs /P scn 0 0 5 5 re f')],
   },
-] as const;
+  {
+    painter: 'a glyph of a font with Resources that define it, shown after an ri operator',
+    expected: 'perceptual',
+    other: 'relativeColorimetric',
+    page: '/Resources<</Font<</F 5 0 R>>>>',
+    content: '/Perceptual ri BT /F 12 Tf (A) Tj ET',
+    objects: [{ number: 5, body: type3('/A 6 0 R', '/Resources<</Pattern<</P 9 0 R>>>>') }, glyph(6, '/Pattern cs /P scn 0 0 5 5 re f')],
+  },
+];
 
 const patternResult = (document: LoadedDocument): ReadonlyArray<unknown> => [
   objectText(document, 9),
@@ -337,11 +384,28 @@ const twoIntentPattern = (paint: string) => (): LoadedDocument =>
 
 describe('coloured tiling patterns', () => {
   it.each(patternPainters)('converts the colours and samples the shading of a pattern that $painter paints with its start intent', fixture => {
-    const build = (): LoadedDocument => pdf([{ page: fixture.page, content: fixture.content }], [...fixture.objects, PAINTED_PATTERN]);
+    const build = (): LoadedDocument => pdf([{ page: fixture.page, content: fixture.content }], [...fixture.objects, PAINTED_PATTERN], {}, fixture.tree);
     const outcome = byIntent(build, patternResult, fixture.expected, fixture.other);
     expect(outcome.document).toStrictEqual(outcome.intent);
     expect(outcome.document).not.toStrictEqual(outcome.other);
   });
+
+  it.each([
+    { content: RED, expected: SHARED },
+    { content: '/Sh1 sh 0 0 0 1 k 0 0 1 1 re f', expected: { constructor: ValidationError, reason: 'color-space' } },
+  ])(
+    'refuses a pattern that a form with Resources defines when the page paints the form under two intents and it paints the pattern through a form without Resources after one ri, with content $content',
+    ({ content, expected }) => {
+      const run = attempt(() =>
+        pdf(
+          [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do /Perceptual ri /Fm Do' }],
+          [...OUTER_FORM('/RelativeColorimetric ri /In Do'), { number: 9, body: streamBody(`${PATTERN}/Resources<</Shading<</Sh1 ${SHADING}>>>>`, content) }],
+        ),
+      );
+      expect(run.convert).toThrow(expect.objectContaining(expected));
+      expect(run.unchanged()).toBe(true);
+    },
+  );
 
   it('refuses a pattern that a form with Resources defines when the page paints the form under two intents and the pattern sets an RGB colour', () => {
     const run = attempt(twoIntentPattern(RED));
@@ -413,6 +477,14 @@ describe('shading patterns', () => {
 
   it('samples a shading pattern that the page defines with the intent the page starts with', () => {
     const build = shadingPattern('', '/Resources<</Pattern<</SP 9 0 R>>>>', '/Perceptual ri /Pattern cs /SP scn 0 0 5 5 re f', []);
+    const outcome = byIntent(build, patternSample, 'relativeColorimetric', 'perceptual');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('samples a shading pattern that the page defines with the intent the page starts with where a form without Resources selects it', () => {
+    const form = [{ number: 8, body: streamBody(FORM, '/Pattern cs /SP scn 0 0 5 5 re f') }];
+    const build = shadingPattern('', '/Resources<</Pattern<</SP 9 0 R>>/XObject<</Fm 8 0 R>>>>', '/Perceptual ri /Fm Do', form);
     const outcome = byIntent(build, patternSample, 'relativeColorimetric', 'perceptual');
     expect(outcome.document).toStrictEqual(outcome.intent);
     expect(outcome.document).not.toStrictEqual(outcome.other);
