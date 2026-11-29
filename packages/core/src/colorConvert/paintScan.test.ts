@@ -2198,9 +2198,17 @@ describe('content without Resources of its own that pages with resource dictiona
         convertToCmyk(document, FULL);
         return [objectText(document, number), at(document, number, ['Resources']), objectText(document, 14), at(document, 14, ['Resources'])];
       };
+      const document = eachPageFormPdf(kind, paint, 18);
+      convertToCmyk(document, FULL);
       expect(written(18)).toStrictEqual(written(15));
+      expect([
+        objectText(document, 14),
+        at(document, 14, ['Resources']),
+        entriesOf(at(document, 22, ['Resources', 'XObject']))?.get(pdfName('G').bytes),
+      ]).toStrictEqual(['/G Do', undefined, pdfReference(18, 0)]);
     },
   );
+
 
   it.each([
     { painted: 'a form without Resources that sets an RGB colour', paint: '/Z Do' },
