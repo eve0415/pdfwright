@@ -90,7 +90,8 @@ const resourcesEntry = (objects: ObjectResolver, entry: PageEntry, failures?: Fa
 const copyEntries = (entries: PdfDictionaryEntries): PdfDictionaryEntries =>
   parsedDictionaryEntries([...entries.entries()].map(([key, value]) => [key, cloneDirect(value)] as const));
 
-const asDictionary = (objects: ObjectResolver, value: PdfDirectObject | undefined, what: string): PdfDictionaryEntries => {
+// The dictionary a value names, empty when there is none; a value that is present but not a dictionary throws ParseError.
+const dictionaryValue = (objects: ObjectResolver, value: PdfDirectObject | undefined, what: string): PdfDictionaryEntries => {
   const resolved = objects.deref(value);
   if (resolved === undefined || resolved.kind === 'null') {
     return parsedDictionaryEntries([]);
@@ -98,12 +99,14 @@ const asDictionary = (objects: ObjectResolver, value: PdfDirectObject | undefine
   if (resolved.kind !== 'dictionary') {
     throw new ParseError(`${what} is not a dictionary`, 0);
   }
-  return copyEntries(resolved.entries);
+  return resolved.entries;
 };
 
-// A copy of the dictionary a page's Resources names; a value that is present but not a dictionary throws ParseError.
-const resourcesCopy = (objects: ObjectResolver, page: PageEntry, found: { value: PdfDirectObject } | undefined): PdfDictionaryEntries =>
-  asDictionary(objects, found?.value, `the Resources of page ${label(page.reference)}`);
+const asDictionary = (objects: ObjectResolver, value: PdfDirectObject | undefined, what: string): PdfDictionaryEntries =>
+  copyEntries(dictionaryValue(objects, value, what));
+
+const resourcesDictionary = (objects: ObjectResolver, page: PageEntry, found: { value: PdfDirectObject } | undefined): PdfDictionaryEntries =>
+  dictionaryValue(objects, found?.value, `the Resources of page ${label(page.reference)}`);
 
 const sameReference = (left: PdfDirectObject | undefined, right: PdfReference): boolean =>
   left?.kind === 'reference' && left.objectNumber === right.objectNumber && left.generation === right.generation;
@@ -195,7 +198,7 @@ const pageResourcesTarget = (context: ResourceContext, page: PageEntry, others: 
     objects.set(page.reference, { kind: 'dictionary', entries });
   };
   const reference = found?.value.kind === 'reference' ? found.value : undefined;
-  const entries = resourcesCopy(objects, page, found);
+  const entries = copyEntries(resourcesDictionary(objects, page, found));
   const inline = (changed: PdfDictionaryEntries): void => {
     setOnPage({ kind: 'dictionary', entries: changed });
   };
@@ -259,7 +262,7 @@ export const addPageResources = (context: ResourceContext, page: PageEntry, addi
 /** Names already used in a category of the page's effective resources. */
 export const takenNames = (context: ResourceContext, page: PageEntry, category: ResourceCategory): PdfDictionaryEntries => {
   // Refused here as when adding, so that a caller refuses before writing any object the resource needs.
-  const resources = resourcesCopy(context.objects, page, resourcesEntry(context.objects, page));
+  const resources = resourcesDictionary(context.objects, page, resourcesEntry(context.objects, page));
   return asDictionary(context.objects, resources.get(pdfName(category).bytes), `the ${category} resources of page ${label(page.reference)}`);
 };
 
