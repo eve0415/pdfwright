@@ -5,7 +5,7 @@ import type { TextString } from '../../metadata/documentInfo.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { documentVersion } from '../../document/documentVersion.ts';
 import { latin1 } from '../../font/fontValues.ts';
-import { readTextString } from '../../metadata/documentInfo.ts';
+import { readTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 const ACTUAL_TEXT = pdfName('ActualText').bytes;
@@ -28,19 +28,27 @@ export interface ActualTextSpan {
 export class ActualTextSpans {
   readonly spans: Array<{ text: string; language: string | undefined; glyphs: Array<number> }> = [];
   private readonly document: DocumentInternals;
-  private readonly version: number;
+  private version: number | undefined;
   // The span index of each marked-content sequence by its id, or null for a sequence that is not an ActualText span.
   private readonly sequences = new Map<number, number | null>();
 
   constructor(document: DocumentInternals) {
     this.document = document;
-    this.version = documentVersion(document);
+  }
+
+  // Only a string marked as UTF-8 reads differently by version, so the version, whose lookup the limits can refuse, is looked up for such a string alone, once; any version reads other strings alike.
+  private versionFor(bytes: Uint8Array): number {
+    if (!utf8Marked(bytes)) {
+      return 17;
+    }
+    this.version ??= documentVersion(this.document);
+    return this.version;
   }
 
   private text(value: MarkedContent['properties'], key: Uint8Array): TextString | undefined {
     try {
       const resolved = this.document.objects.deref(value?.get(key));
-      return resolved?.kind === 'string' ? readTextString(resolved.bytes, this.version) : undefined;
+      return resolved?.kind === 'string' ? readTextString(resolved.bytes, this.versionFor(resolved.bytes)) : undefined;
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;

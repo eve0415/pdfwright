@@ -64,7 +64,7 @@ interface ReadExistingInput {
   readonly catalog: PdfDictionaryEntries;
   readonly destination: IccProfile;
   readonly replacement: boolean;
-  /** The PDF version the document conforms to, which decides how its text strings are decoded. */
+  /** The PDF version as which a kept intent's identifier is read, which decides how its text string is decoded. */
   readonly version: number;
 }
 
@@ -208,13 +208,9 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   if (options.pdfx !== false && catalog.entries.has(key('Extensions'))) {
     throw new ValidationError('PDF extensions prevent PDF/X-4 version lowering', 'pdf-extensions');
   }
-  const existing = readExisting({
-    internals,
-    catalog: catalog.entries,
-    destination,
-    replacement: options.existing === 'replace',
-    version: documentVersion(internals),
-  });
+  // With PDF/X version lowering, the identifier is compared as PDF 1.6, the version lowering writes, reads text strings (ISO 32000-1:2008, 7.9.2.2), so that descriptions stored as UTF-8 are not kept where the lowered file reads them as PDFDocEncoding.
+  const version = options.pdfx === false ? documentVersion(internals) : Math.min(documentVersion(internals), 16);
+  const existing = readExisting({ internals, catalog: catalog.entries, destination, replacement: options.existing === 'replace', version });
   return { internals, root, catalog: catalog.entries, condition, existing };
 };
 

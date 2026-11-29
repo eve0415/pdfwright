@@ -318,6 +318,29 @@ describe('gts pdfx output intent', () => {
     expect([producerOf(document), producerOf(loadDocument(document.save().toBytes()))]).toStrictEqual([producer, producer]);
   });
 
+  // In the PDF 1.6 file that PDF/X lowering leaves, an identifier stored as the bytes 239, 187, 191 and FOGRA39 reads ï»¿FOGRA39 (ISO 32000-1:2008, 7.9.2.2), another condition, so its UTF-8 Info is replaced rather than kept as bytes the lowered file reads as PDFDocEncoding.
+  it.each([
+    ['a 2.0 header', '2.0', false],
+    ['a 1.7 header and catalog Version 2.0', '1.7', true],
+  ])('replaces the descriptions of an identifier stored in UTF-8 when PDF/X lowers %s', (_name, header, catalogVersion) => {
+    const document = loadDocument(base(header).bytes);
+    if (catalogVersion) {
+      setCatalogEntry(document, 'Version', pdfName('2.0'));
+    }
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
+    const intent = intentOf(document);
+    intent.set(pdfName('OutputConditionIdentifier').bytes, pdfString(utf8Identifier));
+    intent.set(pdfName('Info').bytes, pdfString(Uint8Array.of(0xef, 0xbb, 0xbf, ...new TextEncoder().encode('日本語'))));
+    const intents = document.catalog().get(pdfName('OutputIntents').bytes);
+    if (intents?.kind !== 'array' || intents.items[0]?.kind !== 'reference') {
+      throw new Error('missing output intent');
+    }
+    document.set(intents.items[0], pdfDictionary(intent));
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
+    const saved = document.save().toBytes();
+    expect([new TextDecoder().decode(saved.subarray(0, 8)), textOf(intentOf(loadDocument(saved)), 'Info')]).toStrictEqual(['%PDF-1.6', 'FOGRA39']);
+  });
+
   it('embeds unchanged profile bytes and lowers a 1.7 header', () => {
     const document = loadDocument(base().bytes);
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });

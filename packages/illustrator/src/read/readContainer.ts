@@ -42,6 +42,8 @@ const ZSTANDARD_WRAPPER = '%AI24_ZStandard_Data';
 const ZLIB_WRAPPER = '%AI12_CompressedData';
 const WRAPPER_LENGTH = 20;
 const BLOCK_KEY = /^AIPDFPrivateData(\d+)$/u;
+// ISO 32000-1:2008, 7.3.5: a name is its sequence of bytes, so a block key is matched on every byte written, and a leading UTF-8 byte order mark is kept rather than dropped.
+const blockKeyDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 const resolve = (loaded: LoadedDocument, value: PdfObject | undefined, what: string): PdfObject => {
   if (value === undefined) {
@@ -170,8 +172,9 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
   const applicationDate = stringBytes(loaded, illustrator.get(key('LastModified')), 'application LastModified');
   const privateData = dictionary(loaded, privateEntry, 'Private dictionary');
   const privateKeys = [...privateData.entries()].map(([name]) => decoder.decode(name));
-  const indexed = privateKeys
-    .flatMap(name => {
+  const indexed = [...privateData.entries()]
+    .flatMap(([bytes]) => {
+      const name = blockKeyDecoder.decode(bytes);
       const match = BLOCK_KEY.exec(name);
       return match === null ? [] : [{ name, index: Number(match[1]) }];
     })
@@ -183,7 +186,10 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
   // The dictionary as read keeps only the last value of a repeated key, so a block key repeated in the object that holds Private leaves the blocks NumBlock counts unknown.
   const repeatedBlock = loaded.warnings.some(
     warning =>
-      warning.code === 'duplicate-key' && warning.objectNumber === privateObject && warning.key !== undefined && BLOCK_KEY.test(decoder.decode(warning.key)),
+      warning.code === 'duplicate-key' &&
+      warning.objectNumber === privateObject &&
+      warning.key !== undefined &&
+      BLOCK_KEY.test(blockKeyDecoder.decode(warning.key)),
   );
   // A NumBlock entry counts the blocks, which are numbered from 1, so a gap, an extra block, two keys for one number, such as 1 and 01, or a repeated block key is refused before a block is read or decoded.
   if (numBlock !== undefined && (repeatedBlock || indexed.length !== numBlock || indexed.some((block, position) => block.index !== position + 1))) {

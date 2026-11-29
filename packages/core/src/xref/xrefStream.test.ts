@@ -155,7 +155,7 @@ describe('cross-reference streams', () => {
     expect(parseErrorOffset(() => read(dictionary, data, 'junk '))).toStrictEqual({ offset: 5 });
   });
 
-  // Table 18 bounds no index within an object stream, so the section keeps one of 2^32 as written; the object index decides whether it is used.
+  // Table 18 bounds no index within an object stream, so the section keeps one of 2^32 as written; reading the member decides whether the index names one.
   it('reads fields at the widest width, the exact range, the highest generation and an object-stream index of 2^32', () => {
     const wide = read('/Type/XRef/Size 1/W[1 8 1]', Uint8Array.of(1, 0, 0x1f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0)).section;
     const generation = read('/Type/XRef/Size 1/W[1 1 5]', Uint8Array.of(1, 9, 0, 0xff, 0xff, 0xff, 0xff)).section;
