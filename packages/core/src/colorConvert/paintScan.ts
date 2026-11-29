@@ -313,6 +313,8 @@ interface Reach {
   visited: boolean;
   /** Whether what it paints paints with the fill or the stroke colour it starts with, for each page binding it was visited for, as `binding` gives them: what a page-dependent reach paints can differ between pages. */
   readonly paints: Map<number, Paints>;
+  /** How many levels of content nest below it, for each page binding it was visited for. */
+  readonly heights: Map<number, number>;
 }
 
 /** Whether something paints with the fill and with the stroke colour in force where it is painted. */
@@ -352,6 +354,8 @@ interface Frame {
   readonly charged: boolean;
   /** The patterns that its sites paint with have been followed. */
   deferred: boolean;
+  /** How many levels of content nest below it, as far as the visit has found. */
+  below: number;
 }
 
 type Mode = 'plan' | 'intents';
@@ -1818,6 +1822,7 @@ class PaintScan {
       complete: false,
       visited: false,
       paints: new Map(),
+      heights: new Map(),
     };
     this.reachKeys.set(key, reach);
     this.reaches.push(reach);
@@ -1877,7 +1882,11 @@ class PaintScan {
         frame.reach.complete = true;
         const paints = this.paintsOf(frame);
         frame.reach.paints.set(this.binding(frame.invocation.page), paints);
+        frame.reach.heights.set(this.binding(frame.invocation.page), frame.below);
         const parent = stack.at(-1);
+        if (parent !== undefined) {
+          parent.below = Math.max(parent.below, frame.below + 1);
+        }
         if (parent !== undefined && frame.reach.pageDependent) {
           parent.reach.pageDependent = true;
         }
@@ -1923,6 +1932,12 @@ class PaintScan {
       if (reached.fresh || (reach.complete && reach.pageDependent && !reach.pages.has(this.binding(child.invocation.page)))) {
         this.enter(stack, reach, { edge: child.edge, depth: frame.depth + 1, invocation: child.invocation, site: child.site });
       } else {
+        // Content reached again nests below this content as deep as it did where it was visited, which a reach still being visited, part of a cycle, already does on the stack.
+        const below = reach.complete ? this.heightFor(reach, child.invocation.page) : 0;
+        if (frame.depth + 1 + below > this.internals.maxNesting) {
+          throw new ResourceLimitError(`content that carriers paint nests deeper than maxNesting (${String(this.internals.maxNesting)})`);
+        }
+        frame.below = Math.max(frame.below, below + 1);
         // A reach that is still being visited is part of a cycle, whose paint is not known yet.
         addPaints(frame, child.site, reach.complete ? this.paintsFor(reach, child.invocation.page) : BOTH_PAINT);
       }
@@ -1978,7 +1993,7 @@ class PaintScan {
     const charged = interpretation.entered;
     const sink = this.sites(invocation, interpretation, charged);
     interpretation.entered = true;
-    stack.push({ reach, invocation, edge, first, children: sink.children, next: 0, depth, site, sitePaints: sink.paints, charged, deferred: false });
+    stack.push({ reach, invocation, edge, first, children: sink.children, next: 0, depth, site, sitePaints: sink.paints, charged, deferred: false, below: 0 });
   }
 
   /** Follows the patterns that the Do and text-showing operators of `frame`'s content paint with, which are those whose colour what they paint paints with; whether it followed any. */
@@ -2012,6 +2027,12 @@ class PaintScan {
       },
     });
     return frame.children.length > before;
+  }
+
+  /** How many levels of content nest below a complete reach on `page`, as `paintsFor` finds what it paints. */
+  private heightFor(reach: Reach, page: PageRoot): number {
+    const [first] = reach.heights.values();
+    return reach.heights.get(this.binding(page)) ?? first ?? 0;
   }
 
   /** What a complete reach paints on `page`: a page-dependent reach was visited for the binding of every page that reaches it, and any other paints alike on every page. */
