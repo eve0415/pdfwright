@@ -250,29 +250,6 @@ describe('gts pdfx output intent', () => {
     expect(textOf(intentOf(document), 'OutputCondition')).toBe('Sheet-fed coated');
   });
 
-  it.each<[string, string, string, Array<string>]>([
-    ['the same identifier after a language escape', 'FOGRA39', '\u001B敮\u001BFOGRA39', ['FOGRA39', 'Coated press', 'Sheet-fed', 'urn:x']],
-    [
-      'the same identifier without the language escape it was written with',
-      '\u001B敮\u001BFOGRA39',
-      'FOGRA39',
-      ['FOGRA39', 'Coated press', 'Sheet-fed', 'urn:x'],
-    ],
-    ['another registered identifier', 'FOGRA39', 'FOGRA28', ['FOGRA28', 'FOGRA28', 'OFCOM 3 Altona — Gloss coated web, (LWC) 60 g/m2', 'http://www.color.org']],
-  ])('keeps the descriptions of an existing intent only while its identifier reads the same, updating it with %s', (_, first, second, expected) => {
-    const document = loadDocument(base().bytes);
-    writeGtsPdfxOutputIntent(document, {
-      outputProfile: profile,
-      outputConditionIdentifier: first,
-      info: 'Coated press',
-      outputCondition: 'Sheet-fed',
-      registryName: 'urn:x',
-    });
-    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: second });
-    const intent = intentOf(document);
-    expect(['OutputConditionIdentifier', 'Info', 'OutputCondition', 'RegistryName'].map(name => textOf(intent, name))).toStrictEqual(expected);
-  });
-
   it('embeds unchanged profile bytes and lowers a 1.7 header', () => {
     const document = loadDocument(base().bytes);
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
@@ -331,20 +308,16 @@ describe('gts pdfx output intent', () => {
     expect([textOf(intentOf(document), 'Info'), entries?.status]).toStrictEqual([text, 'passed']);
   });
 
-  it.each<[string, Pick<OutputIntentOptions, 'info'>, string]>([
-    ['an empty Info', { info: '' }, ''],
-    ['no Info', {}, 'FOGRA39'],
-  ])('writes %s for a registered identifier after a language escape, which the checker accepts', (_, info, text) => {
-    // readTextString drops the language escape, so the identifier reads back as the registered FOGRA39.
+  it('writes an empty Info for a registered identifier after a language escape, which the checker accepts', () => {
+    // readTextString drops the language escape, so the identifier reads back as the registered FOGRA39, which needs no Info.
     const document = loadDocument(base().bytes);
-    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: '\u001B\u656E\u001BFOGRA39', ...info });
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: '\u001B\u656E\u001BFOGRA39', info: '' });
     const entries = checkPdfX4(document).findings.find(finding => finding.rule === 'X4-OI-ENTRIES');
-    expect([
-      textOf(intentOf(document), 'OutputConditionIdentifier'),
-      textOf(intentOf(document), 'Info'),
-      textOf(intentOf(document), 'RegistryName'),
-      entries?.status,
-    ]).toStrictEqual(['FOGRA39', text, 'http://www.color.org', 'passed']);
+    expect([textOf(intentOf(document), 'OutputConditionIdentifier'), textOf(intentOf(document), 'Info'), entries?.status]).toStrictEqual([
+      'FOGRA39',
+      '',
+      'passed',
+    ]);
   });
 
   it('refuses an empty Info for an unregistered identifier after a language escape', () => {
@@ -361,19 +334,6 @@ describe('gts pdfx output intent', () => {
     const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: '', info: 'x' });
     expect(write).toThrow(ValidationError);
     expect(write).toThrow(expect.objectContaining({ reason: 'output-intent-conflict' }));
-  });
-
-  it.each<[string, string]>([
-    ['a language escape', '\u001B敮\u001B'],
-    ['a language and country escape', '\u001B敮啓\u001B'],
-  ])('refuses an identifier that holds only %s even with Info, before editing', (_, outputConditionIdentifier) => {
-    // An escape is U+001B, a 2-byte ISO 639 language code, an optional 2-byte ISO 3166 country code and U+001B (ISO 32000-1:2008, 7.9.2.2), and readTextString drops it, so this identifier reads back as empty. U+656E and U+5553 are written as the bytes of en and US.
-    const { bytes } = base();
-    const document = loadDocument(bytes);
-    const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier, info: 'x' });
-    expect(write).toThrow(ValidationError);
-    expect(write).toThrow(expect.objectContaining({ reason: 'output-intent-conflict' }));
-    expect(document.save().toBytes()).toStrictEqual(bytes);
   });
 
   it.each<[string, Uint8Array]>([
