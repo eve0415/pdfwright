@@ -76,12 +76,19 @@ describe('direct object parser', () => {
     expect(warnings).toStrictEqual([expect.objectContaining({ code: 'duplicate-key', offset: 24, key: pdfName('MediaBox').bytes })]);
   });
 
-  it('gives a duplicate-key warning a key that changing does not change the dictionary', () => {
-    const { value, warnings } = parse('<</K 1 /K 2>>');
+  // The lexer gives every later name with the same bytes the array it read first, so a warning that handed out that array would let a caller rename the key in objects read later.
+  it('gives a duplicate-key warning its own copy of the key', () => {
+    const warnings: Array<LoadWarning> = [];
+    const warn = (warning: LoadWarning): void => {
+      warnings.push(warning);
+    };
+    const context = { warn, names: new Map<string, Uint8Array>() };
+    parseObject(new Lexer({ bytes: encode('<</K 1 /K 2>>'), base: 0, final: true }, 0, context), 256);
     for (const warning of warnings) {
       warning.key?.fill(0x58);
     }
-    expect([warnings.length, entryText(value, 'K')]).toStrictEqual([1, '2']);
+    const later = parseObject(new Lexer({ bytes: encode('<</K 3>>'), base: 0, final: true }, 0, context), 256);
+    expect([warnings.length, entryText(later, 'K')]).toStrictEqual([1, '3']);
   });
 
   it('detects duplicate keys by their decoded bytes and warns at each repeat', () => {
