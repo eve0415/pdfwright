@@ -1,6 +1,7 @@
 import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { FormConversionReport } from './convertForms.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -13,6 +14,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { BoundedOutput } from '../filter/boundedOutput.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
@@ -1632,7 +1634,46 @@ const filterCalls = (document: LoadedDocument): number => {
   }
 };
 
+/** `pages` pages with resource dictionaries of their own that paint form 8 after Perceptual and form 9 after RelativeColorimetric; form 9 has no Resources, is encoded as ASCIIHex digits, selects GS, a state each page holds in an object of its own with another line width, and paints form 8. */
+const hexCopiesPdf = (pages: number): LoadedDocument =>
+  pdf(
+    Array.from({ length: pages }, (_, index) => ({
+      page: `/Resources<</XObject<</G 8 0 R/Fm 9 0 R>>/ExtGState<</GS ${String(200 + index)} 0 R>>>>`,
+      content: '/Perceptual ri /G Do /RelativeColorimetric ri /Fm Do',
+    })),
+    [
+      { number: 8, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+      {
+        number: 9,
+        body: streamBody(
+          `${FORM}/Filter/ASCIIHexDecode`,
+          `${Array.from('/GS gs /G Do', character => (character.codePointAt(0) ?? 0).toString(16).padStart(2, '0')).join('')}>`,
+        ),
+      },
+      ...Array.from({ length: pages }, (_, index) => ({ number: 200 + index, body: `<</Type/ExtGState/LW ${String(index)}>>` })),
+    ],
+  );
+
+/** The streams that ASCIIHexDecode and the other filters that bound their output decode while the form pass writes what `scanPaint` planned for `document`, and the forms it writes. */
+const writerDecodes = (document: LoadedDocument): readonly [number, FormConversionReport] => {
+  const plan = scanPaint(document, PASS);
+  const decodes = vi.spyOn(BoundedOutput.prototype, 'toUint8Array');
+  try {
+    const report = convertForms(document, PASS, plan);
+    return [decodes.mock.calls.length, report];
+  } finally {
+    decodes.mockRestore();
+  }
+};
+
 describe('repeated work of the carrier scan', () => {
+  it('decodes a filtered form without Resources that pages give copies of their own once when it writes the copies', () => {
+    expect([writerDecodes(hexCopiesPdf(2)), writerDecodes(hexCopiesPdf(6))]).toStrictEqual([
+      [1, { forms: 4, clones: 2 }],
+      [1, { forms: 8, clones: 6 }],
+    ]);
+  });
+
   it('sorts the reaches of a glyph that text shows in 40 states as often as those of one shown in 20', () => {
     expect(filterCalls(glyphStatesPdf(40))).toBe(filterCalls(glyphStatesPdf(20)));
   });
