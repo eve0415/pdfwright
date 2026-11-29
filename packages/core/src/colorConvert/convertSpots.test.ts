@@ -104,7 +104,8 @@ describe('DeviceN tint transforms', () => {
   });
 
   it('rejects a one-input stitching function for a two-colorant DeviceN as invalid', () => {
-    const run = () => convertSpotSpaces(withTint('/DeviceN[/A/B]', '3'), options);
+    const document = withTint('/DeviceN[/A/B]', '3');
+    const run = () => convertSpotSpaces(document, options);
     expect(run).toThrow(ValidationError);
     expect(run).toThrow(expect.objectContaining({ reason: 'color-space' }));
   });
