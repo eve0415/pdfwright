@@ -453,6 +453,19 @@ const glyphFormPdf = (procedure: string): LoadedDocument =>
     ],
   );
 
+/** A page that shows d1 glyph 6, and a second page that paints the same stream as form XObject Fm. */
+const glyphAndFormPdf = (): LoadedDocument =>
+  pdf(
+    [
+      { page: '/Resources<</Font<</F 5 0 R>>>>', content: 'BT /F 12 Tf (A) Tj ET' },
+      { page: '/Resources<</XObject<</Fm 6 0 R>>>>', content: '/Fm Do' },
+    ],
+    [
+      { number: 5, body: type3('/A 6 0 R', '/Resources<<>>') },
+      { number: 6, body: streamBody(`${FORM}/Resources<<>>`, `1000 0 0 0 1000 1000 d1\n%mark\n${RED}`) },
+    ],
+  );
+
 describe('content that only a carrier paints', () => {
   it('samples a page shading that a glyph of a font without Resources paints, shown from an appearance with Resources of its own', () => {
     const outcome = byIntent(
@@ -463,6 +476,12 @@ describe('content that only a carrier paints', () => {
     );
     expect(outcome.document).toStrictEqual(outcome.intent);
     expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('converts a stream that one page paints as a form after another shows it as a d1 glyph', () => {
+    const document = glyphAndFormPdf();
+    convertToCmyk(document, FULL);
+    expect(afterMark(objectText(document, 6))).toBe(onPage('', '', RED));
   });
 
   it('converts a form that only a shown d0 glyph paints and leaves one that only a d1 glyph paints', () => {
@@ -818,6 +837,28 @@ const allGets = (pages: number, names: number): number => {
   }
 };
 
+/** Pages that each name CS1 as an Indexed space over DeviceRGB whose lookup is stream 7, decoded through Filter object 200, in resource dictionaries of their own, and paint form 8, which has no Resources. */
+const lookupPagesPdf = (pages: number): LoadedDocument =>
+  pdf(
+    Array.from({ length: pages }, () => ({ page: '/Resources<</ColorSpace<</CS1[/Indexed/DeviceRGB 0 7 0 R]>>/XObject<</Fm 8 0 R>>>>', content: '/Fm Do' })),
+    [
+      { number: 7, body: streamBody('/Filter 200 0 R', 'ff0000>') },
+      { number: 8, body: streamBody(FORM, '/CS1 cs 0 sc 0 0 1 1 re f') },
+      { number: 200, body: '/ASCIIHexDecode' },
+    ],
+  );
+
+const lookupFilterResolves = (pages: number): number => {
+  const document = lookupPagesPdf(pages);
+  const resolve = vi.spyOn(internalsFor(document).objects, 'resolve');
+  try {
+    convertForms(document, PASS);
+    return resolve.mock.calls.filter(([number]) => number === 200).length;
+  } finally {
+    resolve.mockRestore();
+  }
+};
+
 describe('repeated work of the carrier scan', () => {
   it('reads the innermost form of a chain that paints each form twice as often at depth 6 as at depth 3', () => {
     expect(getsOf('CS1', () => convertForms(formChain(6), PASS))).toBe(getsOf('CS1', () => convertForms(formChain(3), PASS)));
@@ -835,6 +876,10 @@ describe('repeated work of the carrier scan', () => {
     { variation: 'Type 3 fonts when it shows no text', state: (index: number): string => `/F${String(index)} 1 Tf` },
   ])('reads a form painted after 1,000 $variation as often as after 2', ({ state }) => {
     expect(getsOf('CS1', () => convertForms(variationPdf(state, 1000), PASS))).toBe(getsOf('CS1', () => convertForms(variationPdf(state, 2), PASS)));
+  });
+
+  it('decodes an Indexed lookup that pages name in colour space categories of their own as often for eight pages as for two', () => {
+    expect(lookupFilterResolves(8)).toBe(lookupFilterResolves(2));
   });
 
   it('resolves the profile of a pattern that sets its ICCBased space 1,000 times as often as one that sets it twice', () => {
