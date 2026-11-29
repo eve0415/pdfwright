@@ -713,8 +713,8 @@ class PaintScan {
   private readonly entryValues = new Map<string, EntryValue>();
   /** For each interpretation, the intents in force at the Do operators of each name, in hexadecimal. */
   private readonly doIntents = new WeakMap<Interpretation, ReadonlyMap<string, string>>();
-  /** The small integer of the canonical text of each indirect object that `canonical` walked by content, by `referenceKey`. */
-  private readonly objectValues = new Map<string, number>();
+  /** The token of each indirect object that `canonical` walked by content, by `referenceKey`. */
+  private readonly objectValues = new Map<string, string>();
   /** The small integer of the canonical text of each direct array or dictionary that `canonical` walked, by content and without it, by the array or by the dictionary's entries. */
   private readonly directValues = { content: new WeakMap<object, number>(), identity: new WeakMap<object, number>() };
   /** Stream data by digest and length, each with the small integer that equal data shares. */
@@ -939,8 +939,8 @@ class PaintScan {
   }
 
   /**
-   * A short token that two values share only when they are equal: an array or dictionary stands for the small integer of its canonical text, in which every token starts with a character that tells its kind and holds no space, and a dictionary lists its entries in the order of their keys (ISO 32000-1:2008, 7.3.7: a dictionary is an associative table).
-   * With `content`, a reference stands for the canonical text of the object it names, so that equal objects held in different objects are equal; a reference to an object compared by identity, met again inside the object it names, or to an object that cannot be read stands for its own identity, which only the same reference shares, as every reference does without `content`, and inside a Type 3 font stored directly, whose glyphs the passes convert by their identity.
+   * A short token that two values share only when they are equal: an array, dictionary or stream stands for the small integer of its canonical text, in which every token starts with a character that tells its kind and holds no space, and a dictionary lists its entries in the order of their keys (ISO 32000-1:2008, 7.3.7: a dictionary is an associative table).
+   * With `content`, a reference stands for the token of the object it names, so that a value held directly and an equal one in an object of its own are equal (7.3.10); a reference to an object compared by identity, met again inside the object it names, to an object that cannot be read, or to an object that is itself a reference, which the passes read as that reference and not as what it names, stands for its own identity, which only the same reference shares, as every reference does without `content`, and inside a Type 3 font stored directly, whose glyphs the passes convert by their identity.
    * The walk keeps its own stack, so nesting does not deepen the call stack, and finds each indirect object and each direct array or dictionary once for the scan; finding one costs a step for each value it holds and for each byte of its keys and of the names and strings it holds, while the data of a stream, an indirect object read once for the scan, is compared by its digest without a charge.
    */
   private canonical(root: PdfDirectObject, content: boolean): string {
@@ -964,13 +964,13 @@ class PaintScan {
       }
       stack.pop();
       const id = this.intern(`canonical ${top.head}${top.tokens.join(' ')}${top.tail}`);
+      const token = `@${String(id)}`;
       if (top.memo.kind === 'object') {
-        this.objectValues.set(top.memo.key, id);
+        this.objectValues.set(top.memo.key, token);
         active.delete(top.memo.key);
       } else {
         (top.content ? this.directValues.content : this.directValues.identity).set(top.memo.value, id);
       }
-      const token = `${top.memo.kind === 'object' ? '#' : '@'}${String(id)}`;
       const parent = stack.at(-1);
       if (parent === undefined) {
         result = token;
@@ -991,7 +991,7 @@ class PaintScan {
       const key = referenceKey(value);
       const known = content ? this.objectValues.get(key) : undefined;
       if (known !== undefined) {
-        return `#${String(known)}`;
+        return known;
       }
       const identity = identityText(value);
       if (!content || active.has(key)) {
@@ -1030,9 +1030,9 @@ class PaintScan {
       if (object?.kind === 'reference') {
         return identity;
       }
-      const id = this.intern(`canonical ${object === undefined ? 'N' : this.scalarText(object)}`);
-      this.objectValues.set(key, id);
-      return `#${String(id)}`;
+      const token = object === undefined ? 'N' : this.scalarText(object);
+      this.objectValues.set(key, token);
+      return token;
     }
     if (value.kind === 'array' || value.kind === 'dictionary') {
       // A Type 3 font stored directly has no identity of its own, so what it holds is compared by identity: its glyphs are converted as the objects they are.
