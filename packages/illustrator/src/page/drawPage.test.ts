@@ -228,6 +228,15 @@ describe('visible Illustrator page', () => {
       art: { rect: [10.3, 9.7, 10.9, 20.3], explicit: true },
     },
     {
+      // Written with ten digits, the width is 0.0000000001, so the stroke reaches half a written unit either side of the line and the box takes the unit beyond it.
+      case: 'rounds the ArtBox away from a stroke half a written unit wide either side',
+      fractionDigits: 10,
+      artboard: { width: 100, height: 100 },
+      x: 10,
+      width: 1.3e-10,
+      art: { rect: [9.9999999999, 9.9999999999, 10.0000000001, 20.0000000001], explicit: true },
+    },
+    {
       // The media box is written 100.4 wide, and the stroke from x = 100.45 to 100.55 lies beyond it.
       case: 'leaves out the ArtBox of a stroke beyond the media box as the page writes it',
       fractionDigits: 1,
