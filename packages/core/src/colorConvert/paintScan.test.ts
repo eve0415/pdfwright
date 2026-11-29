@@ -835,6 +835,29 @@ const strokedGlyphThenShading =
       ],
     );
 
+/** Pages with resource dictionary 40 or 41 that run `content`, in which form 10 shows d1 glyph 6 of font 5, which has no Resources and paints Im, an image mask in 40 and an image in 41; both name tiling pattern 13 as T, shading pattern 12 of shading 7 as S, and shading 7 as Sh. */
+const stencilPagesPdf = (pages: ReadonlyArray<{ readonly resources: 40 | 41; readonly content: string }>) => (): LoadedDocument =>
+  pdf(
+    pages.map(({ resources, content }) => ({ page: `/Resources ${String(resources)} 0 R`, content })),
+    [
+      ...[
+        { number: 40, image: 31 },
+        { number: 41, image: 32 },
+      ].map(({ number, image }) => ({
+        number,
+        body: `<</XObject<</Fm 10 0 R/Im ${String(image)} 0 R>>/Pattern<</T 13 0 R/S 12 0 R>>/Shading<</Sh 7 0 R>>/Font<</F 5 0 R>>>>`,
+      })),
+      { number: 10, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
+      { number: 5, body: type3('/A 6 0 R') },
+      { number: 6, body: streamBody('', '1000 0 0 0 1000 1000 d1 /Im Do') },
+      { number: 7, body: SHADING },
+      { number: 31, body: MASK_IMAGE },
+      { number: 32, body: grayPixel(1) },
+      { number: 13, body: streamBody(`${PATTERN}/Resources<<>>`, '0 0 1 1 re f') },
+      { number: 12, body: '<</PatternType 2/Shading 7 0 R>>' },
+    ],
+  );
+
 describe('shading patterns', () => {
   // ISO 32000-1:2008, 11.6.7: a pattern's parameters "shall be initialized to their values at the beginning of the content stream ... in which the pattern shall be defined as a resource", augmented by its ExtGState (Table 76).
   it('samples a shading pattern defined in a form with the intent the form starts with', () => {
@@ -973,6 +996,35 @@ describe('shading patterns', () => {
 
   it('refuses a shading that sh paints with one intent when content strokes with a shading pattern of it under another and shows a d1 glyph that strokes a path', () => {
     const run = attempt(strokedGlyphThenShading('0 0 1 1 re S', ''));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
+  // ISO 32000-1:2008, Table 112: a glyph of a font without Resources looks its names up in the resources of the page, so a form that shows it on two pages can paint an image mask on one and an image on the other.
+  it.each([
+    { glyph: 'the form shows first', shown: [] },
+    { glyph: 'an earlier page shows before the form', shown: [{ resources: 40, content: 'BT /F 12 Tf (A) Tj ET' }] },
+  ] as const)(
+    'samples a shading by its sh intent on a page where a shared form fills with a shading pattern of it and shows a d1 glyph that $glyph, which paints an image there and an image mask on an earlier page',
+    ({ shown }) => {
+      const build = stencilPagesPdf([
+        ...shown,
+        { resources: 40, content: '/Pattern cs /T scn /Fm Do' },
+        { resources: 41, content: '/Pattern cs /S scn /Fm Do /Perceptual ri /Sh sh' },
+      ]);
+      const outcome = byIntent(build, shadingSample, 'perceptual', 'relativeColorimetric');
+      expect(outcome.document).toStrictEqual(outcome.intent);
+      expect(outcome.document).not.toStrictEqual(outcome.other);
+    },
+  );
+
+  it('refuses a shading that sh paints with one intent on a page where a shared form fills with a shading pattern of it under another and shows a d1 glyph that paints an image mask there and an image on an earlier page', () => {
+    const run = attempt(
+      stencilPagesPdf([
+        { resources: 41, content: '/Pattern cs /S scn /Fm Do' },
+        { resources: 40, content: '/Pattern cs /S scn /Fm Do /Perceptual ri /Sh sh' },
+      ]),
+    );
     expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
     expect(run.unchanged()).toBe(true);
   });
