@@ -199,9 +199,10 @@ class TransparencyScan {
   private readonly internals: DocumentInternals;
   private readonly page: PdfDictionaryEntries;
   private readonly stack: Array<Frame> = [];
-  private readonly seen = new Set<number>();
-  // Streams that Do skipped, kept apart from the ones read, so that Do and patterns pass over each as they pass over one already read, while an annotation naming one as its appearance still reads it.
-  private readonly skipped = new Set<number>();
+  // References are remembered with their generation, so that one to another generation, read as null, does not hide the object itself.
+  private readonly seen = new Set<string>();
+  // Streams that Do skipped, kept apart from the ones read, so that Do passes over each as it passes over one already read, while scn painting one as a pattern or an annotation naming one as its appearance still reads it.
+  private readonly skipped = new Set<string>();
   private readonly procedures = new Set<string>();
   // Fonts are remembered apart from forms, patterns and appearances, so that an object a font selection names is still read when Do, scn or an annotation draws it.
   private readonly fontObjects = new Set<string>();
@@ -329,25 +330,29 @@ class TransparencyScan {
 
   // ISO 32000-1:2008, 12.5.5: "Each appearance stream is a form XObject", so an annotation appearance is read as a form whatever its Subtype says, apart from one marked as an image; the effect of Do "depends on the value of the XObject's Subtype entry" (8.8.1, Table 87), so Do draws a stream as a form only when its Subtype is Form.
   private xobject(value: PdfDirectObject | undefined, appearance = false): boolean {
-    if (value?.kind !== 'reference' || this.seen.has(value.objectNumber) || (!appearance && this.skipped.has(value.objectNumber))) {
+    if (value?.kind !== 'reference') {
+      return false;
+    }
+    const text = referenceText(value);
+    if (this.seen.has(text) || (!appearance && this.skipped.has(text))) {
       return false;
     }
     const object = this.internals.objects.deref(value);
     if (object?.kind !== 'stream') {
-      this.seen.add(value.objectNumber);
+      this.seen.add(text);
       return false;
     }
     const subtypeValue = this.internals.objects.deref(object.dictionary.get(key('Subtype')));
     const subtype = nameOf(subtypeValue);
     if (subtype === 'Image') {
-      this.seen.add(value.objectNumber);
+      this.seen.add(text);
       return object.dictionary.has(key('SMask')) || object.dictionary.has(key('Mask'));
     }
     if (subtype !== 'Form' && !appearance) {
-      this.skipped.add(value.objectNumber);
+      this.skipped.add(text);
       return false;
     }
-    this.seen.add(value.objectNumber);
+    this.seen.add(text);
     const group = entriesOf(this.internals, object.dictionary.get(key('Group')));
     const groupSubtype = this.internals.objects.deref(group?.get(key('S')));
     if (nameOf(groupSubtype) === 'Transparency') {
@@ -365,10 +370,11 @@ class TransparencyScan {
 
   private pattern(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
-      if (this.seen.has(value.objectNumber) || this.skipped.has(value.objectNumber)) {
+      const text = referenceText(value);
+      if (this.seen.has(text)) {
         return false;
       }
-      this.seen.add(value.objectNumber);
+      this.seen.add(text);
     }
     const pattern = this.internals.objects.deref(value);
     if (pattern?.kind !== 'dictionary' && pattern?.kind !== 'stream') {
@@ -506,14 +512,15 @@ class TransparencyScan {
 
   private appearance(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
-      if (this.seen.has(value.objectNumber)) {
+      const text = referenceText(value);
+      if (this.seen.has(text)) {
         return false;
       }
       const resolved = this.internals.objects.deref(value);
       if (resolved?.kind === 'stream') {
         return this.xobject(value, true);
       }
-      this.seen.add(value.objectNumber);
+      this.seen.add(text);
     }
     const object = this.internals.objects.deref(value);
     if (object?.kind !== 'dictionary') {
