@@ -1002,6 +1002,25 @@ const hexFormPdf = (spacing: string, options: LoadOptions): LoadedDocument =>
     options,
   );
 
+const REVISIT_PAGES = 40;
+const REVISIT_USES = 4;
+const LONG_FONT = `F${'f'.repeat(99)}`;
+
+/** Pages with resource dictionaries of their own that paint form 8, whose text shows every code of font 5, a Type 3 font without Resources that form 8 names by a 100-byte name, REVISIT_USES times. */
+const revisitPdf = (options: LoadOptions): LoadedDocument =>
+  pdf(
+    Array.from({ length: REVISIT_PAGES }, () => ({ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do' })),
+    [
+      { number: 5, body: ALL_CODES_FONT },
+      ALL_CODES_GLYPH,
+      {
+        number: 8,
+        body: streamBody(`${FORM}/Resources<</Font<</${LONG_FONT} 5 0 R>>>>`, `BT ${`/${LONG_FONT} 12 Tf ${ALL_CODES} Tj `.repeat(REVISIT_USES)}ET`),
+      },
+    ],
+    options,
+  );
+
 const CARRIER_PAGES = 40;
 const carrierPagesPdf = (options: LoadOptions): LoadedDocument =>
   pdf(
@@ -1120,6 +1139,14 @@ describe('the limit on repeated work of the carrier scan', () => {
   ])('charges each further start state of a form encoded as $encoding its reads and its encoded and decoded length', ({ spacing }) => {
     // Each further state costs reaching the form again, one step and the one read of the free overprint state names, and a decode of the form.
     const runs = limitRuns(options => hexFormPdf(spacing, options), (STATES - 1) * (1 + 1 + hexEncoded(spacing).length + HEX_DECODED.length));
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
+  });
+
+  it('charges each page after the first the text operators of a form whose glyphs take the page resources one step and the length of the font name each', () => {
+    // Each page after the first reaches the form again (one step and its one read), visits each text operator again (one step and the font name it looks up), and reaches the glyph again from each.
+    const runs = limitRuns(revisitPdf, (REVISIT_PAGES - 1) * (1 + 1 + REVISIT_USES * (1 + LONG_FONT.length) + REVISIT_USES));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
