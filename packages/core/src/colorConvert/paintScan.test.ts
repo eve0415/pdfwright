@@ -471,6 +471,21 @@ describe('coloured tiling patterns', () => {
     },
   );
 
+  it('converts a pattern without Resources with the resources of the page that paints it as the Indexed pass leaves them', () => {
+    // The Indexed pass replaces the page's resources, and with them the ColorSpace category object that the pattern's CS1 resolved in before.
+    const paint = `/CS1 cs 0 sc 0 0 1 1 re f ${RED}`;
+    const document = pdf(
+      [{ page: '/Resources 40 0 R', content: '/Pattern cs /P scn 0 0 5 5 re f' }],
+      [
+        { number: 10, body: streamBody(PATTERN, `%mark\n${paint}`) },
+        { number: 40, body: '<</ColorSpace 41 0 R/Pattern<</P 10 0 R>>>>' },
+        { number: 41, body: '<</CS1[/Indexed/DeviceRGB 0 <ff0000>]>>' },
+      ],
+    );
+    convertToCmyk(document, FULL);
+    expect(afterMark(objectText(document, 10))).toBe(onPage('/ColorSpace<</CS1[/Indexed/DeviceRGB 0 <ff0000>]>>', '', paint));
+  });
+
   it('leaves an uncoloured pattern and a d1 glyph as they are', () => {
     // ISO 32000-1:2008, Table 75: an uncoloured pattern's content "shall not invoke operators that specify colours"; Table 113: in a d1 glyph "any use of such operators shall be ignored".
     const document = pdf(
