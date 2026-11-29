@@ -428,7 +428,12 @@ describe('gts pdfx output intent', () => {
     describe('of another kept intent', () => {
       const ascii = (text: string): Uint8Array => new TextEncoder().encode(text);
       // The Info and OutputConditionIdentifier strings of each saved intent, in the order OutputIntents lists them.
-      const writtenIntents = (pdfx: boolean, header: string, direct: boolean): ReadonlyArray<ReadonlyArray<Uint8Array | undefined>> => {
+      // The GTS_PDFA1 intent is listed after the GTS_PDFX one as an indirect object or directly, or the GTS_PDFX intent is listed twice in its place.
+      const writtenIntents = (
+        pdfx: boolean,
+        header: string,
+        layout: 'indirect' | 'direct' | 'gts-pdfx-twice',
+      ): ReadonlyArray<ReadonlyArray<Uint8Array | undefined>> => {
         const document = loadDocument(base(header).bytes);
         const profileReference = document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data: profile });
         const intent = (subtype: string, identifier: Uint8Array, text: Uint8Array) =>
@@ -441,9 +446,12 @@ describe('gts pdfx output intent', () => {
               [nameKey('Info'), pdfString(text)],
             ]),
           );
-        const pdfxIntent = document.object(intent('GTS_PDFX', ascii('FOGRA39'), utf8('日本')));
+        const pdfxIntent = document.object(
+          layout === 'gts-pdfx-twice' ? intent('GTS_PDFX', utf8('Custom'), utf8('日本')) : intent('GTS_PDFX', ascii('FOGRA39'), utf8('日本')),
+        );
         const pdfaIntent = intent('GTS_PDFA1', utf8('Custom'), utf8('sRGB 😀'));
-        setCatalogEntry(document, 'OutputIntents', pdfArray([pdfxIntent, direct ? pdfaIntent : document.object(pdfaIntent)]));
+        const second = { indirect: () => document.object(pdfaIntent), direct: () => pdfaIntent, 'gts-pdfx-twice': () => pdfxIntent }[layout]();
+        setCatalogEntry(document, 'OutputIntents', pdfArray([pdfxIntent, second]));
         writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
         const saved = loadDocument(document.save().toBytes());
         const intents = saved.catalog().get(nameKey('OutputIntents'));
@@ -460,11 +468,8 @@ describe('gts pdfx output intent', () => {
         [utf8('sRGB 😀'), utf8('Custom')],
       ];
 
-      it.each([
-        ['indirect', false],
-        ['direct', true],
-      ])('has its text strings re-encoded for PDF/X when it is %s', (_name, direct) => {
-        expect(writtenIntents(true, '2.0', direct)).toStrictEqual([
+      it.each(['indirect', 'direct'] as const)('has its text strings re-encoded for PDF/X when it is %s', layout => {
+        expect(writtenIntents(true, '2.0', layout)).toStrictEqual([
           [Uint8Array.of(0xfe, 0xff, 0x65, 0xe5, 0x67, 0x2c), ascii('FOGRA39')],
           [
             Uint8Array.of(0xfe, 0xff, 0x00, 0x73, 0x00, 0x52, 0x00, 0x47, 0x00, 0x42, 0x00, 0x20, 0xd8, 0x3d, 0xde, 0x00),
@@ -477,7 +482,13 @@ describe('gts pdfx output intent', () => {
         ['with pdfx false', false, '2.0'],
         ['in a PDF 1.7 file', true, '1.7'],
       ])('keeps its text strings as stored %s', (_name, pdfx, header) => {
-        expect(writtenIntents(pdfx, header, false)).toStrictEqual(stored);
+        expect(writtenIntents(pdfx, header, 'indirect')).toStrictEqual(stored);
+      });
+
+      // The new identifier replaces the descriptions, which the intent's earlier entries, re-encoded, would bring back.
+      it('leaves the GTS_PDFX intent as written when OutputIntents lists it twice', () => {
+        const written = [ascii('FOGRA39'), ascii('FOGRA39')];
+        expect(writtenIntents(true, '2.0', 'gts-pdfx-twice')).toStrictEqual([written, written]);
       });
     });
   });
