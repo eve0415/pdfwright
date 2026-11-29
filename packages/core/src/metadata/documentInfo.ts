@@ -269,7 +269,8 @@ const readUtf8 = (bytes: Uint8Array): TextString => {
   return { text: text.text(), encoding: 'utf8', languages, replaced };
 };
 
-const utf8Marked = (bytes: Uint8Array): boolean => bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+/** Whether a text string starts with the bytes 239, 187 and 191, the only strings `readTextString` reads differently by version. */
+export const utf8Marked = (bytes: Uint8Array): boolean => bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
 
 const readPdfDoc = (bytes: Uint8Array): TextString => {
   const text = new TextBuilder();
