@@ -191,6 +191,9 @@ interface Start {
   readonly intentKnown: boolean;
 }
 
+/** The start of page content and of annotation appearances (ISO 32000-1:2008, 8.4.1, Table 52). */
+const PAGE_START: Start = { state: DEFAULT_STATE, font: OTHER_FONT, intentKnown: true };
+
 type StreamKind = 'page' | 'appearance' | 'form' | 'pattern' | 'glyph';
 
 interface PageRoot {
@@ -208,6 +211,8 @@ interface Invocation {
   readonly scope: Scope;
   readonly ownResources: boolean;
   readonly start: Start;
+  /** The start of the stream whose own Resources `scope` is, or of the page whose resources it is, which a pattern that `scope` defines starts in (ISO 32000-1:2008, 8.7.2 and 8.7.3.1). */
+  readonly owner: Start;
   readonly page: PageRoot;
   /** Reached from a carrier that nothing paints, which keeps the conversion that converts it on its own. */
   readonly fallback: boolean;
@@ -869,7 +874,7 @@ class PaintScan {
 
   private child(
     invocation: Invocation,
-    spec: { kind: StreamKind; reference: PdfReference; stream: PdfStream; scope: Scope; ownResources: boolean; start: Start },
+    spec: { kind: StreamKind; reference: PdfReference; stream: PdfStream; scope: Scope; ownResources: boolean; start: Start; owner: Start },
   ): Invocation {
     return {
       ...spec,
@@ -924,7 +929,16 @@ class PaintScan {
       children.push({
         edge: 'do',
         use,
-        invocation: this.child(invocation, { kind: 'form', reference: value, stream, scope: childScope, ownResources: own !== undefined, start: childStart }),
+        invocation: this.child(invocation, {
+          kind: 'form',
+          reference: value,
+          stream,
+          scope: childScope,
+          ownResources: own !== undefined,
+          start: childStart,
+          // A form without Resources looks its names up in the scope of the content that paints it, so a pattern it finds there starts with that scope's owner.
+          owner: own === undefined ? invocation.owner : childStart,
+        }),
       });
     }
     if (invocation.follow === 'forms') {
@@ -961,10 +975,10 @@ class PaintScan {
     return found;
   }
 
-  // ISO 32000-1:2008, 8.7.3.1 b) and 8.7.2 NOTE 2: a tiling pattern starts in the graphics state its parent content stream started in, and in PDF a pattern is local to the content that uses it, so it starts with the start of the content whose scn or SCN selects it, a form without Resources included.
+  // ISO 32000-1:2008, 8.7.3.1 b): a tiling pattern starts in "the graphics state that was in effect at the beginning of the pattern's parent content stream", which 8.7.2 defines as "the content stream in which the pattern is defined as a resource", so it starts with the owner of the scope its name resolves in, whichever content selects it.
   private patternSites(invocation: Invocation, uses: ContentUses, sink: Sink): void {
     const { children, charge } = sink;
-    const { scope, start } = invocation;
+    const { scope, owner } = invocation;
     const patterns = this.dictionary(scope.entries.get(PATTERN));
     for (const name of patterns === undefined ? [] : uses.patternUses) {
       charge(1 + name.length);
@@ -984,16 +998,17 @@ class PaintScan {
             stream: pattern,
             scope: patternScope,
             ownResources: own !== undefined,
-            start,
+            start: owner,
+            owner,
           }),
         });
       } else if (this.mode === 'intents' && entries !== undefined && integerIs(type, 2)) {
-        this.shadingPattern(value, entries, start);
+        this.shadingPattern(value, entries, owner);
       }
     }
   }
 
-  // ISO 32000-1:2008, 11.6.7 and Table 76: a shading pattern paints with the parameters its parent content stream started with, augmented by its ExtGState, of which only those that affect sh, such as the rendering intent, are used.
+  // ISO 32000-1:2008, 11.6.7 and Table 76: a shading pattern paints with the parameters that "the content stream ... in which the pattern shall be defined as a resource" started with, augmented by its ExtGState, of which only those that affect sh, such as the rendering intent, are used.
   private shadingPattern(value: PdfDirectObject | undefined, entries: PdfDictionaryEntries, start: Start): void {
     const state = this.dictionary(entries.get(EXT_G_STATE));
     const own = this.lookUp(state?.get(RENDERING_INTENT));
@@ -1037,7 +1052,16 @@ class PaintScan {
         }
         children.push({
           edge: 'glyph',
-          invocation: this.child(invocation, { kind: 'glyph', reference: value, stream, scope, ownResources: type3.scope !== undefined, start }),
+          invocation: this.child(invocation, {
+            kind: 'glyph',
+            reference: value,
+            stream,
+            scope,
+            ownResources: type3.scope !== undefined,
+            start,
+            // A glyph of a font without Resources looks its names up in the page's resources, whose owner is the page.
+            owner: type3.scope === undefined ? PAGE_START : start,
+          }),
         });
       }
     }
@@ -1100,6 +1124,10 @@ class PaintScan {
       interpretation.id,
       invocation.scope.uid,
       interpretation.needsFont ? invocation.start.font.uid : '',
+      // Content without Resources of its own converts alike for owners that start differently, while the patterns it paints start with the owner.
+      invocation.ownResources
+        ? ''
+        : `${startKey(invocation.owner, this.mode, this.options, space => this.spaceId(space))}|${String(invocation.owner.font.uid)}`,
       invocation.fallback ? 'fallback' : '',
       invocation.follow,
     ].join('|');
@@ -1228,7 +1256,7 @@ class PaintScan {
     if (content.problems.length > 0) {
       throw new ValidationError(`page content cannot be read: ${content.problems.join('; ')}`, this.mode === 'plan' ? 'color-operator' : 'color-space');
     }
-    const start: Start = { state: DEFAULT_STATE, font: OTHER_FONT, intentKnown: true };
+    const start = PAGE_START;
     const root: Invocation = {
       kind: 'page',
       id: `page:${String(index)}`,
@@ -1237,6 +1265,7 @@ class PaintScan {
       scope: page.scope,
       ownResources: true,
       start,
+      owner: start,
       page,
       fallback: false,
       follow: 'all',
@@ -1284,6 +1313,7 @@ class PaintScan {
       scope: own === undefined ? page.scope : this.ownScope(own, referenceKey(value)),
       ownResources: own !== undefined,
       start,
+      owner: start,
       page,
       fallback: false,
       follow: 'all',
@@ -1303,10 +1333,12 @@ class PaintScan {
     if (this.mode === 'plan') {
       follow = spec.kind === 'pattern' ? 'forms' : 'none';
     }
+    const start: Start = { state: DEFAULT_STATE, font: OTHER_FONT, intentKnown: this.mode === 'plan' };
     this.visit({
       ...spec,
       id: referenceKey(spec.reference),
-      start: { state: DEFAULT_STATE, font: OTHER_FONT, intentKnown: this.mode === 'plan' },
+      start,
+      owner: start,
       fallback: true,
       follow,
     });
