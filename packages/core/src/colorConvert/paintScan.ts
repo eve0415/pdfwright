@@ -146,6 +146,7 @@ const TYPE = pdfName('Type').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
+const INTENT = pdfName('Intent').bytes;
 const CHAR_PROCS = pdfName('CharProcs').bytes;
 const ENCODING = pdfName('Encoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
@@ -612,8 +613,15 @@ const nameBytes = (value: PdfObject | undefined): Uint8Array => (value?.kind ===
 
 const identityText = (value: PdfReference): string => `R${String(value.objectNumber)}.${String(value.generation)}`;
 
-// The subtypes of external objects: images, forms and PostScript XObjects.
-const XOBJECT_SUBTYPES = new Set(['Image', 'Form', 'PS']);
+// The subtypes of external objects that the passes convert by identity: forms and PostScript XObjects.
+const IDENTITY_XOBJECTS = new Set(['Form', 'PS']);
+
+/** What `PaintScan.entryValue` finds for an entry. */
+interface EntryValue {
+  readonly id: number;
+  /** It is an image whose samples the intent at the Do that paints it converts. */
+  readonly image: boolean;
+}
 
 /** An array, dictionary or stream that `canonical` is walking: the values it holds with the label each takes in its text, the tokens of those walked so far, and what its small integer is kept under. */
 interface ValueFrame {
@@ -675,8 +683,10 @@ class PaintScan {
   private readonly reachKeys = new Map<string, Reach>();
   /** The value each read takes in each category, as the small integer of its text. */
   private readonly values = new Map<string, number>();
-  /** The entry each lookup names in each category, as the small integer of its text. */
-  private readonly entryValues = new Map<string, number>();
+  /** The entry each lookup names in each category, as the small integer of its text, and whether it is an image whose samples are converted with the intent at the Do that paints it. */
+  private readonly entryValues = new Map<string, EntryValue>();
+  /** For each interpretation, the intents in force at the Do operators of each name, in hexadecimal. */
+  private readonly doIntents = new WeakMap<Interpretation, ReadonlyMap<string, string>>();
   /** The small integer of the canonical text of each indirect object that `canonical` walked by content, by `referenceKey`. */
   private readonly objectValues = new Map<string, number>();
   /** The small integer of the canonical text of each direct array or dictionary that `canonical` walked, by content and without it, by the array or by the dictionary's entries. */
@@ -793,27 +803,86 @@ class PaintScan {
   }
 
   /**
-   * The small integer of the canonical text of the entry that `lookup` names in `scope`, found once for each category.
-   * Colour spaces and graphics states are values, which paint alike wherever equal ones are named, so they are compared by content. Other entries are compared as references, because later passes convert what they name by its identity and the content that paints it, an image by the intent at Do and a Type 3 glyph by the state of the text, or because the identity means something itself, as that of an optional content group does.
+   * The small integer of the canonical text of the entry that `lookup` names in `scope`, found once for each category, and for an XObject once for each pair of XObject and ColorSpace categories.
+   * Colour spaces, graphics states, images and fonts other than Type 3 fonts are compared by content: they paint alike wherever equal ones are named, as the later passes convert an image from its content, the colour space its ColorSpace entry takes in the dictionary that names it (ISO 32000-1:2008, 8.6.5.6) and the intent at the Do that paints it, which `footprint` adds, and no pass converts a font other than a Type 3 font.
+   * Other entries are compared as references, because a pass converts what they name by its identity, a form by the reaches the plan finds for it and a Type 3 glyph by the text that shows it, or because the identity means something itself, as that of an optional content group does.
    */
-  private entryValue(scope: Scope, lookup: Lookup): number {
-    const key = `${this.categoryId(scope, lookup.category)}|${String(lookup.slot)}`;
+  private entryValue(scope: Scope, lookup: Lookup): EntryValue {
+    const xobject = sameBytes(lookup.category, XOBJECT);
+    const key = `${this.categoryId(scope, lookup.category)}|${xobject ? this.categoryId(scope, COLOR_SPACE) : ''}|${String(lookup.slot)}`;
     let value = this.entryValues.get(key);
     if (value === undefined) {
       const entry = this.dictionary(scope.entries.get(lookup.category))?.get(lookup.name);
-      const content = sameBytes(lookup.category, COLOR_SPACE) || sameBytes(lookup.category, EXT_G_STATE);
-      value = this.intern(`entry ${entry === undefined ? '-' : this.canonical(entry, content)}`);
+      const content = !sameBytes(lookup.category, PROPERTIES) && !sameBytes(lookup.category, PATTERN) && !sameBytes(lookup.category, SHADING);
+      const image = xobject ? this.paintedImage(entry, scope) : undefined;
+      value = {
+        id: this.intern(`entry ${entry === undefined ? '-' : this.canonical(entry, content)}|${image?.space ?? ''}`),
+        image: image?.intent === true,
+      };
       this.entryValues.set(key, value);
     }
     return value;
   }
 
-  /** Whether `object`, which a reference names, is compared by its identity even by content: a font or an XObject, which the passes convert by identity. */
+  /** For an image that `entry` names, the text of the colour space its ColorSpace entry takes in `scope`, and whether the intent at its Do converts it, which an image mask and an image with an Intent entry do not take; undefined for anything else. */
+  private paintedImage(entry: PdfDirectObject | undefined, scope: Scope): { readonly space: string; readonly intent: boolean } | undefined {
+    const image = this.lookUp(entry);
+    if (image?.kind !== 'stream' || !nameIs(this.lookUp(image.dictionary.get(SUBTYPE)), 'Image')) {
+      return undefined;
+    }
+    const mask = this.lookUp(image.dictionary.get(IMAGE_MASK));
+    const color = image.dictionary.get(COLOR_SPACE);
+    if ((mask?.kind === 'boolean' && mask.value) || color === undefined) {
+      return { space: '', intent: false };
+    }
+    let space: string;
+    try {
+      space = spaceKey(
+        resolveSourceSpace(this.document, color, {
+          resources: scope.entries,
+          sourceRgbProfile: this.options.sourceRgbProfile,
+          options: { iccGray: this.options.iccGray ?? 'convert' },
+          cache: this.cache,
+          lookUp: value => this.lookUp(value),
+        }),
+        this.cache,
+      );
+    } catch (error) {
+      // The image pass raises the same error for the image in this dictionary.
+      if (error instanceof Error) {
+        space = `!${error.name} ${error.message}`;
+      } else {
+        throw error;
+      }
+    }
+    return { space, intent: image.dictionary.get(INTENT) === undefined };
+  }
+
+  /** The intents in force at the Do operators of `interpretation`, by name, found once for each interpretation; empty unless conversion takes intents from the content. */
+  private intentsAtDo(interpretation: Interpretation): ReadonlyMap<string, string> {
+    let known = this.doIntents.get(interpretation);
+    if (known === undefined) {
+      const intents = new Map<string, Set<string>>();
+      if (this.options.intent === undefined || this.options.intent === 'document') {
+        for (const use of interpretation.uses.formUses) {
+          const name = hex(use.name);
+          const set = intents.get(name) ?? new Set();
+          set.add(use.entry.intent);
+          intents.set(name, set);
+        }
+      }
+      known = new Map([...intents].map(([name, set]) => [name, [...set].toSorted().join(',')]));
+      this.doIntents.set(interpretation, known);
+    }
+    return known;
+  }
+
+  /** Whether `object`, which a reference names, is compared by its identity even by content: a Type 3 font or a form or PostScript XObject, which the passes convert by identity. */
   private comparedByIdentity(object: PdfObject | undefined): boolean {
     const entries = entriesOf(object);
     return (
-      nameIs(this.lookUp(entries?.get(TYPE)), 'Font') ||
-      (object?.kind === 'stream' && XOBJECT_SUBTYPES.has(latin1(nameBytes(this.lookUp(entries?.get(SUBTYPE))))))
+      (nameIs(this.lookUp(entries?.get(TYPE)), 'Font') && nameIs(this.lookUp(entries?.get(SUBTYPE)), 'Type3')) ||
+      (object?.kind === 'stream' && IDENTITY_XOBJECTS.has(latin1(nameBytes(this.lookUp(entries?.get(SUBTYPE))))))
     );
   }
 
@@ -1005,7 +1074,12 @@ class PaintScan {
       }
       // The values that conversion reads hold what an entry resolves to through other names of the scope, such as the DefaultRGB that an Indexed space over DeviceRGB takes as its base, which later passes convert into the entry; reaching the stream computed them already.
       const reads = (facts?.reads ?? []).map(read => String(this.value(invocation.scope, read)));
-      const values = lookups.map(lookup => String(this.entryValue(invocation.scope, lookup)));
+      // An image is converted with the intent at the Do that paints it, so reaches that paint equal images under different intents differ.
+      const intents = this.intentsAtDo(top.reach.interpretation);
+      const values = lookups.map(lookup => {
+        const { id, image } = this.entryValue(invocation.scope, lookup);
+        return image ? `${String(id)}:${intents.get(hex(lookup.name)) ?? ''}` : String(id);
+      });
       // A pattern or form that paints the content that paints it is told by its place in the scan, which separates any two reaches that do not share it.
       const children = inheriting.map(child => (child.footprint === undefined ? `@${String(child.index)}` : String(child.footprint)));
       top.reach.footprint = this.intern(`footprint ${reads.join(',')}|${values.join(',')}|${children.join(',')}`);
