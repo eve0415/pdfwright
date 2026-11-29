@@ -615,6 +615,42 @@ const identityText = (value: PdfReference): string => `R${String(value.objectNum
 // The subtypes of external objects: images, forms and PostScript XObjects.
 const XOBJECT_SUBTYPES = new Set(['Image', 'Form', 'PS']);
 
+/** An array, dictionary or stream that `canonical` is walking: the values it holds with the label each takes in its text, the tokens of those walked so far, and what its small integer is kept under. */
+interface ValueFrame {
+  readonly parts: ReadonlyArray<readonly [string, PdfDirectObject]>;
+  readonly steps: number;
+  readonly head: string;
+  readonly tail: string;
+  /** Its own label in the text of the value that holds it. */
+  readonly label: string;
+  readonly memo: { readonly kind: 'object'; readonly key: string } | { readonly kind: 'direct'; readonly value: object };
+  readonly tokens: Array<string>;
+  next: number;
+}
+
+interface Parts {
+  readonly parts: ReadonlyArray<readonly [string, PdfDirectObject]>;
+  /** One for each value it holds and one for each byte of its keys. */
+  readonly steps: number;
+}
+
+/** The entries of a dictionary in the order of their keys, each labelled with its key in hexadecimal. */
+const entryParts = (entries: PdfDictionaryEntries): Parts => {
+  let steps = 0;
+  const parts = [...entries.entries()].map(([key, item]) => {
+    steps += 1 + key.length;
+    return [`${hex(key)}=`, item] as const;
+  });
+  return { parts: parts.toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)), steps };
+};
+
+const compositeParts = (
+  value: { readonly kind: 'array'; readonly items: ReadonlyArray<PdfDirectObject> } | { readonly kind: 'dictionary'; readonly entries: PdfDictionaryEntries },
+): Parts & { readonly head: string; readonly tail: string } =>
+  value.kind === 'array'
+    ? { parts: value.items.map(item => ['', item] as const), steps: value.items.length, head: '[', tail: ']' }
+    : { ...entryParts(value.entries), head: '<', tail: '>' };
+
 class PaintScan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
@@ -641,8 +677,10 @@ class PaintScan {
   private readonly values = new Map<string, number>();
   /** The entry each lookup names in each category, as the small integer of its text. */
   private readonly entryValues = new Map<string, number>();
-  /** The small integer of the text `valueText` gives each indirect object, by `referenceKey`. */
+  /** The small integer of the canonical text of each indirect object that `canonical` walked by content, by `referenceKey`. */
   private readonly objectValues = new Map<string, number>();
+  /** The small integer of the canonical text of each direct array or dictionary that `canonical` walked, by content and without it, by the array or by the dictionary's entries. */
+  private readonly directValues = { content: new WeakMap<object, number>(), identity: new WeakMap<object, number>() };
   /** Stream data by digest and length, each with the small integer that equal data shares. */
   private readonly data = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
   /** The reads whose value has been resolved in some resource dictionary. */
@@ -755,7 +793,7 @@ class PaintScan {
   }
 
   /**
-   * The small integer of the text `valueText` gives the entry that `lookup` names in `scope`, found once for each category.
+   * The small integer of the canonical text of the entry that `lookup` names in `scope`, found once for each category.
    * Colour spaces and graphics states are values, which paint alike wherever equal ones are named, so they are compared by content. Other entries are compared as references, because later passes convert what they name by its identity and the content that paints it, an image by the intent at Do and a Type 3 glyph by the state of the text, or because the identity means something itself, as that of an optional content group does.
    */
   private entryValue(scope: Scope, lookup: Lookup): number {
@@ -764,20 +802,137 @@ class PaintScan {
     if (value === undefined) {
       const entry = this.dictionary(scope.entries.get(lookup.category))?.get(lookup.name);
       const content = sameBytes(lookup.category, COLOR_SPACE) || sameBytes(lookup.category, EXT_G_STATE);
-      value = this.intern(`entry ${entry === undefined ? '-' : this.valueText(entry, { depth: 0, active: new Set(), content })}`);
+      value = this.intern(`entry ${entry === undefined ? '-' : this.canonical(entry, content)}`);
       this.entryValues.set(key, value);
     }
     return value;
   }
 
+  /** Whether `object`, which a reference names, is compared by its identity even by content: a font or an XObject, which the passes convert by identity. */
+  private comparedByIdentity(object: PdfObject | undefined): boolean {
+    const entries = entriesOf(object);
+    return (
+      nameIs(this.lookUp(entries?.get(TYPE)), 'Font') ||
+      (object?.kind === 'stream' && XOBJECT_SUBTYPES.has(latin1(nameBytes(this.lookUp(entries?.get(SUBTYPE))))))
+    );
+  }
+
   /**
-   * Text that two values share only when they are equal: every token starts with a character that tells its kind and holds no space.
-   * With `content`, a reference stands for the text of the object it names, found once for each object, so that equal objects held in different objects are equal; a reference to a font or an XObject, which the passes convert by identity, met again inside the object it names, one more than maxNesting references deep, or to an object that cannot be read stands for its own identity, which only the same reference shares, as every reference does without `content`.
+   * A short token that two values share only when they are equal: an array or dictionary stands for the small integer of its canonical text, in which every token starts with a character that tells its kind and holds no space, and a dictionary lists its entries in the order of their keys (ISO 32000-1:2008, 7.3.7: a dictionary is an associative table).
+   * With `content`, a reference stands for the canonical text of the object it names, so that equal objects held in different objects are equal; a reference to an object compared by identity, met again inside the object it names, or to an object that cannot be read stands for its own identity, which only the same reference shares, as every reference does without `content`.
+   * The walk keeps its own stack, so nesting does not deepen the call stack, and finds each indirect object and each direct array or dictionary once for the scan; finding one costs a step for each value it holds and for each byte of its keys, of the names and strings it holds, and of its stream data.
    */
-  private valueText(value: PdfDirectObject, place: { readonly depth: number; readonly active: Set<string>; readonly content: boolean }): string {
-    if (value.kind === 'reference') {
-      return place.content ? this.objectText(value, place.depth, place.active) : identityText(value);
+  private canonical(root: PdfDirectObject, content: boolean): string {
+    const memo = content ? this.directValues.content : this.directValues.identity;
+    const active = new Set<string>();
+    const stack: Array<ValueFrame> = [];
+    let result = this.open(root, { content, memo, active, stack, label: '' });
+    while (stack.length > 0) {
+      const top = stack.at(-1);
+      if (top === undefined) {
+        break;
+      }
+      const part = top.parts[top.next];
+      if (part !== undefined) {
+        top.next++;
+        const [label, value] = part;
+        const token = this.open(value, { content, memo, active, stack, label });
+        if (token !== undefined) {
+          top.tokens.push(`${label}${token}`);
+        }
+        continue;
+      }
+      stack.pop();
+      const id = this.intern(`canonical ${top.head}${top.tokens.join(' ')}${top.tail}`);
+      if (top.memo.kind === 'object') {
+        this.objectValues.set(top.memo.key, id);
+        active.delete(top.memo.key);
+      } else {
+        memo.set(top.memo.value, id);
+      }
+      const token = `${top.memo.kind === 'object' ? '#' : '@'}${String(id)}`;
+      const parent = stack.at(-1);
+      if (parent === undefined) {
+        result = token;
+      } else {
+        parent.tokens.push(`${top.label}${token}`);
+      }
     }
+    return result ?? '-';
+  }
+
+  /** The token of `value` when it needs no walk, or undefined after putting the walk of what it holds on `place.stack`. */
+  private open(
+    value: PdfDirectObject,
+    place: {
+      readonly content: boolean;
+      readonly memo: WeakMap<object, number>;
+      readonly active: Set<string>;
+      readonly stack: Array<ValueFrame>;
+      readonly label: string;
+    },
+  ): string | undefined {
+    const { content, memo, active, stack, label } = place;
+    if (value.kind === 'reference') {
+      const key = referenceKey(value);
+      const known = content ? this.objectValues.get(key) : undefined;
+      if (known !== undefined) {
+        return `#${String(known)}`;
+      }
+      const identity = identityText(value);
+      if (!content || active.has(key)) {
+        return identity;
+      }
+      let object: PdfObject | undefined;
+      try {
+        object = this.lookUp(value);
+      } catch (error) {
+        if (error instanceof Error) {
+          return identity;
+        }
+        throw error;
+      }
+      if (this.comparedByIdentity(object)) {
+        return identity;
+      }
+      if (object?.kind === 'stream') {
+        // Equal dictionaries and equal encoded data decode alike.
+        this.budget.charge(object.data.length);
+        active.add(key);
+        this.push(stack, { ...entryParts(object.dictionary), head: 'S<', tail: `>${String(this.dataId(object.data))}`, label, memo: { kind: 'object', key } });
+        return undefined;
+      }
+      if (object?.kind === 'array' || object?.kind === 'dictionary') {
+        active.add(key);
+        this.push(stack, { ...compositeParts(object), label, memo: { kind: 'object', key } });
+        return undefined;
+      }
+      if (object?.kind === 'reference') {
+        return identity;
+      }
+      const id = this.intern(`canonical ${object === undefined ? 'N' : this.scalarText(object)}`);
+      this.objectValues.set(key, id);
+      return `#${String(id)}`;
+    }
+    if (value.kind === 'array' || value.kind === 'dictionary') {
+      const target = value.kind === 'array' ? value : value.entries;
+      const known = memo.get(target);
+      if (known !== undefined) {
+        return `@${String(known)}`;
+      }
+      this.push(stack, { ...compositeParts(value), label, memo: { kind: 'direct', value: target } });
+      return undefined;
+    }
+    return this.scalarText(value);
+  }
+
+  private push(stack: Array<ValueFrame>, frame: Omit<ValueFrame, 'tokens' | 'next'>): void {
+    this.budget.charge(frame.steps);
+    stack.push({ ...frame, tokens: [], next: 0 });
+  }
+
+  /** The token of a value that holds no other value. */
+  private scalarText(value: Exclude<PdfObject, { kind: 'array' | 'dictionary' | 'stream' | 'reference' }>): string {
     if (value.kind === 'null') {
       return 'N';
     }
@@ -790,60 +945,11 @@ class PaintScan {
     if (value.kind === 'real') {
       return typeof value.value === 'number' ? `D${String(value.value)}` : `D${String(value.value.numerator)}/${String(value.value.denominator)}`;
     }
+    this.budget.charge(value.bytes.length);
     if (value.kind === 'name') {
       return `/${hex(value.bytes)}`;
     }
-    if (value.kind === 'string') {
-      return `(${hex(value.bytes)}`;
-    }
-    if (value.kind === 'invalid') {
-      return `?${hex(value.bytes)}`;
-    }
-    if (value.kind === 'array') {
-      return `[${value.items.map(item => this.valueText(item, place)).join(' ')}]`;
-    }
-    return `<${[...value.entries.entries()].map(([key, item]) => `${hex(key)} ${this.valueText(item, place)}`).join(' ')}>`;
-  }
-
-  private objectText(value: PdfReference, depth: number, active: Set<string>): string {
-    const key = referenceKey(value);
-    const known = this.objectValues.get(key);
-    if (known !== undefined) {
-      return `#${String(known)}`;
-    }
-    const identity = identityText(value);
-    if (active.has(key) || depth > this.internals.maxNesting) {
-      return identity;
-    }
-    let object: PdfObject | undefined;
-    try {
-      object = this.lookUp(value);
-    } catch (error) {
-      if (error instanceof Error) {
-        return identity;
-      }
-      throw error;
-    }
-    const entries = entriesOf(object);
-    if (
-      nameIs(this.lookUp(entries?.get(TYPE)), 'Font') ||
-      (object?.kind === 'stream' && XOBJECT_SUBTYPES.has(latin1(nameBytes(this.lookUp(entries?.get(SUBTYPE))))))
-    ) {
-      return identity;
-    }
-    active.add(key);
-    const place = { depth: depth + 1, active, content: true };
-    let text = 'N';
-    if (object?.kind === 'stream') {
-      // Equal dictionaries and equal encoded data decode alike.
-      text = `S${this.valueText(pdfDictionary(object.dictionary), place)}${String(this.dataId(object.data))}`;
-    } else if (object !== undefined) {
-      text = this.valueText(object, place);
-    }
-    active.delete(key);
-    const id = this.intern(`object ${text}`);
-    this.objectValues.set(key, id);
-    return `#${String(id)}`;
+    return value.kind === 'string' ? `(${hex(value.bytes)}` : `?${hex(value.bytes)}`;
   }
 
   private dataId(bytes: Uint8Array): number {
