@@ -1,3 +1,4 @@
+import type { ContentOperand } from '../content/contentOperations.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PageEntry } from '../document/pageTree.ts';
@@ -135,6 +136,8 @@ const SHADING = pdfName('Shading').bytes;
 const FONT = pdfName('Font').bytes;
 const EXT_G_STATE = pdfName('ExtGState').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
+const PROPERTIES = pdfName('Properties').bytes;
+const DEFAULT_RGB = pdfName('DefaultRGB').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
@@ -243,6 +246,13 @@ type Read = (
 
 type Intern = (text: string) => number;
 
+/** A name that content looks up in a category of its resources, with `slot`, a small integer for the category and the name. */
+interface Lookup {
+  readonly category: Uint8Array;
+  readonly name: Uint8Array;
+  readonly slot: number;
+}
+
 /** The text of the value a read takes in a resource dictionary, and the steps resolving it reads. */
 interface ResolvedValue {
   readonly text: string;
@@ -256,9 +266,13 @@ interface Facts {
   readonly decoded: number;
   readonly first: string | undefined;
   readonly reads: ReadonlyArray<Read>;
+  /** In plan mode, every name its operators look up in its resources, which Resources written for it from its scope must hold as that scope does. */
+  readonly lookups: ReadonlyArray<Lookup>;
   bytes: Uint8Array | undefined;
   reached: boolean;
   interpreted: boolean;
+  /** The values of its lookups were found for a reach, so finding them for another is charged. */
+  footprinted: boolean;
 }
 
 interface Interpretation {
@@ -274,10 +288,16 @@ interface Interpretation {
 }
 
 interface Reach {
+  /** Its position in the scan's list of reaches. */
+  readonly index: number;
   readonly invocation: Invocation;
   readonly interpretation: Interpretation;
   /** The forms the content's Do operators paint, from its first visit. */
   readonly dos: Array<{ readonly use: FormUse; readonly child: Reach }>;
+  /** The forms and patterns without Resources of their own that its content paints, which look their names up in its scope, from its first visit. */
+  readonly inheriting: Array<Reach>;
+  /** As `PaintScan.footprint` found it. */
+  footprint: number | undefined;
   /** The page bindings it was visited for, as `binding` gives them. */
   readonly pages: Set<number>;
   pageDependent: boolean;
@@ -433,21 +453,50 @@ const spaceRead = (reads: Map<string, Read>, intern: Intern, value: PdfDirectObj
   }
 };
 
+const lookupAdd = (lookups: Map<string, Lookup>, intern: Intern, category: Uint8Array, value: ContentOperand | undefined): void => {
+  if (value?.kind !== 'name') {
+    return;
+  }
+  const text = `${latin1(category)} ${hex(value.bytes)}`;
+  if (!lookups.has(text)) {
+    lookups.set(text, { category, name: value.bytes, slot: intern(`lookup ${text}`) });
+  }
+};
+
+interface StreamReads {
+  readonly reads: Array<Read>;
+  readonly lookups: Array<Lookup>;
+}
+
 /**
  * The names whose values in its scope a stream's conversion depends on, taken from the operators that resolve them: the colour spaces cs, CS and inline images name, DefaultRGB where content reaches DeviceRGB, the graphics states gs selects, and, for content whose conversion adds overprint states or image XObjects, the names those take.
  * Names that Do, Tf, scn, SCN and sh select are not reads, because they select what the content paints rather than how it converts, and names in other operands are not read at all.
+ * In plan mode it also gives every name the operators look up in the stream's resources, those reads and the names Do, Tf, scn, SCN, sh, BDC and DP look up (ISO 32000-1:2008, Table 33), which Resources written for the stream from its scope must hold.
  */
-const readsOf = (bytes: Uint8Array, config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern }): Array<Read> => {
+const readsOf = (bytes: Uint8Array, config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern }): StreamReads => {
   const { mode, kind, maxNesting, intern } = config;
   const reads = new Map<string, Read>();
+  const lookups = new Map<string, Lookup>();
   for (const operation of readContent(bytes, maxNesting)) {
-    const { operator } = operation;
-    const [operand] = operation.operands;
+    const { operator, operands } = operation;
+    const [operand] = operands;
     if (operator === 'gs' && operand?.kind === 'name') {
       nameRead(reads, intern, 'state', operand.bytes);
     }
     if (mode === 'intents') {
       continue;
+    }
+    if (operator === 'Do') {
+      lookupAdd(lookups, intern, XOBJECT, operand);
+    } else if (operator === 'Tf') {
+      lookupAdd(lookups, intern, FONT, operand);
+    } else if (operator === 'sh') {
+      lookupAdd(lookups, intern, SHADING, operand);
+    } else if (operator === 'scn' || operator === 'SCN') {
+      lookupAdd(lookups, intern, PATTERN, operands.at(-1));
+    } else if (operator === 'BDC' || operator === 'DP') {
+      // ISO 32000-1:2008, 14.6.2: the property list operand of BDC and DP is a dictionary or the name of one in the Properties subdictionary.
+      lookupAdd(lookups, intern, PROPERTIES, operands[1]);
     }
     if ((operator === 'cs' || operator === 'CS') && operand?.kind === 'name') {
       spaceRead(reads, intern, operand);
@@ -475,7 +524,16 @@ const readsOf = (bytes: Uint8Array, config: { mode: Mode; kind: StreamKind; maxN
   if (mode === 'plan' && kind !== 'page' && kind !== 'glyph') {
     fixedRead(reads, intern, 'overprint-names');
   }
-  return [...reads.values()];
+  for (const read of mode === 'plan' ? reads.values() : []) {
+    if (read.kind === 'space') {
+      lookupAdd(lookups, intern, COLOR_SPACE, { kind: 'name', bytes: read.name });
+    } else if (read.kind === 'default-rgb') {
+      lookupAdd(lookups, intern, COLOR_SPACE, { kind: 'name', bytes: DEFAULT_RGB });
+    } else if (read.kind === 'state') {
+      lookupAdd(lookups, intern, EXT_G_STATE, { kind: 'name', bytes: read.name });
+    }
+  }
+  return { reads: [...reads.values()], lookups: [...lookups.values()] };
 };
 
 /** One step for each colour space that `space` holds and one for each byte of its colorant names and lookup data, which is what resolving it and keying it read. */
@@ -556,6 +614,12 @@ class PaintScan {
   private readonly reachKeys = new Map<string, Reach>();
   /** The value each read takes in each category, as the small integer of its text. */
   private readonly values = new Map<string, number>();
+  /** The entry each lookup names in each category, as the small integer of its text. */
+  private readonly entryValues = new Map<string, number>();
+  /** The small integer of the text `valueText` gives each indirect object, by `referenceKey`. */
+  private readonly objectValues = new Map<string, number>();
+  /** Stream data by digest and length, each with the small integer that equal data shares. */
+  private readonly data = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
   /** The reads whose value has been resolved in some resource dictionary. */
   private readonly resolvedSlots = new Set<number>();
   /** The small integer of each text that keys contain, so that a key holds an integer in place of a resolved value, a colour space or an identity however long their text is. */
@@ -652,6 +716,145 @@ class PaintScan {
   private categoryId(scope: Scope, key: Uint8Array): string {
     const value = scope.entries.get(key);
     return value?.kind === 'reference' ? `ref ${referenceKey(value)}` : `${String(scope.dictionary)} ${latin1(key)}`;
+  }
+
+  /** The small integer of the text `valueText` gives the entry that `lookup` names in `scope`, found once for each category. */
+  private entryValue(scope: Scope, lookup: Lookup): number {
+    const key = `${this.categoryId(scope, lookup.category)}|${String(lookup.slot)}`;
+    let value = this.entryValues.get(key);
+    if (value === undefined) {
+      const entry = this.dictionary(scope.entries.get(lookup.category))?.get(lookup.name);
+      value = this.intern(`entry ${entry === undefined ? '-' : this.valueText(entry, 0, new Set())}`);
+      this.entryValues.set(key, value);
+    }
+    return value;
+  }
+
+  /**
+   * Text that two values share only when they are equal: every token starts with a character that tells its kind and holds no space, and a reference stands for the text of the object it names, found once for each object, so that equal objects held in different objects are equal.
+   * A reference met again inside the object it names, one more than maxNesting references deep, or to an object that cannot be read stands for its own identity, which only the same reference shares.
+   */
+  private valueText(value: PdfDirectObject, depth: number, active: Set<string>): string {
+    if (value.kind === 'reference') {
+      return this.objectText(value, depth, active);
+    }
+    if (value.kind === 'null') {
+      return 'N';
+    }
+    if (value.kind === 'boolean') {
+      return value.value ? 'T' : 'F';
+    }
+    if (value.kind === 'integer') {
+      return `I${String(value.value)}`;
+    }
+    if (value.kind === 'real') {
+      return typeof value.value === 'number' ? `D${String(value.value)}` : `D${String(value.value.numerator)}/${String(value.value.denominator)}`;
+    }
+    if (value.kind === 'name') {
+      return `/${hex(value.bytes)}`;
+    }
+    if (value.kind === 'string') {
+      return `(${hex(value.bytes)}`;
+    }
+    if (value.kind === 'invalid') {
+      return `?${hex(value.bytes)}`;
+    }
+    if (value.kind === 'array') {
+      return `[${value.items.map(item => this.valueText(item, depth, active)).join(' ')}]`;
+    }
+    return `<${[...value.entries.entries()].map(([key, item]) => `${hex(key)} ${this.valueText(item, depth, active)}`).join(' ')}>`;
+  }
+
+  private objectText(value: PdfReference, depth: number, active: Set<string>): string {
+    const key = referenceKey(value);
+    const known = this.objectValues.get(key);
+    if (known !== undefined) {
+      return `#${String(known)}`;
+    }
+    const identity = `R${String(value.objectNumber)}.${String(value.generation)}`;
+    if (active.has(key) || depth > this.internals.maxNesting) {
+      return identity;
+    }
+    let object: PdfObject | undefined;
+    try {
+      object = this.lookUp(value);
+    } catch (error) {
+      if (error instanceof Error) {
+        return identity;
+      }
+      throw error;
+    }
+    active.add(key);
+    let text = 'N';
+    if (object?.kind === 'stream') {
+      // Equal dictionaries and equal encoded data decode alike.
+      text = `S${this.valueText(pdfDictionary(object.dictionary), depth + 1, active)}${String(this.dataId(object.data))}`;
+    } else if (object !== undefined) {
+      text = this.valueText(object, depth + 1, active);
+    }
+    active.delete(key);
+    const id = this.intern(`object ${text}`);
+    this.objectValues.set(key, id);
+    return `#${String(id)}`;
+  }
+
+  private dataId(bytes: Uint8Array): number {
+    const key = `${hex(md5(bytes))}|${String(bytes.length)}`;
+    const group = this.data.get(key) ?? [];
+    // Equal digests group data, and the bytes decide, so that a collision cannot make different data equal.
+    const found = group.find(item => sameBytes(item.bytes, bytes));
+    if (found !== undefined) {
+      return found.id;
+    }
+    const id = this.outputCount++;
+    group.push({ bytes, id });
+    this.data.set(key, group);
+    return id;
+  }
+
+  /**
+   * A small integer that two reaches of one stream share only when every name its content looks up in its scope names the same object there, or an equal direct one, and so does every name that the forms and patterns without Resources of their own that it paints look up, as they look them up in the same scope; Resources that the form pass writes for one of them from its scope then serve the other.
+   * Finding it for a reach of a stream after the first costs a step for each lookup and each such form or pattern.
+   */
+  footprint(reach: Reach): number {
+    const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach, expanded: false }];
+    const active = new Set<Reach>();
+    while (pending.length > 0) {
+      const top = pending.at(-1);
+      if (top === undefined) {
+        break;
+      }
+      if (top.reach.footprint !== undefined) {
+        pending.pop();
+        continue;
+      }
+      if (!top.expanded) {
+        top.expanded = true;
+        active.add(top.reach);
+        for (const child of top.reach.inheriting) {
+          if (child.footprint === undefined && !active.has(child)) {
+            pending.push({ reach: child, expanded: false });
+          }
+        }
+        continue;
+      }
+      pending.pop();
+      active.delete(top.reach);
+      const { invocation, inheriting } = top.reach;
+      const facts = this.facts.get(factsKey(invocation));
+      const lookups = facts?.lookups ?? [];
+      if (facts?.footprinted === true) {
+        this.budget.charge(lookups.length + inheriting.length);
+      }
+      if (facts !== undefined) {
+        facts.footprinted = true;
+      }
+      const values = lookups.map(lookup => String(this.entryValue(invocation.scope, lookup)));
+      // A pattern or form that paints the content that paints it is told by its place in the scan, which separates any two reaches that do not share it.
+      const children = inheriting.map(child => (child.footprint === undefined ? `@${String(child.index)}` : String(child.footprint)));
+      top.reach.footprint = this.intern(`footprint ${values.join(',')}|${children.join(',')}`);
+    }
+    return reach.footprint ?? -1;
   }
 
   /** The overprint state names that conversion in `scope` adds, found once for each ExtGState category, and the pairs of names the search examined. */
@@ -794,13 +997,13 @@ class PaintScan {
       encoded: invocation.stream?.data.length ?? data.length,
       decoded: data.length,
       first: first?.operator,
-      reads:
-        invocation.kind === 'page'
-          ? []
-          : readsOf(data, { mode: this.mode, kind: invocation.kind, maxNesting: this.internals.maxNesting, intern: text => this.intern(text) }),
+      ...(invocation.kind === 'page'
+        ? { reads: [], lookups: [] }
+        : readsOf(data, { mode: this.mode, kind: invocation.kind, maxNesting: this.internals.maxNesting, intern: text => this.intern(text) })),
       bytes: data,
       reached: false,
       interpreted: false,
+      footprinted: false,
     };
     this.facts.set(key, facts);
     return facts;
@@ -1274,7 +1477,19 @@ class PaintScan {
     if (known !== undefined) {
       return { reach: known, fresh: false };
     }
-    const reach: Reach = { invocation, interpretation, dos: [], pages: new Set(), pageDependent: false, complete: false, visited: false, paints: NO_PAINT };
+    const reach: Reach = {
+      index: this.reaches.length,
+      invocation,
+      interpretation,
+      dos: [],
+      inheriting: [],
+      footprint: undefined,
+      pages: new Set(),
+      pageDependent: false,
+      complete: false,
+      visited: false,
+      paints: NO_PAINT,
+    };
     this.reachKeys.set(key, reach);
     this.reaches.push(reach);
     return { reach, fresh: true };
@@ -1354,6 +1569,10 @@ class PaintScan {
       const { reach } = reached;
       if (frame.first && child.edge === 'do' && child.use !== undefined) {
         frame.reach.dos.push({ use: child.use, child: reach });
+      }
+      // ISO 32000-1:2008, 7.8.3: a form without Resources looks its names up in the scope of the content that paints it, and so does a tiling pattern without them, which this scan accepts although Table 75 requires them.
+      if (frame.first && !child.invocation.ownResources && (child.edge === 'do' || child.edge === 'pattern')) {
+        frame.reach.inheriting.push(reach);
       }
       // A reach is page dependent when content below it names a page's resources that it does not, or when it is part of a cycle, whose other reaches are not complete.
       if (!reach.complete && !reached.fresh) {
@@ -1757,6 +1976,7 @@ class Planner {
   /** The id of each distinct key text: a key names the conversions its Do operators paint by their ids, so its length is that of its list of Do operators however deep they nest. */
   private readonly keyIds = new Map<string, number>();
   private readonly pinned = new Set<string>();
+  private readonly spans = new Map<string, boolean>();
   private readonly groups = new Map<string, Map<number, Reach>>();
   private readonly originals = new Map<string, number>();
   private readonly planned = new Map<string, PlannedForm>();
@@ -1791,7 +2011,7 @@ class Planner {
     return child.invocation.fallback && this.scan.painted.has(child.invocation.id);
   }
 
-  /** The id that two reaches of a stream share exactly when they write the same conversion of it: the output of its interpretation and the conversions of the forms its Do operators paint, and its scope when its conversion takes that scope's resources with it. */
+  /** The id that two reaches of a stream share exactly when they write the same conversion of it: the output of its interpretation and the conversions of the forms its Do operators paint, and, when its conversion takes its scope's resources with it, the values its content looks up there. */
   key(reach: Reach): number {
     // Do operators nest as deep as content does, so the forms they paint are keyed first from an explicit stack.
     const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach, expanded: false }];
@@ -1816,7 +2036,7 @@ class Planner {
       pending.pop();
       const { invocation, interpretation, dos } = top.reach;
       const children = dos.map(({ child }) => `${child.invocation.id}:${this.toOriginal(child) ? 'original' : String(this.keys.get(child) ?? -1)}`).join(',');
-      const pin = this.pinned.has(invocation.id) ? String(invocation.scope.uid) : '';
+      const pin = this.pinned.has(invocation.id) && this.spansScopes(invocation.id) ? String(this.scan.footprint(top.reach)) : '';
       const text = `${String(interpretation.output?.id ?? -1)}|${children}|${pin}`;
       let id = this.keyIds.get(text);
       if (id === undefined) {
@@ -1846,7 +2066,7 @@ class Planner {
 
   plan(): void {
     const forms = [...this.streams.keys()].filter(id => this.isForm(id));
-    // A form without Resources that writes Resources of its own takes those of the scope it was converted in, so each scope gets its own copy; it writes them when it adds overprint states or image XObjects, or names a form that has more than one copy.
+    // A form without Resources that writes Resources of its own takes those of the scope it was converted in, so scopes that hold different values for the names it looks up get copies of their own; it writes them when it adds overprint states or image XObjects, or names a form that has more than one copy.
     // Each pass after the first follows one that pinned a form; a third pass or later follows pins that other pins caused, and keys every reach again, which is charged.
     for (let changed = true, pass = 0; changed; pass++) {
       changed = false;
@@ -1892,17 +2112,34 @@ class Planner {
   }
 
   /**
-   * Whether the Do operators of the pattern or appearance `id` can name a copy of a form: a glyph's cannot, and neither can those of a carrier without Resources of its own that content paints in more than one resource dictionary, because the one name each writes would have to name a copy in each.
+   * Whether the Do operators of the pattern or appearance `id` can name a copy of a form: a glyph's cannot, and neither can those of a carrier without Resources of its own that content paints in resource dictionaries that hold different values for the names it looks up, because the Resources written for it from one of them would change what it paints in the others.
    * ISO 32000-1:2008, Table 112: a glyph looks its names up in its font's or its page's resources, never in a dictionary of its own.
    */
   renamable(id: string): boolean {
-    const reaches = this.relevant(id);
-    const [first] = reaches;
-    return (
-      first !== undefined &&
-      first.invocation.kind !== 'glyph' &&
-      (reaches.every(reach => reach.invocation.ownResources) || reaches.every(reach => reach.invocation.scope.uid === first.invocation.scope.uid))
-    );
+    const [first] = this.relevant(id);
+    return first !== undefined && first.invocation.kind !== 'glyph' && this.takesResources(id);
+  }
+
+  /** Whether the reaches of stream `id` that decide its conversion look its names up in more than one resource dictionary, which a stream with Resources of its own never does. */
+  private spansScopes(id: string): boolean {
+    let spans = this.spans.get(id);
+    if (spans === undefined) {
+      const reaches = this.relevant(id);
+      const [first] = reaches;
+      spans = first !== undefined && reaches.some(reach => reach.invocation.scope.uid !== first.invocation.scope.uid);
+      this.spans.set(id, spans);
+    }
+    return spans;
+  }
+
+  /** Whether Resources written for stream `id` from the scope of one of its reaches serve every reach: its reaches share one resource dictionary, or they find equal values for every name it looks up. */
+  private takesResources(id: string): boolean {
+    const [first, ...others] = this.relevant(id);
+    if (first === undefined || !this.spansScopes(id)) {
+      return true;
+    }
+    const footprint = this.scan.footprint(first);
+    return others.every(reach => this.scan.footprint(reach) === footprint);
   }
 
   // A Do operator that cannot name a copy needs the original of the form it names, and an annotation, a Pattern category or CharProcs names its appearance, pattern or glyph by the original object, so those uses keep the original.
@@ -2005,7 +2242,13 @@ class Planner {
   carrier(id: string): Reach | undefined {
     const reaches = this.relevant(id);
     const [first] = reaches;
-    if (first !== undefined && !first.invocation.fallback && new Set(reaches.map(reach => this.carrierKey(reach))).size > 1) {
+    if (first === undefined || first.invocation.fallback) {
+      return first;
+    }
+    const output = first.interpretation.output;
+    // Overprint states and image XObjects that conversion adds are written into Resources of the carrier's own, made from the scope of the reach it keeps.
+    const writesResources = (output?.overprintAdjustments ?? 0) > 0 || (output?.newInlineImages.length ?? 0) > 0;
+    if (new Set(reaches.map(reach => this.carrierKey(reach))).size > 1 || (first.invocation.kind !== 'glyph' && writesResources && !this.takesResources(id))) {
       throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently');
     }
     return first;
