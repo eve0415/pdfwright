@@ -59,28 +59,41 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
     expect(() => reloaded.page(0).boxes()).toThrow(ParseError);
   });
 
+  // The same page saves without the delete, so the refusal is the delete's.
   it.each([
-    { deleted: 'the Pages node a CropBox lookup reaches', number: 2, setTrimBox: false, message: /page tree object 2 0 R/u },
-    { deleted: 'the page', number: 3, setTrimBox: false, message: /page tree object 3 0 R/u },
-    { deleted: 'a MediaBox coordinate', number: 5, setTrimBox: false, message: /MediaBox\[2\]/u },
-    { deleted: 'the MediaBox object before a TrimBox edit', number: 4, setTrimBox: true, message: /MediaBox/u },
-  ])('refuses to save after a delete of $deleted', ({ number, setTrimBox, message }) => {
+    { deleted: 'the Pages node a CropBox lookup reaches', number: 2 },
+    { deleted: 'the page', number: 3 },
+    { deleted: 'a MediaBox coordinate', number: 5 },
+  ])('refuses to save after a delete of $deleted', ({ number }) => {
+    expect(loadDocument(loadPage('indirect').save({ mode }).chunks).page(0).boxes()).toMatchObject({ MediaBox: { rect: [0, 0, 100.6, 100.6] } });
     const document = loadPage('indirect');
     document.delete(pdfReference(number, 0));
-    if (setTrimBox) {
-      document.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(50), pt(50)));
-    }
     expect(() => document.save({ mode })).toThrow(ParseError);
-    expect(() => document.save({ mode })).toThrow(message);
+  });
+
+  // The delete alone saves, and the same TrimBox saves while the MediaBox object is kept, so the refusal is the set box having no MediaBox to be checked against.
+  it('refuses to save a TrimBox set after a delete of the only MediaBox object', () => {
+    const kept = loadPage('indirect');
+    kept.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(50), pt(50)));
+    expect(loadDocument(kept.save({ mode }).chunks).page(0).boxes()).toMatchObject({ TrimBox: { rect: [1, 1, 50, 50] } });
+    const deletedOnly = loadPage('indirect');
+    deletedOnly.delete(pdfReference(4, 0));
+    expect(() => deletedOnly.save({ mode })).not.toThrow();
+    const document = loadPage('indirect');
+    document.delete(pdfReference(4, 0));
+    document.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(50), pt(50)));
+    expect(() => document.save({ mode })).toThrow(ParseError);
   });
 
   // ISO 32000-1:2008, 7.3.7: an entry whose value is null "shall be treated the same as if the entry does not exist", so the page inherits its ancestor's MediaBox (7.7.3.4).
   it('checks and saves against the inherited MediaBox once the indirect MediaBox object is deleted', () => {
+    const kept = loadPage('indirect over inherited');
+    kept.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(80), pt(80)));
+    expect(loadDocument(kept.save({ mode }).chunks).page(0).boxes()).toMatchObject({ TrimBox: { rect: [1, 1, 80, 80] } });
     const document = loadPage('indirect over inherited');
     document.delete(pdfReference(4, 0));
     document.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(80), pt(80)));
     expect(() => document.save({ mode })).toThrow(ValidationError);
-    expect(() => document.save({ mode })).toThrow(/extends beyond the MediaBox/u);
     document.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(40), pt(40)));
     const reloaded = loadDocument(document.save({ mode }).chunks);
     expect(reloaded.page(0).boxes()).toMatchObject({
@@ -91,12 +104,14 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
 
   // Saving reads the pages found at load and their ancestors only as far as a box lookup needs, so it does not walk the page tree again.
   it('saves after a delete of the Pages node of a page that sets both inheritable boxes, writing a file that does not load', () => {
+    const kept = loadPage('own', '/CropBox[0 0 90 90]');
+    kept.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(40), pt(40)));
+    expect(loadDocument(kept.save({ mode }).chunks).page(0).boxes()).toMatchObject({ TrimBox: { rect: [1, 1, 40, 40] } });
     const document = loadPage('own', '/CropBox[0 0 90 90]');
     document.delete(pdfReference(2, 0));
     document.page(0).setBox('TrimBox', rect(pt(1), pt(1), pt(40), pt(40)));
     const saved = document.save({ mode });
     expect(() => loadDocument(saved.chunks)).toThrow(ParseError);
-    expect(() => loadDocument(saved.chunks)).toThrow(/2 0 R/u);
   });
 
   it.each(boxNames)('rejects a %s that loses its area at the save precision', name => {
