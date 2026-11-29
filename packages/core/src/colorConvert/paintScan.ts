@@ -226,6 +226,12 @@ type Read = (
 
 type Intern = (text: string) => number;
 
+/** The text of the value a read takes in a resource dictionary, and the steps resolving it reads. */
+interface ResolvedValue {
+  readonly text: string;
+  readonly steps: number;
+}
+
 interface Facts {
   /** A small integer for the stream and the way it is read, which keys contain in their place. */
   readonly id: number;
@@ -584,7 +590,7 @@ class PaintScan {
   }
 
   /** The text of the value `read` takes in `scope`, and the steps of resolving it: one for each colour space and each byte of the colorant names and lookup data they hold, or one and the bytes of the intent name of a graphics state. */
-  private computeValue(scope: Scope, read: Read): { readonly text: string; readonly steps: number } {
+  private computeValue(scope: Scope, read: Read): ResolvedValue {
     if (read.kind === 'space' || read.kind === 'default-rgb') {
       const name = read.kind === 'space' ? read.name : pdfName('DeviceRGB').bytes;
       try {
