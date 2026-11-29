@@ -109,7 +109,11 @@ interface Movable {
   readonly text: string;
 }
 
+const within = (inner: ReadProperty | ReadDescription, outer: ReadDescription): boolean =>
+  outer.textSpan.start <= inner.textSpan.start && inner.textSpan.end <= outer.textSpan.end;
+
 // A kept property that holds the resolved value, occurs once, and has the form the new rdf:Description writes, such as a single x-default item of a language alternative, can be written there instead.
+// XMP Part 1 7.4 has every top-level rdf:Description name the same subject and recommends reading an empty rdf:about as that subject, so a property moves only from a description whose rdf:about is empty or names the subject the new one takes.
 const movableProperties = (packet: ReadPacket, values: ManagedValues, keys: ReadonlySet<MappedKey>): Array<Movable> =>
   MAPPED_ROWS.flatMap(row => {
     if (!keys.has(row.key)) {
@@ -117,7 +121,8 @@ const movableProperties = (packet: ReadPacket, values: ManagedValues, keys: Read
     }
     const occurrences = packet.properties.filter(property => property.namespace === row.namespace && property.localName === row.name);
     const [property] = occurrences;
-    if (property === undefined || occurrences.length !== 1) {
+    const about = packet.descriptions.find(description => property !== undefined && within(property, description))?.about;
+    if (property === undefined || occurrences.length !== 1 || (about !== '' && about !== packet.subject)) {
       return [];
     }
     const { value } = property;
@@ -236,9 +241,7 @@ export const splicePacket = (
     [...removed, ...movable.map(({ property }) => property)].toSorted((left, right) => left.textSpan.start - right.textSpan.start),
   );
   // A movable property is moved only when the description holding it goes, so that one in a description that stays is left as it is.
-  const moved = movable.filter(({ property }) =>
-    emptied.some(({ textSpan }) => textSpan.start <= property.textSpan.start && property.textSpan.end <= textSpan.end),
-  );
+  const moved = movable.filter(({ property }) => emptied.some(description => within(property, description)));
   let written = values;
   for (const { key: mappedKey, text: movedText } of moved) {
     written = withField(written, mappedKey, movedText) ?? written;
