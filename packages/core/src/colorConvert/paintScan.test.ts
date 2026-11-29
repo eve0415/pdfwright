@@ -1666,12 +1666,45 @@ const writerDecodes = (document: LoadedDocument): readonly [number, FormConversi
   }
 };
 
+const UNSHOWN_GLYPHS = 50;
+
+/** `pages` pages with resource dictionaries of their own that name font 5, a Type 3 font with empty Resources whose CharProcs hold UNSHOWN_GLYPHS glyphs that no text shows, and differ in a Properties entry. */
+const unshownGlyphsPdf = (pages: number): LoadedDocument =>
+  pdf(
+    Array.from({ length: pages }, (_, index) => ({ page: `/Resources<</Font<</F 5 0 R>>/Properties<</X${String(index)} 1>>>>`, content: '0 0 1 1 re f' })),
+    [
+      {
+        number: 5,
+        body: type3(Array.from({ length: UNSHOWN_GLYPHS }, (_, index) => `/g${String(index)} ${String(200 + index)} 0 R`).join(''), '/Resources<<>>'),
+      },
+      ...Array.from({ length: UNSHOWN_GLYPHS }, (_, index) => ({ number: 200 + index, body: streamBody('', `1000 0 d0 ${RED}`) })),
+    ],
+  );
+
+/** How often the plan scan of `document` goes through the entries of a dictionary that holds glyph g0, the CharProcs dictionary of font 5. */
+const charProcsWalks = (document: LoadedDocument): number => {
+  const walked = (): ReadonlyArray<PdfDictionaryEntries> => {
+    const entries = vi.spyOn(PdfDictionaryEntries.prototype, 'entries');
+    try {
+      scanPaint(document, PASS);
+      return [...entries.mock.contexts];
+    } finally {
+      entries.mockRestore();
+    }
+  };
+  return walked().filter(context => context.has(pdfName('g0').bytes)).length;
+};
+
 describe('repeated work of the carrier scan', () => {
   it('decodes a filtered form without Resources that pages give copies of their own once when it writes the copies', () => {
     expect([writerDecodes(hexCopiesPdf(2)), writerDecodes(hexCopiesPdf(6))]).toStrictEqual([
       [1, { forms: 4, clones: 2 }],
       [1, { forms: 8, clones: 6 }],
     ]);
+  });
+
+  it('goes through the glyphs of a Type 3 font that pages with resource dictionaries of their own name once for every page', () => {
+    expect([charProcsWalks(unshownGlyphsPdf(2)), charProcsWalks(unshownGlyphsPdf(8))]).toStrictEqual([1, 1]);
   });
 
   it('sorts the reaches of a glyph that text shows in 40 states as often as those of one shown in 20', () => {
