@@ -1,18 +1,24 @@
 import type { Bounds, WrittenNumbers } from '../geometry/bounds.ts';
-import type { Layer } from '../model/illustratorDocument.ts';
+import type { Coordinate, Layer } from '../model/illustratorDocument.ts';
 
 import { writtenArtBounds } from '../geometry/bounds.ts';
+import { writtenNumber } from '../geometry/writtenNumber.ts';
+import { coordinateNumber } from '../model/coordinateNumber.ts';
 
-import { formatNativeNumber } from './formatNativeNumber.ts';
-import { formatNativePoint } from './writePath.ts';
+import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { rasterMatrix } from './writeRaster.ts';
 
+// Below 10^14 a number keeps within the native 15-digit budget even where rounding carries into a new whole digit, so only the formatter refuses what it refuses.
+const MAX_ARITHMETIC = 1e14;
+
+// The number formatNativeNumber writes for a value, found without formatting a plain number away from a rounding midpoint.
+const stored = (value: Coordinate): number =>
+  typeof value === 'number' && Math.abs(value) < MAX_ARITHMETIC ? writtenNumber(value, nativeFractionDigits(value)) : Number(formatNativeNumber(value));
+
 const nativeNumbers = (yOffset: number): WrittenNumbers => ({
-  point: point => {
-    const [x, y] = formatNativePoint(point, yOffset);
-    return [Number(x), Number(y)];
-  },
-  width: width => Number(formatNativeNumber(width)),
+  // The y offset is added as formatNativePoint adds it.
+  point: ([x, y]) => [stored(x), stored(yOffset === 0 ? y : coordinateNumber(y) + yOffset)],
+  width: stored,
   raster: item => {
     const [scaleX, , , scaleY, tx, ty] = rasterMatrix(item, yOffset);
     const width = Number(scaleX) * item.width;

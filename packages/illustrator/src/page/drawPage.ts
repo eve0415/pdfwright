@@ -4,9 +4,10 @@ import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { ImageRegistry } from './imageRegistry.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfPage, PdfRect, Separation } from '@pdfwright/core';
 
-import { DEFAULT_FRACTION_DIGITS, UnsupportedFeatureError, add, cmyk, formatLength, formatNumber, negate, pt, rect } from '@pdfwright/core';
+import { DEFAULT_FRACTION_DIGITS, UnsupportedFeatureError, add, cmyk, formatLength, negate, pt, rect } from '@pdfwright/core';
 
 import { artBounds, roundOutward } from '../geometry/bounds.ts';
+import { writtenNumber } from '../geometry/writtenNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
@@ -27,7 +28,7 @@ const bleedSides = (artboard: Artboard) => {
 };
 
 const written = (value: Coordinate, fractionDigits: number): number =>
-  Number(typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
+  typeof value === 'number' ? writtenNumber(value, fractionDigits) : Number(formatLength(value, fractionDigits));
 
 // The content operators write every number with the document's fraction digits, so the ArtBox is taken from the numbers a renderer strokes and fills.
 const pageNumbers = (fractionDigits: number): WrittenNumbers => ({
