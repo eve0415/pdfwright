@@ -309,6 +309,29 @@ describe('native header bounds from stored numbers', () => {
       topLeft: ['%%BoundingBox: 10 -90 20 -90', '%%HiResBoundingBox: 10 -90 20 -90'],
     },
     {
+      // The width 1.00000000004 is stored as 1, so the miter tip at (60, 20) lies 0.5 / sin(atan(1 / 5)) = 2.54950975679… beyond it and those at (10, 10) and (10, 30) reach y = 9.39009804864… and 30.60990195135…, where the unrounded width would put the left edge and the tip at (60, 20) a stored unit further out.
+      case: 'a triangle whose miter joins follow its stored width',
+      model: board([
+        {
+          kind: 'path',
+          geometry: {
+            subpaths: [
+              {
+                start: [10, 10],
+                segments: [
+                  { kind: 'line', to: [60, 20] },
+                  { kind: 'line', to: [10, 30] },
+                ],
+              },
+            ],
+          },
+          stroke: { paint: black, width: 1.00000000004 },
+        },
+      ]),
+      bottomLeft: ['%%BoundingBox: 9 9 63 31', '%%HiResBoundingBox: 9.5 9.3900980486 62.5495097568 30.6099019514'],
+      topLeft: ['%%BoundingBox: 9 -91 63 -69', '%%HiResBoundingBox: 9.5 -90.6099019514 62.5495097568 -69.3900980486'],
+    },
+    {
       // The stored width 3.0000000001 reaches 1.50000000005 either side of the line, half a stored unit beyond the whole numbers 40 and 43, so both boxes take the edge beyond it.
       case: 'a stroke that ends half a stored unit beyond a whole number',
       model: board([
