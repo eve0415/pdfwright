@@ -1391,27 +1391,42 @@ const colorantPdf = (length: number): LoadedDocument =>
     [{ number: 5, body: ALL_CODES_FONT }, ALL_CODES_GLYPH, { number: 8, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, showAllCodes(8)) }],
   );
 
-/** A page that paints forms 100 to 99 + `forms`, which each run `content` with Resources 9, holding `category`; `names` entries named `prefix` and 0 up to `names` - 1 in it name object 30. */
-const sharedResourcesPdf = (shape: { forms: number; names: number; category: string; prefix: string; content: string }): LoadedDocument =>
-  pdf(
+/** A page that paints forms 100 to 99 + `forms`, or fills with coloured tiling patterns of those numbers, which each run `content` with Resources 9, holding `category`; `names` entries named `prefix` and 0 up to `names` - 1 in it name object 30. */
+const sharedResourcesPdf = (shape: {
+  carrier?: 'form' | 'pattern';
+  forms: number;
+  names: number;
+  category: string;
+  prefix: string;
+  content: string;
+}): LoadedDocument => {
+  const patterns = shape.carrier === 'pattern';
+  const numbers = Array.from({ length: shape.forms }, (_, index) => index);
+  return pdf(
     [
       {
-        page: `/Resources<</XObject<<${Array.from({ length: shape.forms }, (_, index) => `/F${String(index)} ${String(100 + index)} 0 R`).join('')}>>>>`,
-        content: Array.from({ length: shape.forms }, (_, index) => `/F${String(index)} Do`).join(' '),
+        page: `/Resources<</${patterns ? 'Pattern' : 'XObject'}<<${numbers.map(index => `/F${String(index)} ${String(100 + index)} 0 R`).join('')}>>>>`,
+        content: numbers.map(index => (patterns ? `/Pattern cs /F${String(index)} scn 0 0 1 1 re f` : `/F${String(index)} Do`)).join(' '),
       },
     ],
     [
       { number: 9, body: `<</${shape.category}<<${Array.from({ length: shape.names }, (_, index) => `/${shape.prefix}${String(index)} 30 0 R`).join('')}>>>>` },
       { number: 30, body: '<</Type/ExtGState>>' },
-      ...Array.from({ length: shape.forms }, (_, index) => ({ number: 100 + index, body: streamBody(`${FORM}/Resources 9 0 R`, shape.content) })),
+      ...numbers.map(index => ({ number: 100 + index, body: streamBody(`${patterns ? PATTERN : FORM}/Resources 9 0 R`, shape.content) })),
     ],
   );
+};
 
-/** The `PdfDictionaryEntries.has` calls that planning the paint of `document` makes. */
-const hasCalls = (document: LoadedDocument): number => {
+/** The `PdfDictionaryEntries.has` calls that `run` makes for `document`. */
+const hasCalls = (
+  document: LoadedDocument,
+  run: (document: LoadedDocument) => void = (scanned): void => {
+    scanPaint(scanned, PASS);
+  },
+): number => {
   const has = vi.spyOn(PdfDictionaryEntries.prototype, 'has');
   try {
-    scanPaint(document, PASS);
+    run(document);
     return has.mock.calls.length;
   } finally {
     has.mockRestore();
@@ -1497,6 +1512,17 @@ describe('repeated work of the carrier scan', () => {
   ])('searches the $search of a direct category in a resource dictionary that forms share once, not once for each form', shape => {
     // Each further form costs the same whatever the number of names the search passes over.
     const calls = (forms: number, names: number): number => hasCalls(sharedResourcesPdf({ ...shape, forms, names }));
+    expect(calls(20, 400) - calls(10, 400)).toBe(calls(20, 200) - calls(10, 200));
+  });
+
+  it.each([
+    { search: 'free overprint state names', category: 'ExtGState', prefix: 'PWOPM', content: RED },
+    { search: 'free inline image names', category: 'XObject', prefix: 'PWIM', content: `${RED} ${INLINE_RGB}` },
+  ])('searches the $search of a direct category in a resource dictionary that patterns share once when it converts them', shape => {
+    const calls = (forms: number, names: number): number =>
+      hasCalls(sharedResourcesPdf({ ...shape, carrier: 'pattern', forms, names }), (document): void => {
+        convertOtherCarriers(document, PASS);
+      });
     expect(calls(20, 400) - calls(10, 400)).toBe(calls(20, 200) - calls(10, 200));
   });
 
