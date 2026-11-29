@@ -835,6 +835,89 @@ const strokedGlyphThenShading =
       ],
     );
 
+/** Pages with resource dictionary 40 or 41 that run `content`, in which form 10 shows d1 glyph 6 of font 5, which has no Resources and paints Im, an image mask in 40 and an image in 41; both name tiling pattern 13 as T, shading pattern 12 of shading 7 as S, and shading 7 as Sh. */
+const stencilPagesPdf = (pages: ReadonlyArray<{ readonly resources: 40 | 41; readonly content: string }>) => (): LoadedDocument =>
+  pdf(
+    pages.map(({ resources, content }) => ({ page: `/Resources ${String(resources)} 0 R`, content })),
+    [
+      ...[
+        { number: 40, image: 31 },
+        { number: 41, image: 32 },
+      ].map(({ number, image }) => ({
+        number,
+        body: `<</XObject<</Fm 10 0 R/Im ${String(image)} 0 R>>/Pattern<</T 13 0 R/S 12 0 R>>/Shading<</Sh 7 0 R>>/Font<</F 5 0 R>>>>`,
+      })),
+      { number: 10, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
+      { number: 5, body: type3('/A 6 0 R') },
+      { number: 6, body: streamBody('', '1000 0 0 0 1000 1000 d1 /Im Do') },
+      { number: 7, body: SHADING },
+      { number: 31, body: MASK_IMAGE },
+      { number: 32, body: grayPixel(1) },
+      { number: 13, body: streamBody(`${PATTERN}/Resources<<>>`, '0 0 1 1 re f') },
+      { number: 12, body: '<</PatternType 2/Shading 7 0 R>>' },
+    ],
+  );
+
+/** A page that strokes with shading pattern 9 of shading 7 while it shows d1 glyph 6 of font 5, which paints form 10 of the font's Resources, and then paints the shading with sh after an ri operator; form 10 paints Inner, which its own Resources name or, when `own` is false, the page's, as form 11, which runs `inner` with Resources `resources`. */
+const nestedStencilPdf =
+  (own: boolean, inner: string, resources = '') =>
+  (): LoadedDocument =>
+    pdf(
+      [
+        {
+          page: `/Resources<</Pattern<</SP 9 0 R>>/Shading<</Sh 7 0 R>>/Font<</F 5 0 R>>${own ? '' : '/XObject<</Inner 11 0 R>>'}>>`,
+          content: '/Pattern CS /SP SCN BT /F 12 Tf (A) Tj ET /Perceptual ri /Sh sh',
+        },
+      ],
+      [
+        { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Outer 10 0 R>>>>') },
+        { number: 6, body: streamBody('', '1000 0 0 0 1000 1000 d1 /Outer Do') },
+        { number: 7, body: SHADING },
+        { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
+        { number: 10, body: streamBody(`${FORM}${own ? '/Resources<</XObject<</Inner 11 0 R>>>>' : ''}`, '/Inner Do') },
+        { number: 11, body: streamBody(`${FORM}/Resources<<${resources}>>`, inner) },
+      ],
+    );
+
+/** Pages with resource dictionary 40 or 41 that run `content`, in which form 14 shows d1 glyph 6 of font 5, whose Resources name form 10, without Resources, as Outer; form 10 runs `outer`, which paints Inner, which 40 names as form 11, which strokes, and 41 as form 13, which fills; both name tiling pattern 12 as T, shading pattern 9 of shading 7 as S and shading 7 as Sh. */
+const nestedStencilPagesPdf =
+  (pages: ReadonlyArray<{ readonly resources: 40 | 41; readonly content: string }>, outer = '/Inner Do') =>
+  (): LoadedDocument =>
+    pdf(
+      pages.map(({ resources, content }) => ({ page: `/Resources ${String(resources)} 0 R`, content })),
+      [
+        ...[
+          { number: 40, inner: 11 },
+          { number: 41, inner: 13 },
+        ].map(({ number, inner }) => ({
+          number,
+          body: `<</XObject<</Fm 14 0 R/Inner ${String(inner)} 0 R>>/Pattern<</T 12 0 R/S 9 0 R>>/Shading<</Sh 7 0 R>>>>`,
+        })),
+        { number: 14, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
+        { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Outer 10 0 R>>>>') },
+        { number: 6, body: streamBody('', '1000 0 0 0 1000 1000 d1 /Outer Do') },
+        { number: 7, body: SHADING },
+        { number: 9, body: '<</PatternType 2/Shading 7 0 R>>' },
+        { number: 10, body: streamBody(FORM, outer) },
+        { number: 11, body: streamBody(`${FORM}/Resources<<>>`, '0 0 m 1 1 l S') },
+        { number: 13, body: streamBody(`${FORM}/Resources<<>>`, '0 0 1 1 re f') },
+        { number: 12, body: streamBody(`${PATTERN}/Resources<<>>`, '0 0 1 1 re f') },
+      ],
+    );
+
+/** The steps of repeated work that the plan scan of two pages of `nestedStencilPagesPdf` that paint form 14 charges, with form 10 running `outer`. */
+const nestedStencilSteps = (outer: string): number =>
+  scanPaint(
+    nestedStencilPagesPdf(
+      [
+        { resources: 40, content: '/Fm Do' },
+        { resources: 41, content: '/Fm Do' },
+      ],
+      outer,
+    )(),
+    PASS,
+  ).budget.used;
+
 describe('shading patterns', () => {
   // ISO 32000-1:2008, 11.6.7: a pattern's parameters "shall be initialized to their values at the beginning of the content stream ... in which the pattern shall be defined as a resource", augmented by its ExtGState (Table 76).
   it('samples a shading pattern defined in a form with the intent the form starts with', () => {
@@ -973,6 +1056,79 @@ describe('shading patterns', () => {
 
   it('refuses a shading that sh paints with one intent when content strokes with a shading pattern of it under another and shows a d1 glyph that strokes a path', () => {
     const run = attempt(strokedGlyphThenShading('0 0 1 1 re S', ''));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
+  // ISO 32000-1:2008, Table 112: a glyph of a font without Resources looks its names up in the resources of the page, so a form that shows it on two pages can paint an image mask on one and an image on the other.
+  it.each([
+    { glyph: 'the form shows first', shown: [] },
+    { glyph: 'an earlier page shows before the form', shown: [{ resources: 40, content: 'BT /F 12 Tf (A) Tj ET' }] },
+  ] as const)(
+    'samples a shading by its sh intent on a page where a shared form fills with a shading pattern of it and shows a d1 glyph that $glyph, which paints an image there and an image mask on an earlier page',
+    ({ shown }) => {
+      const build = stencilPagesPdf([
+        ...shown,
+        { resources: 40, content: '/Pattern cs /T scn /Fm Do' },
+        { resources: 41, content: '/Pattern cs /S scn /Fm Do /Perceptual ri /Sh sh' },
+      ]);
+      const outcome = byIntent(build, shadingSample, 'perceptual', 'relativeColorimetric');
+      expect(outcome.document).toStrictEqual(outcome.intent);
+      expect(outcome.document).not.toStrictEqual(outcome.other);
+    },
+  );
+
+  it('refuses a shading that sh paints with one intent on a page where a shared form fills with a shading pattern of it under another and shows a d1 glyph that paints an image mask there and an image on an earlier page', () => {
+    const run = attempt(
+      stencilPagesPdf([
+        { resources: 41, content: '/Pattern cs /S scn /Fm Do' },
+        { resources: 40, content: '/Pattern cs /S scn /Fm Do /Perceptual ri /Sh sh' },
+      ]),
+    );
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
+  // ISO 32000-1:2008, Table 113 and 7.8.3: a form that a d1 glyph paints paints as its own operators do and the forms it paints through its own Resources or, without them, the page's resources.
+  it.each([
+    { form: 'its own Resources', own: true },
+    { form: 'the page resources', own: false },
+  ])(
+    'samples a shading by its sh intent when content strokes with a shading pattern of it and shows a d1 glyph that paints a form whose form, named in $form, only fills, and refuses one that strokes',
+    ({ own }) => {
+      const outcome = byIntent(nestedStencilPdf(own, '0 0 1 1 re f'), shadingSample, 'perceptual', 'relativeColorimetric');
+      expect(outcome.document).toStrictEqual(outcome.intent);
+      expect(outcome.document).not.toStrictEqual(outcome.other);
+      const run = attempt(nestedStencilPdf(own, '0 0 m 1 1 l S'));
+      expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+      expect(run.unchanged()).toBe(true);
+    },
+  );
+
+  it('counts a form that a d1 glyph paints through a cycle of forms as painting with both colours', () => {
+    const run = attempt(nestedStencilPdf(true, '0 0 1 1 re f /Back Do', '/XObject<</Back 10 0 R>>'));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
+  it('samples a shading by its sh intent on a page where a shared form strokes with a shading pattern of it and shows a d1 glyph whose form paints a form of the page that fills, and refuses it where that form strokes', () => {
+    const outcome = byIntent(
+      nestedStencilPagesPdf([
+        { resources: 40, content: '/Pattern CS /T SCN /Fm Do' },
+        { resources: 41, content: '/Pattern CS /S SCN /Fm Do /Perceptual ri /Sh sh' },
+      ]),
+      shadingSample,
+      'perceptual',
+      'relativeColorimetric',
+    );
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+    const run = attempt(
+      nestedStencilPagesPdf([
+        { resources: 41, content: '/Pattern CS /S SCN /Fm Do' },
+        { resources: 40, content: '/Pattern CS /S SCN /Fm Do /Perceptual ri /Sh sh' },
+      ]),
+    );
     expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
     expect(run.unchanged()).toBe(true);
   });
@@ -1502,6 +1658,23 @@ const appearanceFormPdf = (): LoadedDocument =>
     ],
   );
 
+/** A page whose annotation 10 has form 7 as its appearance, which runs `content` and, when `glyph`, then shows after an ri operator a d0 glyph of font 5 that paints form 7 as Fm of the font's Resources. */
+const appearanceFormGlyphPdf = (content: string, glyph: boolean) => (): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: '/Resources<</XObject<</Fm 7 0 R>>/Font<</T 5 0 R>>>>/Annots[10 0 R]',
+        content: `${content}${glyph ? ' q /Perceptual ri BT /T 12 Tf (A) Tj ET Q' : ''}`,
+      },
+    ],
+    [
+      { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Fm 7 0 R>>>>') },
+      { number: 6, body: streamBody('', '1000 0 d0 /Fm Do') },
+      { number: 7, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+      { number: 10, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 7 0 R>>>>' },
+    ],
+  );
+
 /** Two pages whose XObject categories name forms 9 and `second` as Fm, and which paint them through `paint`: a glyph of font 5, without Resources, that the page shows; glyph 6 that fonts 5 and 7 share, whose Resources name forms 9 and `second`; or appearance 14, without Resources, that annotations on both pages name. Forms 9 and 11 run `content`. */
 const sharedSitePdf = (paint: 'page glyph' | 'font glyph' | 'appearance', second: number, content: string) => (): LoadedDocument => {
   const forms = [9, 11].map(number => ({ number, body: streamBody(`${FORM}/Resources<<>>`, `%mark\n${content}`) }));
@@ -1653,6 +1826,20 @@ describe('streams painted in more than one way', () => {
       converted(appearanceFormPdf, 'relativeColorimetric', copy => objectText(copy, 7)),
       converted(appearanceFormPdf, 'perceptual', copy => objectText(copy, 7)),
     ]);
+  });
+
+  it('refuses a form that is an appearance and that a glyph paints under another intent, also when the page paints it in the state the appearance starts in', () => {
+    for (const content of ['', '/Fm Do']) {
+      const run = attempt(appearanceFormGlyphPdf(content, true));
+      expect(run.convert).toThrow(expect.objectContaining(SHARED));
+      expect(run.unchanged()).toBe(true);
+    }
+    const document = appearanceFormGlyphPdf('/Fm Do', false)();
+    expect([convertToCmyk(document, FULL).forms, objectText(document, 7)]).toStrictEqual([
+      { forms: 1, clones: 0 },
+      converted(appearanceFormGlyphPdf('/Fm Do', false), 'relativeColorimetric', copy => objectText(copy, 7)),
+    ]);
+    expect(objectText(document, 7)).not.toBe(converted(appearanceFormGlyphPdf('/Fm Do', false), 'perceptual', copy => objectText(copy, 7)));
   });
 });
 
@@ -2821,6 +3008,11 @@ describe('repeated work of the carrier scan', () => {
   it('visits the sites of a form whose glyphs take the page resources once for pages that share one resource dictionary', () => {
     // The first page reaches the glyph again from each text operator after the first, and each further page only reaches the form again, one step and its one read.
     expect(scanPaint(allCodesPagesPdf(4, 8), PASS).budget.used).toBe(7 + 3 * (1 + 1));
+  });
+
+  it('charges looking up again for another page each name of a form without Resources that a d1 glyph paints', () => {
+    // The second page looks up again the glyph's one name and every name of form 10; only the latter grows with the three added names.
+    expect(nestedStencilSteps('/Inner Do /M1 Do /M2 Do /M3 Do') - nestedStencilSteps('/Inner Do')).toBe(3);
   });
 
   it('charges each further reach of a known glyph one step whatever the length of the colorant name of the space its text fills with', () => {
