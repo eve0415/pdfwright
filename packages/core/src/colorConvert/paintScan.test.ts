@@ -28,7 +28,7 @@ import { convertImages } from './convertImages.ts';
 import { convertOtherCarriers } from './convertOtherCarriers.ts';
 import { convertShadings } from './convertShadings.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
-import { scanPaint } from './paintScan.ts';
+import { scanPaint, WorkBudget } from './paintScan.ts';
 
 const FULL = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } } as const;
 const PASS = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) } as const;
@@ -2338,6 +2338,116 @@ const cascadeImagePdf = (options: LoadOptions): LoadedDocument =>
     ],
     options,
   );
+
+/** `inner` inside `levels` nested arrays. */
+const nested = (levels: number, inner: string): string => `${'['.repeat(levels)}${inner}${']'.repeat(levels)}`;
+
+/** `count` objects from `first` on, each `levels` arrays deep around a reference to the next, and the last around 0. */
+const chain = (first: number, count: number, levels: number): ReadonlyArray<TestObject> =>
+  Array.from({ length: count }, (_, index) => ({
+    number: first + index,
+    body: nested(levels, index === count - 1 ? '0' : `${String(first + index + 1)} 0 R`),
+  }));
+
+/** Two pages with resource dictionaries of their own whose graphics state GS, which sets overprint mode 1, holds `value(page)` under a key that conversion does not read, and that paint pattern 9, which has no Resources and sets GS before painting red. */
+const deepStatePdf = (value: (page: number) => string, objects: ReadonlyArray<TestObject>) => (): LoadedDocument =>
+  pdf(
+    [0, 1].map(page => ({
+      page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS <</Type/ExtGState/OP true/op true/OPM 1/X ${value(page)}>>>>>>`,
+      content: '/Pattern cs /P scn 0 0 10 10 re f',
+    })),
+    [{ number: 9, body: streamBody(PATTERN, `/GS gs ${RED}`) }, ...objects],
+  );
+
+/** The steps the plan scan of a document from `build` charges. */
+const planSteps = (build: () => LoadedDocument): number => {
+  const budget = new WorkBudget(Number.MAX_SAFE_INTEGER);
+  scanPaint(build(), PASS, budget);
+  return budget.used;
+};
+
+// Each page holds its own objects, so the two graphics states are equal only by content; the values are walked without the call stack, and each value held, here an array item or the reference an object names, costs a step the first time it is walked.
+const DEEP_VALUES = [
+  { nesting: 'direct nesting 250 arrays deep', value: (): string => nested(250, '0'), objects: [], steps: 250 },
+  {
+    nesting: 'a chain of 300 references',
+    value: (page: number): string => `${String(1000 * (page + 1))} 0 R`,
+    objects: [...chain(1000, 300, 1), ...chain(2000, 300, 1)],
+    steps: 300,
+  },
+  {
+    nesting: 'a chain of 20 references each 250 arrays deep',
+    value: (page: number): string => `${String(1000 * (page + 1))} 0 R`,
+    objects: [...chain(1000, 20, 250), ...chain(2000, 20, 250)],
+    steps: 20 * 250,
+  },
+];
+
+describe('values that content without Resources of its own looks up in resource dictionaries of their own', () => {
+  it.each(DEEP_VALUES)('writes one set of Resources for a pattern on pages whose graphics states are equal values holding $nesting', ({ value, objects }) => {
+    const document = deepStatePdf(value, objects)();
+    convertToCmyk(document, FULL);
+    expect([objectText(document, 9), resolvedValue(document, at(document, 9, ['Resources', 'ExtGState', 'GS']))]).toStrictEqual([
+      '/GS gs 0 0.9477 0.96311 0.00032 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs',
+      resolvedValue(document, at(document, 20, ['Resources', 'ExtGState', 'GS'])),
+    ]);
+  });
+
+  it.each(DEEP_VALUES)('charges walking $nesting once for each page, at the limit and one step past it', ({ value, objects, steps }) => {
+    const deep = deepStatePdf(value, objects);
+    const used = planSteps(deep);
+    expect(used - planSteps(deepStatePdf(() => '0', objects))).toBe(2 * steps);
+    expect(() => scanPaint(deep(), PASS, new WorkBudget(used))).not.toThrow();
+    expect(() => scanPaint(deep(), PASS, new WorkBudget(used - 1))).toThrow(REPEATED);
+  });
+
+  it('converts a pattern on pages whose graphics states hold a chain of 20 references each 250 arrays deep under a key conversion does not read', () => {
+    const document = pdf(
+      [1, 2].map(width => ({
+        page: `/Resources<</Pattern<</P 9 0 R>>/ExtGState<</GS <</Type/ExtGState/LW ${String(width)}/X 100 0 R>>>>>>`,
+        content: '/Pattern cs /P scn 0 0 10 10 re f',
+      })),
+      [{ number: 9, body: streamBody(PATTERN, `/GS gs ${RED}`) }, ...chain(100, 20, 250)],
+    );
+    convertToCmyk(document, FULL);
+    expect(objectText(document, 9)).toBe('/GS gs 0 0.9477 0.96311 0.00032 k 0 0 1 1 re f');
+  });
+
+  it('converts an appearance without Resources that annotations on two pages show in a CalRGB space holding a chain of 12 references each 250 arrays deep', () => {
+    const document = pdf(
+      [0, 1].map(() => ({
+        page: '/Resources<</ColorSpace<</CS1 [/CalRGB<</WhitePoint[0.9505 1 1.089]/X 100 0 R>>]>>>>/Annots[50 0 R]',
+        content: '0 0 1 1 re f',
+      })),
+      [
+        { number: 50, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 51 0 R>>>>' },
+        { number: 51, body: streamBody(FORM, '/CS1 cs 1 0 0 sc 0 0 1 1 re f') },
+        ...chain(100, 12, 250),
+      ],
+    );
+    convertToCmyk(document, FULL);
+    expect(objectText(document, 51)).toBe('/DeviceCMYK cs 0 1 0.20635 0 sc 0 0 1 1 re f');
+  });
+
+  // ISO 32000-1:2008, 7.3.7: a dictionary is an associative table, so the order its entries are written in means nothing.
+  it('writes one set of Resources for an appearance without Resources on pages whose equal graphics states list their entries in different orders', () => {
+    const document = pdf(
+      ['<</Type/ExtGState/OP true/op true/OPM 1>>', '<</OPM 1/op true/OP true/Type/ExtGState>>'].map(state => ({
+        page: `/Resources<</ExtGState<</GS ${state}>>>>/Annots[50 0 R]`,
+        content: '0 0 1 1 re f',
+      })),
+      [
+        { number: 50, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 51 0 R>>>>' },
+        { number: 51, body: streamBody(FORM, `/GS gs ${RED}`) },
+      ],
+    );
+    convertToCmyk(document, FULL);
+    expect([objectText(document, 51), resolvedValue(document, at(document, 51, ['Resources', 'ExtGState', 'GS']))]).toStrictEqual([
+      '/GS gs 0 0.9477 0.96311 0.00032 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs',
+      resolvedValue(document, at(document, 20, ['Resources', 'ExtGState', 'GS'])),
+    ]);
+  });
+});
 
 describe('the limit on repeated work of the carrier scan', () => {
   it('draws the form plan and the scan for shading intents from one limit', () => {
