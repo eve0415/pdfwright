@@ -719,6 +719,8 @@ class PaintScan {
   private readonly directValues = { content: new WeakMap<object, number>(), identity: new WeakMap<object, number>() };
   /** Stream data by digest and length, each with the small integer that equal data shares. */
   private readonly data = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
+  /** The small integer of each stream's data that `dataId` found, by the data. */
+  private readonly dataIds = new WeakMap<Uint8Array, number>();
   /** The reads whose value has been resolved in some resource dictionary. */
   private readonly resolvedSlots = new Set<number>();
   /** The XObject lookups whose image has taken its colour space in some resource dictionary. */
@@ -1074,17 +1076,22 @@ class PaintScan {
     return value.kind === 'string' ? `(${hex(value.bytes)}` : `?${hex(value.bytes)}`;
   }
 
+  /** The small integer that equal stream data shares, found once for the data of each stream, which the scan reads once as an object of its own however many values name it (ISO 32000-1:2008, 7.3.8.1). */
   private dataId(bytes: Uint8Array): number {
+    const known = this.dataIds.get(bytes);
+    if (known !== undefined) {
+      return known;
+    }
     const key = `${hex(md5(bytes))}|${String(bytes.length)}`;
     const group = this.data.get(key) ?? [];
     // Equal digests group data, and the bytes decide, so that a collision cannot make different data equal.
-    const found = group.find(item => sameBytes(item.bytes, bytes));
-    if (found !== undefined) {
-      return found.id;
+    let id = group.find(item => sameBytes(item.bytes, bytes))?.id;
+    if (id === undefined) {
+      id = this.outputCount++;
+      group.push({ bytes, id });
+      this.data.set(key, group);
     }
-    const id = this.outputCount++;
-    group.push({ bytes, id });
-    this.data.set(key, group);
+    this.dataIds.set(bytes, id);
     return id;
   }
 
