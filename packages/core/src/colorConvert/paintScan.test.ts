@@ -1316,8 +1316,8 @@ describe('the limit on repeated work of the carrier scan', () => {
   });
 
   it('charges each page after the first a form without Resources whose colour space it defines differently its reads and its encoded and decoded length', () => {
-    // Reaching the form again costs one step and its two reads, CS1 and the first free overprint state names, and its unfiltered content is its encoded and decoded length.
-    const runs = limitRuns(options => formPagesPdf(index => String(1 + index / 10), options), (PAGES - 1) * (1 + 2 + 2 * PADDED_FORM.length));
+    // Reaching the form again costs one step and its two reads, CS1 and the first free overprint state names, resolving each in the page's resources costs one step, as CS1 is a CalRGB space, and its unfiltered content is its encoded and decoded length.
+    const runs = limitRuns(options => formPagesPdf(index => String(1 + index / 10), options), (PAGES - 1) * (1 + 2 + (1 + 1) + 2 * PADDED_FORM.length));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
@@ -1376,18 +1376,18 @@ describe('the limit on repeated work of the carrier scan', () => {
   });
 
   it('charges keying every reach again when copying one form without Resources makes the form that paints it take copies too', () => {
-    // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7) and resolves form 8's Do again (one step and the name Fm2); form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes, which for form 8 names form 7's copy by a generated name, as form 8 looks Fm2 up in the page's resources.
+    // The second page reaches each form again (one step and one name for form 8, one step and three names for form 7), resolves the three distinct names they read, the free overprint state names, GS1 and DefaultRGB, in its own resources (one step each) and resolves form 8's Do again (one step and the name Fm2); form 7 takes a copy for each page because it adds overprint states, so form 8 does too, which a further pass over the six reaches finds; each second copy costs the content it converts and writes, which for form 8 names form 7's copy by a generated name, as form 8 looks Fm2 up in the page's resources.
     const written = '/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs';
-    const runs = limitRuns(cascadePdf, 1 + 1 + (1 + 3) + 1 + 3 + 6 + CASCADE_OUTER.length + '/PWFORM0 Do'.length + CASCADE_INNER.length + written.length);
+    const runs = limitRuns(cascadePdf, 1 + 1 + (1 + 3) + 1 + 3 + 3 + 6 + CASCADE_OUTER.length + '/PWFORM0 Do'.length + CASCADE_INNER.length + written.length);
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
   });
 
   it('charges every copy of a form without Resources after the first that one interpretation writes its decoded and written length', () => {
-    // Each page after the first costs reaching the form again, one step and its three reads (GS1, DefaultRGB and the free overprint state names); each copy after the first costs the content it converts and the content it writes, which brackets the fill with the two generated states.
+    // Each page after the first costs reaching the form again, one step and its three reads (GS1, DefaultRGB and the free overprint state names), and resolving each of the three in its own resources, one step each; each copy after the first costs the content it converts and the content it writes, which brackets the fill with the two generated states.
     const written = `/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs %${'x'.repeat(2000)}`.length;
-    const runs = limitRuns(overprintPagesPdf, (OVERPRINT_PAGES - 1) * (1 + 3 + OVERPRINT_FORM.length + written));
+    const runs = limitRuns(overprintPagesPdf, (OVERPRINT_PAGES - 1) * (1 + 3 + 3 + OVERPRINT_FORM.length + written));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);

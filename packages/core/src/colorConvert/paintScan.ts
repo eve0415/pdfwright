@@ -407,6 +407,20 @@ const readsOf = (bytes: Uint8Array, config: { mode: Mode; kind: StreamKind; maxN
   return [...reads.values()];
 };
 
+/** One step for each colour space that `space` holds and one for each byte of its colorant names and lookup data, which is what resolving it and keying it read. */
+const spaceSteps = (space: SourceSpace): number => {
+  if (space.kind === 'separation' || space.kind === 'deviceN') {
+    return 1 + space.names.reduce((bytes, name) => bytes + name.length, 0) + spaceSteps(space.alternate);
+  }
+  if (space.kind === 'indexed') {
+    return 1 + space.lookup.length + spaceSteps(space.base);
+  }
+  if (space.kind === 'pattern') {
+    return 1 + (space.underlying === undefined ? 0 : spaceSteps(space.underlying));
+  }
+  return 1;
+};
+
 const TEXT_FILL = new Set([0, 2, 4, 6]);
 const TEXT_STROKE = new Set([1, 2, 5, 6]);
 
@@ -468,6 +482,8 @@ class PaintScan {
   private readonly reachKeys = new Map<string, Reach>();
   /** The value each read takes in each category, as the small integer of its text. */
   private readonly values = new Map<string, number>();
+  /** The reads whose value has been resolved in some resource dictionary. */
+  private readonly resolvedSlots = new Set<number>();
   /** The small integer of each text that keys contain, so that a key holds an integer in place of a resolved value, a colour space or an identity however long their text is. */
   private readonly ids = new Map<string, number>();
   private readonly spaceIds = new WeakMap<SourceSpace, number>();
@@ -556,12 +572,19 @@ class PaintScan {
     if (known !== undefined) {
       return known;
     }
-    const value = this.intern(`value ${this.computeValue(scope, read)}`);
+    const { text, steps } = this.computeValue(scope, read);
+    // A name resolved again in another resource dictionary can reach objects that dictionaries share, so it costs what resolving them reads.
+    if (this.resolvedSlots.has(read.slot)) {
+      this.budget.charge(steps);
+    }
+    this.resolvedSlots.add(read.slot);
+    const value = this.intern(`value ${text}`);
     this.values.set(key, value);
     return value;
   }
 
-  private computeValue(scope: Scope, read: Read): string {
+  /** The text of the value `read` takes in `scope`, and the steps of resolving it: one for each colour space and each byte of the colorant names and lookup data they hold, or one and the bytes of the intent name of a graphics state. */
+  private computeValue(scope: Scope, read: Read): { readonly text: string; readonly steps: number } {
     if (read.kind === 'space' || read.kind === 'default-rgb') {
       const name = read.kind === 'space' ? read.name : pdfName('DeviceRGB').bytes;
       try {
@@ -576,11 +599,11 @@ class PaintScan {
             lookUp: value => this.lookUp(value),
           },
         );
-        return spaceKey(space, this.cache);
+        return { text: spaceKey(space, this.cache), steps: spaceSteps(space) };
       } catch (error) {
         // Converting the content raises the same error when it reaches this name, so the error tells the scopes that raise it apart.
         if (error instanceof Error) {
-          return `!${error.name} ${error.message}`;
+          return { text: `!${error.name} ${error.message}`, steps: 1 };
         }
         throw error;
       }
@@ -588,11 +611,13 @@ class PaintScan {
     if (read.kind === 'state') {
       const state = this.dictionary(this.dictionary(scope.entries.get(EXT_G_STATE))?.get(read.name));
       if (state === undefined) {
-        return '-';
+        return { text: '-', steps: 1 };
       }
+      let steps = 1;
       const part = (key: string): string => {
         const found = this.lookUp(state.get(pdfName(key).bytes));
         if (found?.kind === 'name') {
+          steps += found.bytes.length;
           return `/${hex(found.bytes)}`;
         }
         return found?.kind === 'boolean' || found?.kind === 'integer' ? String(found.value) : '-';
@@ -601,16 +626,18 @@ class PaintScan {
       const font = this.lookUp(state.get(FONT));
       const [selected] = font?.kind === 'array' ? font.items : [];
       const fontPart = selected?.kind === 'reference' ? referenceKey(selected) : '-';
-      return [...(this.mode === 'intents' ? ['RI'] : ['RI', 'op', 'OP', 'OPM']).map(key => part(key)), fontPart].join(',');
+      const text = [...(this.mode === 'intents' ? ['RI'] : ['RI', 'op', 'OP', 'OPM']).map(key => part(key)), fontPart].join(',');
+      return { text, steps };
     }
     if (read.kind === 'overprint-names') {
-      return chooseOverprintNames(this.document, scope.entries).off;
+      return { text: chooseOverprintNames(this.document, scope.entries).off, steps: 1 };
     }
     const images = this.dictionary(scope.entries.get(XOBJECT));
-    return [...(images?.entries() ?? [])]
+    const text = [...(images?.entries() ?? [])]
       .flatMap(([key]) => (latin1(key).startsWith('PWIM') ? [latin1(key)] : []))
       .toSorted()
       .join(',');
+    return { text, steps: 1 };
   }
 
   /** What reading `invocation`'s stream once tells: its lengths, first operator and reads; undefined for a glyph procedure that does not start with d0 (ISO 32000-1:2008, Table 113), which the scan does not follow. */
