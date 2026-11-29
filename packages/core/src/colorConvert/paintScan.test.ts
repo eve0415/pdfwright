@@ -1673,8 +1673,8 @@ const filterCalls = (document: LoadedDocument): number => {
   }
 };
 
-/** `pages` pages with resource dictionaries of their own that paint form 8 after Perceptual and form 9 after RelativeColorimetric; form 9 has no Resources, is encoded as ASCIIHex digits, selects GS, a state each page holds in an object of its own with another line width, and paints form 8. */
-const hexCopiesPdf = (pages: number): LoadedDocument =>
+/** `pages` pages with resource dictionaries of their own that paint form 8 after Perceptual and form 9 after RelativeColorimetric; form 9 has no Resources, is encoded as ASCIIHex digits, ends with `padding`, selects GS, a state each page holds in an object of its own with another line width, and paints form 8. */
+const hexCopiesPdf = (pages: number, options: LoadOptions = {}, padding = ''): LoadedDocument =>
   pdf(
     Array.from({ length: pages }, (_, index) => ({
       page: `/Resources<</XObject<</G 8 0 R/Fm 9 0 R>>/ExtGState<</GS ${String(200 + index)} 0 R>>>>`,
@@ -1686,11 +1686,12 @@ const hexCopiesPdf = (pages: number): LoadedDocument =>
         number: 9,
         body: streamBody(
           `${FORM}/Filter/ASCIIHexDecode`,
-          `${Array.from('/GS gs /G Do', character => (character.codePointAt(0) ?? 0).toString(16).padStart(2, '0')).join('')}>`,
+          `${Array.from(`/GS gs /G Do${padding}`, character => (character.codePointAt(0) ?? 0).toString(16).padStart(2, '0')).join('')}>`,
         ),
       },
       ...Array.from({ length: pages }, (_, index) => ({ number: 200 + index, body: `<</Type/ExtGState/LW ${String(index)}>>` })),
     ],
+    options,
   );
 
 /** The streams that ASCIIHexDecode and the other filters that bound their output decode while the form pass writes what `scanPaint` planned for `document`, and the forms it writes. */
@@ -2103,6 +2104,19 @@ describe('the limit on repeated work of the carrier scan', () => {
     expect(transcode(limit)).not.toThrow();
     expect(transcode(limit - 1)).toThrow(ResourceLimitError);
     expect(transcode(limit - 1)).toThrow(REPEATED);
+  });
+
+  it('charges each copy after the first of a filtered form without Resources the content it converts and writes, which it decodes once for every copy', () => {
+    // The first page resolves the free overprint state names again in form 8's resources (one step), reaches form 8 again under its second intent (one step and its two reads, DefaultRGB and the free overprint state names) and converts it again (its unfiltered length twice).
+    // Each page after the first reaches form 9 again (one step and its two reads, GS and the free overprint state names), resolves both in its own resources (one step each), resolves its Do again (one step and the name G), reaches form 8 again from it and from the page (one step and its two reads each time) and finds again the objects that form 9's two names, GS and G, name; each copy of form 9 after the first costs the content it converts and writes, which names form 8's copy by a generated name.
+    const padding = ' '.repeat(1000);
+    const decoded = `/GS gs /G Do${padding}`.length;
+    const written = `/GS gs /PWFORM0 Do${padding}`.length;
+    const limit = 1 + 3 + 2 * RED.length + (COPY_PAGES - 1) * (3 + 2 + 2 + 3 + 3 + 2 + decoded + written);
+    const runs = limitRuns(options => hexCopiesPdf(COPY_PAGES, options, padding), limit);
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
   });
 
   it('charges each page after the first the text operators of a form whose glyphs take the page resources one step and the length of the font name each', () => {
