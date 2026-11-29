@@ -390,11 +390,11 @@ const scanEnd = (data: Uint8Array, start: number, frameHeight: number): number =
       position = markerPosition + 1;
       continue;
     }
+    // ITU-T T.81 (1992), B.2.1, B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment, which is then mandatory and immediately follows the first scan.
+    if ((marker === 0xd9 || marker === 0xda) && frameHeight === 0) {
+      return invalid(position, 'frame of height 0 has no define number of lines segment');
+    }
     if (marker === 0xd9) {
-      // ITU-T T.81 (1992), B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment, which is then mandatory.
-      if (frameHeight === 0) {
-        return invalid(position, 'frame of height 0 has no define number of lines segment');
-      }
       return position;
     }
     if (marker === 0xda) {
