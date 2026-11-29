@@ -317,8 +317,8 @@ interface Reach {
   complete: boolean;
   /** Its sites have been resolved once. */
   visited: boolean;
-  /** Whether what it paints, as its last visit found, paints with the fill or the stroke colour it starts with. */
-  paints: Paints;
+  /** Whether what it paints paints with the fill or the stroke colour it starts with, for each page binding it was visited for, as `binding` gives them: what a page-dependent reach paints can differ between pages. */
+  readonly paints: Map<number, Paints>;
 }
 
 /** Whether something paints with the fill and with the stroke colour in force where it is painted. */
@@ -1538,7 +1538,7 @@ class PaintScan {
       pageDependent: false,
       complete: false,
       visited: false,
-      paints: NO_PAINT,
+      paints: new Map(),
     };
     this.reachKeys.set(key, reach);
     this.reaches.push(reach);
@@ -1596,12 +1596,13 @@ class PaintScan {
         }
         stack.pop();
         frame.reach.complete = true;
-        frame.reach.paints = this.paintsOf(frame);
+        const paints = this.paintsOf(frame);
+        frame.reach.paints.set(this.binding(frame.invocation.page), paints);
         const parent = stack.at(-1);
         if (parent !== undefined && frame.reach.pageDependent) {
           parent.reach.pageDependent = true;
         }
-        addPaints(parent, frame.site, frame.reach.paints);
+        addPaints(parent, frame.site, paints);
         continue;
       }
       frame.next++;
@@ -1635,7 +1636,7 @@ class PaintScan {
         this.enter(stack, reach, { edge: child.edge, depth: frame.depth + 1, invocation: child.invocation, site: child.site });
       } else {
         // A reach that is still being visited is part of a cycle, whose paint is not known yet.
-        addPaints(frame, child.site, reach.complete ? reach.paints : BOTH_PAINT);
+        addPaints(frame, child.site, reach.complete ? this.paintsFor(reach, child.invocation.page) : BOTH_PAINT);
       }
     }
     return found.reach;
@@ -1723,6 +1724,12 @@ class PaintScan {
       },
     });
     return frame.children.length > before;
+  }
+
+  /** What a complete reach paints on `page`: a page-dependent reach was visited for the binding of every page that reaches it, and any other paints alike on every page. */
+  private paintsFor(reach: Reach, page: PageRoot): Paints {
+    const [first] = reach.paints.values();
+    return reach.paints.get(this.binding(page)) ?? first ?? NO_PAINT;
   }
 
   /** Whether the content of `frame` paints with the colours it starts with: in its own paths and image masks, or through what a Do or text-showing operator paints while those colours are in force. */
