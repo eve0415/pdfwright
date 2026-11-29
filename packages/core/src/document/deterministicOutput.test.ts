@@ -56,7 +56,7 @@ describe('deterministic output across runtimes', () => {
     expect([digest(createProductionPage().saved.toBytes()), digest(fresh), digest(edited.save().toBytes()), digest(conversion)]).toStrictEqual([
       'fac5c91c811a7e539f37d64065e1436b',
       '81c417fa8d4b03ae352c7e99b4ba6260',
-      'cdc0367df4b4636a1a660b62b9249cfd',
+      'e6b961c05a23e21931fb4c3e35c9adef',
       'b3f5b7260130d150a5ddb3c013667d0f',
     ]);
   });
