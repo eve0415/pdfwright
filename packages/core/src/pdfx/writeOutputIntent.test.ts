@@ -264,8 +264,11 @@ describe('gts pdfx output intent', () => {
     const info = utf8(0x1b, 'ja', 0x1b, '日本 😀');
     const condition = utf8('Coated');
     const name = (text: string): Uint8Array => pdfName(text).bytes;
-    const written = (pdfx: boolean): readonly [Uint8Array | undefined, Uint8Array | undefined, Uint8Array | undefined] => {
-      const document = loadDocument(base('2.0').bytes);
+    const written = (pdfx: boolean, header = '2.0', version?: string): readonly [Uint8Array | undefined, Uint8Array | undefined, Uint8Array | undefined] => {
+      const document = loadDocument(base(header).bytes);
+      if (version !== undefined) {
+        setCatalogEntry(document, 'Version', pdfName(version));
+      }
       writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx: false });
       const intent = intentOf(document);
       const reference = document.object(pdfString(condition));
@@ -300,13 +303,15 @@ describe('gts pdfx output intent', () => {
       ];
     };
 
+    const lowered = [
+      Uint8Array.of(0xfe, 0xff, 0x00, 0x1b, 0x6a, 0x61, 0x00, 0x1b, 0x65, 0xe5, 0x67, 0x2c, 0x00, 0x20, 0xd8, 0x3d, 0xde, 0x00),
+      Uint8Array.of(0xfe, 0xff, 0x00, 0x43, 0x00, 0x6f, 0x00, 0x61, 0x00, 0x74, 0x00, 0x65, 0x00, 0x64),
+      condition,
+    ];
+
     it('are written in UTF-16BE, language escapes included, for PDF/X, leaving the object they share as it is', () => {
       const [stored, kept, lookup] = written(true);
-      expect([stored, kept, lookup]).toStrictEqual([
-        Uint8Array.of(0xfe, 0xff, 0x00, 0x1b, 0x6a, 0x61, 0x00, 0x1b, 0x65, 0xe5, 0x67, 0x2c, 0x00, 0x20, 0xd8, 0x3d, 0xde, 0x00),
-        Uint8Array.of(0xfe, 0xff, 0x00, 0x43, 0x00, 0x6f, 0x00, 0x61, 0x00, 0x74, 0x00, 0x65, 0x00, 0x64),
-        condition,
-      ]);
+      expect([stored, kept, lookup]).toStrictEqual(lowered);
       const read = [stored, kept].map(bytes => readTextString(bytes ?? new Uint8Array()));
       expect(read.map(({ text, languages }) => [text, languages])).toStrictEqual([
         ['日本 😀', ['ja']],
@@ -316,6 +321,15 @@ describe('gts pdfx output intent', () => {
 
     it('are kept as stored with pdfx false', () => {
       expect(written(false)).toStrictEqual([info, condition, condition]);
+    });
+
+    // Before PDF 2.0 the same bytes are PDFDocEncoding text that starts with ï»¿, and the catalog Version counts where it is later than the header (ISO 32000-1:2008, 7.7.2, Table 28).
+    it.each([
+      ['a 1.6 header', '1.6', undefined, [info, condition, condition]],
+      ['a 1.7 header', '1.7', undefined, [info, condition, condition]],
+      ['a 1.7 header and catalog Version 2.0', '1.7', '2.0', lowered],
+    ])('are re-encoded for PDF/X only in a PDF 2.0 file, as for %s', (_name, header, version, expected) => {
+      expect(written(true, header, version)).toStrictEqual(expected);
     });
 
     // RegistryName is an indirect object nothing else uses, which the re-encoded string in the intent leaves unused.
