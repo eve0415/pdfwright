@@ -4,6 +4,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { pageContent } from '../content/pageContent.ts';
@@ -741,6 +742,79 @@ const appearanceCopyPdf = (): LoadedDocument =>
       { number: 14, body: streamBody(FORM, '/Fm Do /Perceptual ri /Fm Do /GS1 gs 0 0 0 rg 0 0 1 1 re f') },
     ],
   );
+
+const jpegSegment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
+  0xff,
+  marker,
+  (payload.length + 2) >> 8,
+  (payload.length + 2) & 0xff,
+  ...payload,
+];
+// One Huffman code, of length 1, for symbol 0, so each block of the scan is a zero DC difference followed by an end of block.
+const oneCodeTable = (selector: number): Array<number> => jpegSegment(0xc4, [selector, 1, ...Array.from({ length: 15 }, () => 0), 0]);
+/** A baseline JPEG of 8 × 8 mid-grey RGB pixels in one MCU whose six blocks hold only zero coefficients, padded with one bits to a byte boundary. */
+const GREY_JPEG = latin1Text(
+  Uint8Array.from([
+    0xff,
+    0xd8,
+    ...jpegSegment(0xdb, [0, ...Array.from({ length: 64 }, () => 1)]),
+    ...oneCodeTable(0),
+    ...oneCodeTable(0x10),
+    ...jpegSegment(0xc0, [8, 0, 8, 0, 8, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]),
+    ...jpegSegment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 63, 0]),
+    0x00,
+    0x0f,
+    0xff,
+    0xd9,
+  ]),
+);
+const INLINE_JPEG = `BI /W 8 /H 8 /BPC 8 /CS /RGB /F /DCT ID\n${GREY_JPEG}\nEI`;
+
+/** A page that paints form 8, which defines pattern 9, with `content`; the pattern draws an inline JPEG. */
+const jpegPatternPdf = (content: string): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content }],
+    [
+      { number: 8, body: streamBody(`${FORM}/Resources<</Pattern<</P 9 0 R>>>>`, '/Pattern cs /P scn 0 0 5 5 re f') },
+      { number: 9, body: streamBody(`${PATTERN}/Resources<<>>`, INLINE_JPEG) },
+    ],
+  );
+
+/** Two pages whose annotations name appearance 14, which has no Resources and draws an inline JPEG; the first page takes DefaultRGB from profile 200, an sRGB profile, and the second from profile `second`, 200 or the Display P3 profile 201. */
+const jpegAppearancePdf = (second: number): LoadedDocument =>
+  pdf(
+    [200, second].map((profile, index) => ({
+      page: `/Resources<</ColorSpace<</DefaultRGB[/ICCBased ${String(profile)} 0 R]>>>>/Annots[${String(13 + 2 * index)} 0 R]`,
+      content: '0 0 1 1 re f',
+    })),
+    [
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(FORM, INLINE_JPEG) },
+      { number: 15, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 14 0 R>>>>' },
+      { number: 200, body: streamBody('/N 3', latin1Text(srgbBytes)) },
+      { number: 201, body: streamBody('/N 3', latin1Text(displayP3Bytes)) },
+    ],
+  );
+
+describe('inline images that carrier content converts', () => {
+  it('refuses a pattern whose transcoded inline JPEG two intents convert differently, and converts one that one intent paints', () => {
+    const convert = (content: string) => (): void => {
+      convertToCmyk(jpegPatternPdf(content), { ...FULL, compressedRgbImages: 'transcode' });
+    };
+    expect(convert('/Fm Do /Perceptual ri /Fm Do')).toThrow(expect.objectContaining(SHARED));
+    expect(convert('/Fm Do /Perceptual ri /Fm Do')).toThrow(SHARED_MESSAGE);
+    expect(convert('/Perceptual ri /Fm Do')).not.toThrow();
+  });
+
+  it('refuses an appearance without Resources whose inline JPEG would keep a different DefaultRGB profile on each page that names it, and converts it when the profiles are one', () => {
+    const convert = (second: number) => (): void => {
+      convertToCmyk(jpegAppearancePdf(second), FULL);
+    };
+    expect(convert(201)).toThrow(expect.objectContaining(SHARED));
+    expect(convert(201)).toThrow(SHARED_MESSAGE);
+    expect(convert(200)).not.toThrow();
+  });
+});
 
 describe('names that content without Resources of its own looks up in its painter’s resources', () => {
   it('keeps the name the form pass gave a copy that an appearance without Resources paints when converting the appearance adds overprint states', () => {
