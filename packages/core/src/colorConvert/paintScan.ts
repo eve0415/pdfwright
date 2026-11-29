@@ -2559,11 +2559,6 @@ class Planner {
     return (this.streams.get(id) ?? []).some(reach => reach.invocation.kind === 'form');
   }
 
-  /** Whether a Do operator that reaches `child` names the original of a form that painted content converts, as one in a carrier that nothing paints does. */
-  private toOriginal(child: Reach): boolean {
-    return child.invocation.fallback && this.scan.painted.has(child.invocation.id);
-  }
-
   /** The id that two reaches of a stream share exactly when they write the same conversion of it: the output of its interpretation and the conversions of the forms its Do operators paint, and, when its conversion takes its scope's resources with it, the values its content looks up there. */
   key(reach: Reach): number {
     // Do operators nest as deep as content does, so the forms they paint are keyed first from an explicit stack.
@@ -2580,7 +2575,7 @@ class Planner {
       if (!top.expanded) {
         top.expanded = true;
         for (const { child } of top.reach.dos) {
-          if (!this.toOriginal(child) && !this.keys.has(child)) {
+          if (!this.keys.has(child)) {
             pending.push({ reach: child, expanded: false });
           }
         }
@@ -2598,8 +2593,8 @@ class Planner {
         ? ''
         : dos
             .map(({ child }) => {
-              const key = this.toOriginal(child) ? 'original' : String(this.keys.get(child) ?? -1);
-              return written && key !== 'original' ? key : `${child.invocation.id}:${key}`;
+              const key = String(this.keys.get(child) ?? -1);
+              return written ? key : `${child.invocation.id}:${key}`;
             })
             .join(',');
       const pin = spans ? String(this.scan.footprint(top.reach)) : '';
@@ -2730,19 +2725,9 @@ class Planner {
     }
   }
 
-  /** The reach whose conversion a Do operator that reaches `child` paints. */
-  private target(child: Reach): Reach {
-    if (!this.toOriginal(child)) {
-      return child;
-    }
-    const id = child.invocation.id;
-    const original = this.originals.get(id);
-    return (original === undefined ? undefined : this.groupsOf(id).get(original)) ?? child;
-  }
-
   /** The planned form `reach` converts to, planned after the forms its Do operators paint. */
   formOf(reach: Reach): PlannedForm {
-    const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach: this.target(reach), expanded: false }];
+    const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach, expanded: false }];
     let result: PlannedForm | undefined;
     while (pending.length > 0) {
       const top = pending.at(-1);
@@ -2759,7 +2744,7 @@ class Planner {
       if (!top.expanded) {
         top.expanded = true;
         for (const { child } of top.reach.dos) {
-          pending.push({ reach: this.target(child), expanded: false });
+          pending.push({ reach: child, expanded: false });
         }
         continue;
       }
@@ -2803,8 +2788,7 @@ class Planner {
   /** The Do operators of `reach` and the planned forms they paint, which are planned already. */
   dosOf(reach: Reach): Array<PlannedDo> {
     return reach.dos.map(({ use, child }) => {
-      const target = this.target(child);
-      const form = this.planned.get(`${target.invocation.id}\u0001${String(this.key(target))}`) ?? this.formOf(target);
+      const form = this.planned.get(`${child.invocation.id}\u0001${String(this.key(child))}`) ?? this.formOf(child);
       return { use, form };
     });
   }
@@ -2834,8 +2818,7 @@ class Planner {
 
   /** Whether a Do operator that reaches `child` paints a copy of the form, which takes a new name. */
   private copied(child: Reach): boolean {
-    const target = this.target(child);
-    return this.key(target) !== this.originals.get(target.invocation.id);
+    return this.key(child) !== this.originals.get(child.invocation.id);
   }
 
   /**
@@ -2845,7 +2828,7 @@ class Planner {
   private deep(root: Reach): number {
     const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach: root, expanded: false }];
     const active = new Set<Reach>();
-    const children = (reach: Reach): Array<Reach> => [...reach.dos.map(({ child }) => this.target(child)), ...reach.patterns.map(({ child }) => child)];
+    const children = (reach: Reach): Array<Reach> => [...reach.dos.map(({ child }) => child), ...reach.patterns.map(({ child }) => child)];
     while (pending.length > 0) {
       const top = pending.at(-1);
       if (top === undefined) {
@@ -2868,10 +2851,7 @@ class Planner {
       pending.pop();
       active.delete(top.reach);
       const token = (reach: Reach): string => String(this.deeps.get(reach) ?? `@${String(reach.index)}`);
-      const dos = top.reach.dos.map(({ child }) => {
-        const target = this.target(child);
-        return `${String(this.key(target))}:${token(target)}`;
-      });
+      const dos = top.reach.dos.map(({ child }) => `${String(this.key(child))}:${token(child)}`);
       const patterns = top.reach.patterns.map(({ name, child }) => `${name}=${token(child)}`).toSorted();
       const text = `${String(top.reach.interpretation.output?.id ?? -1)}|${dos.join(',')}|${patterns.join(',')}`;
       let id = this.deepIds.get(text);
@@ -2890,9 +2870,8 @@ class Planner {
    */
   private carrierKey(reach: Reach): string {
     const copies = reach.dos.flatMap(({ use, child }) => {
-      const target = this.target(child);
-      const key = this.key(target);
-      return key === this.originals.get(target.invocation.id) ? [] : [`${String(use.start)}:${target.invocation.id}:${String(key)}`];
+      const key = this.key(child);
+      return key === this.originals.get(child.invocation.id) ? [] : [`${String(use.start)}:${child.invocation.id}:${String(key)}`];
     });
     return `${String(reach.interpretation.output?.id ?? -1)}|${copies.join(',')}`;
   }
