@@ -150,8 +150,7 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
   }
   const page = loaded.page(0);
   // ISO 32000-1:2008, 14.5: page-piece data lives in the page's PieceInfo dictionary, keyed by the conforming product's name.
-  // The entry is taken as the page writes it, so that the object holding the Private dictionary is known.
-  const pieceInfo = dictionary(loaded, page.reference, 'page').get(key('PieceInfo'));
+  const pieceInfo = page.pieceInfo();
   if (pieceInfo === undefined) {
     throw new ValidationError('the first page has no page-piece data');
   }
@@ -162,7 +161,11 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
   }
   const illustrator = dictionary(loaded, illustratorEntry, 'page-piece dictionary');
   const privateEntry = illustrator.get(key('Private'));
-  const privateObject = objectNumberOf(privateEntry, objectNumberOf(illustratorEntry, objectNumberOf(pieceInfo, page.reference.objectNumber)));
+  // The page's PieceInfo value comes with one reference resolved, so the object that reference named is read from the page's own entry, and a value that is still a reference names the object itself.
+  const pageObject = loaded.get(page.reference);
+  const writtenPieceInfo = pageObject.kind === 'dictionary' ? pageObject.entries.get(key('PieceInfo')) : undefined;
+  const piecesObject = objectNumberOf(pieceInfo, objectNumberOf(writtenPieceInfo, page.reference.objectNumber));
+  const privateObject = objectNumberOf(privateEntry, objectNumberOf(illustratorEntry, piecesObject));
   const pageDate = stringBytes(loaded, page.lastModified(), 'page LastModified');
   const applicationDate = stringBytes(loaded, illustrator.get(key('LastModified')), 'application LastModified');
   const privateData = dictionary(loaded, privateEntry, 'Private dictionary');
