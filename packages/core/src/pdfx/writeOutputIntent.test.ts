@@ -109,6 +109,11 @@ const ascii = (text: string): Uint8Array => new TextEncoder().encode(text);
 // Two files compared as a length and a flag, since a diff of two files holding a profile takes minutes to print.
 const same = (left: Uint8Array, right: Uint8Array): readonly [number, boolean] => [left.length, left.every((byte, index) => byte === right[index])];
 
+const producerOf = (document: LoadedDocument): string | undefined => {
+  const value = readMetadata(document).info?.values.get('Producer');
+  return value?.kind === 'text' ? value.text : undefined;
+};
+
 const versionLowered = (document: LoadedDocument): boolean => document.save().warnings.some(warning => warning.code === 'version-lowered');
 
 const compressedIntent = (maxDecodedBytes: number) => {
@@ -310,10 +315,6 @@ describe('gts pdfx output intent', () => {
       ).bytes,
     );
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', pdfx });
-    const producerOf = (read: LoadedDocument): string | undefined => {
-      const value = readMetadata(read).info?.values.get('Producer');
-      return value?.kind === 'text' ? value.text : undefined;
-    };
     expect([producerOf(document), producerOf(loadDocument(document.save().toBytes()))]).toStrictEqual([producer, producer]);
   });
 
