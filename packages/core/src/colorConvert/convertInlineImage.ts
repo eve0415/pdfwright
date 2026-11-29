@@ -229,6 +229,8 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
     bits: 8,
     data: new Uint8Array(),
     asXObject: true,
+    // Draining the rows decoded three samples for each pixel.
+    decodedBytes: 3 * width * height,
     produce,
     produced: `${intent} ${spaceKey(space)}`,
   };
