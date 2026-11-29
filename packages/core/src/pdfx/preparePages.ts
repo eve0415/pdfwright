@@ -202,8 +202,6 @@ class TransparencyScan {
   private readonly seen = new Set<number>();
   // Streams that Do skipped, kept apart from the ones read, so that Do looks each up once while an annotation naming one as its appearance still reads it.
   private readonly skipped = new Set<number>();
-  // An indirect appearance subdictionary that AS selects from is kept for the page with the states read from it, so that annotations sharing it resolve it once and read each state once.
-  private readonly selections = new Map<string, { readonly entries: PdfDictionaryEntries; readonly read: Set<string> }>();
   private readonly procedures = new Set<string>();
   // Fonts are remembered apart from forms, patterns and appearances, so that an object a font selection names is still read when Do, scn or an annotation draws it.
   private readonly fontObjects = new Set<string>();
@@ -506,40 +504,23 @@ class TransparencyScan {
     });
   }
 
-  private appearance(value: PdfDirectObject | undefined, annotation?: PdfDictionaryEntries): boolean {
-    if (value?.kind === 'reference' && this.seen.has(value.objectNumber)) {
-      return false;
-    }
-    const kept = value?.kind === 'reference' ? this.selections.get(referenceText(value)) : undefined;
-    const object = kept === undefined ? this.internals.objects.deref(value) : undefined;
-    if (object?.kind === 'stream') {
-      return this.xobject(value, true);
-    }
-    const entries = kept?.entries ?? (object?.kind === 'dictionary' ? object.entries : undefined);
-    // ISO 32000-1:2008, Table 164, AS: the appearance state "selects the applicable appearance stream from an appearance subdictionary", so it is read only once N is one, and only that state is read when AS names one; a subdictionary another annotation shares is not marked read, since that annotation can select another state.
-    const state = entries === undefined ? undefined : this.internals.objects.deref(annotation?.get(key('AS')));
-    const selected = entries !== undefined && state?.kind === 'name' ? entries.get(state.bytes) : undefined;
-    if (selected !== undefined && state?.kind === 'name' && entries !== undefined) {
-      if (value?.kind === 'reference') {
-        const selection = kept ?? { entries, read: new Set<string>() };
-        this.selections.set(referenceText(value), selection);
-        const name = latin1.decode(state.bytes);
-        if (selection.read.has(name)) {
-          return false;
-        }
-        selection.read.add(name);
-      }
-      return this.appearance(selected);
-    }
+  private appearance(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
+      if (this.seen.has(value.objectNumber)) {
+        return false;
+      }
+      const resolved = this.internals.objects.deref(value);
+      if (resolved?.kind === 'stream') {
+        return this.xobject(value, true);
+      }
       this.seen.add(value.objectNumber);
-      this.selections.delete(referenceText(value));
     }
-    if (entries === undefined) {
+    const object = this.internals.objects.deref(value);
+    if (object?.kind !== 'dictionary') {
       return false;
     }
     this.enter();
-    this.stack.push({ kind: 'appearance', children: entries.entries(), nests: true, done: undefined });
+    this.stack.push({ kind: 'appearance', children: object.entries.entries(), nests: true, done: undefined });
     return false;
   }
 
@@ -551,7 +532,7 @@ class TransparencyScan {
     for (const item of annots.items) {
       const annotation = entriesOf(this.internals, item);
       const appearances = entriesOf(this.internals, annotation?.get(key('AP')));
-      if (appearances !== undefined && (this.appearance(appearances.get(key('N')), annotation) || this.run())) {
+      if (appearances !== undefined && (this.appearance(appearances.get(key('N'))) || this.run())) {
         return true;
       }
     }
@@ -651,7 +632,7 @@ const defaultTrim = (boxes: EffectiveBoxes, index: number): readonly [number, nu
   return [left, bottom, right, top];
 };
 
-/** Adds a TrimBox equal to the CropBox, reduced to the MediaBox and to an explicit BleedBox, to each page that sets neither TrimBox nor ArtBox (ISO 32000-1:2008, Table 30), and an isolated DeviceCMYK transparency group (11.4.7; 11.6.6, Table 147) to each page without a Group entry whose content uses transparency. An annotation's normal appearance stream is read as a form XObject whatever its Subtype, unless that marks it as an image (12.5.5); of a normal appearance subdictionary, only the state the annotation's AS names is read when it names one (Table 164), and every state otherwise. An appearance stream that is read and whose content cannot be decoded throws ValidationError `unreadable-resource`, as a form does. A Type 3 font that the content selects, with Tf or a graphics state Font entry, uses transparency when any of its glyph procedures does, whichever glyphs are shown, and one that cannot be decoded throws ValidationError `unreadable-resource`. A selected font, or its CharProcs, glyph procedure or Resources, that the loader refuses to read, such as a reference to another generation without `generationMismatch: 'null'`, throws the loader's error, as a form, pattern or graphics state does. Forms, patterns, glyph procedures and annotation appearance subdictionaries nested more than the document's maxNesting levels deep throw ResourceLimitError, not counting the subdictionary AS selects a state of. A glyph procedure is read with the Resources of each font that shows it, and ResourceLimitError is also thrown when that takes a page more than maxDecodedBytes steps: one for each entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends, and one for each name that the glyph procedure of an entry selects and that is looked up again when that glyph was read before; one for each later font that reads a walked CharProcs dictionary with other Resources, and one for each resource name that font looks up again, up to the first that uses transparency; and one for each byte of a glyph procedure read again before its first read ends. */
+/** Adds a TrimBox equal to the CropBox, reduced to the MediaBox and to an explicit BleedBox, to each page that sets neither TrimBox nor ArtBox (ISO 32000-1:2008, Table 30), and an isolated DeviceCMYK transparency group (11.4.7; 11.6.6, Table 147) to each page without a Group entry whose content uses transparency. An annotation's normal appearance stream is read as a form XObject whatever its Subtype, unless that marks it as an image (12.5.5), and one whose content cannot be decoded throws ValidationError `unreadable-resource`, as a form does. A Type 3 font that the content selects, with Tf or a graphics state Font entry, uses transparency when any of its glyph procedures does, whichever glyphs are shown, and one that cannot be decoded throws ValidationError `unreadable-resource`. A selected font, or its CharProcs, glyph procedure or Resources, that the loader refuses to read, such as a reference to another generation without `generationMismatch: 'null'`, throws the loader's error, as a form, pattern or graphics state does. Forms, patterns, glyph procedures and annotation appearance subdictionaries nested more than the document's maxNesting levels deep throw ResourceLimitError. A glyph procedure is read with the Resources of each font that shows it, and ResourceLimitError is also thrown when that takes a page more than maxDecodedBytes steps: one for each entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends, and one for each name that the glyph procedure of an entry selects and that is looked up again when that glyph was read before; one for each later font that reads a walked CharProcs dictionary with other Resources, and one for each resource name that font looks up again, up to the first that uses transparency; and one for each byte of a glyph procedure read again before its first read ends. */
 export const preparePdfX4Pages = (document: LoadedDocument, options: PdfX4PageOptions = {}): PdfX4PageChange => {
   const internals = internalsOf(document);
   if (internals === undefined) {
