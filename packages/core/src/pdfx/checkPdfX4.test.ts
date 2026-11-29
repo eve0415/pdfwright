@@ -240,6 +240,15 @@ describe('pdfx structural checker', () => {
       ['with OutputConditionIdentifier written as a name', [['OutputConditionIdentifier', pdfName('FOGRA39')], info], 'violation', false],
       ['for an unregistered condition without Info', [['OutputConditionIdentifier', pdfLiteralString('Custom')]], 'violation', false],
       [
+        'for an unregistered condition with empty Info',
+        [
+          ['OutputConditionIdentifier', pdfLiteralString('Custom')],
+          ['Info', pdfLiteralString('')],
+        ],
+        'violation',
+        false,
+      ],
+      [
         'for an unregistered condition with Info',
         [
           ['OutputConditionIdentifier', pdfLiteralString('Custom')],

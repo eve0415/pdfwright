@@ -200,6 +200,8 @@ class TransparencyScan {
   private readonly page: PdfDictionaryEntries;
   private readonly stack: Array<Frame> = [];
   private readonly seen = new Set<number>();
+  // Streams that Do skipped, kept apart from the ones read, so that Do and patterns pass over each as they pass over one already read, while an annotation naming one as its appearance still reads it.
+  private readonly skipped = new Set<number>();
   private readonly procedures = new Set<string>();
   // Fonts are remembered apart from forms, patterns and appearances, so that an object a font selection names is still read when Do, scn or an annotation draws it.
   private readonly fontObjects = new Set<string>();
@@ -325,23 +327,27 @@ class TransparencyScan {
     }
   }
 
-  private xobject(value: PdfDirectObject | undefined): boolean {
-    if (value?.kind !== 'reference' || this.seen.has(value.objectNumber)) {
+  // ISO 32000-1:2008, 12.5.5: "Each appearance stream is a form XObject", so an annotation appearance is read as a form whatever its Subtype says, apart from one marked as an image; the effect of Do "depends on the value of the XObject's Subtype entry" (8.8.1, Table 87), so Do draws a stream as a form only when its Subtype is Form.
+  private xobject(value: PdfDirectObject | undefined, appearance = false): boolean {
+    if (value?.kind !== 'reference' || this.seen.has(value.objectNumber) || (!appearance && this.skipped.has(value.objectNumber))) {
       return false;
     }
-    this.seen.add(value.objectNumber);
     const object = this.internals.objects.deref(value);
     if (object?.kind !== 'stream') {
+      this.seen.add(value.objectNumber);
       return false;
     }
     const subtypeValue = this.internals.objects.deref(object.dictionary.get(key('Subtype')));
     const subtype = nameOf(subtypeValue);
     if (subtype === 'Image') {
+      this.seen.add(value.objectNumber);
       return object.dictionary.has(key('SMask')) || object.dictionary.has(key('Mask'));
     }
-    if (subtype !== 'Form') {
+    if (subtype !== 'Form' && !appearance) {
+      this.skipped.add(value.objectNumber);
       return false;
     }
+    this.seen.add(value.objectNumber);
     const group = entriesOf(this.internals, object.dictionary.get(key('Group')));
     const groupSubtype = this.internals.objects.deref(group?.get(key('S')));
     if (nameOf(groupSubtype) === 'Transparency') {
@@ -359,7 +365,7 @@ class TransparencyScan {
 
   private pattern(value: PdfDirectObject | undefined): boolean {
     if (value?.kind === 'reference') {
-      if (this.seen.has(value.objectNumber)) {
+      if (this.seen.has(value.objectNumber) || this.skipped.has(value.objectNumber)) {
         return false;
       }
       this.seen.add(value.objectNumber);
@@ -505,7 +511,7 @@ class TransparencyScan {
       }
       const resolved = this.internals.objects.deref(value);
       if (resolved?.kind === 'stream') {
-        return this.xobject(value);
+        return this.xobject(value, true);
       }
       this.seen.add(value.objectNumber);
     }
@@ -626,7 +632,7 @@ const defaultTrim = (boxes: EffectiveBoxes, index: number): readonly [number, nu
   return [left, bottom, right, top];
 };
 
-/** Adds a TrimBox equal to the CropBox, reduced to the MediaBox and to an explicit BleedBox, to each page that sets neither TrimBox nor ArtBox (ISO 32000-1:2008, Table 30), and an isolated DeviceCMYK transparency group (11.4.7; 11.6.6, Table 147) to each page without a Group entry whose content uses transparency. A Type 3 font that the content selects, with Tf or a graphics state Font entry, uses transparency when any of its glyph procedures does, whichever glyphs are shown, and one that cannot be decoded throws ValidationError `unreadable-resource`. A selected font, or its CharProcs, glyph procedure or Resources, that the loader refuses to read, such as a reference to another generation without `generationMismatch: 'null'`, throws the loader's error, as a form, pattern or graphics state does. Forms, patterns, glyph procedures and annotation appearance subdictionaries nested more than the document's maxNesting levels deep throw ResourceLimitError. A glyph procedure is read with the Resources of each font that shows it, and ResourceLimitError is also thrown when that takes a page more than maxDecodedBytes steps: one for each entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends, and one for each name that the glyph procedure of an entry selects and that is looked up again when that glyph was read before; one for each later font that reads a walked CharProcs dictionary with other Resources, and one for each resource name that font looks up again, up to the first that uses transparency; and one for each byte of a glyph procedure read again before its first read ends. */
+/** Adds a TrimBox equal to the CropBox, reduced to the MediaBox and to an explicit BleedBox, to each page that sets neither TrimBox nor ArtBox (ISO 32000-1:2008, Table 30), and an isolated DeviceCMYK transparency group (11.4.7; 11.6.6, Table 147) to each page without a Group entry whose content uses transparency. An annotation's normal appearance stream is read as a form XObject whatever its Subtype, unless that marks it as an image (12.5.5), and one whose content cannot be decoded throws ValidationError `unreadable-resource`, as a form does. A Type 3 font that the content selects, with Tf or a graphics state Font entry, uses transparency when any of its glyph procedures does, whichever glyphs are shown, and one that cannot be decoded throws ValidationError `unreadable-resource`. A selected font, or its CharProcs, glyph procedure or Resources, that the loader refuses to read, such as a reference to another generation without `generationMismatch: 'null'`, throws the loader's error, as a form, pattern or graphics state does. Forms, patterns, glyph procedures and annotation appearance subdictionaries nested more than the document's maxNesting levels deep throw ResourceLimitError. A glyph procedure is read with the Resources of each font that shows it, and ResourceLimitError is also thrown when that takes a page more than maxDecodedBytes steps: one for each entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends, and one for each name that the glyph procedure of an entry selects and that is looked up again when that glyph was read before; one for each later font that reads a walked CharProcs dictionary with other Resources, and one for each resource name that font looks up again, up to the first that uses transparency; and one for each byte of a glyph procedure read again before its first read ends. */
 export const preparePdfX4Pages = (document: LoadedDocument, options: PdfX4PageOptions = {}): PdfX4PageChange => {
   const internals = internalsOf(document);
   if (internals === undefined) {

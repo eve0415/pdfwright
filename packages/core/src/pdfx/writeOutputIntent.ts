@@ -26,7 +26,7 @@ export interface OutputIntentOptions {
   readonly outputProfile: Uint8Array;
   /** Identifier of the intended printing condition. */
   readonly outputConditionIdentifier: string;
-  /** Description required for an unregistered condition. */
+  /** Description required for an unregistered condition, where one that reads back as empty is refused unless the identifier reads back as a registered one. */
   readonly info?: string;
   /** Human-readable condition, defaulting from the registry when known. */
   readonly outputCondition?: string;
@@ -165,6 +165,12 @@ interface Prepared {
   readonly existing: ReadonlyArray<ExistingIntent>;
 }
 
+// A language escape marks the language of the text after it (ISO 32000-1:2008, 7.9.2.2), and readTextString drops it, so text is compared as it reads back once written, as checkPdfX4 reads it.
+const writtenText = (value: string): string => {
+  const written = pdfTextString(value);
+  return written.kind === 'string' ? readTextString(written.bytes).text : value;
+};
+
 const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepared => {
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -175,7 +181,11 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
     throw new ValidationError('the output intent needs an output-class CMYK ICC profile', 'color-space');
   }
   const condition = registeredPrintingConditions.find(entry => entry.identifier === options.outputConditionIdentifier);
-  if (options.outputConditionIdentifier.length === 0 || (condition === undefined && options.info === undefined)) {
+  // ISO 32000-1:2008, 14.11.5, Table 365: Info is required for a condition that is not a recognized standard, where it "shall be used for further human-readable identification", so one that reads back as empty is refused for an identifier that reads back as unregistered.
+  const readBack = writtenText(options.outputConditionIdentifier);
+  const empty =
+    options.info !== undefined && writtenText(options.info).length === 0 && !registeredPrintingConditions.some(entry => entry.identifier === readBack);
+  if (options.outputConditionIdentifier.length === 0 || (condition === undefined && options.info === undefined) || empty) {
     throw new ValidationError('an unregistered output condition needs an identifier and Info', 'output-intent-conflict');
   }
   const root = internals.structure.trailer.get(key('Root'));
