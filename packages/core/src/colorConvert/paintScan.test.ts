@@ -1038,7 +1038,9 @@ const carrierPagesPdf = (options: LoadOptions): LoadedDocument =>
     options,
   );
 
-const SHARED_DIFFERENCES = Array.from({ length: 100 }, (_, index) => `${String(65 + index)}/A`).join(' ');
+// Code 65, which the fonts show, names A, and the 99 codes after it name glyphs of 21 or 22 bytes.
+const SHARED_NAMES = ['A', ...Array.from({ length: 99 }, (_, index) => `${'n'.repeat(20)}${String(index)}`)];
+const SHARED_DIFFERENCES = `65 ${SHARED_NAMES.map(name => `/${name}`).join(' ')}`;
 const sharedEncodingFont = (charProc: number): string =>
   `<<${TYPE3.replace('/Encoding<</Type/Encoding/Differences[65/A/B]>>', '/Encoding<</Type/Encoding/Differences 200 0 R>>')}/CharProcs<</A ${String(charProc)} 0 R>>/Resources<<>>>>`;
 const sharedDifferencesPdf = (options: LoadOptions): LoadedDocument =>
@@ -1165,8 +1167,8 @@ describe('the limit on repeated work of the carrier scan', () => {
     expect(runs.pastLimit).toThrow(REPEATED);
   });
 
-  it('charges a second walk of a Differences array that two fonts share one step for each of its items', () => {
-    const runs = limitRuns(sharedDifferencesPdf, 200);
+  it('charges a second walk of a Differences array that two fonts share one step for each of its items and each byte of its names', () => {
+    const runs = limitRuns(sharedDifferencesPdf, 1 + SHARED_NAMES.length + SHARED_NAMES.reduce((bytes, name) => bytes + name.length, 0));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(REPEATED);
