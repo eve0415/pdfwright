@@ -895,7 +895,7 @@ class PaintScan {
   /**
    * A short token that two values share only when they are equal: an array or dictionary stands for the small integer of its canonical text, in which every token starts with a character that tells its kind and holds no space, and a dictionary lists its entries in the order of their keys (ISO 32000-1:2008, 7.3.7: a dictionary is an associative table).
    * With `content`, a reference stands for the canonical text of the object it names, so that equal objects held in different objects are equal; a reference to an object compared by identity, met again inside the object it names, or to an object that cannot be read stands for its own identity, which only the same reference shares, as every reference does without `content`, and inside a Type 3 font stored directly, whose glyphs the passes convert by their identity.
-   * The walk keeps its own stack, so nesting does not deepen the call stack, and finds each indirect object and each direct array or dictionary once for the scan; finding one costs a step for each value it holds and for each byte of its keys, of the names and strings it holds, and of its stream data.
+   * The walk keeps its own stack, so nesting does not deepen the call stack, and finds each indirect object and each direct array or dictionary once for the scan; finding one costs a step for each value it holds and for each byte of its keys and of the names and strings it holds, while the data of a stream, an indirect object read once for the scan, is compared by its digest without a charge.
    */
   private canonical(root: PdfDirectObject, content: boolean): string {
     const active = new Set<string>();
@@ -964,8 +964,7 @@ class PaintScan {
         return identity;
       }
       if (object?.kind === 'stream') {
-        // Equal dictionaries and equal encoded data decode alike.
-        this.budget.charge(object.data.length);
+        // Equal dictionaries and equal encoded data decode alike; the data of a stream, an indirect object, is read once for the scan, so comparing it is not charged.
         active.add(key);
         this.push(stack, {
           ...entryParts(object.dictionary),
