@@ -128,7 +128,7 @@ describe('resources in a shading pattern graphics state', () => {
     { number: 8, body: '2' },
     { number: 9, body: streamBody('', '1 0 d0 1 0 0 rg 0 0 1 1 re f') },
     { number: 10, body: streamBody('/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/Indexed/DeviceRGB 0<ff8040>]', '\0') },
-    { number: 11, body: streamBody('/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/MaskTint', '\0') },
+    { number: 11, body: streamBody(`/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/Separation/MaskInk/DeviceRGB${rgbTint}]`, '\0') },
   ];
   const resources = '/Pattern<</P 5 0 R>>';
 
