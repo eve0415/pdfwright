@@ -755,6 +755,23 @@ describe('forms without Resources painted by content with Resources of its own',
     expect(objectText(document, 9)).toBe(onPage(`/ColorSpace<</CS1 ${CALRGB}>>`, '', paint));
   });
 
+  // Form 9 paints the page's Sh, shading 7, perceptually; in the resources of pattern 10, which nothing paints, its Sh would be shading 8, which the page paints relatively, but the page paints form 9, so content that nothing paints does not paint it again.
+  it('samples a shading by the intent the page paints it with when a form the page paints would paint it under another in the resources of a pattern that nothing paints', () => {
+    const build = (): LoadedDocument =>
+      pdf(
+        [{ page: '/Resources<</XObject<</G 9 0 R>>/Shading<</Sh 7 0 R/Sh2 8 0 R>>/Pattern<</P 10 0 R>>>>', content: '/G Do /Sh2 sh' }],
+        [
+          { number: 7, body: SHADING },
+          { number: 8, body: SHADING },
+          { number: 9, body: streamBody(FORM, '/Perceptual ri /Sh sh') },
+          { number: 10, body: streamBody(`${PATTERN}/Resources<</XObject<</G 9 0 R>>/Shading<</Sh 8 0 R>>>>`, '/G Do') },
+        ],
+      );
+    const outcome = byIntent(build, document => functionValue(document, document.get(pdfReference(8, 0))), 'relativeColorimetric', 'perceptual');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
   it('refuses a form without Resources that names a colour space only the form with Resources that paints it defines, and leaves the document unchanged', () => {
     const run = attempt(nestedInheritingPdf('', `/ColorSpace<</CS1 ${CALRGB}>>`, CS1_PAINT));
     expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
