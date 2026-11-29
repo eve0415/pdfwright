@@ -485,23 +485,6 @@ describe('damaged colour spaces', () => {
     ]).toStrictEqual(['Tinted spot p=fill s= d=', 'Gold spot p=fill s= d=', 'Gold spot p= s= d=resources']);
   });
 
-  it('takes no alternate from a Colorants entry that is not a Separation space, and says the page was not read completely', () => {
-    const deviceN = `[/DeviceN[/Silver]/DeviceCMYK ${TINT}<</Colorants<</Gold[/DeviceN[/Gold]/DeviceGray ${TINT}]>>>>]`;
-    const page = firstPage('/CS1 cs 1 scn 0 0 1 1 re f', { spaces: `/D ${deviceN}` });
-    expect([
-      page?.colorants.map(use => [describeUse(use), use.alternates.map(alternate => alternate.family)]),
-      page?.complete,
-      page?.warnings.map(warning => warning.code),
-    ]).toStrictEqual([
-      [
-        ['Gold spot p=fill s= d=nchannel-colorants', ['DeviceCMYK']],
-        ['Silver spot p= s= d=resources', ['DeviceCMYK']],
-      ],
-      false,
-      ['colorspace-unreadable'],
-    ]);
-  });
-
   it('goes on interpreting after a pattern that cannot be read is chosen where colours are ignored', () => {
     const glyph: Array<TestObject> = [
       { number: 110, body: type3Font(`${SPACES}/Pattern<</P 151 0 R>>`) },

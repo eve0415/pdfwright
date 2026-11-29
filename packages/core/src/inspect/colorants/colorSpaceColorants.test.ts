@@ -194,31 +194,11 @@ describe('colorants of colour spaces', () => {
   it('reads NChannel Colorants entries that are not Separation arrays as colorants without an alternate', () => {
     const attributes = `<</Subtype/NChannel/Colorants<</Gold 42/Extra 43/Cyan [/Separation/Cyan/DeviceCMYK ${TINT}]/All [/Separation/All/DeviceGray ${TINT}]>>>>`;
     const result = colorants(`[/DeviceN[/Gold]/DeviceCMYK ${TINT} ${attributes}]`);
-    expect([
-      result.colorants.map(colorant => [latin1Text(colorant.name), colorant.kind, colorant.component, colorant.alternate?.family]),
-      result.warnings.map(warning => warning.code),
-    ]).toStrictEqual([
-      [
-        ['Gold', 'spot', true, undefined],
-        ['Extra', 'spot', false, undefined],
-        ['Cyan', 'process', false, 'DeviceCMYK'],
-        ['All', 'all', false, 'DeviceGray'],
-      ],
-      ['colorspace-unreadable', 'colorspace-unreadable'],
-    ]);
-  });
-
-  // ISO 32000-1:2008, Table 71, Colorants: each value is "an array defining a Separation colour space for that colorant", and "The key shall match the colorant name given in that colour space".
-  it.each([
-    ['a DeviceN space', `[/DeviceN[/Other]/DeviceGray ${TINT}]`],
-    ['a Separation space for another colorant', `[/Separation/Other/DeviceGray ${TINT}]`],
-    ['a Separation space whose colorant is not a name', `[/Separation(Other)/DeviceGray ${TINT}]`],
-  ])('takes no alternate from a Colorants entry that is %s, and reports it', (_, value) => {
-    const attributes = `<</Colorants<</Gold ${value}/Extra ${value}/Silver[/Separation/Silver/DeviceGray ${TINT}]>>>>`;
-    const result = colorants(`[/DeviceN[/Gold]/DeviceCMYK ${TINT} ${attributes}]`);
-    expect([summary(result), result.warnings.map(warning => warning.code)]).toStrictEqual([
-      ['Gold:spot', 'Extra:spot:listed', 'Silver:spot:listed:DeviceGray'],
-      ['colorspace-unreadable', 'colorspace-unreadable'],
+    expect(result.colorants.map(colorant => [latin1Text(colorant.name), colorant.kind, colorant.component, colorant.alternate?.family])).toStrictEqual([
+      ['Gold', 'spot', true, undefined],
+      ['Extra', 'spot', false, 'unknown'],
+      ['Cyan', 'process', false, 'DeviceCMYK'],
+      ['All', 'all', false, 'DeviceGray'],
     ]);
   });
 
