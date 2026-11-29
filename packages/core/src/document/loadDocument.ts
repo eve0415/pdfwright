@@ -363,31 +363,9 @@ const damaged = (error: unknown): error is ParseError => error instanceof ParseE
 const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean) => {
   // Pages share their ancestors' values, so each page tree node is read once however deep the tree is.
   const inheritance = createInheritedCache();
-  const failed = new Map<string, ParseError>();
-  const resolver: ObjectResolver = {
-    resolve: (objectNumber, generation) => store.resolve(objectNumber, generation),
-    deref: value => {
-      if (value?.kind !== 'reference') {
-        return store.deref(value);
-      }
-      const key = `${String(value.objectNumber)} ${String(value.generation)}`;
-      const known = failed.get(key);
-      if (known !== undefined) {
-        throw known;
-      }
-      try {
-        return store.deref(value);
-      } catch (error: unknown) {
-        if (damaged(error)) {
-          failed.set(key, error);
-        }
-        throw error;
-      }
-    },
-  };
   return entry => {
     try {
-      return inherited(resolver, entry, { key: RESOURCES, cache: inheritance }) === undefined;
+      return inherited(store, entry, { key: RESOURCES, cache: inheritance }) === undefined;
     } catch (error: unknown) {
       if (damaged(error)) {
         return false;
