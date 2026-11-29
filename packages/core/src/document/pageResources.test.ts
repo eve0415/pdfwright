@@ -220,9 +220,11 @@ describe('page resources', () => {
     { resources: 'an array', body: '[1 2]' },
     { resources: 'a stream', body: streamBody('/ColorSpace<<>>', '') },
   ])('refuses resources added to a loaded page whose Resources is $resources before writing anything', ({ body }) => {
+    // PDF 1.3, so that saving content that uses transparency raises the version.
     const twins = (): [LoadedDocument, LoadedDocument] => {
-      const objects = [...twoPages('/Resources 9 0 R'), { number: 9, body }];
-      return [load(objects), load(objects)];
+      const objects = [{ number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' }, ...twoPages('/Resources 9 0 R'), { number: 9, body }];
+      const { bytes } = buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }], { header: '%PDF-1.3' });
+      return [loadDocument(bytes), loadDocument(bytes)];
     };
     const form = { kind: 'stream', dictionary: new PdfDictionaryEntries([[pdfName('Subtype').bytes, pdfName('Form')]]), data: Uint8Array.of(0x71) } as const;
     const [formDocument, formTwin] = twins();
