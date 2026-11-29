@@ -1,5 +1,6 @@
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { ContentBuilder } from './contentBuilder.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
 import fc from 'fast-check';
@@ -226,22 +227,35 @@ describe('page resources', () => {
     const form = { kind: 'stream', dictionary: new PdfDictionaryEntries([[pdfName('Subtype').bytes, pdfName('Form')]]), data: Uint8Array.of(0x71) } as const;
     const [formDocument, formTwin] = twins();
     expect(() => formDocument.page(0).addResource('XObject', form)).toThrow(ParseError);
-    const [contentDocument, contentTwin] = twins();
-    const image = contentDocument.image({
-      width: 1,
-      height: 1,
-      colorSpace: 'DeviceGray',
-      bitsPerComponent: 8,
-      samples: Uint8Array.of(1),
-      softMask: { width: 1, height: 1, samples: Uint8Array.of(2) },
-    });
-    expect(() => {
-      contentDocument.page(0).appendContent(builder => {
+    // Content that uses only transparency, and content that uses only an image with a soft mask, each refused on its own.
+    const drawn = [
+      (builder: ContentBuilder): void => {
         builder.graphicsState({ fillAlpha: 0.5 });
+      },
+      (builder: ContentBuilder, document: LoadedDocument): void => {
+        const image = document.image({
+          width: 1,
+          height: 1,
+          colorSpace: 'DeviceGray',
+          bitsPerComponent: 8,
+          samples: Uint8Array.of(1),
+          softMask: { width: 1, height: 1, samples: Uint8Array.of(2) },
+        });
         builder.image(image, [1, 0, 0, 1, 0, 0]);
-      });
-    }).toThrow(ParseError);
-    expect([formDocument.save().toBytes(), contentDocument.save().toBytes()]).toStrictEqual([formTwin.save().toBytes(), contentTwin.save().toBytes()]);
+      },
+    ].map(draw => {
+      const [document, twin] = twins();
+      expect(() => {
+        document.page(0).appendContent(builder => {
+          draw(builder, document);
+        });
+      }).toThrow(ParseError);
+      return [document.save().toBytes(), twin.save().toBytes()];
+    });
+    expect([formDocument.save().toBytes(), ...drawn.map(([document]) => document)]).toStrictEqual([
+      formTwin.save().toBytes(),
+      ...drawn.map(([, twin]) => twin),
+    ]);
   });
 
   // A page whose Resources does not parse has that object as its resources, so it shares no other resources object.
