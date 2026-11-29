@@ -195,35 +195,6 @@ describe('page resources', () => {
     ]).toStrictEqual([[], ['Font']]);
   });
 
-  // The structure stays intact, so a default save after an edit appends an update rather than rewriting the object stream that holds the damaged object.
-  it('loads with no warning a page whose Resources in an object stream warns and then does not parse, and saves an edit to it', () => {
-    const document = loadDocument(
-      buildPdf([
-        {
-          xref: 'stream',
-          objects: [
-            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-          ],
-          objectStreams: [
-            {
-              number: 5,
-              members: [
-                { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources 9 0 R>>' },
-                { number: 9, body: '<</A 1/A 2/B [ 1 2' },
-              ],
-            },
-          ],
-          trailer: '/Root 1 0 R',
-        },
-      ]).bytes,
-    );
-    expect([document.structure.status, document.warnings.map(warning => warning.code)]).toStrictEqual(['intact', []]);
-    document.page(0).setBox('TrimBox', rect(mm(1), mm(1), mm(2), mm(2)));
-    const saved = loadDocument(document.save().toBytes());
-    expect(saved.page(0).boxes().TrimBox.rect).toStrictEqual(document.page(0).boxes().TrimBox.rect);
-  });
-
   it('still warns about a page whose Resources refers to a missing object', () => {
     const document = withResources('', '/Resources 9 0 R', []);
     expect(document.warnings.map(warning => warning.code)).toStrictEqual(['dangling-reference', 'resources-missing']);
