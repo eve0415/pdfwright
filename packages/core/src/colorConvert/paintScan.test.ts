@@ -1,0 +1,1138 @@
+import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
+
+import { describe, expect, it, vi } from 'vitest';
+
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { pageContent } from '../content/pageContent.ts';
+import { internalsOf } from '../document/documentInternals.ts';
+import { loadDocument } from '../document/loadDocument.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { ValidationError } from '../error/validationError.ts';
+import { decodedData } from '../font/fontValues.ts';
+import { createPdfFunction } from '../function/pdfFunction.ts';
+import { parseIccProfile } from '../icc/iccProfile.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+
+import { combineContentStreams } from './combinedContent.ts';
+import { convertForms } from './convertForms.ts';
+import { convertOtherCarriers } from './convertOtherCarriers.ts';
+import { convertToCmyk } from './convertToCmyk.ts';
+
+const FULL = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } } as const;
+const PASS = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) } as const;
+
+type Intent = 'document' | 'perceptual' | 'relativeColorimetric' | 'saturation';
+
+const TYPE3 =
+  '/Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/Encoding<</Type/Encoding/Differences[65/A/B]>>/FirstChar 65/LastChar 66/Widths[1000 1000]';
+const FORM = '/Type/XObject/Subtype/Form/BBox[0 0 100 100]';
+const PATTERN = '/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10';
+const CALRGB = '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]/Matrix[0.4497 0.2446 0.0252 0.3163 0.672 0.1412 0.1845 0.0833 0.9227]>>]';
+const SHADING = '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>';
+const OVERPRINT = '<</Type/ExtGState/OP true/op true/OPM 1>>';
+const RED = '1 0 0 rg 0 0 1 1 re f';
+
+/** A Type 3 font whose glyphs A and B are the procedures `charProcs` names, with `rest` appended to its dictionary. */
+const type3 = (charProcs: string, rest = ''): string => `<<${TYPE3}/CharProcs<<${charProcs}>>${rest}>>`;
+/** A d0 glyph procedure whose paint follows a mark line, so its converted paint can be compared with the same paint on a page. */
+const glyph = (number: number, paint: string): TestObject => ({ number, body: streamBody('', `1000 0 d0\n%mark\n${paint}`) });
+
+interface PageSpec {
+  readonly page?: string;
+  readonly content: string;
+}
+
+/** Page `index` is object 20 + 2 × index with content object 21 + 2 × index, so fixture objects use numbers below 20 or from 200; `tree` is appended to the Pages node. */
+const pdf = (pages: ReadonlyArray<PageSpec>, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}, tree = ''): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          {
+            number: 2,
+            body: `<</Type/Pages/Kids[${pages.map((_, index) => `${String(20 + 2 * index)} 0 R`).join(' ')}]/Count ${String(pages.length)}${tree}>>`,
+          },
+          ...pages.flatMap(({ page = '', content }, index) => [
+            { number: 20 + 2 * index, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents ${String(21 + 2 * index)} 0 R${page}>>` },
+            { number: 21 + 2 * index, body: streamBody('', content) },
+          ]),
+          ...objects,
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+    options,
+  );
+
+const internalsFor = (document: LoadedDocument) => {
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('document internals are missing');
+  }
+  return internals;
+};
+
+const deref = (document: LoadedDocument, value: PdfDirectObject | undefined): PdfObject | undefined => internalsFor(document).objects.deref(value);
+
+const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
+  if (value?.kind === 'dictionary') {
+    return value.entries;
+  }
+  return value?.kind === 'stream' ? value.dictionary : undefined;
+};
+
+/** Follows dictionary keys from indirect object `owner`, dereferencing each step. */
+const at = (document: LoadedDocument, owner: number, keys: ReadonlyArray<string>): PdfObject | undefined =>
+  keys.reduce<PdfObject | undefined>((value, key) => deref(document, entriesOf(value)?.get(pdfName(key).bytes)), document.get(pdfReference(owner, 0)));
+
+const streamText = (document: LoadedDocument, value: PdfObject | undefined): string => {
+  if (value?.kind !== 'stream') {
+    throw new Error('stream is missing');
+  }
+  const data = decodedData(internalsFor(document), value);
+  if (typeof data === 'string') {
+    throw new TypeError(data);
+  }
+  return latin1Text(data);
+};
+
+const objectText = (document: LoadedDocument, number: number): string => streamText(document, document.get(pdfReference(number, 0)));
+
+const pageText = (document: LoadedDocument, index: number): string => {
+  const internals = internalsFor(document);
+  const entry = internals.pages[index];
+  if (entry === undefined) {
+    throw new Error('page is missing');
+  }
+  return latin1Text(combineContentStreams(pageContent(internals, entry).streams));
+};
+
+const afterMark = (text: string): string => {
+  const [, paint] = text.split('%mark\n');
+  if (paint === undefined) {
+    throw new Error(`no mark in ${text}`);
+  }
+  return paint;
+};
+
+/** What converting `paint` after `state` in page content with page resources `resources` writes after the mark: the result every carrier invocation with that scope and start state must give. */
+const onPage = (resources: string, state: string, paint: string): string => {
+  const document = pdf([{ page: `/Resources<<${resources}>>`, content: `${state}\n%mark\n${paint}` }], []);
+  convertToCmyk(document, FULL);
+  return afterMark(pageText(document, 0));
+};
+
+const functionValue = (document: LoadedDocument, shading: PdfObject | undefined): ReadonlyArray<number> => {
+  const value = entriesOf(shading)?.get(pdfName('Function').bytes);
+  if (value === undefined) {
+    throw new Error('shading function is missing');
+  }
+  const resolve = (item: PdfDirectObject): PdfObject => {
+    const object = item.kind === 'reference' ? document.get(item) : item;
+    if (object.kind !== 'stream') {
+      return object;
+    }
+    const data = decodedData(internalsFor(document), object);
+    if (typeof data === 'string') {
+      throw new TypeError(data);
+    }
+    return { kind: 'stream', dictionary: object.dictionary, data };
+  };
+  return createPdfFunction(resolve(value), resolve)([0.5]);
+};
+
+/** Runs `convertToCmyk` on a fresh document from `build` with `intent` and reads the result. */
+const converted = <T>(build: () => LoadedDocument, intent: Intent, read: (document: LoadedDocument) => T): T => {
+  const document = build();
+  convertToCmyk(document, { ...FULL, intent });
+  return read(document);
+};
+
+interface Outcome<T> {
+  readonly document: T;
+  readonly intent: T;
+  readonly other: T;
+}
+
+/** What `read` gives after converting fresh documents from `build` with the document intent, with `intent`, and with `other`. */
+const byIntent = <T>(
+  build: () => LoadedDocument,
+  read: (document: LoadedDocument) => T,
+  intent: Exclude<Intent, 'document'>,
+  other: Exclude<Intent, 'document'>,
+): Outcome<T> => ({
+  document: converted(build, 'document', read),
+  intent: converted(build, intent, read),
+  other: converted(build, other, read),
+});
+
+const saved = (document: LoadedDocument): Uint8Array => document.save().toBytes();
+
+interface Attempt {
+  readonly convert: () => void;
+  /** Whether the document saves to the bytes it saved to before `convert` ran. */
+  readonly unchanged: () => boolean;
+}
+
+const attempt = (build: () => LoadedDocument): Attempt => {
+  const document = build();
+  const before = saved(document);
+  return {
+    convert: () => {
+      convertToCmyk(document, FULL);
+    },
+    unchanged: () => {
+      const after = saved(document);
+      return after.length === before.length && after.every((byte, index) => byte === before[index]);
+    },
+  };
+};
+
+const SHARED = { constructor: UnsupportedFeatureError, reason: undefined } as const;
+const SHARED_MESSAGE = /convert it differently/u;
+
+const glyph6 = (document: LoadedDocument): string => objectText(document, 6);
+
+/** A page that shows glyph A of font 5, whose content is `paint`, with `content`; `page` and `extra` add page resources and objects. */
+const shownGlyph =
+  (content: string, paint = RED, page = '', extra: ReadonlyArray<TestObject> = []) =>
+  (): LoadedDocument =>
+    pdf(
+      [{ page: `/Resources<</Font<</F 5 0 R>>${page}>>`, content }],
+      [{ number: 5, body: type3('/A 6 0 R/B 7 0 R', '/Resources<<>>') }, glyph(6, paint), glyph(7, '0 0 1 1 re f'), ...extra],
+    );
+
+describe('Type 3 glyphs shown in a graphics state', () => {
+  // ISO 32000-1:2008, 9.6.5: "Aside from the CTM, the graphics state shall be inherited from the environment of the text-showing operator that caused the glyph description to be invoked."
+  it('converts the colours of a glyph shown after an ri operator with that intent', () => {
+    const outcome = byIntent(shownGlyph('/Perceptual ri BT /F 12 Tf (A) Tj ET'), glyph6, 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('converts the components a glyph sets without cs in the fill space of the text that shows it', () => {
+    const document = shownGlyph('/CS1 cs BT /F 12 Tf (A) Tj ET', '0.2 0.3 0.4 sc 0 0 1 1 re f', `/ColorSpace<</CS1 ${CALRGB}>>`)();
+    convertToCmyk(document, FULL);
+    expect(afterMark(glyph6(document))).toBe(onPage(`/ColorSpace<</CS1 ${CALRGB}>>`, '/CS1 cs', '0.2 0.3 0.4 sc 0 0 1 1 re f'));
+  });
+
+  it('converts a glyph that a text-showing operator after a cs operator shows in the space that cs selected', () => {
+    // Text-showing operators with different graphics states start their glyphs in different states, so they are not taken as one use.
+    const document = pdf(
+      [{ page: `/Resources<</ColorSpace<</CS1 ${CALRGB}>>/Font<</F 5 0 R>>>>`, content: 'BT /F 12 Tf (A) Tj /CS1 cs (B) Tj ET' }],
+      [{ number: 5, body: type3('/A 6 0 R/B 7 0 R', '/Resources<<>>') }, glyph(6, '0 0 1 1 re f'), glyph(7, '0.2 0.3 0.4 sc 0 0 1 1 re f')],
+    );
+    convertToCmyk(document, FULL);
+    expect(afterMark(objectText(document, 7))).toBe(onPage(`/ColorSpace<</CS1 ${CALRGB}>>`, '/CS1 cs', '0.2 0.3 0.4 sc 0 0 1 1 re f'));
+  });
+
+  it('converts a glyph that text in overprint mode 1 shows, which runs with the mode that neutralising the text selected', () => {
+    // The page conversion brackets the text-showing operator with a graphics state that sets OPM 0 (ISO 32000-1:2008, 8.6.7), so the glyph runs with OPM 0 and needs no overprint states of its own.
+    const build = shownGlyph('/Perceptual ri /GS1 gs 0 0 0 rg BT /F 12 Tf (A) Tj ET', '0 0 1 rg 0 0 1 1 re f', '/ExtGState<</GS1 8 0 R>>', [
+      { number: 8, body: OVERPRINT },
+    ]);
+    const outcome = byIntent(build, glyph6, 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('converts a glyph that only text in rendering mode 3 shows under a second intent with the intent of the text that paints it', () => {
+    // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", which then paints nothing.
+    const outcome = byIntent(shownGlyph('BT /F 1 Tf (A) Tj ET /Perceptual ri BT 3 Tr /F 1 Tf (A) Tj ET'), glyph6, 'relativeColorimetric', 'perceptual');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('converts a glyph of a font without Resources with the colour space of the page, not of the form that selects the font', () => {
+    // ISO 32000-1:2008, Table 112: such glyphs look names up "in the resource dictionary of the page on which the font is used".
+    const document = pdf(
+      [{ page: `/Resources<</ColorSpace<</CS1 ${CALRGB}>>/XObject<</Fm 8 0 R>>>>`, content: '/Fm Do' }],
+      [
+        { number: 5, body: type3('/A 6 0 R') },
+        glyph(6, '/CS1 cs 0.2 0.3 0.4 sc 0 0 1 1 re f'),
+        { number: 8, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1/DeviceRGB>>/Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
+      ],
+    );
+    convertToCmyk(document, FULL);
+    expect(afterMark(glyph6(document))).toBe(onPage(`/ColorSpace<</CS1 ${CALRGB}>>`, '', '/CS1 cs 0.2 0.3 0.4 sc 0 0 1 1 re f'));
+  });
+});
+
+const PAINTED_PATTERN = { number: 9, body: streamBody(`${PATTERN}/Resources<</Shading<</Sh1 ${SHADING}>>>>`, `/Sh1 sh ${RED}`) };
+
+// ISO 32000-1:2008, 8.7.3.1 b): the pattern cell is painted after the reader "Installs the graphics state that was in effect at the beginning of the pattern's parent content stream", and 8.7.2 NOTE 2: "in PDF, all patterns shall be local to the context in which they are defined", so a pattern used in a form, also one without Resources, starts with the form's state.
+const patternPainters = [
+  {
+    painter: 'the page that defines it, after an ri operator',
+    expected: 'relativeColorimetric',
+    other: 'perceptual',
+    page: '/Resources<</Pattern<</P 9 0 R>>>>',
+    content: '/Perceptual ri /Pattern cs /P scn 0 0 5 5 re f',
+    objects: [],
+  },
+  {
+    painter: 'a form without Resources that the page paints after an ri operator',
+    expected: 'perceptual',
+    other: 'relativeColorimetric',
+    page: '/Resources<</Pattern<</P 9 0 R>>/XObject<</Fm 8 0 R>>>>',
+    content: '/Perceptual ri /Fm Do',
+    objects: [{ number: 8, body: streamBody(FORM, '/Pattern cs /P scn 0 0 5 5 re f') }],
+  },
+  {
+    painter: 'a form with Resources that defines it, painted after an ri operator',
+    expected: 'perceptual',
+    other: 'relativeColorimetric',
+    page: '/Resources<</XObject<</Fm 8 0 R>>>>',
+    content: '/Perceptual ri /Fm Do',
+    objects: [{ number: 8, body: streamBody(`${FORM}/Resources<</Pattern<</P 9 0 R>>>>`, '/Pattern cs /P scn 0 0 5 5 re f') }],
+  },
+  {
+    painter: 'a glyph of a font without Resources shown after an ri operator',
+    expected: 'perceptual',
+    other: 'relativeColorimetric',
+    page: '/Resources<</Pattern<</P 9 0 R>>/Font<</F 5 0 R>>>>',
+    content: '/Perceptual ri BT /F 12 Tf (A) Tj ET',
+    objects: [{ number: 5, body: type3('/A 6 0 R') }, glyph(6, '/Pattern cs /P scn 0 0 5 5 re f')],
+  },
+] as const;
+
+const patternResult = (document: LoadedDocument): ReadonlyArray<unknown> => [
+  objectText(document, 9),
+  functionValue(document, at(document, 9, ['Resources', 'Shading', 'Sh1'])),
+];
+
+/** A form with Resources that defines pattern 9 with content `paint`, painted by the page under two intents. */
+const twoIntentPattern = (paint: string) => (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do /Perceptual ri /Fm Do' }],
+    [
+      { number: 8, body: streamBody(`${FORM}/Resources<</Pattern<</P 9 0 R>>>>`, '/Pattern cs /P scn 0 0 5 5 re f') },
+      { number: 9, body: streamBody(`${PATTERN}/Resources<<>>`, paint) },
+    ],
+  );
+
+describe('coloured tiling patterns', () => {
+  it.each(patternPainters)('converts the colours and samples the shading of a pattern that $painter paints with its start intent', fixture => {
+    const build = (): LoadedDocument => pdf([{ page: fixture.page, content: fixture.content }], [...fixture.objects, PAINTED_PATTERN]);
+    const outcome = byIntent(build, patternResult, fixture.expected, fixture.other);
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('refuses a pattern that a form with Resources defines when the page paints the form under two intents and the pattern sets an RGB colour', () => {
+    const run = attempt(twoIntentPattern(RED));
+    expect(run.convert).toThrow(expect.objectContaining(SHARED));
+    expect(run.convert).toThrow(SHARED_MESSAGE);
+    expect(run.unchanged()).toBe(true);
+    const document = twoIntentPattern('0 0 0 1 k 0 0 1 1 re f')();
+    convertToCmyk(document, FULL);
+    expect(objectText(document, 9)).toBe('0 0 0 1 k 0 0 1 1 re f');
+  });
+
+  it('converts a form that paints a pattern whose content paints the form again', () => {
+    const document = pdf(
+      [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do' }],
+      [
+        { number: 8, body: streamBody(`${FORM}/Resources<</Pattern<</P 9 0 R>>>>`, `/Pattern cs /P scn 0 0 5 5 re f ${RED}`) },
+        { number: 9, body: streamBody(`${PATTERN}/Resources<</XObject<</Fm 8 0 R>>>>`, '/Fm Do') },
+      ],
+    );
+    convertToCmyk(document, FULL);
+    expect(objectText(document, 8)).toBe(`/Pattern cs /P scn 0 0 5 5 re f ${onPage('', '', RED)}`);
+  });
+
+  it('leaves an uncoloured pattern and a d1 glyph as they are', () => {
+    // ISO 32000-1:2008, Table 75: an uncoloured pattern's content "shall not invoke operators that specify colours"; Table 113: in a d1 glyph "any use of such operators shall be ignored".
+    const document = pdf(
+      [
+        {
+          page: '/Resources<</ColorSpace<</PCS[/Pattern/DeviceGray]>>/Pattern<</P 9 0 R>>/Font<</F 5 0 R>>>>',
+          content: '/PCS cs 0.5 /P scn 0 0 5 5 re f BT /F 12 Tf (A) Tj ET',
+        },
+      ],
+      [
+        { number: 5, body: type3('/A 6 0 R') },
+        { number: 6, body: streamBody('', `1000 0 0 0 1000 1000 d1 ${RED}`) },
+        { number: 9, body: streamBody(`${PATTERN.replace('PaintType 1', 'PaintType 2')}/Resources<<>>`, RED) },
+      ],
+    );
+    convertToCmyk(document, FULL);
+    expect([glyph6(document), objectText(document, 9)]).toStrictEqual([`1000 0 0 0 1000 1000 d1 ${RED}`, RED]);
+  });
+});
+
+/** Shading pattern 9 with `extGState` in its dictionary, on a page with `page` and `content`. */
+const shadingPattern = (extGState: string, page: string, content: string, objects: ReadonlyArray<TestObject>) => (): LoadedDocument =>
+  pdf([{ page, content }], [...objects, { number: 9, body: `<</PatternType 2/Shading ${SHADING}${extGState}>>` }]);
+const SHADING_FORM = [{ number: 8, body: streamBody(`${FORM}/Resources<</Pattern<</SP 9 0 R>>>>`, '/Pattern cs /SP scn 0 0 5 5 re f') }];
+const patternSample = (document: LoadedDocument): ReadonlyArray<number> => functionValue(document, at(document, 9, ['Shading']));
+
+describe('shading patterns', () => {
+  // ISO 32000-1:2008, 11.6.7: a pattern's parameters "shall be initialized to their values at the beginning of the content stream ... in which the pattern shall be defined as a resource", augmented by its ExtGState (Table 76).
+  it('samples a shading pattern defined in a form with the intent the form starts with', () => {
+    const outcome = byIntent(
+      shadingPattern('', '/Resources<</XObject<</Fm 8 0 R>>>>', '/Perceptual ri /Fm Do', SHADING_FORM),
+      patternSample,
+      'perceptual',
+      'relativeColorimetric',
+    );
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('samples a shading pattern with the intent its ExtGState selects', () => {
+    const build = shadingPattern('/ExtGState<</RI/Saturation>>', '/Resources<</XObject<</Fm 8 0 R>>>>', '/Perceptual ri /Fm Do', SHADING_FORM);
+    const outcome = byIntent(build, patternSample, 'saturation', 'perceptual');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('samples a shading pattern that the page defines with the intent the page starts with', () => {
+    const build = shadingPattern('', '/Resources<</Pattern<</SP 9 0 R>>>>', '/Perceptual ri /Pattern cs /SP scn 0 0 5 5 re f', []);
+    const outcome = byIntent(build, patternSample, 'relativeColorimetric', 'perceptual');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('refuses a shading that sh paints with one intent and a shading pattern with another', () => {
+    const run = attempt(() =>
+      pdf(
+        [{ page: '/Resources<</Shading<</Sh 7 0 R>>/Pattern<</SP 9 0 R>>>>', content: '/Sh sh /Pattern cs /SP scn 0 0 5 5 re f' }],
+        [
+          { number: 7, body: SHADING },
+          { number: 9, body: '<</PatternType 2/Shading 7 0 R/ExtGState<</RI/Perceptual>>>>' },
+        ],
+      ),
+    );
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+});
+
+const appearanceGlyphPdf = (): LoadedDocument =>
+  pdf(
+    [{ page: `/Resources<</Shading<</Sh1 ${SHADING}>>>>/Annots[11 0 R]`, content: '0 0 1 1 re f' }],
+    [
+      { number: 5, body: type3('/A 6 0 R') },
+      { number: 6, body: streamBody('', '1000 0 d0 /Sh1 sh') },
+      { number: 11, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 12 0 R>>>>' },
+      { number: 12, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, '/Perceptual ri BT /F 12 Tf (A) Tj ET') },
+    ],
+  );
+
+/** A shown glyph that starts with `procedure` and paints form 8. */
+const glyphFormPdf = (procedure: string): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</Font<</F 5 0 R>>>>', content: 'BT /F 12 Tf (A) Tj ET' }],
+    [
+      { number: 5, body: type3('/A 6 0 R', '/Resources<</XObject<</Fm 8 0 R>>>>') },
+      { number: 6, body: streamBody('', `${procedure} /Fm Do`) },
+      { number: 8, body: streamBody(`${FORM}/Resources<<>>`, `%mark\n${RED}`) },
+    ],
+  );
+
+describe('content that only a carrier paints', () => {
+  it('samples a page shading that a glyph of a font without Resources paints, shown from an appearance with Resources of its own', () => {
+    const outcome = byIntent(
+      appearanceGlyphPdf,
+      document => functionValue(document, at(document, 20, ['Resources', 'Shading', 'Sh1'])),
+      'perceptual',
+      'relativeColorimetric',
+    );
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('converts a form that only a shown d0 glyph paints and leaves one that only a d1 glyph paints', () => {
+    const shown = glyphFormPdf('1000 0 d0');
+    const shape = glyphFormPdf('1000 0 0 0 1000 1000 d1');
+    convertToCmyk(shown, FULL);
+    convertToCmyk(shape, FULL);
+    expect(afterMark(objectText(shown, 8))).toBe(onPage('', '', RED));
+    expect(objectText(shape, 8)).toBe(`%mark\n${RED}`);
+  });
+});
+
+const SHARED_GLYPH = '/CS1 cs 1 0 0 sc 0 0 1 1 re f';
+
+/** Fonts 5 and 7 that share glyph 6, with CS1 `first` and `second`, on a page with `content`. */
+const twoFontsPdf =
+  (first: string, second: string, content: string, extra: ReadonlyArray<TestObject> = []) =>
+  (): LoadedDocument =>
+    pdf(
+      [{ page: '/Resources<</Font<</F 5 0 R/G 7 0 R>>>>', content }],
+      [
+        { number: 5, body: type3('/A 6 0 R', `/Resources<</ColorSpace<</CS1 ${first}>>>>`) },
+        { number: 7, body: type3('/A 6 0 R', `/Resources<</ColorSpace<</CS1 ${second}>>>>`) },
+        glyph(6, SHARED_GLYPH),
+        ...extra,
+      ],
+    );
+const glyphWith = (space: string): string => onPage(`/ColorSpace<</CS1 ${space}>>`, '', SHARED_GLYPH);
+const BOTH_FONTS = 'BT /F 12 Tf (A) Tj /G 12 Tf (A) Tj ET';
+
+const twoIntentGlyph = (paint: string) => (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</Font<</F 5 0 R>>>>', content: 'BT /F 12 Tf (A) Tj ET /Perceptual ri BT /F 12 Tf (A) Tj ET' }],
+    [{ number: 5, body: type3('/A 6 0 R', '/Resources<<>>') }, glyph(6, paint)],
+  );
+
+const defaultRgbPages = (paint: string) => (): LoadedDocument =>
+  pdf(
+    [
+      { page: '/Resources<</Font<</F 5 0 R>>>>', content: 'BT /F 12 Tf (A) Tj ET' },
+      { page: `/Resources<</Font<</F 5 0 R>>/ColorSpace<</DefaultRGB ${CALRGB}>>>>`, content: 'BT /F 12 Tf (A) Tj ET' },
+    ],
+    [{ number: 5, body: type3('/A 6 0 R') }, glyph(6, paint)],
+  );
+
+const FORM_PAINT = '/CS1 cs 0.2 0.3 0.4 sc 0 0 1 1 re f';
+
+const twoPagesForm = (first: string, second: string): LoadedDocument =>
+  pdf(
+    [
+      { page: `/Resources<</ColorSpace<</CS1 ${first}>>/XObject<</Fm 8 0 R>>>>`, content: '/Fm Do' },
+      { page: `/Resources<</ColorSpace<</CS1 ${second}>>/XObject<</Fm 8 0 R>>>>`, content: '/Fm Do' },
+    ],
+    [
+      { number: 8, body: streamBody(FORM, `%mark\n${FORM_PAINT}`) },
+      { number: 200, body: CALRGB },
+      { number: 201, body: CALRGB },
+    ],
+  );
+
+const shadedForm = (paint: string) => (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do /Perceptual ri /Fm Do' }],
+    [{ number: 8, body: streamBody(`${FORM}/Resources<</Shading<</Sh1 ${SHADING}>>>>`, paint) }],
+  );
+const formShading = (document: LoadedDocument): ReadonlyArray<number> => functionValue(document, at(document, 8, ['Resources', 'Shading', 'Sh1']));
+
+const glyphForms = (content: string) => (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</Font<</F 5 0 R>>>>', content }],
+    [
+      { number: 5, body: type3('/A 6 0 R/B 7 0 R', '/Resources<</XObject<</Fm 8 0 R>>>>') },
+      { number: 6, body: streamBody('', '1000 0 d0 /Fm Do') },
+      { number: 7, body: streamBody('', '1000 0 d0 /Perceptual ri /Fm Do') },
+      { number: 8, body: streamBody(`${FORM}/Resources<<>>`, `%mark\n${RED}`) },
+    ],
+  );
+
+const pageFontsPdf = (): LoadedDocument =>
+  pdf(
+    [
+      { page: '/Resources<</Font<</F1 5 0 R>>/XObject<</Fm 8 0 R/Fm2 9 0 R>>>>', content: '/Perceptual ri /Fm Do' },
+      { page: '/Resources<</Font<</F1 7 0 R>>/XObject<</Fm 8 0 R/Fm2 9 0 R>>>>', content: '/Perceptual ri /Fm Do' },
+    ],
+    [
+      { number: 5, body: type3('/A 6 0 R', '/Resources<<>>') },
+      { number: 6, body: streamBody('', `1000 0 d0 ${RED}`) },
+      { number: 7, body: type3('/A 10 0 R', '/Resources<<>>') },
+      { number: 8, body: streamBody(FORM, '/F1 12 Tf /Fm2 Do') },
+      { number: 9, body: streamBody(`${FORM}/Resources<<>>`, 'BT (A) Tj ET') },
+      { number: 10, body: streamBody('', '1000 0 d0 0 1 0 rg 0 0 1 1 re f') },
+    ],
+  );
+
+const appearanceFormPdf = (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</XObject<</Fm 7 0 R>>>>/Annots[10 0 R]', content: '/Perceptual ri /Fm Do' }],
+    [
+      { number: 7, body: streamBody(`${FORM}/Resources<<>>`, RED) },
+      { number: 10, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/AP<</N 7 0 R>>>>' },
+    ],
+  );
+
+describe('streams painted in more than one way', () => {
+  it('converts a glyph that two fonts show once when their colour spaces are equal values in separate objects', () => {
+    const document = twoFontsPdf('200 0 R', '201 0 R', BOTH_FONTS, [
+      { number: 200, body: CALRGB },
+      { number: 201, body: CALRGB },
+    ])();
+    convertToCmyk(document, FULL);
+    expect(afterMark(glyph6(document))).toBe(glyphWith(CALRGB));
+  });
+
+  it('converts a glyph that two fonts show once when their ICCBased spaces name separate streams of one profile', () => {
+    const profile = latin1Text(srgbBytes);
+    const document = twoFontsPdf('[/ICCBased 200 0 R]', '[/ICCBased 201 0 R]', BOTH_FONTS, [
+      { number: 200, body: streamBody('/N 3', profile) },
+      { number: 201, body: streamBody('/N 3', profile) },
+    ])();
+    convertToCmyk(document, FULL);
+    expect(afterMark(glyph6(document))).toBe(glyphWith('/DeviceRGB'));
+  });
+
+  it('refuses a glyph that two fonts with different colour spaces show and converts it with the first font when neither is shown', () => {
+    const run = attempt(twoFontsPdf('/DeviceRGB', CALRGB, BOTH_FONTS));
+    expect(run.convert).toThrow(expect.objectContaining(SHARED));
+    expect(run.convert).toThrow(SHARED_MESSAGE);
+    expect(run.unchanged()).toBe(true);
+    const document = twoFontsPdf('/DeviceRGB', CALRGB, '0 0 1 1 re f')();
+    convertToCmyk(document, FULL);
+    expect(afterMark(glyph6(document))).toBe(glyphWith('/DeviceRGB'));
+  });
+
+  it('refuses a glyph shown under two intents that sets an RGB colour and converts one that selects its own intent first', () => {
+    const run = attempt(twoIntentGlyph(RED));
+    expect(run.convert).toThrow(expect.objectContaining(SHARED));
+    expect(run.convert).toThrow(SHARED_MESSAGE);
+    expect(run.unchanged()).toBe(true);
+    const own = twoIntentGlyph(`/Saturation ri ${RED}`);
+    expect(converted(own, 'document', glyph6)).toBe(converted(own, 'saturation', glyph6));
+  });
+
+  it('converts a glyph of a font without Resources on pages whose resources differ only in a DefaultRGB it does not reach, and refuses one that sets an RGB colour', () => {
+    const gray = defaultRgbPages('0.5 g 0 0 1 1 re f')();
+    convertToCmyk(gray, FULL);
+    expect(afterMark(glyph6(gray))).toBe('0.5 g 0 0 1 1 re f');
+    const run = attempt(defaultRgbPages(RED));
+    expect(run.convert).toThrow(expect.objectContaining(SHARED));
+    expect(run.convert).toThrow(SHARED_MESSAGE);
+    expect(run.unchanged()).toBe(true);
+  });
+
+  it('gives each page the copy of a form without Resources that its colour space converts it to, and one copy for equal spaces in separate objects', () => {
+    const differing = twoPagesForm(CALRGB, '/DeviceRGB');
+    expect(convertToCmyk(differing, FULL).forms.clones).toBe(1);
+    expect([20, 22].map(page => afterMark(streamText(differing, at(differing, page, ['Resources', 'XObject', 'Fm']))))).toStrictEqual([
+      onPage(`/ColorSpace<</CS1 ${CALRGB}>>`, '', FORM_PAINT),
+      onPage('/ColorSpace<</CS1/DeviceRGB>>', '', FORM_PAINT),
+    ]);
+    expect(convertToCmyk(twoPagesForm('200 0 R', '201 0 R'), FULL).forms.clones).toBe(0);
+  });
+
+  it('samples a direct shading in each copy of a form painted under two intents, and refuses one form that both intents paint alike', () => {
+    const document = shadedForm(`/Sh1 sh ${RED}`)();
+    convertToCmyk(document, FULL);
+    const keys = ['Resources', 'XObject', 'Fm', 'Resources', 'Shading', 'Sh1'];
+    expect([functionValue(document, at(document, 20, keys)), functionValue(document, at(document, 20, keys.with(2, 'PWFORM0')))]).toStrictEqual([
+      converted(shadedForm(`/Sh1 sh ${RED}`), 'relativeColorimetric', formShading),
+      converted(shadedForm(`/Sh1 sh ${RED}`), 'perceptual', formShading),
+    ]);
+    const run = attempt(shadedForm('/Sh1 sh'));
+    expect(run.convert).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }));
+    expect(run.unchanged()).toBe(true);
+  });
+
+  it('refuses a form that glyphs paint in two states and converts the original when they paint it in one', () => {
+    const run = attempt(glyphForms('BT /F 12 Tf (AB) Tj ET'));
+    expect(run.convert).toThrow(expect.objectContaining(SHARED));
+    expect(run.convert).toThrow(SHARED_MESSAGE);
+    expect(run.unchanged()).toBe(true);
+    const document = glyphForms('BT /F 12 Tf (A) Tj ET')();
+    convertToCmyk(document, FULL);
+    expect(afterMark(objectText(document, 8))).toBe(onPage('', '', RED));
+  });
+
+  it('shows the glyphs of the font each page names when one form without Resources selects it for a form that shows text', () => {
+    const outcome = byIntent(pageFontsPdf, document => [glyph6(document), objectText(document, 10)], 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('keeps the original of a form that is also an appearance for the annotation and gives the page a copy, written by one pass', () => {
+    const document = appearanceFormPdf();
+    const set = vi.spyOn(document, 'set');
+    const report = convertToCmyk(document, FULL);
+    expect(set.mock.calls.filter(([reference]) => reference.objectNumber === 7)).toHaveLength(1);
+    set.mockRestore();
+    expect([report.forms.clones, objectText(document, 7), streamText(document, at(document, 20, ['Resources', 'XObject', 'Fm']))]).toStrictEqual([
+      1,
+      converted(appearanceFormPdf, 'relativeColorimetric', copy => objectText(copy, 7)),
+      converted(appearanceFormPdf, 'perceptual', copy => objectText(copy, 7)),
+    ]);
+  });
+});
+
+const sharedFontFormsPdf = (): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</XObject<</F1x 9 0 R/F2x 10 0 R>>>>', content: '/Perceptual ri /F1x Do /F2x Do' }],
+    [
+      { number: 6, body: streamBody('', '1000 0 d0 /Sh1 sh') },
+      { number: 9, body: streamBody(`${FORM}/Resources 11 0 R`, 'BT /T3 1 Tf (A) Tj ET') },
+      { number: 10, body: streamBody(`${FORM}/Resources 11 0 R`, 'BT /T3 1 Tf (A) Tj ET') },
+      { number: 11, body: `<</Font<</T3 ${type3('/A 6 0 R', `/Resources<</Shading<</Sh1 ${SHADING}>>>>`)}>>>>` },
+    ],
+  );
+
+const inheritedPagesPdf = (): LoadedDocument =>
+  pdf(
+    [{ content: '/Perceptual ri /Fm Do' }, { content: '/Perceptual ri /Fm Do' }],
+    [
+      { number: 9, body: streamBody(FORM, '/Sh1 sh') },
+      { number: 11, body: `<</Shading<</Sh1 ${SHADING}>>/XObject<</Fm 9 0 R>>>>` },
+    ],
+    {},
+    '/Resources 11 0 R',
+  );
+
+const pageShadings = (document: LoadedDocument): ReadonlyArray<ReadonlyArray<number>> =>
+  [20, 22].map(page => functionValue(document, at(document, page, ['Resources', 'Shading', 'Sh1'])));
+
+describe('direct shadings that carriers reached from several holders paint', () => {
+  it('samples the shading of a direct Type 3 font in a resource dictionary that two forms share for both forms', () => {
+    // Each holder of a shared resource dictionary gets its own copy of a directly stored font, so each copy's shading takes the intent of the text that shows it.
+    const keys = ['Resources', 'Font', 'T3', 'Resources', 'Shading', 'Sh1'];
+    const outcome = byIntent(
+      sharedFontFormsPdf,
+      document => [9, 10].map(form => functionValue(document, at(document, form, keys))),
+      'perceptual',
+      'relativeColorimetric',
+    );
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
+  it('samples the direct shading of resources that pages inherit for each page that paints it through a form without Resources', () => {
+    const outcome = byIntent(inheritedPagesPdf, pageShadings, 'perceptual', 'relativeColorimetric');
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+});
+
+/** Counts the `PdfDictionaryEntries.get` calls for key `name` that `run` makes. */
+const getsOf = (name: string, run: () => void): number => {
+  const key = pdfName(name).bytes;
+  const gets = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
+  try {
+    run();
+    return gets.mock.calls.filter(([asked]) => asked.length === key.length && asked.every((byte, index) => byte === key[index])).length;
+  } finally {
+    gets.mockRestore();
+  }
+};
+
+const CS1_PAINT = '/CS1 cs 0.2 0.3 0.4 sc 0 0 1 1 re f';
+
+/** A chain of `depth` forms from object 200, each painting the next under two intents, whose last sets CS1. */
+const formChain = (depth: number): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</XObject<</N 200 0 R>>>>', content: '/N Do' }],
+    Array.from({ length: depth }, (_, index) => ({
+      number: 200 + index,
+      body:
+        index === depth - 1
+          ? streamBody(`${FORM}/Resources<</ColorSpace<</CS1 ${CALRGB}>>>>`, CS1_PAINT)
+          : streamBody(`${FORM}/Resources<</XObject<</N ${String(201 + index)} 0 R>>>>`, '/N Do /Perceptual ri /N Do'),
+    })),
+  );
+
+/** A form that shows text in the font it inherits and sets CS1, painted after `count` selections of font 5, whose dictionary is `font`. */
+const fontSelectionsPdf = (font: string, count: number): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: `/Resources<</XObject<</Fm 8 0 R>>/Font<<${Array.from({ length: count }, (_, index) => `/F${String(index)} 5 0 R`).join('')}>>>>`,
+        content: Array.from({ length: count }, (_, index) => `/F${String(index)} 1 Tf /Fm Do`).join('\n'),
+      },
+    ],
+    [
+      { number: 5, body: font },
+      { number: 6, body: streamBody('', '1000 0 d0 0 0 1 1 re f') },
+      { number: 8, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1 ${CALRGB}>>>>`, `BT (A) Tj ET ${CS1_PAINT}`) },
+    ],
+  );
+
+/** A form that sets CS1 and shows no text, painted after `count` states that `state` selects, with `count` Type 3 fonts from object 200. */
+const variationPdf = (state: (index: number) => string, count: number): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: `/Resources<</XObject<</Fm 8 0 R>>/Font<<${Array.from({ length: count }, (_, index) => `/F${String(index)} ${String(200 + index)} 0 R`).join('')}>>>>`,
+        content: Array.from({ length: count }, (_, index) => `${state(index)} /Fm Do`).join('\n'),
+      },
+    ],
+    [
+      { number: 6, body: streamBody('', '1000 0 d0 0 0 1 1 re f') },
+      { number: 8, body: streamBody(`${FORM}/Resources<</ColorSpace<</CS1 ${CALRGB}>>>>`, CS1_PAINT) },
+      ...Array.from({ length: count }, (_, index) => ({ number: 200 + index, body: type3('/A 6 0 R', '/Resources<<>>') })),
+    ],
+  );
+
+const profilePatternPdf = (count: number): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</Pattern<</P 9 0 R>>>>', content: '/Pattern cs /P scn 0 0 5 5 re f' }],
+    [
+      { number: 9, body: streamBody(`${PATTERN}/Resources<</ColorSpace<</CS1[/ICCBased 200 0 R]>>>>`, '/CS1 cs 0.1 0.2 0.3 sc 0 0 1 1 re f\n'.repeat(count)) },
+      { number: 200, body: streamBody('/N 3', latin1Text(srgbBytes)) },
+    ],
+  );
+
+const profileResolves = (count: number): number => {
+  const document = profilePatternPdf(count);
+  const resolve = vi.spyOn(internalsFor(document).objects, 'resolve');
+  try {
+    convertOtherCarriers(document, PASS);
+    return resolve.mock.calls.filter(([number]) => number === 200).length;
+  } finally {
+    resolve.mockRestore();
+  }
+};
+
+/** Pages that share resource dictionary 9 and show a glyph of font 5, without Resources, that holds a dash array of `names` names. */
+const dashPagesPdf = (pages: number, names: number): LoadedDocument =>
+  pdf(
+    Array.from({ length: pages }, () => ({ page: '/Resources 9 0 R', content: 'BT /F 12 Tf (A) Tj ET' })),
+    [
+      { number: 5, body: type3('/A 6 0 R') },
+      {
+        number: 6,
+        body: streamBody('', `1000 0 d0 1 0 0 rg [${Array.from({ length: names }, (_, index) => `/n${String(index)}`).join(' ')}] 0 d 0 0 1 1 re f`),
+      },
+      { number: 9, body: '<</Font<</F 5 0 R>>>>' },
+    ],
+  );
+
+const allGets = (pages: number, names: number): number => {
+  const document = dashPagesPdf(pages, names);
+  const gets = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
+  try {
+    convertOtherCarriers(document, PASS);
+    return gets.mock.calls.length;
+  } finally {
+    gets.mockRestore();
+  }
+};
+
+describe('repeated work of the carrier scan', () => {
+  it('reads the innermost form of a chain that paints each form twice as often at depth 6 as at depth 3', () => {
+    expect(getsOf('CS1', () => convertForms(formChain(6), PASS))).toBe(getsOf('CS1', () => convertForms(formChain(3), PASS)));
+  });
+
+  it.each([
+    { selections: 'Tf operators naming one TrueType font', font: '<</Type/Font/Subtype/TrueType/BaseFont/Arial>>' },
+    { selections: 'Tf operators naming one Type 3 font', font: type3('/A 6 0 R', '/Resources<<>>') },
+  ])('reads a form shown after 1,000 $selections as often as after 2', ({ font }) => {
+    expect(getsOf('CS1', () => convertForms(fontSelectionsPdf(font, 1000), PASS))).toBe(getsOf('CS1', () => convertForms(fontSelectionsPdf(font, 2), PASS)));
+  });
+
+  it.each([
+    { variation: 'text rendering modes that select no other painting', state: (index: number): string => `${String(index === 0 ? 0 : index + 8)} Tr` },
+    { variation: 'Type 3 fonts when it shows no text', state: (index: number): string => `/F${String(index)} 1 Tf` },
+  ])('reads a form painted after 1,000 $variation as often as after 2', ({ state }) => {
+    expect(getsOf('CS1', () => convertForms(variationPdf(state, 1000), PASS))).toBe(getsOf('CS1', () => convertForms(variationPdf(state, 2), PASS)));
+  });
+
+  it('resolves the profile of a pattern that sets its ICCBased space 1,000 times as often as one that sets it twice', () => {
+    expect(profileResolves(1000)).toBe(profileResolves(2));
+  });
+
+  it('reads a glyph of a font without Resources that pages sharing one resource dictionary show linearly in the pages and not at all for its dash array names', () => {
+    const [two, four, eight] = [allGets(2, 8), allGets(4, 8), allGets(8, 8)];
+    expect([eight - four, allGets(4, 64)]).toStrictEqual([2 * (four - two), four]);
+  });
+});
+
+interface LimitRuns {
+  readonly atLimit: () => void;
+  readonly pastLimit: () => void;
+}
+
+/** Runs the form pass on documents from `build` with `maxDecodedBytes` set to `limit` and to one less. */
+const limitRuns = (build: (options: LoadOptions) => LoadedDocument, limit: number): LimitRuns => ({
+  atLimit: () => {
+    convertForms(build({ maxDecodedBytes: limit }), PASS);
+  },
+  pastLimit: () => {
+    convertForms(build({ maxDecodedBytes: limit - 1 }), PASS);
+  },
+});
+
+const REPEATED = /repeated carrier work/u;
+const PADDED_FORM = `${CS1_PAINT} %${'x'.repeat(2000)}`;
+const PAGES = 20;
+
+/** Pages from 20 that each paint form 8, without Resources, and define CS1 as a CalRGB space whose red gamma `gamma` gives. */
+const formPagesPdf = (gamma: (index: number) => string, options: LoadOptions): LoadedDocument =>
+  pdf(
+    Array.from({ length: PAGES }, (_, index) => ({
+      page: `/Resources<</ColorSpace<</CS1[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[${gamma(index)} 1.8 1.8]>>]>>/XObject<</Fm 8 0 R>>>>`,
+      content: '/Fm Do',
+    })),
+    [{ number: 8, body: streamBody(FORM, PADDED_FORM) }],
+    options,
+  );
+
+const STATES = 6;
+const HEX_DECODED = `0 0 1 1 re f${' '.repeat(3000)}`;
+const hexEncoded = (spacing: string): string =>
+  `${Array.from({ length: HEX_DECODED.length }, (_, index) => HEX_DECODED.charCodeAt(index).toString(16).padStart(2, '0')).join(spacing)}>`;
+
+/** A page that paints form 8, encoded as ASCIIHex digits separated by `spacing`, in STATES fill spaces. */
+const hexFormPdf = (spacing: string, options: LoadOptions): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: `/Resources<</XObject<</Fm 8 0 R>>/ColorSpace<<${Array.from({ length: STATES }, (_, index) => `/CS${String(index)}[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[${String(1 + index / 10)} 1.8 1.8]>>]`).join('')}>>>>`,
+        content: Array.from({ length: STATES }, (_, index) => `/CS${String(index)} cs /Fm Do`).join('\n'),
+      },
+    ],
+    [{ number: 8, body: streamBody(`${FORM}/Resources<<>>/Filter/ASCIIHexDecode`, hexEncoded(spacing)) }],
+    options,
+  );
+
+const CARRIER_PAGES = 40;
+const carrierPagesPdf = (options: LoadOptions): LoadedDocument =>
+  pdf(
+    Array.from({ length: CARRIER_PAGES }, () => ({ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do' })),
+    [
+      { number: 5, body: type3('/A 6 0 R') },
+      { number: 6, body: streamBody('', '1000 0 d0 0 0 1 1 re f') },
+      { number: 8, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
+    ],
+    options,
+  );
+
+const SHARED_DIFFERENCES = Array.from({ length: 100 }, (_, index) => `${String(65 + index)}/A`).join(' ');
+const sharedEncodingFont = (charProc: number): string =>
+  `<<${TYPE3.replace('/Encoding<</Type/Encoding/Differences[65/A/B]>>', '/Encoding<</Type/Encoding/Differences 200 0 R>>')}/CharProcs<</A ${String(charProc)} 0 R>>/Resources<<>>>>`;
+const sharedDifferencesPdf = (options: LoadOptions): LoadedDocument =>
+  pdf(
+    [{ page: '/Resources<</Font<</F 5 0 R/G 7 0 R>>>>', content: BOTH_FONTS }],
+    [
+      { number: 5, body: sharedEncodingFont(6) },
+      { number: 6, body: streamBody('', '1000 0 d0 0 0 1 1 re f') },
+      { number: 7, body: sharedEncodingFont(8) },
+      { number: 8, body: streamBody('', '1000 0 d0 0 0 1 1 re f') },
+      { number: 200, body: `[${SHARED_DIFFERENCES}]` },
+    ],
+    options,
+  );
+
+const OVERPRINT_PAGES = 8;
+const OVERPRINT_FORM = `/GS1 gs 0 0 0 rg 0 0 1 1 re f %${'x'.repeat(2000)}`;
+const overprintPagesPdf = (options: LoadOptions): LoadedDocument =>
+  pdf(
+    Array.from({ length: OVERPRINT_PAGES }, () => ({ page: '/Resources<</ExtGState<</GS1 9 0 R>>/XObject<</Fm 8 0 R>>>>', content: '/Fm Do' })),
+    [
+      { number: 8, body: streamBody(FORM, OVERPRINT_FORM) },
+      { number: 9, body: OVERPRINT },
+    ],
+    options,
+  );
+
+describe('the limit on repeated work of the carrier scan', () => {
+  it('charges each page after the first a form without Resources whose colour space it defines differently its reads and its encoded and decoded length', () => {
+    // The form reads CS1 and the first free overprint state names, and its unfiltered content is its encoded and decoded length.
+    const runs = limitRuns(options => formPagesPdf(index => String(1 + index / 10), options), (PAGES - 1) * (2 + 2 * PADDED_FORM.length));
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
+  });
+
+  it('converts a form without Resources that pages with equal colour spaces in resource dictionaries of their own paint within one interpretation', () => {
+    expect(
+      convertForms(
+        // A second interpretation would cost more than this limit, which leaves room for the converted form.
+        formPagesPdf(() => '1.8', { maxDecodedBytes: 2 * PADDED_FORM.length + 1 }),
+        PASS,
+      ),
+    ).toStrictEqual({ forms: 1, clones: 0 });
+  });
+
+  it.each([
+    { encoding: 'ASCIIHex digits', spacing: '' },
+    { encoding: 'ASCIIHex digits with a space after each', spacing: ' ' },
+  ])('charges each further start state of a form encoded as $encoding its reads and its encoded and decoded length', ({ spacing }) => {
+    // Each further state costs the one read of the free overprint state names and a decode of the form.
+    const runs = limitRuns(options => hexFormPdf(spacing, options), (STATES - 1) * (1 + hexEncoded(spacing).length + HEX_DECODED.length));
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
+  });
+
+  it('charges each page after the first the sites of a carrier with Resources of its own whose text shows a font without Resources', () => {
+    // The form's glyph resolves in each page's resources, so each page after the first costs the form's one read and one text site.
+    const runs = limitRuns(carrierPagesPdf, (CARRIER_PAGES - 1) * (1 + 1));
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
+  });
+
+  it('charges a second walk of a Differences array that two fonts share one step for each of its items', () => {
+    const runs = limitRuns(sharedDifferencesPdf, 200);
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
+  });
+
+  it('charges every copy of a form without Resources after the first that one interpretation writes its decoded and written length', () => {
+    // Each page after the first costs the form's three reads (GS1, DefaultRGB and the free overprint state names); each copy after the first costs the content it converts and the content it writes, which brackets the fill with the two generated states.
+    const written = `/GS1 gs 0 0 0 1 k /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs %${'x'.repeat(2000)}`.length;
+    const runs = limitRuns(overprintPagesPdf, (OVERPRINT_PAGES - 1) * (3 + OVERPRINT_FORM.length + written));
+    expect(runs.atLimit).not.toThrow();
+    expect(runs.pastLimit).toThrow(ResourceLimitError);
+    expect(runs.pastLimit).toThrow(REPEATED);
+  });
+});
+
+const refusals = [
+  {
+    refusal: 'a glyph that needs overprint states',
+    expected: { constructor: ValidationError, reason: 'overprint-mode-change' },
+    message: /overprint states/u,
+    build: (): LoadedDocument =>
+      pdf(
+        [{ page: '/Resources<</Font<</F 5 0 R>>>>', content: 'BT /F 12 Tf (A) Tj ET' }],
+        [
+          { number: 5, body: type3('/A 6 0 R', '/Resources<</ExtGState<</GS1 9 0 R>>>>') },
+          { number: 6, body: streamBody('', '1000 0 d0 /GS1 gs 0 0 0 rg 0 0 1 1 re f') },
+          { number: 9, body: OVERPRINT },
+        ],
+      ),
+  },
+  {
+    refusal: 'a glyph that needs an image XObject',
+    expected: { constructor: ValidationError, reason: 'color-operator' },
+    message: /image XObject/u,
+    build: (): LoadedDocument =>
+      pdf(
+        [{ page: '/Resources<</Font<</F 5 0 R>>>>', content: 'BT /F 12 Tf (A) Tj ET' }],
+        [
+          { number: 5, body: type3('/A 6 0 R', '/Resources<<>>') },
+          { number: 6, body: streamBody('', `1000 0 d0 BI /W 40 /H 40 /BPC 8 /CS /RGB ID ${'A'.repeat(4800)} EI`) },
+        ],
+      ),
+  },
+  {
+    refusal: 'unreadable content of a painted form',
+    expected: { constructor: ValidationError, reason: 'color-operator' },
+    message: /cannot be (?:read|converted)/u,
+    build: (): LoadedDocument =>
+      pdf(
+        [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do' }],
+        [{ number: 8, body: streamBody(`${FORM}/Resources<<>>/Filter/FlateDecode`, 'not deflate data') }],
+      ),
+  },
+  {
+    refusal: 'a form that paints itself',
+    expected: { constructor: ResourceLimitError },
+    message: /recursive form XObject/u,
+    build: (): LoadedDocument =>
+      pdf(
+        [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do' }],
+        [{ number: 8, body: streamBody(`${FORM}/Resources<</XObject<</Fm 8 0 R>>>>`, '/Fm Do') }],
+      ),
+  },
+  {
+    refusal: 'forms nested deeper than maxNesting',
+    expected: { constructor: ResourceLimitError },
+    message: /maxNesting \(4\)/u,
+    build: (): LoadedDocument =>
+      pdf(
+        [{ page: '/Resources<</XObject<</N 200 0 R>>>>', content: '/N Do' }],
+        Array.from({ length: 6 }, (_, index) => ({
+          number: 200 + index,
+          body: streamBody(`${FORM}/Resources<</XObject<</N ${String(201 + index)} 0 R>>>>`, index === 5 ? '' : '/N Do'),
+        })),
+        { maxNesting: 4 },
+      ),
+  },
+];
+
+describe('refusals of the carrier scan', () => {
+  it.each(refusals)('refuses $refusal and leaves the document unchanged', ({ build, expected, message }) => {
+    const run = attempt(build);
+    expect(run.convert).toThrow(expect.objectContaining(expected));
+    expect(run.convert).toThrow(message);
+    expect(run.unchanged()).toBe(true);
+  });
+
+  it.each(refusals)('refuses $refusal before the form pass writes anything', ({ build, expected, message }) => {
+    const document = build();
+    const set = vi.spyOn(document, 'set');
+    const object = vi.spyOn(document, 'object');
+    expect(() => convertForms(document, PASS)).toThrow(expect.objectContaining(expected));
+    expect(() => convertForms(document, PASS)).toThrow(message);
+    expect([set.mock.calls.length, object.mock.calls.length]).toStrictEqual([0, 0]);
+  });
+});
+
+// Recorded from the conversion before the carrier scan existed, for content that starts in the default graphics state.
+const keptPdf = (): LoadedDocument =>
+  pdf(
+    [
+      {
+        page: '/Resources<</Font<</F 5 0 R>>/Pattern<</P 9 0 R/Q 10 0 R>>/XObject<</Fm 11 0 R>>>>/Annots[13 0 R]',
+        content: 'BT /F 12 Tf (A) Tj ET /Pattern cs /P scn 0 0 5 5 re f /Fm Do /Perceptual ri /Fm Do',
+      },
+      { page: '/Resources<</XObject<</Fm 11 0 R>>>>', content: '/Fm Do' },
+    ],
+    [
+      { number: 5, body: type3('/A 6 0 R/B 7 0 R', '/Resources<<>>') },
+      { number: 6, body: streamBody('', `1000 0 d0 ${RED}`) },
+      { number: 7, body: streamBody('', '1000 0 d0 0 1 0 rg 0 0 1 1 re f') },
+      { number: 9, body: streamBody(`${PATTERN}/Resources<<>>`, '0 0 1 rg 0 0 1 1 re f') },
+      { number: 10, body: streamBody(`${PATTERN}/Resources<<>>`, '1 1 0 rg 0 0 1 1 re f') },
+      { number: 11, body: streamBody(`${FORM}/Resources<<>>`, '0.5 0.25 0 rg 0 0 1 1 re f') },
+      { number: 13, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/C[1 0 0]/IC[0 1 0]/AP<</N 14 0 R>>>>' },
+      { number: 14, body: streamBody(`${FORM}/Resources<<>>`, '0 1 1 rg 0 0 1 1 re f') },
+    ],
+  );
+
+const INDEXED_SPOT_FONT = type3(
+  '/A 6 0 R',
+  '/Resources<</ColorSpace<</CS1[/Indexed/DeviceRGB 3 <ff0000 00ff00 0000ff ffffff>]/CS2[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]>>>>',
+);
+
+describe('conversions the carrier scan keeps', () => {
+  it('converts shown and unshown glyphs, painted and unpainted patterns, forms and appearances as before', () => {
+    const document = keptPdf();
+    const report = convertToCmyk(document, FULL);
+    expect({
+      glyphs: [glyph6(document), objectText(document, 7)],
+      patterns: [objectText(document, 9), objectText(document, 10)],
+      forms: [
+        objectText(document, 11),
+        streamText(document, at(document, 20, ['Resources', 'XObject', 'PWFORM0'])),
+        streamText(document, at(document, 22, ['Resources', 'XObject', 'Fm'])),
+      ],
+      appearance: objectText(document, 14),
+      page: pageText(document, 0),
+      clones: report.forms.clones,
+    }).toStrictEqual({
+      glyphs: ['1000 0 d0 0 0.9477 0.96311 0.00032 k 0 0 1 1 re f', '1000 0 d0 0.58079 0 0.81619 0 k 0 0 1 1 re f'],
+      patterns: ['0.98006 0.75029 0 0 k 0 0 1 1 re f', '0.03884 0.00025 0.91771 0 k 0 0 1 1 re f'],
+      forms: ['0 0.60609 0.99529 0.54418 k 0 0 1 1 re f', '0 0.56299 0.96874 0.56254 k 0 0 1 1 re f', '0 0.60609 0.99529 0.54418 k 0 0 1 1 re f'],
+      appearance: '0.37927 0 0.14149 0 k 0 0 1 1 re f',
+      page: 'BT /F 12 Tf (A) Tj ET /Pattern cs /P scn 0 0 5 5 re f /Fm Do /Perceptual ri /PWFORM0 Do',
+      clones: 1,
+    });
+  });
+
+  it('converts the colour arrays of an annotation as before', () => {
+    const document = keptPdf();
+    convertToCmyk(document, FULL);
+    const entries = entriesOf(document.get(pdfReference(13, 0)));
+    expect([entries?.get(pdfName('C').bytes), entries?.get(pdfName('IC').bytes)]).toStrictEqual([
+      { kind: 'array', items: [0, 0.9476984346143653, 0.9631118007678336, 0.00031513380487255065].map(value => ({ kind: 'real', value })) },
+      { kind: 'array', items: [0.5807938092647638, 0, 0.8161854107757001, 0].map(value => ({ kind: 'real', value })) },
+    ]);
+  });
+
+  it('converts the RGB colours of a shown glyph and leaves its Indexed and Separation operands to the spaces converted in its font Resources', () => {
+    const document = pdf(
+      [{ page: '/Resources<</Font<</F 5 0 R>>>>', content: 'BT /F 12 Tf (A) Tj ET' }],
+      [{ number: 5, body: INDEXED_SPOT_FONT }, glyph(6, `/CS1 cs 3 sc 0 0 1 1 re f /CS2 cs 0.5 sc 0 0 1 1 re f ${RED}`)],
+    );
+    convertToCmyk(document, FULL);
+    const spaces = ['Resources', 'ColorSpace'];
+    const indexed = at(document, 5, [...spaces, 'CS1']);
+    const separation = at(document, 5, [...spaces, 'CS2']);
+    expect([
+      afterMark(glyph6(document)),
+      indexed?.kind === 'array' ? indexed.items[1] : undefined,
+      separation?.kind === 'array' ? separation.items[2] : undefined,
+    ]).toStrictEqual([`/CS1 cs 3 sc 0 0 1 1 re f /CS2 cs 0.5 sc 0 0 1 1 re f ${onPage('', '', RED)}`, pdfName('DeviceCMYK'), pdfName('DeviceCMYK')]);
+  });
+});
