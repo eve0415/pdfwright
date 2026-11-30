@@ -737,6 +737,22 @@ describe('jpeg header segments', () => {
     expect(parseOffset(() => decodeJpeg(restart))).toBe(2 + Q_ONE.length + 2);
   });
 
+  it.each([
+    ['a baseline frame header', 0xc0],
+    ['a progressive frame header', 0xc2],
+    ['an arithmetic frame header', 0xc9],
+    ['a JPG marker', 0xc8],
+    ['a DAC segment', 0xcc],
+  ])('refuses %s after the entropy data as invalid', (_, marker) => {
+    // ITU-T T.81 (1992), B.2.1: after a scan come table and miscellaneous segments, another scan or EOI; the marker is refused before its length is read.
+    expect(
+      failure(() => decodeJpeg(Uint8Array.from([0xff, 0xd8, ...Q_ONE, ...DC_ZERO, ...AC_EOB, ...GRAY_FRAME, ...GRAY_SCAN, 0x3f, 0xff, marker]))),
+    ).toStrictEqual({
+      type: 'parse',
+      reason: 'image-invalid',
+    });
+  });
+
   it('refuses a second scan of the grey component and a table after the last scan', () => {
     // ITU-T T.81 (1992), 3.1.116: a sequential frame codes each component in a single scan, and B.2.4: table segments precede a scan.
     expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...GRAY_SCAN, 0x3f])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });

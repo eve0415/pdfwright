@@ -575,6 +575,9 @@ const renderRow = (scan: { readonly frame: Frame; readonly conversion: Conversio
   return output;
 };
 
+// DQT, DHT, DRI, COM and SOS; APPn is checked by range.
+const BETWEEN_SCANS: ReadonlySet<number> = new Set([0xdb, 0xc4, 0xdd, 0xfe, 0xda]);
+
 const STEPS_MESSAGE = 'JPEG decoding exceeds maxDecodeSteps';
 
 // The steps reading the headers may take before the frame header is read, and the steps every default limit adds to the frame's own.
@@ -887,6 +890,10 @@ export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): D
     }
     if (current.marker >= 0xd0 && current.marker <= 0xd7) {
       return invalid(position, 'restart marker outside scan');
+    }
+    // ITU-T T.81 (1992), B.2.1 and Figure B.2: after a scan come tables and miscellaneous segments (B.2.4) before the next scan, or EOI.
+    if (state.scans.length > 0 && !BETWEEN_SCANS.has(current.marker) && !(current.marker >= 0xe0 && current.marker <= 0xef)) {
+      return invalid(position, 'unexpected marker after entropy data');
     }
     checkFrameMarker(current.marker);
     if (current.marker === 0xda && state.scans.length === limits.maxScans) {
