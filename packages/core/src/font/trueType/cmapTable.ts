@@ -167,8 +167,22 @@ const format12 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'characters'>
   };
 };
 
+// Default UVS ranges sorted by start, with overlapping or touching ranges joined, so that a binary search finds every code point some range covers.
+const disjointRanges = (ranges: ReadonlyArray<{ readonly start: number; readonly end: number }>): Array<{ start: number; end: number }> => {
+  const joined: Array<{ start: number; end: number }> = [];
+  for (const range of ranges.toSorted((left, right) => left.start - right.start)) {
+    const last = joined.at(-1);
+    if (last !== undefined && range.start <= last.end + 1) {
+      last.end = Math.max(last.end, range.end);
+    } else {
+      joined.push({ start: range.start, end: range.end });
+    }
+  }
+  return joined;
+};
+
 interface Selector {
-  readonly selector: number;
+  /** The default UVS ranges, disjoint and in increasing order, for a binary search. */
   readonly defaults: ReadonlyArray<{ readonly start: number; readonly end: number }>;
   readonly mappings: ReadonlyMap<number, number>;
 }
@@ -177,7 +191,7 @@ interface Selector {
 const MAX_VARIATION_ENTRIES = 16_384;
 
 // Format 14: numVarSelectorRecords at 6, then 11-byte records of varSelector (24-bit), defaultUVSOffset and nonDefaultUVSOffset, each offset from the subtable's start.
-const format14 = (table: Uint8Array): Array<Selector> => {
+const format14 = (table: Uint8Array): ReadonlyMap<number, Selector> => {
   const read = sfntReader(table);
   const count = read.u32(6);
   if (10 + 11 * count > Math.min(read.u32(2), table.length)) {
@@ -186,7 +200,7 @@ const format14 = (table: Uint8Array): Array<Selector> => {
   if (count > MAX_VARIATION_ENTRIES) {
     throw new ResourceLimitError('cmap-variation-entries', `the format 14 cmap exceeds ${String(MAX_VARIATION_ENTRIES)} variation entries`);
   }
-  const selectors: Array<Selector> = [];
+  const selectors = new Map<number, Selector>();
   let entries = count;
   for (let index = 0; index < count; index++) {
     const at = 10 + 11 * index;
@@ -217,7 +231,11 @@ const format14 = (table: Uint8Array): Array<Selector> => {
     for (let pair = 0; pair < pairs; pair++) {
       mappings.set(read.u24(mappingOffset + 4 + 5 * pair), read.u16(mappingOffset + 7 + 5 * pair));
     }
-    selectors.push({ selector: read.u24(at), defaults, mappings });
+    const selector = read.u24(at);
+    // A selector listed twice keeps its first record.
+    if (!selectors.has(selector)) {
+      selectors.set(selector, { defaults: disjointRanges(defaults), mappings });
+    }
   }
   return selectors;
 };
@@ -244,7 +262,11 @@ const RANK: ReadonlyArray<readonly [number, number, number]> = [
 const rank = (subtable: Subtable): number =>
   RANK.findIndex(([platform, encoding, format]) => platform === subtable.platform && encoding === subtable.encoding && format === subtable.format);
 
-const buildCmap = (table: Uint8Array): CmapReading => {
+/**
+ * Reads the Unicode subtable of a `cmap` table given as its own bytes: `absent` when it has no format 4 or 12 Unicode subtable.
+ * Damaged bytes throw ParseError, whose offset is relative to the table.
+ */
+export const readCmapTable = (table: Uint8Array): Extract<CmapReading, { kind: 'cmap' | 'absent' }> => {
   const read = sfntReader(table);
   const count = read.u16(2);
   const subtables: Array<Subtable> = [];
@@ -261,7 +283,7 @@ const buildCmap = (table: Uint8Array): CmapReading => {
   const body = table.subarray(chosen.offset);
   const { glyph, characters } = chosen.format === 12 ? format12(body) : format4(body);
   const variations = subtables.find(subtable => subtable.platform === 0 && subtable.encoding === 5 && subtable.format === 14);
-  const selectors = variations === undefined ? [] : format14(table.subarray(variations.offset));
+  const selectors = variations === undefined ? new Map<number, Selector>() : format14(table.subarray(variations.offset));
   return {
     kind: 'cmap',
     cmap: {
@@ -271,11 +293,11 @@ const buildCmap = (table: Uint8Array): CmapReading => {
       glyph,
       characters,
       variant: (codePoint: number, selector: number): number | 'default' | undefined => {
-        const record = selectors.find(item => item.selector === selector);
+        const record = selectors.get(selector);
         if (record === undefined) {
           return undefined;
         }
-        if (record.defaults.some(range => codePoint >= range.start && codePoint <= range.end)) {
+        if (bySearch(record.defaults, codePoint) !== undefined) {
           return 'default';
         }
         return record.mappings.get(codePoint);
@@ -288,7 +310,7 @@ const buildCmap = (table: Uint8Array): CmapReading => {
 export const readTrueTypeCmap = (program: Uint8Array): CmapReading => {
   try {
     const table = findTable(program, 'cmap');
-    return table === undefined ? { kind: 'absent' } : buildCmap(table);
+    return table === undefined ? { kind: 'absent' } : readCmapTable(table);
   } catch (error) {
     if (error instanceof ParseError) {
       return { kind: 'unreadable', reason: error.message };

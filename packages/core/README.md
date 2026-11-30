@@ -98,6 +98,59 @@ Both decoders check their size limits against the headers before decoding any sa
 | `maxTokenBytes`          |  65,536 | Source bytes in one name, number or keyword, including the slash and escape bytes in a name. Literal and hexadecimal strings are exempt. Content lexers use the default token cap.                |
 | `maxObjectStreamMembers` | 100,000 | Members declared by one object stream.                                                                                                                                                            |
 
+## Reading font files
+
+```ts
+import { parseTrueTypeFont } from '@pdfwright/core';
+
+const font = parseTrueTypeFont(bytes, { maxFontBytes: 32 * 1024 * 1024 });
+const width = font.textWidth('Proof 校正', 9);
+const lineHeight = ((font.ascent - font.descent + font.lineGap) * 9) / font.unitsPerEm;
+```
+
+`parseTrueTypeFont(data: Uint8Array, options?: ParseTrueTypeFontOptions): TrueTypeFont` reads a font with TrueType outlines from a raw sfnt (`.ttf`) or a WOFF 1.0 file (W3C WOFF File Format 1.0), inflating compressed WOFF tables with this package's own inflater. It decodes every table it uses once at load and never scans one again: `glyphId` is a binary search over the decoded `cmap` ranges, plus one two-byte read for a format 4 segment that uses glyphIdArray, and `advanceWidth` reads a decoded array. The handle and the values it returns are immutable, and every length is in font units unless stated otherwise.
+
+| Member                                      | Contents                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `format`                                    | `'sfnt'` or `'woff'`, the container read.                                                                                                                                                                                                                                                                                                                                              |
+| `unitsPerEm`, `glyphCount`, `bbox`          | `head` unitsPerEm, `maxp` numGlyphs, and the `head` bounding box `[xMin, yMin, xMax, yMax]`.                                                                                                                                                                                                                                                                                           |
+| `ascent`, `descent`, `lineGap`              | The default line metrics, with `descent` negative: `OS/2` sTypoAscender, sTypoDescender and sTypoLineGap when fsSelection bit 7 (USE_TYPO_METRICS) is set in a version 4 or later `OS/2` table, otherwise `hhea` ascender, descender and lineGap. When `hhea` gives an ascender and descender of 0, the typo values are used, then usWinAscent and −usWinDescent with a line gap of 0. |
+| `lineMetrics`                               | The source of the three values above (`'hhea'`, `'typo'` or `'win'`), the raw `hhea`, typo and Windows values, and whether USE_TYPO_METRICS applies.                                                                                                                                                                                                                                   |
+| `xHeight`, `capHeight`, `weightClass`       | `OS/2` sxHeight and sCapHeight (version 2 and later) and usWeightClass, or `undefined`.                                                                                                                                                                                                                                                                                                |
+| `italicAngle`, `isFixedPitch`               | From `post`, or `undefined` without one.                                                                                                                                                                                                                                                                                                                                               |
+| `postScriptName`, `familyName`              | `name` IDs 6 and 1, from the Windows English (United States) record first, then any other Windows record except the code-page encodings 3, 4 and 5, then the Unicode platform, then ASCII Macintosh Roman.                                                                                                                                                                             |
+| `embedding`                                 | `OS/2` fsType as `{ fsType, permission, noSubsetting, bitmapOnly }`, where `permission` is `'installable'`, `'restricted'`, `'preview-and-print'` or `'editable'` (the least restrictive bit set). It is reported, never enforced.                                                                                                                                                     |
+| `tableTags`, `table(tag)`                   | The sorted table tags, and a copy of one table's bytes (inflated for WOFF) or `undefined`.                                                                                                                                                                                                                                                                                             |
+| `glyphId(codePoint)`, `hasGlyph(codePoint)` | The glyph the Unicode `cmap` subtable (format 12 before format 4) maps a code point to, 0 when it maps nothing or a glyph past `glyphCount`.                                                                                                                                                                                                                                           |
+| `advanceWidth(glyphId)`                     | The `hmtx` advance width; glyphs at or past numberOfHMetrics take the last one listed.                                                                                                                                                                                                                                                                                                 |
+| `textWidth(text, fontSize)`                 | The sum of the advance widths of the string's glyphs, divided by `unitsPerEm` and multiplied by `fontSize`.                                                                                                                                                                                                                                                                            |
+
+`textWidth` reads the string by code point, not by UTF-16 code unit, and maps each code point through `cmap` alone, with no shaping, kerning, ligatures or normalization: pass NFC text, because a combining sequence is measured as its separate characters. A code point the font does not map, including an unpaired surrogate, adds the advance of glyph 0 (.notdef). A variation selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF, and the Mongolian free variation selectors U+180B to U+180D and U+180F) adds nothing, and when the format 14 `cmap` subtable gives the sequence of the preceding character and the selector a glyph of its own, that glyph's advance replaces the preceding character's.
+
+The `ascent` rule follows the OpenType `OS/2` chapter: its fsSelection entry recommends the typo values when USE_TYPO_METRICS is set, and its version notes say to ignore that bit before version 4. The fallbacks when `hhea` holds zeros are the ones FreeType applies. FreeType also honours the bit in an `OS/2` table older than version 4; this reader follows the specification there.
+
+The tables are checked as the OpenType chapters lay them out: tables begin on 4-byte boundaries and do not overlap, `maxp` is version 1.0 and 32 bytes, an `OS/2` table holds every field of its version (a version 0 table may stop at usLastCharIndex, as legacy fonts do), and the `post` header is 32 bytes. `OS/2`, `post` and `name` may be absent, as they are in some Apple TrueType fonts that FreeType reads; their values are then `undefined`.
+
+| Condition                                                                                                          | Error                     | Reason                                                             |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------- | ------------------------------------------------------------------ |
+| A structure or table runs past the end of the file                                                                 | `ParseError`              | `'font-truncated'`                                                 |
+| A required table (`cmap`, `glyf`, `head`, `hhea`, `hmtx`, `loca`, `maxp`) is absent                                | `ParseError`              | `'font-missing-cmap'`, `'font-missing-glyf'`, … naming the table   |
+| Any other malformed structure or value, including each WOFF 1.0 header, directory, layout and inflation rule       | `ParseError`              | `'font-invalid'`                                                   |
+| CFF outlines (`OTTO`), a collection (`ttcf`), a WOFF2 file, or a WOFF flavor that is no sfnt version               | `UnsupportedFeatureError` | `'font-cff'`, `'font-collection'`, `'font-woff2'`, `'font-flavor'` |
+| No Unicode `cmap` subtable of format 4 or 12, as in a symbol font                                                  | `UnsupportedFeatureError` | `'font-cmap'`                                                      |
+| A size past a limit below                                                                                          | `ResourceLimitError`      | `'max-font-bytes'`, `'max-font-tables'`                            |
+| A format 14 `cmap` subtable of more than 16,384 selector records, default ranges and non-default mappings          | `ResourceLimitError`      | `'cmap-variation-entries'`                                         |
+| A limit that is not a positive integer, a glyph ID outside the font, or a font size that is negative or not finite | `InvalidArgumentError`    |                                                                    |
+
+`ParseError.offset` is the byte offset in the file for the container, and the offset in the table for a problem inside one.
+
+| Limit                                                                                                         | Default | Option          |
+| ------------------------------------------------------------------------------------------------------------- | ------: | --------------- |
+| Bytes of the font after unwrapping: the file for an sfnt, and both totalSfntSize and the tables' sum for WOFF |  64 MiB | `maxFontBytes`  |
+| Entries in the table directory                                                                                |     256 | `maxFontTables` |
+
+A WOFF file's sizes are checked against `maxFontBytes` before any table is inflated. With `copyInput: false` the handle reads the caller's buffer instead of a copy, and the buffer must not change while the handle is in use.
+
 ## Resource limit errors
 
 `ResourceLimitError.reason` is a `ResourceLimitReason`.
@@ -135,6 +188,8 @@ Both decoders check their size limits against the headers before decoding any sa
 - `max-cycle-steps` — Work spent describing reference cycles during comparison.
 - `max-decode-steps` — Steps spent reading a JPEG's headers or decoding its scans, bounded by maxDecodeSteps.
 - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
+- `max-font-bytes` — Bytes of a font file's tables after unwrapping, bounded by maxFontBytes.
+- `max-font-tables` — Tables in a font file's table directory, bounded by maxFontTables.
 - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
 - `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
 - `max-icc-profile-bytes` — ICC profile input bytes, bounded by maxIccProfileBytes.

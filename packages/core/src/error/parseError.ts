@@ -5,6 +5,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * Five `calculator-*` reasons are the error kinds of ISO 32000-1:2008, 7.10.5.2 and the PostScript Language Reference, third edition: `syntax` for code outside the type 4 language, `stack-underflow` for an operator without enough operands, `type` for an operand or output that is not of the type needed, `range` for an operand outside the operator's range, and `undefined-result` for a result that is not a finite number.
  * `calculator-dimension` is the error 7.10.5.1 defines for a number of outputs that differs from Range.
  * A stack of more than 100 values, the overflow 7.10.5.2 also names, throws ResourceLimitError instead, as the calculator's other limits do.
+ * The `font-*` reasons are a font file's: `font-truncated` for a structure or table that runs past the end of the file, `font-invalid` for any other malformed structure or value, and `font-missing-` followed by a table tag for a required table the font lacks.
  */
 export type ParseReason =
   | 'image-truncated'
@@ -16,9 +17,18 @@ export type ParseReason =
   | 'calculator-type'
   | 'calculator-range'
   | 'calculator-undefined-result'
-  | 'calculator-dimension';
+  | 'calculator-dimension'
+  | 'font-truncated'
+  | 'font-invalid'
+  | 'font-missing-cmap'
+  | 'font-missing-glyf'
+  | 'font-missing-head'
+  | 'font-missing-hhea'
+  | 'font-missing-hmtx'
+  | 'font-missing-loca'
+  | 'font-missing-maxp';
 
-/** PDF, image or compressed data could not be parsed at the reported offset. */
+/** PDF, image, font or compressed data could not be parsed at the reported offset. */
 export class ParseError extends PdfwrightError {
   override readonly code = 'parse' as const;
   readonly offset: number;

@@ -26,6 +26,34 @@ export interface SyntheticFontOptions {
   readonly unitsPerEm?: number;
   readonly ascender?: number;
   readonly descender?: number;
+  /** The hhea lineGap; 0 by default. */
+  readonly lineGap?: number;
+  /** The hhea numberOfHMetrics; every glyph by default. The glyphs past it must share the advance of the last long metric, which they take from it. */
+  readonly longMetrics?: number;
+  /** The family name (name ID 1); the PostScript name by default. */
+  readonly familyName?: string;
+  readonly os2?: SyntheticOs2;
+  readonly post?: { readonly italicAngle?: number; readonly fixedPitch?: boolean };
+  /** Tables left out of the program. */
+  readonly omit?: ReadonlyArray<string>;
+}
+
+/** Fields of the OS/2 table; each defaults to the value written when the option is absent. */
+export interface SyntheticOs2 {
+  /** 0 to 5, which sets the table's length: 78 bytes for version 0, 86 for 1, 96 for 2 to 4 and 100 for 5. */
+  readonly version?: number;
+  /** The table is cut to this many bytes, as a legacy version 0 table that stops at usLastCharIndex (68 bytes) is. */
+  readonly length?: number;
+  readonly weightClass?: number;
+  readonly fsType?: number;
+  readonly fsSelection?: number;
+  readonly typoAscender?: number;
+  readonly typoDescender?: number;
+  readonly typoLineGap?: number;
+  readonly winAscent?: number;
+  readonly winDescent?: number;
+  readonly xHeight?: number;
+  readonly capHeight?: number;
 }
 
 // A field of `width` bytes holds an integer that fits it as either a signed or an unsigned value; anything else would wrap silently.
@@ -148,9 +176,9 @@ const cmapTable = (options: SyntheticFontOptions): Array<number> => {
 };
 
 // Name records for the Macintosh (1, 0, English) and Windows (3, 1, en-US) platforms: family, subfamily, unique identifier, full name and PostScript name.
-const nameTable = (name: string): Array<number> => {
+const nameTable = (name: string, family: string): Array<number> => {
   const values: ReadonlyArray<readonly [number, string]> = [
-    [1, name],
+    [1, family],
     [2, 'Regular'],
     [3, name],
     [4, name],
@@ -205,6 +233,14 @@ const checkOptions = (options: SyntheticFontOptions): void => {
       throw new RangeError(`glyph ${String(index)} has a box whose minimum exceeds its maximum`);
     }
   }
+  const { longMetrics = options.glyphs.length } = options;
+  if (!Number.isInteger(longMetrics) || longMetrics < 1 || longMetrics > options.glyphs.length) {
+    throw new RangeError(`numberOfHMetrics ${String(longMetrics)} is not from 1 to the number of glyphs`);
+  }
+  const shared = options.glyphs[longMetrics - 1]?.advance;
+  if (options.glyphs.slice(longMetrics).some(({ advance }) => advance !== shared)) {
+    throw new RangeError('a glyph past numberOfHMetrics has an advance other than the last long metric');
+  }
   const characters = new Set<number>();
   for (const [codePoint, index] of options.characters) {
     once(characters, codePoint, 'character');
@@ -224,7 +260,33 @@ const checkOptions = (options: SyntheticFontOptions): void => {
   }
 };
 
-/** A TrueType program with the tables head, hhea, maxp, loca, glyf, hmtx, cmap, post (version 3.0), name, OS/2, vhea and vmtx. */
+// OS/2 version 4 by default: average width, weight 400, width class 5, fsType 0 (installable embedding), sub- and superscript metrics, strikeout, family class, PANOSE, Unicode ranges, vendor, fsSelection REGULAR, character range, typographic and Windows metrics, code page ranges (from version 1), x-height, cap height, default and break characters, usMaxContext (from version 2), and the optical point sizes (version 5).
+const os2Table = (
+  options: SyntheticFontOptions,
+  maxAdvance: number,
+  firstChar: number,
+  lastChar: number,
+  ascender: number,
+  descender: number,
+): Array<number> => {
+  const os2 = options.os2 ?? {};
+  const version = os2.version ?? 4;
+  const table = [
+    ...u16(version, Math.round(maxAdvance / 2), os2.weightClass ?? 400, 5, os2.fsType ?? 0, 650, 700, 0, 140, 650, 700, 0, 480, 50, 250, 0),
+    ...Array.from({ length: 10 }, () => 0),
+    ...u32(1, 0, 0, 0),
+    ...tag('NONE'),
+    ...u16(os2.fsSelection ?? 0x40, firstChar, lastChar),
+    ...i16(os2.typoAscender ?? ascender, os2.typoDescender ?? descender, os2.typoLineGap ?? 0),
+    ...u16(os2.winAscent ?? ascender, os2.winDescent ?? -descender),
+    ...(version >= 1 ? u32(1, 0) : []),
+    ...(version >= 2 ? u16(os2.xHeight ?? 500, os2.capHeight ?? 700, 0, 32, 0) : []),
+    ...(version >= 5 ? u16(0, 0) : []),
+  ];
+  return table.slice(0, os2.length ?? table.length);
+};
+
+/** A TrueType program with the tables head, hhea, maxp, loca, glyf, hmtx, cmap, post (version 3.0), name, OS/2, vhea and vmtx, less any the options omit. */
 export const syntheticTrueType = (options: SyntheticFontOptions): Uint8Array => {
   checkOptions(options);
   const { glyphs } = options;
@@ -242,36 +304,34 @@ export const syntheticTrueType = (options: SyntheticFontOptions): Uint8Array => 
   const firstChar = Math.min(0xff_ff, ...codePoints);
   const lastChar = Math.min(0xff_ff, Math.max(0, ...codePoints));
   const verticalAdvance = (glyph: SyntheticGlyph): number => glyph.vertical?.advance ?? unitsPerEm;
-  const tables: ReadonlyArray<readonly [string, Array<number>]> = [
+  const longMetrics = options.longMetrics ?? glyphs.length;
+  const italicAngle = Math.round((options.post?.italicAngle ?? 0) * 65_536);
+  const all: ReadonlyArray<readonly [string, Array<number>]> = [
     // head: version, fontRevision, checkSumAdjustment (set below), magicNumber, flags, unitsPerEm, created, modified, bounding box, macStyle, lowestRecPPEM, fontDirectionHint, indexToLocFormat 1 (long offsets), glyphDataFormat.
     [
       'head',
       [...u32(0x00_01_00_00, 0x00_01_00_00, 0, 0x5f_0f_3c_f5), ...u16(3, unitsPerEm), ...u32(0, 0, 0, 0), ...u16(xMin, yMin, xMax, yMax, 0, 8, 2, 1, 0)],
     ],
     // hhea: version, ascender, descender, lineGap, advanceWidthMax, minLeftSideBearing, minRightSideBearing, xMaxExtent, caret slope and offset, four reserved fields, metricDataFormat, numberOfHMetrics.
-    ['hhea', [...u32(0x00_01_00_00), ...u16(ascender, descender, 0, maxAdvance, xMin, 0, xMax, 1, 0, 0, 0, 0, 0, 0, 0, glyphs.length)]],
+    ['hhea', [...u32(0x00_01_00_00), ...u16(ascender, descender, options.lineGap ?? 0, maxAdvance, xMin, 0, xMax, 1, 0, 0, 0, 0, 0, 0, 0, longMetrics)]],
     // maxp version 1.0: numGlyphs, then the limits of a font whose glyphs are four-point contours without instructions.
     ['maxp', [...u32(0x00_01_00_00), ...u16(glyphs.length, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)]],
     ['loca', u32(...offsets)],
     ['glyf', outlines.flat()],
-    ['hmtx', glyphs.flatMap(glyph => u16(glyph.advance, glyph.box?.[0] ?? 0))],
+    // hmtx: a longHorMetric (advance and left side bearing) for each of the first numberOfHMetrics glyphs, then a left side bearing for each glyph after them.
+    ['hmtx', glyphs.flatMap((glyph, index) => (index < longMetrics ? u16(glyph.advance, glyph.box?.[0] ?? 0) : u16(glyph.box?.[0] ?? 0)))],
     ['cmap', cmapTable(options)],
-    // post version 3.0: no glyph names.
-    ['post', [...u32(0x00_03_00_00, 0), ...u16(-100, 50), ...u32(0, 0, 0, 0, 0)]],
-    ['name', nameTable(options.name)],
-    // OS/2 version 4: average width, weight 400, width class 5, fsType 0 (installable embedding), sub- and superscript metrics, strikeout, family class, PANOSE, Unicode ranges, vendor, fsSelection REGULAR, character range, typographic and Windows metrics, code page ranges, x-height, cap height, default and break characters, usMaxContext.
+    // post version 3.0: italicAngle as a 16.16 fixed-point number, underline position and thickness, isFixedPitch, and no glyph names.
     [
-      'OS/2',
+      'post',
       [
-        ...u16(4, Math.round(maxAdvance / 2), 400, 5, 0, 650, 700, 0, 140, 650, 700, 0, 480, 50, 250, 0),
-        ...Array.from({ length: 10 }, () => 0),
-        ...u32(1, 0, 0, 0),
-        ...tag('NONE'),
-        ...u16(0x40, firstChar, lastChar, ascender, descender, 0, ascender, -descender),
-        ...u32(1, 0),
-        ...u16(500, 700, 0, 32, 0),
+        ...u32(0x00_03_00_00, italicAngle < 0 ? italicAngle + 4_294_967_296 : italicAngle),
+        ...u16(-100, 50),
+        ...u32(options.post?.fixedPitch === true ? 1 : 0, 0, 0, 0, 0),
       ],
     ],
+    ['name', nameTable(options.name, options.familyName ?? options.name)],
+    ['OS/2', os2Table(options, maxAdvance, firstChar, lastChar, ascender, descender)],
     // vhea version 1.1: vertTypoAscender, vertTypoDescender, vertTypoLineGap, advanceHeightMax, minTopSideBearing, minBottomSideBearing, yMaxExtent, caret slope and offset, four reserved fields, metricDataFormat, numOfLongVerMetrics.
     [
       'vhea',
@@ -299,6 +359,7 @@ export const syntheticTrueType = (options: SyntheticFontOptions): Uint8Array => 
     ],
     ['vmtx', glyphs.flatMap(glyph => u16(verticalAdvance(glyph), glyph.vertical?.topSideBearing ?? 0))],
   ];
+  const tables = all.filter(([name]) => options.omit?.includes(name) !== true);
   const sorted = tables.toSorted(([left], [right]) => (left < right ? -1 : 1));
   const power = 2 ** Math.floor(Math.log2(sorted.length));
   const header = [...u32(0x00_01_00_00), ...u16(sorted.length, 16 * power, Math.log2(power), 16 * sorted.length - 16 * power)];
