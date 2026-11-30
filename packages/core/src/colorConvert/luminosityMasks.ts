@@ -458,7 +458,10 @@ const planGrayForm = (
   input: { name: Uint8Array; reference: PdfReference; form: PdfStream; walk: GrayWalk; recurse: (walk: GrayWalk) => ReadonlyArray<GrayXObjectPlan> },
 ): GrayXObjectPlan => {
   const { name, reference, form, walk, recurse } = input;
-  if (walk.active.size >= scan.internals.maxNesting || walk.active.has(reference.objectNumber)) {
+  if (walk.active.has(reference.objectNumber)) {
+    throw new ResourceLimitError('recursive-form', 'recursive form XObject conversion is unsupported');
+  }
+  if (walk.active.size >= scan.internals.maxNesting) {
     throw new ResourceLimitError('max-nesting', 'luminosity form nesting exceeds maxNesting');
   }
   const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
