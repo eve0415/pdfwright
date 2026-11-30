@@ -25,7 +25,7 @@ const TYPE = pdfName('Type').bytes;
 const POLICY = pdfName('P').bytes;
 const EXPRESSION = pdfName('VE').bytes;
 
-/** Entries read from optional-content arrays in one inspection call: OCGs, ON, OFF, Intent, AS and Category arrays, membership OCGs and visibility-expression elements. */
+/** Array entries read for optional content in one inspection call: OCProperties OCGs; the default configuration's ON, OFF, Intent and AS arrays, each AS dictionary's Category and OCGs, and its categories once more for each group it lists; a group's Intent array; a membership dictionary's OCGs, one for a single group; and the elements of each visibility expression array read. */
 export const MAX_OPTIONAL_CONTENT_ENTRIES = 1_000_000;
 
 /** Nested arrays of one visibility expression, the outermost counting 1. */
@@ -51,6 +51,7 @@ export interface OptionalContentConfiguration {
   readonly intents: ReadonlySet<string> | 'all';
   /** Listed groups whose state a usage application dictionary with Event Print could change. */
   readonly printChanged: ReadonlySet<string>;
+  /** At most one warning of each kind, so that copying them into each membership costs a constant. */
   readonly warnings: ReadonlyArray<InspectWarning>;
   readonly complete: boolean;
 }
@@ -77,13 +78,15 @@ interface ExpressionRead {
   /** Levels of arrays from this expression down, 1 for an expression of groups only. */
   readonly height: number;
   readonly notes: ReadonlySet<Note>;
+  /** The depth of the shallowest expression still being read that this one leads back to, or Infinity; a result that leads back above itself depends on where it was entered and is not kept. */
+  readonly reached: number;
 }
+
+type Failed = (error: Error) => void;
 
 const NONE: Membership = { visibility: 'none', warnings: [], complete: true };
 
 const POLICIES = new Set(['AllOn', 'AnyOn', 'AnyOff', 'AllOff']);
-
-const NULL: PdfDirectObject = { kind: 'null' };
 
 const STATE_ENTRIES: ReadonlyMap<string, string> = new Map([
   ['Print', 'PrintState'],
@@ -91,15 +94,24 @@ const STATE_ENTRIES: ReadonlyMap<string, string> = new Map([
   ['Export', 'ExportState'],
 ]);
 
-const SURROUNDINGS = new Set(['Zoom', 'User', 'Language']);
-
 const keyOf = (objectNumber: number, generation: number): string => `${String(objectNumber)} ${String(generation)}`;
 
-const failureDetail = (error: Error): string => `an optional content object cannot be read: ${error.message}`;
+const recovery = (detail: string): InspectWarning => ({ code: 'optional-content', detail });
+
+const unreadableConfiguration = (warnings: ReadonlyArray<InspectWarning>): OptionalContentConfiguration => ({
+  readable: false,
+  states: new Map(),
+  intents: new Set(),
+  printChanged: new Set(),
+  warnings,
+  complete: false,
+});
 
 class Reads {
   private readonly objects: OptionalContentObjects;
   private entries = 0;
+  // The object store keeps no record of an object that failed to parse, so the failure is kept here rather than parsing the object again at each reference.
+  private readonly failures = new Map<string, Error>();
 
   constructor(objects: OptionalContentObjects) {
     this.objects = objects;
@@ -115,27 +127,35 @@ class Reads {
     }
   }
 
-  // ISO 32000-1:2008, Table 99 ignores "references to deleted objects", and 7.3.10 reads a reference to an undefined object as null, so a free reference or one whose generation is not the in-use one reads as null rather than as an error. An object that does not parse reads as undefined, through `failed`.
-  read(value: PdfDirectObject | undefined, failed: (error: Error) => void): PdfObject | undefined {
+  // A value with references resolved, or undefined for null and for an object that cannot be read, which is reported through `failed`. ISO 32000-1:2008, 7.3.10 reads a reference to an undefined object as null, and Table 99 ignores "references to deleted objects", so a free reference or one whose generation is not the in-use one reads as null rather than as an error.
+  read(value: PdfObject | undefined, failed: Failed): PdfObject | undefined {
     if (value?.kind !== 'reference') {
-      return value;
+      return value?.kind === 'null' ? undefined : value;
     }
     if (this.objects.generationOf(value.objectNumber) !== value.generation) {
-      return NULL;
+      return undefined;
+    }
+    const key = keyOf(value.objectNumber, value.generation);
+    const known = this.failures.get(key);
+    if (known !== undefined) {
+      failed(known);
+      return undefined;
     }
     try {
-      return this.objects.resolve(value.objectNumber, value.generation);
+      const object = this.objects.resolve(value.objectNumber, value.generation);
+      return object.kind === 'null' ? undefined : object;
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
       }
+      this.failures.set(key, error);
       failed(error);
       return undefined;
     }
   }
 
   // The items of an array, charged; another value is no items.
-  items(value: PdfDirectObject | undefined, failed: (error: Error) => void): ReadonlyArray<PdfDirectObject> {
+  items(value: PdfObject | undefined, failed: Failed): ReadonlyArray<PdfDirectObject> {
     const array = this.read(value, failed);
     if (array?.kind !== 'array') {
       return [];
@@ -145,10 +165,9 @@ class Reads {
   }
 
   // A name or the names of an array, charged; undefined when the value is neither.
-  names(value: PdfDirectObject | undefined, failed: (error: Error) => void): Array<string> | undefined {
+  names(value: PdfObject | undefined, failed: Failed): Array<string> | undefined {
     const read = this.read(value, failed);
     if (read?.kind === 'name') {
-      this.charge(1);
       return [nameOf(read) ?? ''];
     }
     if (read?.kind !== 'array') {
@@ -161,59 +180,60 @@ class Reads {
     });
   }
 
-  dictionary(value: PdfDirectObject | undefined, failed: (error: Error) => void): PdfDictionaryEntries | undefined {
+  dictionary(value: PdfObject | undefined, failed: Failed): PdfDictionaryEntries | undefined {
     const read = this.read(value, failed);
     return read?.kind === 'dictionary' ? read.entries : undefined;
   }
 }
 
-const recovery = (detail: string): InspectWarning => ({ code: 'optional-content', detail });
-
-// A usage dictionary's recommendation for one category (ISO 32000-1:2008, 8.11.4.4, Table 102 and the list after Table 103); `maybe` for a category that depends on the reader's surroundings, undefined for none.
-const recommendation = (reads: Reads, usage: PdfDictionaryEntries, category: string, failed: (error: Error) => void): 'on' | 'off' | 'maybe' | undefined => {
+// A usage dictionary's recommendation for one category, by the list after ISO 32000-1:2008, Table 103: `maybe` where it depends on the reader's surroundings, undefined for none. A Print category without PrintState leaves the state unchanged; a group without the Language or User entry gets OFF, as "All other groups" and "otherwise" say.
+const recommendation = (reads: Reads, usage: PdfDictionaryEntries | undefined, category: string, failed: Failed): 'on' | 'off' | 'maybe' | undefined => {
   const entry = STATE_ENTRIES.get(category);
+  const present = usage?.has(pdfName(category).bytes) ?? false;
   if (entry === undefined) {
-    return SURROUNDINGS.has(category) && usage.has(pdfName(category).bytes) ? 'maybe' : undefined;
+    if (category === 'Language' || category === 'User') {
+      return present ? 'maybe' : 'off';
+    }
+    return category === 'Zoom' && present ? 'maybe' : undefined;
   }
-  const state = nameOf(reads.read(reads.dictionary(usage.get(pdfName(category).bytes), failed)?.get(pdfName(entry).bytes), failed));
+  const state = nameOf(reads.read(reads.dictionary(usage?.get(pdfName(category).bytes), failed)?.get(pdfName(entry).bytes), failed));
   if (state === 'ON') {
     return 'on';
   }
   return state === 'OFF' ? 'off' : undefined;
 };
 
-// The groups whose state the usage application dictionaries with Event Print could change: Table 103 sets a group ON only when every category of every such dictionary listing it recommends ON, and OFF otherwise; a Print category without PrintState leaves the state unchanged (8.11.4.4).
-const printChanges = (reads: Reads, entries: PdfDictionaryEntries, states: ReadonlyMap<string, 'on' | 'off'>, failed: (error: Error) => void): Set<string> => {
-  const recommendations = new Map<string, Array<'on' | 'off' | 'maybe'>>();
+// The groups whose state the usage application dictionaries with Event Print could change: Table 103 sets a group ON only when every category of every such dictionary listing it recommends ON, and OFF otherwise.
+const printChanges = (reads: Reads, entries: PdfDictionaryEntries, states: ReadonlyMap<string, 'on' | 'off'>, failed: Failed): Set<string> => {
+  const recommendations = new Map<string, Set<'on' | 'off' | 'maybe'>>();
   for (const item of reads.items(entries.get(AUTO_STATE), failed)) {
     const application = reads.dictionary(item, failed);
     if (application === undefined || nameOf(reads.read(application.get(EVENT), failed)) !== 'Print') {
       continue;
     }
-    const categories = reads.names(application.get(CATEGORY), failed) ?? [];
+    const categories = new Set(reads.names(application.get(CATEGORY), failed));
     for (const group of reads.items(application.get(OCGS), failed)) {
       const key = group.kind === 'reference' ? keyOf(group.objectNumber, group.generation) : undefined;
       if (key === undefined || !states.has(key)) {
         continue;
       }
+      reads.charge(categories.size);
       const usage = reads.dictionary(reads.dictionary(group, failed)?.get(USAGE), failed);
-      const list = recommendations.get(key) ?? [];
+      const found = recommendations.get(key) ?? new Set();
       for (const category of categories) {
-        const recommended = usage === undefined ? undefined : recommendation(reads, usage, category, failed);
+        const recommended = recommendation(reads, usage, category, failed);
         if (recommended !== undefined) {
-          list.push(recommended);
+          found.add(recommended);
         }
       }
-      recommendations.set(key, list);
+      recommendations.set(key, found);
     }
   }
   const changed = new Set<string>();
-  for (const [key, list] of recommendations) {
-    if (list.length === 0) {
-      continue;
-    }
-    const printed = list.includes('maybe') ? 'maybe' : list.includes('off') ? 'off' : 'on';
-    if (printed !== states.get(key)) {
+  for (const [key, found] of recommendations) {
+    // Any OFF makes the group OFF whatever the categories that depend on the surroundings give.
+    const printed = found.has('off') ? 'off' : found.has('maybe') ? 'maybe' : found.has('on') ? 'on' : undefined;
+    if (printed !== undefined && printed !== states.get(key)) {
       changed.add(key);
     }
   }
@@ -230,39 +250,45 @@ export const readOptionalContentConfiguration = (
 ): OptionalContentConfiguration | undefined => readConfiguration(new Reads(objects), value);
 
 const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): OptionalContentConfiguration | undefined => {
-  const warnings: Array<InspectWarning> = [];
-  let complete = true;
+  let failures = 0;
+  let firstFailure = '';
   const failed = (error: Error): void => {
-    warnings.push({ code: 'content-unreadable', detail: failureDetail(error) });
-    complete = false;
+    failures += 1;
+    firstFailure ||= error.message;
   };
-  if (value === undefined) {
-    return undefined;
-  }
+  const warnings: Array<InspectWarning> = [];
+  const unreadableWarnings = (): Array<InspectWarning> =>
+    failures === 0
+      ? []
+      : [
+          {
+            code: 'content-unreadable',
+            detail: `the optional content configuration reads ${String(failures)} objects that cannot be read, the first: ${firstFailure}`,
+          },
+        ];
   const properties = reads.read(value, failed);
   if (properties === undefined) {
-    return { readable: false, states: new Map(), intents: new Set(), printChanged: new Set(), warnings, complete };
-  }
-  if (properties.kind === 'null') {
-    return undefined;
+    return failures === 0 ? undefined : unreadableConfiguration(unreadableWarnings());
   }
   if (properties.kind !== 'dictionary') {
-    warnings.push(recovery('OCProperties is not a dictionary, so no group state is known and optional content is drawn'));
-    return { readable: false, states: new Map(), intents: new Set(), printChanged: new Set(), warnings, complete };
+    return {
+      ...unreadableConfiguration([recovery('OCProperties is not a dictionary, so no group state is known and optional content is drawn')]),
+      complete: true,
+    };
   }
   const states = new Map<string, 'on' | 'off'>();
   const groups = reads.items(properties.entries.get(OCGS), failed);
-  const defaultValue = properties.entries.get(DEFAULT);
-  const configuration = reads.read(defaultValue, failed);
+  const before = failures;
+  const configuration = reads.read(properties.entries.get(DEFAULT), failed);
   const entries = configuration?.kind === 'dictionary' ? configuration.entries : undefined;
   // Table 100 requires D; one that cannot be read has been reported already.
-  if (entries === undefined && (defaultValue === undefined || configuration !== undefined)) {
+  if (entries === undefined && failures === before) {
     warnings.push(recovery('OCProperties has no default configuration dictionary D, so every group is on'));
   }
   // Table 101: "If BaseState is present in the document's default configuration dictionary, its value shall be ON"; the 8.11.4.4 EXAMPLE sets OFF in D, and renderers apply it.
-  const baseState = entries === undefined ? undefined : reads.read(entries.get(BASE_STATE), failed);
+  const baseState = reads.read(entries?.get(BASE_STATE), failed);
   const base = nameOf(baseState);
-  if (baseState !== undefined && baseState.kind !== 'null' && base !== 'ON') {
+  if (baseState !== undefined && base !== 'ON') {
     warnings.push(
       recovery(
         base === 'OFF'
@@ -271,8 +297,8 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
       ),
     );
   }
+  // A group is listed by reference; a free or stale one lists nothing, since a membership naming it reads null.
   for (const group of groups) {
-    // A group is listed by reference; a free or stale one lists nothing, since a membership naming it reads null.
     if (group.kind === 'reference') {
       states.set(keyOf(group.objectNumber, group.generation), base === 'OFF' ? 'off' : 'on');
     }
@@ -290,7 +316,7 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
     }
   }
   // 8.11.2.3 and Table 101: Intent defaults to View, "shall be View for the document's default configuration", and All "shall indicate the set of all intents"; another value is used as given.
-  const intentValue = entries?.get(INTENT);
+  const intentValue = reads.read(entries?.get(INTENT), failed);
   const named = reads.names(intentValue, failed);
   const intents = named ?? ['View'];
   if (intentValue !== undefined && (named === undefined || named.length !== 1 || named[0] !== 'View')) {
@@ -299,11 +325,20 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
     );
   }
   const printChanged = entries === undefined ? new Set<string>() : printChanges(reads, entries, states, failed);
-  return { readable: true, states, intents: intents.includes('All') ? 'all' : new Set(intents), printChanged, warnings, complete };
+  return {
+    readable: true,
+    states,
+    intents: intents.includes('All') ? 'all' : new Set(intents),
+    printChanged,
+    warnings: [...warnings, ...unreadableWarnings()],
+    complete: failures === 0,
+  };
 };
 
 const expressionLimit = (): ResourceLimitError =>
   new ResourceLimitError('visibility-expression-depth', `a visibility expression nests more than ${String(MAX_EXPRESSION_DEPTH)} arrays`);
+
+const MALFORMED: ExpressionRead = { value: 'malformed', height: 0, notes: QUIET, reached: Infinity };
 
 /**
  * Reads the visibility that optional content groups and membership dictionaries give content (ISO 32000-1:2008, 8.11), under the document's default configuration as a printing application uses it (8.11.4.5).
@@ -317,7 +352,8 @@ export class OptionalContent {
   private readonly byIdentity = new WeakMap<PdfDictionaryEntries, Membership>();
   private readonly groups = new Map<string, GroupRead>();
   private readonly expressions = new Map<string, ExpressionRead>();
-  private readonly active = new Set<string>();
+  // The expressions being read, by reference, with the depth each was entered at.
+  private readonly active = new Map<string, number>();
 
   constructor(document: Pick<DocumentInternals, 'objects' | 'structure'>) {
     this.document = document;
@@ -351,14 +387,13 @@ export class OptionalContent {
     if (this.configuration === null) {
       const warnings: Array<InspectWarning> = [];
       const catalog = this.reads.read(this.document.structure.trailer.get(ROOT), error => {
-        warnings.push({ code: 'content-unreadable', detail: failureDetail(error) });
+        warnings.push({ code: 'content-unreadable', detail: `the document catalog cannot be read: ${error.message}` });
       });
-      this.configuration =
-        catalog === undefined
-          ? { readable: false, states: new Map(), intents: new Set(), printChanged: new Set(), warnings, complete: false }
-          : catalog.kind === 'dictionary'
-            ? readConfiguration(this.reads, catalog.entries.get(OC_PROPERTIES))
-            : undefined;
+      if (warnings.length > 0) {
+        this.configuration = unreadableConfiguration(warnings);
+      } else {
+        this.configuration = catalog?.kind === 'dictionary' ? readConfiguration(this.reads, catalog.entries.get(OC_PROPERTIES)) : undefined;
+      }
     }
     return this.configuration;
   }
@@ -398,11 +433,14 @@ export class OptionalContent {
         warnings.push(recovery(detail));
       }
     }
-    const complete = configuration.complete && !notes.has('unreadable');
     if (notes.has('unreadable')) {
       warnings.push({ code: 'content-unreadable', detail: `${label} reads an object that cannot be read, which is ignored` });
     }
-    return { visibility: state === 'none' ? 'none' : state === 'on' ? 'visible' : 'hidden', warnings, complete };
+    return {
+      visibility: state === 'none' ? 'none' : state === 'on' ? 'visible' : 'hidden',
+      warnings,
+      complete: configuration.complete && !notes.has('unreadable'),
+    };
   }
 
   // The state of a group dictionary: none for a group OCProperties OCGs does not list (a group must be indirect to be listed, Table 100) and for one whose intents the configuration does not use (8.11.2.3: "the group shall have no effect on visibility").
@@ -438,20 +476,21 @@ export class OptionalContent {
     return state;
   }
 
-  // An operand of OCGs or of a visibility expression: a group's state, `ignored` for null or a free, stale or unreadable reference (Table 99), or `other`.
-  private operand(configuration: OptionalContentConfiguration, value: PdfDirectObject, trace: Trace): State | 'ignored' | 'other' {
+  // An operand of OCGs or of a visibility expression: a group's state, `absent` for null or a free, stale or unreadable reference, or `other`.
+  private operand(configuration: OptionalContentConfiguration, value: PdfDirectObject, trace: Trace): State | 'absent' | 'other' {
     const key = value.kind === 'reference' ? keyOf(value.objectNumber, value.generation) : undefined;
     const known = this.knownGroup(key, trace);
     if (known !== undefined) {
       return known;
     }
-    const object = this.reads.read(value, () => {
+    const failed = (): void => {
       trace.add('unreadable');
-    });
-    if (object === undefined || object.kind === 'null') {
-      return 'ignored';
+    };
+    const object = this.reads.read(value, failed);
+    if (object === undefined) {
+      return 'absent';
     }
-    if (object.kind !== 'dictionary' || nameOf(this.reads.read(object.entries.get(TYPE), () => undefined)) !== 'OCG') {
+    if (object.kind !== 'dictionary' || nameOf(this.reads.read(object.entries.get(TYPE), failed)) !== 'OCG') {
       return 'other';
     }
     return this.group(configuration, key, object.entries, trace);
@@ -466,10 +505,13 @@ export class OptionalContent {
     return known?.state;
   }
 
-  // Table 99: a valid VE is used in preference to OCGs and P (NOTE 2); without one, P (default AnyOn) applies to the OCGs entries that have an effect, and none having an effect leaves the dictionary without effect.
+  // Table 99: a valid VE is used in preference to OCGs and P (NOTE 2); without one, P (default AnyOn) applies to the OCGs entries that have an effect, ignoring "Null values or references to deleted objects", and none having an effect leaves the dictionary without effect.
   private membershipDictionary(configuration: OptionalContentConfiguration, entries: PdfDictionaryEntries, trace: Trace): State {
+    const failed = (): void => {
+      trace.add('unreadable');
+    };
     const expression = entries.get(EXPRESSION);
-    if (expression !== undefined) {
+    if (this.reads.read(expression, failed) !== undefined && expression !== undefined) {
       const read = this.expression(configuration, expression, 1);
       for (const note of read.notes) {
         trace.add(note);
@@ -479,17 +521,14 @@ export class OptionalContent {
       }
       trace.add('malformed-expression');
     }
-    const failed = (): void => {
-      trace.add('unreadable');
-    };
     const groups = this.reads.read(entries.get(OCGS), failed);
     let members: ReadonlyArray<PdfDirectObject> = [];
-    if (groups?.kind === 'dictionary') {
-      this.reads.charge(1);
-      members = [entries.get(OCGS) ?? NULL];
-    } else if (groups?.kind === 'array') {
+    if (groups?.kind === 'array') {
       this.reads.charge(groups.items.length);
       members = groups.items;
+    } else if (groups !== undefined) {
+      this.reads.charge(1);
+      members = [entries.get(OCGS) ?? { kind: 'null' }];
     }
     const states: Array<'on' | 'off'> = [];
     for (const member of members) {
@@ -503,7 +542,7 @@ export class OptionalContent {
     const policyValue = this.reads.read(entries.get(POLICY), failed);
     const named = nameOf(policyValue);
     const policy = named !== undefined && POLICIES.has(named) ? named : 'AnyOn';
-    if (policyValue !== undefined && policyValue.kind !== 'null' && policy !== named) {
+    if (policyValue !== undefined && policy !== named) {
       trace.add('unknown-policy');
     }
     if (states.length === 0) {
@@ -514,14 +553,15 @@ export class OptionalContent {
     return visible ? 'on' : 'off';
   }
 
-  // A visibility expression at a depth (Table 99 and the list after it): And and Or take one or more operands, Not exactly one, each a group or an expression. An operand with no effect is left out, and an expression left with none has no effect. An expression reached through a reference is read once; its height is kept so that the depth limit holds wherever it is met again.
+  // A visibility expression at a depth (Table 99 and the list after it). An expression reached through a reference is read once and its height kept, so that the depth limit holds wherever it is met again; one that leads back to an expression entered above it is read again wherever it is met, since what it reaches depends on that.
   private expression(configuration: OptionalContentConfiguration, value: PdfDirectObject, depth: number): ExpressionRead {
     if (value.kind !== 'reference') {
       return this.expressionArray(configuration, value, depth);
     }
     const key = keyOf(value.objectNumber, value.generation);
-    if (this.active.has(key)) {
-      return { value: 'malformed', height: 0, notes: QUIET };
+    const entered = this.active.get(key);
+    if (entered !== undefined) {
+      return { ...MALFORMED, reached: entered };
     }
     const known = this.expressions.get(key);
     if (known !== undefined) {
@@ -530,21 +570,31 @@ export class OptionalContent {
       }
       return known;
     }
-    this.active.add(key);
     const trace: Trace = new Set();
     const object = this.reads.read(value, () => {
       trace.add('unreadable');
     });
-    const read = object === undefined ? { value: 'malformed' as const, height: 0, notes: QUIET } : this.expressionArray(configuration, object, depth);
-    this.active.delete(key);
-    const stored = { ...read, notes: new Set([...read.notes, ...trace]) };
+    let read: ExpressionRead = { ...MALFORMED, notes: trace };
+    if (object !== undefined) {
+      this.active.set(key, depth);
+      try {
+        read = this.expressionArray(configuration, object, depth);
+      } finally {
+        this.active.delete(key);
+      }
+    }
+    if (read.reached < depth) {
+      return read;
+    }
+    const stored = { ...read, reached: Infinity };
     this.expressions.set(key, stored);
     return stored;
   }
 
+  // And and Or take one or more operands and Not exactly one, each a group or an expression. A group with no effect, unlisted or of an unused intent (8.11.2.3), is left out, and an expression left with no operand has no effect; any other operand, null among them, makes the expression malformed.
   private expressionArray(configuration: OptionalContentConfiguration, value: PdfObject, depth: number): ExpressionRead {
     if (value.kind !== 'array') {
-      return { value: 'malformed', height: 0, notes: QUIET };
+      return MALFORMED;
     }
     if (depth > MAX_EXPRESSION_DEPTH) {
       throw expressionLimit();
@@ -556,34 +606,36 @@ export class OptionalContent {
     const trace: Trace = new Set();
     const values: Array<'on' | 'off'> = [];
     let height = 1;
+    let reached = Infinity;
     // Every operand is read, malformed or not, so that the height kept is the whole expression's.
     for (const operand of operands) {
-      let state: State | 'ignored' | 'other' | 'malformed';
+      let state: State | 'absent' | 'other' | 'malformed';
       if (this.isExpression(operand)) {
         const read = this.expression(configuration, operand, depth + 1);
         for (const note of read.notes) {
           trace.add(note);
         }
         height = Math.max(height, read.height + 1);
+        reached = Math.min(reached, read.reached);
         state = read.value;
       } else {
         state = this.operand(configuration, operand, trace);
       }
-      if (state === 'other' || state === 'malformed') {
+      if (state === 'absent' || state === 'other' || state === 'malformed') {
         malformed = true;
       } else if (state === 'on' || state === 'off') {
         values.push(state);
       }
     }
     if (malformed) {
-      return { value: 'malformed', height, notes: trace };
+      return { value: 'malformed', height, notes: trace, reached };
     }
     if (values.length === 0) {
-      return { value: 'none', height, notes: trace };
+      return { value: 'none', height, notes: trace, reached };
     }
     const on = values.includes('on');
     const result = name === 'And' ? !values.includes('off') : name === 'Or' ? on : !on;
-    return { value: result ? 'on' : 'off', height, notes: trace };
+    return { value: result ? 'on' : 'off', height, notes: trace, reached };
   }
 
   // An array, or a reference to one, is an expression; a reference is resolved here only to tell the two apart.
@@ -591,9 +643,6 @@ export class OptionalContent {
     if (value.kind === 'array') {
       return true;
     }
-    if (value.kind !== 'reference') {
-      return false;
-    }
-    return this.reads.read(value, () => undefined)?.kind === 'array';
+    return value.kind === 'reference' && this.reads.read(value, () => undefined)?.kind === 'array';
   }
 }
