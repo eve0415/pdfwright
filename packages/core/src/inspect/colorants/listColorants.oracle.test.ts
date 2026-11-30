@@ -9,7 +9,8 @@ import { env } from 'node:process';
 
 import { describe, expect, it } from 'vitest';
 
-import { readPlate, renderPagePlates, renderPlates, renderRgbPixel } from '../../../../../scripts/plateOracle.ts';
+import { parsePam, readPlate, renderPagePlates, renderPlates, renderRgbPixel } from '../../../../../scripts/plateOracle.ts';
+import { runChecked } from '../../../../../scripts/readerOracle.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -427,5 +428,83 @@ describe('Type 3 text against Ghostscript separations', () => {
       return { inked: inks.flat(), mupdf: await renderRgbPixel(file, path.join(directory, 'mupdf.pam'), x, 700) };
     });
     expect([painted, rendered]).toStrictEqual([inked, { inked, mupdf }]);
+  });
+});
+
+// A coloured tiling cell showing text in the spot given.
+const textCell = (spot: string, c1: string): string =>
+  streamBody(
+    `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 100 100]/XStep 100/YStep 100/Resources<<${HELVETICA}/ColorSpace<</CSs ${separation(spot, c1)}>>>>`,
+    'BT /F1 80 Tf /CSs cs 1 scn 10 10 Td (A) Tj ET',
+  );
+const patternForm = (group: string, content: string): string =>
+  streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 200 200]${group}/Resources<</Pattern<</P 120 0 R>>/ExtGState<</Opaque<</ca 1>>>>>>`, content);
+const CELL_PAGE_RESOURCES = '/Pattern<</P 120 0 R/Q 121 0 R>>/XObject<</Fm 130 0 R/G 131 0 R>>/ExtGState<</Clear<</ca 0>>/NoStroke<</ca 1/CA 0>>>>';
+const CELL_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 120, body: textCell('Red', '0 1 1 0') },
+  { number: 121, body: textCell('Blue', '1 1 0 0') },
+  { number: 130, body: patternForm('', '/Opaque gs /Pattern cs /P scn 0 0 200 200 re f') },
+  { number: 131, body: patternForm('/Group<</S/Transparency>>', '/Pattern cs /P scn 0 0 200 200 re f') },
+];
+
+// The number of pixels of a P6 image, as pdftoppm writes it, that are not white.
+const inkedPpmPixels = (bytes: Uint8Array): number => {
+  const header = /^P6\s+(\d+)\s+(\d+)\s+255\s/u.exec(new TextDecoder('latin1').decode(bytes.subarray(0, 64)));
+  if (header === null) {
+    throw new Error('invalid pdftoppm output');
+  }
+  const data = bytes.subarray(header[0].length);
+  let inked = 0;
+  for (let offset = 0; offset + 2 < data.length; offset += 3) {
+    inked += data[offset] === 255 && data[offset + 1] === 255 && data[offset + 2] === 255 ? 0 : 1;
+  }
+  return inked;
+};
+
+const inkedPamPixels = (bytes: Uint8Array): number => {
+  const { data } = parsePam(bytes);
+  let inked = 0;
+  for (let offset = 0; offset + 2 < data.length; offset += 3) {
+    inked += data[offset] === 255 && data[offset + 1] === 255 && data[offset + 2] === 255 ? 0 : 1;
+  }
+  return inked;
+};
+
+describe('tiling pattern cells against Ghostscript, MuPDF and Poppler', () => {
+  // ISO 32000-1:2008, 11.6.7: the cell starts at the default transparency parameters, and its result is painted at those of the paint.
+  it.each([
+    ['a form that starts at fill alpha 0 and fills at 1', '/Clear gs /Fm Do', ['Red']],
+    ['a transparency group drawn at fill alpha 0', '/Clear gs /G Do', []],
+    ['a fill at fill alpha 1 and a stroke at stroke alpha 0', '/NoStroke gs 20 w /Pattern cs /P scn /Pattern CS /Q SCN 0 0 200 200 re B', ['Red']],
+  ] as const)('reports as painted the spots the renderers ink for %s', { timeout: 60_000 }, async (_, content, inked) => {
+    const bytes = textPdfBytes({ pages: page(content, CELL_PAGE_RESOURCES), objects: CELL_OBJECTS });
+    const [colorants] = listColorants(loadDocument(bytes), { pages: [0] });
+    const painted = (colorants?.colorants ?? []).filter(use => use.kind === 'spot' && use.painted.length > 0).map(use => latin1Text(use.name));
+    const rendered = await withDirectory(async directory => {
+      const file = path.join(directory, 'case.pdf');
+      await writeFile(file, bytes);
+      const plates = await renderPlates(file, directory);
+      const spots = await Promise.all(
+        ['Blue', 'Red'].map(async name => {
+          // Ghostscript makes no plate for a colorant no executed content selects.
+          if (!plates.some(plate => latin1Text(plate.name) === name)) {
+            return [];
+          }
+          const plate = await readPlate(plates, latin1Bytes(name));
+          for (let y = 0; y < plate.height; y++) {
+            for (let x = 0; x < plate.width; x++) {
+              if (plate.inkAt(x, y) > 0) {
+                return [name];
+              }
+            }
+          }
+          return [];
+        }),
+      );
+      const mupdf = await runChecked('mutool', ['draw', '-q', '-r', '72', '-c', 'rgb', '-F', 'pam', '-o', '-', file, '1']);
+      const poppler = await runChecked('pdftoppm', ['-r', '72', '-f', '1', '-l', '1', file]);
+      return { spots: spots.flat(), mupdf: inkedPamPixels(mupdf.stdout) > 0, poppler: inkedPpmPixels(poppler.stdout) > 0 };
+    });
+    expect([painted, rendered]).toStrictEqual([inked, { spots: inked, mupdf: inked.length > 0, poppler: inked.length > 0 }]);
   });
 });

@@ -941,6 +941,47 @@ describe('patterns', () => {
     ]);
   });
 
+  describe('transparency of a tiling cell', () => {
+    const cell = streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 0 5 5 re f');
+    const states = '/ExtGState<</Clear<</ca 0>>/Opaque<</ca 1/CA 1>>/NoStroke<</ca 1/CA 0>>/Mask<</BM/Multiply/SMask<</S/Luminosity/G 130 0 R>>>>>>';
+    const objects: Array<TestObject> = [
+      { number: 115, body: cell },
+      { number: 116, body: cell },
+      form(120, `/BBox[0 0 10 10]/Resources<</Pattern<</P 115 0 R>>${states}>>`, '/Opaque gs /Pattern cs /P scn 0 0 10 10 re f'),
+      form(121, '/BBox[0 0 10 10]/Group<</S/Transparency>>/Resources<</Pattern<</P 115 0 R>>>>', '/Pattern cs /P scn 0 0 10 10 re f'),
+      form(130, '/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 10 10 re f'),
+    ];
+    const resources = `/Pattern<</P 115 0 R/Q 116 0 R>>/XObject<</Fm 120 0 R/G 121 0 R>>${states}`;
+    // The cell's own transparency parameters, then how its group is composited, for each paint the cell makes.
+    const cells = (content: string): Array<unknown> =>
+      run({ content, resources }, objects)
+        .paints.filter(paint => paint.context.sources.at(-1)?.kind === 'tiling-pattern')
+        .map(({ state }) => [state.fillAlpha, state.strokeAlpha, state.blendMode, state.softMask, state.group]);
+
+    // ISO 32000-1:2008, 11.6.7: in the cell "those parameters related to transparency (blend mode, soft mask, and alpha constant) shall be initialized to their standard default values", and the result is painted "subject to the values of the graphics state parameters in effect at the time".
+    it('composites the cell at the alpha of the paint, not of the stream that chose the pattern', () => {
+      // The form starts at ca 0 and paints the pattern after setting ca 1.
+      expect(cells('/Clear gs /Fm Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false }]]);
+    });
+
+    it('composites the cell of a paint in a transparency group drawn at alpha 0 at alpha 0', () => {
+      expect(cells('/Clear gs /G Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false }]]);
+    });
+
+    it('composites the cells of a fill and stroke at the fill alpha and the stroke alpha', () => {
+      expect(cells('/NoStroke gs /Pattern cs /P scn /Pattern CS /Q SCN 0 0 10 10 re B')).toStrictEqual([
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false }],
+        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false }],
+      ]);
+    });
+
+    it('composites the cell with the blend mode and soft mask of the paint, and resets them inside it', () => {
+      expect(cells('/Pattern cs /P scn /Mask gs 0 0 10 10 re f')).toStrictEqual([
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Multiply', softMasked: true }],
+      ]);
+    });
+  });
+
   it("says which of the operation's own spaces each space a pattern paints in comes from", () => {
     const { paints } = run(
       { content: '/Pattern cs /Shaded scn /RGBPattern CS 0 1 0 /Uncoloured SCN 0 0 10 10 re B 0 0 10 10 re f', resources: PATTERNS },
