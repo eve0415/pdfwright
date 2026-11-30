@@ -43,6 +43,8 @@ const jpegFixture = async (): Promise<Uint8Array> =>
   magick(['ppm:-', '-sampling-factor', '1x1,1x1,1x1', '-quality', '90', 'jpeg:-'], Uint8Array.of(...new TextEncoder().encode('P6\n2 1\n255\n'), ...pixels));
 const grayJpegFixture = async (): Promise<Uint8Array> =>
   magick(['pgm:-', '-quality', '90', 'jpeg:-'], Uint8Array.of(...new TextEncoder().encode('P5\n2 1\n255\n'), 0, 200));
+const cmykJpegFixture = async (): Promise<Uint8Array> =>
+  magick(['ppm:-', '-colorspace', 'CMYK', '-quality', '90', 'jpeg:-'], Uint8Array.of(...new TextEncoder().encode('P6\n2 1\n255\n'), ...pixels));
 
 const jpegSegment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
   255,
@@ -785,6 +787,7 @@ describe('image colour conversion', () => {
   it('refuses to transcode a DCT image that is not a single 8-bit RGB frame of its stated size', async () => {
     const jpeg = await jpegFixture();
     const gray = await grayJpegFixture();
+    const cmyk = await cmykJpegFixture();
     const transcode = { ...convertOptions, compressedRgbImages: 'transcode' } as const;
     const calGray = '[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]';
     expect(() => convertImages(loadDocument(imagePdf('DCTDecode', jpeg, { colorSpace: calGray })), transcode)).toThrow(
@@ -797,6 +800,9 @@ describe('image colour conversion', () => {
       expect.objectContaining({ constructor: UnsupportedFeatureError, reason: 'compressed-rgb-image' }),
     );
     expect(() => convertImages(loadDocument(imagePdf('DCTDecode', gray)), transcode)).toThrow(
+      expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }),
+    );
+    expect(() => convertImages(loadDocument(imagePdf('DCTDecode', cmyk)), transcode)).toThrow(
       expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }),
     );
     expect(() => convertImages(loadDocument(imagePdf('DCTDecode', jpeg, { width: 3 })), transcode)).toThrow(
