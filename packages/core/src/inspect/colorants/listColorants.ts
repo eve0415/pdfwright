@@ -7,7 +7,7 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
-import { interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
@@ -36,7 +36,7 @@ const DEFAULT_SPACES: ReadonlyMap<string, Uint8Array> = new Map([
 /** How a painting operation reached a colorant: the operation, and whether it happened in a pattern, a Type 3 glyph procedure or a printable annotation appearance. */
 export type PaintedBy = 'fill' | 'stroke' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'shading' | 'pattern' | 'type3-glyph' | 'annotation';
 
-/** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, text in render mode 3 or at alpha 0, or a path that only clips. */
+/** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, text in render mode 3 or at alpha 0, text in render mode 7 in a font other than Type 3, or a path that only clips. */
 export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
 
 /** Why a colorant is named without being painted there. */
@@ -114,10 +114,10 @@ const DECLARED_ORDER: ReadonlyArray<DeclaredOnlyReason> = [
   'separation-info',
 ];
 
-// 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill glyphs.
-const FILLING_MODES = new Set([0, 2, 4, 6]);
-
 const PROCESS_NAMES = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
+
+// The paint kinds that paint in the current colour rather than in a colour space of their own.
+const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'clip', 'text', 'image-mask', 'inline-image-mask']);
 
 interface Use {
   readonly name: Uint8Array;
@@ -161,17 +161,6 @@ const OPERATION: Readonly<Record<Exclude<PaintEvent['kind'], 'fill-stroke' | 'cl
   'inline-image': 'inline-image',
   'inline-image-mask': 'image-mask',
   shading: 'shading',
-};
-
-// Whether the direct space at an index is painted by stroking: fill-stroke paints its first space by filling and its second by stroking; text fills before it strokes.
-const strokesAt = (event: PaintEvent, index: number): boolean => {
-  if (event.kind === 'fill-stroke') {
-    return index === 1;
-  }
-  if (event.kind === 'text') {
-    return index > 0 || !FILLING_MODES.has(event.state.renderMode);
-  }
-  return event.kind === 'stroke';
 };
 
 // The operation that painted with the direct space at an index.
@@ -336,10 +325,16 @@ class PageScan {
 
   paint(event: PaintEvent): void {
     const place = placeOf(event.context);
+    // ISO 32000-1:2008, Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape", which the text event before it paints in the colour of the text; an image or shading there names its own colour space.
+    if (event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind)) {
+      return;
+    }
     const painters = contextPainters(event.context);
+    if (event.kind === 'text' && event.state.font?.type3 !== undefined) {
+      painters.push('type3-glyph');
+    }
     // Text, and the painting a Type 3 glyph procedure does for its glyph, marks nothing at alpha 0.
     const glyph = event.kind === 'text' || event.context.sources.some(source => source.kind === 'type3-glyph');
-    const { fillAlpha, strokeAlpha, group } = event.state;
     for (const [index, space] of event.colorSpaces.entries()) {
       // A path that only clips paints nothing; the base of a Pattern space it was built in is read with the space.
       if (event.kind === 'clip') {
@@ -353,7 +348,7 @@ class PageScan {
       }
       const owner = event.spaceOf[index] ?? index;
       const operation = operationAt(event, owner);
-      if (glyph && (strokesAt(event, owner) ? strokeAlpha : fillAlpha) * group.alpha === 0) {
+      if (glyph && paintAlpha(event, owner) === 0) {
         this.placed(place, this.paintedSpace(space.space, event.resources), use => {
           use.selected.add('invisible-text');
         });
@@ -387,10 +382,10 @@ class PageScan {
     }
   }
 
-  // 9.3.6, Table 106: render mode 3 paints nothing and mode 7 only adds the glyphs to the clipping path.
+  // 9.3.6, Table 106: render mode 3 paints nothing and mode 7 only adds the glyphs to the clipping path; for a Type 3 font, "Only a value of 3 for text rendering mode shall have any effect".
   text(event: TextShowEvent): void {
     const mode = event.state.renderMode;
-    if (event.string.length === 0 || (mode !== 3 && mode !== 7)) {
+    if (event.string.length === 0 || (mode !== 3 && (mode !== 7 || event.font.type3 !== undefined))) {
       return;
     }
     const reason: SelectedBy = mode === 3 ? 'invisible-text' : 'clip-only';
