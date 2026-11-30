@@ -218,8 +218,11 @@ const readPathState = (cursor: Cursor, state: PaintState): void => {
     } else if (rule !== undefined) {
       state.fillRuleState.value = rule;
       cursor.takeLine();
-    } else if (/^0 \S+ [01] \S+ 0 Xy$/u.test(line) || /^[01] D$/u.test(line)) {
+    } else if (line === '0 1 0 0 0 Xy' || /^[01] D$/u.test(line)) {
       cursor.takeLine();
+    } else if (line.endsWith(' Xy')) {
+      // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
+      throw new UnsupportedFeatureError(`unsupported path transparency ${line} at native byte ${String(offset)}`, 'native-path-transparency');
     } else if (width === null) {
       if (shortWidth === null) {
         break;

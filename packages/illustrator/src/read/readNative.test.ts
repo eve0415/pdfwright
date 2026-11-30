@@ -463,4 +463,12 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(error).toMatchObject({ reason: 'native-artboards' });
   });
 
+  // The model has no opacity, blending or knockout on a path, so only the neutral state line can be read.
+  it.each(['0 0.5 0 0 0 Xy', '0 1 1 0 0 Xy', '0 1 0 0 1 Xy'])('refuses a path whose transparency line is %s', line => {
+    const text = edited(savedBytes, '\r0 1 0 0 0 Xy\r', `\r${line}\r`);
+    const error = thrown(() => readNative(text, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-path-transparency' });
+    expect(error).toHaveProperty('message', expect.stringMatching(new RegExp(String.raw`native byte ${String(offsetOf(text, line))}\b`, 'u')));
+  });
 });
