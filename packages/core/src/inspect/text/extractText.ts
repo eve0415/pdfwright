@@ -95,7 +95,7 @@ export interface PageGlyph {
    */
   readonly visible: boolean;
   readonly invisibleBecause: InvisibleBecause | undefined;
-  /** The nonstroking alpha the glyph is seen at: the ExtGState ca in force times the alpha of the transparency groups it is drawn in. */
+  /** The nonstroking alpha the glyph is seen at: the ExtGState ca in force times the alpha of the transparency groups it is drawn in, and in a tiling pattern's cell also the alpha of the paint that draws the cell. */
   readonly fillAlpha: number;
   /** The stroking alpha, CA, times the alpha of the enclosing transparency groups. */
   readonly strokeAlpha: number;

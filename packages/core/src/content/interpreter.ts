@@ -155,7 +155,7 @@ export interface GraphicsState {
   /** The current blend mode, a name from 11.3.5, Tables 136 and 137; Compatible reads as Normal. */
   readonly blendMode: string;
   readonly softMask: SoftMask | undefined;
-  /** How the transparency groups enclosing the content are composited: the product of their alpha constants, the first blend mode other than Normal, and whether any of them is soft-masked. Content is seen at `fillAlpha` × `group.alpha`. */
+  /** How the transparency groups enclosing the content are composited, a tiling pattern's cell counting as one composited with the transparency of the paint that draws it (ISO 32000-1:2008, 11.6.7): the product of their alpha constants, the first blend mode other than Normal, and whether any of them is soft-masked. Content is seen at `fillAlpha` × `group.alpha`. */
   readonly group: GroupCompositing;
 }
 
@@ -732,7 +732,7 @@ class Interpreter {
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<() => void> = [];
     for (const [index, use] of uses.entries()) {
-      const painted = isPatternSpace(use) ? this.pattern(step, { use, cells }) : undefined;
+      const painted = isPatternSpace(use) ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index) }) : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
         spaceOf.push(index);
@@ -744,8 +744,18 @@ class Interpreter {
     }
   }
 
-  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint.
-  private pattern(step: Step, { use, cells }: { use: ColorSpaceUse; cells: Array<() => void> }): ColorSpaceUse | undefined {
+  // 11.6.7: a tiling pattern's cell is "implicitly enclosed in a non-isolated transparency group", whose result the paint composites "subject to the values of the graphics state parameters in effect at the time": the alpha constant of the paint's fill or stroke, its blend mode and its soft mask.
+  private cellGroup(kind: PaintKind, index: number): GroupCompositing {
+    const { blendMode, softMask, group } = this.state;
+    return {
+      alpha: paintAlpha({ kind, state: this.state }, index),
+      blendMode: group.blendMode === 'Normal' ? blendMode : group.blendMode,
+      softMasked: group.softMasked || softMask !== undefined,
+    };
+  }
+
+  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group`.
+  private pattern(step: Step, { use, cells, group }: { use: ColorSpaceUse; cells: Array<() => void>; group: GroupCompositing }): ColorSpaceUse | undefined {
     const value = use.pattern?.value;
     const dictionary = dictionaryOf(value);
     const type = numberOf(this.deref(dictionary?.get(PATTERN_TYPE)));
@@ -764,18 +774,24 @@ class Interpreter {
     const parent = use.pattern;
     if (parent !== undefined) {
       cells.push(() => {
-        this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent });
+        this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group });
       });
     }
     return base;
   }
 
-  // 8.7.3.1: the cell is painted after the reader "Installs the graphics state that was in effect at the beginning of the pattern’s parent content stream, with the current transformation matrix altered by the pattern matrix".
+  // 8.7.3.1: the cell is painted after the reader "Installs the graphics state that was in effect at the beginning of the pattern’s parent content stream, with the current transformation matrix altered by the pattern matrix"; 11.6.7: "those parameters related to transparency (blend mode, soft mask, and alpha constant) shall be initialized to their standard default values".
   private tilingCell(
     step: Step,
-    { value, stream, base, parent }: { value: PdfObject; stream: PdfStream; base: ColorSpaceUse | undefined; parent: PatternUse },
+    {
+      value,
+      stream,
+      base,
+      parent,
+      group,
+    }: { value: PdfObject; stream: PdfStream; base: ColorSpaceUse | undefined; parent: PatternUse; group: GroupCompositing },
   ): void {
-    const initial = parent.parentState;
+    const initial: GraphicsState = { ...parent.parentState, fillAlpha: 1, strokeAlpha: 1, blendMode: 'Normal', softMask: undefined, group };
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, initial.ctm);
     const state: GraphicsState = base === undefined ? { ...initial, ctm } : { ...initial, ctm, fill: base, stroke: base };
     const reference = value.kind === 'reference' ? value : undefined;

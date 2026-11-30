@@ -274,6 +274,43 @@ describe('painted colorants', () => {
   });
 });
 
+// A coloured tiling cell showing text in the spot given.
+const textCell = (spot: string): string =>
+  streamBody(
+    `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<${FONT}/ColorSpace<</CSs ${separation(spot)}>>>>`,
+    'BT /F1 8 Tf /CSs cs 1 scn (a) Tj ET',
+  );
+
+// A form that paints the pattern P, with an ExtGState Opaque setting ca 1, and the Group entry given.
+const patternForm = (group: string, content: string): string =>
+  streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]${group}/Resources<</Pattern<</P 120 0 R>>/ExtGState<</Opaque<</ca 1>>>>>>`, content);
+
+describe('text in tiling pattern cells', () => {
+  const objects: Array<TestObject> = [
+    { number: 120, body: textCell('Red') },
+    { number: 121, body: textCell('Blue') },
+    { number: 130, body: patternForm('', '/Opaque gs /Pattern cs /P scn 0 0 10 10 re f') },
+    { number: 131, body: patternForm('/Group<</S/Transparency>>', '/Pattern cs /P scn 0 0 10 10 re f') },
+  ];
+  const fixture: Fixture = {
+    resources: '/Pattern<</P 120 0 R/Q 121 0 R>>/XObject<</Fm 130 0 R/G 131 0 R>>/ExtGState<</Clear<</ca 0>>/NoStroke<</ca 1/CA 0>>>>',
+    objects,
+  };
+
+  // ISO 32000-1:2008, 11.6.7: the cell starts at the default alpha constants and is composited at those of the paint.
+  it.each([
+    ['a form that starts at fill alpha 0 and fills at 1', '/Clear gs /Fm Do', ['Blue spot p= s= d=resources', 'Red spot p=text,pattern s= d=']],
+    ['a transparency group drawn at fill alpha 0', '/Clear gs /G Do', ['Blue spot p= s= d=resources', 'Red spot p= s=invisible-text d=resources']],
+    [
+      'a fill at fill alpha 1 and a stroke at stroke alpha 0',
+      '/NoStroke gs /Pattern cs /P scn /Pattern CS /Q SCN 0 0 10 10 re B',
+      ['Blue spot p= s=invisible-text d=resources', 'Red spot p=text,pattern s= d='],
+    ],
+  ])('reports text in the cell of %s as the paint composites it', (_, content, expected) => {
+    expect(colorants(content, fixture).filter(line => line.startsWith('Red') || line.startsWith('Blue'))).toStrictEqual(expected);
+  });
+});
+
 describe('colorants in patterns', () => {
   const SHADINGS: Array<TestObject> = [
     { number: 160, body: `<</PatternType 2/Shading<</ShadingType 2/ColorSpace ${separation('Red')}/Coords[0 0 1 0]/Function ${TINT}>>>>` },

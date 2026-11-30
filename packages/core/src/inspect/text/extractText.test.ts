@@ -1053,6 +1053,33 @@ describe('text extraction', () => {
       expect(shown.map(glyph => [glyph.source.kind, glyph.clip])).toStrictEqual([['pattern', 'unknown']]);
     });
 
+    it('sees glyphs in a tiling pattern cell at the transparency of the paint that draws the cell', () => {
+      // ISO 32000-1:2008, 11.6.7: the cell starts at the default transparency parameters and is composited with those of the paint.
+      const pattern: TestObject = {
+        number: 127,
+        body: streamBody(
+          `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 600 800]/XStep 600/YStep 800/Resources<<${FONT_RESOURCES}>>`,
+          'BT /F1 10 Tf 100 200 Td (A) Tj ET',
+        ),
+      };
+      const form: TestObject = {
+        number: 128,
+        body: streamBody(
+          `/Type/XObject/Subtype/Form/BBox[0 0 600 800]/Resources<</Pattern<</P 127 0 R>>/ExtGState<</Opaque<</ca 1>>>>>>`,
+          '/Opaque gs /Pattern cs /P scn 0 0 1 1 re f',
+        ),
+      };
+      const shown = (content: string): Array<unknown> =>
+        glyphs(content, [maskGroup, pattern, form], `${FONT_RESOURCES}${states}/Pattern<</P 127 0 R>>/XObject<</Fm 128 0 R>>`)
+          .filter(glyph => glyph.source.kind === 'pattern')
+          .map(glyph => [glyph.visible, glyph.fillAlpha, glyph.softMasked]);
+      expect([
+        shown('/Clear gs /Fm Do'),
+        shown('/Pattern cs /P scn /Masked gs 0 0 1 1 re f'),
+        shown('/Pattern cs /P scn /Clear gs 0 0 1 1 re f'),
+      ]).toStrictEqual([[[true, 1, false]], [[true, 1, true]], [[false, 0, false]]]);
+    });
+
     it('marks glyphs a later opaque rectangle covers, but not under a translucent or an earlier one', () => {
       const shown = glyphs(
         'BT /F1 10 Tf 100 200 Td (A) Tj ET BT /F1 10 Tf 300 200 Td (A) Tj ET BT /F1 10 Tf 500 200 Td (A) Tj ET 1 g 90 190 30 30 re f q /Half gs 290 190 30 30 re f Q 490 190 30 30 re f',
