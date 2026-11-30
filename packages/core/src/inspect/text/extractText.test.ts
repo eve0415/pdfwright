@@ -929,6 +929,11 @@ describe('text extraction', () => {
       ['a d0 glyph that fills', '1000 0 d0 0 0 800 700 re f', ['alpha', 'alpha', 'visible', 'visible', 'alpha', 'alpha']],
       ['a d0 glyph that strokes', '1000 0 d0 100 w 100 100 500 500 re S', ['visible', 'visible', 'alpha', 'alpha', 'alpha', 'alpha']],
       ['a d0 glyph that sets its own alpha', '1000 0 d0 /Opaque gs 0 0 800 700 re f', ['visible', 'visible', 'visible', 'visible', 'visible', 'visible']],
+      [
+        'a glyph whose procedure declares neither d0 nor d1 and strokes',
+        '100 w 100 100 500 500 re S',
+        ['visible', 'visible', 'alpha', 'alpha', 'alpha', 'alpha'],
+      ],
     ])('makes %s invisible when what it paints has alpha 0', (_, procedure, expected) => {
       const seen = ['/Clear gs', '/NoStroke gs', '/Clear gs /NoStroke gs'].flatMap(state =>
         [0, 1].flatMap(mode => type3Flags(procedure, `q ${state} BT /T 10 Tf ${String(mode)} Tr (a) Tj ET Q`)),

@@ -203,6 +203,12 @@ describe('painted colorants', () => {
       [GOLD_ONLY_SELECTED, 'Silver spot p=stroke,type3-glyph s= d='],
       [GOLD_ONLY_SELECTED, 'Silver spot p= s=invisible-text d=resources'],
     ],
+    [
+      'a glyph whose procedure declares neither d0 nor d1 and strokes',
+      '100 w 100 100 500 500 re S',
+      [GOLD_ONLY_SELECTED, 'Silver spot p=stroke,type3-glyph s= d='],
+      [GOLD_ONLY_SELECTED, 'Silver spot p= s=invisible-text d=resources'],
+    ],
   ])('counts what %s paints at the alpha of the operator that paints it, in render modes 0 and 1', (_, procedure, noFill, noStroke) => {
     const objects: Array<TestObject> = [
       { number: 110, body: type3Font(SPACES) },
@@ -212,6 +218,19 @@ describe('painted colorants', () => {
     const lines = (state: string, mode: number): Array<string> =>
       colorants(`/${state} gs BT /T3 12 Tf ${String(mode)} Tr /CS1 cs 1 scn /CS2 CS 1 SCN (a) Tj ET`, { resources, objects });
     expect([lines('NoFill', 0), lines('NoFill', 1), lines('NoStroke', 0), lines('NoStroke', 1)]).toStrictEqual([noFill, noFill, noStroke, noStroke]);
+  });
+
+  it('counts a shading a d1 glyph paints in its own colour space', () => {
+    const objects: Array<TestObject> = [
+      { number: 110, body: type3Font(`${SPACES}/Shading<</Sh 152 0 R>>`) },
+      { number: 111, body: streamBody('', '1000 0 0 0 750 750 d1 /Sh sh') },
+      { number: 152, body: `<</ShadingType 2/ColorSpace ${separation('Shade')}/Coords[0 0 1 0]/Function ${TINT}>>` },
+    ];
+    expect(colorants('BT /T3 12 Tf /CS1 cs 1 scn (a) Tj ET', { resources: '/Font<</T3 110 0 R>>', objects })).toStrictEqual([
+      'Gold spot p=text,type3-glyph s= d=',
+      'Shade spot p=shading,type3-glyph s= d=',
+      SILVER_UNUSED,
+    ]);
   });
 
   it('counts a d0 glyph that sets its own alpha as painted under text at alpha 0', () => {

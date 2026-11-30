@@ -416,11 +416,11 @@ class TextCollector {
     this.type3 = { sequence: event.sequence, glyphs: pending };
   }
 
-  // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so whether it is seen at alpha 0 is what its own paints say; a d1 glyph's shape is painted with the text's colour and fill alpha.
+  // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so whether it is seen at alpha 0 is what its own paints say, as for a procedure that declares neither; a d1 glyph's shape is painted with the text's colour and fill alpha.
   drawn(event: GlyphDrawnEvent): void {
     const glyph = this.type3?.sequence === event.text ? this.type3.glyphs[event.glyph] : undefined;
     const record = glyph === undefined ? undefined : this.glyphs[glyph.index];
-    if (glyph === undefined || record === undefined || event.described !== 'd0' || event.paints === 0) {
+    if (glyph === undefined || record === undefined || event.described === 'd1' || event.paints === 0) {
       return;
     }
     const invisibleBecause = invisibility(glyph.state, { ...glyph.visibility, seen: event.seenPaints > 0 });

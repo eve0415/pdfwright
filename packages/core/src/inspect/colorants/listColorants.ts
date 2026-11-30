@@ -116,6 +116,9 @@ const DECLARED_ORDER: ReadonlyArray<DeclaredOnlyReason> = [
 
 const PROCESS_NAMES = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
 
+// The paint kinds that paint in the current colour rather than in a colour space of their own.
+const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'clip', 'text', 'image-mask', 'inline-image-mask']);
+
 interface Use {
   readonly name: Uint8Array;
   kind: ColorantKind;
@@ -322,8 +325,8 @@ class PageScan {
 
   paint(event: PaintEvent): void {
     const place = placeOf(event.context);
-    // ISO 32000-1:2008, Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape", which the text event before it paints in the colour of the text.
-    if (event.context.colour === 'd1-glyph') {
+    // ISO 32000-1:2008, Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape", which the text event before it paints in the colour of the text; an image or shading there names its own colour space.
+    if (event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind)) {
       return;
     }
     const painters = contextPainters(event.context);

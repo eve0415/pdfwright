@@ -179,7 +179,7 @@ export type PaintKind = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'text' | 'i
  * A painting operation. `colorSpaces` are the spaces it paints in: the fill space, the stroke space or both for paths and text, an image's own space or the fill space for an image mask, a shading's space.
  * A Pattern space is followed by the space the pattern paints in when it has one: a shading pattern's shading space, or an uncoloured tiling pattern's base space with the components set by scn; a coloured tiling pattern's cell reports its own events.
  * A `clip` event is a path ended by n after W or W*, which paints nothing; its spaces are the fill and stroke spaces current when it was built.
- * Text in a Type 3 font gives one `text` event before each glyph it draws: in the fill space for a `d1` glyph or one whose procedure cannot be read, whose shape is painted in the colour of the text, and in no space for a `d0` glyph, whose procedure's own events report what it paints (ISO 32000-1:2008, 9.6.5, Table 113).
+ * Text in a Type 3 font gives one `text` event before each glyph it draws: in the fill space for a `d1` glyph, whose shape is painted in the colour of the text, and for a glyph whose procedure is missing or cannot be decoded; in no space for any other glyph, whose procedure's own events report what it paints (ISO 32000-1:2008, 9.6.5, Table 113).
  */
 export interface PaintEvent {
   readonly kind: PaintKind;
@@ -1250,7 +1250,7 @@ class Interpreter {
     const data = name === undefined || stream?.kind !== 'stream' ? undefined : this.decoded(stream, step.where);
     const described = data === undefined ? undefined : this.described(data);
     // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
-    this.paintWith('text', described === 'd0' ? [] : [this.state.fill], step);
+    this.paintWith('text', described === 'd1' || data === undefined ? [this.state.fill] : [], step);
     if (name === undefined || stream?.kind !== 'stream' || data === undefined) {
       return;
     }

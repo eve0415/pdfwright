@@ -394,6 +394,7 @@ const type3Page = (procedure: string, mode: number, state = ''): Uint8Array =>
 const D1_FILL = '1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f';
 // A square outline 100 units wide whose left edge runs along x = 70 on the page.
 const D1_STROKE = '1000 0 0 0 1000 1000 d1 100 w 200 200 600 600 re S';
+const D0_FILL = '1000 0 d0 0 0 1000 1000 re f';
 const D0_STROKE = '1000 0 d0 100 w 200 200 600 600 re S';
 
 describe('Type 3 text against Ghostscript separations', () => {
@@ -407,6 +408,8 @@ describe('Type 3 text against Ghostscript separations', () => {
     ['a d1 glyph that strokes, in mode 0 at fill alpha 0', D1_STROKE, 0, '/NoFill gs', 70, [], [255, 255, 255]],
     ['a d0 glyph that strokes, in mode 0', D0_STROKE, 0, '', 70, ['StrokeSpot'], [0, 255, 255]],
     ['a d0 glyph that strokes, in mode 1', D0_STROKE, 1, '', 70, ['StrokeSpot'], [0, 255, 255]],
+    ['a d0 glyph that fills, in mode 0 at fill alpha 0', D0_FILL, 0, '/NoFill gs', 100, [], [255, 255, 255]],
+    ['a d0 glyph that strokes, in mode 0 at fill alpha 0', D0_STROKE, 0, '/NoFill gs', 70, ['StrokeSpot'], [0, 255, 255]],
   ] as const)('reports as painted the spots Ghostscript inks for %s', { timeout: 60_000 }, async (_, procedure, mode, state, x, inked, mupdf) => {
     const bytes = type3Page(procedure, mode, state);
     const [colorants] = listColorants(loadDocument(bytes), { pages: [0] });
