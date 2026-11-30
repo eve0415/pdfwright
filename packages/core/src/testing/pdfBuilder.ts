@@ -14,6 +14,8 @@ export interface TestObjectStream {
   readonly members: ReadonlyArray<TestObject>;
   /** Extra entries for the object stream dictionary, such as "/Extends 9 0 R". */
   readonly dictionary?: string;
+  /** How the object stream's data is encoded; unfiltered by default. */
+  readonly encoding?: 'flate';
 }
 
 /** A free cross-reference entry. */
@@ -61,14 +63,17 @@ interface Entry {
 }
 
 /** One byte per character; a character above U+00FF has no single byte and would wrap, so it is refused. */
-export const latin1Bytes = (text: string): Uint8Array =>
-  Uint8Array.from(text, character => {
-    const codePoint = character.codePointAt(0) ?? 0;
+export const latin1Bytes = (text: string): Uint8Array => {
+  const bytes = new Uint8Array(text.length);
+  for (let index = 0; index < bytes.length; index++) {
+    const codePoint = text.codePointAt(index) ?? 0;
     if (codePoint > 0xff) {
       throw new RangeError(`U+${codePoint.toString(16).toUpperCase()} is not a Latin-1 character`);
     }
-    return codePoint;
-  });
+    bytes[index] = codePoint;
+  }
+  return bytes;
+};
 
 export const latin1Text = (bytes: Uint8Array): string => {
   let text = '';
@@ -155,8 +160,8 @@ const pngUp = (data: Uint8Array): Uint8Array => {
   return encoded;
 };
 
-// The filter entries and data of a cross-reference stream (ISO 32000-1:2008, 7.5.8.2) whose raw rows are W[1 4 2].
-const encodedXrefData = (data: string, encoding: NonNullable<TestSection['xrefStreamEncoding']>): readonly [string, string] => {
+// The PNG Up encoder uses the W[1 4 2] layout of the cross-reference stream (ISO 32000-1:2008, 7.5.8.2).
+const encodedStreamData = (data: string, encoding: NonNullable<TestSection['xrefStreamEncoding']>): readonly [string, string] => {
   if (encoding === 'none') {
     return ['', data];
   }
@@ -218,7 +223,8 @@ class TestPdfWriter {
       this.offsets.set(stream.number, this.text.length);
       entries.set(stream.number, { type: 1, second: this.text.length, third: 0 });
       const dictionary = `/Type/ObjStm/N ${String(stream.members.length)}/First ${String(header.length + 1)}${stream.dictionary ?? ''}`;
-      this.text += `${String(stream.number)} 0 obj\n${streamBody(dictionary, `${header}\n${body}`)}\nendobj\n`;
+      const [filter, data] = encodedStreamData(`${header}\n${body}`, stream.encoding ?? 'none');
+      this.text += `${String(stream.number)} 0 obj\n${streamBody(dictionary + filter, data)}\nendobj\n`;
     }
     const free = (section.free ?? []).toSorted((left, right) => left.number - right.number);
     if (free.length > 0) {
@@ -232,7 +238,7 @@ class TestPdfWriter {
 
   private xrefStream(number: number, entries: ReadonlyMap<number, Entry>, trailer: string, encoding: TestSection['xrefStreamEncoding']): void {
     const table = streamTable(entries);
-    const [filter, data] = encodedXrefData(table.data, encoding ?? 'none');
+    const [filter, data] = encodedStreamData(table.data, encoding ?? 'none');
     this.text += `${String(number)} 0 obj\n${streamBody(`/Type/XRef/Size ${String(this.size)}/W[1 4 2]/Index[${table.index}]${filter}${trailer}`, data)}\nendobj\n`;
   }
 
