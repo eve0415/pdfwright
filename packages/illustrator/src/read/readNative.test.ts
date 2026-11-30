@@ -240,6 +240,12 @@ const unsupportedRows = [
     replacement: '%AI3_Cropmarks: 100 0 100 70',
     at: '%AI3_Cropmarks',
   },
+  {
+    name: 'cropmarks whose width rounds to 0',
+    needle: '%AI3_Cropmarks: 0 0 100 70',
+    replacement: '%AI3_Cropmarks: 0.1 0 0.10000000001 70',
+    at: '%AI3_Cropmarks',
+  },
   { name: 'cropmarks whose bottom and top are both 0', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 0 0 100 0', at: '%AI3_Cropmarks' },
   { name: 'a layer state whose second field is not 1', needle: designLb, replacement: '1 0 1 1 0 0 1 1 255 79 79 0 50 0 Lb', at: '1 0 1 1 0 0 1 1' },
   { name: 'a layer state whose fourth field is not 1', needle: designLb, replacement: '1 1 1 0 0 0 1 1 255 79 79 0 50 0 Lb', at: '1 1 1 0 0 0 1 1' },
@@ -407,6 +413,12 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     const read = readNative(text, date).document;
     expect([read.artboard.width, read.artboard.height]).toStrictEqual([100, 70]);
     expect(read.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [0.2, 0.2]);
+  });
+
+  // Illustrator writes more than ten fractional digits, which the writer cannot keep, so a coordinate on an axis whose corner is 0 is rounded too and reads the same after it is written again.
+  it('rounds native coordinates to native precision on an axis whose corner is 0', () => {
+    const text = edited(savedBytes, '\r2 3 m\r', '\r2.00000000001 3.00000000004 m\r');
+    expect(readNative(text, date).document.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [2, 3]);
   });
 
   describe('restored x range', () => {

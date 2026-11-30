@@ -635,13 +635,10 @@ interface NativeFrame extends ModelAxes {
 // Native numbers keep at most 15 significant digits; see formatNativeNumber.
 const NATIVE_LIMIT = 1e15;
 
-// A native coordinate becomes a model one by subtracting the artboard corner. The writer's top-left origin moves every y down by the artboard height and rounds the result to native precision, so the read rounds the restored value the same way; a corner at 0 leaves the coordinate as written.
+// A native coordinate becomes a model one by subtracting the artboard corner. The writer's top-left origin moves every y down by the artboard height and rounds the result to native precision, so the read rounds the restored value the same way, and rounds on every axis, because Illustrator writes more fractional digits than the writer keeps and a value read must write back as itself.
 const shiftedAxis =
   (corner: number): Cursor['modelX'] =>
   (value, offset) => {
-    if (corner === 0) {
-      return value;
-    }
     const shifted = value - corner;
     if (Math.abs(shifted) >= NATIVE_LIMIT) {
       throw new ParseError('native coordinate is out of range', offset);
@@ -659,10 +656,15 @@ const nativeFrame = (header: ReadonlyMap<string, LineRecord>): NativeFrame => {
   if (left === undefined || bottom === undefined || right === undefined || top === undefined || rest.length > 0 || right <= left || top <= bottom) {
     throw unsupported(`unsupported artboard cropmarks ${crop.text}`, crop.offset);
   }
+  const width = shiftedAxis(left)(right, crop.offset);
+  const height = shiftedAxis(bottom)(top, crop.offset);
+  if (width <= 0 || height <= 0) {
+    throw unsupported(`artboard cropmarks ${crop.text} have no area at native precision`, crop.offset);
+  }
   const origin = left !== 0 ? undefined : bottom === 0 ? 'artboard-bottom-left' : top === 0 ? 'artboard-top-left' : undefined;
   return {
-    width: shiftedAxis(left)(right, crop.offset),
-    height: shiftedAxis(bottom)(top, crop.offset),
+    width,
+    height,
     origin,
     modelX: shiftedAxis(left),
     modelY: shiftedAxis(bottom),
