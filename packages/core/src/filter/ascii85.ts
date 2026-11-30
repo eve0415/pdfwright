@@ -10,7 +10,10 @@ const writeGroup = (output: BoundedOutput, value: number, count: number): void =
   }
 };
 
-// ISO 32000-1:2008, 7.4.3: characters ! through u carry base-85 digits, z stands for four zero bytes, ~> ends the data and white space is ignored.
+/**
+ * Decodes ASCII85Decode data into `output`, which refuses output past its limit; ParseError for a character outside the encoding or a group above 2^32 - 1.
+ * ISO 32000-1:2008, 7.4.3: characters ! through u carry base-85 digits, z stands for four zero bytes, ~> ends the data and white space is ignored.
+ */
 export const decodeAscii85 = (data: Uint8Array, output: BoundedOutput): Uint8Array => {
   let value = 0;
   let digits = 0;
