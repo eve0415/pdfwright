@@ -449,19 +449,22 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(readNative(opaque, date).document).toStrictEqual(normalizeModel(expected));
   });
 
-  // The opaque plane is made one byte per pixel, so a pixel count above the four colour bytes read is refused rather than allocated.
-  it('reads an opaque raster with as many pixels as colour bytes and refuses one more', () => {
-    const fourWide = edited(opaque, '] 1 1 0 Xh', '] 4 1 0 Xh');
-    expect(readNative(fourWide, date).document.layers[0]?.items[1]).toMatchObject({
-      kind: 'raster',
-      width: 4,
-      height: 1,
-      alpha: Uint8Array.of(255, 255, 255, 255),
-    });
-    const fiveWide = edited(opaque, '] 1 1 0 Xh', '] 5 1 0 Xh');
-    const error = thrown(() => readNative(fiveWide, date));
+  // The four colour bytes would serve a raster four pixels wide, so only the size line, which still says one pixel, shows the placement is wrong.
+  it.each([
+    { case: 'with an alpha plane', bytes: savedBytes },
+    { case: 'without an alpha plane', bytes: opaque },
+  ])('refuses a raster $case whose placement size differs from its size line', ({ bytes }) => {
+    const error = thrown(() => readNative(edited(bytes, '] 1 1 0 Xh', '] 4 1 0 Xh'), date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-raster-format' });
+  });
+
+  // Two pixels of CMYK take eight colour bytes; the data holds four.
+  it('refuses a raster whose colour plane is not four bytes for each pixel', () => {
+    const twoWide = edited(edited(opaque, '] 1 1 0 Xh', '] 2 1 0 Xh'), '] 0 0 1 1 1 1 8 4', '] 0 0 2 1 2 1 8 4');
+    const error = thrown(() => readNative(twoWide, date));
     expect(error).toBeInstanceOf(ParseError);
-    expect(error).toMatchObject({ offset: offsetOf(fiveWide, 'XI\n') });
+    expect(error).toMatchObject({ offset: offsetOf(twoWide, 'XI\n') });
   });
 
   it('refuses native data with two artboards', () => {

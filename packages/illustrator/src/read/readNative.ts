@@ -344,7 +344,13 @@ const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
   const x = cursor.modelX(real(matrix[3], at), at);
   // The matrix places the raster's top edge; the model keeps its bottom edge.
   const y = cursor.modelY(real(matrix[4], at), at) - scaleY * height;
-  cursor.takeLine();
+  // The size line repeats the pixel size, then gives 8 bits per component and the component count, 4 for CMYK and 1 for a spot plate.
+  const components = colorDeclaration === '/DeviceCMYK XN' ? 4 : 1;
+  const sizeLine = cursor.takeRecord();
+  const size = /^\[ [^\]]* \] 0 0 (\d+) (\d+) (\d+) (\d+) 8 (\d+) [01] /u.exec(sizeLine.text);
+  if (size === null || size[1] !== matrix[5] || size[2] !== matrix[6] || size[3] !== matrix[5] || size[4] !== matrix[6] || size[5] !== String(components)) {
+    throw new UnsupportedFeatureError(`raster size line does not match its placement at native byte ${String(sizeLine.offset)}`, 'native-raster-format');
+  }
   const count = cursor.takeRecord();
   if (!/^%%BeginData: \d+$/u.test(count.text)) {
     throw unsupported('raster data count is missing', count.offset);
@@ -359,10 +365,11 @@ const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
   const ending = cursor.takeRecord();
   skipArtDictionary(cursor);
   const bounds = { x, y, width: scaleX * width, height: scaleY * height };
-  // A raster saved without an alpha plane is opaque. Every pixel has at least one colour byte, so the opaque plane is never longer than the data read.
-  if (data.alpha === undefined && width * height > data.color.length) {
-    throw new ParseError('raster colour plane is shorter than its pixel count', data.offset);
+  // Each pixel has one byte for each component, so an opaque plane made for a raster saved without one is never longer than the colour plane read.
+  if (data.color.length !== width * height * components) {
+    throw new ParseError('raster colour plane does not hold one byte for each component of each pixel', data.offset);
   }
+  // A raster saved without an alpha plane is opaque.
   const alpha = data.alpha ?? new Uint8Array(width * height).fill(255);
   if (colorDeclaration === '/DeviceCMYK XN' && ending.text === 'N') {
     return { kind: 'raster', locked: state.lockState.value, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
