@@ -754,26 +754,19 @@ describe('pages', () => {
       // Two Do operators and two executions of the form's three operators make 8, where counting the form once would make 5.
       const page = { content: '/Fm Do /Fm Do', resources: '/XObject<</Fm 121 0 R>>' };
       expect(pagesOf([page], [FORM], { maxOperations: 8 })).toStrictEqual(pagesOf([page], [FORM]));
+      // The limit is that of each page: two such pages pass it together.
+      expect(pagesOf([page, page], [FORM], { maxOperations: 8 })).toStrictEqual(pagesOf([page, page], [FORM]));
       expect(() => pagesOf([page], [FORM], { maxOperations: 7 })).toThrow(ResourceLimitError);
       expect(() => pagesOf([page], [FORM], { maxOperations: 7 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
-    });
-
-    it('applies maxOperations to each page, not to the document', () => {
-      const page = { content: '/Fm Do /Fm Do', resources: '/XObject<</Fm 121 0 R>>' };
-      expect(pagesOf([page, page], [FORM], { maxOperations: 8 })).toStrictEqual(pagesOf([page, page], [FORM]));
     });
 
     it('stops a page at maxContentBytes, counting the bytes of a form each time it is drawn', () => {
       // The page's 14 bytes and two executions of the form's 1,005 make 2,024, where counting the form once would make 1,019.
       const page = { content: '/Fm Do\n/Fm Do\n', resources: '/XObject<</Fm 122 0 R>>' };
       expect(pagesOf([page], [LONG_FORM], { maxContentBytes: 2024 })).toStrictEqual(pagesOf([page], [LONG_FORM]));
+      expect(pagesOf([page, page], [LONG_FORM], { maxContentBytes: 2024 })).toStrictEqual(pagesOf([page, page], [LONG_FORM]));
       expect(() => pagesOf([page], [LONG_FORM], { maxContentBytes: 2023 })).toThrow(ResourceLimitError);
       expect(() => pagesOf([page], [LONG_FORM], { maxContentBytes: 2023 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
-    });
-
-    it('applies maxContentBytes to each page, not to the document', () => {
-      const page = { content: '/Fm Do\n/Fm Do\n', resources: '/XObject<</Fm 122 0 R>>' };
-      expect(pagesOf([page, page], [LONG_FORM], { maxContentBytes: 2024 })).toStrictEqual(pagesOf([page, page], [LONG_FORM]));
     });
 
     it('refuses a limit that is not a non-negative safe integer, also for no pages, and accepts 0 for a page with no content', () => {
