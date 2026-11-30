@@ -680,6 +680,36 @@ const unknownSetupBlocks = (records: ReadonlyArray<NativeRecord>): Array<string>
   return [...blocks];
 };
 
+/** The record index of a `%AI5_BeginLayer` and of the `%AI5_EndLayer--` that closes it. */
+export interface LayerSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+const isEndLayer = (record: NativeRecord | undefined): boolean => record?.kind === 'line' && record.text === '%AI5_EndLayer--';
+
+/** Finds the span of every top-level native layer. */
+export const layerSpans = (records: ReadonlyArray<NativeRecord>): Array<LayerSpan> => {
+  const spans: Array<LayerSpan> = [];
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (record?.kind !== 'line' || record.text !== '%AI5_BeginLayer') {
+      continue;
+    }
+    // The search for the closing line starts after the opening one, so every record is read once and the scan is linear in the number of records.
+    let end = index + 1;
+    while (end < records.length && !isEndLayer(records[end])) {
+      end += 1;
+    }
+    if (end === records.length) {
+      throw new ParseError('native layer is unterminated', record.offset);
+    }
+    spans.push({ start: index, end });
+    index = end;
+  }
+  return spans;
+};
+
 /**
  * Reads the supported native layer grammar into model coordinates under either native origin; the full PDF page date supplies the seconds and zone the native header drops.
  *
@@ -689,19 +719,7 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate): NativeRea
   const records = tokenizeNative(native);
   const header = parseHeader(records);
   const frame = nativeFrame(header);
-  const layers: Array<Layer> = [];
-  for (let index = 0; index < records.length; index++) {
-    const record = records[index];
-    if (record?.kind !== 'line' || record.text !== '%AI5_BeginLayer') {
-      continue;
-    }
-    const end = records.findIndex((entry, position) => position > index && entry.kind === 'line' && entry.text === '%AI5_EndLayer--');
-    if (end === -1) {
-      throw new ParseError('native layer is unterminated', record.offset);
-    }
-    layers.push(parseLayer(records.slice(index, end + 1), frame.modelY));
-    index = end;
-  }
+  const layers = layerSpans(records).map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame.modelY));
   const title = header.get('%%Title');
   const document: IllustratorDocument = {
     artboard: parseArtboard(records, frame),

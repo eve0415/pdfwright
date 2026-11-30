@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { writeNative } from '../native/writeNative.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 
-import { readNative } from './readNative.ts';
+import { tokenizeNative } from './nativeTokenizer.ts';
+import { layerSpans, readNative } from './readNative.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
 const geometry = {
@@ -253,6 +254,37 @@ const parseRows = [
   { name: 'a coordinate that is not a number', needle: '10 0 L', replacement: '1O 0 L', at: '1O 0 L' },
   { name: 'a layer name whose closing parenthesis is escaped', needle: '(Design) Ln', replacement: String.raw`(Design\) Ln`, at: String.raw`(Design\) Ln` },
 ] as const;
+
+describe('layer spans', () => {
+  // A proxy counts every record the scan reads by index, so a scan that restarts from the first record for each layer reads far more records than the native data holds.
+  it('reads each record of a native copy with many layers a bounded number of times', () => {
+    const layers = Array.from({ length: 64 }, (_, index) => ({ name: `Layer ${String(index)}`, items: [] }));
+    const records = tokenizeNative(writeNative({ ...document, layers }).bytes);
+    let reads = 0;
+    const counted = new Proxy(records, {
+      get: (target, property, receiver): unknown => {
+        if (typeof property === 'string' && /^\d+$/u.test(property)) {
+          reads += 1;
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const spans = layerSpans(counted);
+    expect(spans.map(({ start, end }) => [records[start], records[end]].map(record => (record?.kind === 'line' ? record.text : undefined)))).toStrictEqual(
+      layers.map(() => ['%AI5_BeginLayer', '%AI5_EndLayer--']),
+    );
+    expect(reads).toBeLessThanOrEqual(records.length + layers.length);
+  });
+
+  it('ends a layer at the last record and refuses a layer that no record closes', () => {
+    const begin = { kind: 'line', text: '%AI5_BeginLayer', offset: 4 } as const;
+    const end = { kind: 'line', text: '%AI5_EndLayer--', offset: 20 } as const;
+    const other = { kind: 'line', text: '0 A', offset: 36 } as const;
+    expect(layerSpans([other, begin, other, end])).toStrictEqual([{ start: 1, end: 3 }]);
+    expect(() => layerSpans([other, begin, other])).toThrow(ParseError);
+    expect(() => layerSpans([other, begin, other])).toThrow(expect.objectContaining({ offset: 4 }));
+  });
+});
 
 describe('native grammar refusals', () => {
   it.each(unsupportedRows)('refuses $name with UnsupportedFeatureError at its line', ({ needle, replacement, at }) => {
