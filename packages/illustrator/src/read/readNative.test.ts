@@ -1,4 +1,5 @@
 import type { IllustratorDocument, Item } from '../model/illustratorDocument.ts';
+import type { NativeRecord } from './nativeTokenizer.ts';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
@@ -256,19 +257,20 @@ const parseRows = [
 ] as const;
 
 describe('layer spans', () => {
-  // A proxy counts every record the scan reads by index, so a scan that restarts from the first record for each layer reads far more records than the native data holds.
+  // Each record is reached through a getter that counts the read, so a scan that restarts from the first record for each layer reads far more records than the native data holds.
   it('reads each record of a native copy with many layers a bounded number of times', () => {
     const layers = Array.from({ length: 64 }, (_, index) => ({ name: `Layer ${String(index)}`, items: [] }));
     const records = tokenizeNative(writeNative({ ...document, layers }).bytes);
     let reads = 0;
-    const counted = new Proxy(records, {
-      get: (target, property, receiver): unknown => {
-        if (typeof property === 'string' && /^\d+$/u.test(property)) {
+    const counted: ArrayLike<NativeRecord> = { length: records.length };
+    for (const [index, record] of records.entries()) {
+      Object.defineProperty(counted, index, {
+        get: () => {
           reads += 1;
-        }
-        return Reflect.get(target, property, receiver);
-      },
-    });
+          return record;
+        },
+      });
+    }
     const spans = layerSpans(counted);
     expect(spans.map(({ start, end }) => [records[start], records[end]].map(record => (record?.kind === 'line' ? record.text : undefined)))).toStrictEqual(
       layers.map(() => ['%AI5_BeginLayer', '%AI5_EndLayer--']),

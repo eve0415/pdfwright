@@ -689,7 +689,7 @@ export interface LayerSpan {
 const isEndLayer = (record: NativeRecord | undefined): boolean => record?.kind === 'line' && record.text === '%AI5_EndLayer--';
 
 /** Finds the span of every top-level native layer. */
-export const layerSpans = (records: ReadonlyArray<NativeRecord>): Array<LayerSpan> => {
+export const layerSpans = (records: ArrayLike<NativeRecord>): Array<LayerSpan> => {
   const spans: Array<LayerSpan> = [];
   for (let index = 0; index < records.length; index++) {
     const record = records[index];
