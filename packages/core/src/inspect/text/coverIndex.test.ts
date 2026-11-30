@@ -84,6 +84,11 @@ describe('cover index', () => {
         index.hides(0, 0);
       }
     }).toThrow(ResourceLimitError);
+    expect(() => {
+      for (let query = 0; query < 2001; query++) {
+        index.hides(0, 0);
+      }
+    }).toThrow(expect.objectContaining({ reason: 'cover-comparisons' }));
   });
 
   it('counts a point within 10⁻⁶ of a fill’s edge as covered, and one further out as not', () => {

@@ -206,6 +206,7 @@ describe('pdf functions', () => {
     const read = createPdfFunctionReader(value => resolveObject(objects, value));
     expect(read(pdfReference(17, 0))([0.5])).toStrictEqual([0]);
     expect(() => read(evenStitching([pdfReference(17, 0)]))).toThrow(ResourceLimitError);
+    expect(() => read(evenStitching([pdfReference(17, 0)]))).toThrow(expect.objectContaining({ reason: 'function-nesting' }));
   });
 
   it('limits the number of functions one graph builds', () => {
@@ -213,12 +214,18 @@ describe('pdf functions', () => {
     const atLimit = evenStitching(children.slice(1));
     expect(createPdfFunction(atLimit)([0])).toStrictEqual([1]);
     expect(() => createPdfFunction(evenStitching(children))).toThrow(ResourceLimitError);
+    expect(() => createPdfFunction(evenStitching(children))).toThrow(expect.objectContaining({ reason: 'function-objects' }));
   });
 
   it('rejects a function that refers to itself before building it again', () => {
     const objects = new Map<number, PdfDirectObject>([[1, evenStitching([pdfReference(1, 0)])]]);
     const { resolved, resolve } = countingResolver(objects);
-    expect(() => createPdfFunction(resolveObject(objects, pdfReference(1, 0)), resolve)).toThrow(ResourceLimitError);
+    const create = (): ReturnType<typeof createPdfFunction> => {
+      resolved.length = 0;
+      return createPdfFunction(resolveObject(objects, pdfReference(1, 0)), resolve);
+    };
+    expect(create).toThrow(ResourceLimitError);
+    expect(create).toThrow(expect.objectContaining({ reason: 'function-cycle' }));
     expect(resolved).toStrictEqual([1]);
   });
 
@@ -288,7 +295,9 @@ describe('sampled functions', () => {
     expect(createPdfFunction(oneBitTable(16_777_216, [0, 1]))([1])).toStrictEqual([1]);
     expect(createPdfFunction(oneBitTable(8_388_608, [0, 1, 0, 1]))([1])).toStrictEqual([1, 1]);
     expect(() => createPdfFunction(oneBitTable(16_777_217, [0, 1]))).toThrow(ResourceLimitError);
+    expect(() => createPdfFunction(oneBitTable(16_777_217, [0, 1]))).toThrow(expect.objectContaining({ reason: 'sampled-function-entries' }));
     expect(() => createPdfFunction(oneBitTable(8_388_609, [0, 1, 0, 1]))).toThrow(ResourceLimitError);
+    expect(() => createPdfFunction(oneBitTable(8_388_609, [0, 1, 0, 1]))).toThrow(expect.objectContaining({ reason: 'sampled-function-entries' }));
   });
 
   it('builds from exactly enough sample bytes and rejects one byte fewer', () => {
@@ -496,6 +505,7 @@ describe('function readers', () => {
   it('builds 16 levels of nesting and rejects 17', () => {
     expect(createPdfFunction(directChain(16))([0.3])).toStrictEqual([0.3]);
     expect(() => createPdfFunction(directChain(17))).toThrow(ResourceLimitError);
+    expect(() => createPdfFunction(directChain(17))).toThrow(expect.objectContaining({ reason: 'function-nesting' }));
   });
 
   it('forgets a reference whose build failed, so a second read fails the same way', () => {

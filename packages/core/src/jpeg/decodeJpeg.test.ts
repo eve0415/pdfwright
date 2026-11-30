@@ -660,6 +660,7 @@ describe('jpeg limits', () => {
   it('counts every component against maxDecodedBytes', () => {
     // 8 × 8 samples of three components are 192 bytes.
     expect(() => decodeJpeg(dcJpeg(COLOUR), { maxDecodedBytes: 191 })).toThrow(ResourceLimitError);
+    expect(() => decodeJpeg(dcJpeg(COLOUR), { maxDecodedBytes: 191 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(decodeJpeg(dcJpeg(COLOUR), { maxDecodedBytes: 192 }).components).toBe(3);
   });
 
@@ -667,6 +668,7 @@ describe('jpeg limits', () => {
     // One 2 × 2 MCU holds six data units of 64 bytes, and the 16-pixel row holds 48 interleaved samples: 432 bytes.
     const subsampled = dcJpeg({ width: 16, height: 16, sampling: [0x22, 0x11, 0x11], differences: [0, 0, 0, 0, 0, 0] });
     expect(() => decodeJpeg(subsampled, { maxRowBytes: 431 })).toThrow(ResourceLimitError);
+    expect(() => decodeJpeg(subsampled, { maxRowBytes: 431 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
     expect(decodedRows(subsampled, { maxRowBytes: 432 })).toHaveLength(16);
   });
 

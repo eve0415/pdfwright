@@ -36,7 +36,7 @@ const gridValues = (config: CmykFunctionConfig, grid: number): Float64Array => {
   const { dimensions, domain, evaluate } = config;
   const count = grid ** dimensions;
   if (!Number.isSafeInteger(count) || count > 100_000) {
-    throw new ResourceLimitError('colour function table exceeds the sampling limit');
+    throw new ResourceLimitError('color-function-samples', 'colour function table exceeds the sampling limit');
   }
   const values = new Float64Array(count * 4);
   for (let index = 0; index < count; index++) {

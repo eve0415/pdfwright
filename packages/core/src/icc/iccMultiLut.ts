@@ -114,7 +114,7 @@ const clutPart = (
       fail(at + index);
     }
     if (count > Math.floor(16_777_216 / grid)) {
-      throw new ResourceLimitError('ICC CLUT exceeds 16777216 entries');
+      throw new ResourceLimitError('icc-clut-entries', 'ICC CLUT exceeds 16777216 entries');
     }
     count *= grid;
     gridPoints.push(grid);

@@ -46,6 +46,7 @@ describe('simple fonts', () => {
     const atBudget = font.glyphs(latin1Bytes('AAA'), 3, { checks: 0 });
     expect(atBudget.kind === 'glyphs' ? pick(atBudget.glyphs, 'glyphName') : atBudget.kind).toStrictEqual(['A', 'A', 'A']);
     expect(() => font.glyphs(latin1Bytes('AAA'), 2, { checks: 0 })).toThrow(ResourceLimitError);
+    expect(() => font.glyphs(latin1Bytes('AAA'), 2, { checks: 0 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
   it('names codes by a predefined encoding and takes widths from Widths', () => {
@@ -162,6 +163,7 @@ describe('composite fonts', () => {
     const atBudget = font.glyphs(shown, 2, { checks: 0 });
     expect(atBudget.kind === 'glyphs' ? pick(atBudget.glyphs, 'cid') : atBudget.kind).toStrictEqual([65, 66]);
     expect(() => font.glyphs(shown, 1, { checks: 0 })).toThrow(ResourceLimitError);
+    expect(() => font.glyphs(shown, 1, { checks: 0 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
   it('counts the codespace checks of two fonts that share a predefined CMap in the one count they are given', () => {
@@ -186,6 +188,7 @@ describe('composite fonts', () => {
     });
     expect([shown, codespace.checks]).toStrictEqual([[[0xff_ff], [0xff_ff]], 10_000_000]);
     expect(() => first.glyphs(Uint8Array.of(0x00, 0x00), Number.POSITIVE_INFINITY, codespace)).toThrow(ResourceLimitError);
+    expect(() => first.glyphs(Uint8Array.of(0x00, 0x00), Number.POSITIVE_INFINITY, codespace)).toThrow(expect.objectContaining({ reason: 'codespace-checks' }));
   });
 
   it('splits Identity-H strings into 2-byte CIDs and reads widths from W in both forms and DW', () => {
@@ -827,6 +830,7 @@ describe('embedded TrueType programs, by font type', () => {
       ).font(pdfReference(10, 0), '10.0');
     expect(load(program.length).embeddedCmap()?.kind).toBe('cmap');
     expect(() => load(program.length - 1).embeddedCmap()).toThrow(ResourceLimitError);
+    expect(() => load(program.length - 1).embeddedCmap()).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 });
 

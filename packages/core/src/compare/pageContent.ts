@@ -77,7 +77,10 @@ const joinedContent = (document: DocumentInternals, references: ReadonlyArray<Pd
     }
     total += bytes.length;
     if (total > document.maxDecodedBytes) {
-      throw new ResourceLimitError(`the content of a page decodes to more than maxDecodedBytes (${String(document.maxDecodedBytes)} bytes)`);
+      throw new ResourceLimitError(
+        'max-decoded-bytes',
+        `the content of a page decodes to more than maxDecodedBytes (${String(document.maxDecodedBytes)} bytes)`,
+      );
     }
     parts.push(bytes);
   }

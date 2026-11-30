@@ -194,6 +194,7 @@ describe('icc lut8 and lut16 tags', () => {
     expect(failure(header('lut8', [6, 1, 16]))).toStrictEqual({ reason: 'bad-tag-data', offset: 0 });
     const over = header('lut8', [6, 2, 16]);
     expect(() => readLut(over, 0, over.length)).toThrow(ResourceLimitError);
+    expect(() => readLut(over, 0, over.length)).toThrow(expect.objectContaining({ reason: 'icc-clut-entries' }));
   });
 
   describe('properties', () => {

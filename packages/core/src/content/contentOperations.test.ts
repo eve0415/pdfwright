@@ -163,19 +163,23 @@ describe('content operations', () => {
     it('reads nesting up to maxNesting and refuses it past maxNesting', () => {
       expect(operations(['['.repeat(32), `${']'.repeat(32)} TJ`]).map(operation => operation.operator)).toStrictEqual(['TJ']);
       expect(() => operations(['['.repeat(33), `${']'.repeat(33)} TJ`])).toThrow(ResourceLimitError);
+      expect(() => operations(['['.repeat(33), `${']'.repeat(33)} TJ`])).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
     });
 
     it('reads nesting that reaches maxNesting only after the division and refuses it one past', () => {
       expect(operations(['['.repeat(20), `${'['.repeat(12)}${']'.repeat(32)} TJ`]).map(operation => operation.operator)).toStrictEqual(['TJ']);
       expect(() => operations(['['.repeat(20), `${'['.repeat(13)}${']'.repeat(33)} TJ`])).toThrow(ResourceLimitError);
+      expect(() => operations(['['.repeat(20), `${'['.repeat(13)}${']'.repeat(33)} TJ`])).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
     });
 
     it('refuses an array still open after the last stream as it refuses the same bytes in one stream', () => {
       // The end of the content is read as one more value, so 16,383 values and the end pass the limit.
       expect(() => operations(['[', '0 '.repeat(16_382)])).toThrow(ParseError);
       expect(() => operations(['[', '0 '.repeat(16_383)])).toThrow(ResourceLimitError);
+      expect(() => operations(['[', '0 '.repeat(16_383)])).toThrow(expect.objectContaining({ reason: 'object-values' }));
       expect(() => operations(`[${'0 '.repeat(16_382)}`)).toThrow(ParseError);
       expect(() => operations(`[${'0 '.repeat(16_383)}`)).toThrow(ResourceLimitError);
+      expect(() => operations(`[${'0 '.repeat(16_383)}`)).toThrow(expect.objectContaining({ reason: 'object-values' }));
     });
 
     it('reads an array of 16,384 values, the array included, and refuses one of 16,385', () => {
@@ -183,18 +187,27 @@ describe('content operations', () => {
       const [read] = operation?.operands ?? [];
       expect(read?.kind === 'array' ? read.items.length : undefined).toBe(16_383);
       expect(() => operations([`[${'0 '.repeat(8000)}`, `${'0 '.repeat(8384)}] TJ`])).toThrow(ResourceLimitError);
+      expect(() => operations([`[${'0 '.repeat(8000)}`, `${'0 '.repeat(8384)}] TJ`])).toThrow(expect.objectContaining({ reason: 'object-values' }));
     });
 
     it.each([
-      ['16,384 values', [openArray(16_384), '(a'], ParseError],
-      ['16,385 values', [openArray(16_385), '(a'], ResourceLimitError],
-      ['nesting of 32', ['[', `${'['.repeat(31)}(a`], ParseError],
-      ['nesting of 33', ['[', `${'['.repeat(32)}(a`], ResourceLimitError],
-      ['nesting of 32 reached in a middle stream', ['[', '['.repeat(31), '(a'], ParseError],
-      ['nesting of 33 reached in a middle stream', ['[', '['.repeat(32), '(a'], ResourceLimitError],
-    ])('reads %s before an unterminated string in a later stream as the same bytes in one stream', (_, streams, error) => {
-      expect(() => operations(streams.join('\n'))).toThrow(error);
-      expect(() => operations(streams)).toThrow(error);
+      ['16,384 values', [openArray(16_384), '(a']],
+      ['nesting of 32', ['[', `${'['.repeat(31)}(a`]],
+      ['nesting of 32 reached in a middle stream', ['[', '['.repeat(31), '(a']],
+    ])('reports an unterminated string after %s in one or several streams', (_, streams) => {
+      expect(() => operations(streams.join('\n'))).toThrow(ParseError);
+      expect(() => operations(streams)).toThrow(ParseError);
+    });
+
+    it.each([
+      ['16,385 values', [openArray(16_385), '(a'], 'object-values'],
+      ['nesting of 33', ['[', `${'['.repeat(32)}(a`], 'max-nesting'],
+      ['nesting of 33 reached in a middle stream', ['[', '['.repeat(32), '(a'], 'max-nesting'],
+    ])('refuses %s before an unterminated string in one or several streams', (_, streams, reason) => {
+      expect(() => operations(streams.join('\n'))).toThrow(ResourceLimitError);
+      expect(() => operations(streams.join('\n'))).toThrow(expect.objectContaining({ reason }));
+      expect(() => operations(streams)).toThrow(ResourceLimitError);
+      expect(() => operations(streams)).toThrow(expect.objectContaining({ reason }));
     });
 
     it.each([
@@ -290,6 +303,7 @@ describe('content operations', () => {
   it('refuses operands nested deeper than maxNesting and reads them at it', () => {
     expect(operations(nested(32)).map(operation => operation.operator)).toStrictEqual(['TJ']);
     expect(() => operations(nested(33))).toThrow(ResourceLimitError);
+    expect(() => operations(nested(33))).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 
   it('returns the operands left after the last operator', () => {
@@ -301,6 +315,7 @@ describe('content operations', () => {
 
   it('refuses an oversized pending operand stack before the operator', () => {
     expect(() => operations('0 '.repeat(16_385))).toThrow(ResourceLimitError);
+    expect(() => operations('0 '.repeat(16_385))).toThrow(expect.objectContaining({ reason: 'content-operands' }));
   });
 
   it('reads an operator with 16,384 operands', () => {
@@ -310,6 +325,7 @@ describe('content operations', () => {
 
   it('refuses an array operand of 16,385 values, the array included, while it is parsed', () => {
     expect(() => operations(`[${'0 '.repeat(16_384)}] TJ`)).toThrow(ResourceLimitError);
+    expect(() => operations(`[${'0 '.repeat(16_384)}] TJ`)).toThrow(expect.objectContaining({ reason: 'object-values' }));
   });
 
   it('reads an array operand of 16,384 values, the array included', () => {

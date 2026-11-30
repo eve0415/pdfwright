@@ -345,6 +345,9 @@ describe('text state', () => {
     const page = { resources: FONT_RESOURCES };
     expect(run({ ...page, content: 'BT /F1 10 Tf (A) Tj (A) Tj ET' }, [], { maxGlyphs: 2 }).texts).toHaveLength(2);
     expect(() => run({ ...page, content: 'BT /F1 10 Tf (A) Tj (A) Tj (A) Tj ET' }, [], { maxGlyphs: 2 })).toThrow(ResourceLimitError);
+    expect(() => run({ ...page, content: 'BT /F1 10 Tf (A) Tj (A) Tj (A) Tj ET' }, [], { maxGlyphs: 2 })).toThrow(
+      expect.objectContaining({ reason: 'max-glyphs' }),
+    );
   });
 
   it('refuses a maxGlyphs that is not a non-negative safe integer', () => {
@@ -397,7 +400,7 @@ describe('codespace checks', () => {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(ResourceLimitError);
-    expect(thrown).toMatchObject({ code: 'resource-limit' });
+    expect(thrown).toMatchObject({ code: 'resource-limit', reason: 'codespace-checks' });
     expect(shown).toStrictEqual(Array.from({ length: 1250 }, () => 2));
   });
 
@@ -427,7 +430,7 @@ describe('codespace checks', () => {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(ResourceLimitError);
-    expect(thrown).toMatchObject({ code: 'resource-limit' });
+    expect(thrown).toMatchObject({ code: 'resource-limit', reason: 'codespace-checks' });
     expect(shown).toStrictEqual([625, 625, 625]);
   });
 
@@ -686,7 +689,9 @@ describe('marked content', () => {
 
   it('limits graphics and marked-content nesting', () => {
     expect(() => textRun('q '.repeat(65))).toThrow(ResourceLimitError);
+    expect(() => textRun('q '.repeat(65))).toThrow(expect.objectContaining({ reason: 'graphics-state-depth' }));
     expect(() => textRun('/Span BMC '.repeat(65))).toThrow(ResourceLimitError);
+    expect(() => textRun('/Span BMC '.repeat(65))).toThrow(expect.objectContaining({ reason: 'marked-content-depth' }));
   });
 
   it('attaches inline and named property lists to what is shown inside a sequence', () => {
@@ -791,6 +796,7 @@ describe('forms', () => {
     const objects = [form(110, '/BBox[0 0 50 50]', '0 g 0 0 1 1 re f')];
     expect([run(page, objects).result.operations, run(page, objects, { maxOperations: 8 }).result.complete]).toStrictEqual([8, true]);
     expect(() => run(page, objects, { maxOperations: 7 })).toThrow(ResourceLimitError);
+    expect(() => run(page, objects, { maxOperations: 7 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
   });
 
   it('counts the content bytes of a form each time it is drawn and stops at maxContentBytes', () => {
@@ -799,18 +805,21 @@ describe('forms', () => {
     const objects = [form(110, '/BBox[0 0 50 50]', `%${'x'.repeat(1_000_000)}\n0 g`)];
     expect([run(page, objects).result.operations, run(page, objects, { maxContentBytes: 5_000_065 }).result.complete]).toStrictEqual([10, true]);
     expect(() => run(page, objects, { maxContentBytes: 5_000_064 })).toThrow(ResourceLimitError);
+    expect(() => run(page, objects, { maxContentBytes: 5_000_064 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
   });
 
   it('stops at forms nested deeper than maxNesting', () => {
     // The page draws 7 forms, each inside the one before.
     const bytes = formChain(7);
     expect(() => interpretPage(internalsWith(bytes, 6), 0)).toThrow(ResourceLimitError);
+    expect(() => interpretPage(internalsWith(bytes, 6), 0)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
     expect(interpretPage(internalsWith(bytes, 7), 0).warnings).toStrictEqual([]);
   });
 
   it('limits recursive content execution to 64 streams when maxNesting is raised', () => {
     expect(interpretPage(internalsWith(formChain(64), 200), 0).warnings).toStrictEqual([]);
     expect(() => interpretPage(internalsWith(formChain(65), 200), 0)).toThrow(ResourceLimitError);
+    expect(() => interpretPage(internalsWith(formChain(65), 200), 0)).toThrow(expect.objectContaining({ reason: 'content-stream-depth' }));
   });
 });
 
@@ -975,6 +984,7 @@ describe('glyph procedures of Type 3 fonts', () => {
     // The procedure of b shows A with F1, which is painting of the glyph, not text of the page.
     expect(run(page, TYPE3, { maxGlyphs: 1 }).paints.map(paint => paint.kind)).toStrictEqual(['text', 'fill', 'text']);
     expect(() => run(page, TYPE3, { maxGlyphs: 0 })).toThrow(ResourceLimitError);
+    expect(() => run(page, TYPE3, { maxGlyphs: 0 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
     // Page text shown after the procedure has the budget the procedure's own text left untouched.
     expect(run({ ...page, content: 'BT /T3 10 Tf (b) Tj /F1 10 Tf (A) Tj ET' }, TYPE3, { maxGlyphs: 2 }).paints.map(paint => paint.kind)).toStrictEqual([
       'text',

@@ -37,13 +37,13 @@ const lex = (data: Uint8Array): Array<Token> => {
   // ISO 32000-1:2008, 7.2.2, Table 1: only NUL, HT, LF, FF, CR and SP are white space.
   const words = source.match(/\{|\}|[^\0\t\n\f\r {}]+/gu) ?? [];
   if (words.length > 10_000) {
-    throw new ResourceLimitError('calculator function has too many tokens');
+    throw new ResourceLimitError('calculator-tokens', 'calculator function has too many tokens');
   }
   const frames: Array<Array<Token>> = [[]];
   for (const word of words) {
     if (word === '{') {
       if (frames.length > 16) {
-        throw new ResourceLimitError('calculator function nesting exceeds 16');
+        throw new ResourceLimitError('calculator-procedure-nesting', 'calculator function nesting exceeds 16');
       }
       frames.push([]);
     } else if (word === '}') {
@@ -369,11 +369,11 @@ const execute = (tokens: ReadonlyArray<Token>, stack: Array<Value>): void => {
   let depth = 0;
   const run = (body: ReadonlyArray<Token>): void => {
     if (++depth > 16) {
-      throw new ResourceLimitError('calculator execution nesting exceeds 16');
+      throw new ResourceLimitError('calculator-execution-nesting', 'calculator execution nesting exceeds 16');
     }
     for (const token of body) {
       if (++steps > 10_000) {
-        throw new ResourceLimitError('calculator execution exceeds 10000 steps');
+        throw new ResourceLimitError('calculator-steps', 'calculator execution exceeds 10000 steps');
       }
       if (typeof token !== 'string') {
         stack.push(token);
@@ -387,7 +387,7 @@ const execute = (tokens: ReadonlyArray<Token>, stack: Array<Value>): void => {
         throw error(`unknown operator ${token}`, 'calculator-syntax');
       }
       if (stack.length > 100) {
-        throw new ResourceLimitError('calculator stack exceeds 100 values');
+        throw new ResourceLimitError('calculator-stack', 'calculator stack exceeds 100 values');
       }
     }
     depth--;

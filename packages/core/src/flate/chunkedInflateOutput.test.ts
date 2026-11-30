@@ -42,6 +42,9 @@ describe('chunked inflate output', () => {
     expect(() => {
       output.push(0);
     }).toThrow(ResourceLimitError);
+    expect(() => {
+      output.push(0);
+    }).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
     expect(output.finish()).toStrictEqual(Uint8Array.of(byteAt(0), byteAt(1), byteAt(2)));
     const copied = pushed(1, 3);
     copied.copy(1, 2, 0);
@@ -49,6 +52,9 @@ describe('chunked inflate output', () => {
     expect(() => {
       pushed(1, 3).copy(1, 3, 0);
     }).toThrow(ResourceLimitError);
+    expect(() => {
+      pushed(1, 3).copy(1, 3, 0);
+    }).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
   });
 
   // RFC 1951, 3.2: distances reach back at most 32,768 bytes, and never before the start of the output.

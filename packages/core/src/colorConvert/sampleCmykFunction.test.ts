@@ -68,6 +68,15 @@ describe('sampled CMYK functions', () => {
         grid,
       }),
     ).toThrow(ResourceLimitError);
+    expect(() =>
+      sampleCmykFunction({
+        dimensions,
+        domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
+        evaluate: () => new Float64Array(4),
+        destination,
+        grid,
+      }),
+    ).toThrow(expect.objectContaining({ reason: 'color-function-samples' }));
   });
 
   // The ramp interpolates exactly, and the wave's midpoint error is about 0.12 at 256 samples and 0.03 at 512.

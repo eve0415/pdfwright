@@ -316,7 +316,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyo
     ...embeddedTablesOf(source, subtype === 'TrueType' ? descriptor.dictionary : undefined),
     glyphs: (string, maxGlyphs): FontString => {
       if (string.length > maxGlyphs) {
-        throw new ResourceLimitError(`the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
+        throw new ResourceLimitError('max-glyphs', `the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
       }
       return {
         kind: 'glyphs',
@@ -429,7 +429,7 @@ const splitComposite = (
   const shown: Array<FontGlyph> = [];
   for (let offset = 0; offset < string.length;) {
     if (shown.length >= maxGlyphs) {
-      throw new ResourceLimitError(`the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
+      throw new ResourceLimitError('max-glyphs', `the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
     }
     const { code, valid } = parts.cmap.read(string, offset, codespace);
     const key = `${valid ? '' : '!'}${String(code.length)}:${String(code.value)}`;

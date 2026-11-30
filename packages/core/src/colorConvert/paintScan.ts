@@ -20,6 +20,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { WorkBudget } from '../error/workBudget.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { md5 } from '../hash/md5.ts';
@@ -33,23 +34,9 @@ import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarrie
 import { contentUses, DEFAULT_STATE, glyphStartState, rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
-/** The repeated work one conversion may do while scanning content that carriers paint, in steps; every scan of the conversion charges the same budget. */
-export class WorkBudget {
-  readonly limit: number;
-  used: number;
-
-  constructor(limit: number) {
-    this.limit = limit;
-    this.used = 0;
-  }
-
-  charge(steps: number): void {
-    this.used += steps;
-    if (this.used > this.limit) {
-      throw new ResourceLimitError(`repeated carrier work takes more than maxCarrierScanSteps (${String(this.limit)}) steps`);
-    }
-  }
-}
+// Every scan of a conversion charges the same repeat-work budget.
+export const carrierScanBudget = (limit: number): WorkBudget =>
+  new WorkBudget(limit, 'max-carrier-scan-steps', `repeated carrier work takes more than maxCarrierScanSteps (${String(limit)}) steps`);
 
 /** What one conversion of a content stream writes. */
 export interface PlannedOutput {
@@ -2048,10 +2035,10 @@ class PaintScan {
       }
       frame.next++;
       if (child.edge === 'do' && this.activeDo(stack, child.invocation.id)) {
-        throw new ResourceLimitError('recursive form XObject conversion is unsupported');
+        throw new ResourceLimitError('recursive-form', 'recursive form XObject conversion is unsupported');
       }
       if (frame.depth + 1 > this.internals.maxNesting) {
-        throw new ResourceLimitError(`content that carriers paint nests deeper than maxNesting (${String(this.internals.maxNesting)})`);
+        throw new ResourceLimitError('max-nesting', `content that carriers paint nests deeper than maxNesting (${String(this.internals.maxNesting)})`);
       }
       const reached = this.reachOf(child.invocation);
       if (reached === undefined) {
@@ -2092,7 +2079,7 @@ class PaintScan {
         // Content reached again nests below this content as deep as it did where it was visited, which a reach still being visited, part of a cycle, already does on the stack.
         const below = reach.complete ? this.heightFor(reach, child.invocation.page) : 0;
         if (frame.depth + 1 + below > this.internals.maxNesting) {
-          throw new ResourceLimitError(`content that carriers paint nests deeper than maxNesting (${String(this.internals.maxNesting)})`);
+          throw new ResourceLimitError('max-nesting', `content that carriers paint nests deeper than maxNesting (${String(this.internals.maxNesting)})`);
         }
         frame.below = Math.max(frame.below, below + 1);
         // A reach that is still being visited is part of a cycle, whose paint is not known yet.
@@ -2162,7 +2149,7 @@ class PaintScan {
         top.next++;
         const state = states.get(edge.child);
         if (state === 'active') {
-          throw new ResourceLimitError('recursive form XObject conversion is unsupported');
+          throw new ResourceLimitError('recursive-form', 'recursive form XObject conversion is unsupported');
         }
         if (state === undefined) {
           states.set(edge.child, 'active');
@@ -3047,7 +3034,7 @@ class Planner {
 export const scanPaint = (
   document: LoadedDocument,
   options: RewriteColorOptions,
-  budget: WorkBudget = new WorkBudget(internalsFor(document).maxCarrierScanSteps),
+  budget: WorkBudget = carrierScanBudget(internalsFor(document).maxCarrierScanSteps),
 ): PaintPlan => {
   const internals = internalsFor(document);
   const cache = spaceCache();

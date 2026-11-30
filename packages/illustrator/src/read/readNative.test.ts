@@ -223,6 +223,7 @@ describe('native model reader', () => {
     expect(text).toContain('0 Xw\rLB\r');
     const nested = text.replace('0 Xw\rLB\r', `0 Xw\r${'0 Ae\ru\r'.repeat(depth)}${'U\r'.repeat(depth)}LB\r`);
     expect(() => readNative(new TextEncoder().encode(nested), date)).toThrow(ResourceLimitError);
+    expect(() => readNative(new TextEncoder().encode(nested), date)).toThrow(expect.objectContaining({ reason: 'native-group-depth' }));
   });
 });
 

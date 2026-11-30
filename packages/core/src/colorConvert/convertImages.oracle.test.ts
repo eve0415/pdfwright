@@ -605,9 +605,13 @@ describe('image colour conversion', () => {
     const jpeg = largeZeroJpeg();
     expect(jpeg).toHaveLength(49_302);
     expect(() => decodeJpeg(jpeg, { maxDecodedBytes: 1_048_576 })).toThrow(ResourceLimitError);
+    expect(() => decodeJpeg(jpeg, { maxDecodedBytes: 1_048_576 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     const xobject = loadDocument(imagePdf('DCTDecode', jpeg, { width: 8192, height: 1024 }), { maxDecodedBytes: 1_048_576 });
     expect(() => convertImages(xobject, { sourceRgbProfile: source, outputProfile: destination, compressedRgbImages: 'transcode' })).toThrow(
       ResourceLimitError,
+    );
+    expect(() => convertImages(xobject, { sourceRgbProfile: source, outputProfile: destination, compressedRgbImages: 'transcode' })).toThrow(
+      expect.objectContaining({ reason: 'max-decoded-bytes' }),
     );
 
     const inline = loadDocument(imagePdf('FlateDecode', deflateZlib(pixels)), { maxDecodedBytes: 1_048_576 });
@@ -615,6 +619,9 @@ describe('image colour conversion', () => {
     inline.replaceStreamData(pdfReference(4, 0), content, { filter: 'FlateDecode' });
     expect(() => rewritePageColors(inline, { sourceRgbProfile: source, outputProfile: destination, compressedRgbImages: 'transcode' })).toThrow(
       ResourceLimitError,
+    );
+    expect(() => rewritePageColors(inline, { sourceRgbProfile: source, outputProfile: destination, compressedRgbImages: 'transcode' })).toThrow(
+      expect.objectContaining({ reason: 'max-decoded-bytes' }),
     );
   });
 
@@ -765,12 +772,14 @@ describe('image colour conversion', () => {
     const bytes = imagePdf('FlateDecode', deflateZlib(pixels));
     expect(convertImages(loadDocument(bytes, { maxDecodedBytes: 26 }), convertOptions).converted).toBe(1);
     expect(() => convertImages(loadDocument(bytes, { maxDecodedBytes: 25 }), convertOptions)).toThrow(ResourceLimitError);
+    expect(() => convertImages(loadDocument(bytes, { maxDecodedBytes: 25 }), convertOptions)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('keeps a DCT image under a source profile of exactly 4 MiB and refuses one byte more', () => {
     const cap = 4 * 1024 * 1024;
     expect(convertImages(loadDocument(withProfile(cap)), convertOptions).keptRgbImages).toHaveLength(1);
     expect(() => convertImages(loadDocument(withProfile(cap + 1)), convertOptions)).toThrow(ResourceLimitError);
+    expect(() => convertImages(loadDocument(withProfile(cap + 1)), convertOptions)).toThrow(expect.objectContaining({ reason: 'image-working-bytes' }));
   });
 
   it('refuses to transcode a DCT image that is not a single 8-bit RGB frame of its stated size', async () => {
@@ -841,6 +850,7 @@ describe('image colour conversion', () => {
     page.entries.set(pdfName('Resources').bytes, pdfDictionary(resources));
     document.set(document.page(0).reference, page);
     expect(() => convertImages(document, convertOptions)).toThrow(ResourceLimitError);
+    expect(() => convertImages(document, convertOptions)).toThrow(expect.objectContaining({ reason: 'recursive-form' }));
   });
 
   it.each([
@@ -887,6 +897,7 @@ describe('image colour conversion', () => {
   it('reads an embedded JP2 profile of exactly the limit and refuses one byte more', () => {
     expect(jpxHasRgbColor(jp2Icc(source.bytes), source.bytes.length)).toBe(true);
     expect(() => jpxHasRgbColor(jp2Icc(source.bytes), source.bytes.length - 1)).toThrow(ResourceLimitError);
+    expect(() => jpxHasRgbColor(jp2Icc(source.bytes), source.bytes.length - 1)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 });
 
@@ -1074,9 +1085,9 @@ describe('properties', () => {
         try {
           outcome = typeof jpxHasRgbColor(input, 32);
         } catch (error: unknown) {
-          outcome = error instanceof ResourceLimitError ? 'resource-limit' : String(error);
+          outcome = error instanceof ResourceLimitError ? error.reason : String(error);
         }
-        expect(['boolean', 'resource-limit']).toContain(outcome);
+        expect(['boolean', 'max-decoded-bytes']).toContain(outcome);
       }),
     );
   });

@@ -86,7 +86,7 @@ const patchRecord = (reader: MeshBitReader, writer: MeshBitWriter, config: { opt
 /** Rewrites only mesh colour fields; flags and coordinate bit fields retain their original encoded values. */
 export const convertMeshSamples = (data: Uint8Array, options: MeshSampleOptions): MeshSamples => {
   if (data.length * 2 > options.maxBytes) {
-    throw new ResourceLimitError(`mesh conversion exceeds the in-memory ceiling (${String(options.maxBytes)} bytes)`);
+    throw new ResourceLimitError('mesh-working-bytes', `mesh conversion exceeds the in-memory ceiling (${String(options.maxBytes)} bytes)`);
   }
   const reader = new MeshBitReader(data);
   const writer = new MeshBitWriter();

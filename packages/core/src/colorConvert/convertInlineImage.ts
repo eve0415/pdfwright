@@ -136,7 +136,7 @@ const geometry = (values: ReadonlyMap<string, PdfDirectObject>, ceiling: number)
   const outputBits = bits === 16 ? 16 : 8;
   const outputRow = width * 4 * (outputBits / 8);
   if (!Number.isSafeInteger((inputRow + outputRow) * height) || (inputRow + outputRow) * height > ceiling) {
-    throw new ResourceLimitError(`inline RGB image conversion exceeds the in-memory ceiling (${String(ceiling)} decoded bytes)`);
+    throw new ResourceLimitError('inline-image-working-bytes', `inline RGB image conversion exceeds the in-memory ceiling (${String(ceiling)} decoded bytes)`);
   }
   return { width, height, bits, inputRow, outputBits };
 };

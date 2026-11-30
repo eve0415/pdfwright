@@ -152,6 +152,7 @@ describe('stream filters', () => {
     expect(decodeRunLength(Uint8Array.of(2, 1, 2, 3, 254, 9, 128, 7), LIMIT)).toStrictEqual(Uint8Array.of(1, 2, 3, 9, 9, 9));
     expect(() => decodeRunLength(Uint8Array.of(5, 1), LIMIT)).toThrow(ParseError);
     expect(() => decodeRunLength(Uint8Array.of(129, 1), 10)).toThrow(ResourceLimitError);
+    expect(() => decodeRunLength(Uint8Array.of(129, 1), 10)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('decodes the LZW example of 7.4.4.2', () => {
@@ -203,8 +204,10 @@ describe('ASCIIHexDecode', () => {
   it('accepts output up to maxOutputBytes and refuses a byte more, including the padded odd digit', () => {
     expect(decodeAsciiHex(latin1Bytes('0000'), 2)).toStrictEqual(Uint8Array.of(0, 0));
     expect(() => decodeAsciiHex(latin1Bytes('000000'), 2)).toThrow(ResourceLimitError);
+    expect(() => decodeAsciiHex(latin1Bytes('000000'), 2)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(decodeAsciiHex(latin1Bytes('0'), 1)).toStrictEqual(Uint8Array.of(0));
     expect(() => decodeAsciiHex(latin1Bytes('000'), 1)).toThrow(ResourceLimitError);
+    expect(() => decodeAsciiHex(latin1Bytes('000'), 1)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 });
 
@@ -248,8 +251,10 @@ describe('ASCII85Decode', () => {
   it('accepts output up to maxOutputBytes and refuses a byte more', () => {
     expect(decodeAscii85(latin1Bytes('z~>'), 4)).toStrictEqual(new Uint8Array(4));
     expect(() => decodeAscii85(latin1Bytes('z~>'), 3)).toThrow(ResourceLimitError);
+    expect(() => decodeAscii85(latin1Bytes('z~>'), 3)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(decodeAscii85(latin1Bytes('9jn~>'), 2)).toStrictEqual(Uint8Array.of(77, 97));
     expect(() => decodeAscii85(latin1Bytes('9jn~>'), 1)).toThrow(ResourceLimitError);
+    expect(() => decodeAscii85(latin1Bytes('9jn~>'), 1)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 });
 
@@ -279,6 +284,7 @@ describe('RunLengthDecode', () => {
   it('accepts a literal run up to maxOutputBytes and refuses a byte more', () => {
     expect(decodeRunLength(Uint8Array.of(2, 1, 2, 3), 3)).toStrictEqual(Uint8Array.of(1, 2, 3));
     expect(() => decodeRunLength(Uint8Array.of(2, 1, 2, 3), 2)).toThrow(ResourceLimitError);
+    expect(() => decodeRunLength(Uint8Array.of(2, 1, 2, 3), 2)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 });
 
@@ -344,6 +350,7 @@ describe('LZWDecode', () => {
     ]);
     expect(decodeLzw(data, { earlyChange: 1, maxOutputBytes: 4 })).toStrictEqual(latin1Bytes('ABAB'));
     expect(() => decodeLzw(data, { earlyChange: 1, maxOutputBytes: 3 })).toThrow(ResourceLimitError);
+    expect(() => decodeLzw(data, { earlyChange: 1, maxOutputBytes: 3 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 });
 

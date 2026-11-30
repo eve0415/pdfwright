@@ -121,7 +121,7 @@ const sampleGray = (config: {
   const grid = dimensions === 1 ? 256 : 65;
   const count = grid ** dimensions;
   if (count > 100_000) {
-    throw new ResourceLimitError('luminosity shading sampling exceeds the function limit');
+    throw new ResourceLimitError('luminosity-function-samples', 'luminosity shading sampling exceeds the function limit');
   }
   const evaluate = evaluator(internals, functionValue);
   const writer = new ByteWriter();
@@ -155,7 +155,7 @@ const grayFunction = (
   config: { value: PdfDirectObject; domain: ReadonlyArray<number>; dimensions: number; gray: (values: ReadonlyArray<number>) => number; depth: number },
 ): GrayFunctionPlan => {
   if (config.depth > internals.maxNesting) {
-    throw new ResourceLimitError('luminosity function nesting exceeds maxNesting');
+    throw new ResourceLimitError('max-nesting', 'luminosity function nesting exceeds maxNesting');
   }
   const source = config.value.kind === 'array' ? undefined : resolvedFunction(internals, config.value);
   const dictionary = entriesOf(source);

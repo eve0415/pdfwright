@@ -239,6 +239,9 @@ describe('other painted colour carriers', () => {
     const atLimit = annotated('/AP<</N 10 0 R>>', objects, { maxDecodedBytes: limit });
     expect(convertOtherCarriers(atLimit, options).appearances).toBe(1);
     expect(() => convertOtherCarriers(annotated('/AP<</N 10 0 R>>', objects, { maxDecodedBytes: limit - 1 }), options)).toThrow(ResourceLimitError);
+    expect(() => convertOtherCarriers(annotated('/AP<</N 10 0 R>>', objects, { maxDecodedBytes: limit - 1 }), options)).toThrow(
+      expect.objectContaining({ reason: 'max-decoded-bytes' }),
+    );
   });
 
   it('adds the OPM states an appearance needs to its own Resources', () => {

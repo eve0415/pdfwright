@@ -793,7 +793,7 @@ describe('the step limit of the carrier walk', () => {
 
   it('refuses a walk that takes one step more than the limit', () => {
     expect(walkPastLimit).toThrow(ResourceLimitError);
-    expect(walkPastLimit).toThrow(/more than 2 steps/u);
+    expect(walkPastLimit).toThrow(expect.objectContaining({ reason: 'carrier-walk-steps' }));
   });
 
   it('counts the steps of every page walk that shares the pass state', () => {
@@ -808,7 +808,7 @@ describe('the step limit of the carrier walk', () => {
     expect(walkPage(document, 0, seen)).toHaveLength(3);
     const walkSecond = (): ReadonlyArray<ResourceCarrier> => walkPage(document, 1, seen);
     expect(walkSecond).toThrow(ResourceLimitError);
-    expect(walkSecond).toThrow(/more than 5 steps/u);
+    expect(walkSecond).toThrow(expect.objectContaining({ reason: 'carrier-walk-steps' }));
   });
 });
 
@@ -827,6 +827,7 @@ describe('shading pattern graphics states in the carrier walk', () => {
     expect(walk(33)).toStrictEqual(['8 0 R']);
     const pastLimit = () => walk(32);
     expect(pastLimit).toThrow(ResourceLimitError);
+    expect(pastLimit).toThrow(expect.objectContaining({ reason: 'carrier-walk-steps' }));
     expect(pastLimit).toThrow(expect.objectContaining({ code: 'resource-limit' }));
   });
 });
@@ -912,7 +913,7 @@ describe('the nesting limit of the carrier walk', () => {
 
   it('refuses carriers nested one level deeper than maxNesting', () => {
     expect(() => convertNested(9)).toThrow(ResourceLimitError);
-    expect(() => convertNested(9)).toThrow(/maxNesting \(8\)/u);
+    expect(() => convertNested(9)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 
   it('converts a lookup in the innermost of 5,000 nested tiling patterns when maxNesting allows it', () => {
@@ -1070,7 +1071,7 @@ describe('pages that share an indirect Resources dictionary', () => {
       return [...walkPage(shared, 0, seen), ...walkPage(shared, 1, seen)];
     };
     expect(walkBoth).toThrow(ResourceLimitError);
-    expect(walkBoth).toThrow(/more than 2 steps/u);
+    expect(walkBoth).toThrow(expect.objectContaining({ reason: 'carrier-walk-steps' }));
   });
 });
 
@@ -1216,7 +1217,7 @@ describe('the annotations of the carrier walk', () => {
       return [...walkPage(document, 0, pastLimit), ...walkPage(document, 1, pastLimit)];
     };
     expect(walkBoth).toThrow(ResourceLimitError);
-    expect(walkBoth).toThrow(new RegExp(`more than ${String(steps - 1)} steps`, 'u'));
+    expect(walkBoth).toThrow(expect.objectContaining({ reason: 'carrier-walk-steps' }));
   });
 });
 
@@ -1303,7 +1304,7 @@ describe('the step limit of the carrier walk over the entries of one category', 
   it.each([1, STATE_COUNT - 1])('stops resolving graphics states once the walk takes one step more than a limit of %i', limit => {
     const { resolved, error } = walkStates(limit);
     expect(error).toBeInstanceOf(ResourceLimitError);
-    expect(error).toHaveProperty('message', expect.stringMatching(new RegExp(`more than ${String(limit)} steps`, 'u')));
+    expect(error).toMatchObject({ reason: 'carrier-walk-steps' });
     expect(resolved).toBe(limit);
   });
 });
@@ -1833,8 +1834,6 @@ const SHARED_GLYPH_NAMES = Array.from({ length: SHARED_GLYPHS }, (_, index) => `
 /** A Type 3 font that holds a CMYK shading and shows CharProcs dictionary 8, whose 40 glyph procedures start with d1 and so are read once. */
 const sharedCharProcsFont = `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs 8 0 R/Encoding<</Type/Encoding/Differences[0 ${SHARED_GLYPH_NAMES.map(name => `/${name}`).join('')}]>>/FirstChar 0/LastChar ${String(SHARED_GLYPHS - 1)}/Widths[${SHARED_GLYPH_NAMES.map(() => '1000').join(' ')}]/Resources<<${CMYK_SHADING}>>>>`;
 
-const rereadLimit = (limit: number): RegExp => new RegExp(`more than maxCarrierScanSteps \\(${String(limit)}\\)`, 'u');
-
 const SHADED_FORM = `/Resources<<${CMYK_SHADING}>>`;
 const SITES_PAGES = 40;
 const SITES = 25;
@@ -1886,9 +1885,10 @@ describe('the limit on reading content again for shading scans', () => {
   });
 
   it('refuses a form that one page paints with three intents when reading it again takes one step more than maxCarrierScanSteps', () => {
-    const convert = (): ShadingConversionReport => convertRereads(1, THREE_INTENTS, THREE_INTENT_REREADS - 1, SHADED_FORM);
+    const limit = THREE_INTENT_REREADS - 1;
+    const convert = (): ShadingConversionReport => convertRereads(1, THREE_INTENTS, limit, SHADED_FORM);
     expect(convert).toThrow(ResourceLimitError);
-    expect(convert).toThrow(rereadLimit(THREE_INTENT_REREADS - 1));
+    expect(convert).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('converts a form that eight pages paint with one intent when maxCarrierScanSteps is the form’s length', () => {
@@ -1901,13 +1901,13 @@ describe('the limit on reading content again for shading scans', () => {
     const limit = (SITES_PAGES - 1) * (1 + SITES * (1 + 3));
     expect(formSitesRereads(limit).shadings).toBe(0);
     expect(() => formSitesRereads(limit - 1)).toThrow(ResourceLimitError);
-    expect(() => formSitesRereads(limit - 1)).toThrow(rereadLimit(limit - 1));
+    expect(() => formSitesRereads(limit - 1)).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('converts and refuses a glyph that three fonts with Resources of their own show under three intents at the limit and one step past it', () => {
     expect(sharedGlyphRereads(THREE_INTENT_REREADS).shadings).toBe(0);
     expect(() => sharedGlyphRereads(THREE_INTENT_REREADS - 1)).toThrow(ResourceLimitError);
-    expect(() => sharedGlyphRereads(THREE_INTENT_REREADS - 1)).toThrow(rereadLimit(THREE_INTENT_REREADS - 1));
+    expect(() => sharedGlyphRereads(THREE_INTENT_REREADS - 1)).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('looks a d1 glyph procedure of a CharProcs dictionary that two fonts show up as often as one font does', () => {
@@ -1954,7 +1954,7 @@ describe('colour spaces that a shown Type 3 glyph selects in shading scans', () 
   it('refuses the four pages one step past that limit', () => {
     const limit = glyphRereads(4) - 1;
     expect(() => glyphSpaceScan(4, limit)).toThrow(ResourceLimitError);
-    expect(() => glyphSpaceScan(4, limit)).toThrow(rereadLimit(limit));
+    expect(() => glyphSpaceScan(4, limit)).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 });
 
@@ -2067,7 +2067,7 @@ describe('the limit on walking the Encoding of a shown Type 3 font again for sha
   it.each(sharedDifferences)('converts at the limit and refuses one step past it when $shape', fixture => {
     expect(convertDifferences(fixture, fixture.steps).shadings).toBe(0);
     expect(() => convertDifferences(fixture, fixture.steps - 1)).toThrow(ResourceLimitError);
-    expect(() => convertDifferences(fixture, fixture.steps - 1)).toThrow(rereadLimit(fixture.steps - 1));
+    expect(() => convertDifferences(fixture, fixture.steps - 1)).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 });
 

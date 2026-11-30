@@ -58,6 +58,9 @@ describe('replacing decoded stream data', () => {
     expect(() => {
       document.replaceStreamData(reference, latin1Bytes('four'), { filter: 'FlateDecode' });
     }).toThrow(ResourceLimitError);
+    expect(() => {
+      document.replaceStreamData(reference, latin1Bytes('four'), { filter: 'FlateDecode' });
+    }).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(document.get(reference)).toStrictEqual(before);
   });
 
@@ -93,7 +96,7 @@ describe('properties', () => {
           try {
             replace();
           } catch (error: unknown) {
-            if (error instanceof ResourceLimitError) {
+            if (error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes') {
               return 'refused';
             }
             throw error;

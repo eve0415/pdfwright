@@ -175,9 +175,11 @@ describe('decodeJpeg public surface', () => {
 
   it('refuses images past its limits and invalid limits', () => {
     expect(() => decodeJpeg(grayJpeg(), { maxDecodedBytes: 63 })).toThrow(ResourceLimitError);
+    expect(() => decodeJpeg(grayJpeg(), { maxDecodedBytes: 63 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(decodeJpeg(grayJpeg(), { maxDecodedBytes: 64 }).width).toBe(8);
     // One 8 × 8 MCU stores 64 samples and the row holds 8 more: 72 bytes.
     expect(() => decodeJpeg(grayJpeg(), { maxRowBytes: 71 })).toThrow(ResourceLimitError);
+    expect(() => decodeJpeg(grayJpeg(), { maxRowBytes: 71 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
     expect([...decodeJpeg(grayJpeg(), { maxRowBytes: 72 }).rows()]).toStrictEqual(UNIFORM_ROWS);
     for (const value of [0, -1, 1.5, Number.NaN]) {
       expect(() => decodeJpeg(grayJpeg(), { maxDecodedBytes: value })).toThrow(InvalidArgumentError);

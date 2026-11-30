@@ -319,10 +319,15 @@ describe('zlib inflation', () => {
     for (const level of [0, 6] as const) {
       const compressed = compressFflate(zeros, { level });
       expect(() => inflateZlib(compressed, { maxOutputBytes: 1000 })).toThrow(ResourceLimitError);
+      expect(() => inflateZlib(compressed, { maxOutputBytes: 1000 })).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
       expect(() => inflateRaw(compressed.subarray(2, -4), { maxOutputBytes: zeros.length - 1 })).toThrow(ResourceLimitError);
+      expect(() => inflateRaw(compressed.subarray(2, -4), { maxOutputBytes: zeros.length - 1 })).toThrow(
+        expect.objectContaining({ reason: 'max-output-bytes' }),
+      );
       expect(inflateZlib(compressed, { maxOutputBytes: zeros.length }).data).toHaveLength(zeros.length);
     }
     expect(() => inflateZlib(compressFflate(new Uint8Array([1])), { maxOutputBytes: 0 })).toThrow(ResourceLimitError);
+    expect(() => inflateZlib(compressFflate(new Uint8Array([1])), { maxOutputBytes: 0 })).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
     for (const maxOutputBytes of [-1, 1.5, Number.NaN]) {
       expect(() => inflateRaw(new Uint8Array([3, 0]), { maxOutputBytes })).toThrow(InvalidArgumentError);
     }
@@ -490,6 +495,7 @@ describe('chunked zlib inflate', () => {
     expect(concat(chunks)).toStrictEqual(input);
     expect(warnings).toStrictEqual([]);
     expect(() => [...inflateChunks(compressed, { maxOutputBytes: 1000 })]).toThrow(ResourceLimitError);
+    expect(() => [...inflateChunks(compressed, { maxOutputBytes: 1000 })]).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
   }, 60_000);
 
   it('checks the Adler-32 trailer across chunks of compressed and stored blocks', () => {
@@ -519,6 +525,7 @@ describe('chunked zlib inflate', () => {
     const compressed = deflateZlib(input);
     expect(concat([...inflateChunks(compressed, { maxOutputBytes: 70_000 })])).toStrictEqual(input);
     expect(() => [...inflateChunks(compressed, { maxOutputBytes: 69_999 })]).toThrow(ResourceLimitError);
+    expect(() => [...inflateChunks(compressed, { maxOutputBytes: 69_999 })]).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
   });
 
   it.each([-1, 1.5, Number.NaN])('refuses maxOutputBytes %d when called, before iteration starts', maxOutputBytes => {

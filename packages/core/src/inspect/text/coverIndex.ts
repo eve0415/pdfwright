@@ -146,7 +146,7 @@ export class CoverIndex {
     const columns = this.columnBands.get(band(x, this.bounds.left, this.bounds.right)) ?? [];
     const paints = (cover: CoverEvent): boolean => {
       if (++this.comparisons > MAX_COVER_COMPARISONS) {
-        throw new ResourceLimitError(`cover queries exceed ${String(MAX_COVER_COMPARISONS)} comparisons`);
+        throw new ResourceLimitError('cover-comparisons', `cover queries exceed ${String(MAX_COVER_COMPARISONS)} comparisons`);
       }
       return insideRectangle(cover.rectangle, x, y) && cover.clip.classifyPoint(x, y) === 'inside';
     };

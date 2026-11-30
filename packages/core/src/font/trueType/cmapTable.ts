@@ -184,7 +184,7 @@ const format14 = (table: Uint8Array): Array<Selector> => {
     throw new ParseError('the format 14 record count does not fit the subtable', 0);
   }
   if (count > MAX_VARIATION_ENTRIES) {
-    throw new ResourceLimitError(`the format 14 cmap exceeds ${String(MAX_VARIATION_ENTRIES)} variation entries`);
+    throw new ResourceLimitError('cmap-variation-entries', `the format 14 cmap exceeds ${String(MAX_VARIATION_ENTRIES)} variation entries`);
   }
   const selectors: Array<Selector> = [];
   let entries = count;
@@ -200,7 +200,7 @@ const format14 = (table: Uint8Array): Array<Selector> => {
     }
     entries += ranges;
     if (entries > MAX_VARIATION_ENTRIES) {
-      throw new ResourceLimitError(`the format 14 cmap exceeds ${String(MAX_VARIATION_ENTRIES)} variation entries`);
+      throw new ResourceLimitError('cmap-variation-entries', `the format 14 cmap exceeds ${String(MAX_VARIATION_ENTRIES)} variation entries`);
     }
     for (let range = 0; range < ranges; range++) {
       const start = read.u24(defaultOffset + 4 + 4 * range);
@@ -212,7 +212,7 @@ const format14 = (table: Uint8Array): Array<Selector> => {
     }
     entries += pairs;
     if (entries > MAX_VARIATION_ENTRIES) {
-      throw new ResourceLimitError(`the format 14 cmap exceeds ${String(MAX_VARIATION_ENTRIES)} variation entries`);
+      throw new ResourceLimitError('cmap-variation-entries', `the format 14 cmap exceeds ${String(MAX_VARIATION_ENTRIES)} variation entries`);
     }
     for (let pair = 0; pair < pairs; pair++) {
       mappings.set(read.u24(mappingOffset + 4 + 5 * pair), read.u16(mappingOffset + 7 + 5 * pair));

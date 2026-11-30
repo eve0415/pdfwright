@@ -47,7 +47,7 @@ export const parseIccProfile = (source: Uint8Array, options: ParseIccProfileOpti
     throw new InvalidArgumentError('maxIccProfileBytes must be an integer of at least 132');
   }
   if (source.length > maxIccProfileBytes) {
-    throw new ResourceLimitError('ICC profile exceeds maxIccProfileBytes');
+    throw new ResourceLimitError('max-icc-profile-bytes', 'ICC profile exceeds maxIccProfileBytes');
   }
   const structure = parseIccStructure(source);
   if (

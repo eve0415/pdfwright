@@ -62,7 +62,7 @@ export class CMapResolver {
     }
     const { maxNesting } = this.document;
     if (this.resolving.size >= maxNesting) {
-      throw new ResourceLimitError(`usecmap chains deeper than maxNesting (${String(maxNesting)})`);
+      throw new ResourceLimitError('max-nesting', `usecmap chains deeper than maxNesting (${String(maxNesting)})`);
     }
     this.resolving.add(key);
     try {

@@ -168,7 +168,7 @@ describe('full rewrite', () => {
       loadDocument(sparse(1000)).save({ mode: 'full', maxTableGapEntries: 994 });
     };
     expect(overLimit).toThrow(ResourceLimitError);
-    expect(overLimit).toThrow(/ 995 entries .*maxTableGapEntries \(994\)/u);
+    expect(overLimit).toThrow(expect.objectContaining({ reason: 'max-table-gap-entries' }));
     // The documented default is 100,000.
     const atDefault = loadDocument(sparse(100_005)).save({ mode: 'full' });
     expect(loadDocument(atDefault.chunks).get(pdfReference(100_005, 0))).toStrictEqual(highString);
@@ -176,19 +176,20 @@ describe('full rewrite', () => {
       loadDocument(sparse(100_006)).save({ mode: 'full' });
     };
     expect(overDefault).toThrow(ResourceLimitError);
-    expect(overDefault).toThrow(/ 100001 entries .*maxTableGapEntries \(100000\)/u);
+    expect(overDefault).toThrow(expect.objectContaining({ reason: 'max-table-gap-entries' }));
   });
 
   it('refuses a cross-reference stream that would hold more entries for unused numbers than the limit allows', () => {
     const start = performance.now();
     expect(() => loadDocument(highStream(2_147_483_646)).save({ mode: 'full' })).toThrow(ResourceLimitError);
+    expect(() => loadDocument(highStream(2_147_483_646)).save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'max-generated-xref-entries' }));
     expect(performance.now() - start).toBeLessThan(1000);
     // highStream(1000) uses the numbers 0 to 4 and 1000, and the rewrite numbers its cross-reference stream 1001, so 995 numbers are unused.
     const overLimit = (): void => {
       loadDocument(highStream(1000)).save({ mode: 'full', maxGeneratedXrefEntries: 994 });
     };
     expect(overLimit).toThrow(ResourceLimitError);
-    expect(overLimit).toThrow(/ 995 entries .*maxGeneratedXrefEntries \(994\)/u);
+    expect(overLimit).toThrow(expect.objectContaining({ reason: 'max-generated-xref-entries' }));
     const raised = loadDocument(highStream(1000)).save({ mode: 'full', maxGeneratedXrefEntries: 995 });
     expect(loadDocument(raised.chunks).get(pdfReference(1000, 0))).toStrictEqual({ kind: 'string', bytes: latin1Bytes('high'), encoding: 'literal' });
   });

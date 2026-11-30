@@ -43,6 +43,7 @@ describe('mesh bit records', () => {
     const writer = new MeshBitWriter();
     writer.write(8, 1);
     expect(() => writer.finish(0)).toThrow(ResourceLimitError);
+    expect(() => writer.finish(0)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(writer.finish(1)).toStrictEqual(Uint8Array.of(0x01));
   });
 

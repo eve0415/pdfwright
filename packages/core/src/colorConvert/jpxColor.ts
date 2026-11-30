@@ -50,7 +50,7 @@ const rgbColr = (bytes: Uint8Array, box: Box, maxProfileBytes: number): boolean 
   }
   const size = box.end - box.content - 3;
   if (size > maxProfileBytes) {
-    throw new ResourceLimitError(`JP2 embedded ICC profile exceeds maxDecodedBytes (${String(maxProfileBytes)} bytes)`);
+    throw new ResourceLimitError('max-decoded-bytes', `JP2 embedded ICC profile exceeds maxDecodedBytes (${String(maxProfileBytes)} bytes)`);
   }
   try {
     const profile = parseIccProfile(bytes.subarray(box.content + 3, box.end));

@@ -132,7 +132,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
       continue;
     }
     if (rewritten.bytes.length > internals.maxDecodedBytes) {
-      throw new ResourceLimitError(`converted page content exceeds maxDecodedBytes (${String(internals.maxDecodedBytes)} bytes)`);
+      throw new ResourceLimitError('max-decoded-bytes', `converted page content exceeds maxDecodedBytes (${String(internals.maxDecodedBytes)} bytes)`);
     }
     const page = document.get(entry.reference);
     if (page.kind !== 'dictionary') {

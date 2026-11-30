@@ -75,6 +75,7 @@ describe('calculator operators', () => {
     const pastLimit = calculator(`{ ${'0 '.repeat(101)}${'pop '.repeat(100)}}`);
     expect(atLimit([])).toStrictEqual([0]);
     expect(() => pastLimit([])).toThrow(ResourceLimitError);
+    expect(() => pastLimit([])).toThrow(expect.objectContaining({ reason: 'calculator-stack' }));
   });
 
   it('keeps transcendental calculator outputs identical across runtimes', () => {
@@ -135,12 +136,14 @@ describe('calculator programs', () => {
   it('builds 16 levels of braces and rejects 17', () => {
     expect(calculator(nestedBraces(15))([])).toStrictEqual([1]);
     expect(() => calculator(nestedBraces(16))).toThrow(ResourceLimitError);
+    expect(() => calculator(nestedBraces(16))).toThrow(expect.objectContaining({ reason: 'calculator-procedure-nesting' }));
   });
 
   it('builds 10,000 tokens and rejects 10,001', () => {
     // The braces and 1 are three tokens, and each 0 add is two more.
     expect(calculator(`{ 1 ${'0 add '.repeat(4998)}cvr }`)([])).toStrictEqual([1]);
     expect(() => calculator(`{ 1 ${'0 add '.repeat(4999)}}`)).toThrow(ResourceLimitError);
+    expect(() => calculator(`{ 1 ${'0 add '.repeat(4999)}}`)).toThrow(expect.objectContaining({ reason: 'calculator-tokens' }));
   });
 
   it('runs 10,000 steps and rejects 10,001', () => {
@@ -148,6 +151,7 @@ describe('calculator programs', () => {
     const pastLimit = stepProgram('cvr cvr ');
     expect(atLimit([])).toStrictEqual([1]);
     expect(() => pastLimit([])).toThrow(ResourceLimitError);
+    expect(() => pastLimit([])).toThrow(expect.objectContaining({ reason: 'calculator-steps' }));
   });
 
   it('runs procedures 16 levels deep and rejects 17', () => {
@@ -156,6 +160,7 @@ describe('calculator programs', () => {
     const sequential = calculator(`{ ${'true { 1 pop } if '.repeat(20)}1 }`);
     expect([atLimit([]), sequential([])]).toStrictEqual([[2], [1]]);
     expect(() => pastLimit([])).toThrow(ResourceLimitError);
+    expect(() => pastLimit([])).toThrow(expect.objectContaining({ reason: 'calculator-execution-nesting' }));
   });
 
   // ISO 32000-1:2008, 7.10.5.1, Table 42 lists the operators, whose meaning PostScript defines.

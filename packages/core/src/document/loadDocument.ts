@@ -266,7 +266,7 @@ class LoadedPdf implements LoadedDocument {
       throw new InvalidArgumentError('an external-file stream cannot have its local data replaced');
     }
     if (data.length > this.maxDecodedBytes) {
-      throw new ResourceLimitError(`replacement stream exceeds maxDecodedBytes (${String(this.maxDecodedBytes)} bytes)`);
+      throw new ResourceLimitError('max-decoded-bytes', `replacement stream exceeds maxDecodedBytes (${String(this.maxDecodedBytes)} bytes)`);
     }
     const compressed = deflateZlib(data);
     const { dictionary } = stream;

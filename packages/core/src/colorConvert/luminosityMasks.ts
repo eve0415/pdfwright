@@ -311,7 +311,7 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
   const stencilRowBytes = Math.ceil(width / 8);
   const heldRowBytes = inputRowBytes + outputRowBytes + (ranges === undefined ? 0 : stencilRowBytes);
   if (!Number.isSafeInteger(heldRowBytes * height) || heldRowBytes * height > scan.internals.maxDecodedBytes) {
-    throw new ResourceLimitError('luminosity image exceeds maxDecodedBytes');
+    throw new ResourceLimitError('max-decoded-bytes', 'luminosity image exceeds maxDecodedBytes');
   }
   const data = decodedData(scan.internals, image);
   if (typeof data === 'string') {
@@ -459,7 +459,7 @@ const planGrayForm = (
 ): GrayXObjectPlan => {
   const { name, reference, form, walk, recurse } = input;
   if (walk.active.size >= scan.internals.maxNesting || walk.active.has(reference.objectNumber)) {
-    throw new ResourceLimitError('luminosity form nesting exceeds maxNesting');
+    throw new ResourceLimitError('max-nesting', 'luminosity form nesting exceeds maxNesting');
   }
   const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
   const resources = own?.kind === 'dictionary' ? own.entries : walk.resources;
@@ -472,7 +472,7 @@ const planGrayForm = (
   const shadings = planGrayShadings(scan, { bytes, resources, paintGray: walk.paintGray });
   const rewritten = rewriteDeviceRgbLuminosity(bytes, walk.paintGray, image => grayInlineImage(image, walk.paintGray, scan.internals.maxDecodedBytes));
   if (rewritten.length > scan.internals.maxDecodedBytes) {
-    throw new ResourceLimitError('converted luminosity form exceeds maxDecodedBytes');
+    throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity form exceeds maxDecodedBytes');
   }
   const dictionary = new Entries(form.dictionary.entries());
   const groupValue = scan.internals.objects.deref(dictionary.get(GROUP));
@@ -618,7 +618,7 @@ const planAlphaMask = (
     throw new UnsupportedFeatureError('alpha mask contains a nested form');
   }
   if (rewritten.bytes.length > scan.internals.maxDecodedBytes) {
-    throw new ResourceLimitError('converted alpha mask exceeds maxDecodedBytes');
+    throw new ResourceLimitError('max-decoded-bytes', 'converted alpha mask exceeds maxDecodedBytes');
   }
   scan.groups.set(reference.objectNumber, {
     reference,
@@ -680,7 +680,7 @@ const planRgbLuminosityMask = (
     const grayShadings = planGrayShadings(scan, { bytes, resources: groupResources, paintGray });
     const rewritten = rewriteDeviceRgbLuminosity(bytes, paintGray, image => grayInlineImage(image, paintGray, scan.internals.maxDecodedBytes));
     if (rewritten.length > scan.internals.maxDecodedBytes) {
-      throw new ResourceLimitError('converted luminosity mask exceeds maxDecodedBytes');
+      throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity mask exceeds maxDecodedBytes');
     }
     scan.groups.set(groupReference.objectNumber, {
       reference: groupReference,

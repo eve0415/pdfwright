@@ -92,12 +92,15 @@ describe('stream decoding', () => {
 
   it('limits unfiltered streams and empty filter arrays', () => {
     expect(() => decode(stream(text, []), 100)).toThrow(ResourceLimitError);
+    expect(() => decode(stream(text, []), 100)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(() => decode(stream(text, [['Filter', pdfArray([])]]), 100)).toThrow(ResourceLimitError);
+    expect(() => decode(stream(text, [['Filter', pdfArray([])]]), 100)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('accepts an unfiltered stream of exactly maxDecodedBytes and refuses one byte more', () => {
     expect(decode(stream(text, []), text.length).data).toStrictEqual(text);
     expect(() => decode(stream(text, []), text.length - 1)).toThrow(ResourceLimitError);
+    expect(() => decode(stream(text, []), text.length - 1)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('inflates FlateDecode data given as a name or a one-element array', () => {
@@ -180,6 +183,7 @@ describe('stream decoding', () => {
     expect(() => decode(jbig2)).toThrow(UnsupportedFeatureError);
     expect(() => decode(numeric)).toThrow(ParseError);
     expect(() => decode(large, 100)).toThrow(ResourceLimitError);
+    expect(() => decode(large, 100)).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
   });
 
   it('applies filters in order, accepts abbreviations and follows indirect filters when given a resolver', () => {

@@ -292,7 +292,7 @@ class FormWriter {
       images = rewritten.inlineImageBytes;
     }
     if (data.length > this.internals.maxDecodedBytes) {
-      throw new ResourceLimitError('converted form exceeds maxDecodedBytes');
+      throw new ResourceLimitError('max-decoded-bytes', 'converted form exceeds maxDecodedBytes');
     }
     // A copy that one conversion of a form gives more than one scope repeats that conversion's writing, which costs the content it converts, the samples of the inline images it converts again, and the content it writes.
     if (plan.planned.repeated) {
@@ -401,7 +401,7 @@ class FormWriter {
     }
     const data = applyNameEdits(scope.source(), scope.nameEdits);
     if (data.length > this.internals.maxDecodedBytes) {
-      throw new ResourceLimitError(`renamed ${what} content exceeds maxDecodedBytes`);
+      throw new ResourceLimitError('max-decoded-bytes', `renamed ${what} content exceeds maxDecodedBytes`);
     }
     return data;
   }

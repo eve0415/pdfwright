@@ -425,12 +425,13 @@ class FullRewriter {
     }
     const size = xrefNumber === undefined ? highest : highest + 1;
     const unused = size - this.entries.size - (xrefNumber === undefined ? 0 : 1);
-    const [limit, limitName, section] =
+    const [limit, limitName, section, reason] =
       xrefNumber === undefined
-        ? [this.input.maxTableGapEntries, 'maxTableGapEntries', 'table']
-        : [this.input.maxGeneratedXrefEntries, 'maxGeneratedXrefEntries', 'stream'];
+        ? ([this.input.maxTableGapEntries, 'maxTableGapEntries', 'table', 'max-table-gap-entries'] as const)
+        : ([this.input.maxGeneratedXrefEntries, 'maxGeneratedXrefEntries', 'stream', 'max-generated-xref-entries'] as const);
     if (unused > limit) {
       throw new ResourceLimitError(
+        reason,
         `the cross-reference ${section} would hold ${String(unused)} entries for unused object numbers, more than ${limitName} (${String(limit)})`,
       );
     }

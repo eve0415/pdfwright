@@ -117,7 +117,7 @@ const planOutput = (scan: Scan, carrier: PlannedCarrier, stream: PdfStream = car
     );
   }
   if (output.bytes.length > scan.internals.maxDecodedBytes) {
-    throw new ResourceLimitError(`converted ${carrier.kind} exceeds maxDecodedBytes`);
+    throw new ResourceLimitError('max-decoded-bytes', `converted ${carrier.kind} exceeds maxDecodedBytes`);
   }
   scan.streams.push({
     reference: carrier.reference,
@@ -168,7 +168,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
     cache: place.cache,
   });
   if (rewritten.bytes.length > scan.internals.maxDecodedBytes) {
-    throw new ResourceLimitError(`converted ${carrier.kind} exceeds maxDecodedBytes`);
+    throw new ResourceLimitError('max-decoded-bytes', `converted ${carrier.kind} exceeds maxDecodedBytes`);
   }
   if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
     return;

@@ -193,16 +193,19 @@ describe('embedded and ToUnicode CMaps', () => {
   it('refuses a bfrange array that exceeds the content operand budget', () => {
     const cmap = `1 beginbfrange <00000000> <00004000> [${'<0041> '.repeat(16_385)}] endbfrange`;
     expect(() => parse(cmap)).toThrow(ResourceLimitError);
+    expect(() => parse(cmap)).toThrow(expect.objectContaining({ reason: 'object-values' }));
   });
 
   it('limits definitions accumulated through usecmap parents', () => {
     const cmap = '5000 begincodespacerange '.concat('<00> <FF> '.repeat(5000), 'endcodespacerange ').repeat(4);
-    let parent = new CMap(parse(cmap));
-    expect(() => {
+    const chain = (): void => {
+      let parent = new CMap(parse(cmap));
       for (let index = 0; index < 3; index++) {
         parent = new CMap(parse(cmap), parent);
       }
-    }).toThrow(ResourceLimitError);
+    };
+    expect(chain).toThrow(ResourceLimitError);
+    expect(chain).toThrow(expect.objectContaining({ reason: 'cmap-chain-entries' }));
   });
 
   describe('the codespace check limit of 10,000,000', () => {
@@ -217,7 +220,7 @@ describe('embedded and ToUnicode CMaps', () => {
     it('splits a string that takes the count exactly to its limit and refuses one that takes one check more', () => {
       expect(split(cmapOf(WIDE_RANGES), AT_LIMIT, { checks: 9_000_000 })).toStrictEqual([...MISSES, '07cf', '07cf']);
       expect(() => split(cmapOf(WIDE_RANGES), PAST_LIMIT, { checks: 9_000_000 })).toThrow(ResourceLimitError);
-      expect(() => split(cmapOf(WIDE_RANGES), PAST_LIMIT, { checks: 9_000_000 })).toThrow(/codespace checks/u);
+      expect(() => split(cmapOf(WIDE_RANGES), PAST_LIMIT, { checks: 9_000_000 })).toThrow(expect.objectContaining({ reason: 'codespace-checks' }));
     });
 
     it('counts every string it splits with one count against that count', () => {
@@ -226,6 +229,7 @@ describe('embedded and ToUnicode CMaps', () => {
       const codes = [...MISSES, '07cf', '07cf'];
       expect([split(cmap, AT_LIMIT, budget), split(cmap, AT_LIMIT, budget), budget.checks]).toStrictEqual([codes, codes, 10_000_000]);
       expect(() => split(cmap, '0000', budget)).toThrow(ResourceLimitError);
+      expect(() => split(cmap, '0000', budget)).toThrow(expect.objectContaining({ reason: 'codespace-checks' }));
     });
 
     it('checks the union of a usecmap child and its parent, each range once', () => {
@@ -233,12 +237,16 @@ describe('embedded and ToUnicode CMaps', () => {
       const atLimit = `${'ffff'.repeat(249)}07ce07cf07cd`;
       expect(split(cmapOf(CHILD_RANGES, cmapOf(PARENT_RANGES)), atLimit, { checks: 9_000_000 })).toStrictEqual([...MISSES, '07ce', '07cf', '07cd']);
       expect(() => split(cmapOf(CHILD_RANGES, cmapOf(PARENT_RANGES)), `${atLimit}07cf`, { checks: 9_000_000 })).toThrow(ResourceLimitError);
+      expect(() => split(cmapOf(CHILD_RANGES, cmapOf(PARENT_RANGES)), `${atLimit}07cf`, { checks: 9_000_000 })).toThrow(
+        expect.objectContaining({ reason: 'codespace-checks' }),
+      );
     });
   });
 
   it('counts bfrange destinations across arrays', () => {
     const cmap = `5 beginbfrange ${Array.from({ length: 5 }, (_, index) => `<${index.toString(16).padStart(4, '0')}> <${(index + 15_999).toString(16).padStart(4, '0')}> [${'<0041> '.repeat(16_000)}]`).join(' ')} endbfrange`;
     expect(() => parse(cmap)).toThrow(ResourceLimitError);
+    expect(() => parse(cmap)).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
   });
 
   it('accepts a bfrange whose last destination byte stays within 255 and reports one that passes it', () => {
@@ -303,6 +311,7 @@ describe('embedded and ToUnicode CMaps', () => {
   it('accepts 65,536 entries and throws ResourceLimitError at the next one', () => {
     expect(parse(cidChars(65_536)).cids).toHaveLength(65_536);
     expect(() => parse(cidChars(65_537))).toThrow(ResourceLimitError);
+    expect(() => parse(cidChars(65_537))).toThrow(expect.objectContaining({ reason: 'cmap-entries' }));
   });
 });
 
@@ -367,6 +376,7 @@ describe('damaged CMap entries', () => {
   it('throws ResourceLimitError for arrays nested deeper than maxNesting, and reads them at it', () => {
     expect(parseCMap(latin1Bytes('[[1]] pop'), 2).problems).toStrictEqual([]);
     expect(() => parseCMap(latin1Bytes('[[[1]]] pop'), 2)).toThrow(ResourceLimitError);
+    expect(() => parseCMap(latin1Bytes('[[[1]]] pop'), 2)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 });
 

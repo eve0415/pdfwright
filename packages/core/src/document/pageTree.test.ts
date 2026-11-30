@@ -141,6 +141,7 @@ describe('page tree', () => {
     // The page sits at depth 4, under three page tree nodes.
     const objects = [...chain(3), { number: 5, body: '<</Type/Page>>' }];
     expect(() => load(objects, { maxPageTreeDepth: 3 })).toThrow(ResourceLimitError);
+    expect(() => load(objects, { maxPageTreeDepth: 3 })).toThrow(expect.objectContaining({ reason: 'max-page-tree-depth' }));
     expect(load(objects, { maxPageTreeDepth: 4 }).pageCount).toBe(1);
   });
 
@@ -178,6 +179,7 @@ describe('page tree', () => {
       const bytes = depthProbe(8000);
       const start = performance.now();
       expect(() => compareDocuments(loadDocument(bytes), loadDocument(bytes))).toThrow(ResourceLimitError);
+      expect(() => compareDocuments(loadDocument(bytes), loadDocument(bytes))).toThrow(expect.objectContaining({ reason: 'max-page-tree-depth' }));
       expect([performance.now() - start < 20_000]).toStrictEqual([true]);
     },
     30_000,

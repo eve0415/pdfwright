@@ -162,7 +162,7 @@ export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Ar
     data = applyFilter({ name, parameters: parameter?.kind === 'dictionary' ? parameter.entries : undefined }, data, context);
   }
   if (data.length > context.maxDecodedBytes) {
-    throw new ResourceLimitError(`decoded stream exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
+    throw new ResourceLimitError('max-decoded-bytes', `decoded stream exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
   }
   return data;
 };

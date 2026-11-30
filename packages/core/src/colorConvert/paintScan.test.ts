@@ -29,7 +29,7 @@ import { convertImages } from './convertImages.ts';
 import { convertOtherCarriers } from './convertOtherCarriers.ts';
 import { convertShadings } from './convertShadings.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
-import { scanPaint, WorkBudget } from './paintScan.ts';
+import { carrierScanBudget, scanPaint } from './paintScan.ts';
 
 const FULL = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } } as const;
 const PASS = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) } as const;
@@ -3098,7 +3098,6 @@ const limitRuns = (build: (options: LoadOptions) => LoadedDocument, limit: numbe
   },
 });
 
-const REPEATED = /repeated carrier work/u;
 const PADDED_FORM = `${CS1_PAINT} %${'x'.repeat(2000)}`;
 const PAGES = 20;
 
@@ -3421,7 +3420,7 @@ const furtherShadingSteps = (shading: string): number => planSteps(sameShadingPd
 
 /** The steps the plan scan of a document from `build` charges. */
 const planSteps = (build: () => LoadedDocument): number => {
-  const budget = new WorkBudget(Number.MAX_SAFE_INTEGER);
+  const budget = carrierScanBudget(Number.MAX_SAFE_INTEGER);
   scanPaint(build(), PASS, budget);
   return budget.used;
 };
@@ -3445,7 +3444,7 @@ const stringReferences = (references: number): string => `[${Array.from({ length
 /** The steps the plan scan of a document from `build` charges, and the characters of the texts that `Array.prototype.join` builds meanwhile. */
 const planWork = (build: () => LoadedDocument) => {
   const document = build();
-  const budget = new WorkBudget(Number.MAX_SAFE_INTEGER);
+  const budget = carrierScanBudget(Number.MAX_SAFE_INTEGER);
   const joins = vi.spyOn(Array.prototype, 'join');
   try {
     scanPaint(document, PASS, budget);
@@ -3493,8 +3492,9 @@ describe('values that content without Resources of its own looks up in resource 
     const deep = deepStatePdf(value, objects);
     const used = planSteps(deep);
     expect(used - planSteps(deepStatePdf(() => '0', objects))).toBe(2 * steps);
-    expect(() => scanPaint(deep(), PASS, new WorkBudget(used))).not.toThrow();
-    expect(() => scanPaint(deep(), PASS, new WorkBudget(used - 1))).toThrow(REPEATED);
+    expect(() => scanPaint(deep(), PASS, carrierScanBudget(used))).not.toThrow();
+    expect(() => scanPaint(deep(), PASS, carrierScanBudget(used - 1))).toThrow(ResourceLimitError);
+    expect(() => scanPaint(deep(), PASS, carrierScanBudget(used - 1))).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('converts a pattern on pages whose graphics states hold a chain of 20 references each 250 arrays deep under a key conversion does not read', () => {
@@ -3592,7 +3592,10 @@ describe('the limit on repeated work of the carrier scan', () => {
     // The repeated work of these pages takes more steps than the decoded length of any of their streams.
     const steps = 6299;
     expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxDecodedBytes: steps - 1 }, padding), PASS)).not.toThrow();
-    expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxCarrierScanSteps: steps - 1 }, padding), PASS)).toThrow(REPEATED);
+    expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxCarrierScanSteps: steps - 1 }, padding), PASS)).toThrow(ResourceLimitError);
+    expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxCarrierScanSteps: steps - 1 }, padding), PASS)).toThrow(
+      expect.objectContaining({ reason: 'max-carrier-scan-steps' }),
+    );
     expect(() => pdf([{ content: '' }], [], { maxCarrierScanSteps: -1 })).toThrow(InvalidArgumentError);
   });
 
@@ -3601,7 +3604,10 @@ describe('the limit on repeated work of the carrier scan', () => {
     const length = BUDGET_FORM.length;
     expect(convertForms(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), PASS)).toStrictEqual({ forms: 1, clones: 0 });
     expect(convertShadings(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), PASS).shadings).toBe(0);
-    expect(() => convertToCmyk(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), FULL)).toThrow(REPEATED);
+    expect(() => convertToCmyk(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), FULL)).toThrow(ResourceLimitError);
+    expect(() => convertToCmyk(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), FULL)).toThrow(
+      expect.objectContaining({ reason: 'max-carrier-scan-steps' }),
+    );
     expect(convertToCmyk(sharedBudgetPdf({ maxCarrierScanSteps: 7 * length }), FULL).forms.forms).toBe(1);
   });
 
@@ -3609,7 +3615,10 @@ describe('the limit on repeated work of the carrier scan', () => {
   it('converts a form without Resources once for pages whose Indexed lookups differ only past the colour table, and again for lookups that differ in it', () => {
     const limit = INDEXED_FORM.length + 10;
     expect(convertForms(indexedPagesPdf('ff0000aaaa', 'ff0000bbbb', { maxCarrierScanSteps: limit }), PASS)).toStrictEqual({ forms: 1, clones: 0 });
-    expect(() => convertForms(indexedPagesPdf('ff0000aaaa', '00ff00aaaa', { maxCarrierScanSteps: limit }), PASS)).toThrow(REPEATED);
+    expect(() => convertForms(indexedPagesPdf('ff0000aaaa', '00ff00aaaa', { maxCarrierScanSteps: limit }), PASS)).toThrow(ResourceLimitError);
+    expect(() => convertForms(indexedPagesPdf('ff0000aaaa', '00ff00aaaa', { maxCarrierScanSteps: limit }), PASS)).toThrow(
+      expect.objectContaining({ reason: 'max-carrier-scan-steps' }),
+    );
   });
 
   it('charges each page after the first a form without Resources whose colour space it defines differently its reads and its encoded and decoded length', () => {
@@ -3617,7 +3626,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     const runs = limitRuns(options => formPagesPdf(index => String(1 + index / 10), options), (PAGES - 1) * (1 + 2 + (1 + 1) + 2 * PADDED_FORM.length));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('converts a form without Resources that pages with equal colour spaces in resource dictionaries of their own paint within one interpretation', () => {
@@ -3638,7 +3647,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     const runs = limitRuns(options => hexFormPdf(spacing, options), (STATES - 1) * (1 + 1 + hexEncoded(spacing).length + HEX_DECODED.length));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('charges each further start state of a form the decoded samples of the inline images it converts again', () => {
@@ -3646,7 +3655,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     const runs = limitRuns(imageFormPdf, (STATES - 1) * (1 + 3 + 2 * IMAGE_FORM.length + 3 * IMAGE_SIDE * IMAGE_SIDE));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('charges each further start state of a form the samples of the inline JPEG it transcodes again', () => {
@@ -3654,7 +3663,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     const limit = (STATES - 1) * (1 + 3 + 2 * JPEG_FORM.length + 3 * 8 * 8);
     expect(transcode(limit)).not.toThrow();
     expect(transcode(limit - 1)).toThrow(ResourceLimitError);
-    expect(transcode(limit - 1)).toThrow(REPEATED);
+    expect(transcode(limit - 1)).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('charges each copy after the first of a filtered form without Resources the content it converts and writes, which it decodes once for every copy', () => {
@@ -3675,7 +3684,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     const runs = limitRuns(options => hexCopiesPdf(COPY_PAGES, options, padding), limit);
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('charges each page after the first the text operators of a form whose glyphs take the page resources one step and the length of the font name each', () => {
@@ -3683,7 +3692,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     const runs = limitRuns(revisitPdf, REVISIT_USES - 1 + (REVISIT_PAGES - 1) * (1 + 1 + REVISIT_USES * (1 + LONG_FONT.length) + REVISIT_USES));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('charges each page after the first the sites of a carrier with Resources of its own whose text shows a font without Resources', () => {
@@ -3691,7 +3700,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     const runs = limitRuns(carrierPagesPdf, (CARRIER_PAGES - 1) * (1 + 1 + (1 + 1) + 1));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('charges resolving a colour space that pages share again in each further page’s resources one step for each space it holds and each byte of its colorant names', () => {
@@ -3699,14 +3708,14 @@ describe('the limit on repeated work of the carrier scan', () => {
     const runs = limitRuns(spotPagesPdf, (SPOT_PAGES - 1) * (1 + 2 + (1 + COLORANT + 1) + 1));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('charges a second walk of a Differences array that two fonts share one step for each of its items and each byte of its names', () => {
     const runs = limitRuns(sharedDifferencesPdf, 1 + SHARED_NAMES.length + SHARED_NAMES.reduce((bytes, name) => bytes + name.length, 0));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('charges keying every reach again when copying one form without Resources makes the form that paints it take copies too', () => {
@@ -3733,7 +3742,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     );
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('charges the copy that renames a form without Resources again the samples of the inline image it converts again', () => {
@@ -3759,7 +3768,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     );
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 
   it('charges every copy of a form without Resources after the first that one interpretation writes its decoded and written length', () => {
@@ -3769,7 +3778,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     const runs = limitRuns(overprintPagesPdf, OVERPRINT_PAGES * OVERPRINT_WALK + (OVERPRINT_PAGES - 1) * (1 + 3 + 3 + 2 + OVERPRINT_FORM.length + written));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
-    expect(runs.pastLimit).toThrow(REPEATED);
+    expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
   });
 });
 
@@ -3839,8 +3848,7 @@ const refusals = [
   },
   {
     refusal: 'a form that paints itself',
-    expected: { constructor: ResourceLimitError },
-    message: /recursive form XObject/u,
+    expected: { constructor: ResourceLimitError, reason: 'recursive-form' },
     build: (): LoadedDocument =>
       pdf(
         [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do' }],
@@ -3850,8 +3858,7 @@ const refusals = [
   {
     // Form 8 paints form 9, which paints with pattern 11, which paints form 10, which paints form 8 again; form 8 then paints form 10 directly, so 8 and 10 paint each other through Do operators alone.
     refusal: 'a form that paints itself through a form that a pattern reached first',
-    expected: { constructor: ResourceLimitError },
-    message: /recursive form XObject/u,
+    expected: { constructor: ResourceLimitError, reason: 'recursive-form' },
     build: (): LoadedDocument =>
       pdf(
         [{ page: '/Resources<</XObject<</A 8 0 R>>>>', content: '/A Do' }],
@@ -3865,8 +3872,7 @@ const refusals = [
   },
   {
     refusal: 'forms nested deeper than maxNesting',
-    expected: { constructor: ResourceLimitError },
-    message: /maxNesting \(4\)/u,
+    expected: { constructor: ResourceLimitError, reason: 'max-nesting' },
     build: (): LoadedDocument =>
       pdf(
         [{ page: '/Resources<</XObject<</N 200 0 R>>>>', content: '/N Do' }],
@@ -3897,24 +3903,27 @@ describe('the nesting limit of the carrier scan', () => {
   it.each(['outermost first', 'innermost first'] as const)('converts forms nested as deep as maxNesting and refuses one more, painted %s', order => {
     expect(() => convertForms(nestingOrderPdf(4, order), PASS)).not.toThrow();
     expect(() => convertForms(nestingOrderPdf(5, order), PASS)).toThrow(ResourceLimitError);
-    expect(() => convertForms(nestingOrderPdf(5, order), PASS)).toThrow(/maxNesting \(4\)/u);
+    expect(() => convertForms(nestingOrderPdf(5, order), PASS)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 });
 
 describe('refusals of the carrier scan', () => {
-  it.each(refusals)('refuses $refusal and leaves the document unchanged', ({ build, expected, message }) => {
+  it.each(refusals)('refuses $refusal and leaves the document unchanged', ({ build, expected, ...refusal }) => {
     const run = attempt(build);
-    expect(run.convert).toThrow(expect.objectContaining(expected));
-    expect(run.convert).toThrow(message);
+    expect(run.convert).toThrow(expected.constructor);
+    const message: unknown = expect.stringMatching(refusal.message ?? /^/u);
+    expect(run.convert).toThrow(expect.objectContaining(refusal.message === undefined ? expected : { ...expected, message }));
     expect(run.unchanged()).toBe(true);
   });
 
-  it.each(refusals)('refuses $refusal before the form pass writes anything', ({ build, expected, message }) => {
+  it.each(refusals)('refuses $refusal before the form pass writes anything', ({ build, expected, ...refusal }) => {
     const document = build();
     const set = vi.spyOn(document, 'set');
     const object = vi.spyOn(document, 'object');
-    expect(() => convertForms(document, PASS)).toThrow(expect.objectContaining(expected));
-    expect(() => convertForms(document, PASS)).toThrow(message);
+    const convert = (): ReturnType<typeof convertForms> => convertForms(document, PASS);
+    expect(convert).toThrow(expected.constructor);
+    const message: unknown = expect.stringMatching(refusal.message ?? /^/u);
+    expect(convert).toThrow(expect.objectContaining(refusal.message === undefined ? expected : { ...expected, message }));
     expect([set.mock.calls.length, object.mock.calls.length]).toStrictEqual([0, 0]);
   });
 });

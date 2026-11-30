@@ -121,6 +121,7 @@ describe('page content comparison', () => {
     ]).bytes;
     const repeated = loadDocument(pdf, { maxDecodedBytes: 40 });
     expect(() => compareDocuments(single, repeated)).toThrow(ResourceLimitError);
+    expect(() => compareDocuments(single, repeated)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('treats identical Contents values that are not streams as the same', () => {
@@ -263,6 +264,7 @@ describe('page content comparison', () => {
   it('holds the joined content at exactly maxDecodedBytes and refuses one byte more', () => {
     expect(content(compareDocuments(single, repeated(45))).map(difference => difference.kind)).toStrictEqual(['page-content']);
     expect(() => compareDocuments(single, repeated(44))).toThrow(ResourceLimitError);
+    expect(() => compareDocuments(single, repeated(44))).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('treats a page without Contents like one with empty content', () => {
@@ -280,11 +282,13 @@ describe('page content comparison', () => {
       'page-content',
     ]);
     expect(() => compareDocuments(stream('[[[[[1]]]]] Tj', { maxNesting: 4 }), stream('0 0 m'))).toThrow(ResourceLimitError);
+    expect(() => compareDocuments(stream('[[[[[1]]]]] Tj', { maxNesting: 4 }), stream('0 0 m'))).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 
   it('follows filter parameters through exactly 64 references and refuses 65', () => {
     expect(content(compareDocuments(chained(64), chained(64)))).toStrictEqual([]);
     expect(() => compareDocuments(chained(65), chained(65))).toThrow(ResourceLimitError);
+    expect(() => compareDocuments(chained(65), chained(65))).toThrow(expect.objectContaining({ reason: 'reference-depth' }));
   });
 });
 

@@ -58,7 +58,7 @@ const invalid = (lexer: Lexer, token: Token, reason: Extract<PdfDirectObject, { 
 const checkDepth = (depth: number, maxNesting: number): void => {
   // House limit, not a PDF rule: nesting deeper than maxNesting is refused so that hostile input cannot exhaust the stack.
   if (depth > maxNesting) {
-    throw new ResourceLimitError(`arrays and dictionaries are nested deeper than maxNesting (${String(maxNesting)})`);
+    throw new ResourceLimitError('max-nesting', `arrays and dictionaries are nested deeper than maxNesting (${String(maxNesting)})`);
   }
 };
 
@@ -88,7 +88,7 @@ class DirectObjectParser {
   value(token: Token, depth: number): PdfDirectObject {
     this.nodes++;
     if (this.nodes > this.maxNodes) {
-      throw new ResourceLimitError(`a direct object has more than ${String(this.maxNodes)} values`);
+      throw new ResourceLimitError('object-values', `a direct object has more than ${String(this.maxNodes)} values`);
     }
     const { lexer } = this;
     switch (token.kind) {

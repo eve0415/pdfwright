@@ -161,6 +161,7 @@ describe('classic cross-reference sections', () => {
     const text = 'xref\n0 0\ntrailer\n<</A<</B<<>>>>>>';
     expect(read(text, { maxNesting: 3 }).trailer.has(pdfName('A').bytes)).toBe(true);
     expect(() => read(text, { maxNesting: 2 })).toThrow(ResourceLimitError);
+    expect(() => read(text, { maxNesting: 2 })).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 });
 

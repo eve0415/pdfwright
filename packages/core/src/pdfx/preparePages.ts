@@ -222,7 +222,10 @@ class TransparencyScan {
 
   private enter(): void {
     if (this.depth >= this.internals.maxNesting) {
-      throw new ResourceLimitError(`content streams and appearance subdictionaries nest deeper than maxNesting (${String(this.internals.maxNesting)})`);
+      throw new ResourceLimitError(
+        'max-nesting',
+        `content streams and appearance subdictionaries nest deeper than maxNesting (${String(this.internals.maxNesting)})`,
+      );
     }
     this.depth++;
   }
@@ -232,6 +235,7 @@ class TransparencyScan {
     this.steps += count;
     if (this.steps > this.internals.maxDecodedBytes) {
       throw new ResourceLimitError(
+        'type3-glyph-read-steps',
         `reading Type 3 glyph procedures with the Resources of each font takes more than maxDecodedBytes (${String(this.internals.maxDecodedBytes)}) steps`,
       );
     }

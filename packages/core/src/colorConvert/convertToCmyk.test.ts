@@ -31,7 +31,7 @@ import { convertTransparencyGroups } from './convertGroups.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
-import { scanPaint, WorkBudget } from './paintScan.ts';
+import { carrierScanBudget, scanPaint } from './paintScan.ts';
 
 const pageWithResources = (resources: string, content: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
   loadDocument(
@@ -166,7 +166,7 @@ describe('resources in a shading pattern graphics state', () => {
       const names = Array.from({ length: aliases }, (_, index) => `/P${String(index)} ${String(20 + index)} 0 R`).join('');
       const patterns = Array.from({ length: aliases }, (_, index) => ({ number: 20 + index, body: `<</PatternType 2${shading}/ExtGState 12 0 R>>` }));
       const document = pageWithResources(`/Pattern<<${names}>>`, '', [...objects('2'), { number: 12, body: '<</Font[6 0 R 1]>>' }, ...patterns]);
-      return scanPaint(document, options, new WorkBudget(limit));
+      return scanPaint(document, options, carrierScanBudget(limit));
     };
     const { budget } = scan(1, Number.MAX_SAFE_INTEGER);
     const plan = scan(32, budget.used);
@@ -174,6 +174,7 @@ describe('resources in a shading pattern graphics state', () => {
     expect(plan.budget.used).toBe(budget.used);
     const pastLimit = () => scan(32, budget.used - 1);
     expect(pastLimit).toThrow(ResourceLimitError);
+    expect(pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
     expect(pastLimit).toThrow(expect.objectContaining({ code: 'resource-limit' }));
   });
 });
@@ -426,7 +427,7 @@ describe('refused shading functions', () => {
     const shading = { number: 5, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function[23 0 R 23 0 R 23 0 R]>>' };
     const { error, before, after } = refusal(loadDocument(documentBytes([shadingPage], [shading, ...sharedChain(17, 1)])), cmykOptions);
     expect([error, after]).toStrictEqual([expect.any(ResourceLimitError), before]);
-    expect(error).toMatchObject({ code: 'resource-limit' });
+    expect(error).toMatchObject({ code: 'resource-limit', reason: 'function-nesting' });
   });
 
   // ISO 32000-1:2008, 8.7.4.5.3 Table 80: a Function array holds one single-output function per colour component, and Domain holds two numbers for an axial shading.
@@ -989,6 +990,7 @@ describe('luminosity soft masks', () => {
   it('refuses a colour-keyed image whose stencil exceeds maxDecodedBytes by one byte', () => {
     const convert = stencilBudget('/Mask[200 255 0 10 0 10]', 263);
     expect(convert).toThrow(ResourceLimitError);
+    expect(convert).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('converts an RGB axial shading the mask paints into a gray shading', () => {

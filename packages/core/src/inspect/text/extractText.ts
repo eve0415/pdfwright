@@ -329,7 +329,7 @@ class TextCollector {
     const { font, state } = event;
     // One Tj is one operation however many glyphs it shows, so maxOperations does not bound the glyphs a page collects.
     if (this.glyphs.length + event.glyphs.length + (event.unsplit === undefined ? 0 : 1) > this.maxGlyphs) {
-      throw new ResourceLimitError(`the page shows more than maxGlyphs (${String(this.maxGlyphs)}) glyphs`);
+      throw new ResourceLimitError('max-glyphs', `the page shows more than maxGlyphs (${String(this.maxGlyphs)}) glyphs`);
     }
     if (!this.fontModels.has(font.key)) {
       this.fontModels.set(font.key, font);

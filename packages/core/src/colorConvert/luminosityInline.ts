@@ -120,7 +120,7 @@ export const grayInlineImage = (image: InlineImage, gray: (values: ReadonlyArray
   const inputRowBytes = Math.ceil((width * 3 * bits) / 8);
   const outputRowBytes = width * (outputBits / 8);
   if (!Number.isSafeInteger((inputRowBytes + outputRowBytes) * height) || (inputRowBytes + outputRowBytes) * height > maxDecodedBytes) {
-    throw new ResourceLimitError('luminosity inline image exceeds maxDecodedBytes');
+    throw new ResourceLimitError('max-decoded-bytes', 'luminosity inline image exceeds maxDecodedBytes');
   }
   const filter = entries.get('F') ?? entries.get('Filter');
   const parms = entries.get('DP') ?? entries.get('DecodeParms');

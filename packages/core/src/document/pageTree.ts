@@ -98,7 +98,7 @@ export const enumeratePages = (store: ObjectStore, root: PdfDirectObject | undef
   while (stack.length > 0) {
     const { reference, parent, depth } = stack.pop() ?? { reference: root, parent: undefined, depth: 1 };
     if (depth > options.maxPageTreeDepth) {
-      throw new ResourceLimitError(`page tree exceeds maxPageTreeDepth (${String(options.maxPageTreeDepth)})`);
+      throw new ResourceLimitError('max-page-tree-depth', `page tree exceeds maxPageTreeDepth (${String(options.maxPageTreeDepth)})`);
     }
     if (visited.has(reference.objectNumber)) {
       throw new ParseError(`the page tree reaches ${label(reference)} twice`, 0);

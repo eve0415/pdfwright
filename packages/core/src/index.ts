@@ -3,6 +3,7 @@ export { InvalidArgumentError } from './error/invalidArgumentError.ts';
 export { InvalidProfileError } from './error/invalidProfileError.ts';
 export { ParseError } from './error/parseError.ts';
 export { ResourceLimitError } from './error/resourceLimitError.ts';
+export type { ResourceLimitReason } from './error/resourceLimitError.ts';
 export { PdfwrightError } from './error/pdfwrightError.ts';
 export { UnsupportedFeatureError } from './error/unsupportedFeatureError.ts';
 export { ValidationError } from './error/validationError.ts';

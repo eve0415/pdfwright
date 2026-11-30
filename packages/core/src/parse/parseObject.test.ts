@@ -158,12 +158,15 @@ describe('direct object parser', () => {
     expect(parse('[[[1]]]', 3).value.kind).toBe('array');
     expect(parse('<</A<</B<</C 1>>>>>>', 3).value.kind).toBe('dictionary');
     expect(() => parse('[[[[1]]]]', 3)).toThrow(ResourceLimitError);
+    expect(() => parse('[[[[1]]]]', 3)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
     expect(() => parse('<</A<</B<</C<</D 1>>>>>>>>', 3)).toThrow(ResourceLimitError);
+    expect(() => parse('<</A<</B<</C<</D 1>>>>>>>>', 3)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 
   it('limits the number of values in a direct object', () => {
     expect(text(parse('[1 2]', 256, 3).value)).toBe('[1 2]');
     expect(() => parse('[1 2 3]', 256, 3)).toThrow(ResourceLimitError);
+    expect(() => parse('[1 2 3]', 256, 3)).toThrow(expect.objectContaining({ reason: 'object-values' }));
   });
 });
 
@@ -205,6 +208,7 @@ describe('annotated parser', () => {
   ])('limits the nesting depth of %s', (_, atLimit, pastLimit) => {
     expect(text(annotated(atLimit, 1).value)).toBe(atLimit);
     expect(() => annotated(pastLimit, 1)).toThrow(ResourceLimitError);
+    expect(() => annotated(pastLimit, 1)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 });
 
