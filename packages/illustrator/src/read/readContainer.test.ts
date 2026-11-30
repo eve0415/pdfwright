@@ -424,6 +424,16 @@ describe('private-data key spellings and layouts', () => {
     expect(calls).toHaveLength(0);
   });
 
+  // Block 2 names object 10, the stream block 1 names, so the joined data would hold that stream twice. The stream's LZWDecode filter, which the reader refuses, shows the keys are checked before any block is read.
+  it.each([
+    { name: 'without NumBlock', privateEntries: '/AIPrivateData2 10 0 R' },
+    { name: 'with NumBlock', privateEntries: '/AIPrivateData2 10 0 R /NumBlock 2' },
+  ])('refuses two block keys that name one stream object, $name, before reading a block', ({ privateEntries }) => {
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPrivateData1', stored: zlibWrapped(native), filter: 'LZWDecode' }], privateEntries });
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(/one stream object/u);
+  });
+
   it('refuses a repeated AIPrivateData key before decoding', () => {
     const { calls, zstandard } = recording();
     const pdf = illustratorShapedPdf({

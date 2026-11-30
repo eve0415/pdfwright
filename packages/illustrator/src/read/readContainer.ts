@@ -238,6 +238,14 @@ export const readIllustratorContainer = (
   if (numBlock !== undefined && (repeatedBlock || indexed.length !== numBlock || indexed.some((block, position) => block.index !== position + 1))) {
     throw new ParseError(`Illustrator ${spelling ?? 'private-data'} blocks are not numbered 1 to NumBlock ${String(numBlock)}`, 0);
   }
+  // Each block is its own stream object, so two keys that name one object would join that stream twice and multiply the work a small file asks for.
+  const references = indexed.flatMap(({ name }) => {
+    const value = privateData.get(key(name));
+    return value?.kind === 'reference' ? [value.objectNumber] : [];
+  });
+  if (new Set(references).size !== references.length) {
+    throw new ParseError('Illustrator private-data blocks name one stream object under two keys', 0);
+  }
   const blocks = indexed.map(({ name }) => stream(loaded, privateData.get(key(name)), name));
   const blockLengths = blocks.map(block => block.length);
   const joined = join(blocks);
