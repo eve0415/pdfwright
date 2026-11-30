@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
@@ -22,8 +24,10 @@ const context = (warnings: Array<LoadWarning>, maxObjectStreamMembers = 100): Pa
   warn: warning => {
     warnings.push(warning);
   },
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
   names: new Map(),
   maxNesting: 256,
+  maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
   maxDecodedBytes: 1_048_576,
   maxObjectStreamMembers,
 });

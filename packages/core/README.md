@@ -81,6 +81,16 @@ An unknown ancillary chunk and bytes after `IEND` are ignored.
 
 Both decoders check their limits against the header before decoding any sample.
 
+## Document parsing limits
+
+`loadDocument(input, options)` applies these limits when reading file objects, including objects read on demand, during reconstruction, or again during save or comparison.
+
+| `LoadOptions` option     | Default | What it counts                                                                                                                                                                                    |
+| ------------------------ | ------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxObjectValues`        | 100,000 | Values and dictionary keys in one indirect object, object-stream member or trailer. The root, nested containers and repeated keys count. A reference counts once. A stream counts its dictionary. |
+| `maxTokenBytes`          |  65,536 | Source bytes in one name, number or keyword, including the slash and escape bytes in a name. Literal and hexadecimal strings are exempt. Content lexers use the default token cap.                |
+| `maxObjectStreamMembers` | 100,000 | Members declared by one object stream.                                                                                                                                                            |
+
 ## Resource limit errors
 
 `ResourceLimitError.reason` is a `ResourceLimitReason`.
@@ -122,14 +132,16 @@ Both decoders check their limits against the header before decoding any sample.
 - `max-native-bytes` — Decompressed Illustrator native data and the private-data blocks that wrap it, bounded by maxNativeBytes.
 - `max-nesting` — Nesting depth bounded by maxNesting.
 - `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
+- `max-object-values` — Values and dictionary keys in a file object or trailer, bounded by maxObjectValues.
 - `max-operations` — Content operations executed per page, bounded by maxOperations.
 - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
 - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
 - `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
 - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
+- `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
 - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
 - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
-- `object-values` — Values in one direct object, including its root value.
+- `object-values` — Values in one content operand, including its root value.
 - `recursive-form` — A form XObject paints itself through Do operators.
 - `reference-depth` — References followed when describing a compared value.
 - `sampled-function-entries` — Entries in the sample table of a PDF function.

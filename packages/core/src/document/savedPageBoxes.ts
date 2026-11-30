@@ -7,7 +7,7 @@ import type { PageEntry } from './pageTree.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { Lexer } from '../parse/lexer.ts';
-import { parseObject } from '../parse/parseObject.ts';
+import { fileValueLimit, parseObject } from '../parse/parseObject.ts';
 import { changedObjectBytes } from '../save/mergeSerialize.ts';
 
 import { checkPageBox, createInheritedCache, inherited, readPageRectangle } from './loadedPage.ts';
@@ -15,7 +15,6 @@ import { checkPageBox, createInheritedCache, inherited, readPageRectangle } from
 interface SavedBoxContext {
   readonly changes: ReadonlyMap<number, ObjectChange>;
   readonly fractionDigits: number;
-  readonly maxNesting: number;
 }
 
 const editedResolver = (store: ObjectStore, changes: ReadonlyMap<number, ObjectChange>): ObjectResolver => {
@@ -47,14 +46,16 @@ const savedResolver = (store: ObjectStore, context: SavedBoxContext): ObjectReso
       return change.value;
     }
     // Both save modes preserve unchanged coordinates, so validation must read the same merged bytes rather than round every coordinate anew.
-    const bytes = changedObjectBytes(objectNumber, change.value, { store, fractionDigits: context.fractionDigits, maxNesting: context.maxNesting });
+    const bytes = changedObjectBytes(objectNumber, change.value, { store, fractionDigits: context.fractionDigits });
+    const limits = store.parseLimits;
     const lexer = new Lexer({ bytes, base: 0, final: true }, 0, {
+      maxTokenBytes: limits.maxTokenBytes,
       names: new Map(),
       warn: (): void => {
         // Loading and saving report the source's warnings.
       },
     });
-    const value = parseObject(lexer, context.maxNesting);
+    const value = parseObject(lexer, limits.maxNesting, fileValueLimit(limits));
     cache.set(objectNumber, value);
     return value;
   };

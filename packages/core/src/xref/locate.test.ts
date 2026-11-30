@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 
 import { locateHeader, locatedEofEnd, locateStartxref, sectionStartNear } from './locate.ts';
@@ -16,6 +17,24 @@ const source = (text: string, chunk = 0): ByteSource => {
   }
   return new ByteSource(chunks);
 };
+
+it.each([
+  { dictionary: '<</Type/XRef/Extra 0>>', limits: { maxObjectValues: 4, maxTokenBytes: 10 }, reason: 'max-object-values' },
+  { dictionary: '<</Type/XRef/Extra /ABCDEFGHIJ>>', limits: { maxObjectValues: 5, maxTokenBytes: 10 }, reason: 'max-token-bytes' },
+])('propagates $reason from the xref probe even if a classic section is nearby', ({ dictionary, limits, reason }) => {
+  const bytes = source(`7 0 obj ${dictionary}\nxref\n`);
+  const probe = (): ReturnType<typeof sectionStartNear> => sectionStartNear(bytes, 0, limits);
+  expect(probe).toThrow(ResourceLimitError);
+  expect(probe).toThrow(expect.objectContaining({ reason }));
+});
+
+it('reads a token longer than maxTokenBytes where a startxref offset or an object header should be as no match', () => {
+  expect(locateStartxref(source('startxref\n123456789\n%%EOF'), 9)).toStrictEqual({ keyword: 0, offset: 123_456_789 });
+  expect(locateStartxref(source('startxref\n1234567890\n%%EOF'), 9)).toBeUndefined();
+  const limits = { maxObjectValues: 100, maxTokenBytes: 9 };
+  expect(sectionStartNear(source('123456789 0 obj <</Type/XRef>>'), 0, limits)).toStrictEqual({ offset: 0, corrected: false });
+  expect(sectionStartNear(source('1234567890 0 obj <</Type/XRef>>\nxref\n'), 0, limits)).toStrictEqual({ offset: 32, corrected: true });
+});
 
 describe('header and startxref location', () => {
   it('finds the header and its version, also after leading junk', () => {

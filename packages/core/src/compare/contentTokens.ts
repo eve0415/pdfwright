@@ -3,10 +3,11 @@ import type { LexContext, Token } from '../parse/lexer.ts';
 
 import { inlineImageData } from '../content/inlineImageData.ts';
 import { ParseError } from '../error/parseError.ts';
-import { Lexer } from '../parse/lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseObject } from '../parse/parseObject.ts';
 
 const quiet = (): LexContext => ({
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
   warn: (): void => {
     // Content is compared, not validated; malformed operands compare by their bytes.
   },

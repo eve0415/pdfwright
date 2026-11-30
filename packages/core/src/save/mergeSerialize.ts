@@ -150,13 +150,12 @@ export const mergeSerialize = (writer: ByteWriter, value: PdfObject, context: Me
 
 export interface ChangedObjectOptions {
   readonly store: ObjectStore;
-  readonly maxNesting: number;
   readonly fractionDigits: number;
 }
 
 /** The bytes a save writes for the value of a changed or new object, serialized against the source object of the same number as both writers do, so that a value copied from the source is never refused. */
 export const changedObjectBytes = (objectNumber: number, value: PdfObject, options: ChangedObjectOptions): Uint8Array => {
-  const original = originalValue(options.store, objectNumber, options.maxNesting);
+  const original = originalValue(options.store, objectNumber);
   const writer = new ByteWriter();
   mergeSerialize(writer, value, {
     original: original?.node,

@@ -136,7 +136,7 @@ class FullRewriter {
 
   private reportJunk(): void {
     const { source } = this.input.store;
-    const startxref = locateStartxref(source);
+    const startxref = locateStartxref(source, this.input.store.parseLimits.maxTokenBytes);
     const eof = startxref === undefined ? undefined : locatedEofEnd(source, startxref.keyword);
     const trailing = eof === undefined ? false : source.views(eof, source.length).some(view => view.some(byte => !isWhitespace(byte)));
     if (this.input.structure.headerOffset > 0 || trailing) {
@@ -301,7 +301,7 @@ class FullRewriter {
       }
       this.entries.set(number, { objectNumber: number, type: 1, field: emitter.offset, generation: object.generation });
       emitter.writer.writeAscii(`${String(number)} ${String(object.generation)} obj\n`);
-      const original = originalValue(input.store, number, input.maxNesting);
+      const original = originalValue(input.store, number);
       const context = {
         original: original?.node,
         bytes: original?.bytes ?? new Uint8Array(),

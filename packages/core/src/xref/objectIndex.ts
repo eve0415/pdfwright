@@ -2,7 +2,7 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
-import { Lexer } from '../parse/lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from '../parse/lexer.ts';
 
 import { MAX_GENERATION } from './xrefSection.ts';
 
@@ -176,28 +176,37 @@ export interface HeaderMismatch {
 }
 
 // A context per use, so that interned names do not outlive it.
-const quiet = (): LexContext => ({
+const quiet = (maxTokenBytes: number): LexContext => ({
+  maxTokenBytes,
   warn: (): void => {
     // Only the header's presence is checked here; parsing the object later reports what it finds.
   },
   names: new Map(),
 });
 
-const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }): boolean =>
-  source.parseAt(offset, quiet(), (window, local, context) => {
-    const lexer = new Lexer(window, local, context);
-    const number = lexer.next();
-    const generation = lexer.next();
-    const keyword = lexer.next();
-    return (
-      number.kind === 'integer' &&
-      number.value === expected.objectNumber &&
-      generation.kind === 'integer' &&
-      generation.value === expected.generation &&
-      keyword.kind === 'keyword' &&
-      keyword.keyword === 'obj'
-    );
-  });
+const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }, maxTokenBytes: number): boolean => {
+  try {
+    return source.parseAt(offset, quiet(maxTokenBytes), (window, local, context) => {
+      const lexer = new Lexer(window, local, context);
+      const number = lexer.next();
+      const generation = lexer.next();
+      const keyword = lexer.next();
+      return (
+        number.kind === 'integer' &&
+        number.value === expected.objectNumber &&
+        generation.kind === 'integer' &&
+        generation.value === expected.generation &&
+        keyword.kind === 'keyword' &&
+        keyword.keyword === 'obj'
+      );
+    });
+  } catch (error: unknown) {
+    if (isTokenLimit(error)) {
+      return false;
+    }
+    throw error;
+  }
+};
 
 export interface HeaderValidation {
   /** Offsets of the cross-reference streams by object number: an entry that points at its own stream is not checked, since nothing locates a cross-reference stream through the index. */
@@ -209,7 +218,12 @@ export interface HeaderValidation {
  * Checks that every in-file entry points at its object's "n g obj" header, allowing white space before it.
  * In-use entries with offset 0 are freed and reported through `offsetZero`; the first other mismatch is returned.
  */
-export const validateHeaders = (source: ByteSource, index: ObjectIndex, validation: HeaderValidation): HeaderMismatch | undefined => {
+export const validateHeaders = (
+  source: ByteSource,
+  index: ObjectIndex,
+  validation: HeaderValidation,
+  maxTokenBytes: number = DEFAULT_MAX_TOKEN_BYTES,
+): HeaderMismatch | undefined => {
   const { offsetZero } = validation;
   for (const objectNumber of index.inUse()) {
     const entry = index.get(objectNumber);
@@ -217,7 +231,9 @@ export const validateHeaders = (source: ByteSource, index: ObjectIndex, validati
       continue;
     }
     const header =
-      entry.location > 0 && entry.location < source.length && headerMatches(source, entry.location, { objectNumber, generation: entry.generation });
+      entry.location > 0 &&
+      entry.location < source.length &&
+      headerMatches(source, entry.location, { objectNumber, generation: entry.generation }, maxTokenBytes);
     // An entry for a cross-reference stream's own number that points elsewhere described only that stream, which nothing locates through the index, so it is dropped.
     if (!header && validation.skip.has(objectNumber)) {
       index.free(objectNumber);

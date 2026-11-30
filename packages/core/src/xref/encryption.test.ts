@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 
 import { EncryptedDocumentError } from '../error/encryptedDocumentError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { refuseEncryption } from './encryption.ts';
@@ -15,7 +17,14 @@ const ignore = (): void => {
 
 const chainOf = (trailers: ReadonlyArray<string>, xref: 'classic' | 'stream' = 'classic'): SectionChain => {
   const pdf = buildPdf(trailers.map((trailer, index) => ({ xref, objects: [{ number: index + 1, body: '<<>>' }], trailer })));
-  const context = { warn: ignore, names: new Map(), maxNesting: 256, maxDecodedBytes: 1_048_576 };
+  const context = {
+    warn: ignore,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    names: new Map(),
+    maxNesting: 256,
+    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+    maxDecodedBytes: 1_048_576,
+  };
   return readSectionChain(new ByteSource(pdf.bytes), { startxref: pdf.sections.at(-1) ?? 0, shift: 0 }, context);
 };
 
@@ -43,7 +52,14 @@ describe('encryption detection', () => {
       return readSectionChain(
         source,
         { startxref: pdf.sections.at(-1) ?? 0, shift: 0 },
-        { warn: ignore, names: new Map(), maxNesting: 256, maxDecodedBytes: 1_048_576 },
+        {
+          warn: ignore,
+          maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          names: new Map(),
+          maxNesting: 256,
+          maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+          maxDecodedBytes: 1_048_576,
+        },
       );
     };
     const encrypted = pdf.text.replace('/Type/XRef/Size', '/Type/XRef/Encrypt 9 0 R/Size');

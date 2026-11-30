@@ -10,6 +10,8 @@ import { describe, expect, it } from 'vitest';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain, searchOrder } from '../xref/sectionChain.ts';
@@ -31,8 +33,10 @@ const contextOf = (warnings: Array<LoadWarning>, options: StoreOptions = {}) => 
   warn: (warning: LoadWarning): void => {
     warnings.push(warning);
   },
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
   names: new Map<string, Uint8Array>(),
   maxNesting: 256,
+  maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
   maxDecodedBytes: 1_048_576,
   maxObjectStreamMembers: 1000,
   generationMismatch: options.generationMismatch ?? 'error',
@@ -125,8 +129,10 @@ describe('object store', () => {
     const entries = [...pdf.offsets].map(([objectNumber, location]) => ({ objectNumber, type: 'file' as const, location, generation: 0 }));
     const context = {
       warn: ignore,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
       names: new Map(),
       maxNesting: 256,
+      maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
       maxDecodedBytes: 1_048_576,
       maxObjectStreamMembers: 1000,
       generationMismatch: 'error' as const,

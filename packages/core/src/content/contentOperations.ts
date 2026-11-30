@@ -1,9 +1,10 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LexContext, Token } from '../parse/lexer.ts';
+import type { ValueLimit } from '../parse/parseObject.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { Lexer } from '../parse/lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseObject } from '../parse/parseObject.ts';
 import { WindowEndError } from '../parse/windowEndError.ts';
 
@@ -11,6 +12,7 @@ import { inlineImageData } from './inlineImageData.ts';
 
 // An operator cannot consume an unbounded stack, even when the stream has few or no operators.
 export const MAX_CONTENT_OPERANDS = 16_384;
+const CONTENT_VALUE_LIMIT: ValueLimit = { max: MAX_CONTENT_OPERANDS, reason: 'object-values' };
 
 /** An operand: a parsed value, or a closing delimiter with nothing open, kept so that the operator it precedes can be seen to have bad operands. */
 export type ContentOperand = PdfDirectObject | { readonly kind: 'stray-delimiter'; readonly bytes: Uint8Array };
@@ -43,6 +45,7 @@ export interface SpannedContentOperation extends ContentOperation {
 }
 
 const quiet = (): LexContext => ({
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
   warn: (): void => {
     // Malformed operands are kept as values; the reader of the operations decides what they mean.
   },
@@ -147,7 +150,7 @@ class OperationReader {
   // Parsed once from all its pieces; still open after the last stream, it throws ParseError as it would in one stream.
   private parseOpen(open: OpenOperand, context: LexContext): ContentOperand {
     const lexer = new Lexer({ bytes: joined(open.pieces), base: open.offset, final: true }, 0, context);
-    return parseObject(lexer, this.maxNesting, MAX_CONTENT_OPERANDS);
+    return parseObject(lexer, this.maxNesting, CONTENT_VALUE_LIMIT);
   }
 
   // Continues an operand left open by the streams before, and returns where the operations after it start, or undefined when this stream ends inside it too.
@@ -203,7 +206,7 @@ class OperationReader {
           unfinished.seek(token.start);
           let operand: ContentOperand;
           try {
-            operand = parseObject(unfinished, this.maxNesting, MAX_CONTENT_OPERANDS);
+            operand = parseObject(unfinished, this.maxNesting, CONTENT_VALUE_LIMIT);
           } catch (error: unknown) {
             if (!(error instanceof WindowEndError)) {
               throw error;
@@ -217,7 +220,7 @@ class OperationReader {
           this.append(operand, stream, token.start);
           continue;
         }
-        this.append(parseObject(lexer, this.maxNesting, MAX_CONTENT_OPERANDS), stream, token.start);
+        this.append(parseObject(lexer, this.maxNesting, CONTENT_VALUE_LIMIT), stream, token.start);
         continue;
       }
       lexer.next();

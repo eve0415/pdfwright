@@ -4,8 +4,9 @@ import type { LoadWarning } from './loadWarning.ts';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { Lexer } from './lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
 import { WindowEndError } from './windowEndError.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
@@ -14,7 +15,52 @@ const ignore = (): void => {
   // Warnings are not under test here.
 };
 
-const lexer = (text: string, final = true): Lexer => new Lexer({ bytes: encode(text), base: 0, final }, 0, { warn: ignore, names: new Map() });
+const lexer = (text: string, final = true): Lexer =>
+  new Lexer({ bytes: encode(text), base: 0, final }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+
+const readShortToken = (text: string, final: boolean): Token =>
+  new Lexer({ bytes: encode(text), base: 0, final }, 0, { warn: ignore, names: new Map(), maxTokenBytes: 4 }).next();
+
+describe('token byte limit', () => {
+  it.each([
+    { syntax: 'name', source: '/#41', extra: 'B', token: { kind: 'name', bytes: Uint8Array.of(65), start: 0, end: 4 } },
+    { syntax: 'number', source: '+.25', extra: '0', token: { kind: 'real', value: 0.25, start: 0, end: 4 } },
+    { syntax: 'keyword', source: 'true', extra: 'x', token: { kind: 'keyword', keyword: 'true', start: 0, end: 4 } },
+  ])('counts the source bytes of a $syntax', ({ source, extra, token }) => {
+    expect(readShortToken(source, true)).toStrictEqual(token);
+    // In a partial window, the cap must win as soon as the extra byte is visible.
+    const overLimit = (): Token => readShortToken(source + extra, false);
+    expect(overLimit).toThrow(ResourceLimitError);
+    expect(overLimit).toThrow(expect.objectContaining({ reason: 'max-token-bytes' }));
+  });
+
+  it.each([
+    { prefix: '/', body: 'a', token: { kind: 'name', bytes: new Uint8Array(65_535).fill(97) } },
+    { prefix: '+', body: '0', token: { kind: 'integer', value: 0 } },
+    { prefix: '', body: 'a', token: { kind: 'keyword', keyword: 'other' } },
+  ])('enforces the default for a token starting with "$prefix" and accepts long strings', ({ prefix, body, token }) => {
+    const atLimit = prefix + body.repeat(65_536 - prefix.length);
+    expect(lexer(atLimit).next()).toStrictEqual({ ...token, start: 0, end: 65_536 });
+    const overLimit = (): Token => lexer(atLimit + body).next();
+    expect(overLimit).toThrow(ResourceLimitError);
+    expect(overLimit).toThrow(expect.objectContaining({ reason: 'max-token-bytes' }));
+    const length = 65_537;
+    expect(lexer(`(${'a'.repeat(length)})`).next()).toStrictEqual({
+      kind: 'string',
+      bytes: new Uint8Array(length).fill(97),
+      encoding: 'literal',
+      start: 0,
+      end: length + 2,
+    });
+    expect(lexer(`<${'61'.repeat(length)}>`).next()).toStrictEqual({
+      kind: 'string',
+      bytes: new Uint8Array(length).fill(97),
+      encoding: 'hex',
+      start: 0,
+      end: length * 2 + 2,
+    });
+  });
+});
 
 interface Lexed {
   tokens: Array<Token>;
@@ -27,6 +73,7 @@ const lex = (text: string): Lexed => {
     warn: warning => {
       warnings.push(warning);
     },
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
     names: new Map(),
   });
   const tokens: Array<Token> = [];
@@ -144,6 +191,7 @@ describe('pdf lexer', () => {
       warn: warning => {
         warnings.push(warning);
       },
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
       names: new Map(),
     });
     source.next();
@@ -252,6 +300,7 @@ describe('pdf lexer', () => {
       warn: warning => {
         warnings.push(warning);
       },
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
       names: new Map(),
     });
     expect([summary(source.peekSecond()), source.position]).toStrictEqual(['/B#zz', 0]);

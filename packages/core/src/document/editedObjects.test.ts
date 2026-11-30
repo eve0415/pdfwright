@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 
@@ -211,8 +213,10 @@ describe('object changes', () => {
   it('numbers the first new object 1 when the source lists no objects', () => {
     const context = {
       warn: (): void => undefined,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
       names: new Map<string, Uint8Array>(),
       maxNesting: 256,
+      maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
       maxDecodedBytes: 1024,
       maxObjectStreamMembers: 1000,
       generationMismatch: 'error',

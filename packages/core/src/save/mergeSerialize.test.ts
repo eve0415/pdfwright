@@ -13,7 +13,7 @@ import { mm } from '../length/length.ts';
 import { cloneDirect, cloneObject } from '../object/cloneObject.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
-import { Lexer } from '../parse/lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseAnnotated } from '../parse/parseObject.ts';
 import { buildPdf, latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
@@ -30,7 +30,10 @@ const ignore = (): void => {
 
 const parse = (text: string): Parsed => {
   const bytes = latin1Bytes(text);
-  return { node: parseAnnotated(new Lexer({ bytes, base: 0, final: true }, 0, { warn: ignore, names: new Map() }), 256), bytes };
+  return {
+    node: parseAnnotated(new Lexer({ bytes, base: 0, final: true }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }), 256),
+    bytes,
+  };
 };
 
 interface Merged {
@@ -115,7 +118,7 @@ describe('merge serializer', () => {
     if (store === undefined) {
       throw new Error('missing document internals');
     }
-    const bytes = latin1Text(changedObjectBytes(3, value, { store, maxNesting: 256, fractionDigits: 2 }));
+    const bytes = latin1Text(changedObjectBytes(3, value, { store, fractionDigits: 2 }));
     expect([bytes, latin1Text(document.save({ mode: 'full', fractionDigits: 2 }).toBytes()).includes(`\n3 0 obj\n${bytes}\nendobj\n`)]).toStrictEqual([
       '[0.12 /X]',
       true,
@@ -295,7 +298,7 @@ describe('properties', () => {
         if (store === undefined) {
           throw new Error('missing document internals');
         }
-        const bytes = latin1Text(changedObjectBytes(3, value, { store, maxNesting: 256, fractionDigits: 5 }));
+        const bytes = latin1Text(changedObjectBytes(3, value, { store, fractionDigits: 5 }));
         const output = latin1Text(document.save({ mode }).toBytes());
         // The source ends in an end-of-line, which is the one before the appended object.
         const written = mode === 'incremental' ? output.slice(source.bytes.length - 1) : output;

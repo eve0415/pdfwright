@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 
 import { ByteSource } from './byteSource.ts';
-import { Lexer } from './lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
 import { parseObject } from './parseObject.ts';
 import { WindowEndError } from './windowEndError.ts';
 
@@ -25,7 +25,9 @@ const parsed = (source: ByteSource, offset: number, warnings: Array<LoadWarning>
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  return source.parseAt(offset, { warn, names: new Map() }, (window, local, context) => parseObject(new Lexer(window, local, context), 256));
+  return source.parseAt(offset, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+    parseObject(new Lexer(window, local, context), 256),
+  );
 };
 
 const ignore = (): void => {
@@ -127,7 +129,7 @@ describe('segmented byte source', () => {
     let calls = 0;
     const source = new ByteSource(chunked(bytes, 10));
     const run = (): void => {
-      source.parseAt(0, { warn: ignore, names: new Map() }, () => {
+      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, () => {
         calls++;
         throw new ParseError('refused', 0);
       });
@@ -140,7 +142,7 @@ describe('segmented byte source', () => {
     let calls = 0;
     const source = new ByteSource(chunked(bytes, 10));
     const run = (): void => {
-      source.parseAt(0, { warn: ignore, names: new Map() }, () => {
+      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, () => {
         calls++;
         // A cap keeps a parseAt that retries forever from hanging the run.
         throw calls > 5 ? new Error('retried past the end of the source') : new WindowEndError();

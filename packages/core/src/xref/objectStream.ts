@@ -8,7 +8,7 @@ import { decodeStream } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 import { Lexer } from '../parse/lexer.ts';
-import { parseObject } from '../parse/parseObject.ts';
+import { fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 export interface ObjectStreamMember {
   readonly objectNumber: number;
@@ -148,12 +148,12 @@ export const parseMember = (stream: DecodedObjectStream, request: { objectNumber
     );
   }
   const lexer = new Lexer({ bytes: stream.data.subarray(0, member.end), base: 0, final: true }, member.start, {
-    names: context.names,
+    ...context,
     warn: warning => {
       context.warn({ ...warning, objectNumber: request.objectNumber });
     },
   });
-  const value = parseObject(lexer, context.maxNesting);
+  const value = parseObject(lexer, context.maxNesting, fileValueLimit(context));
   if (lexer.peek().kind !== 'eof') {
     throw new ParseError(`object ${String(request.objectNumber)} in object stream ${String(stream.objectNumber)} has bytes after its value`, lexer.position);
   }

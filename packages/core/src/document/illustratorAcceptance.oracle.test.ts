@@ -43,7 +43,7 @@ const pieceBytes = (document: ReturnType<typeof loadDocument>): Uint8Array => {
   if (page === undefined) {
     throw new Error('missing page');
   }
-  const original = originalValue(parts.objects.store, page.reference.objectNumber, parts.maxNesting);
+  const original = originalValue(parts.objects.store, page.reference.objectNumber);
   const node = original?.node.entries?.find(entry => text(entry.key) === 'PieceInfo')?.node;
   if (original === undefined || node === undefined) {
     throw new Error('missing direct PieceInfo source bytes');
@@ -120,8 +120,8 @@ const assertPieceBytes = (before: ReturnType<typeof loadDocument>, after: Return
     throw new Error('missing document internals');
   }
   for (const number of refs) {
-    const original = originalValue(left.objects.store, number, left.maxNesting)?.bytes;
-    const saved = originalValue(right.objects.store, number, right.maxNesting)?.bytes;
+    const original = originalValue(left.objects.store, number)?.bytes;
+    const saved = originalValue(right.objects.store, number)?.bytes;
     if (original === undefined || saved === undefined) {
       throw new Error('missing source object');
     }

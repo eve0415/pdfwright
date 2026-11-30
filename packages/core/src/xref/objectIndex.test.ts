@@ -111,6 +111,20 @@ describe('object index', () => {
     expect(mismatchOf(pdf.text, [entry(2, 'file', [offset + 1, 0]), entry(1, 'file', [first + 1, 0])])).toStrictEqual({ objectNumber: 1, offset: first + 1 });
   });
 
+  it('reads a token longer than maxTokenBytes at an entry offset as a mismatch', () => {
+    const source = new ByteSource(latin1Bytes('%\n1234 0 obj null endobj\n12345 0 obj null endobj\n'));
+    const validation = {
+      skip: new Map<number, number>(),
+      offsetZero: (): void => {
+        throw new Error('no entry has offset 0');
+      },
+    };
+    const mismatch = (objectNumber: number, offset: number): ReturnType<typeof validateHeaders> =>
+      validateHeaders(source, ObjectIndex.fromEntries([entry(objectNumber, 'file', [offset, 0])]), validation, 4);
+    expect(mismatch(1234, 2)).toBeUndefined();
+    expect(mismatch(12_345, 25)).toStrictEqual({ objectNumber: 12_345, offset: 25 });
+  });
+
   it('checks neither compressed entries nor in-file entries at or past the end of the file as headers', () => {
     const pdf = buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '<<>>' }] }]);
     expect(mismatchOf(pdf.text, [entry(1, 'compressed', [3, 0])])).toBeUndefined();

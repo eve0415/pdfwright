@@ -57,7 +57,7 @@ const readSection = (source: ByteSource, offset: number, context: XrefContext): 
  * ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed from the file"; searchOrder gives the order in which sections are consulted.
  */
 export const readSectionChain = (source: ByteSource, start: ChainStart, context: XrefContext): SectionChain => {
-  const first = sectionStartNear(source, start.startxref + start.shift);
+  const first = sectionStartNear(source, start.startxref + start.shift, context);
   if (first === undefined) {
     throw new ParseError('startxref does not point at a cross-reference section', start.startxref + start.shift);
   }
@@ -72,7 +72,7 @@ export const readSectionChain = (source: ByteSource, start: ChainStart, context:
   const visited = new Set<number>();
   let mixed = false;
   for (let offset: number | undefined = first.offset; offset !== undefined;) {
-    const located = sectionStartNear(source, offset);
+    const located = sectionStartNear(source, offset, context);
     if (located?.corrected !== false) {
       throw new ParseError('a Prev entry does not point at a cross-reference section', offset);
     }

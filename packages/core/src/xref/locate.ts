@@ -1,12 +1,13 @@
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexContext } from '../parse/lexer.ts';
+import type { FileParseLimits } from '../parse/parseObject.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
-import { Lexer } from '../parse/lexer.ts';
-import { parseObject } from '../parse/parseObject.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 export interface HeaderLocation {
   readonly offset: number;
@@ -35,7 +36,8 @@ const TRAILER_SEARCH = 4096;
 const CORRECTION = 64;
 
 // A context per use, so that interned names do not outlive it.
-const quiet = (): LexContext => ({
+const quiet = (maxTokenBytes: number): LexContext => ({
+  maxTokenBytes,
   warn: (): void => {
     // Probing for structure reports nothing; the parse that follows reports what it finds.
   },
@@ -95,21 +97,29 @@ export const locateHeader = (source: ByteSource): HeaderLocation | undefined => 
   return { offset: position, version };
 };
 
-const readStartxref = (source: ByteSource, keyword: number): StartxrefLocation | undefined =>
-  source.parseAt(keyword, quiet(), (window, local, context) => {
-    const lexer = new Lexer(window, local, context);
-    lexer.next();
-    const offset = lexer.next();
-    return offset.kind === 'integer' && offset.value >= 0 ? { keyword, offset: offset.value } : undefined;
-  });
+const readStartxref = (source: ByteSource, keyword: number, maxTokenBytes: number): StartxrefLocation | undefined => {
+  try {
+    return source.parseAt(keyword, quiet(maxTokenBytes), (window, local, context) => {
+      const lexer = new Lexer(window, local, context);
+      lexer.next();
+      const offset = lexer.next();
+      return offset.kind === 'integer' && offset.value >= 0 ? { keyword, offset: offset.value } : undefined;
+    });
+  } catch (error: unknown) {
+    if (isTokenLimit(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+};
 
 // ISO 32000-1:2008, 7.5.5: "Conforming readers should read a PDF file from its end." The last startxref counts, since linearized and updated files contain earlier ones, and bytes after %%EOF are tolerated.
-export const locateStartxref = (source: ByteSource): StartxrefLocation | undefined => {
+export const locateStartxref = (source: ByteSource, maxTokenBytes: number = DEFAULT_MAX_TOKEN_BYTES): StartxrefLocation | undefined => {
   const tail = source.copy(source.length - TRAILER_SEARCH, source.length);
   const position = lastIndexOf(tail.bytes, STARTXREF);
   // Past the last 4,096 bytes, the rest of the source is searched from its end, across every segment.
   const keyword = position < 0 ? source.lastIndexOf(STARTXREF) : tail.base + position;
-  return keyword < 0 ? undefined : readStartxref(source, keyword);
+  return keyword < 0 ? undefined : readStartxref(source, keyword, maxTokenBytes);
 };
 
 /** End of the %%EOF marker belonging to the located startxref, if present. */
@@ -119,30 +129,43 @@ export const locatedEofEnd = (source: ByteSource, keyword: number): number | und
   return position < 0 ? undefined : base + position + EOF.length;
 };
 
+type ProbeLimits = Pick<FileParseLimits, 'maxObjectValues' | 'maxTokenBytes'>;
+
+const DEFAULT_PROBE_LIMITS: ProbeLimits = { maxObjectValues: DEFAULT_MAX_OBJECT_VALUES, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES };
+
 const TYPE = pdfName('Type').bytes;
 
 // ISO 32000-1:2008, 7.5.8.2, Table 17, Type: "shall be XRef for a cross-reference stream".
-const isXrefStreamDictionary = (lexer: Lexer): boolean => {
-  const value = parseObject(lexer, 64);
+const isXrefStreamDictionary = (lexer: Lexer, limits: ProbeLimits): boolean => {
+  const value = parseObject(lexer, 64, fileValueLimit(limits));
   const type = value.kind === 'dictionary' ? value.entries.get(TYPE) : undefined;
   return type?.kind === 'name' && type.bytes.length === XREF_NAME.length && matchesAt(type.bytes, 0, XREF_NAME);
 };
 
-const startsStreamSection = (source: ByteSource, offset: number): boolean => {
+// ISO 32000-1:2008, 7.3.10: an indirect object begins with its object number, its generation number and the keyword obj.
+const objectHeaderAt = (lexer: Lexer, local: number): boolean => {
   try {
-    return source.parseAt(offset, quiet(), (window, local, context) => {
+    const number = lexer.next();
+    const generation = lexer.next();
+    const keyword = lexer.next();
+    return number.start === local && number.kind === 'integer' && generation.kind === 'integer' && keyword.kind === 'keyword' && keyword.keyword === 'obj';
+  } catch (error: unknown) {
+    if (isTokenLimit(error)) {
+      return false;
+    }
+    throw error;
+  }
+};
+
+const startsStreamSection = (source: ByteSource, offset: number, limits: ProbeLimits): boolean => {
+  try {
+    return source.parseAt(offset, quiet(limits.maxTokenBytes), (window, local, context) => {
       const lexer = new Lexer(window, local, context);
-      const number = lexer.next();
-      const generation = lexer.next();
-      const keyword = lexer.next();
-      if (number.start !== local || number.kind !== 'integer' || generation.kind !== 'integer' || keyword.kind !== 'keyword' || keyword.keyword !== 'obj') {
-        return false;
-      }
-      return isXrefStreamDictionary(lexer);
+      return objectHeaderAt(lexer, local) && isXrefStreamDictionary(lexer, limits);
     });
   } catch (error: unknown) {
-    // Incomplete windows are retried by parseAt; malformed or truncated objects are not section starts.
-    if (error instanceof ParseError || error instanceof ResourceLimitError) {
+    // Reaching the probe's own nesting threshold rules out the candidate. Once an object header matches, the caller's token and value limits apply to its dictionary.
+    if (error instanceof ParseError || (error instanceof ResourceLimitError && error.reason === 'max-nesting')) {
       return false;
     }
     throw error;
@@ -150,28 +173,28 @@ const startsStreamSection = (source: ByteSource, offset: number): boolean => {
 };
 
 // A section starts with the keyword xref or with the header "n g obj" of a cross-reference stream.
-const startsSection = (source: ByteSource, offset: number): boolean => {
+const startsSection = (source: ByteSource, offset: number, limits: ProbeLimits): boolean => {
   if (offset < 0 || offset >= source.length || isRegular(source.byteAt(offset - 1) ?? 0)) {
     return false;
   }
   if (XREF.every((byte, index) => source.byteAt(offset + index) === byte)) {
     return !isRegular(source.byteAt(offset + 4) ?? 0);
   }
-  return startsStreamSection(source, offset);
+  return startsStreamSection(source, offset, limits);
 };
 
 /** Finds the cross-reference section at `offset`, after white space, or else the nearest one within 64 bytes. */
-export const sectionStartNear = (source: ByteSource, offset: number): SectionStart | undefined => {
+export const sectionStartNear = (source: ByteSource, offset: number, limits: ProbeLimits = DEFAULT_PROBE_LIMITS): SectionStart | undefined => {
   let start = offset;
   while (start < source.length && isWhitespace(source.byteAt(start) ?? 1)) {
     start++;
   }
-  if (startsSection(source, start)) {
+  if (startsSection(source, start, limits)) {
     return { offset: start, corrected: false };
   }
   for (let distance = 1; distance <= CORRECTION; distance++) {
     for (const candidate of [offset - distance, offset + distance]) {
-      if (startsSection(source, candidate)) {
+      if (startsSection(source, candidate, limits)) {
         return { offset: candidate, corrected: true };
       }
     }

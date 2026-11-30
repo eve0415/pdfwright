@@ -9,6 +9,8 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { writeTable } from '../save/xrefWriter.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
@@ -39,8 +41,10 @@ const read = (text: string, { offset = 0, chunk = 0, maxNesting = 256 }: ReadOpt
     warn: () => {
       // Classic sections report entry lengths through the result, not through warnings.
     },
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
     names: new Map(),
     maxNesting,
+    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
   });
 
 // The offset a ParseError reports, or a description of the other outcome, so that one equality checks both the class and the offset.

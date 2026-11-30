@@ -1,7 +1,6 @@
 import type { ObjectChange, TrailerChange } from '../document/editedObjects.ts';
 import type { ObjectStore } from '../document/objectStore.ts';
 import type { DocumentStructure, SaveBase } from '../document/readStructure.ts';
-import type { LexContext } from '../parse/lexer.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { OriginalValue } from './originalValue.ts';
 import type { MeasuredStream } from './producedStream.ts';
@@ -12,15 +11,13 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { Lexer } from '../parse/lexer.ts';
-import { parseAnnotated } from '../parse/parseObject.ts';
 import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
 import { FREE } from '../xref/objectIndex.ts';
 import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { PdfEmitter, emittedChunks } from './emitter.ts';
 import { mergeSerialize } from './mergeSerialize.ts';
-import { originalValue } from './originalValue.ts';
+import { annotateOriginal, originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
 import { fieldWidths, idArray, indexRuns, streamData, writeTable } from './xrefWriter.ts';
@@ -36,7 +33,6 @@ export interface SaveInput {
   readonly structure: DocumentStructure;
   readonly base: SaveBase | undefined;
   readonly fractionDigits: number;
-  readonly maxNesting: number;
   /** Most entries a classic table covering every object number may hold for numbers without an object. */
   readonly maxTableGapEntries: number;
   /** Most entries a cross-reference stream covering every object number may hold for numbers without an object. */
@@ -45,13 +41,6 @@ export interface SaveInput {
   /** Warnings found before serialization, such as a raised version. */
   readonly warnings: ReadonlyArray<SaveWarning>;
 }
-
-const quiet = (): LexContext => ({
-  warn: (): void => {
-    // The trailer was parsed, with warnings, when the document was loaded.
-  },
-  names: new Map<string, Uint8Array>(),
-});
 
 // ISO 32000-1:2008, 7.5.4: a deleted object's entry is added to the linked list of free entries, and "The entry's generation number shall be incremented by 1"; at 65,535 "it shall never be reused".
 const freeEntries = (store: ObjectStore, freed: ReadonlyArray<{ objectNumber: number; generation: number }>): Array<Entry> => {
@@ -77,7 +66,7 @@ const baseTrailerNode = (input: SaveInput): OriginalValue | undefined => {
     return undefined;
   }
   const { bytes } = input.store.source.copy(input.base.trailerStart, input.base.trailerEnd);
-  return { node: parseAnnotated(new Lexer({ bytes, base: 0, final: true }, 0, quiet()), input.maxNesting), bytes };
+  return annotateOriginal(bytes, input.store.parseLimits);
 };
 
 const identifiers = (trailer: PdfDictionaryEntries): readonly [Uint8Array, Uint8Array] | undefined => {
@@ -110,7 +99,7 @@ const writeObjects = (emitter: PdfEmitter, input: SaveInput, warn: (warning: Sav
     written.entries.push({ objectNumber, type: 1, field: emitter.offset - shift, generation: change.generation });
     const { writer } = emitter;
     writer.writeAscii(`${String(objectNumber)} ${String(change.generation)} obj\n`);
-    const original = originalValue(input.store, objectNumber, input.maxNesting);
+    const original = originalValue(input.store, objectNumber);
     const context = { original: original?.node, bytes: original?.bytes ?? new Uint8Array(), fractionDigits: input.fractionDigits, warn };
     const produced = input.produced.get(objectNumber);
     if (produced === undefined) {
