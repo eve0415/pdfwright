@@ -2,7 +2,7 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
-import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from '../parse/lexer.ts';
 
 import { MAX_GENERATION } from './xrefSection.ts';
 
@@ -184,21 +184,29 @@ const quiet = (maxTokenBytes: number): LexContext => ({
   names: new Map(),
 });
 
-const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }, maxTokenBytes: number): boolean =>
-  source.parseAt(offset, quiet(maxTokenBytes), (window, local, context) => {
-    const lexer = new Lexer(window, local, context);
-    const number = lexer.next();
-    const generation = lexer.next();
-    const keyword = lexer.next();
-    return (
-      number.kind === 'integer' &&
-      number.value === expected.objectNumber &&
-      generation.kind === 'integer' &&
-      generation.value === expected.generation &&
-      keyword.kind === 'keyword' &&
-      keyword.keyword === 'obj'
-    );
-  });
+const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }, maxTokenBytes: number): boolean => {
+  try {
+    return source.parseAt(offset, quiet(maxTokenBytes), (window, local, context) => {
+      const lexer = new Lexer(window, local, context);
+      const number = lexer.next();
+      const generation = lexer.next();
+      const keyword = lexer.next();
+      return (
+        number.kind === 'integer' &&
+        number.value === expected.objectNumber &&
+        generation.kind === 'integer' &&
+        generation.value === expected.generation &&
+        keyword.kind === 'keyword' &&
+        keyword.keyword === 'obj'
+      );
+    });
+  } catch (error: unknown) {
+    if (isTokenLimit(error)) {
+      return false;
+    }
+    throw error;
+  }
+};
 
 export interface HeaderValidation {
   /** Offsets of the cross-reference streams by object number: an entry that points at its own stream is not checked, since nothing locates a cross-reference stream through the index. */

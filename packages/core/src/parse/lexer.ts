@@ -36,6 +36,9 @@ export interface LexWindow {
 /** Default source bytes per name, number or keyword token. */
 export const DEFAULT_MAX_TOKEN_BYTES: number = 65_536;
 
+/** Whether an error is a token longer than maxTokenBytes, which a probe for an object header or a startxref offset reads as no match. */
+export const isTokenLimit = (error: unknown): boolean => error instanceof ResourceLimitError && error.reason === 'max-token-bytes';
+
 export interface LexContext {
   readonly maxTokenBytes: number;
   readonly warn: (warning: LoadWarning) => void;

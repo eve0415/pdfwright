@@ -28,6 +28,14 @@ it.each([
   expect(probe).toThrow(expect.objectContaining({ reason }));
 });
 
+it('reads a token longer than maxTokenBytes where a startxref offset or an object header should be as no match', () => {
+  expect(locateStartxref(source('startxref\n123456789\n%%EOF'), 9)).toStrictEqual({ keyword: 0, offset: 123_456_789 });
+  expect(locateStartxref(source('startxref\n1234567890\n%%EOF'), 9)).toBeUndefined();
+  const limits = { maxObjectValues: 100, maxTokenBytes: 9 };
+  expect(sectionStartNear(source('123456789 0 obj <</Type/XRef>>'), 0, limits)).toStrictEqual({ offset: 0, corrected: false });
+  expect(sectionStartNear(source('1234567890 0 obj <</Type/XRef>>\nxref\n'), 0, limits)).toStrictEqual({ offset: 32, corrected: true });
+});
+
 describe('header and startxref location', () => {
   it('finds the header and its version, also after leading junk', () => {
     expect(locateHeader(source('%PDF-1.7\n%âã\n'))).toStrictEqual({ offset: 0, version: '1.7' });

@@ -6,7 +6,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
-import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 export interface HeaderLocation {
@@ -97,13 +97,21 @@ export const locateHeader = (source: ByteSource): HeaderLocation | undefined => 
   return { offset: position, version };
 };
 
-const readStartxref = (source: ByteSource, keyword: number, maxTokenBytes: number): StartxrefLocation | undefined =>
-  source.parseAt(keyword, quiet(maxTokenBytes), (window, local, context) => {
-    const lexer = new Lexer(window, local, context);
-    lexer.next();
-    const offset = lexer.next();
-    return offset.kind === 'integer' && offset.value >= 0 ? { keyword, offset: offset.value } : undefined;
-  });
+const readStartxref = (source: ByteSource, keyword: number, maxTokenBytes: number): StartxrefLocation | undefined => {
+  try {
+    return source.parseAt(keyword, quiet(maxTokenBytes), (window, local, context) => {
+      const lexer = new Lexer(window, local, context);
+      lexer.next();
+      const offset = lexer.next();
+      return offset.kind === 'integer' && offset.value >= 0 ? { keyword, offset: offset.value } : undefined;
+    });
+  } catch (error: unknown) {
+    if (isTokenLimit(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+};
 
 // ISO 32000-1:2008, 7.5.5: "Conforming readers should read a PDF file from its end." The last startxref counts, since linearized and updated files contain earlier ones, and bytes after %%EOF are tolerated.
 export const locateStartxref = (source: ByteSource, maxTokenBytes: number = DEFAULT_MAX_TOKEN_BYTES): StartxrefLocation | undefined => {
@@ -134,20 +142,29 @@ const isXrefStreamDictionary = (lexer: Lexer, limits: ProbeLimits): boolean => {
   return type?.kind === 'name' && type.bytes.length === XREF_NAME.length && matchesAt(type.bytes, 0, XREF_NAME);
 };
 
+// ISO 32000-1:2008, 7.3.10: an indirect object begins with its object number, its generation number and the keyword obj.
+const objectHeaderAt = (lexer: Lexer, local: number): boolean => {
+  try {
+    const number = lexer.next();
+    const generation = lexer.next();
+    const keyword = lexer.next();
+    return number.start === local && number.kind === 'integer' && generation.kind === 'integer' && keyword.kind === 'keyword' && keyword.keyword === 'obj';
+  } catch (error: unknown) {
+    if (isTokenLimit(error)) {
+      return false;
+    }
+    throw error;
+  }
+};
+
 const startsStreamSection = (source: ByteSource, offset: number, limits: ProbeLimits): boolean => {
   try {
     return source.parseAt(offset, quiet(limits.maxTokenBytes), (window, local, context) => {
       const lexer = new Lexer(window, local, context);
-      const number = lexer.next();
-      const generation = lexer.next();
-      const keyword = lexer.next();
-      if (number.start !== local || number.kind !== 'integer' || generation.kind !== 'integer' || keyword.kind !== 'keyword' || keyword.keyword !== 'obj') {
-        return false;
-      }
-      return isXrefStreamDictionary(lexer, limits);
+      return objectHeaderAt(lexer, local) && isXrefStreamDictionary(lexer, limits);
     });
   } catch (error: unknown) {
-    // Reaching the probe's own nesting threshold rules out the candidate. The caller's byte and value limits still apply during probing.
+    // Reaching the probe's own nesting threshold rules out the candidate. Once an object header matches, the caller's token and value limits apply to its dictionary.
     if (error instanceof ParseError || (error instanceof ResourceLimitError && error.reason === 'max-nesting')) {
       return false;
     }

@@ -117,12 +117,26 @@ describe('file object limits', () => {
     expect(resourceLimit(() => document.save())).toMatchObject({ reason });
   });
 
-  it('limits tokens in startxref and classic table entries', () => {
-    expect(resourceLimit(() => loadDocument(latin1Bytes(base.text.replace(/startxref\n\d+/u, 'startxref\n00000000001')), { maxTokenBytes: 10 }))).toMatchObject(
-      { reason: 'max-token-bytes' },
-    );
+  it('limits tokens in classic table entries and reads an over-long startxref offset as damage', () => {
+    const startxref = loadDocument(latin1Bytes(base.text.replace(/startxref\n\d+/u, 'startxref\n00000000001')), { maxTokenBytes: 10 });
+    expect([startxref.structure.status, startxref.warnings.at(-1)?.code]).toStrictEqual(['reconstructed', 'xref-reconstructed']);
     const table = base.text.replace('0000000000 65535 f', '00000000000 65535 f');
     expect(resourceLimit(() => loadDocument(latin1Bytes(table), { maxTokenBytes: 10 }))).toMatchObject({ reason: 'max-token-bytes' });
+  });
+
+  it.each([
+    { place: 'cross-reference entry', status: 'reconstructed', warning: 'xref-reconstructed' },
+    { place: 'startxref', status: 'tolerated', warning: 'startxref-corrected' },
+  ] as const)('reads a $place offset that lands on a token longer than maxTokenBytes as damage', ({ place, status, warning }) => {
+    const run = 'a'.repeat(11);
+    const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages, limitedObject(streamBody('', run))], trailer: root }]);
+    const at = String(pdf.text.indexOf(run)).padStart(10, '0');
+    const pagesEntry = `${String(pdf.offsets.get(2)).padStart(10, '0')} 00000 n`;
+    const damaged =
+      place === 'startxref' ? pdf.text.replace(`startxref\n${String(pdf.sections[0])}`, `startxref\n${at}`) : pdf.text.replace(pagesEntry, `${at} 00000 n`);
+    expect(damaged).not.toBe(pdf.text);
+    const document = loadDocument(latin1Bytes(damaged), { maxTokenBytes: 10 });
+    expect([document.structure.status, document.warnings.at(-1)?.code, document.pageCount]).toStrictEqual([status, warning, 0]);
   });
 
   it('refuses an object stream above the default member limit before reading its header', () => {
