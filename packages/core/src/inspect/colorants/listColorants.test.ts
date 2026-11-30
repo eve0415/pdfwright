@@ -363,6 +363,26 @@ describe('colorant names and kinds', () => {
     ]);
   });
 
+  it('returns names a caller can change without changing the document', () => {
+    const deviceN = `[/DeviceN[/Comp]/DeviceCMYK ${TINT}<</Subtype/NChannel/Colorants<</Comp ${separation('Comp')}/Extra ${separation('Extra')}>>>>]`;
+    const info = `/SeparationInfo<</Pages[3 0 R]/DeviceColorant(Device)/ColorSpace ${separation('Space')}>>`;
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            content: '/CS1 cs 1 scn 0 0 1 1 re f /D cs 1 scn 0 0 1 1 re f',
+            resources: `/ColorSpace<</CS1 ${separation('Gold')}/CS2 ${separation('Silver')}/D ${deviceN}>>`,
+            entries: info,
+          },
+        ],
+      }),
+    );
+    for (const use of listColorants(document)[0]?.colorants ?? []) {
+      use.name.fill(0x58);
+    }
+    expect(listColorants(document)[0]?.colorants.map(use => latin1Text(use.name))).toStrictEqual(['Comp', 'Device', 'Extra', 'Gold', 'Silver', 'Space']);
+  });
+
   it('lists each distinct definition of a colorant', () => {
     const resources = `/ColorSpace<</A ${separation('Gold')}/B ${separation('Gold', '/DeviceRGB')}/C ${separation('Gold')}>>`;
     const [page] = pagesOf([{ content: '/A cs /B cs /C cs', resources }]);
