@@ -139,6 +139,10 @@ const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard
   }
   // RFC 8878, 3.1.1.1.1: bit 5 of the Frame_Header_Descriptor is the Single_Segment_flag, and a single-segment frame has no Window_Descriptor.
   const singleSegment = Math.floor(frameHeaderDescriptor / 32) % 2 === 1;
+  // RFC 8878, 3.1.1.1.2: without the Single_Segment_flag, a Window_Descriptor byte follows the Frame_Header_Descriptor.
+  if (!singleSegment && windowDescriptor === undefined) {
+    throw new ParseError('Zstandard frame header is truncated', wrapperOffset + WRAPPER_LENGTH + frame.length);
+  }
   const native: unknown = zstandard(frame);
   if (!isUint8Array(native)) {
     throw new InvalidArgumentError('zstandard must return a Uint8Array');
@@ -174,7 +178,15 @@ const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardD
   if (decoder.decode(joined.subarray(offset, offset + WRAPPER_LENGTH)) === ZSTANDARD_WRAPPER) {
     return decompressZstandard(data, offset, zstandard, maxNativeBytes);
   }
-  return { native: inflateZlib(data, { maxOutputBytes: maxNativeBytes }).data, compression: { kind: 'zlib' } };
+  try {
+    return { native: inflateZlib(data, { maxOutputBytes: maxNativeBytes }).data, compression: { kind: 'zlib' } };
+  } catch (error: unknown) {
+    // inflateZlib reports offsets in the zlib data, which starts after the wrapper.
+    if (error instanceof ParseError) {
+      throw new ParseError(error.message, offset + WRAPPER_LENGTH + error.offset, error.reason);
+    }
+    throw error;
+  }
 };
 
 /** Resolves the first page's Illustrator page-piece data, joins its private-data blocks and decompresses the native payload they wrap, refusing a payload larger than `maxNativeBytes`. */

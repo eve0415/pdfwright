@@ -436,6 +436,24 @@ describe('private-data key spellings and layouts', () => {
     expect(() => readIllustratorContainer(pdf, decompress)).toThrow(/one stream object/u);
   });
 
+  // The payload after each wrapper is cut short, so the error offset is the end of the joined blocks whichever block the wrapper starts.
+  it.each([
+    { name: 'a zlib header of one byte', payload: zlibWrapped(native).subarray(0, 21), end: 21 },
+    // RFC 8878, 3.1.1.1.2: descriptor 0x40 leaves the Single_Segment_flag clear, so a Window_Descriptor byte must follow it.
+    { name: 'a Zstandard frame header without its Window_Descriptor', payload: zstandardWrapped(Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd, 0x40)), end: 25 },
+  ])('reports $name at its offset in the joined blocks before decoding', ({ payload, end }) => {
+    for (const [blocks, base] of [
+      [[payload], 0],
+      [[header, payload], header.length],
+    ] as const) {
+      const { calls, zstandard } = recording();
+      const pdf = illustratorShapedPdf({ streams: privateDataBlocks('AIPrivateData', blocks) });
+      expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
+      expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(expect.objectContaining({ offset: base + end }));
+      expect(calls).toHaveLength(0);
+    }
+  });
+
   it('refuses a repeated AIPrivateData key before decoding', () => {
     const { calls, zstandard } = recording();
     const pdf = illustratorShapedPdf({
