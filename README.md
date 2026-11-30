@@ -191,24 +191,25 @@ export const addVarnishPlate = (input: Uint8Array): VarnishEdit => {
 Damaged content never makes them throw: what cannot be read becomes a warning or a problem, and the page results of `listColorants` and `extractText` say `complete: false`.
 They throw `InvalidArgumentError` for a page index that is not a page or a mode, limit or page list outside its type, as `orderGlyphs` does for a layout it does not know, and `ResourceLimitError` past their limits.
 The inspection functions bound content interpretation as follows. A form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance counts each time it is drawn.
+`extractText`, `listFonts` and `listColorants` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page.
 
-| Limit                                               |      Value | Configurable by | Error                |
-| --------------------------------------------------- | ---------: | --------------- | -------------------- |
-| Content operations per page                         | 10,000,000 | Fixed           | `ResourceLimitError` |
-| Decoded content lexed per page                      |    256 MiB | Fixed           | `ResourceLimitError` |
-| Nested content streams                              |         64 | Fixed           | `ResourceLimitError` |
-| Graphics-state saves (`q`) within one stream        |         64 | Fixed           | `ResourceLimitError` |
-| Marked-content sequences across nested streams      |         64 | Fixed           | `ResourceLimitError` |
-| Pending content operands                            |     16,384 | Fixed           | `ResourceLimitError` |
-| Direct values in one operand, including the operand |     16,384 | Fixed           | `ResourceLimitError` |
-| CMap definitions and array destinations             |     65,536 | Fixed           | `ResourceLimitError` |
-| Definitions across a resolved `usecmap` chain       |     65,536 | Fixed           | `ResourceLimitError` |
-| CMap codespace checks per page                      | 10,000,000 | Fixed           | `ResourceLimitError` |
-| Glyphs extracted per page                           |  1,000,000 | `maxGlyphs`     | `ResourceLimitError` |
-| `matchText` comparisons and search steps            |  2,000,000 | Fixed           | `ResourceLimitError` |
-| Opaque-rectangle comparisons per page               |  4,000,000 | Fixed           | `ResourceLimitError` |
-| TrueType format 14 variation entries                |     16,384 | Fixed           | `ResourceLimitError` |
-| `listColorants` Colorants entries read per page     |     65,536 | Fixed           | `ResourceLimitError` |
+| Limit                                               |      Value | Configurable by   | Error                |
+| --------------------------------------------------- | ---------: | ----------------- | -------------------- |
+| Content operations per page                         | 10,000,000 | `maxOperations`   | `ResourceLimitError` |
+| Decoded content lexed per page                      |    256 MiB | `maxContentBytes` | `ResourceLimitError` |
+| Nested content streams                              |         64 | Fixed             | `ResourceLimitError` |
+| Graphics-state saves (`q`) within one stream        |         64 | Fixed             | `ResourceLimitError` |
+| Marked-content sequences across nested streams      |         64 | Fixed             | `ResourceLimitError` |
+| Pending content operands                            |     16,384 | Fixed             | `ResourceLimitError` |
+| Direct values in one operand, including the operand |     16,384 | Fixed             | `ResourceLimitError` |
+| CMap definitions and array destinations             |     65,536 | Fixed             | `ResourceLimitError` |
+| Definitions across a resolved `usecmap` chain       |     65,536 | Fixed             | `ResourceLimitError` |
+| CMap codespace checks per page                      | 10,000,000 | Fixed             | `ResourceLimitError` |
+| Glyphs extracted per page                           |  1,000,000 | `maxGlyphs`       | `ResourceLimitError` |
+| `matchText` comparisons and search steps            |  2,000,000 | Fixed             | `ResourceLimitError` |
+| Opaque-rectangle comparisons per page               |  4,000,000 | Fixed             | `ResourceLimitError` |
+| TrueType format 14 variation entries                |     16,384 | Fixed             | `ResourceLimitError` |
+| `listColorants` Colorants entries read per page     |     65,536 | Fixed             | `ResourceLimitError` |
 
 Identical codespace ranges and opaque fills under the same clip are indexed once. Inherited codespace ranges are shared between CMaps instead of copied into each child.
 
