@@ -456,4 +456,11 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(error).toMatchObject({ offset: offsetOf(fiveWide, 'XI\n') });
   });
 
+  it('refuses native data with two artboards', () => {
+    const second = edited(savedBytes, '/String (ArtboardUUID) ,\r', '/String (ArtboardUUID) ,\r%_(second) /String (ArtboardUUID) ,\r');
+    const error = thrown(() => readNative(second, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-artboards' });
+  });
+
 });

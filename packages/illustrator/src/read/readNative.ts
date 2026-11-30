@@ -661,6 +661,15 @@ const nativeFrame = (header: ReadonlyMap<string, LineRecord>): NativeFrame => {
 
 const parseArtboard = (records: ReadonlyArray<NativeRecord>, frame: NativeFrame): Artboard => {
   const lines = records.flatMap(record => (record.kind === 'line' ? [record] : []));
+  // Each artboard's dictionary in the document data carries one ArtboardUUID, and the model has one artboard.
+  const artboards = lines.filter(line => line.text.endsWith('/String (ArtboardUUID) ,'));
+  const second = artboards[1];
+  if (second !== undefined) {
+    throw new UnsupportedFeatureError(
+      `native data has ${String(artboards.length)} artboards; the second starts near native byte ${String(second.offset)}`,
+      'native-artboards',
+    );
+  }
   const nameLine = lines.find(line => line.text.endsWith('/UnicodeString (Name) ,'));
   const nameMatch = /^%_(\(.*\)) \/UnicodeString \(Name\) ,$/u.exec(nameLine?.text ?? '');
   const defaultName = lines.some(line => line.text === '%_1 /Bool (IsArtboardDefaultName) ,');
