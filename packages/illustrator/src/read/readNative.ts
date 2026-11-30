@@ -118,11 +118,22 @@ const modelPoint = (cursor: Cursor, values: ReadonlyArray<number>, offset: numbe
   return [cursor.modelX(x, offset), cursor.modelY(y, offset)];
 };
 
+const SEGMENT_OPERANDS = new Map([
+  ['L', 2],
+  ['l', 2],
+  ['C', 6],
+  ['c', 6],
+  ['V', 4],
+  ['v', 4],
+  ['Y', 4],
+  ['y', 4],
+]);
+
 // Illustrator writes a curve whose first control point lies on the current point with v (V at a corner anchor) and one whose second control point lies on its end with y (Y), as the PDF operators v and y do; ISO 32000-1:2008, 8.5.2.1, Table 59.
 const parseSubpath = (cursor: Cursor): Subpath => {
   const first = cursor.takeRecord();
   const firstTokens = first.text.split(' ');
-  if (firstTokens.at(-1) !== 'm') {
+  if (firstTokens.length !== 3 || firstTokens.at(-1) !== 'm') {
     throw unsupported(`native path must start with m, got ${first.text}`, first.offset);
   }
   const start = modelPoint(cursor, numbers(firstTokens.slice(0, 2), first.offset), first.offset);
@@ -137,6 +148,14 @@ const parseSubpath = (cursor: Cursor): Subpath => {
     const offset = cursor.at();
     const tokens = line.split(' ');
     const operator = tokens.at(-1) ?? '';
+    const operands = SEGMENT_OPERANDS.get(operator);
+    if (operands === undefined) {
+      break;
+    }
+    // A segment line holds its operands and its operator and nothing else, so a second operator on the line is never dropped.
+    if (tokens.length !== operands + 1) {
+      throw unsupported(`unsupported native path segment ${line}`, offset);
+    }
     const smooth = operator === operator.toLowerCase();
     let segment: Segment;
     if (operator === 'L' || operator === 'l') {
@@ -150,7 +169,7 @@ const parseSubpath = (cursor: Cursor): Subpath => {
         to: modelPoint(cursor, coordinates.slice(4, 6), offset),
         anchor: smooth ? 'smooth' : 'corner',
       };
-    } else if (operator === 'V' || operator === 'v' || operator === 'Y' || operator === 'y') {
+    } else {
       const coordinates = numbers(tokens.slice(0, 4), offset);
       const control = modelPoint(cursor, coordinates.slice(0, 2), offset);
       const to = modelPoint(cursor, coordinates.slice(2, 4), offset);
@@ -162,8 +181,6 @@ const parseSubpath = (cursor: Cursor): Subpath => {
         to,
         anchor: smooth ? 'smooth' : 'corner',
       };
-    } else {
-      break;
     }
     cursor.takeLine();
     segments.push(segment);
@@ -188,7 +205,7 @@ const parsePaint = ({ text, offset }: LineRecord): Paint => {
   return { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) };
 };
 
-/** A paint or transparency line as read, with an identity that every line of the same text shares, so that state compares without comparing colorant names. */
+/** A paint or transparency line as read, with an identity that every line of an equal value shares, so that state compares without comparing colorant names. */
 interface Tagged<T> {
   readonly value: T;
   readonly id: number;
@@ -233,8 +250,8 @@ interface LayerState {
   readonly graphic: GraphicState;
   lock: boolean;
   fillRule: FillRule | undefined;
-  /** The graphic state at each open `q`, innermost last. */
-  readonly saved: Array<GraphicState>;
+  /** The graphic state at each open `q` and the values ambiguous there, innermost last. */
+  readonly saved: Array<{ readonly graphic: GraphicState; readonly ambiguous: ReadonlySet<GraphicKey> }>;
   readonly ambiguous: Set<GraphicKey>;
   /** The identity given to each paint and transparency line text. */
   readonly identities: Map<string, number>;
@@ -285,8 +302,9 @@ const closeClipState = (state: LayerState): void => {
   if (saved === undefined) {
     return;
   }
+  // A value ambiguous at q stays ambiguous, since Q may restore it.
   for (const key of GRAPHIC_KEYS) {
-    if (identityOf(saved, key) !== identityOf(state.graphic, key)) {
+    if (saved.ambiguous.has(key) || identityOf(saved.graphic, key) !== identityOf(state.graphic, key)) {
       state.ambiguous.add(key);
     }
   }
@@ -376,7 +394,11 @@ const transparencyOf = ({ text, offset }: LineRecord): Transparency => {
 const skipArtDictionary = (cursor: Cursor): void => {
   expectLine(cursor, '%_/ArtDictionary :');
   while (!cursor.done() && peekLine(cursor) !== '%_;') {
-    cursor.takeLine();
+    // Every line of an art dictionary is a comment, so a line that is not one would be artwork.
+    const { text, offset } = cursor.takeRecord();
+    if (!text.startsWith('%')) {
+      throw unsupported(`native art dictionary holds the line ${text}`, offset);
+    }
   }
   expectLine(cursor, '%_;');
   expectLine(cursor, '%_');
@@ -422,14 +444,16 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
     return true;
   }
   if (/ [kxKX]$/u.test(line)) {
-    setGraphic(state, / [kx]$/u.test(line) ? 'fill' : 'stroke', tagged(state, line, parsePaint(cursor.takeRecord())));
+    const paint = parsePaint(cursor.takeRecord());
+    setGraphic(state, / [kx]$/u.test(line) ? 'fill' : 'stroke', tagged(state, JSON.stringify(paint), paint));
     return true;
   }
   if (/ (?:[gG]|Xk|XK|Xx|XX|Xa|XA)$/u.test(line)) {
     throw unsupported(`unsupported native paint ${line}`, offset);
   }
   if (TRANSPARENCY_LINE.test(line)) {
-    setGraphic(state, 'transparency', tagged(state, line, transparencyOf(cursor.takeRecord())));
+    const transparency = transparencyOf(cursor.takeRecord());
+    setGraphic(state, 'transparency', tagged(state, transparency.kind === 'neutral' ? 'neutral' : line.split(' ').map(Number).join(' '), transparency));
     return true;
   }
   const record = cursor.peek();
@@ -852,7 +876,7 @@ const parseItems = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       const opening = cursor.takeRecord();
       const locked = state.lock;
       if (opening.text === 'q') {
-        state.saved.push({ ...state.graphic });
+        state.saved.push({ graphic: { ...state.graphic }, ambiguous: new Set(state.ambiguous) });
         const clipped = parseItems(cursor, { ending: 'clip', depth: depth + 1 }, state);
         expectLine(cursor, 'Q');
         closeClipState(state);
@@ -866,7 +890,7 @@ const parseItems = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
         expectLine(cursor, 'U');
         items.push({ kind: 'group', locked, items: grouped, ...readGroupEnd(cursor, state, 'group') });
       } else if (opening.text === '*u') {
-        const { geometry, drawing } = parseCompoundPath(cursor, state, depth + 1);
+        const { geometry, drawing } = parseCompoundPath(cursor, state, depth);
         if (drawing.painting === undefined) {
           return { items, clip: finishClipItems(cursor, ending, geometry, offset) };
         }

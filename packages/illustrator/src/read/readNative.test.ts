@@ -211,8 +211,12 @@ describe('native model reader', () => {
     expect(item).toHaveProperty('clip.subpaths.0.segments.length', count);
   });
 
-  it('reads groups and clipping groups nested as deep as the writer allows', () => {
-    let item: Item = { kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
+  // A compound path is one path in the model, so its *u adds no level.
+  it.each([
+    { case: 'one subpath', subpaths: [square] },
+    { case: 'two subpaths, written as a compound path', subpaths: [square, square] },
+  ])('reads groups and clipping groups nested as deep as the writer allows around a path of $case', ({ subpaths }) => {
+    let item: Item = { kind: 'path', geometry: { subpaths }, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
     for (let level = 0; level < 128; level += 2) {
       item = { kind: 'group', items: [{ kind: 'clipGroup', clip: geometry, items: [item] }] };
     }
@@ -632,6 +636,29 @@ describe('grammar of files saved by Illustrator', () => {
       expect(read(clipped('0 0 0 1 k', []))[0]?.[1]).toStrictEqual(filled([third], black));
     });
 
+    // Restoring at each Q would leave the black set before the first clipping group in effect, keeping the paint would leave magenta, so setting magenta inside the second group settles nothing.
+    it('refuses a paint that one Q leaves ambiguous and a later clipping group sets to the same value', () => {
+      const body = [
+        ...clipped('0 1 0 0 k', []).slice(0, -savedPath(third, ['f']).length),
+        '0 Ae',
+        'q',
+        '0 1 0 0 k',
+        ...savedPath(fourth, ['f']),
+        ...savedPath(first, ['h', 'W', 'n']),
+        'Q',
+        '9 () XW',
+        ...savedPath(third, ['f']),
+      ];
+      const bytes = savedNative([body], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+    });
+
+    it('reads a paint written with other digits than the equal paint Q would restore', () => {
+      expect(read(clipped('0.0 0 0 1.0 k', []))[0]?.[1]).toStrictEqual(filled([third], black));
+    });
+
     it('reads a paint set again after Q', () => {
       expect(read(clipped('0 1 0 0 k', ['0 1 0 0 k']))[0]?.[1]).toStrictEqual(filled([third], magenta));
     });
@@ -698,6 +725,11 @@ describe('grammar of files saved by Illustrator', () => {
   });
 
   // The fill rule each member is painted under counts, not the one in effect at *U.
+  it('reads compound path members painted with equal paints written with other digits', () => {
+    const body = [...blackFill, '0 Ae', '*u', ...savedPath(first, ['f']), '0.0 0 0 1.0 k', ...savedPath(second, ['f']), '*U'];
+    expect(read(body)).toStrictEqual([[filled([first, second], black)]]);
+  });
+
   it('reads a compound path under the fill rule its members are painted with', () => {
     const body = [...blackFill, '0 Ae', '*u', '1 XR', ...savedPath(first, ['f']), ...savedPath(second, ['f']), '0 XR', '*U'];
     expect(read(body)).toStrictEqual([[filled([first, second], black, 'evenodd')]]);
@@ -711,6 +743,7 @@ describe('grammar of files saved by Illustrator', () => {
       { case: 'cap, join and width', style: ['0 J 0 j 2 w'] },
       { case: 'an empty dash with a phase', style: ['2 w []3 d'] },
       { case: 'a cap set and set back before the path', style: ['2 w', '1 J', '0 J'] },
+      { case: 'a dash set and then emptied before the path', style: ['[3 2 ]0 d', '2 w []3 d'] },
     ])('reads a stroke after lines setting $case', ({ style }) => {
       expect(read(stroked(style))).toStrictEqual([
         [
@@ -911,6 +944,10 @@ describe('grammar of files saved by Illustrator', () => {
     { name: 'a commented-out point', body: ['%_0 0 m'], at: '%_0 0 m' },
     { name: 'a commented-out stroke width', body: ['%_1 w'], at: '%_1 w' },
     { name: 'a commented-out paint', body: ['%_0 0 0 1 k'], at: '%_0 0 0 1 k' },
+    { name: 'a curve line with a second curve on it', body: ['0 0 m', '1 2 3 4 v 5 6 7 8 v', 'f'], at: '1 2 3 4 v 5 6 7 8 v' },
+    { name: 'a curve line with an empty operand', body: ['0 0 m', '1  2 3 4 v', 'f'], at: '1  2 3 4 v' },
+    { name: 'a point line with a third operand', body: ['0 0 m', '1 2 3 L', 'f'], at: '1 2 3 L' },
+    { name: 'a paint line inside an art dictionary', body: ['%_/ArtDictionary :', '1 0 0 0 k', ...savedPath(first, ['f']), '%_;', '%_'], at: '1 0 0 0 k' },
   ] as const;
 
   it.each(refusalRows)('refuses $name with UnsupportedFeatureError at its line', ({ body, at }) => {
