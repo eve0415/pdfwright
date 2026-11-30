@@ -170,8 +170,9 @@ export interface NameTable {
 }
 
 // Windows English (United States) first, then any Windows language, then the Unicode platform, then Macintosh Roman, which is read only when every byte is ASCII.
+// Only the Windows encodings that store UTF-16BE are read: Symbol (0), Unicode BMP (1) and Unicode full repertoire (10), not the legacy CJK encodings 2 to 6.
 const preference = (platform: number, encoding: number, language: number): number => {
-  if (platform === 3) {
+  if (platform === 3 && (encoding === 0 || encoding === 1 || encoding === 10)) {
     return language === 0x4_09 ? 0 : 1;
   }
   if (platform === 0) {

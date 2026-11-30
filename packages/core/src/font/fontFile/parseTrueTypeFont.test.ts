@@ -371,6 +371,8 @@ describe('TrueType font handles', () => {
       names([[1, 0, 0, 1, [0x4d, 0x8a]]]),
       names([[3, 1, 0x4_09, 1, [0, 0x41, 0]], mac]),
       names([[1, 1, 0, 1, ascii('Japanese Mac')]]),
+      // Windows ShiftJIS (3, 2) is not UTF-16BE.
+      names([[3, 2, 0x4_11, 1, [0x82, 0xa0]], mac]),
       names([]),
     ]).toStrictEqual([
       ['English Family', 'Pdfwright-Regular'],
@@ -381,6 +383,7 @@ describe('TrueType font handles', () => {
       [undefined, undefined],
       ['Mac Family', undefined],
       [undefined, undefined],
+      ['Mac Family', undefined],
       [undefined, undefined],
     ]);
     const cut = nameTable([[3, 1, 0x4_09, 1, utf16('Cut')]]).slice(0, -1);
