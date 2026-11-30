@@ -302,6 +302,13 @@ describe('processed bytes', () => {
     expect(used).toStrictEqual([27, 18, 9]);
   });
 
+  it('charges the white space and comments skipped before the object header', () => {
+    const text = '% a comment before the header\n 1 0 obj\nnull\nendobj';
+    const meter = unlimited();
+    parseIndirectObject({ bytes: encode(text), base: 0, final: true }, 0, context, meter);
+    expect(meter.used).toBe(128 + text.length);
+  });
+
   it('charges each value and key, and the bytes lexed, but not the stream data the Length skips', () => {
     const text = '7 0 obj\n<</Length 3/A[1 2]>>\nstream\nabc\nendstream\nendobj';
     const meter = unlimited();

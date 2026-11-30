@@ -218,8 +218,17 @@ export class Lexer {
     return token;
   }
 
-  /** Skips white space and comments; ISO 32000-1:2008, 7.2.3: "A conforming reader shall ignore comments, and treat them as single white-space characters." */
+  /** Skips white space and comments; ISO 32000-1:2008, 7.2.3: "A conforming reader shall ignore comments, and treat them as single white-space characters." The bytes skipped count as scanned. */
   skipWhitespace(): void {
+    const from = this.position;
+    this.scanFrom = from;
+    this.skipBlank();
+    this.scanned += this.position - from;
+    this.scanFrom = -1;
+  }
+
+  // Skips white space and comments before a token; the token's read counts them.
+  private skipBlank(): void {
     const { bytes } = this;
     for (;;) {
       const byte = bytes[this.position];
@@ -268,7 +277,7 @@ export class Lexer {
   }
 
   private readToken(): Token {
-    this.skipWhitespace();
+    this.skipBlank();
     const start = this.position;
     const byte = this.bytes[start];
     if (byte === undefined) {
