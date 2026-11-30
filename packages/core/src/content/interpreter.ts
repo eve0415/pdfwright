@@ -54,6 +54,8 @@ const APPEARANCE = pdfName('AP').bytes;
 const NORMAL_APPEARANCE = pdfName('N').bytes;
 const APPEARANCE_STATE = pdfName('AS').bytes;
 const FLAGS = pdfName('F').bytes;
+const RANGE = pdfName('Range').bytes;
+const COMPONENT_COUNT = pdfName('N').bytes;
 const RECT = pdfName('Rect').bytes;
 
 /** The default for `InterpretOptions.maxOperations`. */
@@ -107,7 +109,7 @@ export interface ColorSpaceUse {
   readonly space: PdfObject | undefined;
   /** The ColorSpace resource name the operand used; undefined for a family name. */
   readonly resourceName: Uint8Array | undefined;
-  /** The colour's components as last set; empty until a colour is set after the space is selected. */
+  /** The colour's components as last set, or the initial colour CS or cs set with the space (ISO 32000-1:2008, 8.6.8, Table 74); empty in a Pattern space until a pattern is set, and in a space that cannot be read. */
   readonly components: ReadonlyArray<number>;
   /** In a Pattern space, the pattern scn or SCN selected. */
   readonly pattern: PatternUse | undefined;
@@ -365,6 +367,23 @@ const BLEND_MODES = new Set([
 
 // 8.6.5.1 and 8.6.6.1: these family names select a colour space directly; any other name is a ColorSpace resource.
 const FAMILIES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
+
+// 8.6.8, Table 74: the initial colour CS and cs set in the families whose initial colour depends on nothing but the family. "In a Pattern colour space, the initial colour shall be a pattern object that causes nothing to be painted", which has no components.
+const INITIAL_COMPONENTS: ReadonlyMap<string, ReadonlyArray<number>> = new Map([
+  ['DeviceGray', [0]],
+  ['CalGray', [0]],
+  ['DeviceRGB', [0, 0, 0]],
+  ['CalRGB', [0, 0, 0]],
+  ['DeviceCMYK', [0, 0, 0, 1]],
+  ['Indexed', [0]],
+  ['Separation', [1]],
+]);
+
+// 8.6.5.4, Table 65: a Lab space's Range defaults to [-100 100 -100 100]; 8.6.5.5, Table 66: an ICCBased space's to [0.0 1.0] for each of its N components.
+const LAB_RANGE = [-100, 100, -100, 100];
+const ICC_COMPONENTS = new Set([1, 3, 4]);
+
+const clampedZero = (minimum: number, maximum: number): number => Math.min(Math.max(0, minimum), maximum);
 
 // 8.9.7, Table 94: the abbreviations of inline image colour spaces, which "always identify the corresponding colour spaces directly".
 const INLINE_FAMILIES = new Map([
@@ -1294,10 +1313,41 @@ class Interpreter {
   private colorSpace(step: Step, name: Uint8Array): ColorSpaceUse {
     const family = latin1(name);
     if (FAMILIES.has(family)) {
-      return { space: pdfName(family), resourceName: undefined, components: [], pattern: undefined };
+      const space = pdfName(family);
+      return { space, resourceName: undefined, components: this.initialComponents(space), pattern: undefined };
     }
     const value = this.resource(step, COLOR_SPACE, name);
-    return { space: value === undefined ? undefined : this.deref(value), resourceName: name, components: [], pattern: undefined };
+    const space = value === undefined ? undefined : this.deref(value);
+    return { space, resourceName: name, components: this.initialComponents(space), pattern: undefined };
+  }
+
+  // 8.6.8, Table 74: "In a Lab or ICCBased colour space, the initial colour shall have all components equal to 0.0 unless that falls outside the intervals specified by the space's Range entry, in which case the nearest valid value shall be substituted"; "In a Separation or DeviceN colour space, the initial tint value shall be 1.0 for all colorants". A space that cannot be read has none.
+  private initialComponents(space: PdfObject | undefined): ReadonlyArray<number> {
+    const family = space?.kind === 'array' ? this.deref(space.items[0]) : space;
+    if (family?.kind !== 'name') {
+      return [];
+    }
+    const name = latin1(family.bytes);
+    const fixed = INITIAL_COMPONENTS.get(name);
+    if (fixed !== undefined) {
+      return fixed;
+    }
+    const parameter = space?.kind === 'array' ? this.deref(space.items[1]) : undefined;
+    if (name === 'DeviceN') {
+      return parameter?.kind === 'array' ? parameter.items.map(() => 1) : [];
+    }
+    const dictionary = dictionaryOf(parameter);
+    const range = this.numbers(dictionary?.get(RANGE));
+    if (name === 'Lab') {
+      const [aMinimum = 0, aMaximum = 0, bMinimum = 0, bMaximum = 0] = range?.length === 4 ? range : LAB_RANGE;
+      return [0, clampedZero(aMinimum, aMaximum), clampedZero(bMinimum, bMaximum)];
+    }
+    const count = numberOf(this.deref(dictionary?.get(COMPONENT_COUNT)));
+    if (name !== 'ICCBased' || count === undefined || !ICC_COMPONENTS.has(count)) {
+      return [];
+    }
+    const bounds = range?.length === count * 2 ? range : undefined;
+    return Array.from({ length: count }, (_, index) => clampedZero(bounds?.[index * 2] ?? 0, bounds?.[index * 2 + 1] ?? 1));
   }
 
   private select(target: 'fill' | 'stroke', use: ColorSpaceUse, { scope }: Step): void {
