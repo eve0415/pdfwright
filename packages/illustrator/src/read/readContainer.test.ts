@@ -346,8 +346,8 @@ const recording = (): Recording => {
 // Neither key spelling nor layout is in a specification; both are as observed in files saved by Illustrator, the AIPDFPrivateData spelling with ContainerVersion 9 and the AIPrivateData spelling with ContainerVersion 11 and 12.
 describe('private-data key spellings and layouts', () => {
   const content = Uint8Array.from({ length: 300 }, (_, index) => index % 251);
-  // The header names the Zstandard wrapper in a comment, so a reader that searched for a wrapper would find it inside block 1 and decode the wrong bytes with the wrong codec.
-  const header = privateDataTextHeader(['%%Title: (%AI24_ZStandard_Data)']);
+  // The header names both wrappers in comments, so a reader that searched for either wrapper would find it inside block 1 and decode the wrong bytes.
+  const header = privateDataTextHeader(['%%Title: (%AI24_ZStandard_Data)', '%%Creator: (%AI12_CompressedData)']);
   const headerLayout = [header, ...splitBlocks(zlibWrapped(native), [40])];
   const zstandardLayout = splitBlocks(zstandardWrapped(rawZstandardFrame(content, 0x60)), [100, 100]);
 
