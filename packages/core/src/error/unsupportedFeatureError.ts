@@ -1,6 +1,6 @@
 import { PdfwrightError } from './pdfwrightError.ts';
 
-/** Typed reasons for unsupported ICC, compressed image, JPEG process, PNG chunk, DeviceN or NChannel behaviour, and content that colour conversion would have to convert in more than one way; `jpeg-*` reasons follow ITU-T T.81:1992, Annex B process markers, with `jpeg-process` also covering a number of lines defined by a DNL segment (B.2.5), `jpeg-components` a frame of other than 1, 3 or 4 components (B.2.2), and `jpeg-color-transform` an Adobe APP14 transform flag above 2, or of 2 on fewer than four components, `png-critical-chunk` is an unknown critical chunk under PNG Third Edition, 5.4, and `shared-carrier` is a pattern, annotation appearance or Type 3 glyph, or a form that cannot take a copy, that content paints in ways that convert it differently. The `font-*` reasons are font files with CFF outlines, a font collection, WOFF2 compression, a WOFF flavor that is no sfnt version, or no Unicode `cmap` subtable. The `native-*` reasons are Illustrator native data that `@pdfwright/illustrator` cannot read into its model: `native-artboards` is more than one artboard, `native-path-transparency` is a path whose transparency state is not the neutral one, `native-raster-format` is binary data the reader cannot size, such as a raster that is not 8 bits per component, and `native-stroke-style` is a stroke whose cap, join, miter limit or dash pattern is not the one the model draws. */
+/** Typed reasons for unsupported ICC, compressed image, JPEG process, PNG chunk, DeviceN or NChannel behaviour, and content that colour conversion would have to convert in more than one way; `jpeg-*` reasons follow ITU-T T.81:1992, Annex B process markers, with `jpeg-process` also covering a number of lines defined by a DNL segment (B.2.5), `jpeg-components` a frame of other than 1, 3 or 4 components (B.2.2), and `jpeg-color-transform` an Adobe APP14 transform flag above 2, or of 2 on fewer than four components, `png-critical-chunk` is an unknown critical chunk under PNG Third Edition, 5.4, and `shared-carrier` is a pattern, annotation appearance or Type 3 glyph, or a form that cannot take a copy, that content paints in ways that convert it differently. The `font-*` reasons are font files with CFF outlines, a font collection, WOFF2 compression, a WOFF flavor that is no sfnt version, or no Unicode `cmap` subtable. The `native-*` reasons are Illustrator native data that `@pdfwright/illustrator` cannot read into its model: `native-artboards` is more than one artboard, `native-path-transparency` is a path whose transparency state is not the neutral one, `native-raster-format` is binary data the reader cannot size, such as a raster that is not 8 bits per component, and `native-stroke-style` is a stroke whose cap, join, miter limit or dash pattern is not the one the model draws. The other `native-*` reasons name the kind of content the reader would otherwise skip, refused because the caller asked it to refuse such content: `native-appearance`, `native-guide`, `native-hidden-object`, `native-object-transparency`, `native-plugin-art`, `native-raster-colour`, `native-raster-transform`, `native-text` and `native-unpainted-path`. */
 export type UnsupportedFeatureReason =
   | 'compressed-rgb-image'
   | 'device-n-components'
@@ -21,10 +21,19 @@ export type UnsupportedFeatureReason =
   | 'jpeg-progressive'
   | 'jpx-color-space'
   | 'luminosity-compressed-rgb-image'
+  | 'native-appearance'
   | 'native-artboards'
+  | 'native-guide'
+  | 'native-hidden-object'
+  | 'native-object-transparency'
   | 'native-path-transparency'
+  | 'native-plugin-art'
+  | 'native-raster-colour'
   | 'native-raster-format'
+  | 'native-raster-transform'
   | 'native-stroke-style'
+  | 'native-text'
+  | 'native-unpainted-path'
   | 'nchannel-process'
   | 'png-critical-chunk'
   | 'shared-carrier';
