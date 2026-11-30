@@ -402,6 +402,8 @@ describe('private-data key spellings and layouts', () => {
     { name: 'a header block alone', blocks: [header] },
     { name: 'a second block that does not start with a wrapper', blocks: [header, encoder.encode('%%Trailer\r'), zlibWrapped(native)] },
     { name: 'a wrapper one byte into the second block', blocks: [header, Uint8Array.of(13, ...zlibWrapped(native))] },
+    { name: 'an empty second block before a wrapper that starts the third', blocks: [header, new Uint8Array(), zlibWrapped(native)] },
+    { name: 'a first block that is not a comment line', blocks: [Uint8Array.of(0, 0xff), zlibWrapped(native)] },
   ])('refuses $name', ({ blocks }) => {
     const { calls, zstandard } = recording();
     const pdf = illustratorShapedPdf({ streams: privateDataBlocks('AIPrivateData', blocks) });

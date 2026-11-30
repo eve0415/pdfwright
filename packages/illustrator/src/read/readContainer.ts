@@ -155,13 +155,15 @@ const isWrapperAt = (joined: Uint8Array, offset: number): boolean => {
   return wrapper === ZSTANDARD_WRAPPER || wrapper === ZLIB_WRAPPER;
 };
 
-// The wrapper starts the joined blocks, or, as observed in files saved by Illustrator 28 to 31 with ContainerVersion 11, block 1 holds only a text header (bounding-box comments and an %AI7_Thumbnail) and the wrapper starts block 2. Only those two block boundaries are compared, so the data is never searched and a wrapper named inside the header is not mistaken for one.
+const PERCENT_SIGN = 0x25;
+
+// The wrapper starts the joined blocks, or, as observed in files saved by Illustrator 28 to 31 with ContainerVersion 11, block 1 holds only a text header of comment lines (bounding-box comments and an %AI7_Thumbnail) and the wrapper starts block 2. Only those two block boundaries are compared, so the data is never searched and a wrapper named inside the header is not mistaken for one. Block 1 must start with the % of a comment line, and block 2 must not be empty, so that the wrapper starts block 2 itself rather than a later block.
 const wrapperOffset = (joined: Uint8Array, blockLengths: ReadonlyArray<number>): number => {
   if (isWrapperAt(joined, 0)) {
     return 0;
   }
   const headerLength = blockLengths[0] ?? 0;
-  if (blockLengths.length > 1 && isWrapperAt(joined, headerLength)) {
+  if (joined[0] === PERCENT_SIGN && (blockLengths[1] ?? 0) > 0 && isWrapperAt(joined, headerLength)) {
     return headerLength;
   }
   throw new UnsupportedFeatureError('Illustrator native data has an unsupported compression wrapper');
