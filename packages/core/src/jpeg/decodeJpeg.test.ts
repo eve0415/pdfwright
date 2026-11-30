@@ -141,13 +141,44 @@ interface DcImage {
   readonly before?: ReadonlyArray<ReadonlyArray<number>>;
 }
 
+interface Layout {
+  /** Each component's horizontal and vertical data units per MCU. */
+  readonly factors: ReadonlyArray<{ readonly horizontal: number; readonly vertical: number }>;
+  readonly maxHorizontal: number;
+  readonly maxVertical: number;
+  readonly mcuColumns: number;
+  readonly mcuRows: number;
+  readonly unitsPerMcu: number;
+}
+
+// ITU-T T.81 (1992), A.2.2 and A.2.3: a scan of one component is non-interleaved, one data unit per MCU in raster order over the component, while an interleaved scan's MCU holds Hi × Vi data units of each component.
+const layout = (image: { readonly width: number; readonly height: number; readonly sampling?: ReadonlyArray<number> }): Layout => {
+  const sampling = image.sampling ?? [0x11];
+  const factors = sampling.map(value =>
+    sampling.length === 1 ? { horizontal: 1, vertical: 1 } : { horizontal: Math.floor(value / 16), vertical: value % 16 },
+  );
+  const maxHorizontal = Math.max(...factors.map(factor => factor.horizontal));
+  const maxVertical = Math.max(...factors.map(factor => factor.vertical));
+  return {
+    factors,
+    maxHorizontal,
+    maxVertical,
+    mcuColumns: Math.ceil(image.width / (8 * maxHorizontal)),
+    mcuRows: Math.ceil(image.height / (8 * maxVertical)),
+    unitsPerMcu: factors.reduce((sum, factor) => sum + factor.horizontal * factor.vertical, 0),
+  };
+};
+
+const unitCount = (image: { readonly width: number; readonly height: number; readonly sampling?: ReadonlyArray<number> }): number => {
+  const { mcuColumns, mcuRows, unitsPerMcu } = layout(image);
+  return mcuColumns * mcuRows * unitsPerMcu;
+};
+
 // A baseline JPEG whose data units hold only a DC coefficient, quantised by 8, so that each data unit is the uniform value 128 plus its predicted DC.
 const dcJpeg = (image: DcImage): Uint8Array => {
   const sampling = image.sampling ?? [0x11];
-  const unitsPerMcu = sampling.reduce((sum, factors) => sum + Math.floor(factors / 16) * (factors % 16), 0);
-  const maxHorizontal = Math.max(...sampling.map(factors => Math.floor(factors / 16)));
-  const maxVertical = Math.max(...sampling.map(factors => factors % 16));
-  const mcus = Math.ceil(image.width / (8 * maxHorizontal)) * Math.ceil(image.height / (8 * maxVertical));
+  const { unitsPerMcu, mcuColumns, mcuRows } = layout(image);
+  const mcus = mcuColumns * mcuRows;
   if (image.differences.length !== mcus * unitsPerMcu) {
     throw new Error(`a ${String(image.width)} × ${String(image.height)} image needs ${String(mcus * unitsPerMcu)} DC differences`);
   }
@@ -203,6 +234,48 @@ const filled = (width: number, height: number, value: number): Array<Uint8Array>
 // Rows whose columns take `values` eight at a time, one value per data unit.
 const banded = (height: number, values: ReadonlyArray<number>): Array<Uint8Array> =>
   Array.from({ length: height }, () => Uint8Array.from(values.flatMap(value => Array.from({ length: 8 }, () => value))));
+
+// The interleaved stored samples of a DC-only image of any sampling: each data unit is 128 plus its component's predicted DC, and output pixel (x, y) reads component sample (⌊x × Hi / Hmax⌋, ⌊y × Vi / Vmax⌋), so that a component is replicated up to the frame's largest factors.
+const dcSamples = (image: DcImage): Array<Uint8Array> => {
+  const { factors, maxHorizontal, maxVertical, mcuColumns, mcuRows } = layout(image);
+  const interval = image.interval ?? 0;
+  const units = factors.map(factor => ({
+    ...factor,
+    columns: mcuColumns * factor.horizontal,
+    dc: Array.from({ length: mcuColumns * factor.horizontal * mcuRows * factor.vertical }, () => 0),
+  }));
+  const predictors = factors.map(() => 0);
+  let next = 0;
+  for (let mcu = 0; mcu < mcuColumns * mcuRows; mcu++) {
+    if (interval > 0 && mcu > 0 && mcu % interval === 0) {
+      predictors.fill(0);
+    }
+    const mcuX = mcu % mcuColumns;
+    const mcuY = Math.floor(mcu / mcuColumns);
+    for (const [component, unit] of units.entries()) {
+      for (let vertical = 0; vertical < unit.vertical; vertical++) {
+        for (let horizontal = 0; horizontal < unit.horizontal; horizontal++) {
+          const predicted = (predictors[component] ?? 0) + (image.differences[next] ?? 0);
+          next++;
+          predictors[component] = predicted;
+          unit.dc[(mcuY * unit.vertical + vertical) * unit.columns + mcuX * unit.horizontal + horizontal] = predicted;
+        }
+      }
+    }
+  }
+  return Array.from({ length: image.height }, (_, y) =>
+    Uint8Array.from({ length: image.width * units.length }, (_, index) => {
+      const x = Math.floor(index / units.length);
+      const unit = units[index % units.length];
+      if (unit === undefined) {
+        return 0;
+      }
+      const row = Math.floor(Math.floor((y * unit.vertical) / maxVertical) / 8);
+      const column = Math.floor(Math.floor((x * unit.horizontal) / maxHorizontal) / 8);
+      return Math.max(0, Math.min(255, 128 + (unit.dc[row * unit.columns + column] ?? Number.NaN)));
+    }),
+  );
+};
 
 const parseOffset = (run: () => void): number => {
   try {
@@ -265,7 +338,6 @@ describe('jpeg input validation', () => {
     { marker: 0xc9, precision: 8, components: 3, reason: 'jpeg-arithmetic' },
     { marker: 0xc3, precision: 8, components: 3, reason: 'jpeg-lossless' },
     { marker: 0xc1, precision: 12, components: 3, reason: 'jpeg-12-bit' },
-    { marker: 0xc0, precision: 8, components: 4, reason: 'jpeg-cmyk' },
   ])('rejects $reason with a typed reason', ({ marker, precision, components, reason }) => {
     expect(() => decodeJpeg(frame(marker, precision, components))).toThrow(UnsupportedFeatureError);
     expect(unsupportedReason(frame(marker, precision, components))).toBe(reason);
@@ -311,55 +383,164 @@ describe('jpeg frame markers and sampling', () => {
     expect(failure(() => decodeJpeg(frame(marker)))).toStrictEqual({ type: 'unsupported', reason });
   });
 
+  // ITU-T T.81 (1992), B.2.2 allows any Nf from 1 to 255 in a sequential frame; only grey, three-component and four-component frames are decoded.
   it.each([
-    ['a grey component sampled 2 × 2', [[1, 0x22, 0]]],
-    [
-      'a chroma component sampled 2 × 1',
-      [
-        [1, 0x22, 0],
-        [2, 0x21, 0],
-        [3, 0x11, 0],
-      ],
-    ],
-    [
-      'luma subsampled vertically only',
-      [
-        [1, 0x12, 0],
-        [2, 0x11, 0],
-        [3, 0x11, 0],
-      ],
-    ],
-    [
-      'luma sampled 3 × 1',
-      [
-        [1, 0x31, 0],
-        [2, 0x11, 0],
-        [3, 0x11, 0],
-      ],
-    ],
-    [
-      'luma sampled 4 × 1',
-      [
-        [1, 0x41, 0],
-        [2, 0x11, 0],
-        [3, 0x11, 0],
-      ],
-    ],
-    ['a grey component sampled 1 × 4', [[1, 0x14, 0]]],
-    [
-      'two components',
-      [
-        [1, 0x11, 0],
-        [2, 0x11, 0],
-      ],
-    ],
-  ])('refuses %s as jpeg-sampling', (_, components) => {
-    expect(failure(() => decodeJpeg(samplingJpeg(components)))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-sampling' });
+    ['two components', [0x11, 0x11]],
+    ['five components', [0x11, 0x11, 0x11, 0x11, 0x11]],
+  ])('refuses a frame of %s as jpeg-components', (_, sampling) => {
+    expect(failure(() => decodeJpeg(samplingJpeg(sampling.map((factors, index) => [index + 1, factors, 0]))))).toStrictEqual({
+      type: 'unsupported',
+      reason: 'jpeg-components',
+    });
   });
 
   it('decodes a component that selects quantization table 3', () => {
     const headers = [dqt(3, ones(64)), DC_ZERO, AC_EOB, sof({ height: 8, width: 8, components: [[1, 0x11, 3]] }), GRAY_SCAN];
     expect(decodedRows(jpeg(headers, [0x3f]))).toStrictEqual(filled(8, 8, 128));
+  });
+});
+
+// DC differences that differ from unit to unit and from component to component, so that a data unit read from the wrong place changes the output.
+const varied = (image: { readonly width: number; readonly height: number; readonly sampling?: ReadonlyArray<number> }): Array<number> =>
+  Array.from({ length: unitCount(image) }, (_, index) => ((index * 37) % 29) - 14);
+
+const sampled = (width: number, height: number, sampling: ReadonlyArray<number>, interval = 0): DcImage => ({
+  width,
+  height,
+  sampling,
+  interval,
+  differences: varied({ width, height, sampling }),
+});
+
+describe('jpeg sampling factors', () => {
+  it('maps a component sampled 2 under a largest factor of 3 to sample ⌊x × 2 / 3⌋', () => {
+    // Y, Cb and Cr data units of 129, 131, 134; 138, 118; and 123. Cb sample ⌊x × 2 / 3⌋ is in its first data unit for x below 12.
+    const image: DcImage = { width: 24, height: 8, sampling: [0x31, 0x21, 0x11], differences: [1, 2, 3, 10, -20, -5] };
+    const row = Uint8Array.from(Array.from({ length: 24 }, (_, x) => [[129, 131, 134][Math.floor(x / 8)] ?? 0, x < 12 ? 138 : 118, 123]).flat());
+    expect(decodedRows(dcJpeg(image), { colorTransform: 0 })).toStrictEqual(Array.from({ length: 8 }, () => row));
+  });
+
+  it('decodes a subsampled grey frame as one data unit per MCU in raster order', () => {
+    // ITU-T T.81 (1992), A.2.2: a one-component scan is non-interleaved whatever its factors, so the six data units run 3 across and 2 down rather than as 2 × 2 MCUs.
+    const rows = decodedRows(dcJpeg({ width: 24, height: 9, sampling: [0x22], differences: [1, 2, 3, 4, 5, 6] }));
+    expect(rows).toStrictEqual([...banded(8, [129, 131, 134]), ...banded(1, [138, 143, 149])]);
+  });
+
+  it.each([
+    ['luma sampled 3 × 1', sampled(29, 11, [0x31, 0x11, 0x11])],
+    ['luma sampled 3 × 3 as a grey frame', sampled(29, 11, [0x33])],
+    ['luma sampled 4 × 1', sampled(37, 5, [0x41, 0x11, 0x11])],
+    ['luma sampled 1 × 4', sampled(13, 27, [0x14, 0x11, 0x11])],
+    ['luma sampled 4 × 2', sampled(35, 18, [0x42, 0x11, 0x11], 1)],
+    ['luma sampled below its chroma', sampled(21, 19, [0x11, 0x22, 0x11])],
+    ['chroma components sampled differently', sampled(21, 19, [0x22, 0x11, 0x21])],
+    ['a component sampled 2 under a largest vertical factor of 3', sampled(29, 30, [0x23, 0x12, 0x11], 2)],
+  ])('decodes %s by replicating each component to the largest factors', (_, image) => {
+    expect(decodedRows(dcJpeg(image), { colorTransform: 0 })).toStrictEqual(dcSamples(image));
+  });
+
+  it('decodes four components with different factors in an MCU of exactly 10 data units', () => {
+    const image = sampled(21, 19, [0x22, 0x11, 0x11, 0x22]);
+    const decoded = decodeJpeg(dcJpeg(image));
+    expect([...decoded.rows()]).toStrictEqual(dcSamples(image));
+    expect({ components: decoded.components, colorSpace: decoded.colorSpace, invertedCmyk: decoded.invertedCmyk }).toStrictEqual({
+      components: 4,
+      colorSpace: 'cmyk',
+      invertedCmyk: false,
+    });
+  });
+
+  // ITU-T T.81 (1992), B.2.3: the data units of all components in an interleaved MCU number at most 10.
+  it.each([
+    ['3 × 3 luma and two chroma components', [0x33, 0x11, 0x11]],
+    ['four components of 4, 2, 1 and 4 data units', [0x22, 0x21, 0x11, 0x22]],
+  ])('refuses an interleaved MCU of 11 data units from %s as invalid', (_, sampling) => {
+    expect(failure(() => decodeJpeg(samplingJpeg(sampling.map((factors, index) => [index + 1, factors, 0]))))).toStrictEqual({
+      type: 'parse',
+      reason: 'image-invalid',
+    });
+  });
+});
+
+// A four-component 8 × 8 image whose data units are 129, 144, 112 and 168.
+const FOUR: DcImage = { width: 8, height: 8, sampling: [0x11, 0x11, 0x11, 0x11], differences: [1, 16, -16, 40] };
+const AS_STORED = Array.from({ length: 8 }, () => Uint8Array.from(Array.from({ length: 8 }, () => [129, 144, 112, 168]).flat()));
+// YCbCr 129, 144, 112 converts to RGB 107, 135, 157 (ITU-T T.871 (2011), 7), whose complements are 148, 120 and 98; K stays 168.
+const FROM_YCCK = Array.from({ length: 8 }, () => Uint8Array.from(Array.from({ length: 8 }, () => [148, 120, 98, 168]).flat()));
+
+interface FourComponentCase {
+  readonly name: string;
+  readonly before: ReadonlyArray<ReadonlyArray<number>>;
+  readonly options: DecodeJpegOptions;
+  readonly rows: ReadonlyArray<Uint8Array>;
+  readonly adobeColorTransform: number | undefined;
+  readonly invertedCmyk: boolean;
+}
+
+describe('jpeg four components', () => {
+  it.each<FourComponentCase>([
+    { name: 'an Adobe transform of 0 as stored CMYK', before: [adobe(0)], options: {}, rows: AS_STORED, adobeColorTransform: 0, invertedCmyk: true },
+    {
+      name: 'an Adobe transform of 0 over colorTransform 1',
+      before: [adobe(0)],
+      options: { colorTransform: 1 },
+      rows: AS_STORED,
+      adobeColorTransform: 0,
+      invertedCmyk: true,
+    },
+    { name: 'an Adobe transform of 2 as YCCK', before: [adobe(2)], options: {}, rows: FROM_YCCK, adobeColorTransform: 2, invertedCmyk: true },
+    {
+      name: 'an Adobe transform of 2 over colorTransform 0',
+      before: [adobe(2)],
+      options: { colorTransform: 0 },
+      rows: FROM_YCCK,
+      adobeColorTransform: 2,
+      invertedCmyk: true,
+    },
+    { name: 'an Adobe transform of 1 as YCCK', before: [adobe(1)], options: {}, rows: FROM_YCCK, adobeColorTransform: 1, invertedCmyk: true },
+    { name: 'no Adobe marker as stored CMYK by default', before: [], options: {}, rows: AS_STORED, adobeColorTransform: undefined, invertedCmyk: false },
+    {
+      name: 'no Adobe marker and colorTransform 0 as stored CMYK',
+      before: [],
+      options: { colorTransform: 0 },
+      rows: AS_STORED,
+      adobeColorTransform: undefined,
+      invertedCmyk: false,
+    },
+    {
+      name: 'no Adobe marker and colorTransform 1 as YCCK',
+      before: [],
+      options: { colorTransform: 1 },
+      rows: FROM_YCCK,
+      adobeColorTransform: undefined,
+      invertedCmyk: false,
+    },
+  ])('decodes $name', ({ before, options, rows, adobeColorTransform, invertedCmyk }) => {
+    const decoded = decodeJpeg(dcJpeg({ ...FOUR, before }), options);
+    expect([...decoded.rows()]).toStrictEqual(rows);
+    expect({
+      components: decoded.components,
+      colorSpace: decoded.colorSpace,
+      adobeColorTransform: decoded.adobeColorTransform,
+      invertedCmyk: decoded.invertedCmyk,
+    }).toStrictEqual({ components: 4, colorSpace: 'cmyk', adobeColorTransform, invertedCmyk });
+  });
+
+  it('reports no inverted CMYK for grey and three-component images, with or without an Adobe marker', () => {
+    for (const image of [{ width: 8, height: 8, differences: [0] }, COLOUR]) {
+      for (const before of [[], [adobe(0)], [adobe(1)]]) {
+        expect(decodeJpeg(dcJpeg({ ...image, before })).invertedCmyk).toBe(false);
+      }
+    }
+  });
+
+  // Adobe Technical Note #5116: the transform flag is 0 (none), 1 (YCbCr) or 2 (YCCK, which needs a fourth component).
+  it.each([
+    ['2 on a three-component image', { ...COLOUR, before: [adobe(2)] }],
+    ['3 on a four-component image', { ...FOUR, before: [adobe(3)] }],
+    ['255 on a four-component image', { ...FOUR, before: [adobe(255)] }],
+  ])('refuses an Adobe transform of %s as jpeg-color-transform', (_, image) => {
+    expect(failure(() => decodeJpeg(dcJpeg(image)))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-color-transform' });
   });
 });
 
@@ -672,6 +853,28 @@ describe('jpeg limits', () => {
     expect(decodedRows(subsampled, { maxRowBytes: 432 })).toHaveLength(16);
   });
 
+  it('counts all four components against maxDecodedBytes', () => {
+    // 8 × 8 samples of four components are 256 bytes.
+    expect(() => decodeJpeg(dcJpeg(FOUR), { maxDecodedBytes: 255 })).toThrow(ResourceLimitError);
+    expect(() => decodeJpeg(dcJpeg(FOUR), { maxDecodedBytes: 255 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(decodedRows(dcJpeg(FOUR), { maxDecodedBytes: 256 })).toStrictEqual(AS_STORED);
+  });
+
+  it('counts the data units of four differently sampled components against maxRowBytes', () => {
+    // Two 2 × 2 MCUs across hold 2 × 10 data units of 64 bytes, and the 17-pixel row holds 68 interleaved samples: 1348 bytes.
+    const image = sampled(17, 16, [0x22, 0x11, 0x11, 0x22]);
+    expect(() => decodeJpeg(dcJpeg(image), { maxRowBytes: 1347 })).toThrow(ResourceLimitError);
+    expect(() => decodeJpeg(dcJpeg(image), { maxRowBytes: 1347 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
+    expect(decodedRows(dcJpeg(image), { maxRowBytes: 1348 })).toStrictEqual(dcSamples(image));
+  });
+
+  it('counts one data unit per MCU of a subsampled grey frame against maxRowBytes', () => {
+    // A one-component scan is non-interleaved, so the 24-pixel row holds three data units of 64 bytes and 24 samples: 216 bytes.
+    const image = sampled(24, 9, [0x22]);
+    expect(() => decodeJpeg(dcJpeg(image), { maxRowBytes: 215 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
+    expect(decodedRows(dcJpeg(image), { maxRowBytes: 216 })).toStrictEqual(dcSamples(image));
+  });
+
   it('refuses an infinite limit', () => {
     expect(() => decodeJpeg(grayJpeg([0x3f]), { maxDecodedBytes: Number.POSITIVE_INFINITY })).toThrow(InvalidArgumentError);
     expect(() => decodeJpeg(grayJpeg([0x3f]), { maxRowBytes: Number.POSITIVE_INFINITY })).toThrow(InvalidArgumentError);
@@ -687,19 +890,35 @@ const grayImages = fc
       .map((differences): DcImage => ({ width, height, interval, differences }));
   });
 
-const colourImages = fc
-  .record({
-    width: fc.integer({ min: 1, max: 32 }),
-    height: fc.integer({ min: 1, max: 32 }),
-    sampling: fc.constantFrom([0x11, 0x11, 0x11], [0x21, 0x11, 0x11], [0x22, 0x11, 0x11]),
-  })
-  .chain(({ width, height, sampling }) => {
-    const [luma = 0x11] = sampling;
-    const units = Math.ceil(width / (8 * Math.floor(luma / 16))) * Math.ceil(height / (8 * (luma % 16))) * (Math.floor(luma / 16) * (luma % 16) + 2);
-    return fc
-      .array(fc.integer({ min: -60, max: 60 }), { minLength: units, maxLength: units })
-      .map((differences): DcImage => ({ width, height, sampling, differences }));
+// Factors of 1 to 4 for each component, reduced in order so that an interleaved MCU keeps at least one data unit for each later component and holds at most 10 (ITU-T T.81 (1992), B.2.3).
+const samplingOf = (factors: ReadonlyArray<readonly [number, number]>): Array<number> => {
+  let budget = 10;
+  return factors.map(([wanted, tall], index) => {
+    const available = factors.length === 1 ? 16 : budget - (factors.length - index - 1);
+    const horizontal = Math.min(wanted, available);
+    const vertical = Math.min(tall, Math.floor(available / horizontal));
+    budget -= horizontal * vertical;
+    return horizontal * 16 + vertical;
   });
+};
+
+const sampledImages = (count: 1 | 3 | 4): fc.Arbitrary<DcImage> =>
+  fc
+    .record({
+      width: fc.integer({ min: 1, max: 40 }),
+      height: fc.integer({ min: 1, max: 40 }),
+      interval: fc.integer({ min: 0, max: 2 }),
+      factors: fc.array(fc.tuple(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 })), { minLength: count, maxLength: count }),
+    })
+    .chain(({ width, height, interval, factors }) => {
+      const sampling = samplingOf(factors);
+      const units = unitCount({ width, height, sampling });
+      return fc
+        .array(fc.integer({ min: -60, max: 60 }), { minLength: units, maxLength: units })
+        .map((differences): DcImage => ({ width, height, sampling, interval, differences }));
+    });
+
+const colourImages = sampledImages(3);
 
 const clamped = (value: number): number => Math.max(0, Math.min(255, Math.round(value)));
 
@@ -771,6 +990,34 @@ describe('properties', () => {
             decodedRows(bytes, { colorTransform: 0 }).map(row => ycbcrToRgb(row)),
           ),
         ).toBeLessThanOrEqual(1);
+      }),
+    );
+  });
+
+  it.each([1, 3, 4] as const)(
+    'decodes a DC-only image of %i components and any sampling factors to each component replicated to the largest factors',
+    count => {
+      fc.assert(
+        fc.property(sampledImages(count), image => {
+          expect(decodedRows(dcJpeg(image), { colorTransform: 0 })).toStrictEqual(dcSamples(image));
+        }),
+      );
+    },
+  );
+
+  it('converts YCCK to the complement of the T.871 YCbCr to RGB conversion and keeps K as stored', () => {
+    fc.assert(
+      fc.property(sampledImages(4), image => {
+        const bytes = dcJpeg(image);
+        const stored = decodedRows(bytes, { colorTransform: 0 });
+        const expected = stored.map(row =>
+          Uint8Array.from(row, (value, index) => {
+            const pixel = index - (index % 4);
+            const rgb = ycbcrToRgb(row.subarray(pixel, pixel + 3));
+            return index % 4 === 3 ? value : 255 - (rgb[index % 4] ?? Number.NaN);
+          }),
+        );
+        expect(decodedRows(bytes, { colorTransform: 1 })).toStrictEqual(expected);
       }),
     );
   });
