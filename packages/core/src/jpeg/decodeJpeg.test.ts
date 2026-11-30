@@ -499,17 +499,6 @@ describe('jpeg sampling factors', () => {
       reason: 'image-invalid',
     });
   });
-
-  it('refuses a frame of 11 data units per MCU that scans one component at a time as multi-scan', () => {
-    // ITU-T T.81 (1992), B.2.3 bounds only an interleaved scan, so a frame whose components are coded in separate scans may sum to more than 10.
-    const components = [
-      [1, 0x33, 0],
-      [2, 0x11, 0],
-      [3, 0x11, 0],
-    ];
-    const separate = jpeg([Q_ONE, DC_ZERO, AC_EOB, sof({ height: 8, width: 8, components }), sos([[1, 0x00]])], [0x3f]);
-    expect(failure(() => decodeJpeg(separate))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-multi-scan' });
-  });
 });
 
 // A four-component 8 × 8 image whose data units are 129, 144, 112 and 168.
@@ -722,16 +711,6 @@ describe('jpeg header segments', () => {
     expect(failure(() => decodeJpeg(selector))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
   });
 
-  // ITU-T T.81 (1992), B.2.3: a sequential scan has Ss 0, Se 63 and Ah, Al 0.
-  it.each([
-    ['a spectral start of 1', [1, 63, 0]],
-    ['a spectral end of 62', [0, 62, 0]],
-    ['successive approximation bits', [0, 63, 0x10]],
-  ])('refuses a baseline scan with %s as progressive', (_, spectral) => {
-    const progressive = jpeg([Q_ONE, DC_ZERO, AC_EOB, GRAY_FRAME, sos([[1, 0x00]], spectral)], [0x3f]);
-    expect(failure(() => decodeJpeg(progressive))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-progressive' });
-  });
-
   it('reads 16-bit and 8-bit quantization tables and a segment holding two tables', () => {
     // A DC difference of +1 quantised by q is a DC coefficient of q, which the inverse DCT turns into 128 + q / 8: 0x0108 gives 161 and 8 gives 129.
     const sixteenBit = dqt(0x10, [0x01, 0x08, ...Array.from({ length: 63 }, () => [0, 1]).flat()]);
@@ -758,9 +737,11 @@ describe('jpeg header segments', () => {
     expect(parseOffset(() => decodeJpeg(restart))).toBe(2 + Q_ONE.length + 2);
   });
 
-  it('refuses a second scan and a table marker after the entropy data', () => {
-    expect(failure(() => decodeJpeg(grayJpeg([0x3f, 0xff, 0xda, 0, 8])))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-multi-scan' });
-    expect(failure(() => decodeJpeg(grayJpeg([0x3f, 0xff, 0xdb, 0, 8])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+  it('refuses a second scan of the grey component and a table after the last scan', () => {
+    // ITU-T T.81 (1992), 3.1.116: a sequential frame codes each component in a single scan, and B.2.4: table segments precede a scan.
+    expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...GRAY_SCAN, 0x3f])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...Q_ONE])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    expect(decodedRows(grayJpeg([0x3f]))).toStrictEqual(filled(8, 8, 128));
   });
 
   // ITU-T T.81 (1992), B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment at the end of the first scan, which may also redefine a nonzero Y.
@@ -987,6 +968,455 @@ describe('jpeg limits', () => {
   it('refuses an infinite limit', () => {
     expect(() => decodeJpeg(grayJpeg([0x3f]), { maxDecodedBytes: Number.POSITIVE_INFINITY })).toThrow(InvalidArgumentError);
     expect(() => decodeJpeg(grayJpeg([0x3f]), { maxRowBytes: Number.POSITIVE_INFINITY })).toThrow(InvalidArgumentError);
+  });
+});
+
+interface Block {
+  /** The quantized DC coefficient itself, not its difference from the previous block. */
+  readonly dc: number;
+  /** Quantized AC coefficients in zigzag order; index 0 is not used. */
+  readonly zigzag: ReadonlyArray<number>;
+}
+
+interface ScanPlan {
+  /** Frame component indices, in frame order. */
+  readonly group: ReadonlyArray<number>;
+  readonly interval?: number;
+  /** Segments written before this scan's DRI and SOS segments. */
+  readonly before?: ReadonlyArray<ReadonlyArray<number>>;
+  /** The Huffman table selector byte of every component of the scan, Td × 16 + Ta. */
+  readonly selector?: number;
+}
+
+interface MultiScanImage {
+  readonly width: number;
+  readonly height: number;
+  readonly sampling: ReadonlyArray<number>;
+  /** Each component's blocks over its grid padded to whole MCUs, in raster order. */
+  readonly blocks: ReadonlyArray<ReadonlyArray<Block>>;
+}
+
+const paddedColumns = (image: { readonly width: number; readonly height: number; readonly sampling: ReadonlyArray<number> }, component: number): number => {
+  const { factors, mcuColumns } = layout(image);
+  return mcuColumns * (factors[component]?.horizontal ?? Number.NaN);
+};
+
+// ITU-T T.81 (1992), A.1.1, A.2.2 and A.2.4: a non-interleaved scan codes ⌈xi / 8⌉ × ⌈yi / 8⌉ blocks, xi = ⌈X × Hi / Hmax⌉ and yi = ⌈Y × Vi / Vmax⌉.
+const ownGrid = (image: { readonly width: number; readonly height: number; readonly sampling: ReadonlyArray<number> }, component: number) => {
+  const { factors, maxHorizontal, maxVertical } = layout(image);
+  const factor = factors[component] ?? { horizontal: Number.NaN, vertical: Number.NaN };
+  return {
+    columns: Math.ceil(Math.ceil((image.width * factor.horizontal) / maxHorizontal) / 8),
+    rows: Math.ceil(Math.ceil((image.height * factor.vertical) / maxVertical) / 8),
+  };
+};
+
+// The entropy-coded data of one sequential scan of `plan.group`: MCUs over the frame's MCU grid when it interleaves (A.2.3), single blocks over the component's own grid when it does not (A.2.2), each DC coded as its difference from the previous block of its component, reset at every restart.
+const scanData = (image: MultiScanImage, plan: ScanPlan): Array<number> => {
+  const { factors, mcuColumns, mcuRows } = layout(image);
+  const interleaved = plan.group.length > 1;
+  const grid = interleaved ? { columns: mcuColumns, rows: mcuRows } : ownGrid(image, plan.group[0] ?? Number.NaN);
+  const interval = plan.interval ?? 0;
+  const entropy: Array<number> = [];
+  const predictors = plan.group.map(() => 0);
+  let bits = '';
+  let restarts = 0;
+  for (let mcu = 0; mcu < grid.columns * grid.rows; mcu++) {
+    if (interval > 0 && mcu > 0 && mcu % interval === 0) {
+      entropy.push(...entropyBytes(bits), 0xff, 0xd0 + (restarts % 8));
+      restarts++;
+      bits = '';
+      predictors.fill(0);
+    }
+    const column = mcu % grid.columns;
+    const row = Math.floor(mcu / grid.columns);
+    for (const [position, component] of plan.group.entries()) {
+      const across = interleaved ? (factors[component]?.horizontal ?? Number.NaN) : 1;
+      const down = interleaved ? (factors[component]?.vertical ?? Number.NaN) : 1;
+      for (let vertical = 0; vertical < down; vertical++) {
+        for (let horizontal = 0; horizontal < across; horizontal++) {
+          const block = image.blocks[component]?.[(row * down + vertical) * paddedColumns(image, component) + column * across + horizontal];
+          if (block === undefined) {
+            throw new Error('the image has no block there');
+          }
+          bits += dcBits(block.dc - (predictors[position] ?? 0)) + acUnitBits(block.zigzag);
+          predictors[position] = block.dc;
+        }
+      }
+    }
+  }
+  return [...entropy, ...entropyBytes(bits)];
+};
+
+// A sequential JPEG of `image` coded in the scans `plans`, with quantization table 0 for components 1 and 4 and table 1 for components 2 and 3 unless `quantization` gives the tables.
+const multiScanJpeg = (
+  image: MultiScanImage,
+  plans: ReadonlyArray<ScanPlan>,
+  options: { readonly quantization?: ReadonlyArray<ReadonlyArray<number>>; readonly tables?: ReadonlyArray<ReadonlyArray<number>> } = {},
+): Uint8Array => {
+  const components = image.sampling.map((factors, index) => [index + 1, factors, index === 0 || index === 3 ? 0 : 1]);
+  const quantization = options.quantization ?? [
+    dqt(
+      0,
+      Array.from({ length: 64 }, (_, index) => 1 + ((index * 7) % 13)),
+    ),
+    dqt(
+      1,
+      Array.from({ length: 64 }, (_, index) => 2 + ((index * 5) % 17)),
+    ),
+  ];
+  return jpeg(
+    [
+      ...quantization,
+      ...(options.tables ?? [DC_CATEGORIES, AC_FULL]),
+      sof({ height: image.height, width: image.width, components }),
+      ...plans.flatMap(plan => [
+        ...(plan.before ?? []),
+        dri(plan.interval ?? 0),
+        sos(plan.group.map(component => [component + 1, plan.selector ?? 0])),
+        scanData(image, plan),
+      ]),
+    ],
+    [],
+  );
+};
+
+// Blocks holding only a DC coefficient, distinct from block to block and from component to component.
+const dcOnly = (image: { readonly width: number; readonly height: number; readonly sampling: ReadonlyArray<number> }): Array<Array<Block>> => {
+  const { factors, mcuColumns, mcuRows } = layout(image);
+  return factors.map((factor, component) =>
+    Array.from({ length: mcuColumns * factor.horizontal * mcuRows * factor.vertical }, (_, index) => ({
+      dc: ((index * 7 + component * 19) % 41) - 20,
+      zigzag: [],
+    })),
+  );
+};
+
+// The rows of DC-only blocks under a quantization value of 8 for every DC: each block is the uniform sample 128 + DC, and output pixel (x, y) reads component sample (⌊x × Hi / Hmax⌋, ⌊y × Vi / Vmax⌋).
+const dcOnlyRows = (image: MultiScanImage): Array<Uint8Array> => {
+  const { factors, maxHorizontal, maxVertical } = layout(image);
+  return Array.from({ length: image.height }, (_, y) =>
+    Uint8Array.from({ length: image.width * factors.length }, (_, index) => {
+      const component = index % factors.length;
+      const factor = factors[component] ?? { horizontal: Number.NaN, vertical: Number.NaN };
+      const x = Math.floor(index / factors.length);
+      const row = Math.floor(Math.floor((y * factor.vertical) / maxVertical) / 8);
+      const column = Math.floor(Math.floor((x * factor.horizontal) / maxHorizontal) / 8);
+      return 128 + (image.blocks[component]?.[row * paddedColumns(image, component) + column]?.dc ?? Number.NaN);
+    }),
+  );
+};
+
+const Q1_EIGHT = dqt(1, [8, ...ones(63)]);
+
+const dcImage = (width: number, height: number, sampling: ReadonlyArray<number>): MultiScanImage => ({
+  width,
+  height,
+  sampling,
+  blocks: dcOnly({ width, height, sampling }),
+});
+
+const separately = (count: number): Array<ScanPlan> => Array.from({ length: count }, (_, component) => ({ group: [component] }));
+
+// Decodes without converting colour, so that each component's samples can be read directly.
+const storedRows = (bytes: Uint8Array, options: DecodeJpegOptions = {}): Array<Uint8Array> => decodedRows(bytes, { ...options, colorTransform: 0 });
+
+// The code of a DC difference under a table of DC categories 15, 1 and 0 as 00, 01 and 10, followed by EOB as 0.
+const code = (difference: number): string => {
+  const magnitude = Math.abs(difference);
+  const prefix = magnitude === 0 ? '10' : magnitude === 1 ? '01' : '00';
+  return `${prefix}${magnitude === 0 ? '' : magnitudeBits(difference, magnitude === 1 ? 1 : 15)}0`;
+};
+// The Y samples of every pixel, decoded without colour conversion.
+const luma = (bytes: Uint8Array): Array<number> => storedRows(bytes).flatMap(row => [...row].filter((_, index) => index % 3 === 0));
+
+describe('jpeg frames coded in several scans', () => {
+  it.each([
+    // Y codes 3 × 2 blocks of its 4 × 2 padded grid, and the interleaved scan of Cb and Cr walks the frame's 2 × 1 MCUs of Cb 2 × 1 and Cr 1 × 1, not MCUs of the scan's own largest factors.
+    ['17 × 9 sampled 2 × 2, 2 × 1, 1 × 1 as Y, then Cb and Cr interleaved', dcImage(17, 9, [0x22, 0x21, 0x11]), [{ group: [0] }, { group: [1, 2] }]],
+    ['17 × 9 sampled 2 × 2, 1 × 1, 1 × 1 one component per scan', dcImage(17, 9, [0x22, 0x11, 0x11]), separately(3)],
+    ['25 × 17 sampled 3 × 2, 2 × 1, 1 × 1 one component per scan', dcImage(25, 17, [0x32, 0x21, 0x11]), separately(3)],
+    ['1 × 25 sampled 1 × 4, 1 × 3, 1 × 1 one component per scan', dcImage(1, 25, [0x14, 0x13, 0x11]), separately(3)],
+    ['33 × 1 sampled 4 × 1, 3 × 1, 1 × 1 one component per scan', dcImage(33, 1, [0x41, 0x31, 0x11]), separately(3)],
+    ['four components, Cr scanned before Y', dcImage(19, 11, [0x22, 0x11, 0x11, 0x22]), [{ group: [2] }, { group: [0, 1] }, { group: [3] }]],
+  ] as const)('decodes %s', (_, image, plans) => {
+    const decoded = decodeJpeg(multiScanJpeg(image, plans, { quantization: [Q_EIGHT, Q1_EIGHT] }), { colorTransform: 0 });
+    expect({ scans: decoded.scans, rows: [...decoded.rows()] }).toStrictEqual({ scans: plans.length, rows: dcOnlyRows(image) });
+  });
+
+  it('decodes a frame of 11 data units per MCU whose components are each coded in a scan of their own', () => {
+    // ITU-T T.81 (1992), B.2.3 bounds the data units of an interleaved scan's MCU, summed over that scan's components.
+    const image = dcImage(19, 21, [0x33, 0x11, 0x11]);
+    expect(storedRows(multiScanJpeg(image, [{ group: [0] }, { group: [1, 2] }], { quantization: [Q_EIGHT, Q1_EIGHT] }))).toStrictEqual(dcOnlyRows(image));
+    const crowded = dcImage(19, 21, [0x33, 0x22, 0x11]);
+    // Y and Cb interleaved are 9 + 4 = 13 data units; Cb and Cr are 5.
+    expect(storedRows(multiScanJpeg(crowded, [{ group: [0] }, { group: [1, 2] }], { quantization: [Q_EIGHT, Q1_EIGHT] }))).toStrictEqual(dcOnlyRows(crowded));
+    expect(failure(() => decodeJpeg(multiScanJpeg(crowded, [{ group: [0, 1] }, { group: [2] }], { quantization: [Q_EIGHT, Q1_EIGHT] })))).toStrictEqual({
+      type: 'parse',
+      reason: 'image-invalid',
+    });
+  });
+
+  it('decodes each scan with the restart interval in effect at its SOS marker', () => {
+    const image = dcImage(40, 24, [0x22, 0x11, 0x11]);
+    const plans = [
+      { group: [0], interval: 1 },
+      { group: [1], interval: 0 },
+      { group: [2], interval: 2 },
+    ];
+    const bytes = multiScanJpeg(image, plans, { quantization: [Q_EIGHT, Q1_EIGHT] });
+    expect(storedRows(bytes)).toStrictEqual(dcOnlyRows(image));
+    // Y's 15 blocks have 14 restart markers and Cr's 6 have 2, RST0 to RST7 then RST0 again within Y.
+    expect(bytes.filter((value, index) => bytes[index - 1] === 0xff && value >= 0xd0 && value <= 0xd7)).toHaveLength(16);
+  });
+
+  it('decodes each scan with the Huffman tables installed when its SOS marker is read', () => {
+    // Code 0 is DC category 1 for the first scan and category 2 for the second, the table libjpeg-turbo latches the same way.
+    const first = dht(0x00, [1], [1]);
+    const second = dht(0x00, [1], [2]);
+    const bytes = jpeg(
+      [
+        Q_EIGHT,
+        first,
+        AC_EOB,
+        sof({ height: 8, width: 8, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
+        sos([[1, 0x00]]),
+        // DC +1, then EOB.
+        entropyBytes('010'),
+        second,
+        sos([
+          [2, 0x00],
+          [3, 0x00],
+        ]),
+        // DC +3 for Cb and for Cr, each followed by EOB.
+        entropyBytes('0110' + '0110'),
+      ],
+      [],
+    );
+    expect(storedRows(bytes)).toStrictEqual(Array.from({ length: 8 }, () => Uint8Array.from(Array.from({ length: 8 }, () => [129, 131, 131]).flat())));
+  });
+
+  it('dequantizes each component with the table installed when its scan starts', () => {
+    // ITU-T T.81 (1992), B.2.2: table 0 is 8 for Y's scan and 16 for the scan of Cb and Cr, as libjpeg-turbo latches it; a DC of 1 gives 128 + q / 8.
+    const bytes = jpeg(
+      [
+        Q_EIGHT,
+        DC_CATEGORIES,
+        AC_EOB,
+        sof({ height: 8, width: 8, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
+        sos([[1, 0x00]]),
+        entropyBytes(`${dcBits(8)}0`),
+        dqt(0, [16, ...ones(63)]),
+        sos([
+          [2, 0x00],
+          [3, 0x00],
+        ]),
+        entropyBytes(`${dcBits(8)}0${dcBits(8)}0`),
+      ],
+      [],
+    );
+    expect(storedRows(bytes)).toStrictEqual(Array.from({ length: 8 }, () => Uint8Array.from(Array.from({ length: 8 }, () => [136, 144, 144]).flat())));
+  });
+
+  it('reads the colour transform, ICC profile and orientation only from the segments before the first scan', () => {
+    const image = dcImage(8, 8, [0x11, 0x11, 0x11]);
+    const plain = multiScanJpeg(image, separately(3), { quantization: [Q_EIGHT, Q1_EIGHT] });
+    const marked = multiScanJpeg(image, [{ group: [0] }, { group: [1], before: [adobe(0)] }, { group: [2] }], { quantization: [Q_EIGHT, Q1_EIGHT] });
+    expect(decodeJpeg(marked).adobeColorTransform).toBeUndefined();
+    expect(decodedRows(marked)).toStrictEqual(decodedRows(plain));
+    expect(decodedRows(plain)).not.toStrictEqual(storedRows(plain));
+  });
+
+  it('reports the scans and the coefficient bytes of a frame in one scan and in several', () => {
+    const image = dcImage(17, 9, [0x22, 0x11, 0x11]);
+    const one = decodeJpeg(multiScanJpeg(image, [{ group: [0, 1, 2] }], { quantization: [Q_EIGHT, Q1_EIGHT] }));
+    const three = decodeJpeg(multiScanJpeg(image, separately(3), { quantization: [Q_EIGHT, Q1_EIGHT] }));
+    // 4 × 2 Y blocks and 2 × 1 blocks each of Cb and Cr, 128 bytes each.
+    expect([
+      { scans: one.scans, coefficientBytes: one.coefficientBytes },
+      { scans: three.scans, coefficientBytes: three.coefficientBytes },
+    ]).toStrictEqual([
+      { scans: 1, coefficientBytes: 0 },
+      { scans: 3, coefficientBytes: 12 * 128 },
+    ]);
+    expect([...three.rows()]).toStrictEqual([...one.rows()]);
+  });
+
+  it.each([
+    ['a component coded in no scan', separately(2), []],
+    ['a component coded in two scans', [...separately(3), { group: [1] }], []],
+    ['a component coded twice in one scan', [{ group: [0] }, { group: [1, 1] }, { group: [2] }], []],
+    ['a quantization table after the last scan', separately(3), [Q_EIGHT]],
+    ['a comment after the last scan', separately(3), [segment(0xfe, [1])]],
+    [
+      'a frame header after the first scan',
+      [{ group: [0], before: [] }, { group: [1], before: [sof({ height: 8, width: 8, components: [[1, 0x11, 0]] })] }, { group: [2] }],
+      [],
+    ],
+  ] as const)('refuses %s as invalid', (_, plans, trailing) => {
+    const image = dcImage(8, 8, [0x11, 0x11, 0x11]);
+    const bytes = multiScanJpeg(image, plans, { quantization: [Q_EIGHT, Q1_EIGHT] });
+    const ended = Uint8Array.from([...bytes.subarray(0, -2), ...trailing.flat(), 0xff, 0xd9]);
+    expect(failure(() => decodeJpeg(ended))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+  });
+
+  it('refuses a sequential scan whose spectral selection or successive approximation is not 0, 63, 0 as invalid', () => {
+    // ITU-T T.81 (1992), B.2.3 and Table B.3: a sequential scan has Ss 0, Se 63, Ah 0 and Al 0.
+    for (const spectral of [
+      [1, 63, 0],
+      [0, 62, 0],
+      [0, 63, 0x10],
+      [0, 63, 0x01],
+    ]) {
+      expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, AC_EOB, GRAY_FRAME, sos([[1, 0x00]], spectral)], [0x3f])))).toStrictEqual({
+        type: 'parse',
+        reason: 'image-invalid',
+      });
+    }
+  });
+
+  it('refuses a DC coefficient outside the 16-bit range of the coefficient buffer', () => {
+    // Each block's DC adds its difference to the previous block's.
+    const tables = [Q_ONE, dht(0x00, [0, 3], [15, 1, 0]), AC_EOB];
+    const lumaBlocks = (differences: ReadonlyArray<number>): Uint8Array =>
+      jpeg(
+        [
+          ...tables,
+          sof({ height: 8, width: 24, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
+          sos([[1, 0x00]]),
+          entropyBytes(differences.map(difference => code(difference)).join('')),
+          sos([[2, 0x00]]),
+          entropyBytes(code(0).repeat(3)),
+          sos([[3, 0x00]]),
+          entropyBytes(code(0).repeat(3)),
+        ],
+        [],
+      );
+    // 32,767 and −32,768 are stored; 128 + DC / 8 saturates to 255 and 0.
+    expect(luma(lumaBlocks([32_767, 0, 0]))).toStrictEqual(Array.from({ length: 8 * 24 }, () => 255));
+    expect(luma(lumaBlocks([-32_767, -1, 0]))).toStrictEqual(Array.from({ length: 8 * 24 }, () => 0));
+    for (const differences of [
+      [32_767, 1, 0],
+      [-32_767, -1, -1],
+    ]) {
+      const image = decodeJpeg(lumaBlocks(differences));
+      expect(failure(() => [...image.rows()])).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    }
+  });
+
+  it('reports a file cut between scans as truncated', () => {
+    const bytes = multiScanJpeg(dcImage(17, 9, [0x22, 0x11, 0x11]), [
+      { group: [0], before: [segment(0xfe, [1])] },
+      { group: [1, 2], interval: 1 },
+    ]);
+    expect(outcome(bytes)).toBe('decoded');
+    for (let length = 0; length < bytes.length; length++) {
+      expect(failure(() => decodedRows(bytes.subarray(0, length)))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
+    }
+  });
+});
+
+// The steps reading the headers takes: one per marker segment, 64 per quantization table, 16 plus the value count per Huffman table, and every entropy-coded byte.
+const headerSteps = (input: {
+  readonly segments: number;
+  readonly quantizationTables: number;
+  readonly huffmanValues: ReadonlyArray<number>;
+  readonly entropy: number;
+}): number => input.segments + 64 * input.quantizationTables + input.huffmanValues.reduce((sum, count) => sum + 16 + count, 0) + input.entropy;
+
+// The entropy-coded bytes of each scan: from the end of its SOS segment to the next marker other than a stuffed byte or RSTm.
+const scanDataLengths = (bytes: Uint8Array): Array<number> =>
+  [...bytes.entries()].flatMap(([index, value]) => {
+    if (value !== 0xda || bytes[index - 1] !== 0xff) {
+      return [];
+    }
+    const start = index + 1 + (bytes[index + 1] ?? 0) * 256 + (bytes[index + 2] ?? 0);
+    let end = start;
+    while (!(bytes[end] === 0xff && bytes[end + 1] !== 0 && !((bytes[end + 1] ?? 0) >= 0xd0 && (bytes[end + 1] ?? 0) <= 0xd7))) {
+      end++;
+    }
+    return [end - start];
+  });
+
+const stepsFailure = (run: () => void): string | undefined => {
+  try {
+    run();
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error.reason;
+    }
+    throw error;
+  }
+  return undefined;
+};
+
+describe('jpeg multi-scan limits', () => {
+  // An 8 × 8 three-component frame, one component per scan: 3 blocks.
+  const IMAGE = dcImage(8, 8, [0x11, 0x11, 0x11]);
+  const BYTES = multiScanJpeg(IMAGE, separately(3), { quantization: [Q_EIGHT, Q1_EIGHT] });
+
+  it('refuses the scan after maxScans while reading the headers', () => {
+    expect(decodeJpeg(BYTES, { maxScans: 3 }).scans).toBe(3);
+    expect(() => decodeJpeg(BYTES, { maxScans: 2 })).toThrow(ResourceLimitError);
+    expect(stepsFailure(() => decodeJpeg(BYTES, { maxScans: 2 }))).toBe('max-scans');
+  });
+
+  it('refuses coefficients past maxCoefficientBytes before reading the entropy-coded data', () => {
+    expect(decodeJpeg(BYTES, { maxCoefficientBytes: 3 * 128 }).coefficientBytes).toBe(384);
+    expect(stepsFailure(() => decodeJpeg(BYTES, { maxCoefficientBytes: 3 * 128 - 1 }))).toBe('max-coefficient-bytes');
+    // A frame in one scan stores no coefficients.
+    expect(decodeJpeg(multiScanJpeg(IMAGE, [{ group: [0, 1, 2] }]), { maxCoefficientBytes: 1 }).coefficientBytes).toBe(0);
+    // A first scan of one component whose data never ends: reading it first would report truncation.
+    const unterminated = BYTES.subarray(0, BYTES.findIndex((value, index) => value === 0xda && BYTES[index - 1] === 0xff) + 12);
+    expect(failure(() => decodeJpeg(unterminated))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
+    expect(stepsFailure(() => decodeJpeg(unterminated, { maxCoefficientBytes: 383 }))).toBe('max-coefficient-bytes');
+  });
+
+  it('counts segments, table definitions and entropy-coded bytes while reading the headers, and blocks, bytes and restart markers in rows', () => {
+    const bytes = multiScanJpeg(dcImage(16, 8, [0x11, 0x11, 0x11]), [{ group: [0], interval: 1 }, { group: [1, 2] }], { quantization: [Q_EIGHT, Q1_EIGHT] });
+    const [firstData = Number.NaN, secondData = Number.NaN] = scanDataLengths(bytes);
+    // DQT, DQT, DHT, DHT, SOF, DRI, SOS, DRI, SOS.
+    const header = headerSteps({ segments: 9, quantizationTables: 2, huffmanValues: [12, AC_SYMBOLS.length], entropy: firstData + secondData });
+    // Y codes 2 blocks with one restart marker; Cb and Cr interleaved code 2 MCUs of one block each.
+    const decode = 2 * 64 + firstData + 1 + 4 * 64 + secondData;
+    expect(header).toBeLessThan(decode);
+    expect(stepsFailure(() => decodeJpeg(bytes, { maxDecodeSteps: header - 1 }))).toBe('max-decode-steps');
+    const image = decodeJpeg(bytes, { maxDecodeSteps: decode - 1 });
+    expect(stepsFailure(() => [...image.rows()])).toBe('max-decode-steps');
+    expect([...decodeJpeg(bytes, { maxDecodeSteps: decode }).rows()]).toHaveLength(8);
+    expect(stepsFailure(() => decodeJpeg(bytes, { maxDecodeSteps: header }))).toBeUndefined();
+  });
+
+  it('counts the blocks, bytes and restart markers of a frame in one scan in rows', () => {
+    const bytes = dcJpeg({ width: 24, height: 8, differences: [1, 2, 3], interval: 1 });
+    const [entropy = Number.NaN] = scanDataLengths(bytes);
+    const decode = 3 * 64 + entropy + 2;
+    const image = decodeJpeg(bytes, { maxDecodeSteps: decode - 1 });
+    expect(stepsFailure(() => [...image.rows()])).toBe('max-decode-steps');
+    // Each restart resets the prediction, so the differences are the DCs.
+    expect(decodedRows(bytes, { maxDecodeSteps: decode })).toStrictEqual(banded(8, [129, 130, 131]));
+  });
+
+  it('refuses segments between scans past the default limit of 16 steps per coefficient plus 65,536', () => {
+    // 3 blocks of 64 coefficients give 3,072 + 65,536 steps. Before the spam: DQT, DQT, DHT, DHT, SOF, then DRI, SOS and one entropy-coded byte for the first scan.
+    const limit = 16 * 64 * 3 + 65_536;
+    const [first = Number.NaN, second = Number.NaN, third = Number.NaN] = scanDataLengths(BYTES);
+    const before = headerSteps({ segments: 7, quantizationTables: 2, huffmanValues: [12, AC_SYMBOLS.length], entropy: first });
+    // Each comment segment is one step, and the second and third scans' DRI and SOS segments are one step each, with their entropy-coded bytes.
+    const spammed = (comments: number): Uint8Array =>
+      multiScanJpeg(IMAGE, [{ group: [0] }, { group: [1], before: Array.from({ length: comments }, () => segment(0xfe, [])) }, { group: [2] }], {
+        quantization: [Q_EIGHT, Q1_EIGHT],
+      });
+    const fits = limit - before - (2 + second) - (2 + third);
+    expect(storedRows(spammed(fits))).toStrictEqual(dcOnlyRows(IMAGE));
+    expect(stepsFailure(() => decodeJpeg(spammed(fits + 1)))).toBe('max-decode-steps');
+    expect(stepsFailure(() => decodeJpeg(spammed(1_000_000)))).toBe('max-decode-steps');
+  });
+
+  it.each(['maxCoefficientBytes', 'maxScans', 'maxDecodeSteps'] as const)('refuses a %s that is not a positive integer', name => {
+    for (const value of [0, 1.5, Number.POSITIVE_INFINITY]) {
+      expect(() => decodeJpeg(BYTES, { [name]: value })).toThrow(InvalidArgumentError);
+    }
   });
 });
 
@@ -1468,6 +1898,42 @@ describe('properties', () => {
       );
     },
   );
+
+  it('decodes a frame split into scans in any order, each with its own restart interval, to the rows of the same blocks in one interleaved scan', () => {
+    const splits = fc.record({
+      width: fc.integer({ min: 1, max: 40 }),
+      height: fc.integer({ min: 1, max: 40 }),
+      count: fc.constantFrom(3, 4),
+      factors: fc.array(fc.tuple(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 })), { minLength: 4, maxLength: 4 }),
+      // The scan each component goes into; scans are written in label order, so a later component can come first.
+      labels: fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 4, maxLength: 4 }),
+      intervals: fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 5, maxLength: 5 }),
+      seed: fc.integer(),
+    });
+    fc.assert(
+      fc.property(splits, ({ width, height, count, factors, labels, intervals, seed }) => {
+        const sampling = samplingOf(factors.slice(0, count));
+        const next = seeded(seed);
+        const { mcuColumns, mcuRows, factors: units } = layout({ width, height, sampling });
+        // Absolute DCs within ±900, so that differences stay within DC category 11.
+        const blocks = units.map(unit =>
+          Array.from({ length: mcuColumns * unit.horizontal * mcuRows * unit.vertical }, () => {
+            const { difference, zigzag } = codedUnit(next);
+            return { dc: Math.max(-900, Math.min(900, difference)), zigzag };
+          }),
+        );
+        const image = { width, height, sampling, blocks };
+        const components = Array.from({ length: count }, (_, component) => component);
+        const groups = [0, 1, 2, 3].flatMap(label => {
+          const group = components.filter(component => labels[component] === label);
+          return group.length > 0 ? [group] : [];
+        });
+        const plans = groups.map((group, index) => ({ group, interval: intervals[index] ?? 0 }));
+        const whole = decodedRows(multiScanJpeg(image, [{ group: components, interval: intervals[4] ?? 0 }]));
+        expect(decodedRows(multiScanJpeg(image, plans))).toStrictEqual(whole);
+      }),
+    );
+  });
 
   it('converts YCCK to the complement of the T.871 YCbCr to RGB conversion and keeps K as stored', () => {
     fc.assert(

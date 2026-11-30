@@ -1,10 +1,13 @@
+import type { CoefficientScan } from './jpegCoefficients.ts';
 import type { ExifOrientation, IccChunks } from './jpegMetadata.ts';
-import type { Component, Frame, HuffmanTable, SegmentBounds } from './jpegSyntax.ts';
+import type { Component, Frame, HuffmanTable, ScanComponent, SegmentBounds } from './jpegSyntax.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { WorkBudget } from '../error/workBudget.ts';
 
+import { allocateCoefficients, coefficientBytes, decodeSequentialScan, paddedGrids, scanBlocks } from './jpegCoefficients.ts';
 import { assembleIccProfile, isExifSegment, isIccSegment, readExifOrientation, readIccChunk } from './jpegMetadata.ts';
 import { byte, EntropyReader, invalid, segment, word, ZIGZAG } from './jpegSyntax.ts';
 
@@ -29,7 +32,11 @@ export interface DecodedJpeg {
   readonly iccProfile: Uint8Array | undefined;
   /** The Orientation value (1 to 8) of the first APP1 Exif segment's primary image directory, or undefined when there is none or it cannot be read. The samples are not rotated. */
   readonly orientation: ExifOrientation | undefined;
-  /** Decodes the image from the start on each call and yields one row of interleaved 8-bit samples at a time, top row first; damaged entropy data throws ParseError during iteration. */
+  /** The number of scans in the frame (ITU-T T.81 (1992), B.2.3). */
+  readonly scans: number;
+  /** The bytes of quantized coefficients each started iteration of `rows` allocates, 0 when the frame's single scan is decoded one MCU row at a time without storing coefficients. */
+  readonly coefficientBytes: number;
+  /** Decodes the image from the start on each call and yields one row of interleaved 8-bit samples at a time, top row first; damaged entropy data throws ParseError during iteration. A frame coded in several scans is decoded scan by scan into a coefficient buffer of `coefficientBytes` before the first row is yielded. */
   readonly rows: () => Generator<Uint8Array>;
 }
 
@@ -39,18 +46,21 @@ export interface DecodeJpegOptions {
   readonly maxDecodedBytes?: number;
   /** Maximum storage for one MCU row, 4 MiB by default; a wider image throws ResourceLimitError before any sample is decoded. */
   readonly maxRowBytes?: number;
+  /** Largest coefficient buffer, 32 MiB by default: a frame coded in several scans stores 128 bytes per block of every component's grid padded to whole MCUs, and a larger one throws ResourceLimitError before any sample is decoded. The limit applies to each started iteration of `rows`, so two iterations alive at once hold two buffers; the colour converters iterate an image two or three times, one iteration after another. */
+  readonly maxCoefficientBytes?: number;
+  /** Most scans read, 500 by default; the next SOS marker throws ResourceLimitError while the headers are read. */
+  readonly maxScans?: number;
+  /**
+   * Most work steps in one reading of the headers by `decodeJpeg` and in each iteration of `rows`, each counted on its own; past it, ResourceLimitError is thrown.
+   * Reading the headers counts 1 per marker segment, 64 per quantization table, 16 plus its value count per Huffman table, and each scan's entropy-coded bytes. An iteration of `rows` counts, before it decodes each scan, the blocks the scan codes times the coefficient positions of each block, plus the scan's entropy-coded bytes and restart markers.
+   * The default is 16 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) plus 65,536, and 65,536 until the frame header has been read: a sequential frame visits each coefficient once, and successive approximation (Al at most 13) visits it at most 14 times.
+   */
+  readonly maxDecodeSteps?: number;
   /** PDF DCTDecode ColorTransform when APP14 does not provide one; defaults to 1 for three components and 0 for one or four. 1 converts three-component YCbCr to RGB and four-component YCCK to CMYK, and is ignored for one component (ISO 32000-1:2008, 7.4.8, Table 13). Invalid caller values throw InvalidArgumentError; invalid PDF /ColorTransform values throw ParseError during transcoding. */
   readonly colorTransform?: 0 | 1;
 }
 
-interface ScanComponent {
-  readonly component: Component;
-  /** The component's position in the frame header, which orders the planes and the output samples. */
-  readonly index: number;
-  readonly dc: HuffmanTable;
-  readonly ac: HuffmanTable;
-  readonly quantization: Uint16Array;
-}
+type Conversion = 'none' | 'ycbcr' | 'ycck';
 
 interface Scan {
   readonly data: Uint8Array;
@@ -59,12 +69,17 @@ interface Scan {
   readonly frame: Frame;
   readonly components: ReadonlyArray<ScanComponent>;
   readonly restartInterval: number;
-  readonly conversion: 'none' | 'ycbcr' | 'ycck';
+  readonly conversion: Conversion;
 }
 
 interface MarkerLocation {
   readonly marker: number;
   readonly next: number;
+}
+
+// One scan of the index `decodeJpeg` builds while it reads the headers: where its entropy-coded data lies and what its SOS marker latched.
+interface ScanEntry extends CoefficientScan {
+  readonly restarts: number;
 }
 
 interface ParserState {
@@ -77,6 +92,21 @@ interface ParserState {
   readonly iccChunks: IccChunks;
   orientation: ExifOrientation | undefined;
   exifRead: boolean;
+  iccProfile: Uint8Array | undefined;
+  readonly scans: Array<ScanEntry>;
+  /** Whether each frame component has been in a scan. */
+  readonly scanned: Array<boolean>;
+  /** Whether a marker segment has been read since the last scan's entropy-coded data. */
+  segmentAfterScan: boolean;
+  steps: WorkBudget;
+}
+
+interface Limits {
+  readonly maxRowBytes: number;
+  readonly maxDecodedBytes: number;
+  readonly maxCoefficientBytes: number;
+  readonly maxScans: number;
+  readonly maxDecodeSteps: number | undefined;
 }
 
 // Fixed constants and evaluation order make IDCT rounding repeatable across runtimes.
@@ -88,15 +118,7 @@ const COSINE = [
 ];
 
 const unsupported = (
-  reason:
-    | 'jpeg-progressive'
-    | 'jpeg-arithmetic'
-    | 'jpeg-lossless'
-    | 'jpeg-12-bit'
-    | 'jpeg-components'
-    | 'jpeg-multi-scan'
-    | 'jpeg-color-transform'
-    | 'jpeg-process',
+  reason: 'jpeg-progressive' | 'jpeg-arithmetic' | 'jpeg-lossless' | 'jpeg-12-bit' | 'jpeg-components' | 'jpeg-color-transform' | 'jpeg-process',
 ): never => {
   throw new UnsupportedFeatureError(`JPEG feature is unsupported: ${reason}`, reason);
 };
@@ -172,7 +194,7 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
 };
 
 // ITU-T T.81 (1992), B.2.4.1 and Figure B.6 specify DQT element precision and zigzag ordering.
-const quantizationTables = (data: Uint8Array, bounds: SegmentBounds, tables: Array<Uint16Array | undefined>): void => {
+const quantizationTables = (data: Uint8Array, bounds: SegmentBounds, tables: Array<Uint16Array | undefined>, steps: WorkBudget): void => {
   const { start, end } = bounds;
   let position = start;
   while (position < end) {
@@ -183,6 +205,7 @@ const quantizationTables = (data: Uint8Array, bounds: SegmentBounds, tables: Arr
       return invalid(position - 1, 'quantization table selector is invalid');
     }
     const size = precision === 0 ? 1 : 2;
+    steps.charge(64);
     if (position + 64 * size > end) {
       return invalid(position, 'quantization table is short');
     }
@@ -205,7 +228,7 @@ const quantizationTables = (data: Uint8Array, bounds: SegmentBounds, tables: Arr
 const huffmanTables = (
   data: Uint8Array,
   bounds: SegmentBounds,
-  tables: { readonly dc: Array<HuffmanTable | undefined>; readonly ac: Array<HuffmanTable | undefined> },
+  tables: { readonly dc: Array<HuffmanTable | undefined>; readonly ac: Array<HuffmanTable | undefined>; readonly steps: WorkBudget },
 ): void => {
   const { start, end } = bounds;
   let position = start;
@@ -219,6 +242,7 @@ const huffmanTables = (
     const counts = data.subarray(position, position + 16);
     position += 16;
     const symbolCount = counts.reduce((sum, count) => sum + count, 0);
+    tables.steps.charge(16 + symbolCount);
     if (position + symbolCount > end || symbolCount === 0) {
       return invalid(position, 'Huffman values are invalid');
     }
@@ -253,28 +277,12 @@ const huffmanTables = (
   }
 };
 
-const scanHeader = (
-  data: Uint8Array,
-  bounds: SegmentBounds,
-  setup: {
-    readonly frame: Frame;
-    readonly quantization: ReadonlyArray<Uint16Array | undefined>;
-    readonly dc: ReadonlyArray<HuffmanTable | undefined>;
-    readonly ac: ReadonlyArray<HuffmanTable | undefined>;
-  },
-): Array<ScanComponent> => {
+const scanHeader = (data: Uint8Array, bounds: SegmentBounds, state: ParserState, frame: Frame): Array<ScanComponent> => {
   const { start, end } = bounds;
-  const { frame, quantization, dc, ac } = setup;
-  // ITU-T T.81 (1992), B.2.3: one SOS with every frame component is an interleaved sequential scan.
+  const { quantization, dc, ac, scanned } = state;
+  // ITU-T T.81 (1992), B.2.3 and Table B.3: Ns is 1 to 4, and Ls is 6 + 2 × Ns.
   const count = byte(data, start);
-  if (count !== frame.components.length) {
-    return unsupported('jpeg-multi-scan');
-  }
-  // ITU-T T.81 (1992), B.2.3: an interleaved scan's MCU holds at most 10 data units; a frame scanned one component at a time has no such bound.
-  if (count > 1 && frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0) > 10) {
-    return invalid(start, 'interleaved MCU exceeds 10 data units');
-  }
-  if (end - start !== 1 + count * 2 + 3) {
+  if (count < 1 || count > 4 || end - start !== 1 + count * 2 + 3) {
     return invalid(start, 'scan header length is invalid');
   }
   const components: Array<ScanComponent> = [];
@@ -288,6 +296,11 @@ const scanHeader = (
     if (component === undefined || frameIndex <= (components.at(-1)?.index ?? -1)) {
       return invalid(position, 'scan component is invalid');
     }
+    // ITU-T T.81 (1992), 3.1.116 and 4.10: a sequential process codes each component completely within a single scan.
+    if (scanned[frameIndex] === true) {
+      return invalid(position, 'component is coded in an earlier scan');
+    }
+    // ITU-T T.81 (1992), B.2.3 and B.2.4: a scan uses the Huffman tables installed when its SOS marker is read, and B.2.2: a component uses the quantization table installed when its scan starts.
     const dcTable = dc[Math.floor(selector / 16)];
     const acTable = ac[selector % 16];
     const quantizationTable = quantization[component.quantization];
@@ -296,17 +309,26 @@ const scanHeader = (
     }
     components.push({ component, index: frameIndex, dc: dcTable, ac: acTable, quantization: quantizationTable });
   }
-  const spectralStart = byte(data, end - 3);
-  const spectralEnd = byte(data, end - 2);
-  const approximation = byte(data, end - 1);
-  if (spectralStart !== 0 || spectralEnd !== 63 || approximation !== 0) {
-    return unsupported('jpeg-progressive');
+  // ITU-T T.81 (1992), B.2.3: an interleaved scan's MCU holds at most 10 data units of the scan's components; a non-interleaved scan has no such bound.
+  if (count > 1 && components.reduce((sum, scanComponent) => sum + scanComponent.component.horizontal * scanComponent.component.vertical, 0) > 10) {
+    return invalid(start, 'interleaved MCU exceeds 10 data units');
+  }
+  // ITU-T T.81 (1992), B.2.3 and Table B.3: a sequential scan has Ss 0, Se 63 and Ah, Al 0.
+  if (byte(data, end - 3) !== 0 || byte(data, end - 2) !== 63 || byte(data, end - 1) !== 0) {
+    return invalid(end - 3, 'sequential scan parameters are invalid');
   }
   return components;
 };
 
-const scanEnd = (data: Uint8Array, start: number, frameHeight: number): number => {
-  // ITU-T T.81 (1992), B.1.1.5 and B.2.1: FF00 is entropy data, RSTn separates intervals, and EOI closes the frame.
+interface ScanExtent {
+  /** The offset of the marker that ends the entropy-coded data. */
+  readonly end: number;
+  readonly restarts: number;
+}
+
+const scanEnd = (data: Uint8Array, start: number, frameHeight: number): ScanExtent => {
+  // ITU-T T.81 (1992), B.1.1.2, B.1.1.5 and B.2.1: FF00 is entropy data, RSTm separates intervals and may follow fill bytes, and any other marker ends the scan.
+  let restarts = 0;
   for (let position = start; position < data.length;) {
     if (data[position] !== 0xff) {
       position++;
@@ -318,18 +340,9 @@ const scanEnd = (data: Uint8Array, start: number, frameHeight: number): number =
     }
     const marker = byte(data, markerPosition);
     if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
+      restarts += marker === 0 ? 0 : 1;
       position = markerPosition + 1;
       continue;
-    }
-    // ITU-T T.81 (1992), B.2.1, B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment, which is then mandatory and immediately follows the first scan.
-    if ((marker === 0xd9 || marker === 0xda) && frameHeight === 0) {
-      return invalid(position, 'frame of height 0 has no define number of lines segment');
-    }
-    if (marker === 0xd9) {
-      return position;
-    }
-    if (marker === 0xda) {
-      return unsupported('jpeg-multi-scan');
     }
     // ITU-T T.81 (1992), B.2.5: a DNL segment at the end of the first scan defines or redefines the number of lines; Table B.10: Ld is 4 and NL is 1 to 65535.
     if (marker === 0xdc) {
@@ -339,7 +352,11 @@ const scanEnd = (data: Uint8Array, start: number, frameHeight: number): number =
       }
       return unsupported('jpeg-process');
     }
-    return invalid(position, 'unexpected marker after entropy data');
+    // ITU-T T.81 (1992), B.2.1, B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment, which is then mandatory and immediately follows the first scan.
+    if (frameHeight === 0) {
+      return invalid(position, 'frame of height 0 has no define number of lines segment');
+    }
+    return { end: position, restarts };
   }
   return invalid(data.length, 'missing end of image', 'image-truncated');
 };
@@ -532,7 +549,7 @@ const convertYcck = (output: Uint8Array): void => {
   }
 };
 
-const renderRow = (scan: Scan, planes: ReadonlyArray<Plane>, localY: number): Uint8Array => {
+const renderRow = (scan: { readonly frame: Frame; readonly conversion: Conversion }, planes: ReadonlyArray<Plane>, localY: number): Uint8Array => {
   const { frame } = scan;
   const output = new Uint8Array(frame.width * frame.components.length);
   upsample(frame, planes, localY, output);
@@ -544,11 +561,27 @@ const renderRow = (scan: Scan, planes: ReadonlyArray<Plane>, localY: number): Ui
   return output;
 };
 
-const rows = function* (scan: Scan, maxRowBytes: number): Generator<Uint8Array> {
-  const { frame } = scan;
+const STEPS_MESSAGE = 'JPEG decoding exceeds maxDecodeSteps';
+
+// The steps reading the headers may take before the frame header is read, and the steps every default limit adds to the frame's own.
+const BASE_DECODE_STEPS = 65_536;
+
+// The default maxDecodeSteps: 16 steps per coefficient of the padded component grids, above the 14 visits of a coefficient that ITU-T T.81 (1992), Table B.3 allows a progression (one first scan and refinements down from Al 13) plus its entropy-coded bytes, and the base.
+const defaultDecodeSteps = (frame: Frame): number => 16 * 64 * paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows, 0) + BASE_DECODE_STEPS;
+
+// What an iteration of `rows` charges before it decodes a scan: each block's 64 coefficient positions, the entropy-coded bytes and the restart markers.
+const scanSteps = (frame: Frame, scan: ScanEntry): number => scanBlocks(frame, scan.components) * 64 + (scan.end - scan.start) + scan.restarts;
+
+const checkRowBytes = (frame: Frame, maxRowBytes: number): void => {
   if (rowBytes(frame) > maxRowBytes) {
     throw new ResourceLimitError('max-row-bytes', 'JPEG MCU row exceeds maxRowBytes');
   }
+};
+
+const rows = function* (scan: Scan, entry: ScanEntry, limits: { readonly maxRowBytes: number; readonly maxDecodeSteps: number }): Generator<Uint8Array> {
+  const { frame } = scan;
+  checkRowBytes(frame, limits.maxRowBytes);
+  new WorkBudget(limits.maxDecodeSteps, 'max-decode-steps', STEPS_MESSAGE).charge(scanSteps(frame, entry));
   const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
   const mcuRows = Math.ceil(frame.height / (8 * frame.maxVertical));
   // Every data unit of an MCU row is written before its rows are read, so the planes are reused from one MCU row to the next.
@@ -583,6 +616,60 @@ const rows = function* (scan: Scan, maxRowBytes: number): Generator<Uint8Array> 
   }
 };
 
+interface CoefficientImage {
+  readonly frame: Frame;
+  readonly conversion: Conversion;
+  readonly scans: ReadonlyArray<ScanEntry>;
+  readonly maxRowBytes: number;
+  readonly maxDecodeSteps: number;
+}
+
+// Decodes every scan into one coefficient buffer per component, then dequantizes and inverse-DCTs one MCU row at a time into the planes `rows` renders from.
+const coefficientRows = function* (image: CoefficientImage): Generator<Uint8Array> {
+  const { frame, scans } = image;
+  checkRowBytes(frame, image.maxRowBytes);
+  const steps = new WorkBudget(image.maxDecodeSteps, 'max-decode-steps', STEPS_MESSAGE);
+  const buffers = allocateCoefficients(frame);
+  const tables: Array<Uint16Array | undefined> = [];
+  for (const scan of scans) {
+    steps.charge(scanSteps(frame, scan));
+    decodeSequentialScan(scan, frame, buffers);
+    for (const scanned of scan.components) {
+      tables[scanned.index] = scanned.quantization;
+    }
+  }
+  const grids = paddedGrids(frame);
+  const mcuRows = Math.ceil(frame.height / (8 * frame.maxVertical));
+  const planes = frame.components.map((component, index) => {
+    const width = (grids[index]?.columns ?? 0) * 8;
+    return { width, samples: new Uint8Array(width * component.vertical * 8) };
+  });
+  const dequantized = new Int32Array(64);
+  const scratch = createInverseDctScratch();
+  for (let mcuRow = 0; mcuRow < mcuRows; mcuRow++) {
+    for (const [index, component] of frame.components.entries()) {
+      const buffer = buffers[index] ?? invalid(0, 'coefficient buffer is missing');
+      const table = tables[index] ?? invalid(0, 'quantization table is missing');
+      const plane = planes[index] ?? invalid(0, 'component plane is missing');
+      const columns = grids[index]?.columns ?? 0;
+      for (let vertical = 0; vertical < component.vertical; vertical++) {
+        const blockRow = mcuRow * component.vertical + vertical;
+        for (let column = 0; column < columns; column++) {
+          const base = (blockRow * columns + column) * 64;
+          // ITU-T T.81 (1992), A.3.4: dequantization multiplies each coefficient by its quantization value.
+          for (let natural = 0; natural < 64; natural++) {
+            dequantized[natural] = (buffer[base + natural] ?? 0) * (table[natural] ?? 0);
+          }
+          inverseDctInto(dequantized, scratch, plane.samples, vertical * 8 * plane.width + column * 8, plane.width);
+        }
+      }
+    }
+    for (let localY = 0; localY < frame.maxVertical * 8 && mcuRow * frame.maxVertical * 8 + localY < frame.height; localY++) {
+      yield renderRow(image, planes, localY);
+    }
+  }
+};
+
 const parseHeaderSegment = (input: {
   readonly state: ParserState;
   readonly data: Uint8Array;
@@ -596,7 +683,7 @@ const parseHeaderSegment = (input: {
     }
     state.frame = frameHeader(data, bounds);
   } else if (marker === 0xdb) {
-    quantizationTables(data, bounds, state.quantization);
+    quantizationTables(data, bounds, state.quantization, state.steps);
   } else if (marker === 0xc4) {
     huffmanTables(data, bounds, state);
   } else if (marker === 0xdd) {
@@ -604,6 +691,8 @@ const parseHeaderSegment = (input: {
       invalid(bounds.start, 'restart interval length is invalid');
     }
     state.restartInterval = word(data, bounds.start);
+  } else if (marker >= 0xe0 && marker <= 0xef && state.scans.length > 0) {
+    // The colour transform, ICC profile and orientation are those the headers before the first scan give; an application segment between scans is skipped.
   } else if (marker === 0xee) {
     const adobe = [65, 100, 111, 98, 101];
     if (bounds.end - bounds.start >= 12 && adobe.every((value, index) => data[bounds.start + index] === value)) {
@@ -623,54 +712,93 @@ const parseHeaderSegment = (input: {
   }
 };
 
-const finishScan = (input: {
-  readonly state: ParserState;
-  readonly data: Uint8Array;
-  readonly bounds: SegmentBounds;
-  readonly start: number;
-  readonly maxRowBytes: number;
-  readonly maxDecodedBytes: number;
-  readonly colorTransform: 0 | 1 | undefined;
-}): DecodedJpeg => {
-  const { state, data, bounds, start, maxRowBytes, maxDecodedBytes, colorTransform } = input;
-  const { frame, quantization, dc, ac, restartInterval, adobeColorTransform } = state;
+// Indexes one scan: checks its header, and before the first scan's entropy-coded data is read, the limits the frame decides; then finds where the data ends.
+const indexScan = (input: { readonly state: ParserState; readonly data: Uint8Array; readonly bounds: SegmentBounds; readonly limits: Limits }): number => {
+  const { state, data, bounds, limits } = input;
+  const { frame } = state;
   if (frame === undefined) {
     return invalid(bounds.start, 'scan has no frame');
   }
   const count = frame.components.length;
+  const first = state.scans.length === 0;
   // Adobe Technical Note #5116: an APP14 transform flag of 2 is YCCK, whose K needs a fourth component.
-  if (adobeColorTransform === 2 && count !== 4) {
+  if (first && state.adobeColorTransform === 2 && count !== 4) {
     return unsupported('jpeg-color-transform');
   }
-  const components = scanHeader(data, bounds, { frame, quantization, dc, ac });
-  // Both limits are known from the headers, so they are checked before the entropy-coded data is read.
-  if (rowBytes(frame) > maxRowBytes) {
-    throw new ResourceLimitError('max-row-bytes', 'JPEG MCU row exceeds maxRowBytes');
+  const components = scanHeader(data, bounds, state, frame);
+  if (first) {
+    // The limits are known from the headers, so they are checked before the entropy-coded data is read.
+    checkRowBytes(frame, limits.maxRowBytes);
+    if (frame.width * frame.height * count > limits.maxDecodedBytes) {
+      throw new ResourceLimitError('max-decoded-bytes', 'JPEG decoded samples exceed maxDecodedBytes');
+    }
+    // A sequential scan without every component leaves the others to later scans, so the frame is decoded through coefficients.
+    if (components.length < count && coefficientBytes(frame) > limits.maxCoefficientBytes) {
+      throw new ResourceLimitError('max-coefficient-bytes', 'JPEG coefficients exceed maxCoefficientBytes');
+    }
   }
-  if (frame.width * frame.height * count > maxDecodedBytes) {
-    throw new ResourceLimitError('max-decoded-bytes', 'JPEG decoded samples exceed maxDecodedBytes');
+  for (const scanned of components) {
+    state.scanned[scanned.index] = true;
   }
-  const end = scanEnd(data, start, frame.height);
+  const start = bounds.end;
+  const { end, restarts } = scanEnd(data, start, frame.height);
+  state.steps.charge(end - start);
+  if (first) {
+    state.iccProfile = assembleIccProfile(state.iccChunks, bounds.start);
+  }
+  state.scans.push({ data, start, end, components, restartInterval: state.restartInterval, restarts });
+  state.segmentAfterScan = false;
+  return end;
+};
+
+const conversionOf = (count: number, transform: number): Conversion => (transform === 0 || count === 1 ? 'none' : count === 3 ? 'ycbcr' : 'ycck');
+
+// Completes the image at its EOI marker.
+const finishImage = (input: {
+  readonly state: ParserState;
+  readonly data: Uint8Array;
+  readonly position: number;
+  readonly limits: Limits;
+  readonly colorTransform: 0 | 1 | undefined;
+}): DecodedJpeg => {
+  const { state, data, position, limits, colorTransform } = input;
+  const { frame, adobeColorTransform, scans } = state;
+  const [first] = scans;
+  if (frame === undefined || first === undefined) {
+    return invalid(position, 'end of image precedes scan');
+  }
+  // ITU-T T.81 (1992), B.2.4 and Figure B.2: table and miscellaneous segments precede a scan, so one before EOI has no scan to apply to.
+  if (state.segmentAfterScan) {
+    return invalid(position, 'marker segment after the last scan');
+  }
+  // ITU-T T.81 (1992), 3.1.116 and 4.10: every component of a sequential frame is coded in a scan.
+  if (state.scanned.some(scanned => !scanned)) {
+    return invalid(position, 'component has no scan');
+  }
+  const count = frame.components.length;
   // ISO 32000-1:2008, 7.4.8, Table 13: an Adobe marker overrides DecodeParms ColorTransform, whose absent default is 1 for three components and 0 otherwise; a nonzero transform turns three components from YCbCr to RGB and four from YCCK to CMYK.
-  const transform = adobeColorTransform ?? colorTransform ?? (count === 3 ? 1 : 0);
-  const conversion = transform === 0 || count === 1 ? 'none' : count === 3 ? 'ycbcr' : 'ycck';
-  const scan: Scan = { data, start, end, frame, components, restartInterval, conversion };
-  const iccProfile = assembleIccProfile(state.iccChunks, bounds.start);
+  const conversion = conversionOf(count, adobeColorTransform ?? colorTransform ?? (count === 3 ? 1 : 0));
   const color =
     count === 4
       ? ({ components: 4, colorSpace: 'cmyk' } as const)
       : count === 3
         ? ({ components: 3, colorSpace: 'rgb' } as const)
         : ({ components: 1, colorSpace: 'gray' } as const);
+  const maxDecodeSteps = limits.maxDecodeSteps ?? defaultDecodeSteps(frame);
+  const streamed = scans.length === 1;
+  const image = { frame, conversion, scans, maxRowBytes: limits.maxRowBytes, maxDecodeSteps };
+  const scan: Scan = { data, start: first.start, end: first.end, frame, components: first.components, restartInterval: first.restartInterval, conversion };
   return {
     width: frame.width,
     height: frame.height,
     ...color,
     adobeColorTransform,
     invertedCmyk: count === 4 && adobeColorTransform !== undefined,
-    iccProfile,
+    iccProfile: state.iccProfile,
     orientation: state.orientation,
-    rows: () => rows(scan, maxRowBytes),
+    scans: scans.length,
+    coefficientBytes: streamed ? 0 : coefficientBytes(frame),
+    rows: streamed ? () => rows(scan, first, image) : () => coefficientRows(image),
   };
 };
 
@@ -689,23 +817,31 @@ const checkFrameMarker = (marker: number): void => {
   }
 };
 
+const positiveInteger = (value: number | undefined, fallback: number, name: string): number => {
+  const resolved = value ?? fallback;
+  if (!Number.isSafeInteger(resolved) || resolved < 1) {
+    throw new InvalidArgumentError(`${name} must be a positive integer`);
+  }
+  return resolved;
+};
+
 /**
- * Reads a baseline or extended sequential 8-bit Huffman JPEG with one scan (ITU-T T.81 (1992), B.2 and Annex F), grey, three-component or four-component, with any sampling factors from 1 to 4, and returns its headers with a row decoder.
+ * Reads a baseline or extended sequential 8-bit Huffman JPEG (ITU-T T.81 (1992), B.2 and Annex F), grey, three-component or four-component, with any sampling factors from 1 to 4, its components coded in one scan or in several, and returns its headers with a row decoder.
+ * A frame in one scan is decoded one MCU row at a time; a frame in several scans, interleaved or not, is decoded through a buffer of its quantized coefficients, each scan with the tables and restart interval in effect at its SOS marker.
  * Each component is upsampled to the frame's largest factors by replication, the nearest-neighbour rule libjpeg uses with fancy upsampling off where each factor divides the largest one (libjpeg refuses other ratios); libjpeg's default "fancy" upsampling interpolates 2:1 chroma instead, so its samples can differ by a few levels near edges in a subsampled component.
- * Progressive, lossless, arithmetic-coded, 12-bit and multi-scan files, frames of 2 or more than 4 components, and files with a DNL segment after the scan, which a frame of height 0 requires, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
+ * Progressive, lossless, arithmetic-coded and 12-bit files, frames of 2 or more than 4 components, and files with a DNL segment after a scan, which a frame of height 0 requires, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units and a component coded in no scan or in two, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): DecodedJpeg => {
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {
     return invalid(0, 'missing start of image');
   }
-  const maxRowBytes = options.maxRowBytes ?? 4 * 1024 * 1024;
-  if (!Number.isSafeInteger(maxRowBytes) || maxRowBytes < 1) {
-    throw new InvalidArgumentError('maxRowBytes must be a positive integer');
-  }
-  const maxDecodedBytes = options.maxDecodedBytes ?? 16 * 1024 * 1024;
-  if (!Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 1) {
-    throw new InvalidArgumentError('maxDecodedBytes must be a positive integer');
-  }
+  const limits: Limits = {
+    maxRowBytes: positiveInteger(options.maxRowBytes, 4 * 1024 * 1024, 'maxRowBytes'),
+    maxDecodedBytes: positiveInteger(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
+    maxCoefficientBytes: positiveInteger(options.maxCoefficientBytes, 32 * 1024 * 1024, 'maxCoefficientBytes'),
+    maxScans: positiveInteger(options.maxScans, 500, 'maxScans'),
+    maxDecodeSteps: options.maxDecodeSteps === undefined ? undefined : positiveInteger(options.maxDecodeSteps, 0, 'maxDecodeSteps'),
+  };
   const requestedTransform: unknown = options.colorTransform;
   if (requestedTransform !== undefined && requestedTransform !== 0 && requestedTransform !== 1) {
     throw new InvalidArgumentError('JPEG colorTransform must be 0 or 1');
@@ -720,24 +856,44 @@ export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): D
     iccChunks: { count: 0, chunks: new Map() },
     orientation: undefined,
     exifRead: false,
+    iccProfile: undefined,
+    scans: [],
+    scanned: [],
+    segmentAfterScan: false,
+    steps: new WorkBudget(limits.maxDecodeSteps ?? BASE_DECODE_STEPS, 'max-decode-steps', STEPS_MESSAGE),
   };
   let position = 2;
-  while (position < data.length) {
+  for (;;) {
     const current = markerAt(data, position);
     position = current.next;
     if (current.marker === 0xd9) {
-      return invalid(position, 'end of image precedes scan');
+      return finishImage({ state, data, position, limits, colorTransform: options.colorTransform });
     }
     if (current.marker >= 0xd0 && current.marker <= 0xd7) {
       return invalid(position, 'restart marker outside scan');
     }
     checkFrameMarker(current.marker);
+    if (current.marker === 0xda && state.scans.length === limits.maxScans) {
+      throw new ResourceLimitError('max-scans', 'JPEG scans exceed maxScans');
+    }
     const bounds = segment(data, position);
     position = bounds.end;
+    state.steps.charge(1);
     if (current.marker === 0xda) {
-      return finishScan({ state, data, bounds, start: position, maxRowBytes, maxDecodedBytes, colorTransform: options.colorTransform });
+      position = indexScan({ state, data, bounds, limits });
+      continue;
     }
+    const before = state.frame;
     parseHeaderSegment({ state, data, marker: current.marker, bounds });
+    state.segmentAfterScan = state.scans.length > 0;
+    if (before === undefined && state.frame !== undefined) {
+      state.scanned.push(...state.frame.components.map(() => false));
+      if (limits.maxDecodeSteps === undefined) {
+        // The default limit depends on the frame, so the steps taken so far are carried into a budget of the frame's own limit.
+        const steps = new WorkBudget(defaultDecodeSteps(state.frame), 'max-decode-steps', STEPS_MESSAGE);
+        steps.charge(state.steps.used);
+        state.steps = steps;
+      }
+    }
   }
-  return invalid(position, 'missing scan', 'image-truncated');
 };

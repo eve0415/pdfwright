@@ -27,6 +27,16 @@ export interface HuffmanTable {
   readonly symbols: Uint8Array;
 }
 
+/** One component of a scan header with the tables it was given at that scan's SOS marker (ITU-T T.81 (1992), B.2.2 and B.2.3). */
+export interface ScanComponent {
+  readonly component: Component;
+  /** The component's position in the frame header, which orders the planes and the output samples. */
+  readonly index: number;
+  readonly dc: HuffmanTable;
+  readonly ac: HuffmanTable;
+  readonly quantization: Uint16Array;
+}
+
 /** The parameters of a marker segment, after its length field. */
 export interface SegmentBounds {
   readonly start: number;
