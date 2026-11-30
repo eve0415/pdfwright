@@ -102,18 +102,19 @@ Both decoders check their size limits against the headers before decoding any sa
 
 `maxProcessedBytes` bounds the work of one operation on a document. Its default is 1 GiB or 64 times the file's length, whichever is larger, since a print file's flat images can inflate a thousandfold and any fixed budget would either refuse large files or bound nothing. Past it, the operation throws `ResourceLimitError` with reason `max-processed-bytes`.
 
-An operation is `loadDocument` itself, or one later call that reads the document: a `LoadedDocument` or `LoadedPage` method, `save`, or a function that takes the document, such as `convertToCmyk`, `listFonts`, `extractText`, `readMetadata` or `checkPdfX4`. Each call starts with the whole budget, so a second identical call succeeds wherever the first did. A call made inside another, such as `convertToCmyk` writing its output intent, shares the outer call's budget. `compareDocuments` reads both documents under one budget, the smaller of the two. A streamed save generates its converted images again on every read, so each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one stream from `toStream`) has its own budget.
+An operation is `loadDocument` itself, or one later call that reads the document: a `LoadedDocument` or `LoadedPage` method, `save`, or a function that takes the document, such as `convertToCmyk`, `listFonts`, `extractText`, `readMetadata` or `checkPdfX4`. Each call starts with the whole budget, not with what earlier calls left. Parsed objects and decoded object streams that an earlier call left in the document's caches cost nothing to read again, so a repeated call can cost less than the first, or as much again once the caches have dropped what it reads. A call made inside another, such as `convertToCmyk` writing its output intent, shares the outer call's budget. `compareDocuments` reads both documents under one budget, the smaller of the two. A streamed save generates its converted images again on every read, so each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one stream from `toStream`) has its own budget.
 
 What counts:
 
-- Every stream decoded: its raw bytes, and the bytes each filter and predictor produces. Output produced before a decoder fails counts too, and a decoder stops as soon as its output would pass the budget.
+- Every stream decoded: its raw bytes, and the bytes each filter and predictor produces. Output produced before a decoder fails counts too, and a decoder stops as soon as its output would pass the budget. A parse is charged when it ends, so it can pass the budget by up to one object before it stops.
 - Every parse of file syntax (objects, object-stream members, trailers, cross-reference sections, recovery's scan and the re-parses a save or a comparison makes): 128 per value or dictionary key, plus 1 per byte lexed, counting a byte again each time it is lexed and a failed parse up to where it failed.
 - The content that `compareDocuments` tokenises and the Type 3 glyph procedures that font inspection reads, by the same rule.
-- The image rows colour conversion reads: the raw data, each inflated chunk of a Flate image, each predicted row and each JPEG row.
+- The image rows colour conversion reads: the raw data of a Flate or unfiltered image, each inflated chunk, each predicted row together with the row above it that the predictor reads again, and each decoded JPEG row.
 
 What does not count, and what bounds it instead:
 
 - Content that the interpreter reads, for text extraction, colorant listing and conversion, is bounded per page by `maxOperations` and `maxContentBytes`.
+- Content that `checkPdfX4` and `preparePdfX4Pages` lex outside the interpreter, and CMap programs, are lexed without the per-value charge; decoding them counts.
 - `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile` and `createPdfFunction` called directly, and Illustrator's private data, are bounded by their own caps.
 - Writing a save's output is not counted; the objects it parses and the streams it decodes are.
 - The search for a stream's `endstream` keyword when its Length is wrong is not counted.
