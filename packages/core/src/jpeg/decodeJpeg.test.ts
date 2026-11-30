@@ -1354,6 +1354,13 @@ const stepsFailure = (run: () => void): string | undefined => {
 const commented = (comments: number): Uint8Array =>
   dcJpeg({ width: 8, height: 8, differences: [0], before: Array.from({ length: comments }, () => segment(0xfe, [])) });
 
+// A grey 8 × 8 file whose one entropy-coded byte is followed by `fill` fill bytes before EOI.
+const filledEnd = (fill: number): Uint8Array => grayJpeg([0x3f, ...Array.from({ length: fill }, () => 0xff)]);
+
+// A grey 8 × 8 file whose scan is `length` zero bytes with no marker after them.
+const unterminated = (length: number): Uint8Array =>
+  Uint8Array.from([0xff, 0xd8, ...Q_ONE, ...DC_ZERO, ...AC_EOB, ...GRAY_FRAME, ...GRAY_SCAN, ...Array.from({ length }, () => 0)]);
+
 describe('jpeg multi-scan limits', () => {
   // An 8 × 8 three-component frame, one component per scan: 3 blocks.
   const IMAGE = dcImage(8, 8, [0x11, 0x11, 0x11]);
@@ -1381,14 +1388,38 @@ describe('jpeg multi-scan limits', () => {
     const [firstData = Number.NaN, secondData = Number.NaN] = scanDataLengths(bytes);
     // DQT, DQT, DHT, DHT, SOF, DRI, SOS, DRI, SOS.
     const header = headerSteps({ segments: 9, quantizationTables: 2, huffmanValues: [12, AC_SYMBOLS.length], entropy: firstData + secondData });
-    // Y codes 2 blocks with one restart marker; Cb and Cr interleaved code 2 MCUs of one block each.
-    const decode = 2 * 64 + firstData + 1 + 4 * 64 + secondData;
+    // Y codes 2 blocks with one restart marker; Cb and Cr interleaved code 2 MCUs of one block each; then the 6 blocks of the padded grids are dequantized.
+    const decode = 2 * 64 + firstData + 1 + 4 * 64 + secondData + 6 * 64;
     expect(header).toBeLessThan(decode);
     expect(stepsFailure(() => decodeJpeg(bytes, { maxDecodeSteps: header - 1 }))).toBe('max-decode-steps');
     const image = decodeJpeg(bytes, { maxDecodeSteps: decode - 1 });
     expect(stepsFailure(() => [...image.rows()])).toBe('max-decode-steps');
     expect([...decodeJpeg(bytes, { maxDecodeSteps: decode }).rows()]).toHaveLength(8);
     expect(stepsFailure(() => decodeJpeg(bytes, { maxDecodeSteps: header }))).toBeUndefined();
+  });
+
+  it('counts the dequantization of every padded block of a frame in several scans before allocating its coefficients', () => {
+    // Each 4 × 4-sampled component of a 1 × 1 frame codes one block in its own scan but pads to 16 blocks.
+    const bytes = multiScanJpeg(dcImage(1, 1, [0x44, 0x44, 0x44]), separately(3), { quantization: [Q_EIGHT, Q1_EIGHT] });
+    const decode = scanDataLengths(bytes).reduce((sum, length) => sum + 64 + length, 0) + 3 * 16 * 64;
+    const image = decodeJpeg(bytes, { maxDecodeSteps: decode - 1 });
+    expect(stepsFailure(() => [...image.rows()])).toBe('max-decode-steps');
+    expect(decodedRows(bytes, { maxDecodeSteps: decode })).toHaveLength(1);
+  });
+
+  it('counts fill bytes before a marker and refuses them past the limit while reading the headers', () => {
+    // SOI is free; DQT, two DHTs, SOF, SOS and one entropy-coded byte take 104 steps, then each fill byte before EOI one.
+    const before = headerSteps({ segments: 5, quantizationTables: 1, huffmanValues: [1, 1], entropy: 1 });
+    expect(decodedRows(filledEnd(1000), { maxDecodeSteps: before + 1000 })).toStrictEqual(filled(8, 8, 128));
+    expect(stepsFailure(() => decodeJpeg(filledEnd(1000), { maxDecodeSteps: before + 999 }))).toBe('max-decode-steps');
+    expect(stepsFailure(() => decodeJpeg(filledEnd(1_000_000), { maxDecodeSteps: 128 }))).toBe('max-decode-steps');
+  });
+
+  it('refuses entropy-coded data past the limit as work, and reports data within it that has no end as truncated', () => {
+    const before = headerSteps({ segments: 5, quantizationTables: 1, huffmanValues: [1, 1], entropy: 0 });
+    expect(failure(() => decodeJpeg(unterminated(1000), { maxDecodeSteps: before + 1000 }))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
+    expect(stepsFailure(() => decodeJpeg(unterminated(1000), { maxDecodeSteps: before + 999 }))).toBe('max-decode-steps');
+    expect(stepsFailure(() => decodeJpeg(unterminated(1_000_000), { maxDecodeSteps: 128 }))).toBe('max-decode-steps');
   });
 
   it('counts the blocks, bytes and restart markers of a frame in one scan in rows', () => {

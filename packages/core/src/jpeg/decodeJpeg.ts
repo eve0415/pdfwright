@@ -52,8 +52,8 @@ export interface DecodeJpegOptions {
   readonly maxScans?: number;
   /**
    * Most work steps in one reading of the headers by `decodeJpeg` and in each iteration of `rows`, each counted on its own; past it, ResourceLimitError is thrown.
-   * Reading the headers counts 1 per marker segment, 64 per quantization table, 16 plus its value count per Huffman table, and each scan's entropy-coded bytes. An iteration of `rows` counts, before it decodes each scan, the blocks the scan codes times the coefficient positions of each block, plus the scan's entropy-coded bytes and restart markers.
-   * The default is 16 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) plus 65,536, and 65,536 until the frame header has been read: a sequential frame visits each coefficient once, and successive approximation (Al at most 13) visits it at most 14 times.
+   * Reading the headers counts 1 per marker segment, 1 per fill byte before a marker, 64 per quantization table, 16 plus its value count per Huffman table, and each scan's entropy-coded bytes, and refuses as soon as the count passes the limit. An iteration of `rows` counts, before it allocates or decodes anything, 64 per block each scan codes plus the scan's entropy-coded bytes and restart markers, and for a frame in several scans 64 per block of the padded grids it dequantizes.
+   * The default is 16 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) plus 65,536, and 65,536 until the frame header has been read. A sequential frame takes 1 step per coefficient in one scan and 2 in several, plus its entropy-coded bytes.
    */
   readonly maxDecodeSteps?: number;
   /** PDF DCTDecode ColorTransform when APP14 does not provide one; defaults to 1 for three components and 0 for one or four. 1 converts three-component YCbCr to RGB and four-component YCCK to CMYK, and is ignored for one component (ISO 32000-1:2008, 7.4.8, Table 13). Invalid caller values throw InvalidArgumentError; invalid PDF /ColorTransform values throw ParseError during transcoding. */
@@ -123,14 +123,20 @@ const unsupported = (
   throw new UnsupportedFeatureError(`JPEG feature is unsupported: ${reason}`, reason);
 };
 
-const markerAt = (data: Uint8Array, position: number): MarkerLocation => {
+// ITU-T T.81 (1992), B.1.1.2: any marker may be preceded by fill bytes X'FF', each charged as one step, and refused as soon as they pass the steps left.
+const markerAt = (data: Uint8Array, position: number, steps: WorkBudget): MarkerLocation => {
   if (byte(data, position) !== 0xff) {
     return invalid(position, 'expected marker');
   }
+  const room = steps.limit - steps.used;
   let next = position + 1;
   while (byte(data, next) === 0xff) {
     next++;
+    if (next - position - 1 > room) {
+      steps.charge(next - position - 1);
+    }
   }
+  steps.charge(next - position - 1);
   const marker = byte(data, next);
   if (marker === 0) {
     return invalid(next, 'unexpected stuffed byte outside scan');
@@ -326,17 +332,23 @@ interface ScanExtent {
   readonly restarts: number;
 }
 
-const scanEnd = (data: Uint8Array, start: number, frameHeight: number): ScanExtent => {
+// The walk stops one byte past the steps left, so entropy-coded data longer than the budget is refused without being read to its end.
+const scanEnd = (data: Uint8Array, start: number, frameHeight: number, steps: WorkBudget): ScanExtent => {
+  const stop = Math.min(data.length, start + (steps.limit - steps.used) + 1);
   // ITU-T T.81 (1992), B.1.1.2, B.1.1.5 and B.2.1: FF00 is entropy data, RSTm separates intervals and may follow fill bytes, and any other marker ends the scan.
   let restarts = 0;
-  for (let position = start; position < data.length;) {
+  for (let position = start; position < stop;) {
     if (data[position] !== 0xff) {
       position++;
       continue;
     }
     let markerPosition = position + 1;
-    while (data[markerPosition] === 0xff) {
+    while (markerPosition < stop && data[markerPosition] === 0xff) {
       markerPosition++;
+    }
+    // Fill bytes that run to the stop are more than the steps left; a marker code at the stop is read, since it is not entropy-coded data.
+    if (markerPosition === stop && stop < data.length && data[markerPosition] === 0xff) {
+      break;
     }
     const marker = byte(data, markerPosition);
     if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
@@ -358,6 +370,8 @@ const scanEnd = (data: Uint8Array, start: number, frameHeight: number): ScanExte
     }
     return { end: position, restarts };
   }
+  // The bytes walked are charged first, so data past the steps left is refused as work rather than reported as truncated.
+  steps.charge(stop - start);
   return invalid(data.length, 'missing end of image', 'image-truncated');
 };
 
@@ -566,7 +580,7 @@ const STEPS_MESSAGE = 'JPEG decoding exceeds maxDecodeSteps';
 // The steps reading the headers may take before the frame header is read, and the steps every default limit adds to the frame's own.
 const BASE_DECODE_STEPS = 65_536;
 
-// The default maxDecodeSteps: 16 steps per coefficient of the padded component grids, above the 14 visits of a coefficient that ITU-T T.81 (1992), Table B.3 allows a progression (one first scan and refinements down from Al 13) plus its entropy-coded bytes, and the base.
+// The default maxDecodeSteps: 16 steps per coefficient of the padded component grids and the base, room for the 1 or 2 steps per coefficient a sequential frame takes and entropy-coded data of several bytes per coefficient.
 const defaultDecodeSteps = (frame: Frame): number => 16 * 64 * paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows, 0) + BASE_DECODE_STEPS;
 
 // What an iteration of `rows` charges before it decodes a scan: each block's 64 coefficient positions, the entropy-coded bytes and the restart markers.
@@ -628,17 +642,19 @@ interface CoefficientImage {
 const coefficientRows = function* (image: CoefficientImage): Generator<Uint8Array> {
   const { frame, scans } = image;
   checkRowBytes(frame, image.maxRowBytes);
-  const steps = new WorkBudget(image.maxDecodeSteps, 'max-decode-steps', STEPS_MESSAGE);
+  const grids = paddedGrids(frame);
+  // Every scan and the pass that dequantizes and inverse-DCTs each block of the padded grids are charged before the buffer is allocated.
+  new WorkBudget(image.maxDecodeSteps, 'max-decode-steps', STEPS_MESSAGE).charge(
+    scans.reduce((sum, scan) => sum + scanSteps(frame, scan), 0) + 64 * grids.reduce((sum, grid) => sum + grid.columns * grid.rows, 0),
+  );
   const buffers = allocateCoefficients(frame);
   const tables: Array<Uint16Array | undefined> = [];
   for (const scan of scans) {
-    steps.charge(scanSteps(frame, scan));
     decodeSequentialScan(scan, frame, buffers);
     for (const scanned of scan.components) {
       tables[scanned.index] = scanned.quantization;
     }
   }
-  const grids = paddedGrids(frame);
   const mcuRows = Math.ceil(frame.height / (8 * frame.maxVertical));
   const planes = frame.components.map((component, index) => {
     const width = (grids[index]?.columns ?? 0) * 8;
@@ -741,7 +757,7 @@ const indexScan = (input: { readonly state: ParserState; readonly data: Uint8Arr
     state.scanned[scanned.index] = true;
   }
   const start = bounds.end;
-  const { end, restarts } = scanEnd(data, start, frame.height);
+  const { end, restarts } = scanEnd(data, start, frame.height, state.steps);
   state.steps.charge(end - start);
   if (first) {
     state.iccProfile = assembleIccProfile(state.iccChunks, bounds.start);
@@ -864,7 +880,7 @@ export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): D
   };
   let position = 2;
   for (;;) {
-    const current = markerAt(data, position);
+    const current = markerAt(data, position, state.steps);
     position = current.next;
     if (current.marker === 0xd9) {
       return finishImage({ state, data, position, limits, colorTransform: options.colorTransform });
