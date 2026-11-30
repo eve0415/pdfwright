@@ -664,14 +664,18 @@ const nativeFrame = (header: ReadonlyMap<string, LineRecord>): NativeFrame => {
 
 const parseArtboard = (records: ReadonlyArray<NativeRecord>, frame: NativeFrame): Artboard => {
   const lines = records.flatMap(record => (record.kind === 'line' ? [record] : []));
-  // Each artboard's dictionary in the document data carries one ArtboardUUID, and the model has one artboard.
-  const artboards = lines.filter(line => line.text.endsWith('/String (ArtboardUUID) ,'));
-  const second = artboards[1];
-  if (second !== undefined) {
-    throw new UnsupportedFeatureError(
-      `native data has ${String(artboards.length)} artboards; the second starts near native byte ${String(second.offset)}`,
-      'native-artboards',
-    );
+  // Each artboard's dictionary in the document data has one PositionPoint1 and one ArtboardUUID entry, and the model has one artboard; text elsewhere, such as a header comment, names no artboard.
+  const dataStart = lines.findIndex(line => line.text === '%AI9_BeginDocumentData');
+  const dataEnd = lines.findIndex(line => line.text === '%AI9_EndDocumentData');
+  const documentData = dataStart === -1 || dataEnd < dataStart ? [] : lines.slice(dataStart, dataEnd);
+  for (const isEntry of [
+    (text: string): boolean => text === '%_ (PositionPoint1) ,',
+    (text: string): boolean => /^%_\(.*\) \/String \(ArtboardUUID\) ,$/u.test(text),
+  ]) {
+    const second = documentData.filter(line => isEntry(line.text))[1];
+    if (second !== undefined) {
+      throw new UnsupportedFeatureError(`native data has more than one artboard; the second is near native byte ${String(second.offset)}`, 'native-artboards');
+    }
   }
   const nameLine = lines.find(line => line.text.endsWith('/UnicodeString (Name) ,'));
   const nameMatch = /^%_(\(.*\)) \/UnicodeString \(Name\) ,$/u.exec(nameLine?.text ?? '');

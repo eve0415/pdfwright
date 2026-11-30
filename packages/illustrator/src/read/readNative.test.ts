@@ -471,6 +471,22 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(error).toMatchObject({ reason: 'native-artboards' });
   });
 
+  it('refuses a second artboard dictionary that has no ArtboardUUID', () => {
+    const second = edited(
+      savedBytes,
+      '%_; (ArtboardArray) ,\r',
+      '%_/Dictionary :\r%_0 0 /RealPointRelToROrigin\r%_ (PositionPoint1) ,\r%_; ,\r%_; (ArtboardArray) ,\r',
+    );
+    const error = thrown(() => readNative(second, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-artboards' });
+  });
+
+  // Artboards are counted in the document data only, so header text that spells an artboard key counts none.
+  it('reads one artboard when the creator comment spells an ArtboardUUID entry', () => {
+    expect(readNative(writeNative(saved, { creator: '/String (ArtboardUUID) ,' }).bytes, date).document).toStrictEqual(normalizeModel(saved));
+  });
+
   // The model has no opacity, blending or knockout on a path, so only the neutral state line can be read.
   it.each(['0 0.5 0 0 0 Xy', '0 1 1 0 0 Xy', '0 1 0 0 1 Xy'])('refuses a path whose transparency line is %s', line => {
     const text = edited(savedBytes, '\r0 1 0 0 0 Xy\r', `\r${line}\r`);
