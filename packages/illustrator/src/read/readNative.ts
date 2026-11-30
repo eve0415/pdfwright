@@ -188,19 +188,27 @@ const parsePaint = ({ text, offset }: LineRecord): Paint => {
   return { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) };
 };
 
-/**
- * The paint and stroke state a painting operator uses. Each starts at the initial value of ISO 32000-1:2008, 8.4.1, Table 52 (line width 1, butt cap, miter join, miter limit 10, solid line) and overprint off, except the paints, which no operator may use before a paint line sets them.
- */
+/** A paint or transparency line as read, with an identity that every line of the same text shares, so that state compares without comparing colorant names. */
+interface Tagged<T> {
+  readonly value: T;
+  readonly id: number;
+}
+
+/** The last `Xy` transparency line read: the neutral `0 1 0 0 0 Xy`, the alpha-is-shape `0 1 0 0 1 Xy`, or any other. */
+type Transparency = { readonly kind: 'neutral' } | { readonly kind: 'alpha-is-shape' | 'other'; readonly line: string; readonly offset: number };
+
+/** The paint, stroke and transparency state a painting operator uses. Each value is unset at the start of a layer, and an operator that uses an unset value is refused. */
 interface GraphicState {
-  fill: Paint | undefined;
-  stroke: Paint | undefined;
-  overprintFill: boolean;
-  overprintStroke: boolean;
-  strokeWidth: number;
-  cap: number;
-  join: number;
-  miterLimit: number;
-  dashed: boolean;
+  fill: Tagged<Paint> | undefined;
+  stroke: Tagged<Paint> | undefined;
+  overprintFill: boolean | undefined;
+  overprintStroke: boolean | undefined;
+  strokeWidth: number | undefined;
+  cap: number | undefined;
+  join: number | undefined;
+  miterLimit: number | undefined;
+  dashed: boolean | undefined;
+  transparency: Tagged<Transparency> | undefined;
 }
 
 type GraphicKey = keyof GraphicState;
@@ -215,51 +223,62 @@ const GRAPHIC_KEYS = [
   'join',
   'miterLimit',
   'dashed',
+  'transparency',
 ] as const satisfies Array<GraphicKey>;
-const FILL_KEYS = ['fill', 'overprintFill'] as const satisfies Array<GraphicKey>;
-const STROKE_KEYS = ['stroke', 'overprintStroke', 'strokeWidth', 'cap', 'join', 'miterLimit', 'dashed'] as const satisfies Array<GraphicKey>;
-
-/** The last `Xy` transparency line read: none or the neutral `0 1 0 0 0 Xy`, the alpha-is-shape `0 1 0 0 1 Xy`, or any other. */
-type Transparency = { readonly kind: 'neutral' } | { readonly kind: 'alpha-is-shape' | 'other'; readonly line: string; readonly offset: number };
 
 /**
- * The state one layer's native lines set. A state line sets its value until another changes it, across groups (`u` … `U`), compound paths (`*u` … `*U`) and clipping groups (`q` … `Q`) alike: as observed in files saved by Illustrator 28 to 31, the paints in effect inside and after a group are the ones the last paint line set, and the fill rule after `Q` is the one last set inside the clipping group. Whether `Q` restores the paint and stroke state saved at `q`, as PostScript's grestore would, those files cannot show, since they set every such value again before using it after `Q`; a value that `Q` would restore to something else is therefore ambiguous until a state line sets it again, and a painting operator that uses it is refused.
+ * The state one layer's native lines set. A state line sets its value until another changes it, across groups (`u` … `U`), compound paths (`*u` … `*U`) and clipping groups (`q` … `Q`) alike: as observed in files saved by Illustrator 28 to 31, the paints in effect inside and after a group are the ones the last paint line set, and the fill rule after `Q` is the one last set inside the clipping group. Whether `Q` restores the paint, stroke and transparency state saved at `q`, as PostScript's grestore would, those files cannot show, since they set every such value again before using it after `Q`; a value that `Q` would restore to something else is therefore ambiguous until a state line sets it again, and a painting operator that uses it is refused. Those files also set every value in each layer before using it, so a value set only in an earlier layer is unset.
  */
 interface LayerState {
   readonly graphic: GraphicState;
   lock: boolean;
-  fillRule: FillRule;
-  transparency: Transparency;
+  fillRule: FillRule | undefined;
   /** The graphic state at each open `q`, innermost last. */
   readonly saved: Array<GraphicState>;
   readonly ambiguous: Set<GraphicKey>;
+  /** The identity given to each paint and transparency line text. */
+  readonly identities: Map<string, number>;
 }
 
 const initialLayerState = (lock: boolean): LayerState => ({
   graphic: {
     fill: undefined,
     stroke: undefined,
-    overprintFill: false,
-    overprintStroke: false,
-    strokeWidth: 1,
-    cap: 0,
-    join: 0,
-    miterLimit: 10,
-    dashed: false,
+    overprintFill: undefined,
+    overprintStroke: undefined,
+    strokeWidth: undefined,
+    cap: undefined,
+    join: undefined,
+    miterLimit: undefined,
+    dashed: undefined,
+    transparency: undefined,
   },
   lock,
-  fillRule: 'nonzero',
-  transparency: { kind: 'neutral' },
+  fillRule: undefined,
   saved: [],
   ambiguous: new Set(),
+  identities: new Map(),
 });
+
+const tagged = <T>(state: LayerState, text: string, value: T): Tagged<T> => {
+  const known = state.identities.get(text);
+  const id = known ?? state.identities.size;
+  if (known === undefined) {
+    state.identities.set(text, id);
+  }
+  return { value, id };
+};
 
 const setGraphic = <K extends GraphicKey>(state: LayerState, key: K, value: GraphicState[K]): void => {
   state.graphic[key] = value;
   state.ambiguous.delete(key);
 };
 
-const sameValue = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right);
+// A value that compares in constant time: the identity of a paint or transparency line, or the value itself.
+const identityOf = (graphic: GraphicState, key: GraphicKey): number | boolean | undefined => {
+  const value = graphic[key];
+  return typeof value === 'object' ? value.id : value;
+};
 
 const closeClipState = (state: LayerState): void => {
   const saved = state.saved.pop();
@@ -267,17 +286,29 @@ const closeClipState = (state: LayerState): void => {
     return;
   }
   for (const key of GRAPHIC_KEYS) {
-    if (!sameValue(saved[key], state.graphic[key])) {
+    if (identityOf(saved, key) !== identityOf(state.graphic, key)) {
       state.ambiguous.add(key);
     }
   }
 };
 
-const requireSettled = (state: LayerState, keys: ReadonlyArray<GraphicKey>, offset: number): void => {
-  const key = keys.find(value => state.ambiguous.has(value));
-  if (key !== undefined) {
+// The value a painting operator uses, refused when it is unset or ambiguous.
+const used = <K extends GraphicKey>(state: LayerState, key: K, offset: number): NonNullable<GraphicState[K]> => {
+  const value = state.graphic[key];
+  if (state.ambiguous.has(key)) {
     throw unsupported(`native ${key} state was last set inside a clipping group that has ended`, offset);
   }
+  if (value === undefined) {
+    throw unsupported(`native ${key} state is not set in its layer`, offset);
+  }
+  return value;
+};
+
+const usedFillRule = (state: LayerState, offset: number): FillRule => {
+  if (state.fillRule === undefined) {
+    throw unsupported('native fill rule is not set in its layer', offset);
+  }
+  return state.fillRule;
 };
 
 const fillRuleOf = (line: string): FillRule | undefined => {
@@ -390,19 +421,15 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
     state.fillRule = rule;
     return true;
   }
-  if (/ [kx]$/u.test(line)) {
-    setGraphic(state, 'fill', parsePaint(cursor.takeRecord()));
+  if (/ [kxKX]$/u.test(line)) {
+    setGraphic(state, / [kx]$/u.test(line) ? 'fill' : 'stroke', tagged(state, line, parsePaint(cursor.takeRecord())));
     return true;
   }
-  if (/ [KX]$/u.test(line)) {
-    setGraphic(state, 'stroke', parsePaint(cursor.takeRecord()));
-    return true;
-  }
-  if (/ (?:[gG]|Xk|XK|XX|Xa|XA)$/u.test(line)) {
+  if (/ (?:[gG]|Xk|XK|Xx|XX|Xa|XA)$/u.test(line)) {
     throw unsupported(`unsupported native paint ${line}`, offset);
   }
   if (TRANSPARENCY_LINE.test(line)) {
-    state.transparency = transparencyOf(cursor.takeRecord());
+    setGraphic(state, 'transparency', tagged(state, line, transparencyOf(cursor.takeRecord())));
     return true;
   }
   const record = cursor.peek();
@@ -478,43 +505,59 @@ interface Painting {
   readonly stroke?: Stroke;
 }
 
-const fillOf = (state: LayerState, offset: number): Fill => {
-  requireSettled(state, FILL_KEYS, offset);
-  const { fill, overprintFill } = state.graphic;
-  if (fill === undefined) {
-    throw unsupported('native path has no fill paint', offset);
-  }
-  return { paint: fill, overprint: overprintFill };
-};
+const fillOf = (state: LayerState, offset: number): Fill => ({ paint: used(state, 'fill', offset).value, overprint: used(state, 'overprintFill', offset) });
 
 const strokeOf = (state: LayerState, offset: number): Stroke => {
-  requireSettled(state, STROKE_KEYS, offset);
-  const { stroke, strokeWidth, overprintStroke, cap, join, miterLimit, dashed } = state.graphic;
-  if (stroke === undefined) {
-    throw unsupported('native path has no stroke paint', offset);
-  }
+  const paint = used(state, 'stroke', offset).value;
   // The model strokes with butt caps, miter joins, a miter limit of 10 and a solid line.
-  if (cap !== 0 || join !== 0 || miterLimit !== 10 || dashed) {
+  if (used(state, 'cap', offset) !== 0 || used(state, 'join', offset) !== 0 || used(state, 'miterLimit', offset) !== 10 || used(state, 'dashed', offset)) {
     throw new UnsupportedFeatureError(`unsupported native stroke style at native byte ${String(offset)}`, 'native-stroke-style');
   }
-  return { paint: stroke, width: strokeWidth, overprint: overprintStroke };
+  return { paint, width: used(state, 'strokeWidth', offset), overprint: used(state, 'overprintStroke', offset) };
 };
 
-const paintingOf = (ending: Exclude<PathEnding, 'clip'>, state: LayerState, offset: number): Painting => {
-  if (state.transparency.kind !== 'neutral') {
+/** What a path object's operator draws with: its painting, or none for a clipping path, its fill rule and its lock. */
+interface Drawing {
+  readonly painting: Painting | undefined;
+  readonly fillRule: FillRule;
+  readonly locked: boolean;
+  /** Equal for two operators that draw alike, built from line identities so that it never holds a colorant name. */
+  readonly signature: string;
+}
+
+const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerState): Drawing => {
+  const { lock } = state;
+  if (ending === 'clip') {
+    const fillRule = usedFillRule(state, offset);
+    return { painting: undefined, fillRule, locked: lock, signature: `clip ${fillRule} ${String(lock)}` };
+  }
+  const transparency = used(state, 'transparency', offset).value;
+  if (transparency.kind !== 'neutral') {
     // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
     throw new UnsupportedFeatureError(
-      `unsupported path transparency ${state.transparency.line} at native byte ${String(state.transparency.offset)}`,
+      `unsupported path transparency ${transparency.line} at native byte ${String(transparency.offset)}`,
       'native-path-transparency',
     );
   }
-  if (ending === 'fill') {
-    return { fill: fillOf(state, offset) };
+  const fill = ending === 'stroke' ? undefined : fillOf(state, offset);
+  const stroke = ending === 'fill' ? undefined : strokeOf(state, offset);
+  // The stroke is the same under either fill rule, so a stroked path that fills nothing needs none set.
+  const fillRule = fill === undefined ? (state.fillRule ?? 'nonzero') : usedFillRule(state, offset);
+  const { graphic } = state;
+  const signature = JSON.stringify([
+    ending,
+    fillRule,
+    lock,
+    fill === undefined ? null : [identityOf(graphic, 'fill'), graphic.overprintFill],
+    stroke === undefined ? null : [identityOf(graphic, 'stroke'), graphic.strokeWidth, graphic.overprintStroke],
+  ]);
+  let painting: Painting;
+  if (stroke === undefined) {
+    painting = fill === undefined ? {} : { fill };
+  } else {
+    painting = fill === undefined ? { stroke } : { fill, stroke };
   }
-  if (ending === 'stroke') {
-    return { stroke: strokeOf(state, offset) };
-  }
-  return { fill: fillOf(state, offset), stroke: strokeOf(state, offset) };
+  return { painting, fillRule, locked: lock, signature };
 };
 
 const pathItem = (geometry: PathGeometry, painting: Painting, locked: boolean): PathItem => ({ kind: 'path', locked, geometry, ...painting });
@@ -531,8 +574,7 @@ const checkDepth = (cursor: Cursor, depth: number): void => {
 
 interface CompoundMember {
   readonly object: PathObject;
-  /** The painting in effect at the member's operator, or undefined for a clipping member. */
-  readonly painting: Painting | undefined;
+  readonly drawing: Drawing;
 }
 
 // Reads compound path members through the line that closes them, flattening a group member (0 Ae u … U) into its paths, as observed in files saved by Illustrator 28 to 31.
@@ -564,18 +606,17 @@ const readCompoundMembers = (cursor: Cursor, state: LayerState, closing: '*U' | 
       }
     } else if (isPathStart(line)) {
       const object = parsePathObject(cursor, state);
-      members.push({ object, painting: object.ending === 'clip' ? undefined : paintingOf(object.ending, state, object.operator.offset) });
+      members.push({ object, drawing: drawingOf(object, state) });
     } else {
       throw unsupported(`unsupported compound path member ${line}`, offset);
     }
   }
 };
 
-// Follows 0 Ae and *u. Every member is painted alike, or every member is a clipping path.
+// Follows 0 Ae and *u. Every member is drawn alike: painted with the same paints, fill rule and lock, or as a clipping path under the same fill rule.
 interface CompoundPath {
   readonly geometry: PathGeometry;
-  /** Undefined for a compound clipping path. */
-  readonly painting: Painting | undefined;
+  readonly drawing: Drawing;
 }
 
 const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): CompoundPath => {
@@ -586,18 +627,18 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
   if (first === undefined) {
     throw unsupported('compound path has no members', opening);
   }
-  const mismatch = members.find(member => !sameValue(member.painting, first.painting));
+  const mismatch = members.find(member => member.drawing.signature !== first.drawing.signature);
   if (mismatch !== undefined) {
-    throw unsupported('compound path members are painted differently', mismatch.object.operator.offset);
+    throw unsupported('compound path members are drawn differently', mismatch.object.operator.offset);
   }
-  return { geometry: { subpaths: members.map(member => member.object.subpath), fillRule: state.fillRule }, painting: first.painting };
+  return { geometry: { subpaths: members.map(member => member.object.subpath), fillRule: first.drawing.fillRule }, drawing: first.drawing };
 };
 
 // The raster colour declaration of a spot raster: one component in a Separation space with a CMYK alternate.
 const SEPARATION_DECLARATION = /^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK (\(.*\)) \/Separation\] XC$/u;
 
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem => {
-  const { transparency } = state;
+  const transparency = used(state, 'transparency', cursor.at()).value;
   if (transparency.kind === 'other') {
     throw unsupported(`unsupported raster transparency ${transparency.line}`, transparency.offset);
   }
@@ -681,10 +722,15 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem => {
   if (spot === undefined) {
     return { kind: 'raster', locked, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
   }
-  // A spot raster is read when the fill in effect, which this package writes before it, names the same colorant without overprint; reading one from its declaration alone is outside this reader.
-  requireSettled(state, FILL_KEYS, ending.offset);
-  const { fill } = state.graphic;
-  if (fill?.kind !== 'spot' || state.graphic.overprintFill || !sameValue([fill.spot.name, fill.spot.alternate], [spot.name, spot.alternate])) {
+  // A spot raster is read when the fill in effect, which this package writes before it, is the same colorant at full tint without overprint; reading one from its declaration alone is outside this reader.
+  const fill = used(state, 'fill', ending.offset).value;
+  if (
+    fill.kind !== 'spot' ||
+    (fill.tint ?? 1) !== 1 ||
+    used(state, 'overprintFill', ending.offset) ||
+    fill.spot.name !== spot.name ||
+    fill.spot.alternate.some((component, index) => component !== spot.alternate[index])
+  ) {
     throw unsupported('unsupported native spot raster', ending.offset);
   }
   return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples: data.color }, alpha };
@@ -719,7 +765,8 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip')
     cursor.takeLine();
     return neutral;
   }
-  const before = state.transparency;
+  const before = state.graphic.transparency;
+  const beforeAmbiguous = state.ambiguous.has('transparency');
   let transparency: LineRecord | undefined;
   // The writer's layer opacity lines end the layer, not the group.
   while (!isWriterLayerTrailer(cursor)) {
@@ -742,7 +789,11 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip')
       appearance.offset,
     );
   }
-  state.transparency = before;
+  // The transparency line belongs to the group, so the objects after it keep the transparency state in effect before it.
+  setGraphic(state, 'transparency', before);
+  if (beforeAmbiguous) {
+    state.ambiguous.add('transparency');
+  }
   if (transparency === undefined || transparency.text === '0 1 0 0 0 Xy') {
     return neutral;
   }
@@ -815,22 +866,22 @@ const parseItems = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
         expectLine(cursor, 'U');
         items.push({ kind: 'group', locked, items: grouped, ...readGroupEnd(cursor, state, 'group') });
       } else if (opening.text === '*u') {
-        const { geometry, painting } = parseCompoundPath(cursor, state, depth + 1);
-        if (painting === undefined) {
+        const { geometry, drawing } = parseCompoundPath(cursor, state, depth + 1);
+        if (drawing.painting === undefined) {
           return { items, clip: finishClipItems(cursor, ending, geometry, offset) };
         }
-        items.push(pathItem(geometry, painting, locked));
+        items.push(pathItem(geometry, drawing.painting, drawing.locked));
       } else {
         throw unsupported(`unknown native group opener ${opening.text}`, opening.offset);
       }
     } else if (isPathStart(line)) {
-      const locked = state.lock;
       const object = parsePathObject(cursor, state);
-      const geometry: PathGeometry = { subpaths: [object.subpath], fillRule: state.fillRule };
-      if (object.ending === 'clip') {
+      const drawing = drawingOf(object, state);
+      const geometry: PathGeometry = { subpaths: [object.subpath], fillRule: drawing.fillRule };
+      if (drawing.painting === undefined) {
         return { items, clip: finishClipItems(cursor, ending, geometry, object.operator.offset) };
       }
-      items.push(pathItem(geometry, paintingOf(object.ending, state, object.operator.offset), locked));
+      items.push(pathItem(geometry, drawing.painting, drawing.locked));
     } else if (line === '%AI5_File:') {
       items.push(parseRaster(cursor, state));
     } else if (line === '/AI11Text :') {

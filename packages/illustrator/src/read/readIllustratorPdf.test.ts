@@ -206,6 +206,8 @@ describe('layer grammar of files saved by Illustrator', () => {
       [
         '0 O',
         '0 0 0 1 k',
+        '0 1 0 0 0 Xy',
+        '0 XR',
         '0 Ae',
         'u',
         '0 1 0 0 k',

@@ -560,7 +560,9 @@ const filled = (points: ReadonlyArray<Points>, paint: Paint, fillRule: FillRule 
   geometry: { subpaths: points.map(subpathOf), fillRule },
   fill: { paint, overprint: false },
 });
-const blackFill = ['0 O', '0 0 0 1 k'];
+// Every value a fill uses, set as those saves set it before the paths of a layer.
+const blackFill = ['0 O', '0 0 0 1 k', '0 1 0 0 0 Xy', '0 XR'];
+const defaultStyle = '0 J 0 j 1 w 10 M []0 d';
 const read = (...bodies: ReadonlyArray<ReadonlyArray<string>>): ReadonlyArray<ReadonlyArray<Item>> =>
   readNative(savedNative(bodies, date), date).document.layers.map(layer => layer.items);
 // The offset of the line that follows `before`, a needle that ends with a CR.
@@ -580,7 +582,14 @@ const clipped = (inside: string, after: ReadonlyArray<string>): Array<string> =>
   ...after,
   ...savedPath(third, ['f']),
 ];
-const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => ['0 R', '0 0 0 1 K', ...blackFill, ...style, ...savedPath(first, [operator])];
+const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => [
+  '0 R',
+  '0 0 0 1 K',
+  ...blackFill,
+  defaultStyle,
+  ...style,
+  ...savedPath(first, [operator]),
+];
 
 describe('grammar of files saved by Illustrator', () => {
   it('reads a path without an anchor count whose state lines stand before it at item level', () => {
@@ -636,11 +645,62 @@ describe('grammar of files saved by Illustrator', () => {
     });
   });
 
-  it('refuses a paint that only an earlier layer set', () => {
-    const bytes = savedNative([[...blackFill, ...savedPath(first, ['f'])], savedPath(second, ['f'])], date);
+  // Each row's second layer sets every value its path uses except one, which only the first layer sets.
+  it.each([
+    { value: 'the fill paint', second: ['0 O', '0 1 0 0 0 Xy', '0 XR', ...savedPath(second, ['f'])] },
+    { value: 'the fill rule', second: ['0 O', '0 0 0 1 k', '0 1 0 0 0 Xy', ...savedPath(second, ['f'])] },
+    { value: 'the transparency', second: ['0 O', '0 0 0 1 k', '0 XR', ...savedPath(second, ['f'])] },
+    { value: 'the stroke width', second: ['0 R', '0 0 0 1 K', '0 1 0 0 0 Xy', '0 J 0 j 10 M []0 d', ...savedPath(second, ['s'])] },
+  ])('refuses a path that uses $value only an earlier layer sets', ({ second: body }) => {
+    const bytes = savedNative([['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...savedPath(first, ['b'])], body], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r2 10 L\r'))));
+  });
+
+  it('reads the second layer of that fixture once it sets every value itself', () => {
+    const body = ['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...savedPath(second, ['s'])];
+    expect(read(['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...savedPath(first, ['b'])], body)[1]).toStrictEqual([
+      { kind: 'path', locked: false, geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' }, stroke: { paint: black, width: 1, overprint: false } },
+    ]);
+  });
+
+  // The transparency line inside the clipping group is the one written before a raster; whether Q restores the neutral line set before q those files cannot show.
+  it('refuses a path that uses a transparency Q would restore to another value', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(first, ['f']),
+      '0 1 0 0 1 Xy',
+      ...savedPath(second, ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      ...savedPath(third, ['f']),
+    ];
+    const bytes = savedNative([body], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+  });
+
+  // The group's own transparency line stands before 0 0 Xd, so the path after the group is painted under the neutral line set before it.
+  it('keeps the transparency in effect before a group after the group opacity lines', () => {
+    const body = [...blackFill, '0 Ae', 'u', ...savedPath(first, ['f']), 'U', '0 0.5 0 0 0 Xy', '0 0 Xd', '6 () XW', ...savedPath(second, ['f'])];
+    expect(read(body)).toStrictEqual([
+      [{ kind: 'group', locked: false, opacity: 0.5, isolated: false, items: [filled([first], black)] }, filled([second], black)],
+    ]);
+  });
+
+  it('reads the lock set between a path object anchor count and its first point', () => {
+    expect(read([...blackFill, '4 As', '1 A', ...savedPath(first, ['f'])])).toStrictEqual([[{ ...filled([first], black), locked: true }]]);
+  });
+
+  // The fill rule each member is painted under counts, not the one in effect at *U.
+  it('reads a compound path under the fill rule its members are painted with', () => {
+    const body = [...blackFill, '0 Ae', '*u', '1 XR', ...savedPath(first, ['f']), ...savedPath(second, ['f']), '0 XR', '*U'];
+    expect(read(body)).toStrictEqual([[filled([first, second], black, 'evenodd')]]);
   });
 
   describe('stroke style', () => {
@@ -826,6 +886,21 @@ describe('grammar of files saved by Illustrator', () => {
       name: 'a clipping group with opacity',
       body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 'n']), 'Q', '0 0.3 0 2 0 Xy', '0 0 Xd', '6 () XW'],
       at: '0 0.3 0 2 0 Xy',
+    },
+    {
+      name: 'a clipping group with a group opacity line',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 'n']), 'Q', '0 0.3 0 0 0 Xy', '0 0 Xd', '6 () XW'],
+      at: '0 0.3 0 0 0 Xy',
+    },
+    {
+      name: 'compound path members under different fill rules',
+      body: ['0 Ae', '*u', '1 XR', ...savedPath(first, ['f']), '0 XR', ...savedPath(second, ['f']), '*U'],
+      at: 'f\r*U',
+    },
+    {
+      name: 'compound path members under different locks',
+      body: ['0 Ae', '*u', ...savedPath(first, ['f']), '1 A', ...savedPath(second, ['f']), '*U'],
+      at: 'f\r*U',
     },
     {
       name: 'compound path members painted differently',
