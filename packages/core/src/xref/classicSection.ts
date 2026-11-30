@@ -5,7 +5,7 @@ import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { Lexer } from '../parse/lexer.ts';
-import { parseObject } from '../parse/parseObject.ts';
+import { fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { MAX_GENERATION, MAX_OBJECT_NUMBER } from './xrefSection.ts';
 
@@ -49,7 +49,7 @@ const lineEnd = (bytes: Uint8Array, from: number, limit: number): number => {
 
 // ISO 32000-1:2008, 7.5.4: "Each cross-reference section shall begin with a line containing the keyword xref. Following this line shall be one or more cross-reference subsections".
 // Entries are read as tokens rather than fixed 20-byte slices, so entries with other line ends parse too; their lengths are reported.
-const parseSection = (lexer: Lexer, maxNesting: number): ClassicSection => {
+const parseSection = (lexer: Lexer, context: IndirectObjectContext): ClassicSection => {
   lexer.skipWhitespace();
   const offset = lexer.base + lexer.position;
   if (!isKeyword(lexer.next(), 'xref')) {
@@ -97,7 +97,7 @@ const parseSection = (lexer: Lexer, maxNesting: number): ClassicSection => {
     lengths.add(lineEnd(lexer.bytes, previousEnd, lexer.position - 'trailer'.length) - previousStart);
   }
   const trailerToken = lexer.peek();
-  const trailer = parseObject(lexer, maxNesting);
+  const trailer = parseObject(lexer, context.maxNesting, fileValueLimit(context));
   if (trailer.kind !== 'dictionary') {
     throw new ParseError('the trailer is not a dictionary', lexer.base + trailerToken.start);
   }
@@ -116,5 +116,5 @@ const parseSection = (lexer: Lexer, maxNesting: number): ClassicSection => {
 export const readClassicSection = (source: ByteSource, offset: number, context: IndirectObjectContext): ClassicSection =>
   source.parseAt(offset, context, (window, local, lexContext) => {
     const lexer = new Lexer(window, local, lexContext);
-    return parseSection(lexer, context.maxNesting);
+    return parseSection(lexer, context);
   });

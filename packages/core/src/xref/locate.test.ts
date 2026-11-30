@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 
 import { locateHeader, locatedEofEnd, locateStartxref, sectionStartNear } from './locate.ts';
@@ -16,6 +17,16 @@ const source = (text: string, chunk = 0): ByteSource => {
   }
   return new ByteSource(chunks);
 };
+
+it.each([
+  { dictionary: '<</Type/XRef/Extra 0>>', limits: { maxObjectValues: 4, maxTokenBytes: 10 }, reason: 'max-object-values' },
+  { dictionary: '<</Type/XRef/Extra /ABCDEFGHIJ>>', limits: { maxObjectValues: 5, maxTokenBytes: 10 }, reason: 'max-token-bytes' },
+])('propagates $reason from the xref probe even if a classic section is nearby', ({ dictionary, limits, reason }) => {
+  const bytes = source(`7 0 obj ${dictionary}\nxref\n`);
+  const probe = (): ReturnType<typeof sectionStartNear> => sectionStartNear(bytes, 0, limits);
+  expect(probe).toThrow(ResourceLimitError);
+  expect(probe).toThrow(expect.objectContaining({ reason }));
+});
 
 describe('header and startxref location', () => {
   it('finds the header and its version, also after leading junk', () => {

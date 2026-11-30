@@ -6,10 +6,13 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { PdfDictionaryEntries, pdfInteger, pdfName } from '../object/pdfObject.ts';
 
 import { ByteSource } from './byteSource.ts';
 import { parseIndirectObject } from './indirectObject.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from './lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from './parseObject.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
@@ -24,18 +27,46 @@ interface Result {
 
 type Hooks = Pick<IndirectObjectContext, 'findEndstream' | 'lastEndstream'>;
 
+it('counts the stream dictionary as the object and leaves the raw stream data outside the count', () => {
+  const bytes = encode('7 0 obj\n<</Length 3>>\nstream\nabc\nendstream\nendobj');
+  const read = (maxObjectValues: number): ParsedIndirectObject =>
+    parseIndirectObject({ bytes, base: 0, final: true }, 0, {
+      warn: () => undefined,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      names: new Map(),
+      maxNesting: 256,
+      maxObjectValues,
+    });
+  expect(read(3).value).toStrictEqual({
+    kind: 'stream',
+    dictionary: new PdfDictionaryEntries([[pdfName('Length').bytes, pdfInteger(3)]]),
+    data: encode('abc'),
+  });
+  expect(() => read(2)).toThrow(ResourceLimitError);
+  expect(() => read(2)).toThrow(expect.objectContaining({ reason: 'max-object-values' }));
+});
+
 const parse = (text: string, offset = 0, base = 0, hooks: Hooks = {}, warnings: Array<LoadWarning> = []): Result => {
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  const object = parseIndirectObject({ bytes: encode(text), base, final: true }, offset, { ...hooks, warn, names: new Map(), maxNesting: 256 });
+  const object = parseIndirectObject({ bytes: encode(text), base, final: true }, offset, {
+    ...hooks,
+    warn,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    names: new Map(),
+    maxNesting: 256,
+    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+  });
   return { object, warnings };
 };
 
 const data = (result: Result): string => (result.object.value.kind === 'stream' ? new TextDecoder('latin1').decode(result.object.value.data) : '');
 
 const parseInSource = (source: ByteSource, offset: number): ParsedIndirectObject =>
-  source.parseAt(offset, { warn: ignore, names: new Map() }, (window, local, context) => parseIndirectObject(window, local, { ...context, maxNesting: 256 }));
+  source.parseAt(offset, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+    parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }),
+  );
 
 // Parses the object after the comment that starts the file, collecting its warnings.
 const parseCollecting = (source: ByteSource): Result => {
@@ -43,8 +74,8 @@ const parseCollecting = (source: ByteSource): Result => {
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  const parsedObject = source.parseAt(7, { warn, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(window, local, { ...context, maxNesting: 256 }),
+  const parsedObject = source.parseAt(7, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+    parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }),
   );
   return { object: parsedObject, warnings };
 };
@@ -165,8 +196,8 @@ describe('indirect object parser', () => {
   it('parses an object whose stream crosses segment boundaries', () => {
     const bytes = encode('1 0 obj <</Length 10>> stream\n0123456789\nendstream\nendobj\n');
     const chunks = [bytes.subarray(0, 12), bytes.subarray(12, 35), bytes.subarray(35)];
-    const object = new ByteSource(chunks).parseAt(0, { warn: ignore, names: new Map() }, (window, local, context) =>
-      parseIndirectObject(window, local, { ...context, maxNesting: 256 }),
+    const object = new ByteSource(chunks).parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+      parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }),
     );
     expect([data({ object, warnings: [] }), object.source.objectEnd]).toStrictEqual(['0123456789', bytes.length - 1]);
   });

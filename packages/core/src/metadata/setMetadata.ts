@@ -320,7 +320,7 @@ export const setMetadata = (document: LoadedDocument, input: MetadataInput, opti
   const metadataDate = xmpDateString(input.modificationDate);
   // When the InstanceID is derived, the digest covers every other object the save writes, the Info dictionary included, and the packet with a fixed-width placeholder.
   const produce = (changes: ReadonlyMap<number, ObjectChange>, fractionDigits: number): ProducedPacket => {
-    const serializeOptions = { store: objects.store, maxNesting: internals.maxNesting, fractionDigits };
+    const serializeOptions = { store: objects.store, fractionDigits };
     const serialize = ({ objectNumber, value }: { readonly objectNumber: number; readonly value: PdfObject }): Uint8Array =>
       changedObjectBytes(objectNumber, value, serializeOptions);
     let { instanceId } = options;

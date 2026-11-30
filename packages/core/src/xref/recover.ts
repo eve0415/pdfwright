@@ -13,7 +13,7 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
-import { parseObject } from '../parse/parseObject.ts';
+import { fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { refuseEncryption } from './encryption.ts';
 import { ObjectIndex } from './objectIndex.ts';
@@ -49,7 +49,8 @@ const TYPE = pdfName('Type').bytes;
 const PAGES = pdfName('Pages').bytes;
 
 // A context per use, so that interned names do not outlive it.
-const quiet = (): LexContext => ({
+const quiet = (maxTokenBytes: number): LexContext => ({
+  maxTokenBytes,
   warn: (): void => {
     // The scan only locates objects; they are parsed again, with warnings, when used.
   },
@@ -216,8 +217,13 @@ class Scanner {
 
   private parseObjectAt(offset: number): ParsedIndirectObject | undefined {
     try {
-      return this.source.parseAt(offset, quiet(), (window, local, context) =>
-        parseIndirectObject(window, local, { ...context, maxNesting: this.context.maxNesting, findEndstream: start => this.findEndstream(start) }),
+      return this.source.parseAt(offset, quiet(this.context.maxTokenBytes), (window, local, context) =>
+        parseIndirectObject(window, local, {
+          ...context,
+          maxNesting: this.context.maxNesting,
+          maxObjectValues: this.context.maxObjectValues,
+          findEndstream: start => this.findEndstream(start),
+        }),
       );
     } catch (error: unknown) {
       // A match that does not parse as an object is not one; the scan goes on after its keyword.
@@ -229,9 +235,9 @@ class Scanner {
   }
 
   private trailerAt(keyword: number): number {
-    const lexer = new Lexer({ bytes: this.bytes, base: 0, final: true }, keyword + TRAILER.length, quiet());
+    const lexer = new Lexer({ bytes: this.bytes, base: 0, final: true }, keyword + TRAILER.length, quiet(this.context.maxTokenBytes));
     try {
-      const value = parseObject(lexer, this.context.maxNesting);
+      const value = parseObject(lexer, this.context.maxNesting, fileValueLimit(this.context));
       if (value.kind === 'dictionary') {
         this.trailers.push(value.entries);
       }

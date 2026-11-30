@@ -2,12 +2,13 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LexContext, LexWindow, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
+import type { FileParseLimits } from './parseObject.ts';
 
 import { ParseError } from '../error/parseError.ts';
 
 import { isWhitespace } from './characterClass.ts';
 import { Lexer } from './lexer.ts';
-import { parseObject } from './parseObject.ts';
+import { fileValueLimit, parseObject } from './parseObject.ts';
 
 /** Where an indirect object's bytes are: absolute offsets in the file. `clean` is false when parsing it raised a warning. */
 export interface FileSource {
@@ -27,8 +28,7 @@ export interface ParsedIndirectObject {
   readonly source: FileSource;
 }
 
-export interface IndirectObjectContext extends LexContext {
-  readonly maxNesting: number;
+export interface IndirectObjectContext extends LexContext, FileParseLimits {
   /** Resolves an indirect stream Length (ISO 32000-1:2008, 7.3.10, EXAMPLE 3); undefined when it cannot be resolved. */
   readonly resolveLength?: (objectNumber: number, generation: number) => number | undefined;
   /** Offset of the last endstream keyword in the source, when known, so that a stream starting after it fails at once. */
@@ -212,7 +212,7 @@ export const parseIndirectObject = (window: LexWindow, local: number, context: I
   let objectNumber: number | undefined;
   let clean = true;
   const lexer = new Lexer(window, local, {
-    names: context.names,
+    ...context,
     warn: (warning: LoadWarning): void => {
       clean = false;
       context.warn(objectNumber === undefined ? warning : { ...warning, objectNumber });
@@ -223,7 +223,7 @@ export const parseIndirectObject = (window: LexWindow, local: number, context: I
   const header = readHeader(lexer);
   ({ objectNumber } = header);
   const { start: valueStart } = lexer.peek();
-  const direct = parseObject(lexer, context.maxNesting);
+  const direct = parseObject(lexer, context.maxNesting, fileValueLimit(context));
   let value: PdfObject = direct;
   let valueEnd = lexer.position;
   let stream: FileSource['stream'];

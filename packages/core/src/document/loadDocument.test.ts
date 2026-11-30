@@ -1,4 +1,4 @@
-import type { TestSection } from '../testing/pdfBuilder.ts';
+import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 
 import fc from 'fast-check';
@@ -10,15 +10,160 @@ import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { Lexer } from '../parse/lexer.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
+import { rect } from './rect.ts';
 
 const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
 const pages = { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' };
 const base = buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R' }]);
+
+const limitedObject = (body: string): TestObject => ({ number: 3, body });
+
+const resourceLimit = (read: () => void): ResourceLimitError | undefined => {
+  try {
+    read();
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error;
+    }
+    throw error;
+  }
+  return undefined;
+};
+
+describe('file object limits', () => {
+  const limits = [
+    { body: `[${'1 '.repeat(100)}]`, options: { maxObjectValues: 100 }, reason: 'max-object-values' },
+    { body: '/ABCDEFGHIJ', options: { maxTokenBytes: 10 }, reason: 'max-token-bytes' },
+  ];
+  const root = '/Root 1 0 R';
+
+  describe.each(limits)('$reason', ({ body, options, reason }) => {
+    it('limits an indirect object read on demand', () => {
+      const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages, limitedObject(body)], trailer: root }]);
+      const document = loadDocument(pdf.bytes, options);
+      expect(resourceLimit(() => document.get(pdfReference(3, 0)))).toMatchObject({ reason });
+    });
+
+    it('limits an object-stream member read on demand or reconstructed', () => {
+      const pdf = buildPdf([{ xref: 'stream', objects: [catalog, pages], objectStreams: [{ number: 4, members: [limitedObject(body)] }], trailer: root }]);
+      const document = loadDocument(pdf.bytes, options);
+      expect(resourceLimit(() => document.get(pdfReference(3, 0)))).toMatchObject({ reason });
+      expect(resourceLimit(() => loadDocument(pdf.bytes.subarray(0, pdf.sections[0]), options))).toMatchObject({ reason });
+    });
+
+    it.each(['classic', 'stream', 'hybrid'] as const)('limits the %s section dictionary', xref => {
+      const pdf = buildPdf([{ xref, objects: [catalog, pages], trailer: `${root}/Extra ${body}` }]);
+      expect(resourceLimit(() => loadDocument(pdf.bytes, options))).toMatchObject({ reason });
+    });
+
+    it('limits a recovery scan of an indirect object', () => {
+      const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages, limitedObject(body)], trailer: root }]);
+      expect(resourceLimit(() => loadDocument(pdf.bytes.subarray(0, pdf.sections[0]), options))).toMatchObject({ reason });
+    });
+
+    it('limits a recovery scan of a trailer without a cross-reference table', () => {
+      const pdf = `${base.text.slice(0, base.sections[0])}trailer\n<<${root}/Extra ${body}>>`;
+      expect(resourceLimit(() => loadDocument(latin1Bytes(pdf), options))).toMatchObject({ reason });
+    });
+
+    it('limits the original of a compressed object edited before its first read', () => {
+      const pdf = buildPdf([{ xref: 'stream', objects: [catalog, pages], objectStreams: [{ number: 4, members: [limitedObject(body)] }], trailer: root }]);
+      const document = loadDocument(pdf.bytes, options);
+      document.set(pdfReference(3, 0), pdfInteger(5));
+      expect(resourceLimit(() => document.save({ mode: 'incremental' }))).toMatchObject({ reason });
+    });
+  });
+
+  it.each(limits)('applies $reason to the reparsed trailer during save and comparison', ({ body, options, reason }) => {
+    const extra = `/Extra ${body}`;
+    const padding = ' '.repeat(extra.length);
+    const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: `${root}${padding}` }]);
+    const document = loadDocument(pdf.bytes, options);
+    const unchanged = loadDocument(pdf.bytes.slice(), options);
+    // Change the trailer bytes in place after loading to exercise the readers of the saved source span.
+    const at = pdf.text.indexOf(padding, pdf.sections[0]);
+    expect(at).toBeGreaterThan(0);
+    pdf.bytes.set(latin1Bytes(extra), at);
+    expect(resourceLimit(() => compareDocuments(document, unchanged))).toMatchObject({ reason });
+    document.object(pdfInteger(7));
+    expect(resourceLimit(() => document.save({ mode: 'incremental' }))).toMatchObject({ reason });
+  });
+
+  it.each(limits)('applies $reason to the reparsed page after a box edit', ({ body, options, reason }) => {
+    const page = { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 50 50]>>' };
+    const parent = { ...pages, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' };
+    const extra = buildPdf([{ xref: 'classic', objects: [catalog, pages, { number: 3, body }], trailer: root }]);
+    const value = loadDocument(extra.bytes).get(pdfReference(3, 0));
+    if (value.kind === 'stream') {
+      throw new Error('the fixture must hold a direct object');
+    }
+    const pdf = buildPdf([{ xref: 'classic', objects: [catalog, parent, page], trailer: root }]);
+    const document = loadDocument(pdf.bytes, options);
+    const reference = pdfReference(3, 0);
+    const original = document.get(reference);
+    if (original.kind !== 'dictionary') {
+      throw new Error('the fixture must hold a page dictionary');
+    }
+    original.entries.set(pdfName('Extra').bytes, value);
+    document.set(reference, original);
+    document.page(0).setBox('TrimBox', rect(pt(5), pt(5), pt(45), pt(45)));
+    expect(resourceLimit(() => document.save())).toMatchObject({ reason });
+  });
+
+  it('limits tokens in startxref and classic table entries', () => {
+    expect(resourceLimit(() => loadDocument(latin1Bytes(base.text.replace(/startxref\n\d+/u, 'startxref\n00000000001')), { maxTokenBytes: 10 }))).toMatchObject(
+      { reason: 'max-token-bytes' },
+    );
+    const table = base.text.replace('0000000000 65535 f', '00000000000 65535 f');
+    expect(resourceLimit(() => loadDocument(latin1Bytes(table), { maxTokenBytes: 10 }))).toMatchObject({ reason: 'max-token-bytes' });
+  });
+
+  it('refuses an object stream above the default member limit before reading its header', () => {
+    const carrier = limitedObject(streamBody('/Type/ObjStm/N 100001/First 0', ''));
+    const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages, carrier], trailer: root }]);
+    expect(resourceLimit(() => loadDocument(pdf.bytes.subarray(0, pdf.sections[0])))).toMatchObject({ reason: 'max-object-stream-members' });
+  });
+
+  it('bounds parsing of a large Flate object-stream member with the defaults', () => {
+    const largeMemberBody = `[${'1 '.repeat(4_194_272)}]`;
+    const rootPages = { ...pages, body: '<</Type/Pages/Kids 3 0 R/Count 0>>' };
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [catalog, rootPages],
+        objectStreams: [{ number: 4, members: [limitedObject(largeMemberBody)], encoding: 'flate' }],
+        trailer: root,
+      },
+    ]);
+    expect(pdf.bytes.length).toBeLessThan(10_000);
+    // Count calls through the real lexer of the decoded member, including the first refused value.
+    const descriptor = Object.getOwnPropertyDescriptors(Lexer.prototype).next;
+    const next = descriptor.value;
+    if (next === undefined) {
+      throw new Error('Lexer.next must be a method');
+    }
+    let reads = 0;
+    Lexer.prototype.next = function (this: Lexer) {
+      if (this.bytes.length >= largeMemberBody.length) {
+        reads++;
+      }
+      return next.call(this);
+    };
+    try {
+      expect(resourceLimit(() => loadDocument(pdf.bytes))).toMatchObject({ reason: 'max-object-values' });
+      expect(reads).toBe(100_001);
+    } finally {
+      Object.defineProperty(Lexer.prototype, 'next', descriptor);
+    }
+  });
+});
 
 const load = (text: string, options?: LoadOptions): LoadedDocument => loadDocument(latin1Bytes(text), options);
 

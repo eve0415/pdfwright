@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { formatLength, mm, pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfNameFromBytes, pdfReal, pdfReference, pdfString } from '../object/pdfObject.ts';
-import { Lexer } from '../parse/lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseObject } from '../parse/parseObject.ts';
 
 import { serializeObject } from './serializeObject.ts';
@@ -63,7 +63,11 @@ describe('object serialization', () => {
       for (const real of [pdfReal(value), pdfReal(pt(value))]) {
         const bytes = serializeObject(real, { fractionDigits });
         expect(ascii(bytes)).toBe(expected);
-        const lexer = new Lexer({ bytes, base: 0, final: true }, 0, { names: new Map(), warn: warning => expect.unreachable(warning.detail) });
+        const lexer = new Lexer({ bytes, base: 0, final: true }, 0, {
+          maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          names: new Map(),
+          warn: warning => expect.unreachable(warning.detail),
+        });
         const parsed = parseObject(lexer, 256);
         const expectedReal = pdfReal(Number(expected));
         expect(parsed).toStrictEqual(expectedReal);
@@ -175,7 +179,14 @@ describe('object serialization', () => {
     ['-9007199254740991', -Number.MAX_SAFE_INTEGER],
   ])('writes back the parsed integer %s beyond the range pdfInteger accepts', (token, value) => {
     const bytes = Uint8Array.from(`<</X ${token}>>`, character => character.codePointAt(0) ?? 0);
-    const parsed = parseObject(new Lexer({ bytes, base: 0, final: true }, 0, { names: new Map(), warn: warning => expect.unreachable(warning.detail) }), 256);
+    const parsed = parseObject(
+      new Lexer({ bytes, base: 0, final: true }, 0, {
+        maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        names: new Map(),
+        warn: warning => expect.unreachable(warning.detail),
+      }),
+      256,
+    );
     expect(parsed).toStrictEqual(pdfDictionary(new PdfDictionaryEntries([[pdfName('X').bytes, { kind: 'integer', value }]])));
     expect(write(parsed)).toBe(`<</X ${token}>>`);
   });
@@ -277,7 +288,11 @@ describe('properties', () => {
     fc.assert(
       fc.property(direct, object => {
         const bytes = serializeObject(object, { fractionDigits: 5 });
-        const lexer = new Lexer({ bytes, base: 0, final: true }, 0, { names: new Map(), warn: warning => expect.unreachable(warning.detail) });
+        const lexer = new Lexer({ bytes, base: 0, final: true }, 0, {
+          maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          names: new Map(),
+          warn: warning => expect.unreachable(warning.detail),
+        });
         expect(parseObject(lexer, 256)).toStrictEqual(object);
       }),
     );

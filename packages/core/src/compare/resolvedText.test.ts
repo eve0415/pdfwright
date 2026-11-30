@@ -1,4 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { LoadOptions } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import fc from 'fast-check';
@@ -29,18 +30,18 @@ const acyclicObjects = fc.integer({ min: 1, max: 8 }).chain(count =>
   ),
 );
 
-const internalsFor = (bodies: ReadonlyArray<string>): DocumentInternals | undefined => {
+const internalsFor = (bodies: ReadonlyArray<string>, options?: LoadOptions): DocumentInternals | undefined => {
   const objects: Array<TestObject> = [
     { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
     { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 10 10]>>' },
     { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<<>>>>' },
     ...bodies.map((body, index): TestObject => ({ number: FIRST + index, body })),
   ];
-  return internalsOf(loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes));
+  return internalsOf(loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes, options));
 };
 
-const internalsOrThrow = (bodies: ReadonlyArray<string>): DocumentInternals => {
-  const internals = internalsFor(bodies);
+const internalsOrThrow = (bodies: ReadonlyArray<string>, options?: LoadOptions): DocumentInternals => {
+  const internals = internalsFor(bodies, options);
   if (internals === undefined) {
     throw new Error('the document has no internals');
   }
@@ -289,7 +290,9 @@ describe('reference cycles', () => {
 
   it('describes a dictionary of many entries that leads into a cycle', { timeout: 30_000 }, () => {
     const entries = Array.from({ length: WIDE }, (_, index) => `/K${String(index)} 22 0 R`).join('');
-    const internals = internalsOrThrow(['<</X 21 0 R>>', `<<${entries}>>`, '[22 0 R]', '<</X 24 0 R>>', '<</K0 22 0 R/K1 22 0 R>>']);
+    const internals = internalsOrThrow(['<</X 21 0 R>>', `<<${entries}>>`, '[22 0 R]', '<</X 24 0 R>>', '<</K0 22 0 R/K1 22 0 R>>'], {
+      maxObjectValues: 2 * WIDE + 1,
+    });
     const texts = new ResolvedTexts(internals);
     const direct = texts.text(internals.objects.deref(pdfReference(FIRST, 0)));
     expect([direct === new ResolvedTexts(internals).text(pdfReference(FIRST, 0)), direct === texts.text(pdfReference(23, 0))]).toStrictEqual([true, false]);
@@ -301,17 +304,16 @@ describe('wide values', { timeout: 30_000 }, () => {
   const WIDEST = 150_000;
 
   it('reads an array of many items', () => {
-    const internals = internalsOrThrow([`[${'1 '.repeat(WIDEST)}2]`]);
+    const internals = internalsOrThrow([`[${'1 '.repeat(WIDEST)}2]`], { maxObjectValues: WIDEST + 2 });
     expect(new ResolvedTexts(internals).text(internals.objects.deref(pdfReference(FIRST, 0)))).toBe(`[${'n1 '.repeat(WIDEST)}n2]`);
   });
 
   it('reads a dictionary of many entries', () => {
     const entries = Array.from({ length: WIDEST }, (_, index) => `/K${String(index)} ${String(index % 2)}`);
-    const internals = internalsOrThrow([
-      `<<${entries.join('')}>>`,
-      `<<${entries.toReversed().join('')}>>`,
-      `<<${entries.with(-1, `/K${String(WIDEST - 1)} 2`).join('')}>>`,
-    ]);
+    const internals = internalsOrThrow(
+      [`<<${entries.join('')}>>`, `<<${entries.toReversed().join('')}>>`, `<<${entries.with(-1, `/K${String(WIDEST - 1)} 2`).join('')}>>`],
+      { maxObjectValues: 2 * WIDEST + 1 },
+    );
     const texts = [FIRST, 21, 22].map(number => new ResolvedTexts(internals).text(internals.objects.deref(pdfReference(number, 0))));
     expect([texts[0] === texts[1], texts[0] === texts[2]]).toStrictEqual([true, false]);
   });

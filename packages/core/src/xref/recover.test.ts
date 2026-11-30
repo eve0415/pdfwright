@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 
 import { locateStartxref } from './locate.ts';
@@ -25,7 +27,15 @@ const reconstruct = (text: string, maxObjectStreamMembers = 100, maxDecodedBytes
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  const context = { warn, names: new Map(), maxNesting: 256, maxDecodedBytes, maxObjectStreamMembers };
+  const context = {
+    warn,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    names: new Map(),
+    maxNesting: 256,
+    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+    maxDecodedBytes,
+    maxObjectStreamMembers,
+  };
   return { reconstruction: reconstructIndex(new ByteSource(latin1Bytes(text)), context), warnings };
 };
 
@@ -116,8 +126,10 @@ describe('cross-reference reconstruction', () => {
         warn: () => {
           // Only reconstruction and its search cost are under test.
         },
+        maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
         names: new Map(),
         maxNesting: 256,
+        maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
         maxDecodedBytes: 1_048_576,
         maxObjectStreamMembers: 100,
       });
@@ -355,7 +367,15 @@ describe('cross-reference reconstruction', () => {
       { xref: 'classic', objects: [{ number: 3, body: '(later)' }], trailer: '/Root 1 0 R' },
     ]);
     const chunks = Array.from({ length: Math.ceil(pdf.bytes.length / 7) }, (_, index) => pdf.bytes.subarray(index * 7, index * 7 + 7));
-    const context = { warn: () => undefined, names: new Map(), maxNesting: 256, maxDecodedBytes: 1_048_576, maxObjectStreamMembers: 100 };
+    const context = {
+      warn: () => undefined,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      names: new Map(),
+      maxNesting: 256,
+      maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+      maxDecodedBytes: 1_048_576,
+      maxObjectStreamMembers: 100,
+    };
     const whole = reconstructIndex(new ByteSource(pdf.bytes), context);
     expect(summary(reconstructIndex(new ByteSource(chunks), context))).toStrictEqual(summary(whole));
     expect(located(whole)).toStrictEqual([
@@ -373,8 +393,10 @@ describe('cross-reference reconstruction', () => {
     const nested = (maxNesting: number): Reconstruction =>
       reconstructIndex(new ByteSource(latin1Bytes(text)), {
         warn: () => undefined,
+        maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
         names: new Map(),
         maxNesting,
+        maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
         maxDecodedBytes: 1_048_576,
         maxObjectStreamMembers: 100,
       });
@@ -407,7 +429,15 @@ describe('properties', () => {
         ),
       ),
     );
-  const context = { warn: () => undefined, names: new Map(), maxNesting: 256, maxDecodedBytes: 1_048_576, maxObjectStreamMembers: 100 };
+  const context = {
+    warn: () => undefined,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    names: new Map(),
+    maxNesting: 256,
+    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+    maxDecodedBytes: 1_048_576,
+    maxObjectStreamMembers: 100,
+  };
 
   it('rebuilds the index the cross-reference chain of an intact file gives', () => {
     fc.assert(

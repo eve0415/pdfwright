@@ -73,7 +73,7 @@ const directSource = (document: DocumentInternals, reference: PdfReference | und
   if (reference === undefined || document.objects.changes.has(reference.objectNumber)) {
     return undefined;
   }
-  const original = originalValue(document.objects.store, reference.objectNumber, document.maxNesting);
+  const original = originalValue(document.objects.store, reference.objectNumber);
   const node = original?.node.entries?.findLast(entry => latin1(entry.key) === PIECE_INFO_NAME)?.node;
   if (original === undefined || node === undefined || node.value.kind === 'reference') {
     return undefined;

@@ -174,12 +174,17 @@ const readWithShift = (session: LoadSession, attempt: ShiftAttempt, warn: (warni
       xrefStreams.set(hybrid.objectNumber, hybrid.offset);
     }
   }
-  const mismatch = validateHeaders(session.source, index, {
-    skip: xrefStreams,
-    offsetZero: objectNumber => {
-      warn({ code: 'xref-entry-offset-zero', detail: `the in-use entry of object ${String(objectNumber)} has offset 0 and is read as free`, objectNumber });
+  const mismatch = validateHeaders(
+    session.source,
+    index,
+    {
+      skip: xrefStreams,
+      offsetZero: objectNumber => {
+        warn({ code: 'xref-entry-offset-zero', detail: `the in-use entry of object ${String(objectNumber)} has offset 0 and is read as free`, objectNumber });
+      },
     },
-  });
+    session.options.maxTokenBytes,
+  );
   if (mismatch !== undefined) {
     throw new ParseError(`object ${String(mismatch.objectNumber)} is not at its cross-reference offset`, mismatch.offset);
   }
@@ -214,7 +219,7 @@ const readWithShift = (session: LoadSession, attempt: ShiftAttempt, warn: (warni
  * Offsets in a file with bytes before its header are read relative to the header first, then as absolute offsets, and each reading must describe the whole file.
  */
 export const readFromChain = (session: LoadSession, header: HeaderLocation): ReadStructure => {
-  const startxref = locateStartxref(session.source);
+  const startxref = locateStartxref(session.source, session.options.maxTokenBytes);
   if (startxref === undefined) {
     throw new ParseError('no startxref', session.source.length);
   }

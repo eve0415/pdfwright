@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { fieldWidths, indexRuns, streamData } from '../save/xrefWriter.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
@@ -46,7 +48,14 @@ const read = (dictionary: string, data: Uint8Array, prefix = ''): Read => {
     warnings.push(warning);
   };
   const text = `${prefix}9 0 obj\n<<${dictionary}/Length ${String(data.length)}>>\nstream\n${latin1(data)}\nendstream\nendobj\n`;
-  const section = readXrefStream(new ByteSource(encode(text)), prefix.length, { warn, names: new Map(), maxNesting: 256, maxDecodedBytes: 1_048_576 });
+  const section = readXrefStream(new ByteSource(encode(text)), prefix.length, {
+    warn,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    names: new Map(),
+    maxNesting: 256,
+    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+    maxDecodedBytes: 1_048_576,
+  });
   return { section, warnings, text };
 };
 

@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { locateStartxref } from './locate.ts';
@@ -25,7 +27,11 @@ const chainOf = (bytes: Uint8Array, shift = 0): Chain => {
   };
   const source = new ByteSource(bytes);
   const startxref = locateStartxref(source)?.offset ?? -1;
-  const chain = readSectionChain(source, { startxref, shift }, { warn, names: new Map(), maxNesting: 256, maxDecodedBytes: 1_048_576 });
+  const chain = readSectionChain(
+    source,
+    { startxref, shift },
+    { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map(), maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES, maxDecodedBytes: 1_048_576 },
+  );
   return { chain, warnings };
 };
 
@@ -173,7 +179,11 @@ const viewOf = (bytes: Uint8Array | ReadonlyArray<Uint8Array>, startxref: number
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  const chain = readSectionChain(new ByteSource(bytes), { startxref, shift: 0 }, { warn, names: new Map(), maxNesting: 256, maxDecodedBytes: 1_048_576 });
+  const chain = readSectionChain(
+    new ByteSource(bytes),
+    { startxref, shift: 0 },
+    { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map(), maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES, maxDecodedBytes: 1_048_576 },
+  );
   return {
     sections: searchOrder(chain).map(section => [section.kind, section.offset, section.entries, section.trailerStart, section.trailerEnd] as const),
     mixed: chain.mixed,

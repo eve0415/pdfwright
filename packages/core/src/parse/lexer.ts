@@ -3,6 +3,7 @@ import type { LoadWarning } from './loadWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { isRegular, isWhitespace } from './characterClass.ts';
 import { WindowEndError } from './windowEndError.ts';
@@ -32,7 +33,11 @@ export interface LexWindow {
   readonly copied?: boolean;
 }
 
+/** Default source bytes per name, number or keyword token. */
+export const DEFAULT_MAX_TOKEN_BYTES: number = 65_536;
+
 export interface LexContext {
+  readonly maxTokenBytes: number;
   readonly warn: (warning: LoadWarning) => void;
   /** Decoded name bytes by their latin1 spelling, so that equal names share one array. */
   readonly names: Map<string, Uint8Array>;
@@ -219,10 +224,16 @@ export class Lexer {
     }
   }
 
+  // The first byte has already been identified as a regular character or the slash of a name.
   private regularEnd(start: number): number {
-    let index = start;
-    while (index < this.bytes.length && isRegular(this.bytes[index] ?? 0)) {
+    const { bytes, context } = this;
+    const end = Math.min(bytes.length, start + context.maxTokenBytes);
+    let index = start + 1;
+    while (index < end && isRegular(bytes[index] ?? 0)) {
       index++;
+    }
+    if (index > end || (index === end && index < bytes.length && isRegular(bytes[index] ?? 0))) {
+      throw new ResourceLimitError('max-token-bytes', `a token occupies more than maxTokenBytes (${String(context.maxTokenBytes)}) source bytes`);
     }
     this.atEnd(index);
     return index;
@@ -276,7 +287,7 @@ export class Lexer {
 
   // ISO 32000-1:2008, 7.3.5, rule a): "A NUMBER SIGN (23h) (#) in a name shall be written by using its 2-digit hexadecimal code (23), preceded by the NUMBER SIGN."
   private readName(start: number): Token {
-    const end = this.regularEnd(start + 1);
+    const end = this.regularEnd(start);
     const { bytes } = this;
     const decoded: Array<number> = [];
     for (let index = start + 1; index < end; index++) {

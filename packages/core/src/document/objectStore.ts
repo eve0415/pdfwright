@@ -2,6 +2,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { FileSource } from '../parse/indirectObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { FileParseLimits } from '../parse/parseObject.ts';
 import type { ObjectIndex } from '../xref/objectIndex.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from '../xref/objectStream.ts';
 
@@ -69,6 +70,11 @@ export class ObjectStore {
     this.source = source;
     this.index = index;
     this.context = context;
+  }
+
+  /** Parsing limits retained from the load and reused when source syntax is parsed again. */
+  get parseLimits(): FileParseLimits {
+    return this.context;
   }
 
   private remember(object: StoredObject): void {
@@ -189,6 +195,7 @@ export class ObjectStore {
         parseIndirectObject(window, local, {
           ...lexContext,
           maxNesting: this.context.maxNesting,
+          maxObjectValues: this.context.maxObjectValues,
           resolveLength: (number, generation) => this.resolveLength(number, generation),
           lastEndstream: () => this.endstreamHint(),
         }),

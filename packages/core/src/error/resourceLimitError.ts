@@ -40,14 +40,16 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-native-bytes` — Decompressed Illustrator native data and the private-data blocks that wrap it, bounded by maxNativeBytes.
  * - `max-nesting` — Nesting depth bounded by maxNesting.
  * - `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
+ * - `max-object-values` — Values and dictionary keys in a file object or trailer, bounded by maxObjectValues.
  * - `max-operations` — Content operations executed per page, bounded by maxOperations.
  * - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
  * - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
  * - `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
  * - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
+ * - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
  * - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
- * - `object-values` — Values in one direct object, including its root value.
+ * - `object-values` — Values in one content operand, including its root value.
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `reference-depth` — References followed when describing a compared value.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
@@ -91,11 +93,13 @@ export type ResourceLimitReason =
   | 'max-native-bytes'
   | 'max-nesting'
   | 'max-object-stream-members'
+  | 'max-object-values'
   | 'max-operations'
   | 'max-output-bytes'
   | 'max-page-tree-depth'
   | 'max-row-bytes'
   | 'max-table-gap-entries'
+  | 'max-token-bytes'
   | 'mesh-working-bytes'
   | 'native-group-depth'
   | 'object-values'

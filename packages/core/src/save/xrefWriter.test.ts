@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { readClassicSection } from '../xref/classicSection.ts';
 import { readXrefStream } from '../xref/xrefStream.ts';
@@ -18,7 +20,14 @@ const ignore = (): void => {
   // The sections written here are well formed; a warning would show in the entries compared.
 };
 
-const context = { warn: ignore, names: new Map<string, Uint8Array>(), maxNesting: 256, maxDecodedBytes: 1 << 26 };
+const context = {
+  warn: ignore,
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  names: new Map<string, Uint8Array>(),
+  maxNesting: 256,
+  maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+  maxDecodedBytes: 1 << 26,
+};
 
 const written = (write: (writer: ByteWriter) => void): string => {
   const writer = new ByteWriter();

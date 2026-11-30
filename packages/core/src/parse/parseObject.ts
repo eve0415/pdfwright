@@ -1,5 +1,5 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { Lexer, Token } from './lexer.ts';
+import type { LexContext, Lexer, Token } from './lexer.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -62,23 +62,53 @@ const checkDepth = (depth: number, maxNesting: number): void => {
   }
 };
 
+/** Default values and dictionary keys per file object. */
+export const DEFAULT_MAX_OBJECT_VALUES: number = 100_000;
+
+/** Limits shared by initial reads and re-parses of file objects. */
+export interface FileParseLimits extends Pick<LexContext, 'maxTokenBytes'> {
+  readonly maxNesting: number;
+  readonly maxObjectValues: number;
+}
+
+/** A direct object count limit, with the reason that selects file or content accounting. */
+export interface ValueLimit {
+  readonly max: number;
+  readonly reason: 'max-object-values' | 'object-values';
+}
+
+export const fileValueLimit = (limits: Pick<FileParseLimits, 'maxObjectValues'>): ValueLimit => ({
+  max: limits.maxObjectValues,
+  reason: 'max-object-values',
+});
+
 class DirectObjectParser {
   private readonly lexer: Lexer;
   private readonly maxNesting: number;
-  private readonly maxNodes: number;
+  private readonly limit: ValueLimit | undefined;
   private nodes = 0;
 
-  constructor(lexer: Lexer, maxNesting: number, maxNodes = Number.POSITIVE_INFINITY) {
+  constructor(lexer: Lexer, maxNesting: number, limit: ValueLimit | undefined) {
     this.lexer = lexer;
     this.maxNesting = maxNesting;
-    this.maxNodes = maxNodes;
+    this.limit = limit;
+  }
+
+  private countValue(): void {
+    if (this.limit !== undefined && ++this.nodes > this.limit.max) {
+      const { max, reason } = this.limit;
+      const counted = reason === 'max-object-values' ? 'values and dictionary keys' : 'values';
+      throw new ResourceLimitError(reason, `a direct object has more than ${String(max)} ${counted}`);
+    }
   }
 
   node(token: Token, depth: number): SourceNode {
     if (token.kind === 'arrayOpen') {
+      this.countValue();
       return this.annotatedArray(token.start, depth + 1);
     }
     if (token.kind === 'dictionaryOpen') {
+      this.countValue();
       return this.annotatedDictionary(token.start, depth + 1);
     }
     const value = this.value(token, depth);
@@ -86,10 +116,7 @@ class DirectObjectParser {
   }
 
   value(token: Token, depth: number): PdfDirectObject {
-    this.nodes++;
-    if (this.nodes > this.maxNodes) {
-      throw new ResourceLimitError('object-values', `a direct object has more than ${String(this.maxNodes)} values`);
-    }
+    this.countValue();
     const { lexer } = this;
     switch (token.kind) {
       case 'integer': {
@@ -172,6 +199,9 @@ class DirectObjectParser {
       if (key.kind !== 'name') {
         return fail(lexer, 'a dictionary key must be a name', key);
       }
+      if (this.limit?.reason === 'max-object-values') {
+        this.countValue();
+      }
       const token = lexer.next();
       if (token.kind === 'dictionaryClose') {
         fail(lexer, 'a dictionary key has no value', token);
@@ -207,8 +237,9 @@ class DirectObjectParser {
 }
 
 /** Parses one direct object at the lexer's position; names are interned by the lexer, so equal keys share one array. */
-export const parseObject = (lexer: Lexer, maxNesting: number, maxNodes?: number): PdfDirectObject =>
-  new DirectObjectParser(lexer, maxNesting, maxNodes).value(lexer.next(), 0);
+export const parseObject = (lexer: Lexer, maxNesting: number, values?: ValueLimit): PdfDirectObject =>
+  new DirectObjectParser(lexer, maxNesting, values).value(lexer.next(), 0);
 
 /** Parses one direct object like parseObject and records the byte span of every value, for copying unchanged parts verbatim. */
-export const parseAnnotated = (lexer: Lexer, maxNesting: number): SourceNode => new DirectObjectParser(lexer, maxNesting).node(lexer.next(), 0);
+export const parseAnnotated = (lexer: Lexer, maxNesting: number, values?: ValueLimit): SourceNode =>
+  new DirectObjectParser(lexer, maxNesting, values).node(lexer.next(), 0);

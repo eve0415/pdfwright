@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
-import type { SourceNode } from './parseObject.ts';
+import type { SourceNode, ValueLimit } from './parseObject.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -11,7 +11,7 @@ import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
-import { Lexer } from './lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
 import { parseAnnotated, parseObject } from './parseObject.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
@@ -31,8 +31,8 @@ const parse = (text: string, maxNesting = 256, maxNodes?: number): Parsed => {
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  const lexer = new Lexer({ bytes: encode(text), base: 0, final: true }, 0, { warn, names: new Map() });
-  const value = parseObject(lexer, maxNesting, maxNodes);
+  const lexer = new Lexer({ bytes: encode(text), base: 0, final: true }, 0, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+  const value = parseObject(lexer, maxNesting, maxNodes === undefined ? undefined : { max: maxNodes, reason: 'object-values' });
   return { value, warnings, end: lexer.position };
 };
 
@@ -82,7 +82,7 @@ describe('direct object parser', () => {
     const warn = (warning: LoadWarning): void => {
       warnings.push(warning);
     };
-    const context = { warn, names: new Map<string, Uint8Array>() };
+    const context = { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map<string, Uint8Array>() };
     parseObject(new Lexer({ bytes: encode('<</K 1 /K 2>>'), base: 0, final: true }, 0, context), 256);
     for (const warning of warnings) {
       warning.key?.fill(0x58);
@@ -170,8 +170,29 @@ describe('direct object parser', () => {
   });
 });
 
+describe.each([
+  { mode: 'direct', read: parseObject },
+  { mode: 'annotated', read: (lexer: Lexer, nesting: number, values: ValueLimit) => parseAnnotated(lexer, nesting, values).value },
+])('$mode file object limits', ({ read }) => {
+  it.each([
+    { source: '[1 2 3]', count: 4, written: '[1 2 3]' },
+    { source: '<</A 1>>', count: 3, written: '<</A 1>>' },
+    { source: '<</A 1/A 2>>', count: 5, written: '<</A 2>>' },
+    { source: '12 0 R', count: 1, written: '12 0 R' },
+    { source: '[[]<</A[2]>>]', count: 6, written: '[[] <</A[2]>>]' },
+  ])('counts $source as $count values', ({ source, count, written }) => {
+    const parseAtLimit = (max: number): PdfDirectObject => {
+      const lexer = new Lexer({ bytes: encode(source), base: 0, final: true }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+      return read(lexer, 256, { max, reason: 'max-object-values' });
+    };
+    expect(text(parseAtLimit(count))).toBe(written);
+    expect(() => parseAtLimit(count - 1)).toThrow(ResourceLimitError);
+    expect(() => parseAtLimit(count - 1)).toThrow(expect.objectContaining({ reason: 'max-object-values' }));
+  });
+});
+
 const annotated = (source: string, maxNesting = 256): SourceNode => {
-  const lexer = new Lexer({ bytes: encode(source), base: 0, final: true }, 0, { warn: ignore, names: new Map() });
+  const lexer = new Lexer({ bytes: encode(source), base: 0, final: true }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
   return parseAnnotated(lexer, maxNesting);
 };
 
@@ -255,7 +276,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(value, original => {
         const written = serializeObject(original, { fractionDigits: 6 });
-        const lexer = new Lexer({ bytes: written, base: 0, final: true }, 0, { warn: ignore, names: new Map() });
+        const lexer = new Lexer({ bytes: written, base: 0, final: true }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
         expect(deepEqual(parseObject(lexer, 256), original, 'strict')).toBe(true);
       }),
     );

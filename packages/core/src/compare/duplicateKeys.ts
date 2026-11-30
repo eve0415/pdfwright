@@ -1,13 +1,10 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { LexContext } from '../parse/lexer.ts';
 import type { SourceNode } from '../parse/parseObject.ts';
 import type { PdfDifference, ValuePath } from './pdfDifference.ts';
 
 import { ParseError } from '../error/parseError.ts';
-import { Lexer } from '../parse/lexer.ts';
-import { parseAnnotated } from '../parse/parseObject.ts';
-import { originalValue } from '../save/originalValue.ts';
+import { annotateOriginal, originalValue } from '../save/originalValue.ts';
 
 /** A key that a dictionary holds more than once, and where that dictionary is within its object. */
 export interface DuplicateKey {
@@ -67,16 +64,9 @@ export const duplicateKeys = (document: DocumentInternals, objectNumber: number)
   if (document.objects.changes.has(objectNumber) || !parsedWithDuplicates(document, objectNumber)) {
     return new Map<string, DuplicateKey>();
   }
-  const original = originalValue(store, objectNumber, document.maxNesting);
+  const original = originalValue(store, objectNumber);
   return original === undefined ? new Map<string, DuplicateKey>() : duplicatesIn(original.node);
 };
-
-const quiet = (): LexContext => ({
-  warn: (): void => {
-    // The trailer was parsed, with warnings, when the document was loaded.
-  },
-  names: new Map(),
-});
 
 /** The keys that the newest trailer, or the dictionary of the newest cross-reference stream, holds more than once. */
 export const trailerDuplicateKeys = (document: DocumentInternals): Map<string, DuplicateKey> => {
@@ -84,9 +74,9 @@ export const trailerDuplicateKeys = (document: DocumentInternals): Map<string, D
   if (base === undefined) {
     return new Map<string, DuplicateKey>();
   }
-  const { bytes } = document.objects.store.source.copy(base.trailerStart, base.trailerEnd);
-  const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quiet());
-  return duplicatesIn(parseAnnotated(lexer, document.maxNesting));
+  const { store } = document.objects;
+  const { bytes } = store.source.copy(base.trailerStart, base.trailerEnd);
+  return duplicatesIn(annotateOriginal(bytes, store.parseLimits).node);
 };
 
 /** The duplicate keys of a place's dictionary that lie within one of its entries, or are that entry's key. */

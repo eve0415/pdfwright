@@ -41,7 +41,7 @@ const storeOf = (text: string): ObjectStore => {
 
 // The bytes an original holds and the span its parsed value covers in them, which a merge copies from.
 const spelled = (store: ObjectStore, objectNumber: number): readonly [string, string] | undefined => {
-  const original = originalValue(store, objectNumber, 256);
+  const original = originalValue(store, objectNumber);
   return original === undefined ? undefined : [latin1Text(original.bytes), latin1Text(original.bytes.subarray(original.node.start, original.node.end))];
 };
 

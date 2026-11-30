@@ -23,6 +23,8 @@ import { cloneDirect } from '../object/cloneObject.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { fullRewrite } from '../save/fullRewrite.ts';
 import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts';
 import { measureStreams } from '../save/producedStream.ts';
@@ -37,7 +39,7 @@ import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
 
-/** Controls parsing and recovery: defaults are 16 MiB per decoded stream, nesting 256, page-tree depth 256, one million object-stream members, an 8 MiB parsed-object cache and 16,777,216 steps of repeated carrier work in colour conversion; malformed input raises ParseError, limits raise ResourceLimitError, and ISO 32000-1:2008, 7.5 and 7.7 define the structures. */
+/** Controls parsing and recovery. Malformed input raises ParseError and limits raise ResourceLimitError. ISO 32000-1:2008, 7.5 and 7.7 define the structures. */
 export interface LoadOptions {
   /** Largest decoded size of one stream, in bytes; default 16 MiB. */
   maxDecodedBytes?: number;
@@ -47,7 +49,11 @@ export interface LoadOptions {
   maxCarrierScanSteps?: number;
   /** Most page tree levels from the root through a page; default 256. */
   maxPageTreeDepth?: number;
-  /** Most members one object stream may declare; default 1,000,000. */
+  /** Most values and dictionary keys in one indirect object, object-stream member or trailer, including the root value; default 100,000. */
+  maxObjectValues?: number;
+  /** Most source bytes in one file-syntax name, number or keyword, including the slash and escapes in a name; default 65,536. */
+  maxTokenBytes?: number;
+  /** Most members one object stream may declare; default 100,000. */
   maxObjectStreamMembers?: number;
   /** Approximate memory budget for parsed objects, in bytes; default 8 MiB. */
   parsedObjectCacheBytes?: number;
@@ -127,7 +133,9 @@ const count = (value: number | undefined, fallback: number, name: string): numbe
 const sessionOptions = (options: LoadOptions): LoadSession['options'] => ({
   maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
   maxNesting: count(options.maxNesting, 256, 'maxNesting'),
-  maxObjectStreamMembers: count(options.maxObjectStreamMembers, 1_000_000, 'maxObjectStreamMembers'),
+  maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
+  maxTokenBytes: count(options.maxTokenBytes, DEFAULT_MAX_TOKEN_BYTES, 'maxTokenBytes'),
+  maxObjectStreamMembers: count(options.maxObjectStreamMembers, 100_000, 'maxObjectStreamMembers'),
   parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
   generationMismatch: options.generationMismatch ?? 'error',
   recovery: options.recovery ?? 'refuse-ambiguous',
@@ -168,7 +176,6 @@ class LoadedPdf implements LoadedDocument {
   private readonly placed: ResourceNumbers = { imageNumbers: new Map(), groupNumbers: new Map() };
   private readonly features = { transparency: false };
   private readonly base: SaveBase | undefined;
-  private readonly maxNesting: number;
   private readonly maxDecodedBytes: number;
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
@@ -176,7 +183,6 @@ class LoadedPdf implements LoadedDocument {
   constructor(parts: LoadedParts) {
     this.handles = createDocumentHandles({ fractionDigits: DEFAULT_FRACTION_DIGITS, asciiOnlyColorants: parts.asciiOnlyColorants });
     this.base = parts.read.base;
-    this.maxNesting = parts.maxNesting;
     this.maxDecodedBytes = parts.maxDecodedBytes;
     this.read = parts.read.structure;
     this.objects = new EditedObjects(parts.read.store);
@@ -332,7 +338,7 @@ class LoadedPdf implements LoadedDocument {
     this.versionChange(changes, warnings);
     const fractionDigits = options.fractionDigits ?? DEFAULT_FRACTION_DIGITS;
     this.objects.saveHook?.(changes, { fractionDigits });
-    validateSavedPageBoxes(this.objects.store, this.pages, { changes, fractionDigits, maxNesting: this.maxNesting });
+    validateSavedPageBoxes(this.objects.store, this.pages, { changes, fractionDigits });
     const produced = measureStreams(this.objects.producedStreams, this.objects.size);
     const input = {
       store: this.objects.store,
@@ -343,7 +349,6 @@ class LoadedPdf implements LoadedDocument {
       structure: lowerVersion ? { ...this.read, headerVersion: '1.6' } : this.read,
       base: this.base,
       fractionDigits,
-      maxNesting: this.maxNesting,
       maxTableGapEntries: count(options.maxTableGapEntries, 100_000, 'maxTableGapEntries'),
       maxGeneratedXrefEntries: count(options.maxGeneratedXrefEntries, 10_000_000, 'maxGeneratedXrefEntries'),
       fileIdentifier: options.fileIdentifier ?? 'derive',
