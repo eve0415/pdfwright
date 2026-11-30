@@ -13,6 +13,8 @@ import { readNative } from './readNative.ts';
 export interface ReadIllustratorPdfOptions {
   /** Decodes the `%AI24_ZStandard_Data` payload's Zstandard frame; the package supplies no Zstandard decoder. A `%AI12_CompressedData` payload is zlib data and is inflated without it. */
   readonly zstandard: ZstandardDecompressor;
+  /** The largest decompressed native payload accepted, in bytes; a larger one raises `ResourceLimitError`. Defaults to 256 MiB. A zlib payload stops inflating at the limit, while a Zstandard payload is measured after `zstandard` returns. */
+  readonly maxNativeBytes?: number;
 }
 
 /** What `readIllustratorPdf` recovers from the first page's Illustrator page-piece data. */
@@ -29,8 +31,10 @@ export interface IllustratorPdfContents {
   readonly lastModified: { readonly page: Uint8Array; readonly application: Uint8Array };
   /** The keys of the Illustrator `/Private` dictionary in file order. */
   readonly privateDataKeys: ReadonlyArray<string>;
-  /** The length of each `AIPDFPrivateData` block in block order, after any stream filter is removed. */
+  /** The length of each private-data block (`AIPDFPrivateData<n>` or `AIPrivateData<n>`) in block order, after any stream filter is removed. */
   readonly blockLengths: ReadonlyArray<number>;
+  /** Block 1, after any stream filter is removed, when it holds a text header and the compression wrapper starts block 2, as in files saved by Illustrator 28 to 31 with ContainerVersion 11; `undefined` when the wrapper starts block 1. */
+  readonly privateDataHeader: Uint8Array | undefined;
   /** The payload's compression and, for Zstandard, its frame header bytes. */
   readonly compression: NativePayloadCompression;
 }
@@ -52,22 +56,22 @@ const pageDate = (bytes: Uint8Array): PdfDate => {
 };
 
 /** Reads the container and its native data; every public refusal comes from here. */
-export const readIllustratorPdfParts = (pdf: Uint8Array, zstandard: ZstandardDecompressor): IllustratorPdfRead => {
-  const facts = readIllustratorContainer(pdf, zstandard);
+export const readIllustratorPdfParts = (pdf: Uint8Array, zstandard: ZstandardDecompressor, maxNativeBytes?: number): IllustratorPdfRead => {
+  const facts = readIllustratorContainer(pdf, zstandard, maxNativeBytes);
   return { facts, read: readNative(facts.native, pageDate(facts.pageDate)) };
 };
 
 /**
  * Reads the Illustrator-native layer copy of a PDF's first page back into an `IllustratorDocument`, with the native header and the container facts a test asserts on.
  *
- * A PDF without Illustrator page-piece data raises `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, a block filter other than FlateDecode and native grammar the reader does not support raise `UnsupportedFeatureError`; groups and clipping groups nested deeper than 128 levels in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array` raises `InvalidArgumentError`.
+ * A PDF without Illustrator page-piece data raises `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, a block filter other than FlateDecode and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, or an `options.maxNativeBytes` that is not a non-negative safe integer, raises `InvalidArgumentError`.
  */
 export const readIllustratorPdf = (pdf: Uint8Array, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {
   const supplied: unknown = options;
   if (typeof supplied !== 'object' || supplied === null || !('zstandard' in supplied) || typeof supplied.zstandard !== 'function') {
     throw new InvalidArgumentError('options.zstandard must be a Zstandard frame decoder');
   }
-  const { facts, read } = readIllustratorPdfParts(pdf, options.zstandard);
+  const { facts, read } = readIllustratorPdfParts(pdf, options.zstandard, options.maxNativeBytes);
   return {
     document: read.document,
     nativeOrigin: read.nativeOrigin,
@@ -76,6 +80,7 @@ export const readIllustratorPdf = (pdf: Uint8Array, options: ReadIllustratorPdfO
     lastModified: { page: facts.pageDate, application: facts.applicationDate },
     privateDataKeys: facts.privateKeys,
     blockLengths: facts.blockLengths,
+    privateDataHeader: facts.privateDataHeader,
     compression: facts.compression,
   };
 };

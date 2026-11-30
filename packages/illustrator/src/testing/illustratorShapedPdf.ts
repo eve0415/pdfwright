@@ -4,7 +4,7 @@ import { deflateZlib } from '@pdfwright/core';
 
 import { buildPdf, latin1Text, streamBody } from '../../../core/src/testing/pdfBuilder.ts';
 
-/** One stream in the Illustrator `/Private` dictionary, stored as given under its filter. */
+/** One stream in the Illustrator `/Private` dictionary, stored as given under its filter. The key is written as given, so a test can name blocks in either spelling. */
 export interface ShapedStream {
   readonly key: string;
   readonly stored: Uint8Array;
@@ -40,6 +40,52 @@ export const zlibWrapped = (native: Uint8Array): Uint8Array => {
   wrapped.set(data, header.length);
   return wrapped;
 };
+
+/** The `%AI24_ZStandard_Data` wrapper around a Zstandard frame. */
+export const zstandardWrapped = (frame: Uint8Array): Uint8Array => {
+  const header = new TextEncoder().encode('%AI24_ZStandard_Data');
+  const wrapped = new Uint8Array(header.length + frame.length);
+  wrapped.set(header);
+  wrapped.set(frame, header.length);
+  return wrapped;
+};
+
+/** The two spellings of the private-data block keys. */
+export type BlockKeySpelling = 'AIPDFPrivateData' | 'AIPrivateData';
+
+/** Splits bytes into blocks of the given lengths and a last block holding the rest. */
+export const splitBlocks = (bytes: Uint8Array, lengths: ReadonlyArray<number>): Array<Uint8Array> => {
+  const output: Array<Uint8Array> = [];
+  let offset = 0;
+  for (const length of lengths) {
+    output.push(bytes.slice(offset, offset + length));
+    offset += length;
+  }
+  output.push(bytes.slice(offset));
+  return output;
+};
+
+/** Names each block with the spelling and its number, counted from 1. */
+export const privateDataBlocks = (spelling: BlockKeySpelling, blocks: ReadonlyArray<Uint8Array>): Array<ShapedStream> =>
+  blocks.map((stored, index) => ({ key: `${spelling}${String(index + 1)}`, stored }));
+
+/**
+ * A plain-text header block shaped like block 1 of files saved by Illustrator 28 to 31 with ContainerVersion 11: bounding-box comments, `extraLines`, and an `%AI7_Thumbnail` of 2 × 2 pixels as hex data between `%%BeginData` and `%%EndData`, with CR line ends.
+ */
+export const privateDataTextHeader = (extraLines: ReadonlyArray<string> = []): Uint8Array =>
+  new TextEncoder().encode(
+    [
+      '%%BoundingBox: 0 0 100 70',
+      '%%HiResBoundingBox: 0 0 100 70',
+      ...extraLines,
+      '%AI7_Thumbnail: 2 2 8',
+      '%%BeginData: 12 Hex Bytes',
+      '%FF00FF00',
+      '%00FF00FF',
+      '%%EndData',
+      '',
+    ].join('\r'),
+  );
 
 /** Writes a one-page PDF shaped like an Illustrator export, with each object written as text so a test can make any entry malformed. */
 export const illustratorShapedPdf = (input: ShapedPdfInput): Uint8Array => {

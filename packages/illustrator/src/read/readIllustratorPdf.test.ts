@@ -5,6 +5,7 @@ import {
   InvalidArgumentError,
   ParseError,
   PdfDictionaryEntries,
+  ResourceLimitError,
   UnsupportedFeatureError,
   ValidationError,
   createDocument,
@@ -21,7 +22,7 @@ import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from '../native/writeNative.ts';
-import { illustratorShapedPdf, zlibWrapped } from '../testing/illustratorShapedPdf.ts';
+import { illustratorShapedPdf, privateDataBlocks, privateDataTextHeader, splitBlocks, zlibWrapped } from '../testing/illustratorShapedPdf.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
@@ -170,9 +171,39 @@ describe('reading package output', () => {
     expect(read.privateDataKeys).toStrictEqual(['AIPDFPrivateData1']);
     expect(read.document).toStrictEqual(normalizeModel(model));
   });
+
+  // As observed in files saved by Illustrator 28 to 31 with ContainerVersion 11: block 1 is a text header and the zlib wrapper starts block 2.
+  it('reads AIPrivateData blocks behind a text header and returns the header', () => {
+    const native = writeNative(model).bytes;
+    const header = privateDataTextHeader();
+    const pdf = illustratorShapedPdf({
+      streams: privateDataBlocks('AIPrivateData', [header, ...splitBlocks(zlibWrapped(native), [500])]),
+      privateEntries: '/ContainerVersion 11 /NumBlock 3',
+      pageDate: pdfDateString(date),
+    });
+    const read = readIllustratorPdf(pdf, options);
+    expect([read.document, read.native, read.privateDataHeader, read.compression]).toStrictEqual([normalizeModel(model), native, header, { kind: 'zlib' }]);
+  });
+
+  it('reads native data of exactly maxNativeBytes', () => {
+    const native = writeNative(pathOnly).bytes;
+    const read = readIllustratorPdf(writeIllustratorPdf(pathOnly), { ...options, maxNativeBytes: native.length });
+    expect([read.native, read.privateDataHeader]).toStrictEqual([native, undefined]);
+  });
 });
 
 describe('refusals', () => {
+  it('refuses native data one byte longer than maxNativeBytes', () => {
+    const native = writeNative(pathOnly).bytes;
+    const pdf = writeIllustratorPdf(pathOnly);
+    expect(() => readIllustratorPdf(pdf, { ...options, maxNativeBytes: native.length - 1 })).toThrow(ResourceLimitError);
+    expect(() => readIllustratorPdf(pdf, { ...options, maxNativeBytes: native.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+  });
+
+  it('refuses a maxNativeBytes that is not a non-negative integer', () => {
+    expect(() => readIllustratorPdf(writeIllustratorPdf(pathOnly), { ...options, maxNativeBytes: -1 })).toThrow(InvalidArgumentError);
+  });
+
   it('refuses a missing or non-function Zstandard decoder', () => {
     const missing: ReadIllustratorPdfOptions = { zstandard: decompress };
     Object.defineProperty(missing, 'zstandard', { value: 'fzstd' });

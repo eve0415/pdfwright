@@ -89,11 +89,15 @@ const privateStreams = async (document: ReturnType<typeof loadDocument>): Promis
   if (privateData.kind !== 'dictionary') {
     throw new Error('Private data is not a dictionary');
   }
+  // Illustrator names the blocks AIPDFPrivateData<n> or AIPrivateData<n>.
   const entries = [...privateData.entries.entries()]
-    .filter(([key]) => text(key).startsWith('AIPDFPrivateData'))
-    .toSorted(([left], [right]) => Number(text(left).slice(16)) - Number(text(right).slice(16)));
+    .flatMap(([key, value]) => {
+      const match = /^AI(?:PDF)?PrivateData(\d+)$/u.exec(text(key));
+      return match === null ? [] : [{ index: Number(match[1]), value }];
+    })
+    .toSorted((left, right) => left.index - right.index);
   return Promise.all(
-    entries.map(async ([, value]) => {
+    entries.map(async ({ value }) => {
       if (value.kind !== 'reference') {
         throw new Error('private block is not indirect');
       }

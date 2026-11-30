@@ -35,7 +35,7 @@ const localSource = async (file: string): Promise<Uint8Array> => {
   return readFile(path.join(exportsDirectory, file));
 };
 const textLines = (records: ReadonlyArray<NativeRecord>): Array<string> => records.flatMap(record => (record.kind === 'line' ? [record.text] : []));
-const stableKeys = (facts: ContainerFacts): Array<string> => facts.privateKeys.filter(name => !/^AIPDFPrivateData\d+$/u.test(name));
+const stableKeys = (facts: ContainerFacts): Array<string> => facts.privateKeys.filter(name => !/^AI(?:PDF)?PrivateData\d+$/u.test(name));
 const cropDeviation = (lines: ReadonlyArray<string>, widthMm: number, heightMm: number): number => {
   const crop = lines
     .find(line => line.startsWith('%AI3_Cropmarks: '))
