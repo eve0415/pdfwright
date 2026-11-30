@@ -1350,6 +1350,10 @@ const stepsFailure = (run: () => void): string | undefined => {
   return undefined;
 };
 
+// A grey 8 × 8 DC-only file with `comments` empty COM segments before its tables and frame header.
+const commented = (comments: number): Uint8Array =>
+  dcJpeg({ width: 8, height: 8, differences: [0], before: Array.from({ length: comments }, () => segment(0xfe, [])) });
+
 describe('jpeg multi-scan limits', () => {
   // An 8 × 8 three-component frame, one component per scan: 3 blocks.
   const IMAGE = dcImage(8, 8, [0x11, 0x11, 0x11]);
@@ -1411,6 +1415,13 @@ describe('jpeg multi-scan limits', () => {
     expect(storedRows(spammed(fits))).toStrictEqual(dcOnlyRows(IMAGE));
     expect(stepsFailure(() => decodeJpeg(spammed(fits + 1)))).toBe('max-decode-steps');
     expect(stepsFailure(() => decodeJpeg(spammed(1_000_000)))).toBe('max-decode-steps');
+  });
+
+  it('refuses segments before the frame header past 65,536 steps under the default limit', () => {
+    // Each comment segment is one step; before them, only SOI. The DQT, DHT and SOF segments after them take 1 + 64, 1 + 16 + 12, 1 + 16 + 1 and 1 steps, so 65,536 − 113 comments reach the limit exactly when the SOF segment is read.
+    const fits = 65_536 - (1 + 64) - (1 + 16 + 12) - (1 + 16 + 1) - 1;
+    expect(decodedRows(commented(fits))).toStrictEqual(filled(8, 8, 128));
+    expect(stepsFailure(() => decodeJpeg(commented(fits + 1)))).toBe('max-decode-steps');
   });
 
   it.each(['maxCoefficientBytes', 'maxScans', 'maxDecodeSteps'] as const)('refuses a %s that is not a positive integer', name => {
