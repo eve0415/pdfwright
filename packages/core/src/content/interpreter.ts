@@ -10,7 +10,7 @@ import type { FillRule } from './clip.ts';
 import type { ContentOperand, ContentOperation, InlineImage } from './contentOperations.ts';
 import type { InspectWarning, InspectWarningCode } from './inspectWarning.ts';
 import type { Matrix } from './matrix.ts';
-import type { Membership, OptionalContent } from './optionalContent.ts';
+import type { OptionalContent } from './optionalContent.ts';
 
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -593,8 +593,7 @@ class Interpreter {
   // The paints of the running glyph procedure of page text, counted for its GlyphDrawnEvent.
   private glyphPaints: { paints: number; visible: number; seen: number } | undefined;
   private readonly optionalContent: OptionalContent | undefined;
-  // Each membership's warnings are reported once a page, and a warning several memberships share once.
-  private readonly reportedMemberships = new Set<Membership>();
+  // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new Set<InspectWarning>();
   // The open text object, numbered in order of BT, and the count of those begun.
   private textObject: number | undefined = undefined;
@@ -638,16 +637,13 @@ class Interpreter {
       return 'none';
     }
     const membership = this.optionalContent.membership(value);
-    if (!this.reportedMemberships.has(membership)) {
-      this.reportedMemberships.add(membership);
-      for (const warning of membership.warnings) {
-        if (!this.reportedWarnings.has(warning)) {
-          this.reportedWarnings.add(warning);
-          this.warnings.push(warning);
-        }
+    for (const warning of membership.warnings) {
+      if (!this.reportedWarnings.has(warning)) {
+        this.reportedWarnings.add(warning);
+        this.warnings.push(warning);
       }
-      this.complete &&= membership.complete;
     }
+    this.complete &&= membership.complete;
     return membership.visibility;
   }
 
@@ -1235,8 +1231,8 @@ class Interpreter {
       parent: sources,
       colour,
       markedContent: 'inherit',
-      // The mask is graphics state, which 8.11.3.1 applies in hidden content too, so its group is drawn visible.
-      hidden: false,
+      // The mask is graphics state, which 8.11.3.1 applies in hidden marked content too, so its group is drawn visible there; in a stream hidden whole, everything the mask affects is hidden, and so is the group.
+      hidden: step.scope.hidden,
       skippable: step.scope.skippable,
     };
     this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
@@ -1548,7 +1544,8 @@ class Interpreter {
       const named = list?.kind === 'name' ? this.resource(step, PROPERTIES, list.bytes) : undefined;
       const properties = list?.kind === 'name' ? dictionaryOf(this.deref(named)) : dictionaryOf(list);
       // 8.11.3.2: the sequence is optional content "only if the tag is OC and the dictionary operand is a valid optional content group or optional content membership dictionary", which "shall be a named resource listed in the Properties subdictionary".
-      const visibility = operator === 'BDC' && named !== undefined && latin1(nameBytes(tag)) === 'OC' ? this.visibility(named) : 'none';
+      const optional = operator === 'BDC' && named !== undefined && this.optionalContent !== undefined && latin1(nameBytes(tag)) === 'OC';
+      const visibility = optional ? this.visibility(named) : 'none';
       const position = this.markedContent.length;
       this.markedContent = [
         ...this.markedContent,
@@ -1859,7 +1856,7 @@ const pageResources = (
 
 /**
  * Interprets a page's content: the graphics state, colour, text state and text positioning, calling the handlers with each paint, text-show and colour-space selection event in content order.
- * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, an annotations mode outside the type, or a limit that is not a non-negative safe integer throws InvalidArgumentError, and a decoded size past the document's limits or content past the interpreter's limits ResourceLimitError.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, an annotations mode outside the type, or a limit that is not a non-negative safe integer throws InvalidArgumentError, and a decoded size past the document's limits, content past the interpreter's limits or optional content past the reader's limits ResourceLimitError.
  */
 export const interpretPage = (document: DocumentInternals, pageIndex: number, options: InterpretOptions = {}): InterpretResult => {
   const page = Number.isInteger(pageIndex) ? document.pages[pageIndex] : undefined;

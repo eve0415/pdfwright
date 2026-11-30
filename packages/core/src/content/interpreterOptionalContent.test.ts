@@ -45,9 +45,9 @@ const annotation = (number: number, entries: string): TestObject => ({
 });
 
 // Interprets the page with a reader of its optional content, unless `reader` is false, when `options` alone decides.
-const run = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: InterpretOptions = {}, reader = true): Run => {
+const run = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: InterpretOptions = {}, reader = true, catalog = CATALOG): Run => {
   const run: Run = { paints: [], texts: [], selects: [], covers: [], glyphs: [], result: { complete: true, warnings: [], operations: 0 } };
-  const document = textPdf({ pages: [page], objects: [...GROUPS, ...objects], catalog: CATALOG });
+  const document = textPdf({ pages: [page], objects: [...GROUPS, ...objects], catalog });
   const base: InterpretOptions = reader ? { optionalContent: new OptionalContent(document), ...options } : options;
   const result = interpretPage(document, 0, {
     ...base,
@@ -164,6 +164,7 @@ describe('optional content at text objects and stream boundaries', () => {
       ['marked-content-unbalanced'],
     ],
     ['from one text object into another', 'BT /F1 10 Tf /OC /Off BDC (A) Tj ET BT (A) Tj EMC (A) Tj ET', [true, true, false], ['marked-content-unbalanced']],
+    ['just after the text object it began in', 'BT /F1 10 Tf /OC /Off BDC (A) Tj ET EMC', [true], ['marked-content-unbalanced']],
   ])('ends a sequence where EMC falls %s, and warns when it crosses BT or ET', (_name, content, hidden, warnings) => {
     // 14.6: sequences "shall not cross" BT and ET; renderers end such a sequence at its EMC.
     const result = run(page(content));
@@ -192,7 +193,68 @@ describe('optional content at text objects and stream boundaries', () => {
   });
 });
 
+describe('what reading optional content reports', () => {
+  it('reports a warning that several memberships share once', () => {
+    // BaseState Unchanged reads as ON with a warning about the configuration, which both groups' memberships carry.
+    const catalog = '/OCProperties<</OCGs[10 0 R 11 0 R]/D<</BaseState/Unchanged/OFF[11 0 R]>>>>';
+    const result = run(page(`/OC /On BDC ${FILL} EMC /OC /Off BDC ${FILL} EMC`), [], {}, true, catalog);
+    expect([result.paints.map(paint => paint.hidden), codes(result), result.result.complete]).toStrictEqual([[false, true], ['optional-content'], true]);
+  });
+
+  it('marks the page incomplete when a membership reads an object that cannot be read', () => {
+    const objects = [
+      { number: 13, body: '<</Type/OCMD/OCGs[10 0 R 14 0 R]/P/AllOn>>' },
+      { number: 14, body: '<</Type/OCG/Name(Damaged)' },
+    ];
+    const result = run(page(`/OC /Partial BDC ${FILL} EMC`, '/Properties<</Partial 13 0 R>>'), objects);
+    expect([result.paints.map(paint => paint.hidden), codes(result), result.result.complete]).toStrictEqual([[false], ['content-unreadable'], false]);
+  });
+});
+
 describe('optional content of nested streams', () => {
+  it('hides every kind of paint in hidden marked content', () => {
+    const objects = [
+      { number: 20, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true', '\u0000') },
+      { number: 21, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>' },
+    ];
+    const content = '/OC /Off BDC /Sh sh BI /IM true /W 1 /H 1 ID \u0000 EI /Mask Do 0 0 1 1 re W n 0 0 1 1 re S 0 0 1 1 re B EMC';
+    const result = run(page(content, '/XObject<</Mask 20 0 R>>/Shading<</Sh 21 0 R>>'), objects);
+    expect(result.paints.map(paint => [paint.kind, paint.hidden])).toStrictEqual([
+      ['shading', true],
+      ['inline-image-mask', true],
+      ['image-mask', true],
+      ['clip', true],
+      ['stroke', true],
+      ['fill-stroke', true],
+    ]);
+  });
+
+  it('marks everything a form hidden by its own OC entry draws as skippable', () => {
+    // 8.11.3.1 lets a reader skip the form whole, and with it the forms, cells and soft-mask groups it would draw.
+    const objects: Array<TestObject> = [
+      {
+        number: 20,
+        body: streamBody(
+          `/Type/XObject/Subtype/Form/BBox[0 0 100 100]/OC 11 0 R/Resources<<${RESOURCES}/XObject<</In 21 0 R>>/Pattern<</P 30 0 R>>/ExtGState<</Mask<</SMask<</S/Luminosity/G 31 0 R>>>>>>>>`,
+          `/In Do /Pattern cs /P scn ${FILL} /Mask gs`,
+        ),
+      },
+      form(21, '', `0 g ${FILL}`),
+      { number: 30, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '1 0 0 rg 0 0 5 5 re f') },
+      form(31, '/Group<</S/Transparency/CS/DeviceGray>>', `0.5 g ${FILL}`),
+    ];
+    const result = run(page('/F Do', '/XObject<</F 20 0 R>>'), objects);
+    expect([paintsOf(result), result.selects.map(select => [select.context.sources.at(-1)?.kind, select.skippable])]).toStrictEqual([
+      ['fill:form:hidden', 'fill:form:hidden', 'fill:tiling-pattern:hidden', 'fill:soft-mask:hidden'],
+      [
+        ['form', true],
+        ['form', true],
+        ['tiling-pattern', true],
+        ['soft-mask', true],
+      ],
+    ]);
+  });
+
   it.each([
     ['a form drawn in hidden marked content', `/OC /Off BDC /F Do EMC`, '', ['hidden', 'hidden'], [false]],
     ['a form its own OC entry hides', `/F Do`, '/OC 11 0 R', ['hidden', 'hidden'], [true]],
@@ -259,6 +321,35 @@ describe('optional content of nested streams', () => {
         ['tiling-pattern', false],
       ],
     ]);
+  });
+
+  it('hides the group of a soft mask set in a glyph procedure of hidden text', () => {
+    // The mask affects only the procedure's paints, which are hidden, so the glyph is not seen.
+    const font: TestObject = {
+      number: 40,
+      body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 41 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</ExtGState<</M<</SMask<</S/Luminosity/G 30 0 R>>>>>>>>>>`,
+    };
+    const procedure: TestObject = { number: 41, body: streamBody('', `1000 0 d0 /M gs ${FILL}`) };
+    const result = run(page('BT /T3 10 Tf /OC /Off BDC (a) Tj EMC ET', '/Font<</T3 40 0 R>>'), [
+      font,
+      procedure,
+      form(30, '/Group<</S/Transparency/CS/DeviceGray>>', `1 g ${FILL}`),
+    ]);
+    expect([paintsOf(result), result.glyphs.map(glyph => [glyph.paints, glyph.visiblePaints, glyph.seenPaints])]).toStrictEqual([
+      ['text:page:hidden', 'fill:soft-mask:hidden', 'fill:type3-glyph:hidden'],
+      [[2, 0, 0]],
+    ]);
+  });
+
+  it('keeps the text objects of the stream that shows a glyph apart from those its procedure ends', () => {
+    // A procedure starts outside any text object, so its stray ET does not make its own sequence cross one.
+    const font: TestObject = {
+      number: 40,
+      body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 41 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<${PROPERTIES}>>>>`,
+    };
+    const procedure: TestObject = { number: 41, body: streamBody('', `1000 0 d0 /OC /Off BDC ET ${FILL} EMC`) };
+    const result = run(page('BT /T3 10 Tf (a) Tj ET', '/Font<</T3 40 0 R>>'), [font, procedure]);
+    expect([paintsOf(result), codes(result)]).toStrictEqual([['text:page:shown', 'fill:type3-glyph:hidden'], []]);
   });
 
   it('hides the procedure of hidden Type 3 text, and counts the visible paints of each glyph', () => {
