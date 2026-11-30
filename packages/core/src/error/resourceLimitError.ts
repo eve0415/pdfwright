@@ -37,6 +37,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
  * - `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
  * - `max-icc-profile-bytes` — ICC profile input bytes, bounded by maxIccProfileBytes.
+ * - `max-native-bytes` — Decompressed Illustrator native data, bounded by maxNativeBytes.
  * - `max-nesting` — Nesting depth bounded by maxNesting.
  * - `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
  * - `max-operations` — Content operations executed per page, bounded by maxOperations.
@@ -87,6 +88,7 @@ export type ResourceLimitReason =
   | 'max-generated-xref-entries'
   | 'max-glyphs'
   | 'max-icc-profile-bytes'
+  | 'max-native-bytes'
   | 'max-nesting'
   | 'max-object-stream-members'
   | 'max-operations'

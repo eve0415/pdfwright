@@ -149,7 +149,7 @@ const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard
   }
   // The caller's decoder cannot be bounded from here, so its output is measured after it returns.
   if (native.length > maxNativeBytes) {
-    throw new ResourceLimitError(`Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
+    throw new ResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
   }
   return { native, compression: { kind: 'zstandard', frameHeaderDescriptor, windowDescriptor: singleSegment ? undefined : windowDescriptor } };
 };
@@ -184,6 +184,10 @@ const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardD
     // inflateZlib reports offsets in the zlib data, which starts after the wrapper.
     if (error instanceof ParseError) {
       throw new ParseError(error.message, offset + WRAPPER_LENGTH + error.offset, error.reason);
+    }
+    // The inflater's own cap is maxNativeBytes here, so its refusal reports the reader's limit.
+    if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
+      throw new ResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
     }
     throw error;
   }

@@ -195,7 +195,9 @@ describe('reading package output', () => {
 describe('refusals', () => {
   it('refuses native data one byte longer than maxNativeBytes', () => {
     const native = writeNative(pathOnly).bytes;
-    expect(() => readIllustratorPdf(writeIllustratorPdf(pathOnly), { ...options, maxNativeBytes: native.length - 1 })).toThrow(ResourceLimitError);
+    const pdf = writeIllustratorPdf(pathOnly);
+    expect(() => readIllustratorPdf(pdf, { ...options, maxNativeBytes: native.length - 1 })).toThrow(ResourceLimitError);
+    expect(() => readIllustratorPdf(pdf, { ...options, maxNativeBytes: native.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
   });
 
   it('refuses a maxNativeBytes that is not a non-negative integer', () => {

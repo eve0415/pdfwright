@@ -498,6 +498,7 @@ describe('maxNativeBytes', () => {
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPrivateData1', stored }] });
     expect(readIllustratorContainer(pdf, decompress, length).native).toStrictEqual(expected);
     expect(() => readIllustratorContainer(pdf, decompress, length - 1)).toThrow(ResourceLimitError);
+    expect(() => readIllustratorContainer(pdf, decompress, length - 1)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
   });
 
   it.each([-1, 1.5, Number.NaN])('refuses a maxNativeBytes of %s', limit => {
