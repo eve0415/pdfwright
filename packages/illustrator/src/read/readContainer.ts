@@ -196,7 +196,7 @@ export const readIllustratorContainer = (
   maxNativeBytes: number = DEFAULT_MAX_NATIVE_BYTES,
 ): ContainerFacts => {
   if (!Number.isSafeInteger(maxNativeBytes) || maxNativeBytes < 0) {
-    throw new InvalidArgumentError('maxNativeBytes must be a non-negative integer');
+    throw new InvalidArgumentError('maxNativeBytes must be a non-negative safe integer');
   }
   const loaded = loadDocument(pdf);
   if (loaded.pageCount === 0) {
