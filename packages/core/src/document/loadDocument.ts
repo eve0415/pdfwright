@@ -251,6 +251,28 @@ class LoadedPdf implements LoadedDocument {
     return withOperation([this], this.maxProcessedBytes, run);
   }
 
+  // Appending writes objects before it reads the page and its Contents for the last time, so a failure there, such as the budget running out, undoes every edit and every placement it made.
+  private undoneOnFailure(run: () => void): void {
+    const previous = this.objects.fork();
+    const images = new Map(this.placed.imageNumbers);
+    const groups = new Map(this.placed.groupNumbers);
+    const { transparency } = this.features;
+    try {
+      run();
+    } catch (error: unknown) {
+      this.objects.adopt(previous);
+      for (const group of this.placed.groupNumbers.keys()) {
+        if (!groups.has(group)) {
+          group.written = false;
+        }
+      }
+      this.placed.imageNumbers = images;
+      this.placed.groupNumbers = groups;
+      this.features.transparency = transparency;
+      throw error;
+    }
+  }
+
   page(index: number): LoadedPage {
     const entry = this.pages[index];
     if (!Number.isSafeInteger(index) || entry === undefined) {
@@ -281,7 +303,9 @@ class LoadedPdf implements LoadedDocument {
       addResource: (category, value, options) => this.operation(() => page.addResource(category, value, options)),
       appendContent: (content, options) => {
         this.operation(() => {
-          page.appendContent(content, options);
+          this.undoneOnFailure(() => {
+            page.appendContent(content, options);
+          });
         });
       },
       lastModified: () => this.operation(() => page.lastModified()),
