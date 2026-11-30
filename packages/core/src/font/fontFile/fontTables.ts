@@ -40,6 +40,9 @@ const truncated = (what: string, offset: number): ParseError => new ParseError(`
 
 const invalid = (what: string, offset: number): ParseError => new ParseError(what, offset, 'font-invalid');
 
+// A copy that owns its memory: new Uint8Array copies the elements, where slice on a subclass such as Node.js Buffer returns a view.
+const copyOf = (bytes: Uint8Array): Uint8Array => new Uint8Array(bytes);
+
 const checkFlavor = (flavor: number): void => {
   if (flavor === OTTO) {
     throw new UnsupportedFeatureError('the font has CFF outlines, and only TrueType outlines are read', 'font-cff');
@@ -69,8 +72,9 @@ const readSfnt = (data: Uint8Array, limits: FontFileLimits): FontTables => {
   if (SFNT_HEADER_BYTES + SFNT_RECORD_BYTES * count > data.length) {
     throw truncated('the table directory', data.length);
   }
-  const source = limits.copyInput ? data.slice() : data;
+  const source = limits.copyInput ? copyOf(data) : data;
   const tables = new Map<string, Uint8Array>();
+  const ranges: Array<{ readonly record: number; readonly offset: number; readonly end: number }> = [];
   for (let index = 0; index < count; index++) {
     const record = SFNT_HEADER_BYTES + SFNT_RECORD_BYTES * index;
     const tag = tagAt(data, record);
@@ -82,7 +86,22 @@ const readSfnt = (data: Uint8Array, limits: FontFileLimits): FontTables => {
     if (tables.has(tag)) {
       throw invalid(`the ${tag} table is listed twice`, record);
     }
+    // The font file chapter, Table Directory: every table begins on a four-byte boundary. An empty table occupies no bytes and is not checked.
+    if (length > 0 && offset % 4 !== 0) {
+      throw invalid(`the ${tag} table does not begin on a 4-byte boundary`, record + 8);
+    }
+    if (length > 0) {
+      ranges.push({ record, offset, end: offset + length });
+    }
     tables.set(tag, source.subarray(offset, offset + length));
+  }
+  // No two tables share a byte; ties keep directory order, so the later record is the one reported.
+  let previousEnd = 0;
+  for (const range of ranges.toSorted((left, right) => left.offset - right.offset)) {
+    if (range.offset < previousEnd) {
+      throw invalid('a table overlaps the table before it', range.record + 8);
+    }
+    previousEnd = range.end;
   }
   return { format: 'sfnt', tables };
 };
@@ -124,7 +143,16 @@ const inflateTable = (data: Uint8Array, entry: WoffEntry): Uint8Array => {
   return inflated.data;
 };
 
-// The extended metadata and private data blocks after the font tables (W3C WOFF File Format 1.0, 4, 7 and 8): each offset is zero exactly when its block is absent, metadata follows the last table immediately, private data starts on the next 4-byte boundary after the block before it and ends the file, and nothing but up to three bytes of padding follows the last block (3).
+// W3C WOFF File Format 1.0, 5: tables are zero-padded to the next 4-byte boundary; 3 makes any other data between blocks invalid.
+const checkPadding = (data: Uint8Array, from: number, to: number): void => {
+  for (let at = from; at < to; at++) {
+    if (data[at] !== 0) {
+      throw invalid('a padding byte is not zero', at);
+    }
+  }
+};
+
+// The extended metadata and private data blocks after the font tables (W3C WOFF File Format 1.0, 4, 7 and 8): each offset is zero exactly when its block is absent, metadata follows the last table immediately, private data starts on the next 4-byte boundary after the block before it and ends the file, the last table keeps its padding when no block follows it, and nothing but up to three zero bytes of padding follows the last block (3).
 const checkTrailingBlocks = (data: Uint8Array, tablesEnd: number): void => {
   const read = sfntReader(data);
   const length = data.length;
@@ -144,6 +172,7 @@ const checkTrailingBlocks = (data: Uint8Array, tablesEnd: number): void => {
     if (metaOffset + metaLength > length) {
       throw truncated('the metadata block', 24);
     }
+    checkPadding(data, end, metaOffset);
     end = metaOffset + metaLength;
   }
   if (privOffset === 0) {
@@ -157,11 +186,16 @@ const checkTrailingBlocks = (data: Uint8Array, tablesEnd: number): void => {
     if (privOffset + privLength > length) {
       throw truncated('the private data block', 36);
     }
+    checkPadding(data, end, privOffset);
     end = privOffset + privLength;
   }
   if (length > padded(end) || (privOffset !== 0 && length !== end)) {
     throw invalid('the WOFF file has data after its last block', end);
   }
+  if (metaOffset === 0 && privOffset === 0 && length < padded(end)) {
+    throw invalid('the last font table is not padded to a 4-byte boundary', length);
+  }
+  checkPadding(data, end, length);
 };
 
 // W3C WOFF File Format 1.0, 4 (header), 5 (table directory) and 6 (font data tables).
@@ -224,6 +258,10 @@ const readWoff = (data: Uint8Array, limits: FontFileLimits): FontTables => {
     if (entry.offset + entry.compLength > length) {
       throw truncated(`the ${entry.tag} table`, entry.record + 4);
     }
+    // WOFF 1.0, 5: tables begin on 4-byte boundaries; the layout check below covers every table that holds bytes.
+    if (entry.compLength === 0 && entry.offset % 4 !== 0) {
+      throw invalid(`the ${entry.tag} table does not begin on a 4-byte boundary`, entry.record + 4);
+    }
   }
   // WOFF 1.0, 3, 5 and 6: the tables follow the table directory without gaps or overlaps, each beginning on a 4-byte boundary after at most three bytes of padding.
   // An empty table occupies no bytes, so it overlaps nothing and leaves no gap wherever its offset points.
@@ -235,6 +273,7 @@ const readWoff = (data: Uint8Array, limits: FontFileLimits): FontTables => {
         entry.record + 4,
       );
     }
+    checkPadding(data, tablesEnd, entry.offset);
     tablesEnd = entry.offset + entry.compLength;
   }
   checkTrailingBlocks(data, tablesEnd);
@@ -242,7 +281,7 @@ const readWoff = (data: Uint8Array, limits: FontFileLimits): FontTables => {
   for (const entry of entries) {
     // WOFF 1.0, 5: a table whose compLength equals its origLength is stored uncompressed.
     const stored = data.subarray(entry.offset, entry.offset + entry.compLength);
-    tables.set(entry.tag, entry.compLength === entry.origLength ? (limits.copyInput ? stored.slice() : stored) : inflateTable(data, entry));
+    tables.set(entry.tag, entry.compLength === entry.origLength ? (limits.copyInput ? copyOf(stored) : stored) : inflateTable(data, entry));
   }
   return { format: 'woff', tables };
 };

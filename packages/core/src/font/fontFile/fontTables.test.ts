@@ -51,9 +51,16 @@ const extended = (woff: Uint8Array, extra: number): Uint8Array => {
   return patched(copy, 8, copy.length);
 };
 
-// FONT with an empty table under this tag added as the last record of its directory and placed at the end of the file.
-const withEmptyTable = (tag: string): Uint8Array => {
-  const tables = [...TAGS.map(name => [name, findTable(FONT, name) ?? new Uint8Array()] as const), [tag, new Uint8Array()] as const];
+// Bytes whose slice returns a view of the same memory, as a Node.js Buffer's does.
+class AliasingBytes extends Uint8Array {
+  override slice(start?: number, end?: number): Uint8Array<ArrayBuffer> {
+    return this.subarray(start, end);
+  }
+}
+
+// FONT with a table under this tag added as the last record of its directory and placed at the end of the file.
+const withExtraTable = (tag: string, extra: Uint8Array = new Uint8Array()): Uint8Array => {
+  const tables = [...TAGS.map(name => [name, findTable(FONT, name) ?? new Uint8Array()] as const), [tag, extra] as const];
   const bytes = [...FONT.subarray(0, 4), Math.floor(tables.length / 256), tables.length % 256, ...FONT.subarray(6, 12)];
   let offset = 12 + 16 * tables.length;
   for (const [name, data] of tables) {
@@ -130,11 +137,23 @@ describe('sfnt font files', () => {
 
   it('refuses a directory or table that runs past the end, and a tag listed twice', () => {
     expect(parseFailure(() => readFontTables(FONT.subarray(0, 12 + 16 * 12 - 1), LIMITS))).toStrictEqual(['font-truncated', 12 + 16 * 12 - 1]);
-    // The third record's length reaches exactly to the end of the file, then one byte past it.
-    const offset = read32(FONT, 12 + 32 + 8);
-    expect(tablesOf(patched(FONT, 12 + 32 + 12, FONT.length - offset))[TAGS[2] ?? '']).toStrictEqual(FONT.subarray(offset));
-    expect(parseFailure(() => readFontTables(patched(FONT, 12 + 32 + 12, FONT.length - offset + 1), LIMITS))).toStrictEqual(['font-truncated', 12 + 32 + 8]);
+    // The last record, vmtx, is also the last table in the file; its length reaches exactly to the end of the file, then one byte past it.
+    const record = 12 + 16 * 11;
+    const offset = read32(FONT, record + 8);
+    expect(tablesOf(patched(FONT, record + 12, FONT.length - offset))['vmtx']).toStrictEqual(FONT.subarray(offset));
+    expect(parseFailure(() => readFontTables(patched(FONT, record + 12, FONT.length - offset + 1), LIMITS))).toStrictEqual(['font-truncated', record + 8]);
     expect(parseFailure(() => readFontTables(withBytes(FONT, 12 + 16, [...FONT.subarray(12, 16)]), LIMITS))).toStrictEqual(['font-invalid', 12 + 16]);
+  });
+
+  it('refuses a table that does not begin on a 4-byte boundary or overlaps another', () => {
+    // Records 2 and 3 are glyf and head.
+    const head = read32(FONT, 12 + 48 + 8);
+    expect(parseFailure(() => readFontTables(patched(FONT, 12 + 32 + 8, head + 1), LIMITS))).toStrictEqual(['font-invalid', 12 + 32 + 8]);
+    // glyf moved onto head: sorted by offset with ties in directory order, head is the table that overlaps the one before it.
+    expect(parseFailure(() => readFontTables(patched(FONT, 12 + 32 + 8, head), LIMITS))).toStrictEqual(['font-invalid', 12 + 48 + 8]);
+    // An empty table overlaps nothing.
+    const empty = withExtraTable('zzzz');
+    expect(tablesOf(patched(empty, 12 + 16 * 12 + 8, head))).toStrictEqual({ ...sfntTables(), zzzz: new Uint8Array() });
   });
 
   it('limits the file size and the table count', () => {
@@ -153,6 +172,13 @@ describe('sfnt font files', () => {
     const shared = readFontTables(input, { ...LIMITS, copyInput: false }).tables.get('head');
     input.fill(0);
     expect([copied, shared]).toStrictEqual([findTable(FONT, 'head'), new Uint8Array(54)]);
+  });
+
+  it('copies an input whose slice returns a view of it', () => {
+    const input = new AliasingBytes(FONT);
+    const head = readFontTables(input, LIMITS).tables.get('head');
+    input.fill(0);
+    expect(head).toStrictEqual(findTable(FONT, 'head'));
   });
 });
 
@@ -186,21 +212,44 @@ describe('WOFF 1.0 font files', () => {
     expect(parseFailure(() => readFontTables(patched(patched(absent, 28, 0), 32, 0), LIMITS))).toStrictEqual(['font-invalid', 40]);
   });
 
-  it('allows up to three bytes of padding after the last block', () => {
+  it('allows up to three bytes of zero padding after the last block', () => {
     const metadata = woffFile(FONT, { compress: COMPRESSED, metadata: Uint8Array.of(1, 2, 3, 4, 5) });
     const end = read32(metadata, 24) + 5;
     expect(metadata.length).toBe(end);
     expect(tablesOf(extended(metadata, 3))).toStrictEqual(sfntTables());
     expect(parseFailure(() => readFontTables(extended(metadata, 4), LIMITS))).toStrictEqual(['font-invalid', end]);
+    expect(parseFailure(() => readFontTables(withBytes(extended(metadata, 3), end + 2, [1]), LIMITS))).toStrictEqual(['font-invalid', end + 2]);
   });
 
-  it('accepts an empty table at the offset of the table after it', () => {
-    const woff = woffFile(withEmptyTable('zzzz'), { compress: COMPRESSED });
+  it('requires each table to be zero-padded to a 4-byte boundary', () => {
+    // head is stored with 54 bytes, so two padding bytes follow it.
+    const head = entry(WOFF, 'head');
+    expect([head.compLength, head.origLength]).toStrictEqual([54, 54]);
+    expect(parseFailure(() => readFontTables(withBytes(WOFF, head.offset + 55, [0x41]), LIMITS))).toStrictEqual(['font-invalid', head.offset + 55]);
+    // An 11-byte table last in the file needs its one padding byte.
+    const odd = woffFile(withExtraTable('zzzz', Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)), { compress: COMPRESSED });
+    expect(odd.length).toBe(entry(odd, 'zzzz').offset + 12);
+    expect(tablesOf(odd)['zzzz']).toStrictEqual(Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11));
+    const cut = patched(odd.subarray(0, -1), 8, odd.length - 1);
+    expect(parseFailure(() => readFontTables(cut, LIMITS))).toStrictEqual(['font-invalid', odd.length - 1]);
+  });
+
+  it('keeps stored tables apart from an input whose slice returns a view of it', () => {
+    const input = new AliasingBytes(WOFF);
+    const head = readFontTables(input, LIMITS).tables.get('head');
+    input.fill(0);
+    expect(head).toStrictEqual(findTable(FONT, 'head'));
+  });
+
+  it('accepts an empty table at the offset of the table after it, but only on a 4-byte boundary within the file', () => {
+    const woff = woffFile(withExtraTable('zzzz'), { compress: COMPRESSED });
     const empty = entry(woff, 'zzzz');
     expect([empty.compLength, empty.origLength]).toStrictEqual([0, 0]);
     // The directory lists cmap before zzzz, so the two share an offset in directory order.
-    const shared = patched(woff, empty.record + 4, entry(woff, 'cmap').offset);
-    expect(tablesOf(shared)).toStrictEqual({ ...sfntTables(), zzzz: new Uint8Array() });
+    const cmap = entry(woff, 'cmap').offset;
+    expect(tablesOf(patched(woff, empty.record + 4, cmap))).toStrictEqual({ ...sfntTables(), zzzz: new Uint8Array() });
+    expect(parseFailure(() => readFontTables(patched(woff, empty.record + 4, cmap + 2), LIMITS))).toStrictEqual(['font-invalid', empty.record + 4]);
+    expect(parseFailure(() => readFontTables(patched(woff, empty.record + 4, woff.length + 4), LIMITS))).toStrictEqual(['font-truncated', empty.record + 4]);
   });
 
   it('validates the header fields', () => {
@@ -231,8 +280,12 @@ describe('WOFF 1.0 font files', () => {
   it('limits the unwrapped size and the table count before inflating anything', () => {
     const total = read32(WOFF, 16);
     expect(Object.keys(tablesOf(WOFF, { ...LIMITS, maxFontBytes: total, maxFontTables: 12 }))).toHaveLength(12);
-    expect(() => readFontTables(WOFF, { ...LIMITS, maxFontTables: 11 })).toThrow(expect.objectContaining({ reason: 'max-font-tables' }));
-    expect(() => readFontTables(WOFF, { ...LIMITS, maxFontBytes: total - 1 })).toThrow(expect.objectContaining({ reason: 'max-font-bytes' }));
+    expect(() => readFontTables(WOFF, { ...LIMITS, maxFontTables: 11 })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-tables' }),
+    );
+    expect(() => readFontTables(WOFF, { ...LIMITS, maxFontBytes: total - 1 })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-bytes' }),
+    );
     // A totalSfntSize that understates the tables, or overstates them, is measured against the limit before it is compared with them.
     expect(() => readFontTables(patched(WOFF, 16, 12), { ...LIMITS, maxFontBytes: total - 1 })).toThrow(expect.objectContaining({ reason: 'max-font-bytes' }));
     expect(() => readFontTables(patched(WOFF, 16, total + 4), { ...LIMITS, maxFontBytes: total })).toThrow(
