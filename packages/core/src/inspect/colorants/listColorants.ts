@@ -58,7 +58,7 @@ export type DeclaredOnlyReason =
 
 /** A colorant name kept as bytes, its kind, painted and selected uses, declarations, and alternate definitions under ISO 32000-1:2008, 8.6.6.4 and 14.11.4. */
 export interface ColorantUse {
-  /** The colorant name as bytes, with #xx escapes decoded. */
+  /** The colorant name as bytes, with #xx escapes decoded, in an array of its own that the caller may change. */
   readonly name: Uint8Array;
   /** `spot` for a name that any colour space on the page gives as a spot colorant, as a component or as an extra Colorants entry, even where an NChannel space's Process dictionary also lists it; `painted`, `selected` and `declared` then include its uses as that process component. A SeparationInfo device colorant takes the kind of the colour spaces that name it, and a kind from its name only where none does. */
   readonly kind: ColorantKind;
@@ -464,7 +464,8 @@ class PageScan {
           declared.add('resources');
         }
         return {
-          name: use.name,
+          // A copy, because the parsed names belong to the loaded document, which later calls read again.
+          name: use.name.slice(),
           kind: use.kind,
           painted: PAINTED_ORDER.filter(painter => use.painted.has(painter)),
           selected: SELECTED_ORDER.filter(reason => selected.has(reason)),
