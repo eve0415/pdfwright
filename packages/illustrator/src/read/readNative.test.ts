@@ -1,9 +1,11 @@
-import type { IllustratorDocument, Item } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, PathItem, RasterItem } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 
@@ -232,11 +234,21 @@ describe('native model reader', () => {
 // Each row edits the native copy of `document`, which the first test reads back whole, in one place; `at` is the text whose offset the error names.
 const designLb = '1 1 1 1 0 0 1 1 255 79 79 0 50 0 Lb';
 const unsupportedRows = [
-  { name: 'cropmarks whose left edge is not 0', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 1 0 100 70', at: '%AI3_Cropmarks' },
   { name: 'cropmarks with five values', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 0 0 100 70 5', at: '%AI3_Cropmarks' },
   { name: 'cropmarks whose right edge is 0', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 0 0 0 70', at: '%AI3_Cropmarks' },
+  {
+    name: 'cropmarks whose right edge equals the left',
+    needle: '%AI3_Cropmarks: 0 0 100 70',
+    replacement: '%AI3_Cropmarks: 100 0 100 70',
+    at: '%AI3_Cropmarks',
+  },
+  {
+    name: 'cropmarks whose width rounds to 0',
+    needle: '%AI3_Cropmarks: 0 0 100 70',
+    replacement: '%AI3_Cropmarks: 0.1 0 0.10000000001 70',
+    at: '%AI3_Cropmarks',
+  },
   { name: 'cropmarks whose bottom and top are both 0', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 0 0 100 0', at: '%AI3_Cropmarks' },
-  { name: 'top-left cropmarks whose top is not 0', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 0 -70 100 5', at: '%AI3_Cropmarks' },
   { name: 'a layer state whose second field is not 1', needle: designLb, replacement: '1 0 1 1 0 0 1 1 255 79 79 0 50 0 Lb', at: '1 0 1 1 0 0 1 1' },
   { name: 'a layer state whose fourth field is not 1', needle: designLb, replacement: '1 1 1 0 0 0 1 1 255 79 79 0 50 0 Lb', at: '1 1 1 0 0 0 1 1' },
   { name: 'a layer state whose thirteenth field is not 50', needle: designLb, replacement: '1 1 1 1 0 0 1 1 255 79 79 0 49 0 Lb', at: '1 1 1 1 0 0 1 1' },
@@ -341,6 +353,187 @@ describe('native grammar refusals', () => {
     it('reads a native y that restores to one below 1e15', () => {
       const text = edited(topLeftBytes, '\r0 -70 m\r', '\r0 999999999999929 m\r');
       expect(readNative(text, date).document.layers[1]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [0, 999_999_999_999_999]);
+    });
+  });
+});
+
+describe('artboards, line ends and rasters as Illustrator saves them', () => {
+  const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+  const savedPath: PathItem = {
+    kind: 'path',
+    geometry: {
+      subpaths: [
+        {
+          start: [2, 3],
+          segments: [
+            { kind: 'line', to: [12, 3] },
+            { kind: 'line', to: [12, 9] },
+          ],
+        },
+      ],
+    },
+    fill: { paint: black },
+  };
+  // Alpha 9 is a tab, so the raster planes stay ASCII and the fixtures can edit them as text.
+  const savedRaster: RasterItem = {
+    kind: 'raster',
+    width: 1,
+    height: 1,
+    bounds: { x: 5, y: 6, width: 7, height: 8 },
+    color: { space: 'cmyk', samples: Uint8Array.of(1, 2, 3, 4) },
+    alpha: Uint8Array.of(9),
+  };
+  const saved: IllustratorDocument = { artboard: { width: 100, height: 70 }, layers: [{ name: 'Art', items: [savedPath, savedRaster] }], lastModified: date };
+  const savedBytes = writeNative(saved).bytes;
+
+  // Left −30.25 and bottom 15.5 differ in sign and size, so adding instead of subtracting either corner, or taking one axis's corner for the other, moves every point.
+  it('reads coordinates from the lower-left corner of an artboard away from the native origin', () => {
+    const read = readNative(edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: -30.25 15.5 69.75 85.5'), date);
+    const shiftedPath: Item = {
+      kind: 'path',
+      geometry: {
+        subpaths: [
+          {
+            start: [32.25, -12.5],
+            segments: [
+              { kind: 'line', to: [42.25, -12.5] },
+              { kind: 'line', to: [42.25, -6.5] },
+            ],
+          },
+        ],
+      },
+      fill: { paint: black },
+    };
+    const shiftedRaster: Item = { ...savedRaster, bounds: { x: 35.25, y: -9.5, width: 7, height: 8 } };
+    expect(read.document).toStrictEqual(normalizeModel({ ...saved, layers: [{ name: 'Art', items: [shiftedPath, shiftedRaster] }] }));
+    expect(read.nativeOrigin).toBeUndefined();
+  });
+
+  // 0.3 − 0.1 and 100.1 − 0.1 are not exact in binary floating point, so a reader that does not round the restored value reads 0.19999999999999998 and 99.99999999999999.
+  it('rounds coordinates restored from an artboard away from the native origin to native precision', () => {
+    const text = edited(edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: 0.1 0.1 100.1 70.1'), '\r2 3 m\r', '\r0.3 0.3 m\r');
+    const read = readNative(text, date).document;
+    expect([read.artboard.width, read.artboard.height]).toStrictEqual([100, 70]);
+    expect(read.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [0.2, 0.2]);
+  });
+
+  // Illustrator writes more than ten fractional digits, which the writer cannot keep, so a coordinate on an axis whose corner is 0 is rounded too and reads the same after it is written again.
+  it('rounds native coordinates to native precision on an axis whose corner is 0', () => {
+    const text = edited(savedBytes, '\r2 3 m\r', '\r2.00000000001 3.00000000004 m\r');
+    expect(readNative(text, date).document.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [2, 3]);
+  });
+
+  describe('restored x range', () => {
+    // The artboard's left edge is −1, so the reader adds 1 to every native x and refuses a sum of 1e15 or more, which native numbers cannot hold.
+    const leftShifted = edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: -1 0 99 70');
+
+    it('refuses a native x that restores to 1e15', () => {
+      const text = edited(leftShifted, '\r2 3 m\r', '\r999999999999999 3 m\r');
+      const error = thrown(() => readNative(text, date));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ offset: offsetOf(text, '999999999999999 3 m') });
+    });
+
+    it('reads a native x that restores to one below 1e15', () => {
+      const text = edited(leftShifted, '\r2 3 m\r', '\r999999999999998 3 m\r');
+      expect(readNative(text, date).document.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [999_999_999_999_999, 3]);
+    });
+  });
+
+  // One line keeps a bare CR, as some lines in files saved on Windows do; the raster count grows by the LF after its CR.
+  it('reads native data with CR LF line ends as it reads the same data with CR', () => {
+    const crLf = new TextDecoder()
+      .decode(savedBytes)
+      .replaceAll('\r', '\r\n')
+      .replace('%%EndComments\r\n', '%%EndComments\r')
+      .replace('%%BeginData: 7\r', '%%BeginData: 8\r');
+    const read = readNative(encoder.encode(crLf), date);
+    expect(read.document).toStrictEqual(normalizeModel(saved));
+    expect(read.header).toStrictEqual(readNative(savedBytes, date).header);
+  });
+
+  const opaque = edited(
+    edited(savedBytes, '8 4 1 18 1 0 4 4 0 0', '8 4 0 2 1 0 4 4 0 0'),
+    '\u0001\u0002\u0003\u0004\t%%EndData',
+    '\u0001\u0002\u0003\u0004%%EndData',
+  );
+
+  it('reads a raster without an alpha plane as opaque', () => {
+    const expected: IllustratorDocument = { ...saved, layers: [{ name: 'Art', items: [savedPath, { ...savedRaster, alpha: Uint8Array.of(255) }] }] };
+    expect(readNative(opaque, date).document).toStrictEqual(normalizeModel(expected));
+  });
+
+  // The four colour bytes would serve a raster four pixels wide, so only the size line, which still says one pixel, shows the placement is wrong.
+  it.each([
+    { case: 'with an alpha plane', bytes: savedBytes },
+    { case: 'without an alpha plane', bytes: opaque },
+  ])('refuses a raster $case whose placement size differs from its size line', ({ bytes }) => {
+    const error = thrown(() => readNative(edited(bytes, '] 1 1 0 Xh', '] 4 1 0 Xh'), date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-raster-format' });
+  });
+
+  // Two pixels of CMYK take eight colour bytes; the data holds four.
+  it('refuses a raster whose colour plane is not four bytes for each pixel', () => {
+    const twoWide = edited(edited(opaque, '] 1 1 0 Xh', '] 2 1 0 Xh'), '] 0 0 1 1 1 1 8 4', '] 0 0 2 1 2 1 8 4');
+    const error = thrown(() => readNative(twoWide, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ offset: offsetOf(twoWide, 'XI\n') });
+  });
+
+  it('refuses native data with two artboards', () => {
+    const second = edited(savedBytes, '/String (ArtboardUUID) ,\r', '/String (ArtboardUUID) ,\r%_(second) /String (ArtboardUUID) ,\r');
+    const error = thrown(() => readNative(second, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-artboards' });
+  });
+
+  it('refuses a second artboard dictionary that has no ArtboardUUID', () => {
+    const second = edited(
+      savedBytes,
+      '%_; (ArtboardArray) ,\r',
+      '%_/Dictionary :\r%_0 0 /RealPointRelToROrigin\r%_ (PositionPoint1) ,\r%_; ,\r%_; (ArtboardArray) ,\r',
+    );
+    const error = thrown(() => readNative(second, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-artboards' });
+  });
+
+  // Artboards are counted in the document data only, so header text that spells an artboard key counts none.
+  it('reads one artboard when the creator comment spells an ArtboardUUID entry', () => {
+    expect(readNative(writeNative(saved, { creator: '/String (ArtboardUUID) ,' }).bytes, date).document).toStrictEqual(normalizeModel(saved));
+  });
+
+  // The model has no opacity, blending or knockout on a path, so only the neutral state line can be read.
+  it.each(['0 0.5 0 0 0 Xy', '0 1 1 0 0 Xy', '0 1 0 0 1 Xy'])('refuses a path whose transparency line is %s', line => {
+    const text = edited(savedBytes, '\r0 1 0 0 0 Xy\r', `\r${line}\r`);
+    const error = thrown(() => readNative(text, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-path-transparency' });
+    expect(error).toHaveProperty('message', expect.stringMatching(new RegExp(String.raw`native byte ${String(offsetOf(text, line))}\b`, 'u')));
+  });
+
+  describe('properties', () => {
+    // Coordinates and corners with up to 14 fractional digits cover values the writer could write and values only Illustrator writes; the exact decimal formatting the writer uses is the independent result.
+    const decimal = fc
+      .tuple(fc.integer({ min: -999_999_999_999, max: 999_999_999_999 }), fc.integer({ min: 0, max: 14 }))
+      .map(([digits, places]) => (digits / 10 ** places).toFixed(places));
+
+    it('reads every restored coordinate as the writer formats it', () => {
+      fc.assert(
+        fc.property(decimal, decimal, (x, left) => {
+          const corner = Number(left);
+          const text = edited(
+            edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', `%AI3_Cropmarks: ${left} 0 ${String(corner + 100)} 70`),
+            '\r2 3 m\r',
+            `\r${x} 3 m\r`,
+          );
+          expect(readNative(text, date).document.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [
+            Number(formatNativeNumber(Number(x) - corner)),
+            3,
+          ]);
+        }),
+      );
     });
   });
 });

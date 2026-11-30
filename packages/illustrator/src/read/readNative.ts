@@ -23,13 +23,13 @@ import type { PdfDate } from '@pdfwright/core';
 import { ParseError, ResourceLimitError, UnsupportedFeatureError } from '@pdfwright/core';
 
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
-import { formatNativeNumber } from '../native/formatNativeNumber.ts';
+import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
 
 import { parseNativeLiteral, tokenizeNative } from './nativeTokenizer.ts';
 
 export interface NativeReadResult {
   readonly document: IllustratorDocument;
-  readonly nativeOrigin: NativeOrigin;
+  readonly nativeOrigin: NativeOrigin | undefined;
   readonly header: ReadonlyMap<string, string>;
   readonly unknownBlocks: ReadonlyArray<string>;
 }
@@ -48,13 +48,17 @@ interface Cursor {
   done: () => boolean;
   /** Byte offset of the next record, or of the last record once every record is taken. */
   at: () => number;
-  /** Converts a native y coordinate to the model's, undoing the native origin's shift. */
+  /** Converts a native x coordinate to the model's, undoing the artboard's shift from the native origin. */
+  modelX: (nativeX: number, offset: number) => number;
+  /** Converts a native y coordinate to the model's, undoing the artboard's shift from the native origin. */
   modelY: (nativeY: number, offset: number) => number;
 }
 
 const unsupported = (message: string, offset: number): UnsupportedFeatureError => new UnsupportedFeatureError(`${message} at native byte ${String(offset)}`);
 
-const cursorFrom = (records: ReadonlyArray<NativeRecord>, modelY: Cursor['modelY']): Cursor => {
+type ModelAxes = Pick<Cursor, 'modelX' | 'modelY'>;
+
+const cursorFrom = (records: ReadonlyArray<NativeRecord>, { modelX, modelY }: ModelAxes): Cursor => {
   let index = 0;
   const at = (): number => records[index]?.offset ?? records.at(-1)?.offset ?? 0;
   const takeRecord = (): LineRecord => {
@@ -80,6 +84,7 @@ const cursorFrom = (records: ReadonlyArray<NativeRecord>, modelY: Cursor['modelY
     },
     done: () => index >= records.length,
     at,
+    modelX,
     modelY,
   };
 };
@@ -111,7 +116,7 @@ const modelPoint = (cursor: Cursor, values: ReadonlyArray<number>, offset: numbe
   if (x === undefined || y === undefined) {
     throw new ParseError('native point is missing coordinates', offset);
   }
-  return [x, cursor.modelY(y, offset)];
+  return [cursor.modelX(x, offset), cursor.modelY(y, offset)];
 };
 
 const parseSubpath = (cursor: Cursor): Subpath => {
@@ -213,8 +218,11 @@ const readPathState = (cursor: Cursor, state: PaintState): void => {
     } else if (rule !== undefined) {
       state.fillRuleState.value = rule;
       cursor.takeLine();
-    } else if (/^0 \S+ [01] \S+ 0 Xy$/u.test(line) || /^[01] D$/u.test(line)) {
+    } else if (line === '0 1 0 0 0 Xy' || /^[01] D$/u.test(line)) {
       cursor.takeLine();
+    } else if (line.endsWith(' Xy')) {
+      // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
+      throw new UnsupportedFeatureError(`unsupported path transparency ${line} at native byte ${String(offset)}`, 'native-path-transparency');
     } else if (width === null) {
       if (shortWidth === null) {
         break;
@@ -333,10 +341,16 @@ const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
   const height = real(matrix[6], at);
   const scaleX = real(matrix[1], at);
   const scaleY = real(matrix[2], at);
-  const x = real(matrix[3], at);
+  const x = cursor.modelX(real(matrix[3], at), at);
   // The matrix places the raster's top edge; the model keeps its bottom edge.
   const y = cursor.modelY(real(matrix[4], at), at) - scaleY * height;
-  cursor.takeLine();
+  // The size line repeats the pixel size, then gives 8 bits per component and the component count, 4 for CMYK and 1 for a spot plate.
+  const components = colorDeclaration === '/DeviceCMYK XN' ? 4 : 1;
+  const sizeLine = cursor.takeRecord();
+  const size = /^\[ [^\]]* \] 0 0 (\d+) (\d+) (\d+) (\d+) 8 (\d+) [01] /u.exec(sizeLine.text);
+  if (size === null || size[1] !== matrix[5] || size[2] !== matrix[6] || size[3] !== matrix[5] || size[4] !== matrix[6] || size[5] !== String(components)) {
+    throw new UnsupportedFeatureError(`raster size line does not match its placement at native byte ${String(sizeLine.offset)}`, 'native-raster-format');
+  }
   const count = cursor.takeRecord();
   if (!/^%%BeginData: \d+$/u.test(count.text)) {
     throw unsupported('raster data count is missing', count.offset);
@@ -351,8 +365,14 @@ const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
   const ending = cursor.takeRecord();
   skipArtDictionary(cursor);
   const bounds = { x, y, width: scaleX * width, height: scaleY * height };
+  // Each pixel has one byte for each component, so an opaque plane made for a raster saved without one is never longer than the colour plane read.
+  if (data.color.length !== width * height * components) {
+    throw new ParseError('raster colour plane does not hold one byte for each component of each pixel', data.offset);
+  }
+  // A raster saved without an alpha plane is opaque.
+  const alpha = data.alpha ?? new Uint8Array(width * height).fill(255);
   if (colorDeclaration === '/DeviceCMYK XN' && ending.text === 'N') {
-    return { kind: 'raster', locked: state.lockState.value, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha: data.alpha };
+    return { kind: 'raster', locked: state.lockState.value, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
   }
   if (spotPaint?.kind !== 'spot' || ending.text !== 'F') {
     throw unsupported('unsupported native spot raster', ending.offset);
@@ -364,7 +384,7 @@ const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
     height,
     bounds,
     color: { space: 'spot', spot: spotPaint.spot, samples: data.color },
-    alpha: data.alpha,
+    alpha,
   };
 };
 
@@ -524,8 +544,8 @@ const parseItems = (cursor: Cursor, { ending, depth }: ItemScope, state: PaintSt
   return items;
 };
 
-const parseLayer = (records: ReadonlyArray<NativeRecord>, modelY: Cursor['modelY']): Layer => {
-  const cursor = cursorFrom(records, modelY);
+const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes): Layer => {
+  const cursor = cursorFrom(records, axes);
   expectLine(cursor, '%AI5_BeginLayer');
   const lbLine = cursor.takeRecord();
   const lb = lbLine.text.split(' ');
@@ -606,46 +626,77 @@ const parseHeader = (records: ReadonlyArray<NativeRecord>): Map<string, LineReco
   return header;
 };
 
-interface NativeFrame {
+interface NativeFrame extends ModelAxes {
   readonly width: number;
   readonly height: number;
-  readonly origin: NativeOrigin;
-  readonly modelY: Cursor['modelY'];
+  readonly origin: NativeOrigin | undefined;
 }
 
 // Native numbers keep at most 15 significant digits; see formatNativeNumber.
 const NATIVE_LIMIT = 1e15;
 
-// %AI3_Cropmarks gives the artboard as left, bottom, right, top in native coordinates; the writer's two origins put its lower-left or upper-left corner at 0 0.
+// Rounds a value below NATIVE_LIMIT as formatNativeNumber writes it. A value whose shortest decimal form already has no more fractional digits than native precision allows is that form, so it is returned without the exact decimal formatting, which most coordinates would otherwise pay for.
+const nativePrecision = (value: number): number => {
+  if (value === 0) {
+    return 0;
+  }
+  const text = String(value);
+  const point = text.indexOf('.');
+  const fraction = point === -1 ? 0 : text.length - point - 1;
+  return !text.includes('e') && fraction <= nativeFractionDigits(value) ? value : Number(formatNativeNumber(value));
+};
+
+// A native coordinate becomes a model one by subtracting the artboard corner. The writer's top-left origin moves every y down by the artboard height and rounds the result to native precision, so the read rounds the restored value the same way, and rounds on every axis, because Illustrator writes more fractional digits than the writer keeps and a value read must write back as itself.
+const shiftedAxis =
+  (corner: number): Cursor['modelX'] =>
+  (value, offset) => {
+    const shifted = value - corner;
+    if (Math.abs(shifted) >= NATIVE_LIMIT) {
+      throw new ParseError('native coordinate is out of range', offset);
+    }
+    return nativePrecision(shifted);
+  };
+
+// %AI3_Cropmarks gives the artboard as left, bottom, right, top in native coordinates, with y increasing upward; the writer's two origins put its lower-left or upper-left corner at 0 0, and Illustrator puts it anywhere.
 const nativeFrame = (header: ReadonlyMap<string, LineRecord>): NativeFrame => {
   const crop = header.get('%AI3_Cropmarks');
   if (crop === undefined) {
     throw new UnsupportedFeatureError('native header has no %AI3_Cropmarks');
   }
   const [left, bottom, right, top, ...rest] = numbers(crop.text.split(' '), crop.offset);
-  if (left !== 0 || bottom === undefined || right === undefined || top === undefined || rest.length > 0 || right <= 0) {
+  if (left === undefined || bottom === undefined || right === undefined || top === undefined || rest.length > 0 || right <= left || top <= bottom) {
     throw unsupported(`unsupported artboard cropmarks ${crop.text}`, crop.offset);
   }
-  if (bottom === 0 && top > 0) {
-    return { width: right, height: top, origin: 'artboard-bottom-left', modelY: y => y };
+  const width = shiftedAxis(left)(right, crop.offset);
+  const height = shiftedAxis(bottom)(top, crop.offset);
+  if (width <= 0 || height <= 0) {
+    throw unsupported(`artboard cropmarks ${crop.text} have no area at native precision`, crop.offset);
   }
-  if (top !== 0 || bottom >= 0) {
-    throw unsupported(`unsupported artboard cropmarks ${crop.text}`, crop.offset);
-  }
-  const height = -bottom;
-  // The writer moves every y down by the artboard height and rounds the result to native precision, so the read rounds the restored value the same way.
-  const modelY = (y: number, offset: number): number => {
-    const shifted = y + height;
-    if (Math.abs(shifted) >= NATIVE_LIMIT) {
-      throw new ParseError('native coordinate is out of range', offset);
-    }
-    return Number(formatNativeNumber(shifted));
+  const origin = left !== 0 ? undefined : bottom === 0 ? 'artboard-bottom-left' : top === 0 ? 'artboard-top-left' : undefined;
+  return {
+    width,
+    height,
+    origin,
+    modelX: shiftedAxis(left),
+    modelY: shiftedAxis(bottom),
   };
-  return { width: right, height, origin: 'artboard-top-left', modelY };
 };
 
 const parseArtboard = (records: ReadonlyArray<NativeRecord>, frame: NativeFrame): Artboard => {
   const lines = records.flatMap(record => (record.kind === 'line' ? [record] : []));
+  // Each artboard's dictionary in the document data has one PositionPoint1 and one ArtboardUUID entry, and the model has one artboard; text elsewhere, such as a header comment, names no artboard.
+  const dataStart = lines.findIndex(line => line.text === '%AI9_BeginDocumentData');
+  const dataEnd = lines.findIndex(line => line.text === '%AI9_EndDocumentData');
+  const documentData = dataStart === -1 || dataEnd < dataStart ? [] : lines.slice(dataStart, dataEnd);
+  for (const isEntry of [
+    (text: string): boolean => text === '%_ (PositionPoint1) ,',
+    (text: string): boolean => /^%_\(.*\) \/String \(ArtboardUUID\) ,$/u.test(text),
+  ]) {
+    const second = documentData.filter(line => isEntry(line.text))[1];
+    if (second !== undefined) {
+      throw new UnsupportedFeatureError(`native data has more than one artboard; the second is near native byte ${String(second.offset)}`, 'native-artboards');
+    }
+  }
   const nameLine = lines.find(line => line.text.endsWith('/UnicodeString (Name) ,'));
   const nameMatch = /^%_(\(.*\)) \/UnicodeString \(Name\) ,$/u.exec(nameLine?.text ?? '');
   const defaultName = lines.some(line => line.text === '%_1 /Bool (IsArtboardDefaultName) ,');
@@ -711,7 +762,7 @@ export const layerSpans = (records: ArrayLike<NativeRecord>): Array<LayerSpan> =
 };
 
 /**
- * Reads the supported native layer grammar into model coordinates under either native origin; the full PDF page date supplies the seconds and zone the native header drops.
+ * Reads the supported native layer grammar into model coordinates, measured from the artboard's lower-left corner wherever the cropmarks put it; the full PDF page date supplies the seconds and zone the native header drops.
  *
  * Malformed bytes, numbers and strings raise `ParseError` with their offset in the native data, grammar outside what the reader supports raises `UnsupportedFeatureError`, and groups and clipping groups nested deeper than the writer allows raise `ResourceLimitError`.
  */
@@ -719,10 +770,11 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate): NativeRea
   const records = tokenizeNative(native);
   const header = parseHeader(records);
   const frame = nativeFrame(header);
-  const layers = layerSpans(records).map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame.modelY));
+  const artboard = parseArtboard(records, frame);
+  const layers = layerSpans(records).map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame));
   const title = header.get('%%Title');
   const document: IllustratorDocument = {
-    artboard: parseArtboard(records, frame),
+    artboard,
     layers,
     lastModified,
     title: parseNativeLiteral(title?.text ?? '()', title?.offset ?? 0),

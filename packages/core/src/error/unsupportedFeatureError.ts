@@ -1,24 +1,27 @@
 import { PdfwrightError } from './pdfwrightError.ts';
 
-/** Typed reasons for unsupported ICC, compressed image, JPEG process, PNG chunk, DeviceN or NChannel behaviour, and content that colour conversion would have to convert in more than one way; `jpeg-*` reasons follow ITU-T T.81:1992, Annex B process markers, with `jpeg-process` also covering a number of lines defined by a DNL segment (B.2.5), `jpeg-components` a frame of other than 1, 3 or 4 components (B.2.2), and `jpeg-color-transform` an Adobe APP14 transform flag above 2, or of 2 on fewer than four components, `png-critical-chunk` is an unknown critical chunk under PNG Third Edition, 5.4, and `shared-carrier` is a pattern, annotation appearance or Type 3 glyph, or a form that cannot take a copy, that content paints in ways that convert it differently. */
+/** Typed reasons for unsupported ICC, compressed image, JPEG process, PNG chunk, DeviceN or NChannel behaviour, and content that colour conversion would have to convert in more than one way; `jpeg-*` reasons follow ITU-T T.81:1992, Annex B process markers, with `jpeg-process` also covering a number of lines defined by a DNL segment (B.2.5), `jpeg-components` a frame of other than 1, 3 or 4 components (B.2.2), and `jpeg-color-transform` an Adobe APP14 transform flag above 2, or of 2 on fewer than four components, `png-critical-chunk` is an unknown critical chunk under PNG Third Edition, 5.4, and `shared-carrier` is a pattern, annotation appearance or Type 3 glyph, or a form that cannot take a copy, that content paints in ways that convert it differently. The `native-*` reasons are Illustrator native data that `@pdfwright/illustrator` cannot read into its model: `native-artboards` is more than one artboard, `native-path-transparency` is a path whose transparency state is not the neutral one, and `native-raster-format` is binary data the reader cannot size, such as a raster that is not 8 bits per component. */
 export type UnsupportedFeatureReason =
-  | 'png-critical-chunk'
-  | 'icc-version-5'
-  | 'icc-mpet'
   | 'compressed-rgb-image'
-  | 'luminosity-compressed-rgb-image'
-  | 'jpx-color-space'
-  | 'jpeg-progressive'
-  | 'jpeg-arithmetic'
-  | 'jpeg-lossless'
-  | 'jpeg-12-bit'
-  | 'jpeg-components'
-  | 'jpeg-multi-scan'
-  | 'jpeg-color-transform'
-  | 'jpeg-process'
   | 'device-n-components'
   | 'device-n-stitching'
+  | 'icc-mpet'
+  | 'icc-version-5'
+  | 'jpeg-12-bit'
+  | 'jpeg-arithmetic'
+  | 'jpeg-color-transform'
+  | 'jpeg-components'
+  | 'jpeg-lossless'
+  | 'jpeg-multi-scan'
+  | 'jpeg-process'
+  | 'jpeg-progressive'
+  | 'jpx-color-space'
+  | 'luminosity-compressed-rgb-image'
+  | 'native-artboards'
+  | 'native-path-transparency'
+  | 'native-raster-format'
   | 'nchannel-process'
+  | 'png-critical-chunk'
   | 'shared-carrier';
 
 /** An input uses a feature the requested operation cannot process. */
