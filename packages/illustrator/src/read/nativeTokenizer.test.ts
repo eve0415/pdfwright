@@ -1,7 +1,7 @@
 import type { RasterItem } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 
-import { ParseError } from '@pdfwright/core';
+import { ParseError, UnsupportedFeatureError } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -182,6 +182,56 @@ describe('native tokenizer', () => {
       offset: 64,
     });
   });
+
+  // Files saved by Illustrator on Windows end most lines with CR LF and some with CR alone.
+  it('ends a line at CR LF as at CR, without the LF in either line', () => {
+    const records = tokenizeNative(encoder.encode('%!PS\r\n(a)\r%%EndComments\r\n%%EOF\r'));
+    expect(records).toStrictEqual([
+      { kind: 'line', text: '%!PS', offset: 0 },
+      { kind: 'line', text: '(a)', offset: 6 },
+      { kind: 'line', text: '%%EndComments', offset: 10 },
+      { kind: 'line', text: '%%EOF', offset: 25 },
+    ]);
+  });
+
+  // The data count runs from the byte after the CR, so after CR LF it covers the LF, XI LF and the colour plane.
+  it('counts raster data from the LF that follows the CR of %%BeginData', () => {
+    const native = encoder.encode('[ 1 0 0 1 0 0 ] 0 0 2 1 2 1 8 4 1 18 1 0 4 4 0 0\r\n%%BeginData: 7\r\nXI\nabc12\r\n%%EndData\r\n');
+    const records = tokenizeNative(native);
+    expect(records.find(record => record.kind === 'rasterData')).toStrictEqual({
+      kind: 'rasterData',
+      color: encoder.encode('abc'),
+      alpha: encoder.encode('12'),
+      offset: 66,
+    });
+    expect(lines(records).at(-1)).toBe('%%EndData');
+  });
+
+  // A size line whose alpha field is 0 has no alpha plane after the colour plane; the raster before it has one, so a tokenizer that keeps the earlier size would take two alpha bytes.
+  it('reads no alpha plane for a raster whose size line has none', () => {
+    const native = encoder.encode(
+      `[ 1 0 0 1 0 0 ] 0 0 2 1 2 1 8 4 1 18 1 0 4 4 0 0\r%%BeginData: 5\rXI\nab12\r[ 1 0 0 1 0 0 ] 0 0 3 1 3 1 8 4 0 2 1 0 4 4 0 0\r%%BeginData: 6\rXI\ncde\r%%EndData\r`,
+    );
+    const records = tokenizeNative(native);
+    expect(records.filter(record => record.kind === 'rasterData')).toStrictEqual([
+      { kind: 'rasterData', color: encoder.encode('ab'), alpha: encoder.encode('12'), offset: 64 },
+      { kind: 'rasterData', color: encoder.encode('cde'), alpha: undefined, offset: 135 },
+    ]);
+    expect(lines(records).at(-1)).toBe('%%EndData');
+  });
+});
+
+describe('native data the tokenizer cannot size', () => {
+  it.each([
+    { case: 'a raster of 16 bits per component', text: '[ 1 0 0 1 0 0 ] 0 0 2 1 2 1 16 4 1 18 1 0 4 4 0 0\r%%BeginData: 19\rXI\n0123456789abcdef1122\r' },
+    { case: 'binary data after no raster size line', text: '%!PS\r%%BeginData: 5\rXI\nab\r' },
+  ])('refuses $case with UnsupportedFeatureError', ({ text }) => {
+    const error = thrown(() => {
+      tokenizeNative(encoder.encode(text));
+    });
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-raster-format' });
+  });
 });
 
 describe('malformed native bytes', () => {
@@ -249,7 +299,6 @@ describe('malformed native bytes', () => {
   const sizeLine = '[ 1 0 0 1 0 0 ] 0 0 2 1 2 1 8 4 1 18 1 0 4 4 0 0\r';
   it.each([
     { name: 'a data count below 3', native: `${sizeLine}%%BeginData: 2\rXI\n12\r`, offset: 49 },
-    { name: 'a data count with no raster size line before it', native: `${'%'.repeat(48)}\r%%BeginData: 3\rXI\n12\r`, offset: 49 },
     { name: 'raster data that does not start with XI LF', native: `${sizeLine}%%BeginData: 3\rXJ\n12\r`, offset: 64 },
   ])('reports $name at its offset', ({ native, offset }) => {
     const error = thrown(() => {
@@ -268,13 +317,16 @@ const lineText = fc.string({
 });
 const nameText = fc.string({ unit: fc.constantFrom('a', ' ', '(', ')', '\\', 'é', '非', '😀'), maxLength: 12 });
 
+// A line that starts with LF after a CR would make that CR a CR LF.
+const ruledLine = fc.record({ text: lineText.filter(text => !text.startsWith('\n')), end: fc.constantFrom('\r', '\r\n') });
+
 describe('properties', () => {
-  it('splits CR-terminated text back into its lines at their byte offsets', () => {
+  it('splits text ended by CR or CR LF back into its lines at their byte offsets', () => {
     fc.assert(
-      fc.property(fc.array(lineText, { maxLength: 8 }), texts => {
-        const records = tokenizeNative(encoder.encode(texts.map(text => `${text}\r`).join('')));
-        const offsets = texts.map((_, index) => texts.slice(0, index).reduce((sum, text) => sum + encoder.encode(text).length + 1, 0));
-        expect(records).toStrictEqual(texts.map((text, index) => ({ kind: 'line', text, offset: offsets[index] })));
+      fc.property(fc.array(ruledLine, { maxLength: 8 }), lineList => {
+        const records = tokenizeNative(encoder.encode(lineList.map(({ text, end }) => `${text}${end}`).join('')));
+        const offsets = lineList.map((_, index) => lineList.slice(0, index).reduce((sum, { text, end }) => sum + encoder.encode(text).length + end.length, 0));
+        expect(records).toStrictEqual(lineList.map(({ text }, index) => ({ kind: 'line', text, offset: offsets[index] })));
       }),
     );
   });

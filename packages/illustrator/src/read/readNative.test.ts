@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, PathItem, RasterItem } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
@@ -343,4 +343,73 @@ describe('native grammar refusals', () => {
       expect(readNative(text, date).document.layers[1]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [0, 999_999_999_999_999]);
     });
   });
+});
+
+describe('artboards, line ends and rasters as Illustrator saves them', () => {
+  const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+  const savedPath: PathItem = {
+    kind: 'path',
+    geometry: {
+      subpaths: [
+        {
+          start: [2, 3],
+          segments: [
+            { kind: 'line', to: [12, 3] },
+            { kind: 'line', to: [12, 9] },
+          ],
+        },
+      ],
+    },
+    fill: { paint: black },
+  };
+  // Alpha 9 is a tab, so the raster planes stay ASCII and the fixtures can edit them as text.
+  const savedRaster: RasterItem = {
+    kind: 'raster',
+    width: 1,
+    height: 1,
+    bounds: { x: 5, y: 6, width: 7, height: 8 },
+    color: { space: 'cmyk', samples: Uint8Array.of(1, 2, 3, 4) },
+    alpha: Uint8Array.of(9),
+  };
+  const saved: IllustratorDocument = { artboard: { width: 100, height: 70 }, layers: [{ name: 'Art', items: [savedPath, savedRaster] }], lastModified: date };
+  const savedBytes = writeNative(saved).bytes;
+
+  // One line keeps a bare CR, as some lines in files saved on Windows do; the raster count grows by the LF after its CR.
+  it('reads native data with CR LF line ends as it reads the same data with CR', () => {
+    const crLf = new TextDecoder()
+      .decode(savedBytes)
+      .replaceAll('\r', '\r\n')
+      .replace('%%EndComments\r\n', '%%EndComments\r')
+      .replace('%%BeginData: 7\r', '%%BeginData: 8\r');
+    const read = readNative(encoder.encode(crLf), date);
+    expect(read.document).toStrictEqual(normalizeModel(saved));
+    expect(read.header).toStrictEqual(readNative(savedBytes, date).header);
+  });
+
+  const opaque = edited(
+    edited(savedBytes, '8 4 1 18 1 0 4 4 0 0', '8 4 0 2 1 0 4 4 0 0'),
+    '\u0001\u0002\u0003\u0004\t%%EndData',
+    '\u0001\u0002\u0003\u0004%%EndData',
+  );
+
+  it('reads a raster without an alpha plane as opaque', () => {
+    const expected: IllustratorDocument = { ...saved, layers: [{ name: 'Art', items: [savedPath, { ...savedRaster, alpha: Uint8Array.of(255) }] }] };
+    expect(readNative(opaque, date).document).toStrictEqual(normalizeModel(expected));
+  });
+
+  // The opaque plane is made one byte per pixel, so a pixel count above the four colour bytes read is refused rather than allocated.
+  it('reads an opaque raster with as many pixels as colour bytes and refuses one more', () => {
+    const fourWide = edited(opaque, '] 1 1 0 Xh', '] 4 1 0 Xh');
+    expect(readNative(fourWide, date).document.layers[0]?.items[1]).toMatchObject({
+      kind: 'raster',
+      width: 4,
+      height: 1,
+      alpha: Uint8Array.of(255, 255, 255, 255),
+    });
+    const fiveWide = edited(opaque, '] 1 1 0 Xh', '] 5 1 0 Xh');
+    const error = thrown(() => readNative(fiveWide, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ offset: offsetOf(fiveWide, 'XI\n') });
+  });
+
 });

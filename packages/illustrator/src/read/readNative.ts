@@ -351,8 +351,13 @@ const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
   const ending = cursor.takeRecord();
   skipArtDictionary(cursor);
   const bounds = { x, y, width: scaleX * width, height: scaleY * height };
+  // A raster saved without an alpha plane is opaque. Every pixel has at least one colour byte, so the opaque plane is never longer than the data read.
+  if (data.alpha === undefined && width * height > data.color.length) {
+    throw new ParseError('raster colour plane is shorter than its pixel count', data.offset);
+  }
+  const alpha = data.alpha ?? new Uint8Array(width * height).fill(255);
   if (colorDeclaration === '/DeviceCMYK XN' && ending.text === 'N') {
-    return { kind: 'raster', locked: state.lockState.value, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha: data.alpha };
+    return { kind: 'raster', locked: state.lockState.value, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
   }
   if (spotPaint?.kind !== 'spot' || ending.text !== 'F') {
     throw unsupported('unsupported native spot raster', ending.offset);
@@ -364,7 +369,7 @@ const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
     height,
     bounds,
     color: { space: 'spot', spot: spotPaint.spot, samples: data.color },
-    alpha: data.alpha,
+    alpha,
   };
 };
 

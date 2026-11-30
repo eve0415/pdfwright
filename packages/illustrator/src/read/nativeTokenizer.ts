@@ -1,12 +1,13 @@
-import { ParseError } from '@pdfwright/core';
+import { ParseError, UnsupportedFeatureError } from '@pdfwright/core';
 
-/** One CR-terminated text line, which runs on past a CR that continues a literal string outside a comment and drops that continuation from its text, or the binary colour and alpha planes of a raster, with the byte offset where it starts in the native data. */
+/** One text line ended by CR or CR LF, which runs on past a line end that continues a literal string outside a comment and drops that continuation from its text, or the binary colour and alpha planes of a raster, with the byte offset where it starts in the native data; `alpha` is `undefined` for a raster without an alpha plane. */
 export type NativeRecord =
   | { readonly kind: 'line'; readonly text: string; readonly offset: number }
-  | { readonly kind: 'rasterData'; readonly color: Uint8Array; readonly alpha: Uint8Array; readonly offset: number };
+  | { readonly kind: 'rasterData'; readonly color: Uint8Array; readonly alpha: Uint8Array | undefined; readonly offset: number };
 
 const decoder = new TextDecoder();
-const RASTER_SIZE = /\]\s+0 0\s+(\d+)\s+(\d+)\s+\d+\s+\d+\s+8\s+\d+\s+1\s+/u;
+// The raster size line: width and height, bits per component, component count and whether an alpha plane follows the colour plane, as observed in files saved by Illustrator 28 to 31 and in this package's output.
+const RASTER_SIZE = /\]\s+0 0\s+(\d+)\s+(\d+)\s+\d+\s+\d+\s+(\d+)\s+\d+\s+([01])\s+/u;
 const BEGIN_DATA = /^%%BeginData: (\d+)$/u;
 
 const octalDigit = (code: number | undefined): number | undefined => (code !== undefined && code >= 48 && code <= 55 ? code - 48 : undefined);
@@ -109,11 +110,23 @@ const continuedLine = (bytes: Uint8Array, start: number): Line => {
   return { text: decoder.decode(Uint8Array.from(kept)), end: position };
 };
 
-/** Reads CR records, joining a record whose literal string, outside a comment, a backslash continues past its CR, while treating the colour and alpha planes following `XI\n` as binary. */
+interface RasterSize {
+  readonly bits: string;
+  /** The length of the alpha plane after the colour plane, `undefined` when the raster has none. */
+  readonly alphaLength: number | undefined;
+}
+
+const rasterSize = (dimensions: RegExpExecArray): RasterSize => ({
+  bits: dimensions[3] ?? '',
+  alphaLength: dimensions[4] === '1' ? Number(dimensions[1]) * Number(dimensions[2]) : undefined,
+});
+
+/** Reads records ended by CR or CR LF, joining a record whose literal string, outside a comment, a backslash continues past its line end, while treating the colour and alpha planes following `XI\n` as binary. */
 export const tokenizeNative = (bytes: Uint8Array): Array<NativeRecord> => {
   const records: Array<NativeRecord> = [];
   let position = 0;
-  let rasterPixels: number | undefined;
+  // The size line before the next %%BeginData; each one is used once, so a raster never takes the size of the one before it.
+  let size: RasterSize | undefined;
   while (position < bytes.length) {
     const start = position;
     const cr = bytes.indexOf(13, start);
@@ -123,29 +136,37 @@ export const tokenizeNative = (bytes: Uint8Array): Array<NativeRecord> => {
     const plain = bytes.subarray(start, cr);
     const { text: line, end: lineEnd } = plain.includes(92) ? continuedLine(bytes, start) : { text: decoder.decode(plain), end: cr };
     records.push({ kind: 'line', text: line, offset: start });
-    position = lineEnd + 1;
+    // Files saved by Illustrator on Windows end most lines with CR LF and some with CR alone.
+    const afterCr = lineEnd + 1;
+    position = bytes[afterCr] === 10 ? afterCr + 1 : afterCr;
     const dimensions = RASTER_SIZE.exec(line);
     if (dimensions !== null) {
-      rasterPixels = Number(dimensions[1]) * Number(dimensions[2]);
+      size = rasterSize(dimensions);
     }
     const begin = BEGIN_DATA.exec(line);
     if (begin === null) {
       continue;
     }
+    if (size?.bits !== '8') {
+      throw new UnsupportedFeatureError(`binary data at native byte ${String(start)} does not follow the size line of an 8-bit raster`, 'native-raster-format');
+    }
+    // The count runs from the byte after the CR, so after CR LF it covers the LF, and then XI LF and the colour plane.
     const count = Number(begin[1]);
-    if (!Number.isSafeInteger(count) || count < 3 || rasterPixels === undefined) {
+    const colorStart = position + 3;
+    const alphaStart = afterCr + count;
+    if (!Number.isSafeInteger(count) || alphaStart < colorStart) {
       throw new ParseError('invalid raster data count', start);
     }
     if (bytes[position] !== 88 || bytes[position + 1] !== 73 || bytes[position + 2] !== 10) {
       throw new ParseError('raster data must start with XI LF', position);
     }
-    const colorStart = position + 3;
-    const alphaStart = colorStart + count - 3;
-    const end = alphaStart + rasterPixels;
+    const end = alphaStart + (size.alphaLength ?? 0);
     if (end > bytes.length) {
       throw new ParseError('truncated raster data', bytes.length);
     }
-    records.push({ kind: 'rasterData', color: bytes.slice(colorStart, alphaStart), alpha: bytes.slice(alphaStart, end), offset: position });
+    const alpha = size.alphaLength === undefined ? undefined : bytes.slice(alphaStart, end);
+    records.push({ kind: 'rasterData', color: bytes.slice(colorStart, alphaStart), alpha, offset: position });
+    size = undefined;
     position = end;
   }
   return records;
