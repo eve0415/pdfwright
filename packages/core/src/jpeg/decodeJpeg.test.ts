@@ -420,6 +420,45 @@ describe('jpeg sampling factors', () => {
     expect(decodedRows(dcJpeg(image), { colorTransform: 0 })).toStrictEqual(Array.from({ length: 8 }, () => row));
   });
 
+  it('maps fractional ratios to samples inside a data unit that varies across its columns', () => {
+    // One 7 × 5 MCU of Y sampled 3 × 1, Cb 2 × 1 and Cr 1 × 1. Each first data unit has a DC and the lowest horizontal AC coefficient (zigzag position 1), coded with category 6, so its columns differ.
+    const sampling = [0x31, 0x21, 0x11];
+    const units = [
+      { dc: 5, ac: 60 },
+      { dc: 0, ac: 0 },
+      { dc: 0, ac: 0 },
+      { dc: -7, ac: 63 },
+      { dc: 0, ac: 0 },
+      { dc: 9, ac: 41 },
+    ];
+    const bits = units.map(unit => `${dcBits(unit.dc)}${unit.ac === 0 ? '' : `01${unit.ac.toString(2).padStart(6, '0')}`}00`).join('');
+    const acTable = dht(0x10, [0, 2], [0x00, 0x06]);
+    const components = sampling.map((factors, index) => [index + 1, factors, 0]);
+    const bytes = jpeg(
+      [Q_EIGHT, DC_CATEGORIES, acTable, sof({ height: 5, width: 7, components }), sos(components.map(([id = 0]) => [id, 0x00]))],
+      entropyBytes(bits),
+    );
+    // The first data unit of each component, from its DC quantised by 8 and its AC coefficient quantised by 1.
+    const blocks = [units[0], units[3], units[5]].map(unit => {
+      const coefficients = new Int32Array(64);
+      coefficients[0] = (unit?.dc ?? 0) * 8;
+      coefficients[1] = unit?.ac ?? 0;
+      return inverseDct(coefficients);
+    });
+    const expected = (column: (x: number, horizontal: number) => number): Array<Uint8Array> =>
+      Array.from({ length: 5 }, (_, y) =>
+        Uint8Array.from(
+          Array.from({ length: 7 }, (_, x) =>
+            [3, 2, 1].map((horizontal, component) => blocks[component]?.[y * 8 + column(x, horizontal)] ?? Number.NaN),
+          ).flat(),
+        ),
+      );
+    const rule = expected((x, horizontal) => Math.floor((x * horizontal) / 3));
+    // Reading one sample to the left wherever x × Hi / Hmax is not whole gives different samples, so the fixture tells the two apart.
+    expect(rule).not.toStrictEqual(expected((x, horizontal) => Math.max(0, Math.floor((x * horizontal) / 3) - ((x * horizontal) % 3 === 0 ? 0 : 1))));
+    expect(decodedRows(bytes, { colorTransform: 0 })).toStrictEqual(rule);
+  });
+
   it('decodes a subsampled grey frame as one data unit per MCU in raster order', () => {
     // ITU-T T.81 (1992), A.2.2: a one-component scan is non-interleaved whatever its factors, so the six data units run 3 across and 2 down rather than as 2 × 2 MCUs.
     const rows = decodedRows(dcJpeg({ width: 24, height: 9, sampling: [0x22], differences: [1, 2, 3, 4, 5, 6] }));
