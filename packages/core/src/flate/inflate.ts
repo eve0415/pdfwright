@@ -41,11 +41,6 @@ interface InflatedZlib {
   warnings: Array<FlateWarning>;
 }
 
-interface ChunkLimits {
-  readonly limit: number;
-  readonly meter: WorkBudget | undefined;
-}
-
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 const maxOutputBytes = (options?: InflateOptions): number => {
@@ -312,7 +307,7 @@ const checkChunkTrailer = (config: { data: Uint8Array; trailerOffset: number; ch
   }
 };
 
-const decodeChunks = function* (data: Uint8Array, limits: ChunkLimits, warnings?: Array<FlateWarning>): Generator<Uint8Array> {
+const decodeChunks = function* (data: Uint8Array, limit: number, warnings?: Array<FlateWarning>): Generator<Uint8Array> {
   if (data.length < 2) {
     throw new ParseError('truncated zlib header', data.length);
   }
@@ -325,7 +320,7 @@ const decodeChunks = function* (data: Uint8Array, limits: ChunkLimits, warnings?
     throw new UnsupportedFeatureError('preset dictionaries are unsupported');
   }
   const reader = new BitReader(data.subarray(2));
-  const output = new ChunkedInflateOutput(limits.limit, limits.meter);
+  const output = new ChunkedInflateOutput(limit);
   let checksum = 1;
   let last = 0;
   while (last === 0) {
@@ -365,9 +360,9 @@ const decodeChunks = function* (data: Uint8Array, limits: ChunkLimits, warnings?
   checkChunkTrailer({ data, trailerOffset: Math.ceil(reader.bitPosition / 8) + 2, checksum, warnings });
 };
 
-const scanThenDecodeChunks = function* (copy: Uint8Array, limits: ChunkLimits, options?: ChunkedInflateOptions): Generator<Uint8Array> {
+const scanThenDecodeChunks = function* (copy: Uint8Array, limit: number, options?: ChunkedInflateOptions): Generator<Uint8Array> {
   const warnings: Array<FlateWarning> = [];
-  const scan = decodeChunks(copy, limits, warnings);
+  const scan = decodeChunks(copy, limit, warnings);
   let complete = false;
   while (!complete) {
     complete = scan.next().done === true;
@@ -375,14 +370,11 @@ const scanThenDecodeChunks = function* (copy: Uint8Array, limits: ChunkLimits, o
   for (const warning of warnings) {
     options?.onWarning?.(warning);
   }
-  yield* decodeChunks(copy, limits);
+  yield* decodeChunks(copy, limit);
 };
 
 /** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated and the input copied when called, before iteration starts. */
 export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions): Generator<Uint8Array> => {
   const limit = maxOutputBytes(options);
-  return scanThenDecodeChunks(options?.copyInput === false ? data : Uint8Array.from(data), { limit, meter: undefined }, options);
+  return scanThenDecodeChunks(options?.copyInput === false ? data : Uint8Array.from(data), limit, options);
 };
-
-/** As inflateChunks over the caller's buffer, charging every chunk the checking pass and the decoding pass produce to `meter`. */
-export const meteredInflateChunks = (data: Uint8Array, limit: number, meter: WorkBudget): Generator<Uint8Array> => scanThenDecodeChunks(data, { limit, meter });

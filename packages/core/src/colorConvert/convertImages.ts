@@ -22,7 +22,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
-import { meteredInflateChunks } from '../flate/inflate.ts';
+import { inflateChunks } from '../flate/inflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -433,10 +433,10 @@ class ImageChunkCursor {
 
 const flateImageChunks = function* (data: Uint8Array, expected: number): Generator<Uint8Array> {
   try {
-    yield* meteredInflateChunks(data, expected, currentMeter());
+    yield* inflateChunks(data, { maxOutputBytes: expected, copyInput: false });
   } catch (error: unknown) {
-    // ISO 32000-1:2008, 8.9.3 and 7.4.4.4: the image dimensions and predictor determine the number of bytes in the rows. The operation's meter running out keeps its own reason.
-    if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
+    // ISO 32000-1:2008, 8.9.3 and 7.4.4.4: the image dimensions and predictor determine the number of bytes in the rows.
+    if (error instanceof ResourceLimitError) {
       invalid('decoded image length does not match its dimensions');
     }
     throw error;
@@ -484,9 +484,9 @@ const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageG
       const pair = new Uint8Array(geometry.inputRow + 1 + encodedRow);
       pair.set(previous, 1);
       pair.set(encoded, geometry.inputRow + 1);
-      decoded = undoPredictor(pair, settings, currentMeter()).subarray(geometry.inputRow);
+      decoded = undoPredictor(pair, settings, undefined).subarray(geometry.inputRow);
     } else if (settings.predictor !== 1) {
-      decoded = undoPredictor(encoded, settings, currentMeter());
+      decoded = undoPredictor(encoded, settings, undefined);
     }
     if (decoded.length !== geometry.inputRow) {
       invalid('decoded image row has the wrong width');
@@ -606,7 +606,7 @@ const transcodeJpegImage = (
   if (jpeg.components !== 3 || jpeg.width !== geometry.width || jpeg.height !== geometry.height) {
     return invalid('JPEG frame geometry differs from the image dictionary');
   }
-  const rows = chargedRows(jpeg.rows());
+  const rows = chargedRows(image.data, jpeg.rows());
   drainRows(rows);
   const { matte } = geometry;
   checkSoftMaskRows(scan, matte);
@@ -614,7 +614,7 @@ const transcodeJpegImage = (
   const decode = decodeArray(scan, image, 3);
   const data: StreamProducer = function* () {
     const deflater = createDeflateStream();
-    for (const [row, rowMatte] of withMatte(scan, chargedRows(jpeg.rows()), matte)) {
+    for (const [row, rowMatte] of withMatte(scan, chargedRows(image.data, jpeg.rows()), matte)) {
       yield* deflater.push(convertImageRow(row, { width: geometry.width, channels: 3, bits: 8, transform, decode, matte: rowMatte }));
     }
     yield deflater.finish();
@@ -625,7 +625,7 @@ const transcodeJpegImage = (
       ? undefined
       : function* () {
           const deflater = createDeflateStream();
-          for (const row of chargedRows(jpeg.rows())) {
+          for (const row of chargedRows(image.data, jpeg.rows())) {
             yield* deflater.push(stencilRow(row, { width: geometry.width, channels: 3, bits: 8, ranges }));
           }
           yield deflater.finish();

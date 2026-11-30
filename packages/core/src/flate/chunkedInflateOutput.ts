@@ -1,5 +1,3 @@
-import type { WorkBudget } from '../error/workBudget.ts';
-
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -10,12 +8,9 @@ export class ChunkedInflateOutput {
   private total = 0;
   private readonly ready: Array<Uint8Array> = [];
   private readonly limit: number;
-  private readonly meter: WorkBudget | undefined;
 
-  /** With a meter, each chunk is charged to it as it fills, and the last when the output finishes. */
-  constructor(limit: number, meter: WorkBudget | undefined) {
+  constructor(limit: number) {
     this.limit = limit;
-    this.meter = meter;
   }
 
   push(byte: number): void {
@@ -26,7 +21,6 @@ export class ChunkedInflateOutput {
     this.total++;
     this.chunk[this.used++] = byte;
     if (this.used === this.chunk.length) {
-      this.meter?.charge(this.used);
       this.ready.push(this.chunk);
       this.chunk = new Uint8Array(65_536);
       this.used = 0;
@@ -47,7 +41,6 @@ export class ChunkedInflateOutput {
   }
 
   finish(): Uint8Array {
-    this.meter?.charge(this.used);
     return this.chunk.slice(0, this.used);
   }
 }

@@ -202,7 +202,7 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
   if (jpeg.components !== 3 || jpeg.width !== width || jpeg.height !== height) {
     return invalid('inline JPEG frame geometry differs from its dictionary');
   }
-  const rows = chargedRows(jpeg.rows());
+  const rows = chargedRows(image.data, jpeg.rows());
   drainRows(rows);
   const space = resolveSourceSpace(document, pdfName('DeviceRGB'), { resources, sourceRgbProfile: options.sourceRgbProfile });
   if (space.kind !== 'rgb') {
@@ -217,7 +217,7 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
       lut8LabEncoding: options.lut8LabEncoding ?? 'icc',
     });
     const deflater = createDeflateStream();
-    for (const row of chargedRows(jpeg.rows())) {
+    for (const row of chargedRows(image.data, jpeg.rows())) {
       yield* deflater.push(convertImageRow(row, { width, channels: 3, bits: 8, transform, decode }));
     }
     yield deflater.finish();
