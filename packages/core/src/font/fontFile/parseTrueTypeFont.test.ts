@@ -132,6 +132,13 @@ const embeddingOf = (fsType: number, version = 4) => parseTrueTypeFont(synthetic
 
 const unitsPerEmOf = (value: number): number => parseTrueTypeFont(withField(FONT, 'head', 18, value)).unitsPerEm;
 
+// Bytes whose slice returns a view of the same memory, as a Node.js Buffer's does.
+class AliasingBytes extends Uint8Array {
+  override slice(start?: number, end?: number): Uint8Array<ArrayBuffer> {
+    return this.subarray(start, end);
+  }
+}
+
 const utf16 = (text: string): Array<number> =>
   Array.from(text, character => [Math.floor((character.codePointAt(0) ?? 0) / 256), (character.codePointAt(0) ?? 0) % 256]).flat();
 const ascii = (text: string): Array<number> => Array.from(text, character => character.codePointAt(0) ?? 0);
@@ -270,7 +277,9 @@ describe('TrueType font handles', () => {
     const font = parseTrueTypeFont(FONT);
     // U+20B9F is two UTF-16 code units and one glyph of advance 1300; U+0043 is unmapped and takes .notdef's 1000.
     expect(font.textWidth('A\u{20B9F}C 漢', 2048)).toBe(1200 + 1300 + 1000 + 500 + 1700);
-    expect(font.textWidth('A\u{20B9F}', 10)).toBe(((1200 + 1300) * 10) / 2048);
+    expect(font.textWidth('A\u{20B9F}', 10)).toBe(((1200 + 1300) / 2048) * 10);
+    // The units are scaled to the em before the size, so a width that fits a double is finite.
+    expect(font.textWidth('A', 1e308)).toBe((1200 / 2048) * 1e308);
     expect([font.textWidth('', 12), font.textWidth('AB', 0)]).toStrictEqual([0, 0]);
     // An unpaired surrogate is one unmapped code point.
     expect(font.textWidth('\uD842A', 2048)).toBe(1000 + 1200);
@@ -290,6 +299,23 @@ describe('TrueType font handles', () => {
       font.textWidth('A︀︀', 2048),
     ]).toStrictEqual([1700, 900, 1200, 1200, 1700]);
     expect(font.textWidth('A\u{E0100}', 2048)).toBe(1200);
+  });
+
+  it('treats the Mongolian free variation selectors as variation selectors', () => {
+    // U+1820 is glyph 2 (900); with FVS1 it is glyph 1 (1200). FVS1 itself maps to glyph 3 (500) and still adds nothing.
+    const font = parseTrueTypeFont(
+      syntheticTrueType({
+        ...OPTIONS,
+        characters: [...OPTIONS.characters, [0x18_20, 2], [0x18_0b, 3]],
+        variations: [{ selector: 0x18_0b, defaults: [], glyphs: [[0x18_20, 1]] }],
+      }),
+    );
+    expect([
+      font.textWidth('\u1820', 2048),
+      font.textWidth('\u1820\u180B', 2048),
+      font.textWidth('\u1820\u180C', 2048),
+      font.textWidth('\u1820\u180F', 2048),
+    ]).toStrictEqual([900, 1200, 900, 900]);
   });
 
   it('chooses the line metrics the OS/2 table selects', () => {
@@ -327,24 +353,37 @@ describe('TrueType font handles', () => {
   it('reads the OS/2 fields each table version and length holds', () => {
     const typo = { ascender: 1600, descender: -450, lineGap: 200 };
     const win = { ascent: 1900, descent: 600 };
+    // A legacy version 0 table may stop at usLastCharIndex (68 bytes); every other version holds all its fields: 86 bytes for version 1, 96 for 2 to 4 and 100 for 5.
     expect([
       os2Fields({ version: 0, length: 68 }),
       os2Fields({ version: 0, length: 77 }),
       os2Fields({ version: 0 }),
       os2Fields({ version: 1 }),
-      os2Fields({ version: 2, length: 89 }),
       os2Fields({ version: 2 }),
+      os2Fields({ version: 4 }),
       os2Fields({ version: 5 }),
     ]).toStrictEqual([
       [undefined, undefined, undefined, undefined, 700],
       [undefined, undefined, undefined, undefined, 700],
       [typo, win, undefined, undefined, 700],
       [typo, win, undefined, undefined, 700],
-      [typo, win, undefined, undefined, 700],
+      [typo, win, 1050, 1450, 700],
       [typo, win, 1050, 1450, 700],
       [typo, win, 1050, 1450, 700],
     ]);
-    expect(parseFailure(() => os2Fields({ version: 0, length: 67 }))).toStrictEqual(['font-truncated', 67]);
+    expect([
+      parseFailure(() => os2Fields({ version: 0, length: 67 })),
+      parseFailure(() => os2Fields({ version: 1, length: 85 })),
+      parseFailure(() => os2Fields({ version: 2, length: 95 })),
+      parseFailure(() => os2Fields({ version: 4, length: 68 })),
+      parseFailure(() => os2Fields({ version: 5, length: 99 })),
+    ]).toStrictEqual([
+      ['font-truncated', 67],
+      ['font-truncated', 85],
+      ['font-truncated', 95],
+      ['font-truncated', 68],
+      ['font-truncated', 99],
+    ]);
   });
 
   it('reads xHeight and capHeight only from a version 2 or later OS/2 table', () => {
@@ -353,7 +392,7 @@ describe('TrueType font handles', () => {
     expect([font.xHeight, font.capHeight, font.weightClass]).toStrictEqual([undefined, undefined, 700]);
   });
 
-  it('prefers the Windows English name record, then any Windows record, then Unicode, then ASCII Macintosh Roman', () => {
+  it('prefers the Windows English name record, then any UTF-16 Windows record, then Unicode, then ASCII Macintosh Roman', () => {
     const names = (records: Parameters<typeof nameTable>[0]) => {
       const font = parseTrueTypeFont(withTable(FONT, 'name', nameTable(records)));
       return [font.familyName, font.postScriptName];
@@ -372,8 +411,12 @@ describe('TrueType font handles', () => {
       names([[1, 0, 0, 1, [0x4d, 0x8a]]]),
       names([[3, 1, 0x4_09, 1, [0, 0x41, 0]], mac]),
       names([[1, 1, 0, 1, ascii('Japanese Mac')]]),
-      // Windows ShiftJIS (3, 2) is not UTF-16BE.
-      names([[3, 2, 0x4_11, 1, [0x82, 0xa0]], mac]),
+      // The name chapter stores Windows encodings 3, 4 and 5 in code pages 936, 950 and 949, and every other Windows encoding in UTF-16BE.
+      names([[3, 2, 0x4_11, 1, utf16('Shift JIS Family')], mac]),
+      names([[3, 6, 0x4_12, 1, utf16('Johab Family')], mac]),
+      names([[3, 3, 0x8_04, 1, [0xc4, 0xe3]], mac]),
+      names([[3, 4, 0x4_04, 1, [0xa4, 0xa4]], mac]),
+      names([[3, 5, 0x4_12, 1, [0xb0, 0xa1]], mac]),
       names([]),
     ]).toStrictEqual([
       ['English Family', 'Pdfwright-Regular'],
@@ -384,12 +427,27 @@ describe('TrueType font handles', () => {
       [undefined, undefined],
       ['Mac Family', undefined],
       [undefined, undefined],
+      ['Shift JIS Family', undefined],
+      ['Johab Family', undefined],
+      ['Mac Family', undefined],
+      ['Mac Family', undefined],
       ['Mac Family', undefined],
       [undefined, undefined],
     ]);
     const cut = nameTable([[3, 1, 0x4_09, 1, utf16('Cut')]]).slice(0, -1);
     expect(parseFailure(() => parseTrueTypeFont(withTable(FONT, 'name', cut)))).toStrictEqual(['font-truncated', 16]);
     expect(parseFailure(() => parseTrueTypeFont(withTable(FONT, 'name', nameTable([english]).slice(0, 17))))).toStrictEqual(['font-truncated', 17]);
+  });
+
+  it('decodes at most one name record of each preference, so repeated unreadable records cost no more than the table', () => {
+    // 1000 Macintosh family records share one 1000-byte string whose last byte is not ASCII.
+    const string = [...Array.from({ length: 999 }, () => 0x41), 0x80];
+    const records = Array.from({ length: 1000 }, () => words(1, 0, 0, 1, string.length, 0)).flat();
+    const font = withTable(FONT, 'name', [...words(0, 1000, 6 + 12 * 1000), ...records, ...string]);
+    const counted = countReads(font);
+    const handle = parseTrueTypeFont(counted.data, { copyInput: false });
+    expect(handle.familyName).toBeUndefined();
+    expect(counted.reads()).toBeLessThanOrEqual(2 * font.length);
   });
 
   it('reports the embedding permission of fsType without enforcing it', () => {
@@ -459,6 +517,11 @@ describe('TrueType font handles', () => {
     expect(parseFailure(() => parseTrueTypeFont(withField(FONT, 'hhea', 34, 0)))).toStrictEqual(['font-invalid', 34]);
     expect(parseFailure(() => parseTrueTypeFont(withField(FONT, 'hhea', 34, 7)))).toStrictEqual(['font-invalid', 34]);
     expect(parseFailure(() => parseTrueTypeFont(withLength(FONT, 'hhea', 35)))).toStrictEqual(['font-truncated', 35]);
+    // A TrueType font has a version 1.0 maxp of 32 bytes; version 0.5, six bytes long, belongs to CFF fonts.
+    expect(parseFailure(() => parseTrueTypeFont(withLength(FONT, 'maxp', 31)))).toStrictEqual(['font-truncated', 31]);
+    expect(parseFailure(() => parseTrueTypeFont(withLength(withField(FONT, 'maxp', 0, 0x50_00, 4), 'maxp', 6)))).toStrictEqual(['font-invalid', 0]);
+    // Every version of the post header is 32 bytes.
+    expect(parseFailure(() => parseTrueTypeFont(withLength(FONT, 'post', 31)))).toStrictEqual(['font-truncated', 31]);
   });
 
   it('requires hmtx to hold every metric and loca to fit glyf', () => {
@@ -477,6 +540,17 @@ describe('TrueType font handles', () => {
     expect(parseFailure(() => parseTrueTypeFont(withField(FONT, 'loca', 8, 1000, 4)))).toStrictEqual(['font-invalid', 12]);
   });
 
+  it('reads short loca offsets as half the byte offset', () => {
+    const long = findTable(FONT, 'loca') ?? new Uint8Array();
+    const offsets = Array.from({ length: 7 }, (_, index) => read32(long, 4 * index));
+    const shortFont = (last: number): Uint8Array =>
+      withTable(withField(FONT, 'head', 50, 0), 'loca', words(...offsets.slice(0, -1).map(offset => offset / 2), last / 2));
+    const glyf = offsets.at(-1) ?? 0;
+    expect(parseTrueTypeFont(shortFont(glyf)).glyphCount).toBe(6);
+    // Two bytes past the glyf table is one short offset unit too far.
+    expect(parseFailure(() => parseTrueTypeFont(shortFont(glyf + 2)))).toStrictEqual(['font-invalid', 12]);
+  });
+
   it('refuses a cmap with no Unicode subtable and a damaged one', () => {
     // A font of BMP characters has one cmap subtable, Windows Unicode BMP (3, 1); relabelled Windows Symbol (3, 0), it leaves no Unicode subtable.
     const bmp = syntheticTrueType({ name: 'Bmp', glyphs: OPTIONS.glyphs, characters: [[0x41, 1]] });
@@ -492,6 +566,22 @@ describe('TrueType font handles', () => {
     head?.fill(0);
     input.fill(0);
     expect([font.table('head'), font.table('glyf'), font.table('CFF ')]).toStrictEqual([findTable(FONT, 'head'), findTable(FONT, 'glyf'), undefined]);
+  });
+
+  it('keeps its own copy when the slice of its input returns a view', () => {
+    const input = new AliasingBytes(FONT);
+    const font = parseTrueTypeFont(input);
+    font.table('head')?.fill(0);
+    input.fill(0);
+    expect([font.table('head'), font.glyphId(0x41), font.unitsPerEm]).toStrictEqual([findTable(FONT, 'head'), 1, 2048]);
+    const woff = new AliasingBytes(woffFile(FONT, { compress: [] }));
+    const wrapped = parseTrueTypeFont(woff);
+    woff.fill(0);
+    expect([wrapped.table('head'), wrapped.glyphId(0x41)]).toStrictEqual([findTable(FONT, 'head'), 1]);
+    // Without a copy of the input, the handle reads the caller's bytes, but a table it returns is still a copy.
+    const shared = parseTrueTypeFont(new AliasingBytes(FONT), { copyInput: false });
+    shared.table('head')?.fill(0);
+    expect(shared.table('head')).toStrictEqual(findTable(FONT, 'head'));
   });
 
   it('refuses limits that are not positive integers', () => {

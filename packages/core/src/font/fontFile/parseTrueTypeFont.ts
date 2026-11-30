@@ -53,8 +53,9 @@ export interface TrueTypeFont {
   /** `maxp` numGlyphs; glyph IDs run from 0 (.notdef) to glyphCount − 1. */
   readonly glyphCount: number;
   /**
-   * The default line metrics: `OS/2` sTypoAscender, sTypoDescender and sTypoLineGap when USE_TYPO_METRICS is set in a version 4 or later `OS/2` table, as OpenType 1.9.1, OS/2 recommends; otherwise `hhea` ascender, descender and lineGap.
-   * When `hhea` ascender and descender are both 0, the typo values are used instead, or, when those are 0 too, usWinAscent and −usWinDescent with a line gap of 0.
+   * The default line metrics: `OS/2` sTypoAscender, sTypoDescender and sTypoLineGap when USE_TYPO_METRICS is set in a version 4 or later `OS/2` table, as OpenType 1.9.1, OS/2, fsSelection recommends and as that chapter's rule to ignore bits 7 to 15 before version 4 requires; otherwise `hhea` ascender, descender and lineGap.
+   * When `hhea` ascender and descender are both 0, the typo values are used instead, or, when those are 0 too, usWinAscent and −usWinDescent with a line gap of 0, which are the fallbacks FreeType applies to a face's ascender and descender.
+   * FreeType differs in one case: it honours USE_TYPO_METRICS in an `OS/2` table older than version 4.
    * `lineMetrics.source` names the table used and `lineMetrics` holds every set of values.
    */
   readonly ascent: number;
@@ -90,10 +91,10 @@ export interface TrueTypeFont {
   /** The advance width of a glyph from `hmtx`; a glyph at or past numberOfHMetrics takes the last advance width the table lists. Throws InvalidArgumentError for an ID that is not from 0 to glyphCount − 1. */
   readonly advanceWidth: (glyphId: number) => number;
   /**
-   * The advance width of a string at a font size, in the units of the size: the sum of the advance widths of its glyphs, times fontSize / unitsPerEm.
+   * The advance width of a string at a font size, in the units of the size: the sum of the advance widths of its glyphs, divided by unitsPerEm and then multiplied by fontSize, so a width that a double can hold is finite at any size.
    * The string is read by code point, not by UTF-16 code unit, and each code point is mapped through the Unicode `cmap` subtable alone: there is no shaping, kerning, ligature or normalization, so pass NFC text, because a combining sequence is measured as its separate characters.
    * A code point the font does not map, including an unpaired surrogate, adds the advance of glyph 0 (.notdef).
-   * A variation selector (U+FE00 to U+FE0F or U+E0100 to U+E01EF) adds nothing; when the font's format 14 subtable maps it and the code point before it to a glyph of their own, that glyph's advance replaces the advance of the code point before it.
+   * A variation selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF, or a Mongolian free variation selector U+180B to U+180D or U+180F) adds nothing; when the font's format 14 subtable maps it and the code point before it to a glyph of their own, that glyph's advance replaces the advance of the code point before it.
    * Throws InvalidArgumentError when fontSize is not a finite number of 0 or more.
    */
   readonly textWidth: (text: string, fontSize: number) => number;
@@ -109,8 +110,12 @@ const positiveInteger = (value: number, name: string): number => {
   return value;
 };
 
+// Unicode's variation selectors VS1 to VS256 and the Mongolian free variation selectors FVS1 to FVS4, the selectors StandardizedVariants.txt pairs with base characters.
 const isVariationSelector = (codePoint: number): boolean =>
-  (codePoint >= 0xfe_00 && codePoint <= 0xfe_0f) || (codePoint >= 0xe_01_00 && codePoint <= 0xe_01_ef);
+  (codePoint >= 0xfe_00 && codePoint <= 0xfe_0f) ||
+  (codePoint >= 0xe_01_00 && codePoint <= 0xe_01_ef) ||
+  (codePoint >= 0x18_0b && codePoint <= 0x18_0d) ||
+  codePoint === 0x18_0f;
 
 // OpenType 1.9.1, OS/2, fsType: bits 0 to 3 hold one usage permission, bit 8 forbids subsetting and bit 9 allows only bitmaps to be embedded.
 const embeddingOf = (os2: Os2Table): TrueTypeEmbedding => {
@@ -219,7 +224,11 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
     familyName: names?.familyName,
     embedding: os2 === undefined ? undefined : embeddingOf(os2),
     tableTags: Object.freeze([...tables.keys()].toSorted()),
-    table: (tag: string): Uint8Array | undefined => tables.get(tag)?.slice(),
+    table: (tag: string): Uint8Array | undefined => {
+      const bytes = tables.get(tag);
+      // new Uint8Array copies the elements, where slice on a subclass such as Node.js Buffer returns a view.
+      return bytes === undefined ? undefined : new Uint8Array(bytes);
+    },
     glyphId,
     hasGlyph: (codePoint: number): boolean => glyphId(codePoint) !== 0,
     advanceWidth: (glyph: number): number => {
@@ -251,7 +260,8 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
         units += baseAdvance;
         base = codePoint;
       }
-      return (units * fontSize) / headValues.unitsPerEm;
+      // Scaling to the em first keeps a width that fits a double finite at any size.
+      return (units / headValues.unitsPerEm) * fontSize;
     },
   });
 };

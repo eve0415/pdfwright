@@ -61,9 +61,13 @@ export const readHead = (table: Uint8Array): HeadTable => {
   return { unitsPerEm, bbox: [signed(read.u16(36)), signed(read.u16(38)), signed(read.u16(40)), signed(read.u16(42))], longOffsets: format === 1 };
 };
 
-// OpenType 1.9.1, maxp: numGlyphs at 4, in both version 0.5 and version 1.0. Glyph 0 is .notdef, so a font has at least one glyph.
+// OpenType 1.9.1, maxp: a font with TrueType outlines has version 1.0, 32 bytes long (version 0.5 is for CFF data), with numGlyphs at 4. Glyph 0 is .notdef, so a font has at least one glyph.
 export const readGlyphCount = (table: Uint8Array): number => {
   need('maxp', table, 6);
+  if (sfntReader(table).u32(0) !== 0x00_01_00_00) {
+    throw invalid('the maxp table is not version 1.0, which TrueType outlines use', 0);
+  }
+  need('maxp', table, 32);
   const count = sfntReader(table).u16(4);
   if (count === 0) {
     throw invalid('maxp numGlyphs is 0', 4);
@@ -133,12 +137,23 @@ export interface Os2Table {
 }
 
 // OpenType 1.9.1, OS/2: version at 0, usWeightClass at 4, fsType at 8, fsSelection at 62, sTypoAscender, sTypoDescender and sTypoLineGap at 68 to 72, usWinAscent and usWinDescent at 74 and 76, and, from version 2, sxHeight and sCapHeight at 86 and 88.
-// A legacy version 0 table can stop at usLastCharIndex (68 bytes), so each group of fields is read only when the table holds it.
+// The table is 78 bytes in version 0, 86 in version 1, 96 in versions 2 to 4 and 100 in version 5; the chapter notes that a legacy version 0 table can stop at usLastCharIndex (68 bytes), so only version 0 may be shorter than its fields, and then has no typographic or Windows metrics.
 // fsSelection bit 7 (USE_TYPO_METRICS) was defined in version 4, and applications are to ignore bits 7 to 15 in versions 0 to 3.
+const os2Length = (version: number): number => {
+  if (version === 0) {
+    return 68;
+  }
+  if (version === 1) {
+    return 86;
+  }
+  return version >= 5 ? 100 : 96;
+};
+
 export const readOs2 = (table: Uint8Array): Os2Table => {
-  need('OS/2', table, 68);
+  need('OS/2', table, 2);
   const read = sfntReader(table);
   const version = read.u16(0);
+  need('OS/2', table, os2Length(version));
   return {
     version,
     weightClass: read.u16(4),
@@ -146,8 +161,8 @@ export const readOs2 = (table: Uint8Array): Os2Table => {
     useTypoMetrics: version >= 4 && (read.u16(62) & 0x80) !== 0,
     typo: table.length >= 78 ? { ascender: signed(read.u16(68)), descender: signed(read.u16(70)), lineGap: signed(read.u16(72)) } : undefined,
     win: table.length >= 78 ? { ascent: read.u16(74), descent: read.u16(76) } : undefined,
-    xHeight: version >= 2 && table.length >= 90 ? signed(read.u16(86)) : undefined,
-    capHeight: version >= 2 && table.length >= 90 ? signed(read.u16(88)) : undefined,
+    xHeight: version >= 2 ? signed(read.u16(86)) : undefined,
+    capHeight: version >= 2 ? signed(read.u16(88)) : undefined,
   };
 };
 
@@ -156,9 +171,9 @@ export interface PostTable {
   readonly isFixedPitch: boolean;
 }
 
-// OpenType 1.9.1, post: italicAngle as a 16.16 fixed-point number at 4 and isFixedPitch at 12, in every version of the header.
+// OpenType 1.9.1, post: a 32-byte header in every version, with italicAngle as a 16.16 fixed-point number at 4 and isFixedPitch at 12.
 export const readPost = (table: Uint8Array): PostTable => {
-  need('post', table, 16);
+  need('post', table, 32);
   const read = sfntReader(table);
   const fixed = read.u32(4);
   return { italicAngle: (fixed >= 0x80_00_00_00 ? fixed - 4_294_967_296 : fixed) / 65_536, isFixedPitch: read.u32(12) !== 0 };
@@ -170,9 +185,11 @@ export interface NameTable {
 }
 
 // Windows English (United States) first, then any Windows language, then the Unicode platform, then Macintosh Roman, which is read only when every byte is ASCII.
-// Only the Windows encodings that store UTF-16BE are read: Symbol (0), Unicode BMP (1) and Unicode full repertoire (10), not the legacy CJK encodings 2 to 6.
+// OpenType 1.9.1, name, Windows encoding IDs: records for encodings 3, 4 and 5 use code pages 936, 950 and 949, and all other Windows string data is UTF-16BE, so only those three are skipped.
+const PREFERENCES = 4;
+
 const preference = (platform: number, encoding: number, language: number): number => {
-  if (platform === 3 && (encoding === 0 || encoding === 1 || encoding === 10)) {
+  if (platform === 3 && encoding !== 3 && encoding !== 4 && encoding !== 5) {
     return language === 0x4_09 ? 0 : 1;
   }
   if (platform === 0) {
@@ -210,23 +227,35 @@ export const readName = (table: Uint8Array): NameTable => {
   const count = read.u16(2);
   const storage = read.u16(4);
   need('name', table, 6 + 12 * count);
-  const best = new Map<number, { readonly rank: number; readonly value: string }>();
+  // The first record of each name ID and preference is the only one decoded, so the work is the records plus at most eight strings, however many records share or repeat a string.
+  const first = new Map<number, number>();
   for (let index = 0; index < count; index++) {
     const record = 6 + 12 * index;
     const id = read.u16(record + 6);
     const rank = preference(read.u16(record), read.u16(record + 2), read.u16(record + 4));
-    if ((id !== 1 && id !== 6) || rank < 0 || (best.get(id)?.rank ?? Number.POSITIVE_INFINITY) <= rank) {
+    if ((id !== 1 && id !== 6) || rank < 0) {
       continue;
     }
-    const start = storage + read.u16(record + 10);
-    const end = start + read.u16(record + 8);
-    if (end > table.length) {
+    if (storage + read.u16(record + 10) + read.u16(record + 8) > table.length) {
       throw new ParseError(`name record ${String(index)} runs past the end of the name table`, record + 10, 'font-truncated');
     }
-    const value = decodeName(table.subarray(start, end), read.u16(record));
-    if (value !== undefined) {
-      best.set(id, { rank, value });
+    const key = id * PREFERENCES + rank;
+    if (!first.has(key)) {
+      first.set(key, record);
     }
   }
-  return { familyName: best.get(1)?.value, postScriptName: best.get(6)?.value };
+  const value = (id: number): string | undefined => {
+    for (let rank = 0; rank < PREFERENCES; rank++) {
+      const record = first.get(id * PREFERENCES + rank);
+      if (record !== undefined) {
+        const start = storage + read.u16(record + 10);
+        const decoded = decodeName(table.subarray(start, start + read.u16(record + 8)), read.u16(record));
+        if (decoded !== undefined) {
+          return decoded;
+        }
+      }
+    }
+    return undefined;
+  };
+  return { familyName: value(1), postScriptName: value(6) };
 };
