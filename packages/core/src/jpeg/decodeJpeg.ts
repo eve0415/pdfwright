@@ -14,12 +14,17 @@ export interface DecodedJpeg {
   readonly width: number;
   /** Rows, from the frame header (ITU-T T.81, B.2.2). */
   readonly height: number;
-  /** Samples per pixel in each row `rows` yields: 1 for grey, 3 for RGB. */
-  readonly components: 1 | 3;
-  /** The colour space of the samples `rows` yields: three-component YCbCr is converted to RGB when the colour transform is 1. */
-  readonly colorSpace: 'gray' | 'rgb';
+  /** Samples per pixel in each row `rows` yields: 1 for grey, 3 for RGB, 4 for CMYK. */
+  readonly components: 1 | 3 | 4;
+  /** The colour space of the samples `rows` yields: under a nonzero colour transform, three-component YCbCr is converted to RGB and four-component YCCK to CMYK. */
+  readonly colorSpace: 'gray' | 'rgb' | 'cmyk';
   /** The transform flag of an Adobe APP14 segment, or undefined when the file has none. */
   readonly adobeColorTransform: number | undefined;
+  /**
+   * True when the image has four components and an Adobe APP14 segment, the files in which Adobe applications store CMYK inverted, a sample of 0 meaning full ink and 255 none. The segment carries no polarity of its own, so this is the convention's hint rather than a fact the file proves. False for grey and three-component images, and for four components without the segment.
+   * The samples are never inverted: under transform 0 they are as stored, and from YCCK, C, M and Y are 255 minus the YCbCr-to-RGB result while K is as stored. libjpeg does not invert them either, and documents the convention as Photoshop's. A PDF processor renders DCTDecode DeviceCMYK samples as decoded and inverts them only through the image's Decode array, so a caller that keeps such an image as DCT and trusts the hint gives it `Decode [1 0 1 0 1 0 1 0]`.
+   */
+  readonly invertedCmyk: boolean;
   /** The ICC profile reassembled from APP2 `ICC_PROFILE` segments (ICC.1:2022, Annex B.4), or undefined when the file has none. It is returned as bytes and not parsed; `parseIccProfile` reads it. */
   readonly iccProfile: Uint8Array | undefined;
   /** The Orientation value (1 to 8) of the first APP1 Exif segment's primary image directory, or undefined when there is none or it cannot be read. The samples are not rotated. */
@@ -34,7 +39,7 @@ export interface DecodeJpegOptions {
   readonly maxDecodedBytes?: number;
   /** Maximum storage for one MCU row, 4 MiB by default; a wider image throws ResourceLimitError before any sample is decoded. */
   readonly maxRowBytes?: number;
-  /** PDF DCTDecode ColorTransform when APP14 does not provide one; defaults to 1 for three components and 0 for one. Invalid caller values throw InvalidArgumentError; invalid PDF /ColorTransform values throw ParseError during transcoding. */
+  /** PDF DCTDecode ColorTransform when APP14 does not provide one; defaults to 1 for three components and 0 for one or four. 1 converts three-component YCbCr to RGB and four-component YCCK to CMYK, and is ignored for one component (ISO 32000-1:2008, 7.4.8, Table 13). Invalid caller values throw InvalidArgumentError; invalid PDF /ColorTransform values throw ParseError during transcoding. */
   readonly colorTransform?: 0 | 1;
 }
 
@@ -62,6 +67,8 @@ interface HuffmanTable {
 
 interface ScanComponent {
   readonly component: Component;
+  /** The component's position in the frame header, which orders the planes and the output samples. */
+  readonly index: number;
   readonly dc: HuffmanTable;
   readonly ac: HuffmanTable;
   readonly quantization: Uint16Array;
@@ -74,7 +81,7 @@ interface Scan {
   readonly frame: Frame;
   readonly components: ReadonlyArray<ScanComponent>;
   readonly restartInterval: number;
-  readonly colorTransform: number;
+  readonly conversion: 'none' | 'ycbcr' | 'ycck';
 }
 
 interface MarkerLocation {
@@ -127,9 +134,8 @@ const unsupported = (
     | 'jpeg-arithmetic'
     | 'jpeg-lossless'
     | 'jpeg-12-bit'
-    | 'jpeg-cmyk'
+    | 'jpeg-components'
     | 'jpeg-multi-scan'
-    | 'jpeg-sampling'
     | 'jpeg-color-transform'
     | 'jpeg-process',
 ): never => {
@@ -171,38 +177,11 @@ const frameComponent = (data: Uint8Array, position: number): Component => {
   const horizontal = Math.floor(factors / 16);
   const vertical = factors % 16;
   const quantization = byte(data, position + 2);
-  // ITU-T T.81 (1992), B.2.2: Hi and Vi are 1 to 4 and Tqi is 0 to 3; factors above 2 are valid but unsupported.
+  // ITU-T T.81 (1992), B.2.2: Hi and Vi are 1 to 4 and Tqi is 0 to 3.
   if (horizontal < 1 || horizontal > 4 || vertical < 1 || vertical > 4 || quantization > 3) {
     return invalid(position, 'frame component parameters are invalid');
   }
-  if (horizontal > 2 || vertical > 2) {
-    return unsupported('jpeg-sampling');
-  }
   return { id, horizontal, vertical, quantization };
-};
-
-const checkSampling = (components: ReadonlyArray<Component>, maxHorizontal: number, maxVertical: number): void => {
-  if (components.length === 1) {
-    if (maxHorizontal !== 1 || maxVertical !== 1) {
-      unsupported('jpeg-sampling');
-    }
-    return;
-  }
-  const [luma, firstChroma, secondChroma] = components;
-  if (
-    luma === undefined ||
-    firstChroma === undefined ||
-    secondChroma === undefined ||
-    luma.horizontal !== maxHorizontal ||
-    luma.vertical !== maxVertical ||
-    firstChroma.horizontal !== 1 ||
-    firstChroma.vertical !== 1 ||
-    secondChroma.horizontal !== 1 ||
-    secondChroma.vertical !== 1 ||
-    (maxHorizontal === 1 && maxVertical !== 1)
-  ) {
-    unsupported('jpeg-sampling');
-  }
 };
 
 // ITU-T T.81 (1992), B.2.2 and Table B.2 define SOF component identifiers, precision and sampling factors.
@@ -222,11 +201,8 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
   if (count === 0) {
     return invalid(start + 5, 'frame has no components');
   }
-  if (count === 4) {
-    return unsupported('jpeg-cmyk');
-  }
-  if (count !== 1 && count !== 3) {
-    return unsupported('jpeg-sampling');
+  if (count !== 1 && count !== 3 && count !== 4) {
+    return unsupported('jpeg-components');
   }
   if (width === 0 || end - start !== 6 + count * 3) {
     return invalid(start, 'frame geometry is invalid');
@@ -240,9 +216,13 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
     }
     components.push(component);
   }
+  const [only] = components;
+  if (count === 1 && only !== undefined) {
+    // ITU-T T.81 (1992), A.2.2: a scan of one component is non-interleaved, one data unit per MCU in raster order, and A.1.1 makes a lone component the frame's own size whatever its factors.
+    return { width, height, components: [{ ...only, horizontal: 1, vertical: 1 }], maxHorizontal: 1, maxVertical: 1 };
+  }
   const maxHorizontal = Math.max(...components.map(component => component.horizontal));
   const maxVertical = Math.max(...components.map(component => component.vertical));
-  checkSampling(components, maxHorizontal, maxVertical);
   return { width, height, components, maxHorizontal, maxVertical };
 };
 
@@ -345,6 +325,10 @@ const scanHeader = (
   if (count !== frame.components.length) {
     return unsupported('jpeg-multi-scan');
   }
+  // ITU-T T.81 (1992), B.2.3: an interleaved scan's MCU holds at most 10 data units; a frame scanned one component at a time has no such bound.
+  if (count > 1 && frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0) > 10) {
+    return invalid(start, 'interleaved MCU exceeds 10 data units');
+  }
   if (end - start !== 1 + count * 2 + 3) {
     return invalid(start, 'scan header length is invalid');
   }
@@ -353,8 +337,10 @@ const scanHeader = (
     const position = start + 1 + index * 2;
     const id = byte(data, position);
     const selector = byte(data, position + 1);
-    const component = frame.components.find(item => item.id === id);
-    if (component === undefined || components.some(item => item.component.id === id)) {
+    const frameIndex = frame.components.findIndex(item => item.id === id);
+    const component = frame.components[frameIndex];
+    // ITU-T T.81 (1992), B.2.3: each scan component is a frame component, once, in the frame header's order.
+    if (component === undefined || frameIndex <= (components.at(-1)?.index ?? -1)) {
       return invalid(position, 'scan component is invalid');
     }
     const dcTable = dc[Math.floor(selector / 16)];
@@ -363,7 +349,7 @@ const scanHeader = (
     if (dcTable === undefined || acTable === undefined || quantizationTable === undefined) {
       return invalid(position, 'scan table is missing');
     }
-    components.push({ component, dc: dcTable, ac: acTable, quantization: quantizationTable });
+    components.push({ component, index: frameIndex, dc: dcTable, ac: acTable, quantization: quantizationTable });
   }
   const spectralStart = byte(data, end - 3);
   const spectralEnd = byte(data, end - 2);
@@ -472,6 +458,10 @@ class EntropyReader {
   }
 
   restart(number: number): void {
+    // ITU-T T.81 (1992), F.1.2.3: the bits left before a restart marker pad the segment to a byte with 1 bits.
+    if (this.bits % 2 ** this.count !== 2 ** this.count - 1) {
+      return invalid(this.position, 'invalid pad bits before restart marker');
+    }
     this.count = 0;
     if (this.position >= this.end || byte(this.data, this.position++) !== 0xff) {
       return invalid(this.position, 'restart marker is missing');
@@ -565,30 +555,28 @@ interface Plane {
   readonly samples: Uint8Array;
 }
 
-const rowPlanes = (frame: Frame, mcuColumns: number): Map<number, Plane> => {
-  const planes = new Map<number, Plane>();
-  for (const component of frame.components) {
-    const width = mcuColumns * component.horizontal * 8;
-    planes.set(component.id, { width, samples: new Uint8Array(width * component.vertical * 8) });
-  }
-  return planes;
+// The working storage `rows` holds for one MCU row: every component's data units across the frame, then one output row of interleaved samples.
+const rowBytes = (frame: Frame): number => {
+  const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
+  const units = frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0);
+  return mcuColumns * 64 * units + frame.width * frame.components.length;
 };
 
 const decodeMcu = (input: {
   readonly scan: Scan;
   readonly reader: EntropyReader;
-  readonly predictors: Map<number, number>;
-  readonly planes: ReadonlyMap<number, Plane>;
+  readonly predictors: Array<number>;
+  readonly planes: ReadonlyArray<Plane>;
   readonly mcuColumn: number;
 }): void => {
   const { scan, reader, predictors, planes, mcuColumn } = input;
-  for (const scanned of scan.components) {
+  for (const [position, scanned] of scan.components.entries()) {
     const { component } = scanned;
-    const plane = planes.get(component.id) ?? invalid(0, 'component plane is missing');
+    const plane = planes[scanned.index] ?? invalid(0, 'component plane is missing');
     for (let vertical = 0; vertical < component.vertical; vertical++) {
       for (let horizontal = 0; horizontal < component.horizontal; horizontal++) {
-        const decoded = block(reader, scanned, predictors.get(component.id) ?? 0);
-        predictors.set(component.id, decoded.dc);
+        const decoded = block(reader, scanned, predictors[position] ?? 0);
+        predictors[position] = decoded.dc;
         const x = (mcuColumn * component.horizontal + horizontal) * 8;
         const y = vertical * 8;
         for (let row = 0; row < 8; row++) {
@@ -599,57 +587,81 @@ const decodeMcu = (input: {
   }
 };
 
-const componentSamples = (frame: Frame, planes: ReadonlyMap<number, Plane>, point: { readonly x: number; readonly localY: number }): Array<number> =>
-  frame.components.map(component => {
-    const plane = planes.get(component.id);
-    if (plane === undefined) {
-      return invalid(0, 'component plane is missing');
+// Upsampling replicates: output pixel (x, y) of an MCU row takes component sample (⌊x × Hi / Hmax⌋, ⌊y × Vi / Vmax⌋), the nearest-neighbour rule libjpeg applies with fancy upsampling off.
+const upsample = (frame: Frame, planes: ReadonlyArray<Plane>, localY: number, output: Uint8Array): void => {
+  const count = frame.components.length;
+  const { width, maxHorizontal, maxVertical } = frame;
+  for (const [index, component] of frame.components.entries()) {
+    const plane = planes[index] ?? invalid(0, 'component plane is missing');
+    const { samples } = plane;
+    const start = Math.floor((localY * component.vertical) / maxVertical) * plane.width;
+    if (component.horizontal === maxHorizontal) {
+      for (let x = 0, target = index; x < width; x++, target += count) {
+        output[target] = samples[start + x] ?? 0;
+      }
+    } else {
+      const { horizontal } = component;
+      for (let x = 0, target = index; x < width; x++, target += count) {
+        output[target] = samples[start + Math.floor((x * horizontal) / maxHorizontal)] ?? 0;
+      }
     }
-    const sourceX = Math.floor((point.x * component.horizontal) / frame.maxHorizontal);
-    const sourceY = Math.floor((point.localY * component.vertical) / frame.maxVertical);
-    return plane.samples[sourceY * plane.width + sourceX] ?? 0;
-  });
+  }
+};
 
-const renderRow = (scan: Scan, planes: ReadonlyMap<number, Plane>, localY: number): Uint8Array => {
+// ITU-T T.871 (2011), 7: R = Y + 1.402 (Cr − 128), G = Y − 0.344136 (Cb − 128) − 0.714136 (Cr − 128), B = Y + 1.772 (Cb − 128).
+const convertYcbcr = (output: Uint8Array, stride: number): void => {
+  for (let offset = 0; offset < output.length; offset += stride) {
+    const y = output[offset] ?? 0;
+    const cb = (output[offset + 1] ?? 128) - 128;
+    const cr = (output[offset + 2] ?? 128) - 128;
+    output[offset] = clamp(y + 1.402 * cr);
+    output[offset + 1] = clamp(y - 0.344136 * cb - 0.714136 * cr);
+    output[offset + 2] = clamp(y + 1.772 * cb);
+  }
+};
+
+// Adobe Technical Note #5116 and ISO 32000-1:2008, 7.4.8, Table 13: YCCK holds the YCbCr form of the complements of C, M and Y, so each is 255 minus the converted value; K is stored untransformed.
+const convertYcck = (output: Uint8Array): void => {
+  convertYcbcr(output, 4);
+  for (let offset = 0; offset < output.length; offset += 4) {
+    output[offset] = 255 - (output[offset] ?? 0);
+    output[offset + 1] = 255 - (output[offset + 1] ?? 0);
+    output[offset + 2] = 255 - (output[offset + 2] ?? 0);
+  }
+};
+
+const renderRow = (scan: Scan, planes: ReadonlyArray<Plane>, localY: number): Uint8Array => {
   const { frame } = scan;
   const output = new Uint8Array(frame.width * frame.components.length);
-  for (let x = 0; x < frame.width; x++) {
-    const samples = componentSamples(frame, planes, { x, localY });
-    if (frame.components.length === 1) {
-      output[x] = samples[0] ?? 0;
-    } else if (scan.colorTransform === 0) {
-      output[x * 3] = samples[0] ?? 0;
-      output[x * 3 + 1] = samples[1] ?? 0;
-      output[x * 3 + 2] = samples[2] ?? 0;
-    } else {
-      const y = samples[0] ?? 0;
-      const cb = (samples[1] ?? 128) - 128;
-      const cr = (samples[2] ?? 128) - 128;
-      output[x * 3] = clamp(y + 1.402 * cr);
-      output[x * 3 + 1] = clamp(y - 0.344136 * cb - 0.714136 * cr);
-      output[x * 3 + 2] = clamp(y + 1.772 * cb);
-    }
+  upsample(frame, planes, localY, output);
+  if (scan.conversion === 'ycbcr') {
+    convertYcbcr(output, 3);
+  } else if (scan.conversion === 'ycck') {
+    convertYcck(output);
   }
   return output;
 };
 
 const rows = function* (scan: Scan, maxRowBytes: number): Generator<Uint8Array> {
   const { frame } = scan;
-  const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
-  const mcuRows = Math.ceil(frame.height / (8 * frame.maxVertical));
-  const storage = mcuColumns * 64 * frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0);
-  if (storage + frame.width * frame.components.length > maxRowBytes) {
+  if (rowBytes(frame) > maxRowBytes) {
     throw new ResourceLimitError('max-row-bytes', 'JPEG MCU row exceeds maxRowBytes');
   }
+  const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
+  const mcuRows = Math.ceil(frame.height / (8 * frame.maxVertical));
+  // Every data unit of an MCU row is written before its rows are read, so the planes are reused from one MCU row to the next.
+  const planes = frame.components.map(component => {
+    const width = mcuColumns * component.horizontal * 8;
+    return { width, samples: new Uint8Array(width * component.vertical * 8) };
+  });
   const reader = new EntropyReader(scan.data, scan.start, scan.end);
-  const predictors = new Map<number, number>();
+  const predictors = scan.components.map(() => 0);
   let decodedMcus = 0;
   for (let mcuRow = 0; mcuRow < mcuRows; mcuRow++) {
-    const planes = rowPlanes(frame, mcuColumns);
     for (let mcuColumn = 0; mcuColumn < mcuColumns; mcuColumn++) {
       if (scan.restartInterval > 0 && decodedMcus > 0 && decodedMcus % scan.restartInterval === 0) {
         reader.restart((decodedMcus / scan.restartInterval - 1) % 8);
-        predictors.clear();
+        predictors.fill(0);
       }
       decodeMcu({ scan, reader, predictors, planes, mcuColumn });
       decodedMcus++;
@@ -687,8 +699,9 @@ const parseHeaderSegment = (input: {
   } else if (marker === 0xee) {
     const adobe = [65, 100, 111, 98, 101];
     if (bounds.end - bounds.start >= 12 && adobe.every((value, index) => data[bounds.start + index] === value)) {
+      // Adobe Technical Note #5116: the transform flag is 0, 1 or 2. A later APP14 segment replaces an earlier one's flag, as in libjpeg, so an unknown flag is refused where it is read.
       state.adobeColorTransform = byte(data, bounds.start + 11);
-      if (state.adobeColorTransform > 1) {
+      if (state.adobeColorTransform > 2) {
         unsupported('jpeg-color-transform');
       }
     }
@@ -716,34 +729,37 @@ const finishScan = (input: {
   if (frame === undefined) {
     return invalid(bounds.start, 'scan has no frame');
   }
+  const count = frame.components.length;
+  // Adobe Technical Note #5116: an APP14 transform flag of 2 is YCCK, whose K needs a fourth component.
+  if (adobeColorTransform === 2 && count !== 4) {
+    return unsupported('jpeg-color-transform');
+  }
   const components = scanHeader(data, bounds, { frame, quantization, dc, ac });
-  const end = scanEnd(data, start, frame.height);
-  const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
-  const rowBytes =
-    mcuColumns * 64 * frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0) + frame.width * frame.components.length;
-  if (rowBytes > maxRowBytes) {
+  // Both limits are known from the headers, so they are checked before the entropy-coded data is read.
+  if (rowBytes(frame) > maxRowBytes) {
     throw new ResourceLimitError('max-row-bytes', 'JPEG MCU row exceeds maxRowBytes');
   }
-  if (frame.width * frame.height * frame.components.length > maxDecodedBytes) {
+  if (frame.width * frame.height * count > maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'JPEG decoded samples exceed maxDecodedBytes');
   }
-  // ISO 32000-1:2008, 7.4.8, Table 13: an Adobe marker overrides DecodeParms ColorTransform, whose absent three-component default is 1.
-  const scan: Scan = {
-    data,
-    start,
-    end,
-    frame,
-    components,
-    restartInterval,
-    colorTransform: adobeColorTransform ?? colorTransform ?? (frame.components.length === 3 ? 1 : 0),
-  };
+  const end = scanEnd(data, start, frame.height);
+  // ISO 32000-1:2008, 7.4.8, Table 13: an Adobe marker overrides DecodeParms ColorTransform, whose absent default is 1 for three components and 0 otherwise; a nonzero transform turns three components from YCbCr to RGB and four from YCCK to CMYK.
+  const transform = adobeColorTransform ?? colorTransform ?? (count === 3 ? 1 : 0);
+  const conversion = transform === 0 || count === 1 ? 'none' : count === 3 ? 'ycbcr' : 'ycck';
+  const scan: Scan = { data, start, end, frame, components, restartInterval, conversion };
   const iccProfile = assembleIccProfile(state.iccChunks, bounds.start);
-  const color = frame.components.length === 3 ? ({ components: 3, colorSpace: 'rgb' } as const) : ({ components: 1, colorSpace: 'gray' } as const);
+  const color =
+    count === 4
+      ? ({ components: 4, colorSpace: 'cmyk' } as const)
+      : count === 3
+        ? ({ components: 3, colorSpace: 'rgb' } as const)
+        : ({ components: 1, colorSpace: 'gray' } as const);
   return {
     width: frame.width,
     height: frame.height,
     ...color,
     adobeColorTransform,
+    invertedCmyk: count === 4 && adobeColorTransform !== undefined,
     iccProfile,
     orientation: state.orientation,
     rows: () => rows(scan, maxRowBytes),
@@ -766,8 +782,9 @@ const checkFrameMarker = (marker: number): void => {
 };
 
 /**
- * Reads a baseline or extended sequential 8-bit Huffman JPEG with one interleaved scan (ITU-T T.81 (1992), B.2 and Annex F), grey or three-component, and returns its headers with a row decoder.
- * Progressive, lossless, arithmetic-coded, 12-bit, four-component and multi-scan files, and files with a DNL segment after the scan, which a frame of height 0 requires, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
+ * Reads a baseline or extended sequential 8-bit Huffman JPEG with one scan (ITU-T T.81 (1992), B.2 and Annex F), grey, three-component or four-component, with any sampling factors from 1 to 4, and returns its headers with a row decoder.
+ * Each component is upsampled to the frame's largest factors by replication, the nearest-neighbour rule libjpeg uses with fancy upsampling off where each factor divides the largest one (libjpeg refuses other ratios); libjpeg's default "fancy" upsampling interpolates 2:1 chroma instead, so its samples can differ by a few levels near edges in a subsampled component.
+ * Progressive, lossless, arithmetic-coded, 12-bit and multi-scan files, frames of 2 or more than 4 components, and files with a DNL segment after the scan, which a frame of height 0 requires, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): DecodedJpeg => {
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {

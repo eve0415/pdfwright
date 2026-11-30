@@ -736,6 +736,13 @@ describe('page colour conversion', () => {
     expect(() => rewrite(inlineJpeg(jpeg, '/W 3 /H 1 /BPC 8 /CS /RGB /F /DCT'), { compressedRgbImages: 'transcode' })).toThrow(
       expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }),
     );
+    const cmyk = await magick(
+      ['ppm:-', '-colorspace', 'CMYK', '-quality', '90', 'jpeg:-'],
+      Uint8Array.of(...new TextEncoder().encode('P6\n2 1\n255\n'), 0, 0, 0, 255, 128, 64),
+    );
+    expect(() => rewrite(inlineJpeg(cmyk, '/W 2 /H 1 /BPC 8 /CS /RGB /F /DCT'), { compressedRgbImages: 'transcode' })).toThrow(
+      expect.objectContaining({ constructor: ValidationError, reason: 'color-space' }),
+    );
     for (const filter of ['[/A85 /DCT]', '/JPXDecode']) {
       expect(() => rewrite(inlineJpeg(jpeg, `/W 2 /H 1 /BPC 8 /CS /RGB /F ${filter}`), { compressedRgbImages: 'transcode' })).toThrow(
         expect.objectContaining({ constructor: UnsupportedFeatureError, reason: 'compressed-rgb-image' }),

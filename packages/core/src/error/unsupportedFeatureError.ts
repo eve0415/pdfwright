@@ -1,6 +1,6 @@
 import { PdfwrightError } from './pdfwrightError.ts';
 
-/** Typed reasons for unsupported ICC, compressed image, JPEG process, PNG chunk, DeviceN or NChannel behaviour, and content that colour conversion would have to convert in more than one way; `jpeg-*` reasons follow ITU-T T.81:1992, Annex B process markers, with `jpeg-process` also covering a number of lines defined by a DNL segment (B.2.5), `png-critical-chunk` is an unknown critical chunk under PNG Third Edition, 5.4, and `shared-carrier` is a pattern, annotation appearance or Type 3 glyph, or a form that cannot take a copy, that content paints in ways that convert it differently. */
+/** Typed reasons for unsupported ICC, compressed image, JPEG process, PNG chunk, DeviceN or NChannel behaviour, and content that colour conversion would have to convert in more than one way; `jpeg-*` reasons follow ITU-T T.81:1992, Annex B process markers, with `jpeg-process` also covering a number of lines defined by a DNL segment (B.2.5), `jpeg-components` a frame of other than 1, 3 or 4 components (B.2.2), and `jpeg-color-transform` an Adobe APP14 transform flag above 2, or of 2 on fewer than four components, `png-critical-chunk` is an unknown critical chunk under PNG Third Edition, 5.4, and `shared-carrier` is a pattern, annotation appearance or Type 3 glyph, or a form that cannot take a copy, that content paints in ways that convert it differently. */
 export type UnsupportedFeatureReason =
   | 'png-critical-chunk'
   | 'icc-version-5'
@@ -12,9 +12,8 @@ export type UnsupportedFeatureReason =
   | 'jpeg-arithmetic'
   | 'jpeg-lossless'
   | 'jpeg-12-bit'
-  | 'jpeg-cmyk'
+  | 'jpeg-components'
   | 'jpeg-multi-scan'
-  | 'jpeg-sampling'
   | 'jpeg-color-transform'
   | 'jpeg-process'
   | 'device-n-components'
