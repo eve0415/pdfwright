@@ -301,6 +301,42 @@ describe('embedded TrueType cmap tables', () => {
     ]).toStrictEqual(['default', 'default', undefined, 77, undefined]);
   });
 
+  it('finds a default sequence in any of several default UVS ranges, listed in any order', () => {
+    const base = format4([{ start: 0x41, end: 0x41, delta: 0 }]);
+    // Ranges U+0090, U+0041 to U+0043 and U+0060 to U+0061, written out of order.
+    const variations = format14(
+      0xfe_00,
+      [
+        [0x90, 0],
+        [0x41, 2],
+        [0x60, 1],
+      ],
+      [],
+    );
+    const cmap = cmapOf(
+      readTrueTypeCmap(
+        programWith([
+          [0, 3, base],
+          [0, 5, variations],
+        ]),
+      ),
+    );
+    const codePoints = [0x40, 0x41, 0x43, 0x44, 0x5f, 0x60, 0x61, 0x62, 0x8f, 0x90, 0x91];
+    expect(codePoints.map(codePoint => cmap.variant(codePoint, 0xfe_00))).toStrictEqual([
+      undefined,
+      'default',
+      'default',
+      undefined,
+      undefined,
+      'default',
+      'default',
+      undefined,
+      undefined,
+      'default',
+      undefined,
+    ]);
+  });
+
   it('limits decoded format 14 mappings before building a large map', () => {
     const base = format4([{ start: 0x41, end: 0x41, delta: 1 }]);
     const mappings = Array.from({ length: 16_385 }, (_, index) => [0x10_00 + index, 1] as const);
