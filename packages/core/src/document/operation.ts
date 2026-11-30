@@ -13,8 +13,14 @@ export class OperationScopeError extends Error {
 /** Whether an error must pass through every tolerant reader: the budget running out, or work running outside an operation. */
 export const mustPropagate = (error: unknown): boolean => error instanceof OperationScopeError || isExhausted(error);
 
-// The library is synchronous, so one slot holds the meter of the operation running now.
-let active: WorkBudget | undefined;
+// The operation running now: the documents it works on and its meter.
+interface Operation {
+  readonly owners: ReadonlyArray<object>;
+  readonly meter: WorkBudget;
+}
+
+// The library is synchronous, so one slot holds the operation running now.
+let active: Operation | undefined;
 
 const GIBIBYTE = 1024 * 1024 * 1024;
 
@@ -26,29 +32,31 @@ export const currentMeter = (): WorkBudget => {
   if (active === undefined) {
     throw new OperationScopeError();
   }
-  return active;
+  return active.meter;
 };
 
-/** Runs one public operation under a fresh budget of `limit` bytes, or inside the running operation's budget when called from one. */
-export const withOperation = <T>(limit: number, run: () => T): T => {
-  if (active !== undefined) {
-    return run();
-  }
-  active = processedBytesBudget(limit);
-  try {
-    return run();
-  } finally {
-    active = undefined;
-  }
-};
-
-/** Runs one step of deferred work under `meter`, which the caller keeps across the steps of one read. */
-export const withMeter = <T>(meter: WorkBudget, run: () => T): T => {
+// Runs `run` with `operation` as the running one, and puts back whatever ran before.
+const installed = <T>(operation: Operation, run: () => T): T => {
   const outer = active;
-  active = meter;
+  active = operation;
   try {
     return run();
   } finally {
     active = outer;
   }
 };
+
+/**
+ * Runs one public operation on the documents `owners` names under a fresh budget of `limit` bytes.
+ * Called from a running operation on the same documents, it shares that operation's budget; called from one on other documents, such as a callback of another document's call, it runs under its own budget and the outer one resumes after it.
+ */
+export const withOperation = <T>(owners: ReadonlyArray<object>, limit: number, run: () => T): T => {
+  const running = active;
+  if (running !== undefined && owners.every(owner => running.owners.includes(owner))) {
+    return run();
+  }
+  return installed({ owners, meter: processedBytesBudget(limit) }, run);
+};
+
+/** Runs one step of deferred work under `meter`, which the caller keeps across the steps of one read. */
+export const withMeter = <T>(meter: WorkBudget, run: () => T): T => installed({ owners: [], meter }, run);

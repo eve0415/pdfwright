@@ -1,3 +1,4 @@
+import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { SavedPdf, StreamedSavedPdf } from '../write/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { LoadedPage } from './loadedPage.ts';
@@ -10,12 +11,15 @@ import { compareDocuments } from '../compare/compareDocuments.ts';
 import { pdfDate } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { loadDocument } from './loadDocument.ts';
 import { currentMeter, defaultMaxProcessedBytes, OperationScopeError, withMeter, withOperation } from './operation.ts';
@@ -33,37 +37,164 @@ describe('operation scope', () => {
     expect(() => currentMeter()).toThrow(OperationScopeError);
   });
 
-  it('gives each outermost call a fresh budget and lets a nested call share the outer one under the outer limit', () => {
-    const outer = withOperation(10, () => {
+  // Two documents, as the operations of a document name it.
+  const first = {};
+  const second = {};
+
+  it('gives each outermost call a fresh budget and lets a nested call on the same document share it under the outer limit', () => {
+    const outer = withOperation([first], 10, () => {
       currentMeter().charge(6);
-      withOperation(1000, () => {
+      withOperation([first], 1000, () => {
         currentMeter().charge(4);
       });
       return currentMeter().used;
     });
     expect(outer).toBe(10);
     expect(() => {
-      withOperation(10, () => {
+      withOperation([first], 10, () => {
         currentMeter().charge(6);
-        withOperation(1000, () => {
+        withOperation([first], 1000, () => {
           currentMeter().charge(5);
         });
       });
     }).toThrow(exhausted);
     // The slot is empty again after a call that threw, and the next call starts from nothing.
     expect(() => currentMeter()).toThrow(OperationScopeError);
-    expect(withOperation(10, () => (currentMeter().charge(10), currentMeter().used))).toBe(10);
+    expect(
+      withOperation([first], 10, () => {
+        currentMeter().charge(10);
+        return currentMeter().used;
+      }),
+    ).toBe(10);
+  });
+
+  it('runs a nested call on another document under its own budget and resumes the outer one after it', () => {
+    const used = withOperation([first], 10, () => {
+      currentMeter().charge(6);
+      const inner = withOperation([second], 1000, () => {
+        currentMeter().charge(500);
+        return currentMeter().used;
+      });
+      expect(() => {
+        withOperation([second], 4, () => {
+          currentMeter().charge(5);
+        });
+      }).toThrow(exhausted);
+      return [inner, currentMeter().used];
+    });
+    expect(used).toStrictEqual([500, 6]);
+  });
+
+  it('shares an operation on two documents with a nested call on either, but not with one on a third', () => {
+    const used = withOperation([first, second], 10, () => {
+      withOperation([second], 1000, () => {
+        currentMeter().charge(4);
+      });
+      withOperation([{}], 1000, () => {
+        currentMeter().charge(400);
+      });
+      return currentMeter().used;
+    });
+    expect(used).toBe(4);
   });
 
   it('installs a caller-held meter around one step and restores the running operation after it', () => {
     const held = processedBytesBudget(100);
-    const used = withOperation(10, () => {
+    const used = withOperation([first], 10, () => {
       withMeter(held, () => {
         currentMeter().charge(50);
       });
       return currentMeter().used;
     });
     expect([held.used, used]).toStrictEqual([50, 0]);
+  });
+});
+
+// A document whose single page fills 20,000 small rectangles, so that decoding its content for text extraction costs over 200,000 bytes while loading it costs a few thousand.
+const filledBytes = (() => {
+  const document = createDocument();
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+    for (let index = 0; index < 20_000; index++) {
+      content.path(path => path.rect(1, 1, 2, 2));
+    }
+    content.fill('nonzero');
+  });
+  return document.save().toBytes();
+})();
+
+// A one-page document with nothing drawn, whose content can be appended to cheaply.
+const blankBytes = (() => {
+  const document = createDocument();
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) });
+  return document.save().toBytes();
+})();
+
+// A page showing one code of a Type 0 font whose CMap is Identity-H, so that extracting its text asks a CMap provider for the Japan1 CMap.
+const providerBytes = textPdfBytes({
+  pages: [{ content: 'BT /T 10 Tf <0843> Tj ET', resources: '/Font<</T 105 0 R>>' }],
+  objects: [
+    { number: 105, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[106 0 R]>>' },
+    {
+      number: 106,
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 0>>/DW 1000/FontDescriptor 111 0 R>>',
+    },
+    {
+      number: 111,
+      body: '<</Type/FontDescriptor/FontName/Test/Flags 4/FontBBox[0 0 1000 1000]/ItalicAngle 0/Ascent 800/Descent -200/CapHeight 700/StemV 80>>',
+    },
+  ],
+});
+
+const outcomeOf = (run: () => unknown): string => {
+  try {
+    run();
+    return 'done';
+  } catch (error: unknown) {
+    return error instanceof ResourceLimitError ? error.reason : String(error);
+  }
+};
+
+describe('a call on another document made inside an operation', () => {
+  const tight = 100_000;
+
+  it('runs under the other document limit, inside a content callback and inside a CMap provider', () => {
+    const outcomes: Array<string> = [];
+    const inner = loadDocument(filledBytes, { maxProcessedBytes: tight });
+    outcomes.push(
+      outcomeOf(() => extractText(inner, 0)),
+      outcomeOf(() => loadDocument(filledBytes, { maxProcessedBytes: 2000 })),
+    );
+    loadDocument(blankBytes)
+      .page(0)
+      .appendContent(() => {
+        outcomes.push(
+          outcomeOf(() => extractText(inner, 0)),
+          outcomeOf(() => loadDocument(filledBytes, { maxProcessedBytes: 2000 })),
+        );
+      });
+    const provider: CMapProvider = {
+      cmap: () => {
+        outcomes.push(outcomeOf(() => extractText(inner, 0)));
+        return undefined;
+      },
+    };
+    extractText(loadDocument(providerBytes), 0, { cmapProvider: provider });
+    expect(outcomes).toStrictEqual(['max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes']);
+  });
+
+  it('charges nothing to the running operation, which goes on with its own budget afterwards', () => {
+    // Appending to the blank page fits in the tight budget; reading the filled page, which a default document allows, would not.
+    const outer = loadDocument(blankBytes, { maxProcessedBytes: tight });
+    const other = loadDocument(filledBytes);
+    let inner = '';
+    const result = outcomeOf(() => {
+      outer.page(0).appendContent(content => {
+        inner = outcomeOf(() => extractText(other, 0));
+        content.path(path => path.rect(0, 0, 1, 1));
+        content.fill('nonzero');
+      });
+    });
+    expect([inner, result]).toStrictEqual(['done', 'done']);
   });
 });
 

@@ -248,7 +248,7 @@ class LoadedPdf implements LoadedDocument {
 
   // Each public call that can read the source is one operation under the document's processed-bytes budget.
   private operation<T>(run: () => T): T {
-    return withOperation(this.maxProcessedBytes, run);
+    return withOperation([this], this.maxProcessedBytes, run);
   }
 
   page(index: number): LoadedPage {
@@ -450,7 +450,8 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, options: LoadOptions = {}): LoadedDocument => {
   const source = new ByteSource(input);
   const maxProcessedBytes = count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes');
-  return withOperation(maxProcessedBytes, () => load(source, { options, maxProcessedBytes }));
+  // The source stands for the document until it exists, so a load made inside another document's operation has its own budget.
+  return withOperation([source], maxProcessedBytes, () => load(source, { options, maxProcessedBytes }));
 };
 
 const load = (source: ByteSource, { options, maxProcessedBytes }: { options: LoadOptions; maxProcessedBytes: number }): LoadedDocument => {

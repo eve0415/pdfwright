@@ -295,7 +295,7 @@ class Comparison {
  */
 export const compareDocuments = (a: LoadedDocument, b: LoadedDocument, options: CompareOptions = {}): DocumentComparison => {
   const sides: Sides = { a: internals(a, 'a'), b: internals(b, 'b') };
-  return withOperation(Math.min(sides.a.maxProcessedBytes, sides.b.maxProcessedBytes), () => compareSides(sides, options));
+  return withOperation([a, b], Math.min(sides.a.maxProcessedBytes, sides.b.maxProcessedBytes), () => compareSides(sides, options));
 };
 
 const compareSides = (sides: Sides, options: CompareOptions): DocumentComparison => {

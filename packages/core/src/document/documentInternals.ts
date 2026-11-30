@@ -36,5 +36,5 @@ export const internalsOf = (document: LoadedDocument): DocumentInternals | undef
 /** Runs a public operation on `document` under the document's processed-bytes budget; a value this library did not load has no source to process. */
 export const withDocumentOperation = <T>(document: LoadedDocument, run: () => T): T => {
   const parts = internals.get(document);
-  return parts === undefined ? run() : withOperation(parts.maxProcessedBytes, run);
+  return parts === undefined ? run() : withOperation([document], parts.maxProcessedBytes, run);
 };
