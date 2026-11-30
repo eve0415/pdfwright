@@ -223,7 +223,7 @@ export const readIllustratorContainer = (
   const pageDate = stringBytes(loaded, page.lastModified(), 'page LastModified');
   const applicationDate = stringBytes(loaded, illustrator.get(key('LastModified')), 'application LastModified');
   const privateData = dictionary(loaded, privateEntry, 'Private dictionary');
-  const privateKeys = [...privateData.entries()].map(([name]) => decoder.decode(name));
+  const privateKeys = [...privateData.entries()].map(([name]) => blockKeyDecoder.decode(name));
   const indexed = [...privateData.entries()]
     .flatMap(([bytes]) => {
       const name = blockKeyDecoder.decode(bytes);

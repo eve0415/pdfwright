@@ -470,7 +470,11 @@ describe('private-data key spellings and layouts', () => {
       streams: [...privateDataBlocks('AIPrivateData', zstandardLayout), { key: '#EF#BB#BFAIPrivateData1', stored: encoder.encode('other') }],
       privateEntries: '/NumBlock 3',
     });
-    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+    const facts = readIllustratorContainer(pdf, decompress);
+    expect([facts.native, facts.privateKeys]).toStrictEqual([
+      content,
+      ['AIPrivateData1', 'AIPrivateData2', 'AIPrivateData3', '\uFEFFAIPrivateData1', 'NumBlock'],
+    ]);
   });
 });
 
