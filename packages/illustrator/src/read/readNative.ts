@@ -252,8 +252,10 @@ const GRAPHIC_KEYS = [
 interface LayerState {
   readonly graphic: GraphicState;
   lock: boolean;
-  /** Set by an item-level `1 Xw` and cleared by `0 Xw`: an object that starts while it is set is hidden. */
+  /** Set by an item-level `1 Xw` and cleared by `0 Xw`: an object that starts while it is set, or a path that has it set between its anchor count and its first point, is hidden. */
   hidden: boolean;
+  /** Whether the end of the object read last was followed by a state line other than an art dictionary that belongs to no object. */
+  loose: boolean;
   fillRule: FillRule | undefined;
   /** The graphic state at each open `q` and the values ambiguous there, innermost last. */
   readonly saved: Array<{ readonly graphic: GraphicState; readonly ambiguous: ReadonlySet<GraphicKey> }>;
@@ -277,6 +279,7 @@ const initialLayerState = (lock: boolean): LayerState => ({
   },
   lock,
   hidden: false,
+  loose: false,
   fillRule: undefined,
   saved: [],
   ambiguous: new Set(),
@@ -648,9 +651,11 @@ const readCompoundMembers = (cursor: Cursor, state: LayerState, closing: '*U' | 
         cursor.takeLine();
       }
     } else if (isPathStart(line)) {
-      const { hidden } = state;
+      const hiddenBefore = state.hidden;
       const object = parsePathObject(cursor, state);
-      members.push({ object, drawing: hidden ? HIDDEN : drawingOf(object, state) });
+      // A refusal of how the member is drawn comes before its being hidden.
+      const drawing = drawingOf(object, state);
+      members.push({ object, drawing: hiddenBefore || state.hidden ? HIDDEN : drawing });
     } else {
       throw unsupported(`unsupported compound path member ${line}`, offset);
     }
@@ -672,22 +677,28 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
   const members: Array<CompoundMember> = [];
   const opening = cursor.at();
   readCompoundMembers(cursor, state, '*U', depth, members);
-  const drawings: Array<Drawing> = [];
-  for (const { drawing } of members) {
+  const drawn: Array<{ readonly object: PathObject; readonly drawing: Drawing }> = [];
+  let unholdable: Unholdable | undefined;
+  for (const { object, drawing } of members) {
     if ('skip' in drawing) {
-      return { ...drawing, clip: members.some(member => member.object.ending === 'clip') };
+      unholdable ??= drawing;
+    } else {
+      drawn.push({ object, drawing });
     }
-    drawings.push(drawing);
   }
-  const [first] = drawings;
+  const [first] = drawn;
+  // Members drawn differently are refused whether or not another member is left out.
+  const mismatch = drawn.find(member => member.drawing.signature !== first?.drawing.signature);
+  if (mismatch !== undefined) {
+    throw unsupported('compound path members are drawn differently', mismatch.object.operator.offset);
+  }
+  if (unholdable !== undefined) {
+    return { ...unholdable, clip: members.some(member => member.object.ending === 'clip') };
+  }
   if (first === undefined) {
     throw unsupported('compound path has no members', opening);
   }
-  const mismatch = drawings.findIndex(drawing => drawing.signature !== first.signature);
-  if (mismatch !== -1) {
-    throw unsupported('compound path members are drawn differently', members[mismatch]?.object.operator.offset ?? opening);
-  }
-  return { geometry: { subpaths: members.map(member => member.object.subpath), fillRule: first.fillRule }, drawing: first };
+  return { geometry: { subpaths: members.map(member => member.object.subpath), fillRule: first.drawing.fillRule }, drawing: first.drawing };
 };
 
 // The raster colour declaration of a spot raster: one component in a Separation space with a CMYK alternate.
@@ -781,6 +792,18 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   if (data.color.length !== width * height * components) {
     throw new ParseError('raster colour plane does not hold one byte for each component of each pixel', data.offset);
   }
+  // A spot raster is read when the fill in effect, which this package writes before it, is the same colorant at full tint without overprint; reading one from its declaration alone is outside this reader, and that refusal comes before any skip.
+  const fill = spot === undefined ? undefined : used(state, 'fill', ending.offset).value;
+  if (
+    spot !== undefined &&
+    (fill?.kind !== 'spot' ||
+      (fill.tint ?? 1) !== 1 ||
+      used(state, 'overprintFill', ending.offset) ||
+      fill.spot.name !== spot.name ||
+      fill.spot.alternate.some((component, index) => component !== spot.alternate[index]))
+  ) {
+    throw unsupported('unsupported native spot raster', ending.offset);
+  }
   if (unholdable !== undefined) {
     return unholdable;
   }
@@ -788,19 +811,8 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   // A raster saved without an alpha plane is opaque.
   const alpha = data.alpha ?? new Uint8Array(width * height).fill(255);
   const locked = state.lock;
-  if (spot === undefined) {
+  if (fill?.kind !== 'spot') {
     return { kind: 'raster', locked, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
-  }
-  // A spot raster is read when the fill in effect, which this package writes before it, is the same colorant at full tint without overprint; reading one from its declaration alone is outside this reader.
-  const fill = used(state, 'fill', ending.offset).value;
-  if (
-    fill.kind !== 'spot' ||
-    (fill.tint ?? 1) !== 1 ||
-    used(state, 'overprintFill', ending.offset) ||
-    fill.spot.name !== spot.name ||
-    fill.spot.alternate.some((component, index) => component !== spot.alternate[index])
-  ) {
-    throw unsupported('unsupported native spot raster', ending.offset);
   }
   return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples: data.color }, alpha };
 };
@@ -842,6 +854,7 @@ interface ItemScope {
  */
 const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending']): Appearance | Unholdable => {
   const neutral = { opacity: 1, isolated: false };
+  state.loose = false;
   while (peekLine(cursor) === '%_/ArtDictionary :') {
     skipArtDictionary(cursor);
   }
@@ -858,13 +871,16 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     if (record?.kind === 'line' && TRANSPARENCY_LINE.test(record.text)) {
       transparency = record;
     }
+    const line = peekLine(cursor);
     if (!consumeStateLine(cursor, state)) {
       break;
     }
+    state.loose ||= line !== '%_/ArtDictionary :';
   }
   if (peekLine(cursor) !== '0 0 Xd') {
     return neutral;
   }
+  state.loose = false;
   cursor.takeLine();
   const appearance = cursor.takeRecord();
   const named = isNamedAppearance(appearance.text);
@@ -980,6 +996,10 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
   if (isPathStart(line)) {
     const object = parsePathObject(cursor, state);
     const drawing = drawingOf(object, state);
+    // A 1 Xw between the anchor count and the first point hides the path it stands in, as a lock line there locks it.
+    if (state.hidden) {
+      return object.ending === 'clip' ? { clip: HIDDEN, at: object.operator.offset } : HIDDEN;
+    }
     if ('skip' in drawing) {
       return drawing;
     }
@@ -1003,6 +1023,8 @@ interface Previous {
   readonly offset: number;
   readonly mark: number;
   readonly kept: boolean;
+  /** Whether a named appearance followed it already. */
+  readonly named: boolean;
 }
 
 const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: SkipLog): ScopeItems => {
@@ -1014,13 +1036,13 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
   let apart = false;
   // A named appearance belongs to the object right before it, which is left out whole, with any construct counted inside it; an object already left out stays counted under the kind found first.
   const leaveOutPrevious = (last: Previous): void => {
+    previous = { ...last, kept: false, named: true };
     if (!last.kept) {
       return;
     }
     items.pop();
     log.rollback(last.mark);
     log.skip('appearance', last.offset, 'native object with a named appearance');
-    previous = { ...last, kept: false };
   };
   for (;;) {
     const line = peekLine(cursor);
@@ -1040,7 +1062,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     }
     if (line.startsWith('%_') || isNamedAppearance(line)) {
       // An object with an effect is written as the art the effect draws, then its source art commented out with %_, then its named appearance, as observed in files saved by Illustrator 28 to 31; one without an effect has the named appearance right after it.
-      if (previous === undefined || apart) {
+      if (previous === undefined || previous.named || apart) {
         throw unsupported(line.startsWith('%_') ? `unknown native layer operator ${line}` : 'named native appearances are unsupported', offset);
       }
       while (peekLine(cursor)?.startsWith('%_') === true) {
@@ -1059,7 +1081,8 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       log.refuse(HIDDEN.skip, offset, HIDDEN.description);
     }
     const read = readObject(cursor, scope, state, log);
-    apart = false;
+    apart = state.loose;
+    state.loose = false;
     if ('clip' in read) {
       finishClipItems(cursor, ending, read.at);
       // A clipping path is never left out alone: the clipping group goes with it.
@@ -1069,14 +1092,14 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       const { skip, description } = 'skip' in read && !hidden ? read : HIDDEN;
       log.rollback(mark);
       log.skip(skip, offset, description);
-      previous = { offset, mark, kept: false };
+      previous = { offset, mark, kept: false, named: false };
     } else if ((read.item.kind === 'group' || read.item.kind === 'clipGroup') && read.item.items.length === 0 && log.mark() > mark) {
       // validateDocument rejects an empty group, and a clipping group is written with an item before its clipping path.
       log.skip('emptied-group', offset, 'native group whose items were all left out');
-      previous = { offset, mark, kept: false };
+      previous = { offset, mark, kept: false, named: false };
     } else {
       items.push(read.item);
-      previous = { offset, mark, kept: true };
+      previous = { offset, mark, kept: true, named: false };
     }
   }
 };

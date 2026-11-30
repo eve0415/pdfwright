@@ -1120,6 +1120,85 @@ describe('skipped content', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '/AI11Text :'))));
   });
 
+  // A 1 Xw between the anchor count and the first point hides the path it stands in, as a lock line there locks it.
+  it('leaves out a path hidden between its anchor count and its first point', () => {
+    const { bytes, items, skipped } = readBody([...blackFill, '4 As', '1 Xw', ...savedPath(second, ['f']), '0 Xw', ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, '4 As') }]);
+    expect(refusal(bytes)).toMatchObject({ reason: 'native-hidden-object' });
+  });
+
+  it('leaves out a compound path whose member is hidden between its anchor count and its first point', () => {
+    const { bytes, items, skipped } = readBody([
+      ...blackFill,
+      '0 Ae',
+      '*u',
+      ...savedPath(second, ['f']),
+      '4 As',
+      '1 Xw',
+      ...savedPath(fourth, ['f']),
+      '0 Xw',
+      '*U',
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, '0 Ae\r*u\r') }]);
+  });
+
+  // How a hidden member is drawn is checked before it is left out, as for a hidden path outside a compound path.
+  it.each([
+    {
+      case: 'a dashed stroke',
+      member: ['0 R', '0 0 0 1 K', defaultStyle, '[3 2 ]0 d', '1 Xw', ...savedPath(fourth, ['s']), '0 Xw'],
+      reason: 'native-stroke-style',
+    },
+    { case: 'members drawn differently', member: ['0 1 0 0 k', ...savedPath(third, ['f']), '1 Xw', ...savedPath(fourth, ['f']), '0 Xw'], reason: undefined },
+  ])('refuses a compound path with a hidden member and $case', ({ member, reason }) => {
+    const bytes = savedNative([[...blackFill, '0 Ae', '*u', ...savedPath(second, ['f']), ...member, '*U']], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason });
+  });
+
+  it('refuses a compound path whose members are drawn differently when another member is a guide', () => {
+    const bytes = savedNative(
+      [[...blackFill, '0 Ae', '*u', ...savedPath(second, ['f']), '0 1 0 0 k', ...savedPath(third, ['f']), ...savedPath(fourth, ['(placeholder) *']), '*U']],
+      date,
+    );
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+  });
+
+  // A state line after an object's end belongs to no object, so a named appearance after it has no object to belong to.
+  it.each([
+    { name: 'a group', object: ['0 Ae', 'u', ...savedPath(second, ['f']), 'U'] },
+    { name: 'a text object', object: savedText },
+    { name: 'a path', object: savedPath(second, ['f']) },
+  ])('refuses a named appearance after a state line that follows $name', ({ object }) => {
+    const bytes = savedNative([[...blackFill, ...object, '0 R', '1 (placeholder) XW']], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '1 (placeholder) XW'))));
+  });
+
+  it('refuses a second named appearance after the one an object has', () => {
+    const bytes = savedNative([[...blackFill, ...savedPath(second, ['f']), '6 (placeholder) XW', '6 (other) XW']], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '6 (other) XW'))));
+  });
+
+  // Only a group that skips emptied is left out; one empty in the native data is read as written.
+  it('reads a group that is empty in the native data beside text that is left out', () => {
+    const { items, skipped } = readBody([...blackFill, '0 Ae', 'u', ...savedText, '0 Ae', 'u', 'U', '9 () XW', 'U', '9 () XW']);
+    expect(items).toStrictEqual([
+      { kind: 'group', locked: false, opacity: 1, isolated: false, items: [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [] }] },
+    ]);
+    expect(skipped).toMatchObject([{ kind: 'text', count: 1 }]);
+  });
+
   // Skipping the lines from 1 Xw to 0 Xw would leave the black fill in effect for the path after it.
   it('keeps the paint a hidden object sets in effect after it', () => {
     const { items, skipped } = readBody([...blackFill, '1 Xw', '0 1 0 0 k', ...savedPath(second, ['f']), '0 Xw', ...savedPath(first, ['f'])]);
@@ -1311,7 +1390,21 @@ describe('skipped content', () => {
     });
 
     it('reads a CMYK raster after the alpha-is-shape line', () => {
-      expect(readNative(edited(nativeBytes, 'q\r0 1 0 0 0 Xy\r', 'q\r0 1 0 0 1 Xy\r'), date).skipped).toStrictEqual([]);
+      const read = readNative(edited(nativeBytes, 'q\r0 1 0 0 0 Xy\r', 'q\r0 1 0 0 1 Xy\r'), date);
+      expect(read.document).toStrictEqual(normalizeModel(document));
+      expect(read.skipped).toStrictEqual([]);
+    });
+
+    // The fill in effect is not the raster's colorant, which is refused whether or not the raster is also mirrored.
+    it('refuses a mirrored spot raster without its colorant in effect as the fill', () => {
+      const bytes = edited(
+        edited(nativeBytes, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ -7 0 0 8 12 14 ] 1 1 3 Xh'),
+        '0.2 0 0 0 (White) 0 x\r0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:',
+        '0 0 0 1 k\r0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:',
+      );
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toHaveProperty('message', expect.stringMatching(/unsupported native spot raster/u));
     });
 
     // The raster is in a process colour and mirrored, and counts once, by its colour, which its lines give first.
