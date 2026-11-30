@@ -660,7 +660,7 @@ describe('gts pdfx output intent', () => {
     const { document } = compressedIntent(profile.length - 1);
     expect(() => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' })).toThrow(ResourceLimitError);
     expect(() => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' })).toThrow(
-      expect.objectContaining({ reason: 'max-output-bytes' }),
+      expect.objectContaining({ reason: 'max-decoded-bytes' }),
     );
   });
 
