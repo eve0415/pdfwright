@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, PathItem, RasterItem } from '../model/illustratorDocument.ts';
+import type { FillRule, IllustratorDocument, Item, Paint, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
+import { artDictionary, savedNative, savedPath } from '../testing/nativeBuilder.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 
 import { tokenizeNative } from './nativeTokenizer.ts';
@@ -210,8 +211,12 @@ describe('native model reader', () => {
     expect(item).toHaveProperty('clip.subpaths.0.segments.length', count);
   });
 
-  it('reads groups and clipping groups nested as deep as the writer allows', () => {
-    let item: Item = { kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
+  // A compound path is one path in the model, so its *u adds no level.
+  it.each([
+    { case: 'one subpath', subpaths: [square] },
+    { case: 'two subpaths, written as a compound path', subpaths: [square, square] },
+  ])('reads groups and clipping groups nested as deep as the writer allows around a path of $case', ({ subpaths }) => {
+    let item: Item = { kind: 'path', geometry: { subpaths }, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
     for (let level = 0; level < 128; level += 2) {
       item = { kind: 'group', items: [{ kind: 'clipGroup', clip: geometry, items: [item] }] };
     }
@@ -257,7 +262,7 @@ const unsupportedRows = [
   { name: 'compound path members that end with different operators', needle: '0 0 L\rs\r*U', replacement: '0 0 L\rb\r*U', at: 'b\r*U' },
   { name: 'a compound path with no members', needle: '0 Ae\r*u\r', replacement: '0 Ae\r*u\r*U\r0 Ae\r*u\r', at: '*U\r0 Ae\r*u' },
   { name: 'a filled path with no fill paint', needle: '0.2 0 0 0 (White) 0.75 x\r', replacement: '', at: 'f\r0 Ae\r*u' },
-  { name: 'a spot raster without a spot paint before it', needle: '0 O\r0.2 0 0 0 (White) 0 x\r', replacement: '', at: 'F\r%_/ArtDictionary' },
+  { name: 'a spot raster under a process fill', needle: '0 O\r0.2 0 0 0 (White) 0 x\r', replacement: '0 O\r0 0 0 1 k\r', at: 'F\r%_/ArtDictionary' },
   // An escaped backslash leaves nothing to continue the name, so the CR after it ends the line.
   { name: 'a layer name split by a CR after an escaped backslash', needle: '(Design) Ln', replacement: '(Des\\\\\rign) Ln', at: '(Des\\\\\rign' },
 ] as const;
@@ -332,11 +337,11 @@ describe('native grammar refusals', () => {
     );
   });
 
-  it('refuses a path operator other than f, s and b by name', () => {
-    const text = edited(nativeBytes, 'f\r0 Ae\r*u', 'F\r0 Ae\r*u');
+  it('refuses a path operator it does not know by name', () => {
+    const text = edited(nativeBytes, 'f\r0 Ae\r*u', 'Z\r0 Ae\r*u');
     const error = thrown(() => readNative(text, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toHaveProperty('message', expect.stringMatching(/operator F\b/u));
+    expect(error).toHaveProperty('message', expect.stringMatching(/operator Z\b/u));
   });
 
   describe('top-left coordinate range', () => {
@@ -535,5 +540,421 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
         }),
       );
     });
+  });
+});
+
+type Points = ReadonlyArray<readonly [number, number]>;
+const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+const magenta = { kind: 'process', cmyk: [0, 1, 0, 0] } as const;
+// Each outline has its own coordinates, so a needle naming one of its points finds only that outline.
+const outline = (x: number): Points => [
+  [x, 10],
+  [x + 20, 10],
+  [x + 20, 30],
+  [x, 10],
+];
+const [first, second, third, fourth] = [outline(1), outline(2), outline(3), outline(4)];
+const subpathOf = (points: Points): Subpath => {
+  const [start = [0, 0], ...rest] = points;
+  return { start, segments: rest.map(to => ({ kind: 'line', to, anchor: 'corner' })) };
+};
+const filled = (points: ReadonlyArray<Points>, paint: Paint, fillRule: FillRule = 'nonzero'): PathItem => ({
+  kind: 'path',
+  locked: false,
+  geometry: { subpaths: points.map(subpathOf), fillRule },
+  fill: { paint, overprint: false },
+});
+// Every value a fill uses, set as those saves set it before the paths of a layer.
+const blackFill = ['0 O', '0 0 0 1 k', '0 1 0 0 0 Xy', '0 XR'];
+const defaultStyle = '0 J 0 j 1 w 10 M []0 d';
+const read = (...bodies: ReadonlyArray<ReadonlyArray<string>>): ReadonlyArray<ReadonlyArray<Item>> =>
+  readNative(savedNative(bodies, date), date).document.layers.map(layer => layer.items);
+// The offset of the line that follows `before`, a needle that ends with a CR.
+const offsetAfter = (bytes: Uint8Array, before: string): number => offsetOf(bytes, before) + encoder.encode(before).length;
+const atOffset = (offset: number): RegExp => new RegExp(String.raw`native byte ${String(offset)}\b`, 'u');
+// The offset of the line that holds `needle`.
+const lineStart = (bytes: Uint8Array, needle: string): number => bytes.lastIndexOf(13, offsetOf(bytes, needle)) + 1;
+const clipped = (inside: string, after: ReadonlyArray<string>): Array<string> => [
+  ...blackFill,
+  '0 Ae',
+  'q',
+  inside,
+  ...savedPath(first, ['f']),
+  ...savedPath(second, ['h', 'W', 'n']),
+  'Q',
+  '9 () XW',
+  ...after,
+  ...savedPath(third, ['f']),
+];
+const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => [
+  '0 R',
+  '0 0 0 1 K',
+  ...blackFill,
+  defaultStyle,
+  ...style,
+  ...savedPath(first, [operator]),
+];
+
+describe('grammar of files saved by Illustrator', () => {
+  it('reads a path without an anchor count whose state lines stand before it at item level', () => {
+    const body = ['0 O', '0 0.5 0.25 0 k', '0 1 0 0 0 Xy', '0 J 0 j 1 w 10 M []0 d', '0 XR', ...savedPath(first, ['f'])];
+    expect(read(body)).toStrictEqual([[filled([first], { kind: 'process', cmyk: [0, 0.5, 0.25, 0] })]]);
+  });
+
+  // A copy of the state per group would paint the sibling after the group black.
+  it('keeps the paint last set inside a group in effect after the group ends', () => {
+    const body = [...blackFill, '0 Ae', 'u', ...savedPath(first, ['f']), '0 1 0 0 k', ...savedPath(second, ['f']), 'U', ...savedPath(third, ['f'])];
+    expect(read(body)).toStrictEqual([
+      [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([first], black), filled([second], magenta)] }, filled([third], magenta)],
+    ]);
+  });
+
+  // Restoring the state saved at q would fill the path after the clipping group under the nonzero rule.
+  it('keeps the fill rule last set inside a clipping group in effect after Q', () => {
+    const body = [
+      ...blackFill,
+      '0 XR',
+      '0 Ae',
+      'q',
+      ...savedPath(first, ['f']),
+      '1 XR',
+      ...savedPath(second, ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      ...savedPath(third, ['f']),
+    ];
+    expect(read(body)).toStrictEqual([
+      [
+        { kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(second)], fillRule: 'evenodd' }, items: [filled([first], black)] },
+        filled([third], black, 'evenodd'),
+      ],
+    ]);
+  });
+
+  describe('paint after a clipping group', () => {
+    it('reads a paint that Q would restore to the same value', () => {
+      expect(read(clipped('0 0 0 1 k', []))[0]?.[1]).toStrictEqual(filled([third], black));
+    });
+
+    // Restoring at each Q would leave the black set before the first clipping group in effect, keeping the paint would leave magenta, so setting magenta inside the second group settles nothing.
+    it('refuses a paint that one Q leaves ambiguous and a later clipping group sets to the same value', () => {
+      const body = [
+        ...clipped('0 1 0 0 k', []).slice(0, -savedPath(third, ['f']).length),
+        '0 Ae',
+        'q',
+        '0 1 0 0 k',
+        ...savedPath(fourth, ['f']),
+        ...savedPath(first, ['h', 'W', 'n']),
+        'Q',
+        '9 () XW',
+        ...savedPath(third, ['f']),
+      ];
+      const bytes = savedNative([body], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+    });
+
+    it('reads a paint written with other digits than the equal paint Q would restore', () => {
+      expect(read(clipped('0.0 0 0 1.0 k', []))[0]?.[1]).toStrictEqual(filled([third], black));
+    });
+
+    it('reads a paint set again after Q', () => {
+      expect(read(clipped('0 1 0 0 k', ['0 1 0 0 k']))[0]?.[1]).toStrictEqual(filled([third], magenta));
+    });
+
+    // The files cannot tell whether Q restores the black set before q or keeps the magenta set inside.
+    it('refuses a paint that Q would restore to another value', () => {
+      const bytes = savedNative([clipped('0 1 0 0 k', [])], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+    });
+  });
+
+  // Each row's second layer sets every value its path uses except one, which only the first layer sets.
+  it.each([
+    { value: 'the fill paint', second: ['0 O', '0 1 0 0 0 Xy', '0 XR', ...savedPath(second, ['f'])] },
+    { value: 'the fill rule', second: ['0 O', '0 0 0 1 k', '0 1 0 0 0 Xy', ...savedPath(second, ['f'])] },
+    { value: 'the transparency', second: ['0 O', '0 0 0 1 k', '0 XR', ...savedPath(second, ['f'])] },
+    { value: 'the stroke width', second: ['0 R', '0 0 0 1 K', '0 1 0 0 0 Xy', '0 J 0 j 10 M []0 d', ...savedPath(second, ['s'])] },
+  ])('refuses a path that uses $value only an earlier layer sets', ({ second: body }) => {
+    const bytes = savedNative([['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...savedPath(first, ['b'])], body], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r2 10 L\r'))));
+  });
+
+  it('reads the second layer of that fixture once it sets every value itself', () => {
+    const body = ['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...savedPath(second, ['s'])];
+    expect(read(['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...savedPath(first, ['b'])], body)[1]).toStrictEqual([
+      { kind: 'path', locked: false, geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' }, stroke: { paint: black, width: 1, overprint: false } },
+    ]);
+  });
+
+  // The transparency line inside the clipping group is the one written before a raster; whether Q restores the neutral line set before q those files cannot show.
+  it('refuses a path that uses a transparency Q would restore to another value', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(first, ['f']),
+      '0 1 0 0 1 Xy',
+      ...savedPath(second, ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      ...savedPath(third, ['f']),
+    ];
+    const bytes = savedNative([body], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+  });
+
+  // The group's own transparency line stands before 0 0 Xd, so the path after the group is painted under the neutral line set before it.
+  it('keeps the transparency in effect before a group after the group opacity lines', () => {
+    const body = [...blackFill, '0 Ae', 'u', ...savedPath(first, ['f']), 'U', '0 0.5 0 0 0 Xy', '0 0 Xd', '6 () XW', ...savedPath(second, ['f'])];
+    expect(read(body)).toStrictEqual([
+      [{ kind: 'group', locked: false, opacity: 0.5, isolated: false, items: [filled([first], black)] }, filled([second], black)],
+    ]);
+  });
+
+  it('reads the lock set between a path object anchor count and its first point', () => {
+    expect(read([...blackFill, '4 As', '1 A', ...savedPath(first, ['f'])])).toStrictEqual([[{ ...filled([first], black), locked: true }]]);
+  });
+
+  // The fill rule each member is painted under counts, not the one in effect at *U.
+  it('reads compound path members painted with equal paints written with other digits', () => {
+    const body = [...blackFill, '0 Ae', '*u', ...savedPath(first, ['f']), '0.0 0 0 1.0 k', ...savedPath(second, ['f']), '*U'];
+    expect(read(body)).toStrictEqual([[filled([first, second], black)]]);
+  });
+
+  it('reads a compound path under the fill rule its members are painted with', () => {
+    const body = [...blackFill, '0 Ae', '*u', '1 XR', ...savedPath(first, ['f']), ...savedPath(second, ['f']), '0 XR', '*U'];
+    expect(read(body)).toStrictEqual([[filled([first, second], black, 'evenodd')]]);
+  });
+
+  describe('stroke style', () => {
+    // Each row leaves the cap, join, miter limit and dash at what the model draws by the time the path is painted.
+    it.each([
+      { case: 'width and miter limit', style: ['2 w 10 M'] },
+      { case: 'width and an empty dash', style: ['2 w []0 d'] },
+      { case: 'cap, join and width', style: ['0 J 0 j 2 w'] },
+      { case: 'an empty dash with a phase', style: ['2 w []3 d'] },
+      { case: 'a cap set and set back before the path', style: ['2 w', '1 J', '0 J'] },
+      { case: 'a dash set and then emptied before the path', style: ['[3 2 ]0 d', '2 w []3 d'] },
+    ])('reads a stroke after lines setting $case', ({ style }) => {
+      expect(read(stroked(style))).toStrictEqual([
+        [
+          {
+            kind: 'path',
+            locked: false,
+            geometry: { subpaths: [subpathOf(first)], fillRule: 'nonzero' },
+            stroke: { paint: black, width: 2, overprint: false },
+          },
+        ],
+      ]);
+    });
+
+    it('reads a fill whatever the stroke style', () => {
+      expect(read(stroked(['1 J 1 j 4 M [3 2 ]0 d'], 'f'))).toStrictEqual([[filled([first], black)]]);
+    });
+
+    it.each(['1 J', '1 j', '10.5 M', '9.5 M', '[3 2 ]0 d'])('refuses a stroke painted under %s with native-stroke-style', style => {
+      const bytes = savedNative([stroked([style])], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: 'native-stroke-style' });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r1 10 L\r'))));
+    });
+  });
+
+  // v puts the first control point on the current point and y puts the second on the end point; lower case marks a smooth anchor.
+  it('reads v, V, y and Y as cubic curves with a control point on an anchor', () => {
+    const body = [...blackFill, '10 10 m', '20 30 40 30 v', '50 20 60 10 y', '45 5 30 0 V', '20 2 10 10 Y', 'f'];
+    const segments = [
+      { kind: 'curve', control1: [10, 10], control2: [20, 30], to: [40, 30], anchor: 'smooth' },
+      { kind: 'curve', control1: [50, 20], control2: [60, 10], to: [60, 10], anchor: 'smooth' },
+      { kind: 'curve', control1: [60, 10], control2: [45, 5], to: [30, 0], anchor: 'corner' },
+      { kind: 'curve', control1: [20, 2], control2: [10, 10], to: [10, 10], anchor: 'corner' },
+    ];
+    expect(read(body)).toStrictEqual([
+      [{ kind: 'path', locked: false, geometry: { subpaths: [{ start: [10, 10], segments }], fillRule: 'nonzero' }, fill: { paint: black, overprint: false } }],
+    ]);
+  });
+
+  it('reads F as a fill, in a compound path whose members mix f and F and include a group', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      '*u',
+      ...savedPath(first, ['f']),
+      '0 Ae',
+      'u',
+      ...savedPath(second, ['F']),
+      'U',
+      ...savedPath(third, ['F']),
+      '*U',
+      ...savedPath(fourth, ['F']),
+    ];
+    expect(read(body)).toStrictEqual([[filled([first, second, third], black), filled([fourth], black)]]);
+  });
+
+  it('reads art dictionaries, state lines and appearance lines around group and clipping-group ends', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(first, ['f']),
+      ...artDictionary,
+      ...savedPath(second, ['H', 'W', 'N']),
+      ...artDictionary,
+      'Q',
+      ...artDictionary,
+      '9 () XW',
+      '0 Ae',
+      'u',
+      ...savedPath(third, ['f']),
+      'U',
+      ...artDictionary,
+      '10 M',
+      '0 0 Xd',
+      '6 () XW',
+      '0 Xw',
+      '0 Ae',
+      'q',
+      ...savedPath(fourth, ['f']),
+      ...savedPath(first, ['h', 'W', 'n']),
+      'Q',
+      '0 0 Xd',
+      '6 () XW',
+    ];
+    expect(read(body)).toStrictEqual([
+      [
+        { kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(second)], fillRule: 'nonzero' }, items: [filled([first], black)] },
+        { kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([third], black)] },
+        { kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(first)], fillRule: 'nonzero' }, items: [filled([fourth], black)] },
+      ],
+    ]);
+  });
+
+  it('reads an empty hidden layer that ends after 1 Xw', () => {
+    expect(readNative(edited(nativeBytes, '1 Xw\r0 Xw\r', '1 Xw\r'), date).document).toStrictEqual(normalizeModel(document));
+  });
+
+  describe('rasters', () => {
+    const versioned = '%AI17_Begin_Content_if_version_gt:24 17\r72 72 Xr\r%AI17_End_Versioned_Content\r';
+
+    it('reads rasters without the versioned resolution block', () => {
+      expect(readNative(edited(edited(nativeBytes, versioned, ''), versioned, ''), date).document).toStrictEqual(normalizeModel(document));
+    });
+
+    it('reads a raster whose resolution line gives another resolution', () => {
+      expect(readNative(edited(nativeBytes, '\r72 72 Xr\r', '\r350 350 Xr\r'), date).document).toStrictEqual(normalizeModel(document));
+    });
+
+    it('reads a spot raster whose placement and size lines give kind 2', () => {
+      const kindTwo = edited(edited(nativeBytes, '] 1 1 3 Xh', '] 1 1 2 Xh'), '8 1 1 16 1 3 4 4 0 0', '8 1 1 16 1 2 4 4 0 0');
+      expect(readNative(kindTwo, date).document).toStrictEqual(normalizeModel(document));
+    });
+
+    it('reads a CMYK raster after the alpha-is-shape transparency line', () => {
+      const raster = '0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:';
+      const alphaIsShape = edited(nativeBytes, `q\r${raster}`, `q\r${raster.replace('0 1 0 0 0 Xy', '0 1 0 0 1 Xy')}`);
+      expect(readNative(alphaIsShape, date).document).toStrictEqual(normalizeModel(document));
+    });
+
+    it.each([
+      { case: 'a CMYK raster of kind 2', needle: '] 1 1 0 Xh', replacement: '] 1 1 2 Xh', at: '] 1 1 2 Xh' },
+      { case: 'a spot raster of kind 0', needle: '] 1 1 3 Xh', replacement: '] 1 1 0 Xh', at: '] 1 1 0 Xh' },
+      { case: 'a mirrored raster', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ -3 0 0 4 4 6 ] 1 1 0 Xh', at: '[ -3 0 0 4 4 6 ] 1 1 0 Xh' },
+      {
+        case: 'a raster in a process colour space',
+        needle: '/DeviceCMYK XN',
+        replacement: '1 [0 0 0 1 /DeviceCMYK (placeholder) /Process] XC',
+        at: '1 [0 0 0 1 /DeviceCMYK (placeholder) /Process] XC',
+      },
+    ])('refuses $case with UnsupportedFeatureError at its line', ({ needle, replacement, at }) => {
+      const bytes = edited(nativeBytes, needle, replacement);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(lineStart(bytes, at))));
+    });
+  });
+
+  // Every row starts with a path written without an anchor count, so the refusal is reached only by reading that path first.
+  const lead = [...blackFill, ...savedPath(fourth, ['f'])];
+  const refusalRows = [
+    { name: 'a text object', body: ['/AI11Text :', '0 /FreeUndo ,', ';'], at: '/AI11Text :' },
+    { name: 'an open stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['S'])], at: 'S\rLB' },
+    { name: 'an open filled and stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['B'])], at: 'B\rLB' },
+    { name: 'an unpainted closed path', body: savedPath(first, ['n']), at: 'n\rLB' },
+    { name: 'an unpainted open path', body: savedPath(first, ['N']), at: 'N\rLB' },
+    { name: 'an unpainted path ended with H', body: savedPath(first, ['H']), at: 'H\rLB' },
+    { name: 'a guide', body: savedPath(first, ['(placeholder) *']), at: '(placeholder) *' },
+    { name: 'a gray fill', body: ['0.5 g', ...savedPath(first, ['f'])], at: '0.5 g' },
+    { name: 'a gray stroke', body: ['0.5 G'], at: '0.5 G' },
+    { name: 'a named process fill', body: ['0 0 0 1 (placeholder) 0 0 Xk'], at: '0 0 0 1 (placeholder) 0 0 Xk' },
+    { name: 'a custom paint', body: ['0 0 0 1 0 0 0 (placeholder) 0 1 XX'], at: '0 0 0 1 0 0 0 (placeholder) 0 1 XX' },
+    { name: 'a hidden object', body: ['1 Xw', ...savedPath(first, ['f'])], at: '1 Xw' },
+    { name: 'a named appearance after a path', body: [...savedPath(first, ['f']), ...artDictionary, '6 (placeholder) XW'], at: '6 (placeholder) XW' },
+    {
+      name: 'a named appearance after a group',
+      body: ['0 Ae', 'u', ...savedPath(first, ['f']), 'U', '0 0 Xd', '6 (placeholder) XW'],
+      at: '6 (placeholder) XW',
+    },
+    { name: 'a group opened with 1 Ae', body: ['1 Ae', 'u', ...savedPath(first, ['f']), 'U'], at: '1 Ae' },
+    {
+      name: 'a clipping path inside a group',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', 'Q', '9 () XW'],
+      at: 'h\rW\rn\rU',
+    },
+    {
+      name: 'a clipping path that also fills',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 'f']), 'Q', '9 () XW'],
+      at: 'f\rQ',
+    },
+    {
+      name: 'a clipping group with opacity',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 'n']), 'Q', '0 0.3 0 2 0 Xy', '0 0 Xd', '6 () XW'],
+      at: '0 0.3 0 2 0 Xy',
+    },
+    {
+      name: 'a clipping group with a group opacity line',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 'n']), 'Q', '0 0.3 0 0 0 Xy', '0 0 Xd', '6 () XW'],
+      at: '0 0.3 0 0 0 Xy',
+    },
+    {
+      name: 'compound path members under different fill rules',
+      body: ['0 Ae', '*u', '1 XR', ...savedPath(first, ['f']), '0 XR', ...savedPath(second, ['f']), '*U'],
+      at: 'f\r*U',
+    },
+    {
+      name: 'compound path members under different locks',
+      body: ['0 Ae', '*u', ...savedPath(first, ['f']), '1 A', ...savedPath(second, ['f']), '*U'],
+      at: 'f\r*U',
+    },
+    {
+      name: 'compound path members painted differently',
+      body: ['0 Ae', '*u', ...savedPath(first, ['f']), '0 1 0 0 k', ...savedPath(second, ['f']), '*U'],
+      at: 'f\r*U',
+    },
+    { name: 'a stroke with no stroke paint', body: savedPath(first, ['s']), at: 's\rLB' },
+    { name: 'a commented-out point', body: ['%_0 0 m'], at: '%_0 0 m' },
+    { name: 'a commented-out stroke width', body: ['%_1 w'], at: '%_1 w' },
+    { name: 'a commented-out paint', body: ['%_0 0 0 1 k'], at: '%_0 0 0 1 k' },
+    { name: 'a curve line with a second curve on it', body: ['0 0 m', '1 2 3 4 v 5 6 7 8 v', 'f'], at: '1 2 3 4 v 5 6 7 8 v' },
+    { name: 'a curve line with an empty operand', body: ['0 0 m', '1  2 3 4 v', 'f'], at: '1  2 3 4 v' },
+    { name: 'a point line with a third operand', body: ['0 0 m', '1 2 3 L', 'f'], at: '1 2 3 L' },
+    { name: 'a paint line inside an art dictionary', body: ['%_/ArtDictionary :', '1 0 0 0 k', ...savedPath(first, ['f']), '%_;', '%_'], at: '1 0 0 0 k' },
+  ] as const;
+
+  it.each(refusalRows)('refuses $name with UnsupportedFeatureError at its line', ({ body, at }) => {
+    const bytes = savedNative([[...lead, ...body]], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
   });
 });

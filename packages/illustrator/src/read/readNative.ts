@@ -2,7 +2,6 @@ import type {
   Artboard,
   Fill,
   FillRule,
-  Group,
   IllustratorDocument,
   Item,
   Layer,
@@ -119,39 +118,73 @@ const modelPoint = (cursor: Cursor, values: ReadonlyArray<number>, offset: numbe
   return [cursor.modelX(x, offset), cursor.modelY(y, offset)];
 };
 
+const SEGMENT_OPERANDS = new Map([
+  ['L', 2],
+  ['l', 2],
+  ['C', 6],
+  ['c', 6],
+  ['V', 4],
+  ['v', 4],
+  ['Y', 4],
+  ['y', 4],
+]);
+
+// Illustrator writes a curve whose first control point lies on the current point with v (V at a corner anchor) and one whose second control point lies on its end with y (Y), as the PDF operators v and y do; ISO 32000-1:2008, 8.5.2.1, Table 59.
 const parseSubpath = (cursor: Cursor): Subpath => {
   const first = cursor.takeRecord();
   const firstTokens = first.text.split(' ');
-  if (firstTokens.at(-1) !== 'm') {
+  if (firstTokens.length !== 3 || firstTokens.at(-1) !== 'm') {
     throw unsupported(`native path must start with m, got ${first.text}`, first.offset);
   }
   const start = modelPoint(cursor, numbers(firstTokens.slice(0, 2), first.offset), first.offset);
   const segments: Array<Segment> = [];
+  let current = start;
   while (!cursor.done()) {
     const line = peekLine(cursor);
-    if (line === undefined) {
+    // A line commented out with %_ is never a segment.
+    if (line === undefined || line.startsWith('%')) {
       break;
     }
     const offset = cursor.at();
     const tokens = line.split(' ');
-    const operator = tokens.at(-1);
+    const operator = tokens.at(-1) ?? '';
+    const operands = SEGMENT_OPERANDS.get(operator);
+    if (operands === undefined) {
+      break;
+    }
+    // A segment line holds its operands and its operator and nothing else, so a second operator on the line is never dropped.
+    if (tokens.length !== operands + 1) {
+      throw unsupported(`unsupported native path segment ${line}`, offset);
+    }
+    const smooth = operator === operator.toLowerCase();
+    let segment: Segment;
     if (operator === 'L' || operator === 'l') {
-      cursor.takeLine();
-      const coordinates = numbers(tokens.slice(0, 2), offset);
-      segments.push({ kind: 'line', to: modelPoint(cursor, coordinates, offset), anchor: operator === 'l' ? 'smooth' : 'corner' });
+      segment = { kind: 'line', to: modelPoint(cursor, numbers(tokens.slice(0, 2), offset), offset), anchor: smooth ? 'smooth' : 'corner' };
     } else if (operator === 'C' || operator === 'c') {
-      cursor.takeLine();
       const coordinates = numbers(tokens.slice(0, 6), offset);
-      segments.push({
+      segment = {
         kind: 'curve',
         control1: modelPoint(cursor, coordinates.slice(0, 2), offset),
         control2: modelPoint(cursor, coordinates.slice(2, 4), offset),
         to: modelPoint(cursor, coordinates.slice(4, 6), offset),
-        anchor: operator === 'c' ? 'smooth' : 'corner',
-      });
+        anchor: smooth ? 'smooth' : 'corner',
+      };
     } else {
-      break;
+      const coordinates = numbers(tokens.slice(0, 4), offset);
+      const control = modelPoint(cursor, coordinates.slice(0, 2), offset);
+      const to = modelPoint(cursor, coordinates.slice(2, 4), offset);
+      const firstOnCurrent = operator === 'V' || operator === 'v';
+      segment = {
+        kind: 'curve',
+        control1: firstOnCurrent ? current : control,
+        control2: firstOnCurrent ? control : to,
+        to,
+        anchor: smooth ? 'smooth' : 'corner',
+      };
     }
+    cursor.takeLine();
+    segments.push(segment);
+    current = segment.to;
   }
   return { start, segments };
 };
@@ -172,21 +205,130 @@ const parsePaint = ({ text, offset }: LineRecord): Paint => {
   return { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) };
 };
 
-interface PaintState {
-  lockState: { value: boolean };
-  // Shared across nesting like lockState, because the writer tracks the XR state across a whole layer.
-  fillRuleState: { value: FillRule };
-  fillPaint: Paint | undefined;
-  strokePaint: Paint | undefined;
-  overprintFill: boolean;
-  overprintStroke: boolean;
-  strokeWidth: number;
+/** A paint or transparency line as read, with an identity that every line of an equal value shares, so that state compares without comparing colorant names. */
+interface Tagged<T> {
+  readonly value: T;
+  readonly id: number;
 }
 
-const isFillPaint = (line: string): boolean => line.endsWith(' k') || line.endsWith(' x');
-const isStrokePaint = (line: string): boolean => line.endsWith(' K') || line.endsWith(' X');
+/** The last `Xy` transparency line read: the neutral `0 1 0 0 0 Xy`, the alpha-is-shape `0 1 0 0 1 Xy`, or any other. */
+type Transparency = { readonly kind: 'neutral' } | { readonly kind: 'alpha-is-shape' | 'other'; readonly line: string; readonly offset: number };
 
-// A line that selects the fill rule reports it; any other line reports undefined.
+/** The paint, stroke and transparency state a painting operator uses. Each value is unset at the start of a layer, and an operator that uses an unset value is refused. */
+interface GraphicState {
+  fill: Tagged<Paint> | undefined;
+  stroke: Tagged<Paint> | undefined;
+  overprintFill: boolean | undefined;
+  overprintStroke: boolean | undefined;
+  strokeWidth: number | undefined;
+  cap: number | undefined;
+  join: number | undefined;
+  miterLimit: number | undefined;
+  dashed: boolean | undefined;
+  transparency: Tagged<Transparency> | undefined;
+}
+
+type GraphicKey = keyof GraphicState;
+
+const GRAPHIC_KEYS = [
+  'fill',
+  'stroke',
+  'overprintFill',
+  'overprintStroke',
+  'strokeWidth',
+  'cap',
+  'join',
+  'miterLimit',
+  'dashed',
+  'transparency',
+] as const satisfies Array<GraphicKey>;
+
+/**
+ * The state one layer's native lines set. A state line sets its value until another changes it, across groups (`u` … `U`), compound paths (`*u` … `*U`) and clipping groups (`q` … `Q`) alike: as observed in files saved by Illustrator 28 to 31, the paints in effect inside and after a group are the ones the last paint line set, and the fill rule after `Q` is the one last set inside the clipping group. Whether `Q` restores the paint, stroke and transparency state saved at `q`, as PostScript's grestore would, those files cannot show, since they set every such value again before using it after `Q`; a value that `Q` would restore to something else is therefore ambiguous until a state line sets it again, and a painting operator that uses it is refused. Those files also set every value in each layer before using it, so a value set only in an earlier layer is unset.
+ */
+interface LayerState {
+  readonly graphic: GraphicState;
+  lock: boolean;
+  fillRule: FillRule | undefined;
+  /** The graphic state at each open `q` and the values ambiguous there, innermost last. */
+  readonly saved: Array<{ readonly graphic: GraphicState; readonly ambiguous: ReadonlySet<GraphicKey> }>;
+  readonly ambiguous: Set<GraphicKey>;
+  /** The identity given to each paint and transparency line text. */
+  readonly identities: Map<string, number>;
+}
+
+const initialLayerState = (lock: boolean): LayerState => ({
+  graphic: {
+    fill: undefined,
+    stroke: undefined,
+    overprintFill: undefined,
+    overprintStroke: undefined,
+    strokeWidth: undefined,
+    cap: undefined,
+    join: undefined,
+    miterLimit: undefined,
+    dashed: undefined,
+    transparency: undefined,
+  },
+  lock,
+  fillRule: undefined,
+  saved: [],
+  ambiguous: new Set(),
+  identities: new Map(),
+});
+
+const tagged = <T>(state: LayerState, text: string, value: T): Tagged<T> => {
+  const known = state.identities.get(text);
+  const id = known ?? state.identities.size;
+  if (known === undefined) {
+    state.identities.set(text, id);
+  }
+  return { value, id };
+};
+
+const setGraphic = <K extends GraphicKey>(state: LayerState, key: K, value: GraphicState[K]): void => {
+  state.graphic[key] = value;
+  state.ambiguous.delete(key);
+};
+
+// A value that compares in constant time: the identity of a paint or transparency line, or the value itself.
+const identityOf = (graphic: GraphicState, key: GraphicKey): number | boolean | undefined => {
+  const value = graphic[key];
+  return typeof value === 'object' ? value.id : value;
+};
+
+const closeClipState = (state: LayerState): void => {
+  const saved = state.saved.pop();
+  if (saved === undefined) {
+    return;
+  }
+  // A value ambiguous at q stays ambiguous, since Q may restore it.
+  for (const key of GRAPHIC_KEYS) {
+    if (saved.ambiguous.has(key) || identityOf(saved.graphic, key) !== identityOf(state.graphic, key)) {
+      state.ambiguous.add(key);
+    }
+  }
+};
+
+// The value a painting operator uses, refused when it is unset or ambiguous.
+const used = <K extends GraphicKey>(state: LayerState, key: K, offset: number): NonNullable<GraphicState[K]> => {
+  const value = state.graphic[key];
+  if (state.ambiguous.has(key)) {
+    throw unsupported(`native ${key} state was last set inside a clipping group that has ended`, offset);
+  }
+  if (value === undefined) {
+    throw unsupported(`native ${key} state is not set in its layer`, offset);
+  }
+  return value;
+};
+
+const usedFillRule = (state: LayerState, offset: number): FillRule => {
+  if (state.fillRule === undefined) {
+    throw unsupported('native fill rule is not set in its layer', offset);
+  }
+  return state.fillRule;
+};
+
 const fillRuleOf = (line: string): FillRule | undefined => {
   if (line === '0 XR') {
     return 'nonzero';
@@ -197,132 +339,332 @@ const fillRuleOf = (line: string): FillRule | undefined => {
   return undefined;
 };
 
-const readPathState = (cursor: Cursor, state: PaintState): void => {
-  while (!cursor.done()) {
-    const line = peekLine(cursor);
-    if (line === undefined) {
-      break;
+// A stroke style line sets any of the line cap (J), line join (j), line width (w), miter limit (M) and dash pattern (d), in that order, as observed in files saved by Illustrator 28 to 31; the PostScript operators of the same names.
+const STYLE_ENTRY = /(\S+) ([JjwM])(?: |$)|\[([^\]]*)\](\S+) d(?: |$)/uy;
+
+const styleKey = (operator: string): 'cap' | 'join' | 'strokeWidth' | 'miterLimit' => {
+  if (operator === 'J') {
+    return 'cap';
+  }
+  if (operator === 'j') {
+    return 'join';
+  }
+  return operator === 'w' ? 'strokeWidth' : 'miterLimit';
+};
+
+const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolean => {
+  const entries: Array<() => void> = [];
+  STYLE_ENTRY.lastIndex = 0;
+  while (STYLE_ENTRY.lastIndex < text.length) {
+    const match = STYLE_ENTRY.exec(text);
+    if (match === null) {
+      return false;
     }
-    const offset = cursor.at();
-    const width = /^0 J 0 j (\S+) w 10 M \[\]0 d$/u.exec(line);
-    const shortWidth = /^(\S+) w$/u.exec(line);
-    const rule = fillRuleOf(line);
-    if (/^[01] O$/u.test(line)) {
-      state.overprintFill = cursor.takeLine() === '1 O';
-    } else if (/^[01] R$/u.test(line)) {
-      state.overprintStroke = cursor.takeLine() === '1 R';
-    } else if (isFillPaint(line)) {
-      state.fillPaint = parsePaint(cursor.takeRecord());
-    } else if (isStrokePaint(line)) {
-      state.strokePaint = parsePaint(cursor.takeRecord());
-    } else if (rule !== undefined) {
-      state.fillRuleState.value = rule;
-      cursor.takeLine();
-    } else if (line === '0 1 0 0 0 Xy' || /^[01] D$/u.test(line)) {
-      cursor.takeLine();
-    } else if (line.endsWith(' Xy')) {
-      // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
-      throw new UnsupportedFeatureError(`unsupported path transparency ${line} at native byte ${String(offset)}`, 'native-path-transparency');
-    } else if (width === null) {
-      if (shortWidth === null) {
-        break;
-      }
-      state.strokeWidth = real(shortWidth[1], offset);
-      cursor.takeLine();
+    const [, value, operator, dash, phase] = match;
+    if (operator === undefined) {
+      real(phase, offset);
+      // ISO 32000-1:2008, 8.4.3.6: an empty dash array paints a solid line, whatever the phase.
+      const dashed = (dash ?? '').trim() !== '';
+      entries.push(() => {
+        setGraphic(state, 'dashed', dashed);
+      });
     } else {
-      state.strokeWidth = real(width[1], offset);
-      cursor.takeLine();
+      const number = real(value, offset);
+      const key = styleKey(operator);
+      entries.push(() => {
+        setGraphic(state, key, number);
+      });
     }
   }
+  for (const apply of entries) {
+    apply();
+  }
+  return entries.length > 0;
 };
 
-interface PathObject {
-  readonly subpath: Subpath;
-  readonly operator: LineRecord;
-}
+const TRANSPARENCY_LINE = /^0 (\S+) (\S+) (\S+) (\S+) Xy$/u;
 
-const parsePathObject = (cursor: Cursor, state: PaintState): PathObject => {
-  const count = cursor.takeRecord();
-  if (!/^\d+ As$/u.test(count.text)) {
-    throw unsupported('path anchor count is missing', count.offset);
+const transparencyOf = ({ text, offset }: LineRecord): Transparency => {
+  if (text === '0 1 0 0 0 Xy') {
+    return { kind: 'neutral' };
   }
-  readPathState(cursor, state);
-  const subpath = parseSubpath(cursor);
-  return { subpath, operator: cursor.takeRecord() };
-};
-
-const paintedPath = (geometry: PathGeometry, { text: operator, offset }: LineRecord, state: PaintState): PathItem => {
-  if (operator !== 'f' && operator !== 's' && operator !== 'b') {
-    throw unsupported(`unsupported native path operator ${operator}`, offset);
-  }
-  const fill: Fill | undefined =
-    (operator === 'f' || operator === 'b') && state.fillPaint !== undefined ? { paint: state.fillPaint, overprint: state.overprintFill } : undefined;
-  const stroke: Stroke | undefined =
-    (operator === 's' || operator === 'b') && state.strokePaint !== undefined
-      ? { paint: state.strokePaint, width: state.strokeWidth, overprint: state.overprintStroke }
-      : undefined;
-  const locked = state.lockState.value;
-  if (fill !== undefined && stroke !== undefined) {
-    return { kind: 'path', locked, geometry, fill, stroke };
-  }
-  if (fill !== undefined) {
-    return { kind: 'path', locked, geometry, fill };
-  }
-  if (stroke !== undefined) {
-    return { kind: 'path', locked, geometry, stroke };
-  }
-  throw unsupported('native path has no paint', offset);
-};
-
-const parsePath = (cursor: Cursor, state: PaintState): PathItem => {
-  const object = parsePathObject(cursor, state);
-  return paintedPath({ subpaths: [object.subpath], fillRule: state.fillRuleState.value }, object.operator, state);
-};
-
-// Follows 0 Ae and *u; every member of the compound path ends with the same paint operator.
-const parseCompoundPath = (cursor: Cursor, state: PaintState): PathItem => {
-  const objects: Array<PathObject> = [];
-  while (peekLine(cursor) !== '*U') {
-    objects.push(parsePathObject(cursor, state));
-  }
-  const closing = cursor.at();
-  expectLine(cursor, '*U');
-  const [first] = objects;
-  if (first === undefined) {
-    throw unsupported('compound path has no members', closing);
-  }
-  const mismatch = objects.find(object => object.operator.text !== first.operator.text);
-  if (mismatch !== undefined) {
-    throw unsupported('compound path members end with different operators', mismatch.operator.offset);
-  }
-  return paintedPath({ subpaths: objects.map(object => object.subpath), fillRule: state.fillRuleState.value }, first.operator, state);
+  return { kind: text === '0 1 0 0 1 Xy' ? 'alpha-is-shape' : 'other', line: text, offset };
 };
 
 const skipArtDictionary = (cursor: Cursor): void => {
   expectLine(cursor, '%_/ArtDictionary :');
   while (!cursor.done() && peekLine(cursor) !== '%_;') {
-    cursor.takeLine();
+    // Every line of an art dictionary is a comment, so a line that is not one would be artwork.
+    const { text, offset } = cursor.takeRecord();
+    if (!text.startsWith('%')) {
+      throw unsupported(`native art dictionary holds the line ${text}`, offset);
+    }
   }
   expectLine(cursor, '%_;');
   expectLine(cursor, '%_');
 };
 
-const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
-  let spotPaint: Paint | undefined;
-  if (peekLine(cursor) === '0 O') {
-    cursor.takeLine();
-    spotPaint = parsePaint(cursor.takeRecord());
-    state.fillPaint = spotPaint;
+const isNamedAppearance = (line: string): boolean => /^\d+ \(.+\) XW$/u.test(line);
+
+// Reads one line that sets state and reports whether it did; any other line is left unread.
+const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
+  const line = peekLine(cursor);
+  if (line === undefined) {
+    return false;
   }
-  if (peekLine(cursor) === '0 1 0 0 0 Xy') {
+  const offset = cursor.at();
+  if (line === '%_/ArtDictionary :') {
+    skipArtDictionary(cursor);
+    return true;
+  }
+  // A line commented out with %_, such as a copy of art an appearance replaces, sets no state.
+  if (line.startsWith('%')) {
+    return false;
+  }
+  if (line === '0 A' || line === '1 A') {
+    state.lock = cursor.takeLine() === '1 A';
+    return true;
+  }
+  // Ap and D change neither the model nor the painted page: D is the direction flag of a compound path member, which keeps the direction its points give it.
+  if (/^[01] (?:Ap|D)$/u.test(line) || line === '0 Xw') {
+    cursor.takeLine();
+    return true;
+  }
+  if (line === '1 Xw') {
+    throw unsupported('hidden native objects are unsupported', offset);
+  }
+  if (/^[01] [OR]$/u.test(line)) {
+    setGraphic(state, line.endsWith('O') ? 'overprintFill' : 'overprintStroke', cursor.takeLine().startsWith('1'));
+    return true;
+  }
+  const rule = fillRuleOf(line);
+  if (rule !== undefined) {
+    cursor.takeLine();
+    state.fillRule = rule;
+    return true;
+  }
+  if (/ [kxKX]$/u.test(line)) {
+    const paint = parsePaint(cursor.takeRecord());
+    setGraphic(state, / [kx]$/u.test(line) ? 'fill' : 'stroke', tagged(state, JSON.stringify(paint), paint));
+    return true;
+  }
+  if (/ (?:[gG]|Xk|XK|Xx|XX|Xa|XA)$/u.test(line)) {
+    throw unsupported(`unsupported native paint ${line}`, offset);
+  }
+  if (TRANSPARENCY_LINE.test(line)) {
+    const transparency = transparencyOf(cursor.takeRecord());
+    setGraphic(state, 'transparency', tagged(state, transparency.kind === 'neutral' ? 'neutral' : line.split(' ').map(Number).join(' '), transparency));
+    return true;
+  }
+  const record = cursor.peek();
+  if (record?.kind === 'line' && applyStyleLine(record, state)) {
+    cursor.takeLine();
+    return true;
+  }
+  return false;
+};
+
+/** How a path object ends: painted, or as a clipping path (`h W n`, or `H W N` for one left open, which clips the same area). */
+type PathEnding = 'fill' | 'stroke' | 'fill-stroke' | 'clip';
+
+interface PathObject {
+  readonly subpath: Subpath;
+  readonly ending: PathEnding;
+  readonly operator: LineRecord;
+}
+
+const PAINT_ENDINGS = new Map<string, PathEnding>([
+  ['f', 'fill'],
+  ['F', 'fill'],
+  ['s', 'stroke'],
+  ['b', 'fill-stroke'],
+]);
+
+interface PathEndingRead {
+  readonly ending: PathEnding;
+  readonly operator: LineRecord;
+}
+
+// F fills without closing the subpath, which encloses the same area as f, since filling closes every subpath; ISO 32000-1:2008, 8.5.3.1.
+const parsePathEnding = (cursor: Cursor): PathEndingRead => {
+  const operator = cursor.takeRecord();
+  const { text, offset } = operator;
+  const painted = PAINT_ENDINGS.get(text);
+  if (painted !== undefined) {
+    return { ending: painted, operator };
+  }
+  if ((text === 'h' || text === 'H') && peekLine(cursor) === 'W') {
+    cursor.takeLine();
+    expectLine(cursor, text === 'h' ? 'n' : 'N');
+    return { ending: 'clip', operator };
+  }
+  if (text === 'S' || text === 'B') {
+    throw unsupported(`open stroked native path ${text} is unsupported`, offset);
+  }
+  if (text === 'n' || text === 'N' || text === 'H') {
+    throw unsupported(`unpainted native path ${text} is unsupported`, offset);
+  }
+  if (/^\(.*\) \*$/u.test(text)) {
+    throw unsupported('native guide paths are unsupported', offset);
+  }
+  throw unsupported(`unsupported native path operator ${text}`, offset);
+};
+
+// A path object starts with its anchor count or, without one, with its first point; a line commented out with %_ starts none.
+const isPathStart = (line: string): boolean => /^\d+ As$/u.test(line) || /^[^%\s]\S* \S+ m$/u.test(line);
+
+const parsePathObject = (cursor: Cursor, state: LayerState): PathObject => {
+  if (/^\d+ As$/u.test(peekLine(cursor) ?? '')) {
     cursor.takeLine();
   }
-  if (peekLine(cursor) === '0 J 0 j 1 w 10 M []0 d') {
-    cursor.takeLine();
+  while (consumeStateLine(cursor, state)) {
+    // State lines between the anchor count and the first point set state like any other.
   }
-  if (peekLine(cursor) === '0 XR') {
-    cursor.takeLine();
-    state.fillRuleState.value = 'nonzero';
+  const subpath = parseSubpath(cursor);
+  return { subpath, ...parsePathEnding(cursor) };
+};
+
+interface Painting {
+  readonly fill?: Fill;
+  readonly stroke?: Stroke;
+}
+
+const fillOf = (state: LayerState, offset: number): Fill => ({ paint: used(state, 'fill', offset).value, overprint: used(state, 'overprintFill', offset) });
+
+const strokeOf = (state: LayerState, offset: number): Stroke => {
+  const paint = used(state, 'stroke', offset).value;
+  // The model strokes with butt caps, miter joins, a miter limit of 10 and a solid line.
+  if (used(state, 'cap', offset) !== 0 || used(state, 'join', offset) !== 0 || used(state, 'miterLimit', offset) !== 10 || used(state, 'dashed', offset)) {
+    throw new UnsupportedFeatureError(`unsupported native stroke style at native byte ${String(offset)}`, 'native-stroke-style');
+  }
+  return { paint, width: used(state, 'strokeWidth', offset), overprint: used(state, 'overprintStroke', offset) };
+};
+
+/** What a path object's operator draws with: its painting, or none for a clipping path, its fill rule and its lock. */
+interface Drawing {
+  readonly painting: Painting | undefined;
+  readonly fillRule: FillRule;
+  readonly locked: boolean;
+  /** Equal for two operators that draw alike, built from line identities so that it never holds a colorant name. */
+  readonly signature: string;
+}
+
+const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerState): Drawing => {
+  const { lock } = state;
+  if (ending === 'clip') {
+    const fillRule = usedFillRule(state, offset);
+    return { painting: undefined, fillRule, locked: lock, signature: `clip ${fillRule} ${String(lock)}` };
+  }
+  const transparency = used(state, 'transparency', offset).value;
+  if (transparency.kind !== 'neutral') {
+    // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
+    throw new UnsupportedFeatureError(
+      `unsupported path transparency ${transparency.line} at native byte ${String(transparency.offset)}`,
+      'native-path-transparency',
+    );
+  }
+  const fill = ending === 'stroke' ? undefined : fillOf(state, offset);
+  const stroke = ending === 'fill' ? undefined : strokeOf(state, offset);
+  // The stroke is the same under either fill rule, so a stroked path that fills nothing needs none set.
+  const fillRule = fill === undefined ? (state.fillRule ?? 'nonzero') : usedFillRule(state, offset);
+  const { graphic } = state;
+  const signature = JSON.stringify([
+    ending,
+    fillRule,
+    lock,
+    fill === undefined ? null : [identityOf(graphic, 'fill'), graphic.overprintFill],
+    stroke === undefined ? null : [identityOf(graphic, 'stroke'), graphic.strokeWidth, graphic.overprintStroke],
+  ]);
+  let painting: Painting;
+  if (stroke === undefined) {
+    painting = fill === undefined ? {} : { fill };
+  } else {
+    painting = fill === undefined ? { stroke } : { fill, stroke };
+  }
+  return { painting, fillRule, locked: lock, signature };
+};
+
+const pathItem = (geometry: PathGeometry, painting: Painting, locked: boolean): PathItem => ({ kind: 'path', locked, geometry, ...painting });
+
+// Depth counts the groups and clipping groups around a run of items, as validateDocument counts them, so the reader accepts every nesting the writer can produce and stops hostile nesting before the call stack runs out.
+const checkDepth = (cursor: Cursor, depth: number): void => {
+  if (depth > GROUP_NESTING_LIMIT) {
+    throw new ResourceLimitError(
+      'native-group-depth',
+      `native group nesting exceeds ${String(GROUP_NESTING_LIMIT)} levels at native byte ${String(cursor.at())}`,
+    );
+  }
+};
+
+interface CompoundMember {
+  readonly object: PathObject;
+  readonly drawing: Drawing;
+}
+
+// Reads compound path members through the line that closes them, flattening a group member (0 Ae u … U) into its paths, as observed in files saved by Illustrator 28 to 31.
+const readCompoundMembers = (cursor: Cursor, state: LayerState, closing: '*U' | 'U', depth: number, members: Array<CompoundMember>): void => {
+  checkDepth(cursor, depth);
+  for (;;) {
+    const line = peekLine(cursor);
+    const offset = cursor.at();
+    if (line === closing) {
+      cursor.takeLine();
+      return;
+    }
+    if (line === undefined || cursor.done()) {
+      throw unsupported('compound path is unterminated', offset);
+    }
+    if (consumeStateLine(cursor, state)) {
+      continue;
+    }
+    const opener = cursor.peekOffset(1);
+    if (line === '0 Ae' && opener?.kind === 'line' && opener.text === 'u') {
+      cursor.takeLine();
+      cursor.takeLine();
+      readCompoundMembers(cursor, state, 'U', depth + 1, members);
+      while (peekLine(cursor) === '%_/ArtDictionary :') {
+        skipArtDictionary(cursor);
+      }
+      if (peekLine(cursor) === '9 () XW') {
+        cursor.takeLine();
+      }
+    } else if (isPathStart(line)) {
+      const object = parsePathObject(cursor, state);
+      members.push({ object, drawing: drawingOf(object, state) });
+    } else {
+      throw unsupported(`unsupported compound path member ${line}`, offset);
+    }
+  }
+};
+
+// Follows 0 Ae and *u. Every member is drawn alike: painted with the same paints, fill rule and lock, or as a clipping path under the same fill rule.
+interface CompoundPath {
+  readonly geometry: PathGeometry;
+  readonly drawing: Drawing;
+}
+
+const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): CompoundPath => {
+  const members: Array<CompoundMember> = [];
+  const opening = cursor.at();
+  readCompoundMembers(cursor, state, '*U', depth, members);
+  const [first] = members;
+  if (first === undefined) {
+    throw unsupported('compound path has no members', opening);
+  }
+  const mismatch = members.find(member => member.drawing.signature !== first.drawing.signature);
+  if (mismatch !== undefined) {
+    throw unsupported('compound path members are drawn differently', mismatch.object.operator.offset);
+  }
+  return { geometry: { subpaths: members.map(member => member.object.subpath), fillRule: first.drawing.fillRule }, drawing: first.drawing };
+};
+
+// The raster colour declaration of a spot raster: one component in a Separation space with a CMYK alternate.
+const SEPARATION_DECLARATION = /^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK (\(.*\)) \/Separation\] XC$/u;
+
+const parseRaster = (cursor: Cursor, state: LayerState): RasterItem => {
+  const transparency = used(state, 'transparency', cursor.at()).value;
+  if (transparency.kind === 'other') {
+    throw unsupported(`unsupported raster transparency ${transparency.line}`, transparency.offset);
   }
   expectLine(cursor, '%AI5_File:');
   expectLine(cursor, '%AI5_BeginRaster');
@@ -330,22 +672,42 @@ const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
   if (!/^\(.*\) [01] XG$/u.test(source.text)) {
     throw unsupported('unsupported raster source', source.offset);
   }
-  const colorDeclaration = cursor.takeLine();
-  const matrixLine = cursor.takeRecord();
-  const matrix = /^\[ (\S+) 0 0 (\S+) (\S+) (\S+) \] (\d+) (\d+) [03] Xh$/u.exec(matrixLine.text);
-  if (matrix === null) {
-    throw unsupported('unsupported native raster matrix', matrixLine.offset);
+  const declaration = cursor.takeRecord();
+  const separation = SEPARATION_DECLARATION.exec(declaration.text);
+  let spot: SpotColor | undefined;
+  if (separation !== null) {
+    spot = {
+      name: parseNativeLiteral(separation[5] ?? '', declaration.offset),
+      alternate: [
+        real(separation[1], declaration.offset),
+        real(separation[2], declaration.offset),
+        real(separation[3], declaration.offset),
+        real(separation[4], declaration.offset),
+      ],
+    };
+  } else if (declaration.text !== '/DeviceCMYK XN') {
+    throw unsupported(`unsupported raster colour ${declaration.text}`, declaration.offset);
   }
+  const matrixLine = cursor.takeRecord();
+  const matrix = /^\[ (\S+) 0 0 (\S+) (\S+) (\S+) \] (\d+) (\d+) ([023]) Xh$/u.exec(matrixLine.text);
   const at = matrixLine.offset;
+  // The kind field is 0 on CMYK rasters and 2 or 3 on spot rasters, as observed in files saved by Illustrator 28 to 31 and in this package's output.
+  if (matrix === null || (spot === undefined) !== (matrix[7] === '0')) {
+    throw unsupported('unsupported native raster matrix', at);
+  }
   const width = real(matrix[5], at);
   const height = real(matrix[6], at);
   const scaleX = real(matrix[1], at);
   const scaleY = real(matrix[2], at);
+  // The model places a raster upright in its bounds, so a mirrored raster cannot be held.
+  if (scaleX <= 0 || scaleY <= 0) {
+    throw unsupported('mirrored native rasters are unsupported', at);
+  }
   const x = cursor.modelX(real(matrix[3], at), at);
   // The matrix places the raster's top edge; the model keeps its bottom edge.
   const y = cursor.modelY(real(matrix[4], at), at) - scaleY * height;
   // The size line repeats the pixel size, then gives 8 bits per component and the component count, 4 for CMYK and 1 for a spot plate.
-  const components = colorDeclaration === '/DeviceCMYK XN' ? 4 : 1;
+  const components = spot === undefined ? 4 : 1;
   const sizeLine = cursor.takeRecord();
   const size = /^\[ [^\]]* \] 0 0 (\d+) (\d+) (\d+) (\d+) 8 (\d+) [01] /u.exec(sizeLine.text);
   if (size === null || size[1] !== matrix[5] || size[2] !== matrix[6] || size[3] !== matrix[5] || size[4] !== matrix[6] || size[5] !== String(components)) {
@@ -358,12 +720,21 @@ const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
   const data = cursor.takeData();
   expectLine(cursor, '%%EndData');
   expectLine(cursor, 'XH');
-  expectLine(cursor, '%AI17_Begin_Content_if_version_gt:24 17');
-  expectLine(cursor, '72 72 Xr');
-  expectLine(cursor, '%AI17_End_Versioned_Content');
+  // The resolution line only records the raster's resolution in pixels per inch; the matrix alone places the pixels.
+  if (peekLine(cursor) === '%AI17_Begin_Content_if_version_gt:24 17') {
+    cursor.takeLine();
+    const resolution = cursor.takeRecord();
+    const values = /^(\S+) (\S+) Xr$/u.exec(resolution.text);
+    if (values === null || real(values[1], resolution.offset) <= 0 || real(values[2], resolution.offset) <= 0) {
+      throw unsupported('unsupported raster resolution', resolution.offset);
+    }
+    expectLine(cursor, '%AI17_End_Versioned_Content');
+  }
   expectLine(cursor, '%AI5_EndRaster');
   const ending = cursor.takeRecord();
-  skipArtDictionary(cursor);
+  if (ending.text !== (spot === undefined ? 'N' : 'F')) {
+    throw unsupported(`unsupported native raster ending ${ending.text}`, ending.offset);
+  }
   const bounds = { x, y, width: scaleX * width, height: scaleY * height };
   // Each pixel has one byte for each component, so an opaque plane made for a raster saved without one is never longer than the colour plane read.
   if (data.color.length !== width * height * components) {
@@ -371,148 +742,130 @@ const parseRaster = (cursor: Cursor, state: PaintState): RasterItem => {
   }
   // A raster saved without an alpha plane is opaque.
   const alpha = data.alpha ?? new Uint8Array(width * height).fill(255);
-  if (colorDeclaration === '/DeviceCMYK XN' && ending.text === 'N') {
-    return { kind: 'raster', locked: state.lockState.value, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
+  const locked = state.lock;
+  if (spot === undefined) {
+    return { kind: 'raster', locked, width, height, bounds, color: { space: 'cmyk', samples: data.color }, alpha };
   }
-  if (spotPaint?.kind !== 'spot' || ending.text !== 'F') {
+  // A spot raster is read when the fill in effect, which this package writes before it, is the same colorant at full tint without overprint; reading one from its declaration alone is outside this reader.
+  const fill = used(state, 'fill', ending.offset).value;
+  if (
+    fill.kind !== 'spot' ||
+    (fill.tint ?? 1) !== 1 ||
+    used(state, 'overprintFill', ending.offset) ||
+    fill.spot.name !== spot.name ||
+    fill.spot.alternate.some((component, index) => component !== spot.alternate[index])
+  ) {
     throw unsupported('unsupported native spot raster', ending.offset);
   }
-  return {
-    kind: 'raster',
-    locked: state.lockState.value,
-    width,
-    height,
-    bounds,
-    color: { space: 'spot', spot: spotPaint.spot, samples: data.color },
-    alpha,
-  };
+  return { kind: 'raster', locked, width, height, bounds, color: { space: 'spot', spot: fill.spot, samples: data.color }, alpha };
 };
 
-// A clipping path is one path object, or a compound path opened by 0 Ae and *u, whose first object ends with h and W rather than a paint operator.
-// The look-ahead reads to the end of that first object however many anchors it has, so each call reads one object.
-const isClipPath = (cursor: Cursor): boolean => {
-  const line = peekLine(cursor);
-  const opener = cursor.peekOffset(1);
-  const compound = line === '0 Ae' && opener?.kind === 'line' && opener.text === '*u';
-  if (!compound && (line === undefined || !/^\d+ As$/u.test(line))) {
-    return false;
-  }
-  for (let offset = compound ? 2 : 1; ; offset++) {
-    const record = cursor.peekOffset(offset);
-    if (record?.kind !== 'line') {
-      return false;
-    }
-    if (record.text === 'f' || record.text === 's' || record.text === 'b') {
-      return false;
-    }
-    if (record.text === 'h') {
-      const next = cursor.peekOffset(offset + 1);
-      return next?.kind === 'line' && next.text === 'W';
-    }
-  }
+const isWriterLayerTrailer = (cursor: Cursor): boolean => {
+  const next = cursor.peekOffset(1);
+  const appearance = cursor.peekOffset(2);
+  return (
+    /^0 \S+ 0 2 0 Xy$/u.test(peekLine(cursor) ?? '') &&
+    next?.kind === 'line' &&
+    next.text === '0 0 Xd' &&
+    appearance?.kind === 'line' &&
+    appearance.text === '7 () XW'
+  );
 };
 
-const isLayerTrailer = (line: string | undefined): boolean => /^0 \S+ 0 2 0 Xy$/u.test(line ?? '');
+interface Appearance {
+  readonly opacity: number;
+  readonly isolated: boolean;
+}
 
-const parseClipObject = (cursor: Cursor, state: PaintState): Subpath => {
-  const count = cursor.takeRecord();
-  if (!/^\d+ As$/u.test(count.text)) {
-    throw unsupported('clipping path anchor count is missing', count.offset);
-  }
-  for (let line = peekLine(cursor) ?? ''; /^\S+ w$/u.test(line) || fillRuleOf(line) !== undefined; line = peekLine(cursor) ?? '') {
-    state.fillRuleState.value = fillRuleOf(cursor.takeLine()) ?? state.fillRuleState.value;
-  }
-  const subpath = parseSubpath(cursor);
-  expectLine(cursor, 'h');
-  expectLine(cursor, 'W');
-  expectLine(cursor, 'n');
-  return subpath;
-};
-
-// Reads the clipping path that follows a clip group's items, through the group's closing Q and XW.
-const finishClip = (cursor: Cursor, state: PaintState): PathGeometry => {
-  const subpaths: Array<Subpath> = [];
-  if (peekLine(cursor) === '0 Ae') {
-    expectLine(cursor, '0 Ae');
-    expectLine(cursor, '*u');
-    while (peekLine(cursor) !== '*U') {
-      subpaths.push(parseClipObject(cursor, state));
-    }
-    expectLine(cursor, '*U');
-  } else {
-    subpaths.push(parseClipObject(cursor, state));
-  }
-  expectLine(cursor, 'Q');
-  expectLine(cursor, '9 () XW');
-  return { subpaths, fillRule: state.fillRuleState.value };
-};
-
-const finishGroup = (cursor: Cursor, items: ReadonlyArray<Item>, locked: boolean): Group => {
-  expectLine(cursor, 'U');
-  let opacity = 1;
-  let isolated = false;
-  const offset = cursor.at();
-  const trailer = /^0 (\S+) ([01]) 0 0 Xy$/u.exec(peekLine(cursor) ?? '');
-  if (trailer !== null) {
-    cursor.takeLine();
-    opacity = real(trailer[1], offset);
-    isolated = trailer[2] === '1';
-    expectLine(cursor, '0 0 Xd');
-    expectLine(cursor, '6 () XW');
-  }
-  return { kind: 'group', locked, items, opacity, isolated };
-};
-
-const consumeItemState = (cursor: Cursor, state: PaintState, line: string): boolean => {
-  if (line === '0 A' || line === '1 A') {
-    state.lockState.value = cursor.takeLine() === '1 A';
-    return true;
-  }
-  if (line === '%_/ArtDictionary :') {
+/**
+ * Reads what follows a group's `U` or a clipping group's `Q`: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with `6 () XW`, in which case a transparency line among those state lines belongs to the group, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the group.
+ */
+const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip'): Appearance => {
+  const neutral = { opacity: 1, isolated: false };
+  while (peekLine(cursor) === '%_/ArtDictionary :') {
     skipArtDictionary(cursor);
-    return true;
   }
-  if (line === '0 Ap' || line === '1 Ap') {
+  if (peekLine(cursor) === '9 () XW') {
     cursor.takeLine();
-    return true;
+    return neutral;
   }
-  return false;
+  const before = state.graphic.transparency;
+  const beforeAmbiguous = state.ambiguous.has('transparency');
+  let transparency: LineRecord | undefined;
+  // The writer's layer opacity lines end the layer, not the group.
+  while (!isWriterLayerTrailer(cursor)) {
+    const record = cursor.peek();
+    if (record?.kind === 'line' && TRANSPARENCY_LINE.test(record.text)) {
+      transparency = record;
+    }
+    if (!consumeStateLine(cursor, state)) {
+      break;
+    }
+  }
+  if (peekLine(cursor) !== '0 0 Xd') {
+    return neutral;
+  }
+  cursor.takeLine();
+  const appearance = cursor.takeRecord();
+  if (appearance.text !== '6 () XW') {
+    throw unsupported(
+      isNamedAppearance(appearance.text) ? 'named native appearances are unsupported' : `unsupported native appearance ${appearance.text}`,
+      appearance.offset,
+    );
+  }
+  // The transparency line belongs to the group, so the objects after it keep the transparency state in effect before it.
+  setGraphic(state, 'transparency', before);
+  if (beforeAmbiguous) {
+    state.ambiguous.add('transparency');
+  }
+  if (transparency === undefined || transparency.text === '0 1 0 0 0 Xy') {
+    return neutral;
+  }
+  const group = /^0 (\S+) ([01]) 0 0 Xy$/u.exec(transparency.text);
+  if (kind === 'clip' || group === null) {
+    throw unsupported(`unsupported native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${transparency.text}`, transparency.offset);
+  }
+  return { opacity: real(group[1], transparency.offset), isolated: group[2] === '1' };
 };
 
-// Depth counts the groups and clipping groups around a run of items, as validateDocument counts them, so the reader accepts every nesting the writer can produce and stops hostile nesting before the call stack runs out.
 interface ItemScope {
   readonly ending: 'layer' | 'group' | 'clip';
   readonly depth: number;
 }
 
-const endsScope = (cursor: Cursor, ending: ItemScope['ending'], line: string): boolean => {
-  if (ending === 'layer') {
-    return line === 'LB' || isLayerTrailer(line);
+interface ScopeItems {
+  readonly items: Array<Item>;
+  /** The clipping path that ends a clipping group's items. */
+  readonly clip: PathGeometry | undefined;
+}
+
+// Ends a clipping group's items after its clipping path, which is the last object before Q.
+const finishClipItems = (cursor: Cursor, ending: ItemScope['ending'], geometry: PathGeometry, offset: number): PathGeometry => {
+  if (ending !== 'clip') {
+    throw unsupported('native clipping path outside a clipping group', offset);
   }
-  if (ending === 'group') {
-    return line === 'U';
+  while (peekLine(cursor) === '%_/ArtDictionary :') {
+    skipArtDictionary(cursor);
   }
-  return isClipPath(cursor);
+  if (peekLine(cursor) !== 'Q') {
+    throw unsupported('native clipping path is not the last object of its clipping group', cursor.at());
+  }
+  return geometry;
 };
 
-const parseItems = (cursor: Cursor, { ending, depth }: ItemScope, state: PaintState): Array<Item> => {
-  if (depth > GROUP_NESTING_LIMIT) {
-    throw new ResourceLimitError(
-      'native-group-depth',
-      `native group nesting exceeds ${String(GROUP_NESTING_LIMIT)} levels at native byte ${String(cursor.at())}`,
-    );
-  }
+const parseItems = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerState): ScopeItems => {
+  checkDepth(cursor, depth);
   const items: Array<Item> = [];
-  while (!cursor.done()) {
+  for (;;) {
     const line = peekLine(cursor);
     const offset = cursor.at();
-    if (line === undefined) {
-      throw unsupported('unexpected raster bytes in layer', offset);
+    if (line === undefined || cursor.done()) {
+      throw unsupported(cursor.done() ? 'native items are unterminated' : 'unexpected raster bytes in layer', offset);
     }
-    if (endsScope(cursor, ending, line)) {
-      break;
+    if ((ending === 'layer' && (line === 'LB' || isWriterLayerTrailer(cursor))) || (ending === 'group' && line === 'U')) {
+      return { items, clip: undefined };
     }
-    if (consumeItemState(cursor, state, line)) {
+    if (consumeStateLine(cursor, state)) {
       continue;
     }
     if (line === '%AI5_BeginLayer') {
@@ -521,27 +874,48 @@ const parseItems = (cursor: Cursor, { ending, depth }: ItemScope, state: PaintSt
     if (line === '0 Ae') {
       cursor.takeLine();
       const opening = cursor.takeRecord();
-      const locked = state.lockState.value;
-      const inner = depth + 1;
+      const locked = state.lock;
       if (opening.text === 'q') {
-        const clipped = parseItems(cursor, { ending: 'clip', depth: inner }, { ...state });
-        items.push({ kind: 'clipGroup', locked, clip: finishClip(cursor, state), items: clipped });
+        state.saved.push({ graphic: { ...state.graphic }, ambiguous: new Set(state.ambiguous) });
+        const clipped = parseItems(cursor, { ending: 'clip', depth: depth + 1 }, state);
+        expectLine(cursor, 'Q');
+        closeClipState(state);
+        readGroupEnd(cursor, state, 'clip');
+        if (clipped.clip === undefined) {
+          throw unsupported('native clipping group has no clipping path', opening.offset);
+        }
+        items.push({ kind: 'clipGroup', locked, clip: clipped.clip, items: clipped.items });
       } else if (opening.text === 'u') {
-        items.push(finishGroup(cursor, parseItems(cursor, { ending: 'group', depth: inner }, { ...state }), locked));
+        const grouped = parseItems(cursor, { ending: 'group', depth: depth + 1 }, state).items;
+        expectLine(cursor, 'U');
+        items.push({ kind: 'group', locked, items: grouped, ...readGroupEnd(cursor, state, 'group') });
       } else if (opening.text === '*u') {
-        items.push(parseCompoundPath(cursor, state));
+        const { geometry, drawing } = parseCompoundPath(cursor, state, depth);
+        if (drawing.painting === undefined) {
+          return { items, clip: finishClipItems(cursor, ending, geometry, offset) };
+        }
+        items.push(pathItem(geometry, drawing.painting, drawing.locked));
       } else {
         throw unsupported(`unknown native group opener ${opening.text}`, opening.offset);
       }
-    } else if (/^\d+ As$/u.test(line)) {
-      items.push(parsePath(cursor, state));
-    } else if (line === '0 O' || line === '0 1 0 0 0 Xy' || line === '%AI5_File:') {
+    } else if (isPathStart(line)) {
+      const object = parsePathObject(cursor, state);
+      const drawing = drawingOf(object, state);
+      const geometry: PathGeometry = { subpaths: [object.subpath], fillRule: drawing.fillRule };
+      if (drawing.painting === undefined) {
+        return { items, clip: finishClipItems(cursor, ending, geometry, object.operator.offset) };
+      }
+      items.push(pathItem(geometry, drawing.painting, drawing.locked));
+    } else if (line === '%AI5_File:') {
       items.push(parseRaster(cursor, state));
+    } else if (line === '/AI11Text :') {
+      throw unsupported('native text objects are unsupported', offset);
+    } else if (isNamedAppearance(line)) {
+      throw unsupported('named native appearances are unsupported', offset);
     } else {
       throw unsupported(`unknown native layer operator ${line}`, offset);
     }
   }
-  return items;
 };
 
 const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes): Layer => {
@@ -575,7 +949,8 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes): Laye
   }
   skipArtDictionary(cursor);
   expectLine(cursor, lb[2] === '0' ? '1 A' : '0 A');
-  if (lb[0] === '0') {
+  const hidden = lb[0] === '0';
+  if (hidden) {
     expectLine(cursor, '1 Xw');
   }
   let itemLock = lb[2] === '0';
@@ -583,19 +958,13 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes): Laye
     cursor.takeLine();
     itemLock = false;
   }
-  expectLine(cursor, '0 Xw');
-  const state: PaintState = {
-    lockState: { value: itemLock },
-    fillRuleState: { value: 'nonzero' },
-    fillPaint: undefined,
-    strokePaint: undefined,
-    overprintFill: false,
-    overprintStroke: false,
-    strokeWidth: 1,
-  };
-  const items = parseItems(cursor, { ending: 'layer', depth: 0 }, state);
+  // An empty hidden layer may end right after 1 Xw, as observed in files saved by Illustrator 28 to 31.
+  if (!hidden || peekLine(cursor) !== 'LB') {
+    expectLine(cursor, '0 Xw');
+  }
+  const { items } = parseItems(cursor, { ending: 'layer', depth: 0 }, initialLayerState(itemLock));
   let opacity = 1;
-  if (isLayerTrailer(peekLine(cursor))) {
+  if (isWriterLayerTrailer(cursor)) {
     const trailer = cursor.takeRecord();
     opacity = real(trailer.text.split(' ')[1], trailer.offset);
     expectLine(cursor, '0 0 Xd');

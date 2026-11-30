@@ -22,9 +22,11 @@ import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from '../native/writeNative.ts';
-import { illustratorShapedPdf, privateDataBlocks, privateDataTextHeader, splitBlocks, zlibWrapped } from '../testing/illustratorShapedPdf.ts';
+import { illustratorShapedPdf, privateDataBlocks, privateDataTextHeader, splitBlocks, zlibWrapped, zstandardWrapped } from '../testing/illustratorShapedPdf.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
+import { savedNative, savedPath } from '../testing/nativeBuilder.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
+import { rawZstandardFrame } from '../testing/rawZstandardFrame.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { readIllustratorPdf } from './readIllustratorPdf.ts';
@@ -189,6 +191,103 @@ describe('reading package output', () => {
     const native = writeNative(pathOnly).bytes;
     const read = readIllustratorPdf(writeIllustratorPdf(pathOnly), { ...options, maxNativeBytes: native.length });
     expect([read.native, read.privateDataHeader]).toStrictEqual([native, undefined]);
+  });
+});
+
+const subpath = (points: ReadonlyArray<readonly [number, number]>): Subpath => {
+  const [start = [0, 0], ...rest] = points;
+  return { start, segments: rest.map(to => ({ kind: 'line', to, anchor: 'corner' })) };
+};
+
+describe('layer grammar of files saved by Illustrator', () => {
+  // A path without an anchor count whose paint a group sets for the sibling after it, as those saves write layers.
+  const native = savedNative(
+    [
+      [
+        '0 O',
+        '0 0 0 1 k',
+        '0 1 0 0 0 Xy',
+        '0 XR',
+        '0 Ae',
+        'u',
+        '0 1 0 0 k',
+        ...savedPath(
+          [
+            [1, 1],
+            [9, 1],
+            [9, 9],
+          ],
+          ['f'],
+        ),
+        'U',
+        ...savedPath(
+          [
+            [2, 2],
+            [8, 2],
+            [8, 8],
+          ],
+          ['F'],
+        ),
+      ],
+    ],
+    date,
+  );
+  const magenta = { paint: { kind: 'process', cmyk: [0, 1, 0, 0] }, overprint: false } as const;
+  const items = [
+    {
+      kind: 'group',
+      locked: false,
+      opacity: 1,
+      isolated: false,
+      items: [
+        {
+          kind: 'path',
+          locked: false,
+          geometry: {
+            subpaths: [
+              subpath([
+                [1, 1],
+                [9, 1],
+                [9, 9],
+              ]),
+            ],
+            fillRule: 'nonzero',
+          },
+          fill: magenta,
+        },
+      ],
+    },
+    {
+      kind: 'path',
+      locked: false,
+      geometry: {
+        subpaths: [
+          subpath([
+            [2, 2],
+            [8, 2],
+            [8, 8],
+          ]),
+        ],
+        fillRule: 'nonzero',
+      },
+      fill: magenta,
+    },
+  ];
+
+  it.each([
+    {
+      container: 'ContainerVersion 11, a text header and zlib data',
+      streams: privateDataBlocks('AIPrivateData', [privateDataTextHeader(), zlibWrapped(native)]),
+      privateEntries: '/ContainerVersion 11 /NumBlock 2',
+    },
+    {
+      container: 'ContainerVersion 12 and a Zstandard frame',
+      streams: privateDataBlocks('AIPrivateData', [zstandardWrapped(rawZstandardFrame(native, 0xa0))]),
+      privateEntries: '/ContainerVersion 12 /NumBlock 1',
+    },
+  ])('reads the layer items through $container', ({ streams, privateEntries }) => {
+    const read = readIllustratorPdf(illustratorShapedPdf({ streams, privateEntries, pageDate: pdfDateString(date) }), options);
+    expect(read.document.layers.map(layer => layer.items)).toStrictEqual([items]);
   });
 });
 
