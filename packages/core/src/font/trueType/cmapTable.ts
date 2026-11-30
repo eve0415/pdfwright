@@ -167,8 +167,22 @@ const format12 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'characters'>
   };
 };
 
+// Default UVS ranges sorted by start, with overlapping or touching ranges joined, so that a binary search finds every code point some range covers.
+const disjointRanges = (ranges: ReadonlyArray<{ readonly start: number; readonly end: number }>): Array<{ start: number; end: number }> => {
+  const joined: Array<{ start: number; end: number }> = [];
+  for (const range of ranges.toSorted((left, right) => left.start - right.start)) {
+    const last = joined.at(-1);
+    if (last !== undefined && range.start <= last.end + 1) {
+      last.end = Math.max(last.end, range.end);
+    } else {
+      joined.push({ start: range.start, end: range.end });
+    }
+  }
+  return joined;
+};
+
 interface Selector {
-  /** The default UVS ranges in increasing order of start, for a binary search. */
+  /** The default UVS ranges, disjoint and in increasing order, for a binary search. */
   readonly defaults: ReadonlyArray<{ readonly start: number; readonly end: number }>;
   readonly mappings: ReadonlyMap<number, number>;
 }
@@ -220,7 +234,7 @@ const format14 = (table: Uint8Array): ReadonlyMap<number, Selector> => {
     const selector = read.u24(at);
     // A selector listed twice keeps its first record.
     if (!selectors.has(selector)) {
-      selectors.set(selector, { defaults: defaults.toSorted((left, right) => left.start - right.start), mappings });
+      selectors.set(selector, { defaults: disjointRanges(defaults), mappings });
     }
   }
   return selectors;

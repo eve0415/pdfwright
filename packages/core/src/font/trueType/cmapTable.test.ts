@@ -337,6 +337,36 @@ describe('embedded TrueType cmap tables', () => {
     ]);
   });
 
+  it('finds a default sequence in default UVS ranges that overlap, as a scan of every range would', () => {
+    const base = format4([{ start: 0x41, end: 0x41, delta: 0 }]);
+    // U+0041 to U+0060, then U+0042 and U+0043 inside it: overlapping ranges the specification does not allow.
+    const variations = format14(
+      0xfe_00,
+      [
+        [0x41, 0x1f],
+        [0x42, 0],
+        [0x43, 0],
+      ],
+      [],
+    );
+    const cmap = cmapOf(
+      readTrueTypeCmap(
+        programWith([
+          [0, 3, base],
+          [0, 5, variations],
+        ]),
+      ),
+    );
+    expect([0x40, 0x41, 0x43, 0x50, 0x60, 0x61].map(codePoint => cmap.variant(codePoint, 0xfe_00))).toStrictEqual([
+      undefined,
+      'default',
+      'default',
+      'default',
+      'default',
+      undefined,
+    ]);
+  });
+
   it('limits decoded format 14 mappings before building a large map', () => {
     const base = format4([{ start: 0x41, end: 0x41, delta: 1 }]);
     const mappings = Array.from({ length: 16_385 }, (_, index) => [0x10_00 + index, 1] as const);
