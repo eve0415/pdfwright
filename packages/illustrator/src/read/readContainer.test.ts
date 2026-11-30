@@ -454,6 +454,16 @@ describe('private-data key spellings and layouts', () => {
     }
   });
 
+  it('refuses mixed spellings before reading a block', () => {
+    const pdf = illustratorShapedPdf({
+      streams: [
+        { key: 'AIPDFPrivateData1', stored: zlibWrapped(native) },
+        { key: 'AIPrivateData2', stored: new Uint8Array(), filter: 'LZWDecode' },
+      ],
+    });
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
+  });
+
   it('refuses a repeated AIPrivateData key before decoding', () => {
     const { calls, zstandard } = recording();
     const pdf = illustratorShapedPdf({
@@ -481,11 +491,12 @@ describe('private-data key spellings and layouts', () => {
 describe('maxNativeBytes', () => {
   const content = Uint8Array.from({ length: 300 }, (_, index) => index % 251);
   it.each([
-    { name: 'zlib', stored: zlibWrapped(native), length: native.length },
-    { name: 'Zstandard', stored: zstandardWrapped(rawZstandardFrame(content, 0x60)), length: content.length },
-  ])('reads $name native data of exactly maxNativeBytes and refuses one byte less', ({ stored, length }) => {
+    { name: 'zlib', stored: zlibWrapped(native), expected: native },
+    { name: 'Zstandard', stored: zstandardWrapped(rawZstandardFrame(content, 0x60)), expected: content },
+  ])('reads $name native data of exactly maxNativeBytes and refuses one byte less', ({ stored, expected }) => {
+    const { length } = expected;
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPrivateData1', stored }] });
-    expect(readIllustratorContainer(pdf, decompress, length).native).toHaveLength(length);
+    expect(readIllustratorContainer(pdf, decompress, length).native).toStrictEqual(expected);
     expect(() => readIllustratorContainer(pdf, decompress, length - 1)).toThrow(ResourceLimitError);
   });
 
