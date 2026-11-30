@@ -98,6 +98,28 @@ Both decoders check their size limits against the headers before decoding any sa
 | `maxTokenBytes`          |  65,536 | Source bytes in one name, number or keyword, including the slash and escape bytes in a name. Literal and hexadecimal strings are exempt. Content lexers use the default token cap.                |
 | `maxObjectStreamMembers` | 100,000 | Members declared by one object stream.                                                                                                                                                            |
 
+## Processed bytes per operation
+
+`maxProcessedBytes` bounds the work of one operation on a document. Its default is 1 GiB or 64 times the file's length, whichever is larger, since a print file's flat images can inflate a thousandfold and any fixed budget would either refuse large files or bound nothing. Past it, the operation throws `ResourceLimitError` with reason `max-processed-bytes`.
+
+An operation is `loadDocument` itself, or one later call that reads the document: a `LoadedDocument` or `LoadedPage` method, `save`, or a function that takes the document, such as `convertToCmyk`, `listFonts`, `extractText`, `readMetadata` or `checkPdfX4`. Each call starts with the whole budget, so a second identical call succeeds wherever the first did. A call made inside another, such as `convertToCmyk` writing its output intent, shares the outer call's budget. `compareDocuments` reads both documents under one budget, the smaller of the two. A streamed save generates its converted images again on every read, so each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one stream from `toStream`) has its own budget.
+
+What counts:
+
+- Every stream decoded: its raw bytes, and the bytes each filter and predictor produces. Output produced before a decoder fails counts too, and a decoder stops as soon as its output would pass the budget.
+- Every parse of file syntax (objects, object-stream members, trailers, cross-reference sections, recovery's scan and the re-parses a save or a comparison makes): 128 per value or dictionary key, plus 1 per byte lexed, counting a byte again each time it is lexed and a failed parse up to where it failed.
+- The content that `compareDocuments` tokenises and the Type 3 glyph procedures that font inspection reads, by the same rule.
+- The image rows colour conversion reads: the raw data, each inflated chunk of a Flate image, each predicted row and each JPEG row.
+
+What does not count, and what bounds it instead:
+
+- Content that the interpreter reads, for text extraction, colorant listing and conversion, is bounded per page by `maxOperations` and `maxContentBytes`.
+- `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile` and `createPdfFunction` called directly, and Illustrator's private data, are bounded by their own caps.
+- Writing a save's output is not counted; the objects it parses and the streams it decodes are.
+- The search for a stream's `endstream` keyword when its Length is wrong is not counted.
+
+Bytes are not time: one budget byte costs between about 0.5 and 11 ns, depending on what is parsed. A loop of many calls is bounded only by the caller, since each call has its own budget; `@pdfwright/illustrator` reads a file through several such calls. Recovery lexes an unclosed token to the end of the file once per candidate object, which stays quadratic up to the budget. Heap is not counted directly: names take about 5 bytes per decoded byte and strings about 3 per source byte, bounded by `maxDecodedBytes` or the file's length, and recovery keeps one joined copy of a file held in segments.
+
 ## Reading font files
 
 ```ts
@@ -200,6 +222,7 @@ A WOFF file's sizes are checked against `maxFontBytes` before any table is infla
 - `max-operations` — Content operations executed per page, bounded by maxOperations.
 - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
 - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
+- `max-processed-bytes` — Stream bytes decoded and file syntax parsed by one operation, bounded by maxProcessedBytes.
 - `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
 - `max-scans` — Scans read from a JPEG, bounded by maxScans.
 - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
