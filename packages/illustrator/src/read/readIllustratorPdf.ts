@@ -19,10 +19,10 @@ export interface ReadIllustratorPdfOptions {
 
 /** What `readIllustratorPdf` recovers from the first page's Illustrator page-piece data. */
 export interface IllustratorPdfContents {
-  /** The layer artwork in model coordinates under either native origin, with every optional field materialized and every number at the native copy's precision. */
+  /** The layer artwork in model coordinates, measured from the artboard's lower-left corner wherever the native copy puts it, with every optional field materialized and every number at the native copy's precision. */
   readonly document: IllustratorDocument;
-  /** The origin the native copy's `%AI3_Cropmarks` declares. */
-  readonly nativeOrigin: NativeOrigin;
+  /** The origin the native copy's `%AI3_Cropmarks` declares, or `undefined` when the artboard has neither its lower-left nor its upper-left corner at the native origin. */
+  readonly nativeOrigin: NativeOrigin | undefined;
   /** The native header comments through `%%EndComments`, keyed by the text before the first colon, with values as written, so bounding boxes stay in native coordinates. */
   readonly header: ReadonlyMap<string, string>;
   /** The decompressed native data. */

@@ -232,11 +232,15 @@ describe('native model reader', () => {
 // Each row edits the native copy of `document`, which the first test reads back whole, in one place; `at` is the text whose offset the error names.
 const designLb = '1 1 1 1 0 0 1 1 255 79 79 0 50 0 Lb';
 const unsupportedRows = [
-  { name: 'cropmarks whose left edge is not 0', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 1 0 100 70', at: '%AI3_Cropmarks' },
   { name: 'cropmarks with five values', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 0 0 100 70 5', at: '%AI3_Cropmarks' },
   { name: 'cropmarks whose right edge is 0', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 0 0 0 70', at: '%AI3_Cropmarks' },
+  {
+    name: 'cropmarks whose right edge equals the left',
+    needle: '%AI3_Cropmarks: 0 0 100 70',
+    replacement: '%AI3_Cropmarks: 100 0 100 70',
+    at: '%AI3_Cropmarks',
+  },
   { name: 'cropmarks whose bottom and top are both 0', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 0 0 100 0', at: '%AI3_Cropmarks' },
-  { name: 'top-left cropmarks whose top is not 0', needle: '%AI3_Cropmarks: 0 0 100 70', replacement: '%AI3_Cropmarks: 0 -70 100 5', at: '%AI3_Cropmarks' },
   { name: 'a layer state whose second field is not 1', needle: designLb, replacement: '1 0 1 1 0 0 1 1 255 79 79 0 50 0 Lb', at: '1 0 1 1 0 0 1 1' },
   { name: 'a layer state whose fourth field is not 1', needle: designLb, replacement: '1 1 1 0 0 0 1 1 255 79 79 0 50 0 Lb', at: '1 1 1 0 0 0 1 1' },
   { name: 'a layer state whose thirteenth field is not 50', needle: designLb, replacement: '1 1 1 1 0 0 1 1 255 79 79 0 49 0 Lb', at: '1 1 1 1 0 0 1 1' },
@@ -373,6 +377,46 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
   };
   const saved: IllustratorDocument = { artboard: { width: 100, height: 70 }, layers: [{ name: 'Art', items: [savedPath, savedRaster] }], lastModified: date };
   const savedBytes = writeNative(saved).bytes;
+
+  // Left −30.25 and bottom 15.5 differ in sign and size, so adding instead of subtracting either corner, or taking one axis's corner for the other, moves every point.
+  it('reads coordinates from the lower-left corner of an artboard away from the native origin', () => {
+    const read = readNative(edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: -30.25 15.5 69.75 85.5'), date);
+    const shiftedPath: Item = {
+      kind: 'path',
+      geometry: {
+        subpaths: [
+          {
+            start: [32.25, -12.5],
+            segments: [
+              { kind: 'line', to: [42.25, -12.5] },
+              { kind: 'line', to: [42.25, -6.5] },
+            ],
+          },
+        ],
+      },
+      fill: { paint: black },
+    };
+    const shiftedRaster: Item = { ...savedRaster, bounds: { x: 35.25, y: -9.5, width: 7, height: 8 } };
+    expect(read.document).toStrictEqual(normalizeModel({ ...saved, layers: [{ name: 'Art', items: [shiftedPath, shiftedRaster] }] }));
+    expect(read.nativeOrigin).toBeUndefined();
+  });
+
+  describe('restored x range', () => {
+    // The artboard's left edge is −1, so the reader adds 1 to every native x and refuses a sum of 1e15 or more, which native numbers cannot hold.
+    const leftShifted = edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: -1 0 99 70');
+
+    it('refuses a native x that restores to 1e15', () => {
+      const text = edited(leftShifted, '\r2 3 m\r', '\r999999999999999 3 m\r');
+      const error = thrown(() => readNative(text, date));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ offset: offsetOf(text, '999999999999999 3 m') });
+    });
+
+    it('reads a native x that restores to one below 1e15', () => {
+      const text = edited(leftShifted, '\r2 3 m\r', '\r999999999999998 3 m\r');
+      expect(readNative(text, date).document.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [999_999_999_999_999, 3]);
+    });
+  });
 
   // One line keeps a bare CR, as some lines in files saved on Windows do; the raster count grows by the LF after its CR.
   it('reads native data with CR LF line ends as it reads the same data with CR', () => {
