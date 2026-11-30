@@ -3,8 +3,12 @@ import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 
-import { locateHeader, locatedEofEnd, locateStartxref, sectionStartNear } from './locate.ts';
+import { locateHeader, locatedEofEnd, locateStartxref as locateStartxrefRaw, sectionStartNear as sectionStartNearRaw } from './locate.ts';
+
+const locateStartxref = inOperationOf(locateStartxrefRaw);
+const sectionStartNear = inOperationOf(sectionStartNearRaw);
 
 const source = (text: string, chunk = 0): ByteSource => {
   const bytes = Uint8Array.from(text, character => character.codePointAt(0) ?? 0);

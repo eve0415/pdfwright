@@ -8,8 +8,10 @@ import type { MetadataFinding } from './metadataFinding.ts';
 import type { ScannedPackets } from './packetScan.ts';
 import type { ReadPacket, ReadXmp, XmpPacket } from './xmp/readXmp.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
+import { currentMeter } from '../document/operation.ts';
+import { mustPropagate } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -147,11 +149,17 @@ export class MetadataReader {
     }
     try {
       return readXmp(
-        decodeStream(value, { maxDecodedBytes: this.document.maxDecodedBytes, warn: ignore, deref: item => this.document.objects.deref(item) }),
+        decodeStream(value, {
+          maxDecodedBytes: this.document.maxDecodedBytes,
+          meter: currentMeter(),
+          warn: ignore,
+          deref: item => this.document.objects.deref(item),
+        }),
         this.maxXmpTokens,
       );
     } catch (error: unknown) {
-      if (error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof ResourceLimitError) {
+      // The operation's budget running out ends the operation rather than making this one stream undecodable.
+      if (!mustPropagate(error) && (error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof ResourceLimitError)) {
         return { ok: false, reason: 'undecodable' };
       }
       throw error;
@@ -288,31 +296,32 @@ export const readMetadataState = (internals: DocumentInternals, options: ReadMet
  * It never throws for damaged metadata; what cannot be read is reported as a finding.
  * The reachability walk parses every object reachable from the trailer once, and the orphan check every object in use.
  */
-export const readMetadata = (document: LoadedDocument, options: ReadMetadataOptions = {}): DocumentMetadata => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new InvalidArgumentError('readMetadata needs a document from loadDocument');
-  }
-  const { reader, info, catalog, xmp, mapping } = readMetadataState(internals, options);
-  const { objects: reachable } = reachableObjects(internals);
-  const components = reader.components(reachable, catalog?.reference.objectNumber);
-  const orphans = reader.orphans(reachable);
-  const scanned = scanPackets(internals, {
-    document: xmp?.reference.objectNumber,
-    components: new Set(components.map(component => component.reference.objectNumber)),
-    orphans: new Set(orphans.map(orphan => orphan.objectNumber)),
+export const readMetadata = (document: LoadedDocument, options: ReadMetadataOptions = {}): DocumentMetadata =>
+  withDocumentOperation(document, () => {
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new InvalidArgumentError('readMetadata needs a document from loadDocument');
+    }
+    const { reader, info, catalog, xmp, mapping } = readMetadataState(internals, options);
+    const { objects: reachable } = reachableObjects(internals);
+    const components = reader.components(reachable, catalog?.reference.objectNumber);
+    const orphans = reader.orphans(reachable);
+    const scanned = scanPackets(internals, {
+      document: xmp?.reference.objectNumber,
+      components: new Set(components.map(component => component.reference.objectNumber)),
+      orphans: new Set(orphans.map(orphan => orphan.objectNumber)),
+    });
+    if (scanned.superseded > 0) {
+      reader.report('superseded-packets', `${String(scanned.superseded)} packet headers lie in earlier revisions or outside any object in use`);
+    }
+    const publicInfo = info === undefined ? undefined : { reference: info.reference, values: info.values };
+    const publicXmp = publicPacket(xmp);
+    return {
+      info: publicInfo,
+      xmp: publicXmp,
+      properties: mapping.properties,
+      authority: mapping.authority,
+      packets: { components, orphans, scanned },
+      findings: reader.findings,
+    };
   });
-  if (scanned.superseded > 0) {
-    reader.report('superseded-packets', `${String(scanned.superseded)} packet headers lie in earlier revisions or outside any object in use`);
-  }
-  const publicInfo = info === undefined ? undefined : { reference: info.reference, values: info.values };
-  const publicXmp = publicPacket(xmp);
-  return {
-    info: publicInfo,
-    xmp: publicXmp,
-    properties: mapping.properties,
-    authority: mapping.authority,
-    packets: { components, orphans, scanned },
-    findings: reader.findings,
-  };
-};

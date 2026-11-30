@@ -7,10 +7,11 @@ import type { PageEntry } from './pageTree.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { Lexer } from '../parse/lexer.ts';
-import { fileValueLimit, parseObject } from '../parse/parseObject.ts';
+import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 import { changedObjectBytes } from '../save/mergeSerialize.ts';
 
 import { checkPageBox, createInheritedCache, inherited, readPageRectangle } from './loadedPage.ts';
+import { currentMeter } from './operation.ts';
 
 interface SavedBoxContext {
   readonly changes: ReadonlyMap<number, ObjectChange>;
@@ -55,9 +56,13 @@ const savedResolver = (store: ObjectStore, context: SavedBoxContext): ObjectReso
         // Loading and saving report the source's warnings.
       },
     });
-    const value = parseObject(lexer, limits.maxNesting, fileValueLimit(limits));
-    cache.set(objectNumber, value);
-    return value;
+    try {
+      const value = parseObject(lexer, limits.maxNesting, fileValueLimit(limits));
+      cache.set(objectNumber, value);
+      return value;
+    } finally {
+      chargeLexer(currentMeter(), lexer);
+    }
   };
   return { resolve, deref: value => (value?.kind === 'reference' ? resolve(value.objectNumber, value.generation) : value) };
 };

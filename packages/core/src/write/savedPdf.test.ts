@@ -2,6 +2,8 @@ import type { SaveWarning } from '../save/saveWarning.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { currentMeter, OperationScopeError } from '../document/operation.ts';
+
 import { savedPdf, streamedPdf } from './savedPdf.ts';
 
 const readAll = async (stream: ReadableStream<Uint8Array>): Promise<Array<Uint8Array>> => {
@@ -11,6 +13,8 @@ const readAll = async (stream: ReadableStream<Uint8Array>): Promise<Array<Uint8A
   }
   return chunks;
 };
+
+const joined = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => Uint8Array.from(chunks.flatMap(chunk => [...chunk]));
 
 const warning: SaveWarning = { code: 'version-raised', detail: 'raised to 1.7' };
 
@@ -79,7 +83,7 @@ const counted = (): CountedOutput => {
 describe('streamed saved PDFs', () => {
   it('generates the output again for each read, and every read agrees', () => {
     const counter = counted();
-    const saved = streamedPdf(counter.produce, { mode: 'full', warnings: [] });
+    const saved = streamedPdf(counter.produce, { mode: 'full', warnings: [], maxProcessedBytes: Number.MAX_SAFE_INTEGER });
     const reads = [saved.chunks, saved.byteLength, saved.toBytes(), saved.toBytes(), saved.measureByteLength()];
     expect([reads, counter.runs()]).toStrictEqual([
       [[Uint8Array.of(1, 2), Uint8Array.of(3), Uint8Array.of(4, 5, 6)], 6, Uint8Array.of(1, 2, 3, 4, 5, 6), Uint8Array.of(1, 2, 3, 4, 5, 6), 6],
@@ -89,7 +93,7 @@ describe('streamed saved PDFs', () => {
 
   it('keeps a frozen copy of the warnings', () => {
     const warnings = [warning];
-    const saved = streamedPdf(counted().produce, { mode: 'incremental', warnings });
+    const saved = streamedPdf(counted().produce, { mode: 'incremental', warnings, maxProcessedBytes: Number.MAX_SAFE_INTEGER });
     warnings.push({ code: 'junk-dropped', detail: 'dropped' });
     expect([saved.kind, saved.mode, saved.warnings, Object.isFrozen(saved.warnings)]).toStrictEqual(['streamed', 'incremental', [warning], true]);
   });
@@ -97,10 +101,41 @@ describe('streamed saved PDFs', () => {
   // WHATWG Streams: a read of an empty stream calls pull, whose enqueue fulfils that read directly, and the next pull waits until the promise pull returned has settled.
   it('generates chunks only as the stream is read', async () => {
     const counter = counted();
-    const reader = streamedPdf(counter.produce, { mode: 'full', warnings: [] }).toStream().getReader();
+    const reader = streamedPdf(counter.produce, { mode: 'full', warnings: [], maxProcessedBytes: Number.MAX_SAFE_INTEGER }).toStream().getReader();
     const first = await reader.read();
     const producedAfterFirst = counter.produced();
     const rest = [await reader.read(), await reader.read(), await reader.read()];
     expect([first.value, producedAfterFirst, rest.map(result => result.done), counter.runs()]).toStrictEqual([Uint8Array.of(1, 2), 1, [false, false, true], 1]);
+  });
+});
+
+// Generates three chunks, charging each one's length to the running operation's meter as converted image rows are.
+const charging = function* (): Generator<Uint8Array> {
+  for (const chunk of [Uint8Array.of(1, 2), Uint8Array.of(3), Uint8Array.of(4, 5, 6)]) {
+    currentMeter().charge(chunk.length);
+    yield chunk;
+  }
+};
+
+describe('processed bytes of streamed reads', () => {
+  const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
+
+  it('gives every read its own budget of the save limit: each fits at the bytes one generation charges and none at one byte less', async () => {
+    const fits = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6 });
+    const whole = Uint8Array.of(1, 2, 3, 4, 5, 6);
+    const reads = [fits.toBytes(), fits.toBytes(), joined(fits.chunks), joined(await readAll(fits.toStream())), joined(await readAll(fits.toStream()))];
+    expect([reads, fits.byteLength, fits.measureByteLength()]).toStrictEqual([[whole, whole, whole, whole, whole], 6, 6]);
+    const short = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 5 });
+    for (const read of [() => short.toBytes(), () => short.chunks, () => short.byteLength, () => short.measureByteLength()]) {
+      expect(read).toThrow(exhausted);
+    }
+    await expect(readAll(short.toStream())).rejects.toThrow(exhausted);
+  });
+
+  it('keeps no meter installed between the chunks a stream reader pulls', async () => {
+    const reader = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6 }).toStream().getReader();
+    await reader.read();
+    expect(() => currentMeter()).toThrow(OperationScopeError);
+    await reader.cancel();
   });
 });

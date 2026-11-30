@@ -504,7 +504,7 @@ class FullRewriter {
     const details = { mode: 'full', warnings: this.warnings } as const;
     if (this.input.produced.size > 0) {
       const parts = this.emitter.finishParts();
-      return streamedPdf(() => emittedChunks(parts), details);
+      return streamedPdf(() => emittedChunks(parts), { ...details, maxProcessedBytes: this.input.maxProcessedBytes });
     }
     return savedPdf(this.emitter.finish(), details);
   }

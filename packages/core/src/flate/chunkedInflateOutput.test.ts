@@ -9,7 +9,7 @@ import { ChunkedInflateOutput } from './chunkedInflateOutput.ts';
 const byteAt = (position: number): number => (position * 7 + (position >>> 8)) & 255;
 
 const pushed = (count: number, limit = 1_048_576): ChunkedInflateOutput => {
-  const output = new ChunkedInflateOutput(limit);
+  const output = new ChunkedInflateOutput(limit, undefined);
   for (let position = 0; position < count; position++) {
     output.push(byteAt(position));
   }
@@ -26,7 +26,7 @@ const collect = (output: ChunkedInflateOutput): Array<number> => {
 
 describe('chunked inflate output', () => {
   it('hands out a chunk once 65,536 bytes are pushed and the rest from finish', () => {
-    const output = new ChunkedInflateOutput(65_537);
+    const output = new ChunkedInflateOutput(65_537, undefined);
     expect(output.take()).toBeUndefined();
     for (let position = 0; position < 65_536; position++) {
       output.push(byteAt(position));

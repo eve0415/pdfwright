@@ -16,6 +16,7 @@ import { readContent, readContentSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
+import { currentMeter, mustPropagate } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -456,6 +457,7 @@ const decoded = (
   try {
     return decodeStream(stream, {
       maxDecodedBytes: internals.maxDecodedBytes,
+      meter: currentMeter(),
       warn: (): void => {
         // Flate trailer warnings leave the decoded data usable; reading the data reports what it lacks.
       },
@@ -930,7 +932,7 @@ class PaintScan {
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space) };
     } catch (error) {
       // The shading pass raises the same error for the shading in this dictionary.
-      if (error instanceof Error) {
+      if (error instanceof Error && !mustPropagate(error)) {
         return { space: `!${error.name} ${error.message}`, steps: 1 };
       }
       throw error;
@@ -966,7 +968,7 @@ class PaintScan {
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent: intent && converted };
     } catch (error) {
       // The image pass raises the same error for the image in this dictionary.
-      if (error instanceof Error) {
+      if (error instanceof Error && !mustPropagate(error)) {
         return { space: `!${error.name} ${error.message}`, steps: 1, intent };
       }
       throw error;
@@ -1068,7 +1070,7 @@ class PaintScan {
       try {
         object = this.lookUp(value);
       } catch (error) {
-        if (error instanceof Error) {
+        if (error instanceof Error && !mustPropagate(error)) {
           return identity;
         }
         throw error;
@@ -1282,7 +1284,7 @@ class PaintScan {
         return { text: spaceKey(space, this.cache), steps: spaceSteps(space) };
       } catch (error) {
         // Converting the content raises the same error when it reaches this name, so the error tells the scopes that raise it apart.
-        if (error instanceof Error) {
+        if (error instanceof Error && !mustPropagate(error)) {
           return { text: `!${error.name} ${error.message}`, steps: 1 };
         }
         throw error;

@@ -1,7 +1,8 @@
 import type { Rectangle } from './fontModel.ts';
 import type { FontSource, PdfStream } from './fontValues.ts';
 
-import { readContent } from '../content/contentOperations.ts';
+import { readMeteredContent } from '../content/contentOperations.ts';
+import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 
 import { decodedData, numberOf } from './fontValues.ts';
@@ -35,7 +36,7 @@ export const readProcedure = (source: FontSource, procedure: PdfStream): Procedu
   let box: Rectangle | undefined;
   let first = true;
   try {
-    for (const { operator, operands } of readContent(data, source.maxNesting)) {
+    for (const { operator, operands } of readMeteredContent(data, source.maxNesting, currentMeter())) {
       if (first && operator === 'd1') {
         const numbers = operands.slice(-4).map(operand => (operand.kind === 'stray-delimiter' ? undefined : numberOf(operand)));
         const [llx, lly, urx, ury] = numbers;

@@ -1,3 +1,5 @@
+import type { WorkBudget } from '../error/workBudget.ts';
+
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
@@ -30,10 +32,11 @@ const paeth = (left: number, above: number, upperLeft: number): number => {
 };
 
 // ISO 32000-1:2008, 7.4.4.4: "The postprediction data for each PNG-predicted row shall begin with an explicit algorithm tag", and the PNG group predicts each byte from the corresponding byte of earlier samples.
-const undoPng = (data: Uint8Array, parameters: PredictorParameters): Uint8Array => {
+const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkBudget | undefined): Uint8Array => {
   const rowBytes = Math.ceil((parameters.colors * parameters.bitsPerComponent * parameters.columns) / 8);
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const rowCount = Math.ceil(data.length / (rowBytes + 1));
+  meter?.charge(data.length - rowCount);
   const output = new Uint8Array(data.length - rowCount);
   let previous = -1;
   for (let row = 0; row < rowCount; row++) {
@@ -101,9 +104,10 @@ const writeComponent = (row: Uint8Array, { index, bits }: Component, value: numb
 };
 
 // ISO 32000-1:2008, 7.4.4.4, NOTE 1: "TIFF Predictor 2 predicts that each colour component of a sample is the same as the corresponding colour component of the sample immediately to its left."
-const undoTiff = (data: Uint8Array, parameters: PredictorParameters): Uint8Array => {
+const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: WorkBudget | undefined): Uint8Array => {
   const { colors, bitsPerComponent: bits, columns } = parameters;
   const rowBytes = Math.ceil((colors * bits * columns) / 8);
+  meter?.charge(data.length);
   const output = Uint8Array.from(data);
   const modulus = 2 ** bits;
   for (let start = 0; start + rowBytes <= output.length; start += rowBytes) {
@@ -116,18 +120,21 @@ const undoTiff = (data: Uint8Array, parameters: PredictorParameters): Uint8Array
   return output;
 };
 
-/** Reverses the predictor an LZWDecode or FlateDecode stream was encoded with (ISO 32000-1:2008, 7.4.4.4, Table 10). */
-export const undoPredictor = (data: Uint8Array, parameters: PredictorParameters): Uint8Array => {
+/**
+ * Reverses the predictor an LZWDecode or FlateDecode stream was encoded with (ISO 32000-1:2008, 7.4.4.4, Table 10).
+ * With a meter, the output length is charged to it before the output is allocated; standalone image decoding passes none, since its own limits bound it.
+ */
+export const undoPredictor = (data: Uint8Array, parameters: PredictorParameters, meter: WorkBudget | undefined): Uint8Array => {
   if (parameters.predictor === 1) {
     return data;
   }
   validate(parameters);
   // Table 10 gives 2 for TIFF Predictor 2; 7.4.4.4: "For LZWDecode and FlateDecode, a Predictor value greater than or equal to 10 shall indicate that a PNG predictor is in use".
   if (parameters.predictor === 2) {
-    return undoTiff(data, parameters);
+    return undoTiff(data, parameters, meter);
   }
   if (parameters.predictor >= 10) {
-    return undoPng(data, parameters);
+    return undoPng(data, parameters, meter);
   }
   throw new UnsupportedFeatureError(`predictor ${String(parameters.predictor)} is not defined by ISO 32000-1 Table 10`);
 };

@@ -35,6 +35,7 @@ import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { LoadLog } from './loadLog.ts';
+import { defaultMaxProcessedBytes, withOperation } from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
@@ -55,6 +56,11 @@ export interface LoadOptions {
   maxTokenBytes?: number;
   /** Most members one object stream may declare; default 100,000. */
   maxObjectStreamMembers?: number;
+  /**
+   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), and 128 per value or dictionary key plus 1 per byte for file syntax parsed; default 1 GiB or 64 times the file's length, whichever is larger.
+   * Loading is one operation, and so is each later call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`; each read of a streamed save is its own operation. Past it, ResourceLimitError with reason `max-processed-bytes`.
+   */
+  maxProcessedBytes?: number;
   /** Approximate memory budget for parsed objects, in bytes; default 8 MiB. */
   parsedObjectCacheBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
@@ -161,6 +167,7 @@ interface LoadedParts {
   readonly pages: ReadonlyArray<PageEntry>;
   readonly maxNesting: number;
   readonly maxDecodedBytes: number;
+  readonly maxProcessedBytes: number;
   readonly maxCarrierScanSteps: number;
   readonly asciiOnlyColorants: boolean;
 }
@@ -177,6 +184,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly features = { transparency: false };
   private readonly base: SaveBase | undefined;
   private readonly maxDecodedBytes: number;
+  private readonly maxProcessedBytes: number;
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
 
@@ -184,6 +192,7 @@ class LoadedPdf implements LoadedDocument {
     this.handles = createDocumentHandles({ fractionDigits: DEFAULT_FRACTION_DIGITS, asciiOnlyColorants: parts.asciiOnlyColorants });
     this.base = parts.read.base;
     this.maxDecodedBytes = parts.maxDecodedBytes;
+    this.maxProcessedBytes = parts.maxProcessedBytes;
     this.read = parts.read.structure;
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.warnings;
@@ -194,6 +203,7 @@ class LoadedPdf implements LoadedDocument {
       structure: this.read,
       base: this.base,
       maxDecodedBytes: parts.maxDecodedBytes,
+      maxProcessedBytes: parts.maxProcessedBytes,
       maxNesting: parts.maxNesting,
       maxCarrierScanSteps: parts.maxCarrierScanSteps,
       lowerPdfX4Version: catalogLowered => {
@@ -236,12 +246,17 @@ class LoadedPdf implements LoadedDocument {
     return this.pages.length;
   }
 
+  // Each public call that can read the source is one operation under the document's processed-bytes budget.
+  private operation<T>(run: () => T): T {
+    return withOperation(this.maxProcessedBytes, run);
+  }
+
   page(index: number): LoadedPage {
     const entry = this.pages[index];
     if (!Number.isSafeInteger(index) || entry === undefined) {
       throw new InvalidArgumentError(`page index ${String(index)} is outside 0 to ${String(this.pages.length - 1)}`);
     }
-    return createLoadedPage(
+    const page = createLoadedPage(
       {
         objects: this.objects,
         pages: this.pages,
@@ -253,17 +268,49 @@ class LoadedPdf implements LoadedDocument {
       entry,
       index,
     );
+    return {
+      index: page.index,
+      reference: page.reference,
+      boxes: () => this.operation(() => page.boxes()),
+      resources: () => this.operation(() => page.resources()),
+      setBox: (box, rect) => {
+        this.operation(() => {
+          page.setBox(box, rect);
+        });
+      },
+      addResource: (category, value, options) => this.operation(() => page.addResource(category, value, options)),
+      appendContent: (content, options) => {
+        this.operation(() => {
+          page.appendContent(content, options);
+        });
+      },
+      lastModified: () => this.operation(() => page.lastModified()),
+      setLastModified: date => {
+        this.operation(() => {
+          page.setLastModified(date);
+        });
+      },
+      pieceInfo: () => this.operation(() => page.pieceInfo()),
+    };
   }
 
   get(reference: PdfReference): PdfObject {
-    return this.objects.get(reference);
+    return this.operation(() => this.objects.get(reference));
   }
 
   set(reference: PdfReference, value: PdfObject): void {
-    this.objects.set(reference, value);
+    this.operation(() => {
+      this.objects.set(reference, value);
+    });
   }
 
   replaceStreamData(reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }): void {
+    this.operation(() => {
+      this.replaceData(reference, data, options);
+    });
+  }
+
+  private replaceData(reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }): void {
     const stream = this.objects.get(reference);
     if (stream.kind !== 'stream') {
       throw new InvalidArgumentError('replaceStreamData requires a stream object');
@@ -283,11 +330,13 @@ class LoadedPdf implements LoadedDocument {
   }
 
   delete(reference: PdfReference): void {
-    this.objects.delete(reference);
+    this.operation(() => {
+      this.objects.delete(reference);
+    });
   }
 
   object(value: PdfObject): PdfReference {
-    return this.objects.add(value);
+    return this.operation(() => this.objects.add(value));
   }
 
   // ISO 32000-1:2008, 7.5.2: the catalog Version, "if present, shall be used instead of the version specified in the Header"; a transparency group or soft mask needs PDF 1.4 (11.1).
@@ -313,6 +362,10 @@ class LoadedPdf implements LoadedDocument {
   }
 
   save(options: SaveOptions = {}): SavedPdf {
+    return this.operation(() => this.write(options));
+  }
+
+  private write(options: SaveOptions): SavedPdf {
     let mode = options.mode ?? 'auto';
     const rewriteReason = this.objects.fullRewriteReason;
     if (mode === 'incremental' && rewriteReason !== undefined) {
@@ -353,6 +406,7 @@ class LoadedPdf implements LoadedDocument {
       maxGeneratedXrefEntries: count(options.maxGeneratedXrefEntries, 10_000_000, 'maxGeneratedXrefEntries'),
       fileIdentifier: options.fileIdentifier ?? 'derive',
       warnings,
+      maxProcessedBytes: this.maxProcessedBytes,
     };
     return mode === 'full' ? fullRewrite(input) : incrementalSave(input);
   }
@@ -394,7 +448,13 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  * Encrypted documents throw EncryptedDocumentError.
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, options: LoadOptions = {}): LoadedDocument => {
-  const session: LoadSession = { source: new ByteSource(input), log: new LoadLog(), options: sessionOptions(options), names: new Map() };
+  const source = new ByteSource(input);
+  const maxProcessedBytes = count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes');
+  return withOperation(maxProcessedBytes, () => load(source, { options, maxProcessedBytes }));
+};
+
+const load = (source: ByteSource, { options, maxProcessedBytes }: { options: LoadOptions; maxProcessedBytes: number }): LoadedDocument => {
+  const session: LoadSession = { source, log: new LoadLog(), options: sessionOptions(options), names: new Map() };
   const { log } = session;
   const header = locateHeader(session.source);
   if (header !== undefined && header.offset > 0) {
@@ -449,6 +509,7 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, opti
     pages,
     maxNesting: session.options.maxNesting,
     maxDecodedBytes: session.options.maxDecodedBytes,
+    maxProcessedBytes,
     maxCarrierScanSteps: count(options.maxCarrierScanSteps, 16 * 1024 * 1024, 'maxCarrierScanSteps'),
     asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true,
   });

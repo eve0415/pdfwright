@@ -10,13 +10,18 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { convertOtherCarriers } from './convertOtherCarriers.ts';
+import { convertOtherCarriers as convertOtherCarriersRaw } from './convertOtherCarriers.ts';
+
+const decodedData = inOperationOf(decodedDataRaw);
+
+const convertOtherCarriers = inOperationOf(convertOtherCarriersRaw);
 
 const OPTIONS = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) } as const;
 
@@ -499,8 +504,9 @@ const sharedValueReads = (fixture: (typeof sharedValues)[number], count: number)
     ...fonts,
   ]);
   const value = fixture.path.reduce<PdfObject | undefined>(
-    (object, key) => (object?.kind === 'dictionary' ? internalsOf(document)?.objects.deref(object.entries.get(pdfName(key).bytes)) : undefined),
-    internalsOf(document)?.objects.deref(pdfReference(50, 0)),
+    (object, key) =>
+      object?.kind === 'dictionary' ? inOperation(() => internalsOf(document)?.objects.deref(object.entries.get(pdfName(key).bytes))) : undefined,
+    inOperation(() => internalsOf(document)?.objects.deref(pdfReference(50, 0))),
   );
   if (value?.kind !== 'dictionary') {
     throw new Error('the GS1 dictionary is missing');
@@ -565,7 +571,7 @@ const overprintNameChecks = (count: number): number => {
     ...fonts,
     { number: 200, body: CAL_RGB },
   ]);
-  const category = internalsOf(document)?.objects.deref(pdfReference(70, 0));
+  const category = inOperation(() => internalsOf(document)?.objects.deref(pdfReference(70, 0)));
   if (category?.kind !== 'dictionary') {
     throw new Error('the ExtGState category is missing');
   }

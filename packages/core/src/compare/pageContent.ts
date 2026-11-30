@@ -5,6 +5,7 @@ import type { ContentOperations } from './contentTokens.ts';
 import type { PdfDifference } from './pdfDifference.ts';
 import type { ResolvedTexts } from './resolvedText.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -46,7 +47,12 @@ export const decodeForComparison = (document: DocumentInternals, stream: PdfObje
   try {
     return {
       ok: true,
-      bytes: decodeStream(stream, { maxDecodedBytes: document.maxDecodedBytes, warn: ignore, deref: value => document.objects.deref(value) }),
+      bytes: decodeStream(stream, {
+        maxDecodedBytes: document.maxDecodedBytes,
+        meter: currentMeter(),
+        warn: ignore,
+        deref: value => document.objects.deref(value),
+      }),
     };
   } catch (error: unknown) {
     if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
@@ -192,8 +198,8 @@ export const comparePageContent = (page: number, sides: PageSides, differences: 
     return;
   }
   const read: Record<Side, ContentOperations> = {
-    a: readOperations(decoded.a.bytes, sides.a.maxNesting),
-    b: readOperations(decoded.b.bytes, sides.b.maxNesting),
+    a: readOperations(decoded.a.bytes, sides.a.maxNesting, currentMeter()),
+    b: readOperations(decoded.b.bytes, sides.b.maxNesting, currentMeter()),
   };
   for (const side of ['a', 'b'] as const) {
     const result = read[side];

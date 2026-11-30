@@ -12,14 +12,18 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
-import { convertSpotSpaces } from './convertSpots.ts';
+import { convertSpotSpaces as convertSpotSpacesRaw } from './convertSpots.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
+
+const convertSpotSpaces = inOperationOf(convertSpotSpacesRaw);
+const decodedData = inOperationOf(decodedDataRaw);
 
 const source = parseIccProfile(srgbBytes);
 const destination = parseIccProfile(fograBytes);
@@ -76,8 +80,8 @@ const functionOf = (document: LoadedDocument, value: PdfDirectObject | undefined
 };
 
 const pageSpace = (document: LoadedDocument, name: string): ReadonlyArray<PdfDirectObject> => {
-  const spaces = internalsOf(document)?.objects.deref(document.page(0).resources().get(pdfName('ColorSpace').bytes));
-  const value = spaces?.kind === 'dictionary' ? internalsOf(document)?.objects.deref(spaces.entries.get(pdfName(name).bytes)) : undefined;
+  const spaces = inOperation(() => internalsOf(document)?.objects.deref(document.page(0).resources().get(pdfName('ColorSpace').bytes)));
+  const value = spaces?.kind === 'dictionary' ? inOperation(() => internalsOf(document)?.objects.deref(spaces.entries.get(pdfName(name).bytes))) : undefined;
   if (value?.kind !== 'array') {
     throw new Error(`${name} is missing`);
   }
@@ -122,13 +126,14 @@ describe('DeviceN tint transforms', () => {
 
 const colorantsOf = (document: LoadedDocument, items: ReadonlyArray<PdfDirectObject>): PdfObject | undefined => {
   const internals = internalsOf(document);
-  const attributes = internals?.objects.deref(items.at(4));
-  return attributes?.kind === 'dictionary' ? internals?.objects.deref(attributes.entries.get(pdfName('Colorants').bytes)) : undefined;
+  const attributes = inOperation(() => internals?.objects.deref(items.at(4)));
+  return attributes?.kind === 'dictionary' ? inOperation(() => internals?.objects.deref(attributes.entries.get(pdfName('Colorants').bytes))) : undefined;
 };
 
 const colorant = (document: LoadedDocument, items: ReadonlyArray<PdfDirectObject>, name: string): ReadonlyArray<PdfDirectObject> => {
   const colorants = colorantsOf(document, items);
-  const space = colorants?.kind === 'dictionary' ? internalsOf(document)?.objects.deref(colorants.entries.get(pdfName(name).bytes)) : undefined;
+  const space =
+    colorants?.kind === 'dictionary' ? inOperation(() => internalsOf(document)?.objects.deref(colorants.entries.get(pdfName(name).bytes))) : undefined;
   if (space?.kind !== 'array') {
     throw new Error(`Colorants ${name} is missing`);
   }

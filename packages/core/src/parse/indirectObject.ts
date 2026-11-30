@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LexContext, LexWindow, Token } from './lexer.ts';
@@ -8,7 +9,7 @@ import { ParseError } from '../error/parseError.ts';
 
 import { isWhitespace } from './characterClass.ts';
 import { Lexer } from './lexer.ts';
-import { fileValueLimit, parseObject } from './parseObject.ts';
+import { chargeLexer, fileValueLimit, parseObject } from './parseObject.ts';
 
 /** Where an indirect object's bytes are: absolute offsets in the file. `clean` is false when parsing it raised a warning. */
 export interface FileSource {
@@ -207,21 +208,34 @@ const startsNextStructure = (lexer: Lexer, token: Token): boolean => {
   return generation.kind === 'integer' && isKeyword(keyword, 'obj');
 };
 
-/** Parses the indirect object whose header starts at `local` in `window`. */
-export const parseIndirectObject = (window: LexWindow, local: number, context: IndirectObjectContext): ParsedIndirectObject => {
-  let objectNumber: number | undefined;
-  let clean = true;
+// The object number once its header is read, for warnings, and whether any warning was reported.
+interface ParseState {
+  objectNumber: number | undefined;
+  clean: boolean;
+}
+
+/** Parses the indirect object whose header starts at `local` in `window`, charging the parse to `meter` also when it fails; the search for an endstream keyword is not charged. */
+export const parseIndirectObject = (window: LexWindow, local: number, context: IndirectObjectContext, meter: WorkBudget): ParsedIndirectObject => {
+  const state: ParseState = { objectNumber: undefined, clean: true };
   const lexer = new Lexer(window, local, {
     ...context,
     warn: (warning: LoadWarning): void => {
-      clean = false;
-      context.warn(objectNumber === undefined ? warning : { ...warning, objectNumber });
+      state.clean = false;
+      context.warn(state.objectNumber === undefined ? warning : { ...warning, objectNumber: state.objectNumber });
     },
   });
+  try {
+    return parseFrom(lexer, context, state);
+  } finally {
+    chargeLexer(meter, lexer);
+  }
+};
+
+const parseFrom = (lexer: Lexer, context: IndirectObjectContext, state: ParseState): ParsedIndirectObject => {
   lexer.skipWhitespace();
   const objectStart = lexer.position;
   const header = readHeader(lexer);
-  ({ objectNumber } = header);
+  state.objectNumber = header.objectNumber;
   const { start: valueStart } = lexer.peek();
   const direct = parseObject(lexer, context.maxNesting, fileValueLimit(context));
   let value: PdfObject = direct;
@@ -257,6 +271,7 @@ export const parseIndirectObject = (window: LexWindow, local: number, context: I
     valueEnd: base + valueEnd,
     objectEnd: base + objectEnd,
   } as const;
+  const { clean } = state;
   const source: FileSource = stream === undefined ? { ...extent, clean } : { ...extent, stream, clean };
   return { ...header, value, source };
 };

@@ -9,10 +9,11 @@ import { describe, expect, it } from 'vitest';
 import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import { pdfDate } from '../date/pdfDate.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfString } from '../object/pdfObject.ts';
 import { iccProfileBytes, matrixLutTag } from '../testing/iccProfileBytes.ts';
-import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { checkPdfX4, pdfX4Rules } from './checkPdfX4.ts';
 import { preparePdfX4Pages } from './preparePages.ts';
@@ -776,5 +777,45 @@ describe('pdfx structural checker', () => {
         ),
       );
     });
+  });
+});
+
+const MEBIBYTE = 1024 * 1024;
+const budgetPdf = (objects: ReadonlyArray<TestObject>, options: LoadOptions): LoadedDocument =>
+  loadDocument(
+    buildPdf([{ xref: 'classic', objects: [{ number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' }, ...objects], trailer: '/Root 1 0 R' }]).bytes,
+    options,
+  );
+
+describe('the processed-bytes budget of the checker', () => {
+  // The form is read only to look for inline images, after every rule before X4-LZW, and the rules after it find every object they read in the parsed-object cache.
+  it('refuses the check when decoding a form for the LZW rule exhausts the budget', () => {
+    const document = budgetPdf(
+      [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Extra 4 0 R>>' },
+        {
+          number: 4,
+          body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Filter/FlateDecode', latin1Text(deflateZlib(new Uint8Array(MEBIBYTE).fill(0x20)))),
+        },
+      ],
+      { maxProcessedBytes: 256 * 1024 },
+    );
+    expect(() => checkPdfX4(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
+  });
+
+  // With the cache off, each reader parses identifier object 6 and its mebibyte-long comment again: the two reachability walks, the component search of the metadata and X4-OI-ENTRIES parse it four times, so a budget between four and five parses runs out at the fifth, inside the profile rule.
+  // Unreadable object 9 makes the rules that walk every reachable object return before the walk, and without pages nothing after the profile rule is charged.
+  it('refuses the check when reading the output condition for the profile rule exhausts the budget', () => {
+    const document = budgetPdf(
+      [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OutputIntents[5 0 R]/Broken 9 0 R>>' },
+        { number: 5, body: '<</Type/OutputIntent/S/GTS_PDFX/OutputConditionIdentifier 6 0 R/Info(x)/DestOutputProfile 7 0 R>>' },
+        { number: 6, body: `%${'x'.repeat(MEBIBYTE)}\n(Custom)` },
+        { number: 7, body: streamBody('/N 4', latin1Text(profile)) },
+        { number: 9, body: '<<' },
+      ],
+      { maxProcessedBytes: 4.75 * MEBIBYTE, parsedObjectCacheBytes: 0 },
+    );
+    expect(() => checkPdfX4(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
 });

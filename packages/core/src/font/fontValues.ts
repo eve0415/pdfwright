@@ -2,6 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
@@ -64,6 +65,7 @@ export const decodedData = (source: FontSource, stream: PdfStream): Uint8Array |
   try {
     return decodeStream(stream, {
       maxDecodedBytes: source.maxDecodedBytes,
+      meter: currentMeter(),
       warn: (): void => {
         // Flate trailer warnings leave the decoded data usable; the reader of the data reports what it lacks.
       },

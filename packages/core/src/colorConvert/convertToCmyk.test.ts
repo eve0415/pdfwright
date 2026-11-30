@@ -17,7 +17,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { listColorants } from '../inspect/colorants/listColorants.ts';
@@ -25,13 +25,18 @@ import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { pdfArray, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { convertTransparencyGroups } from './convertGroups.ts';
+import { convertTransparencyGroups as convertTransparencyGroupsRaw } from './convertGroups.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
-import { carrierScanBudget, scanPaint } from './paintScan.ts';
+import { carrierScanBudget, scanPaint as scanPaintRaw } from './paintScan.ts';
+
+const decodedData = inOperationOf(decodedDataRaw);
+const convertTransparencyGroups = inOperationOf(convertTransparencyGroupsRaw);
+const scanPaint = inOperationOf(scanPaintRaw);
 
 const pageWithResources = (resources: string, content: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
   loadDocument(

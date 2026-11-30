@@ -6,6 +6,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf } from '../../testing/pdfBuilder.ts';
 
 /** The internals of a document with an empty page tree as objects 1 and 2 and the given objects beside them. */
@@ -36,7 +37,7 @@ export interface ObjectInDocument {
 /** Object 10 of a document holding `body` as object 10 and `objects` beside it, with the document it was read from. */
 export const objectIn = (body: string, objects: ReadonlyArray<TestObject> = []): ObjectInDocument => {
   const document = fontDocument([{ number: 10, body }, ...objects]);
-  const object = document.objects.deref(pdfReference(10, 0));
+  const object = inOperation(() => document.objects.deref(pdfReference(10, 0)));
   if (object === undefined) {
     throw new Error('object 10 is missing');
   }

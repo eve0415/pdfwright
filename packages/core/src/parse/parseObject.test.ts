@@ -7,12 +7,14 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
+import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
-import { parseAnnotated, parseObject } from './parseObject.ts';
+import { chargeLexer, parseAnnotated, parseObject } from './parseObject.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
@@ -280,5 +282,42 @@ describe('properties', () => {
         expect(deepEqual(parseObject(lexer, 256), original, 'strict')).toBe(true);
       }),
     );
+  });
+});
+
+const lexerOf = (text: string): Lexer =>
+  new Lexer({ bytes: latin1Bytes(text), base: 0, final: true }, 0, { maxTokenBytes: 65_536, warn: ignore, names: new Map() });
+
+describe('chargeLexer', () => {
+  it('charges 128 per value and dictionary key and 1 per byte lexed', () => {
+    // A dictionary, its two keys, an integer, an array and its two items: 7 values and keys.
+    const text = '<</A 1 /B [2 3]>>';
+    const lexer = lexerOf(text);
+    parseObject(lexer, 8, { max: 100, reason: 'max-object-values' });
+    const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+    chargeLexer(meter, lexer);
+    expect(meter.used).toBe(7 * 128 + text.length);
+  });
+
+  it('counts a byte again each time a seek makes the lexer read it again', () => {
+    const lexer = lexerOf('/Name 12');
+    lexer.next();
+    lexer.next();
+    lexer.seek(0);
+    lexer.next();
+    expect(lexer.scanned).toBe(8 + 5);
+  });
+
+  it('counts an unterminated string up to the end of the bytes, though no value is parsed', () => {
+    const lexer = lexerOf('[1 (unterminated');
+    expect(() => parseObject(lexer, 8, { max: 100, reason: 'max-object-values' })).toThrow(ParseError);
+    // The array and the integer were counted before the string failed.
+    expect([lexer.values, lexer.scanned]).toStrictEqual([2, 16]);
+  });
+
+  it('counts a token that passes maxTokenBytes up to where the limit stopped it', () => {
+    const lexer = new Lexer({ bytes: latin1Bytes(' /ABCDEFGH'), base: 0, final: true }, 0, { maxTokenBytes: 4, warn: ignore, names: new Map() });
+    expect(() => lexer.next()).toThrow(expect.objectContaining({ reason: 'max-token-bytes' }));
+    expect(lexer.scanned).toBe(5);
   });
 });

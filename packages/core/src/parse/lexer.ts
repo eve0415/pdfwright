@@ -139,6 +139,12 @@ export class Lexer {
   private readonly sourceLength: number;
   readonly context: LexContext;
   position: number;
+  /** Bytes read by the tokens read so far, counting a byte again each time it is read, and up to where a token failed; parsers charge it as work. */
+  scanned = 0;
+  /** Values and dictionary keys that parsers have read from this lexer. */
+  values = 0;
+  // Where the token being read started, or -1 between tokens.
+  private scanFrom = -1;
   private peeked: Token | undefined = undefined;
   private second: Token | undefined = undefined;
 
@@ -158,9 +164,18 @@ export class Lexer {
       return false;
     }
     if (!this.final && this.base + position < this.sourceLength) {
+      this.stopAt(position);
       throw new WindowEndError();
     }
     return true;
+  }
+
+  // Counts the bytes of a token that failed at `position`.
+  private stopAt(position: number): void {
+    if (this.scanFrom >= 0) {
+      this.scanned += Math.max(0, position - this.scanFrom);
+      this.scanFrom = -1;
+    }
   }
 
   warn(warning: Omit<LoadWarning, 'offset'>, position: number): void {
@@ -236,6 +251,7 @@ export class Lexer {
       index++;
     }
     if (index > end || (index === end && index < bytes.length && isRegular(bytes[index] ?? 0))) {
+      this.stopAt(index);
       throw new ResourceLimitError('max-token-bytes', `a token occupies more than maxTokenBytes (${String(context.maxTokenBytes)}) source bytes`);
     }
     this.atEnd(index);
@@ -243,6 +259,15 @@ export class Lexer {
   }
 
   private read(): Token {
+    const from = this.position;
+    this.scanFrom = from;
+    const token = this.readToken();
+    this.scanned += token.end - from;
+    this.scanFrom = -1;
+    return token;
+  }
+
+  private readToken(): Token {
     this.skipWhitespace();
     const start = this.position;
     const byte = this.bytes[start];
@@ -326,6 +351,7 @@ export class Lexer {
 
   private unterminated(position: number, start: number, what: string): void {
     if (this.atEnd(position)) {
+      this.stopAt(position);
       throw new ParseError(`unterminated ${what}`, this.base + start);
     }
   }
@@ -420,6 +446,7 @@ export class Lexer {
       }
       const value = hexValue(byte);
       if (value < 0) {
+        this.stopAt(index);
         throw new ParseError('invalid digit in a hexadecimal string', this.base + index - 1);
       }
       if (high < 0) {

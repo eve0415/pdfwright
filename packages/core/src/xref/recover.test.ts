@@ -10,12 +10,17 @@ import { pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 
-import { locateStartxref } from './locate.ts';
+import { locateStartxref as locateStartxrefRaw } from './locate.ts';
 import { ABSENT, COMPRESSED, IN_FILE, ObjectIndex } from './objectIndex.ts';
-import { extendsCycles, reconstructIndex } from './recover.ts';
-import { readSectionChain, searchOrder } from './sectionChain.ts';
+import { extendsCycles, reconstructIndex as reconstructIndexRaw } from './recover.ts';
+import { readSectionChain as readSectionChainRaw, searchOrder } from './sectionChain.ts';
+
+const reconstructIndex = inOperationOf(reconstructIndexRaw);
+const locateStartxref = inOperationOf(locateStartxrefRaw);
+const readSectionChain = inOperationOf(readSectionChainRaw);
 
 interface Result {
   reconstruction: Reconstruction;

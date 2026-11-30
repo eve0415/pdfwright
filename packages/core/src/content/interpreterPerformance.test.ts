@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
-import { interpretPage } from './interpreter.ts';
+import { interpretPage as interpretPageRaw } from './interpreter.ts';
+
+const interpretPage = inOperationOf(interpretPageRaw);
 
 // Generous bounds: they catch work that grows out of proportion, not a slow machine.
 const TIME_LIMIT_MS = 30_000;

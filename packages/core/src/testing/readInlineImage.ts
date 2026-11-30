@@ -1,6 +1,7 @@
 // Reads the first inline image of a content stream the way a viewer would, so that tests check what conversion writes rather than how it builds it.
 
 import { readContent } from '../content/contentOperations.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
 
@@ -34,6 +35,9 @@ export const readInlineImage = (content: Uint8Array): ReadInlineImage => {
     }
   }
   const warnings: Array<string> = [];
-  const samples = decodeStream({ kind: 'stream', dictionary, data: image.data }, { maxDecodedBytes: 1_048_576, warn: warning => warnings.push(warning.code) });
+  const samples = decodeStream(
+    { kind: 'stream', dictionary, data: image.data },
+    { maxDecodedBytes: 1_048_576, meter: processedBytesBudget(Number.MAX_SAFE_INTEGER), warn: warning => warnings.push(warning.code) },
+  );
   return { operators: operations.map(operation => operation.operator), warnings, samples };
 };

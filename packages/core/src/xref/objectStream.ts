@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { XrefContext } from './xrefStream.ts';
@@ -8,7 +9,7 @@ import { decodeStream } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 import { Lexer } from '../parse/lexer.ts';
-import { fileValueLimit, parseObject } from '../parse/parseObject.ts';
+import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 export interface ObjectStreamMember {
   readonly objectNumber: number;
@@ -48,15 +49,19 @@ const latin1 = (bytes: Uint8Array): string => {
 
 const nonNegative = (value: PdfDirectObject | undefined): number | undefined => (value?.kind === 'integer' && value.value >= 0 ? value.value : undefined);
 
-const readHeader = (data: Uint8Array, count: number, context: LexContext): Array<number> => {
+const readHeader = (data: Uint8Array, count: number, context: LexContext, meter: WorkBudget): Array<number> => {
   const lexer = new Lexer({ bytes: data, base: 0, final: true }, 0, context);
   const pairs: Array<number> = [];
-  for (let index = 0; index < count * 2; index++) {
-    const token = lexer.next();
-    if (token.kind !== 'integer' || token.value < 0) {
-      throw new ParseError(`the object stream header has fewer than ${String(count)} pairs of integers`, token.start);
+  try {
+    for (let index = 0; index < count * 2; index++) {
+      const token = lexer.next();
+      if (token.kind !== 'integer' || token.value < 0) {
+        throw new ParseError(`the object stream header has fewer than ${String(count)} pairs of integers`, token.start);
+      }
+      pairs.push(token.value);
     }
-    pairs.push(token.value);
+  } finally {
+    chargeLexer(meter, lexer);
   }
   return pairs;
 };
@@ -84,8 +89,8 @@ const trimmedEnd = (data: Uint8Array, start: number, end: number): number => {
   return trimmed;
 };
 
-/** Decodes an object stream and locates its members (ISO 32000-1:2008, 7.5.7, Table 16). */
-export const decodeObjectStream = (objectNumber: number, stream: PdfObject, context: ObjectStreamContext): DecodedObjectStream => {
+/** Decodes an object stream and locates its members (ISO 32000-1:2008, 7.5.7, Table 16), charging the decode and the header's parse to `meter`. */
+export const decodeObjectStream = (objectNumber: number, stream: PdfObject, context: ObjectStreamContext, meter: WorkBudget): DecodedObjectStream => {
   if (stream.kind !== 'stream') {
     throw new ParseError(`object ${String(objectNumber)} is not an object stream`, 0);
   }
@@ -109,13 +114,13 @@ export const decodeObjectStream = (objectNumber: number, stream: PdfObject, cont
   const data = decodeStream(
     stream,
     context.deref === undefined
-      ? { maxDecodedBytes: context.maxDecodedBytes, warn: context.warn }
-      : { maxDecodedBytes: context.maxDecodedBytes, warn: context.warn, deref: context.deref },
+      ? { maxDecodedBytes: context.maxDecodedBytes, meter, warn: context.warn }
+      : { maxDecodedBytes: context.maxDecodedBytes, meter, warn: context.warn, deref: context.deref },
   );
   if (first > data.length) {
     throw new ParseError(`object stream ${String(objectNumber)} has First beyond its data`, 0);
   }
-  const pairs = readHeader(data.subarray(0, first), count, context);
+  const pairs = readHeader(data.subarray(0, first), count, context, meter);
   // "A conforming reader shall rely on the First entry in the stream dictionary to locate the first object." and "The offsets shall be in increasing order."
   const starts: Array<number> = [];
   for (let index = 1; index < pairs.length; index += 2) {
@@ -137,8 +142,13 @@ export const decodeObjectStream = (objectNumber: number, stream: PdfObject, cont
   return extended?.kind === 'reference' ? { ...decoded, extends: extended.objectNumber } : decoded;
 };
 
-/** Parses member `index`, which the cross-reference entry for `objectNumber` names. */
-export const parseMember = (stream: DecodedObjectStream, request: { objectNumber: number; index: number }, context: ObjectStreamContext): PdfDirectObject => {
+/** Parses member `index`, which the cross-reference entry for `objectNumber` names, charging the parse to `meter` also when it fails. */
+export const parseMember = (
+  stream: DecodedObjectStream,
+  request: { objectNumber: number; index: number },
+  context: ObjectStreamContext,
+  meter: WorkBudget,
+): PdfDirectObject => {
   const member = stream.members[request.index];
   // No guess is safe when the index names a different object.
   if (member?.objectNumber !== request.objectNumber) {
@@ -153,9 +163,13 @@ export const parseMember = (stream: DecodedObjectStream, request: { objectNumber
       context.warn({ ...warning, objectNumber: request.objectNumber });
     },
   });
-  const value = parseObject(lexer, context.maxNesting, fileValueLimit(context));
-  if (lexer.peek().kind !== 'eof') {
-    throw new ParseError(`object ${String(request.objectNumber)} in object stream ${String(stream.objectNumber)} has bytes after its value`, lexer.position);
+  try {
+    const value = parseObject(lexer, context.maxNesting, fileValueLimit(context));
+    if (lexer.peek().kind !== 'eof') {
+      throw new ParseError(`object ${String(request.objectNumber)} in object stream ${String(stream.objectNumber)} has bytes after its value`, lexer.position);
+    }
+    return value;
+  } finally {
+    chargeLexer(meter, lexer);
   }
-  return value;
 };

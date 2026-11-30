@@ -7,9 +7,14 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { scanPackets } from './packetScan.ts';
+import { scanPackets as scanPacketsRaw } from './packetScan.ts';
+import { readMetadata } from './readMetadata.ts';
+
+const scanPackets = inOperationOf(scanPacketsRaw);
 
 const PACKET = '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x/><?xpacket end="w"?>';
 const hex = (text: string): string => [...latin1Bytes(text)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -130,5 +135,26 @@ describe('locating packets in file bytes', () => {
       superseded: 1,
       insideOtherStreams: 0,
     });
+  });
+});
+
+describe('the processed-bytes budget of the packet scan', () => {
+  // Object 3 is an orphan metadata stream: loading never reads it, readMetadata decodes it only in the packet scan, its compressed data holds no packet header, and nothing charged follows the scan.
+  it('refuses readMetadata when decoding a filtered metadata stream exhausts the budget', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+            { number: 3, body: streamBody('/Type/Metadata/Subtype/XML/Filter/FlateDecode', latin1Text(deflateZlib(new Uint8Array(1024 * 1024).fill(0x20)))) },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+      { maxProcessedBytes: 256 * 1024 },
+    );
+    expect(() => readMetadata(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
 });

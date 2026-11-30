@@ -1,7 +1,7 @@
+import type { BoundedOutput } from './boundedOutput.ts';
+
 import { ParseError } from '../error/parseError.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
-
-import { BoundedOutput } from './boundedOutput.ts';
 
 const hexValue = (byte: number): number => {
   if (byte >= 0x30 && byte <= 0x39) {
@@ -17,8 +17,7 @@ const hexValue = (byte: number): number => {
 };
 
 // ISO 32000-1:2008, 7.4.2: "All white-space characters ... shall be ignored. A GREATER-THAN SIGN (3Eh) indicates EOD. Any other characters shall cause an error. If the filter encounters the EOD marker after reading an odd number of hexadecimal digits, it shall behave as if a 0 (zero) followed the last digit."
-export const decodeAsciiHex = (data: Uint8Array, maxOutputBytes: number): Uint8Array => {
-  const output = new BoundedOutput(maxOutputBytes, 'ASCIIHexDecode');
+export const decodeAsciiHex = (data: Uint8Array, output: BoundedOutput): Uint8Array => {
   let high = -1;
   for (const [offset, byte] of data.entries()) {
     if (byte === 0x3e) {

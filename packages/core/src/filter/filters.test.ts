@@ -6,12 +6,19 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
-import { decodeAscii85 } from './ascii85.ts';
-import { decodeAsciiHex } from './asciiHex.ts';
-import { decodeLzw } from './lzw.ts';
-import { decodeRunLength } from './runLength.ts';
+import { decodeAscii85 as decodeAscii85Into } from './ascii85.ts';
+import { decodeAsciiHex as decodeAsciiHexInto } from './asciiHex.ts';
+import { BoundedOutput } from './boundedOutput.ts';
+import { decodeLzw as decodeLzwInto } from './lzw.ts';
+import { decodeRunLength as decodeRunLengthInto } from './runLength.ts';
 
 const LIMIT = 1_048_576;
+
+const decodeAsciiHex = (data: Uint8Array, limit: number): Uint8Array => decodeAsciiHexInto(data, new BoundedOutput(limit, 'ASCIIHexDecode', undefined));
+const decodeAscii85 = (data: Uint8Array, limit: number): Uint8Array => decodeAscii85Into(data, new BoundedOutput(limit, 'ASCII85Decode', undefined));
+const decodeRunLength = (data: Uint8Array, limit: number): Uint8Array => decodeRunLengthInto(data, new BoundedOutput(limit, 'RunLengthDecode', undefined));
+const decodeLzw = (data: Uint8Array, options: { readonly earlyChange: number; readonly maxOutputBytes: number }): Uint8Array =>
+  decodeLzwInto(data, { earlyChange: options.earlyChange, output: new BoundedOutput(options.maxOutputBytes, 'LZWDecode', undefined) });
 
 // ISO 32000-1:2008, 7.2.2, Table 1: NUL, HORIZONTAL TAB, LINE FEED, FORM FEED, CARRIAGE RETURN and SPACE.
 const WHITE_SPACE = ['\u0000', '\t', '\n', '\f', '\r', ' '] as const;

@@ -1,5 +1,8 @@
 import type { SaveWarning } from '../save/saveWarning.ts';
 
+import { withMeter } from '../document/operation.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
+
 /** A saved PDF held as ordered chunks: views of the source file and new buffers, never joined. */
 export interface BufferedSavedPdf {
   readonly kind: 'buffered';
@@ -13,7 +16,10 @@ export interface BufferedSavedPdf {
   toStream: () => ReadableStream<Uint8Array>;
 }
 
-/** A repeatable full save whose Flate image bytes are generated while `toStream` is read; `toBytes` and `chunks` materialize output, while no fixed output-size limit is imposed by this type under ISO 32000-1:2008, 7.5. */
+/**
+ * A repeatable full save whose Flate image bytes are generated while `toStream` is read; `toBytes` and `chunks` materialize output, while no fixed output-size limit is imposed by this type under ISO 32000-1:2008, 7.5.
+ * Each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one `toStream` stream) generates the output again under its own budget of the document's maxProcessedBytes.
+ */
 export interface StreamedSavedPdf extends SaveDetails {
   readonly kind: 'streamed';
   /** Generates the whole output again on every read, as one array of chunks. */
@@ -68,49 +74,65 @@ export const savedPdf = (input: ReadonlyArray<Uint8Array>, details: SaveDetails 
   };
 };
 
+// One read of a streamed save: its output generated again, each step under the read's own meter, which is installed only while a step runs so that a read left unfinished holds no operation open.
+const metered = function* (produce: () => Generator<Uint8Array>, maxProcessedBytes: number): Generator<Uint8Array> {
+  const meter = processedBytesBudget(maxProcessedBytes);
+  const iterator = withMeter(meter, produce);
+  for (;;) {
+    const next = withMeter(meter, () => iterator.next());
+    if (next.done === true) {
+      return;
+    }
+    yield next.value;
+  }
+};
+
 /** A repeatable save whose output is generated as the reader consumes it. */
-export const streamedPdf = (produce: () => Generator<Uint8Array>, details: SaveDetails): StreamedSavedPdf => ({
-  kind: 'streamed',
-  mode: details.mode,
-  warnings: Object.freeze([...details.warnings]),
-  get chunks(): ReadonlyArray<Uint8Array> {
-    return [...produce()];
-  },
-  get byteLength(): number {
-    let length = 0;
-    for (const chunk of produce()) {
-      length += chunk.length;
-    }
-    return length;
-  },
-  toBytes: (): Uint8Array => {
-    const chunks = [...produce()];
-    const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.length;
-    }
-    return bytes;
-  },
-  toStream: (): ReadableStream<Uint8Array> => {
-    const iterator = produce();
-    return new ReadableStream<Uint8Array>({
-      pull: controller => {
-        const next = iterator.next();
-        if (next.done === true) {
-          controller.close();
-        } else {
-          controller.enqueue(next.value);
-        }
-      },
-    });
-  },
-  measureByteLength: (): number => {
-    let length = 0;
-    for (const chunk of produce()) {
-      length += chunk.length;
-    }
-    return length;
-  },
-});
+export const streamedPdf = (generate: () => Generator<Uint8Array>, details: SaveDetails & { readonly maxProcessedBytes: number }): StreamedSavedPdf => {
+  const produce = (): Generator<Uint8Array> => metered(generate, details.maxProcessedBytes);
+  return {
+    kind: 'streamed',
+    mode: details.mode,
+    warnings: Object.freeze([...details.warnings]),
+    get chunks(): ReadonlyArray<Uint8Array> {
+      return [...produce()];
+    },
+    get byteLength(): number {
+      let length = 0;
+      for (const chunk of produce()) {
+        length += chunk.length;
+      }
+      return length;
+    },
+    toBytes: (): Uint8Array => {
+      const chunks = [...produce()];
+      const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+      }
+      return bytes;
+    },
+    toStream: (): ReadableStream<Uint8Array> => {
+      const iterator = produce();
+      return new ReadableStream<Uint8Array>({
+        pull: controller => {
+          const next = iterator.next();
+          if (next.done === true) {
+            controller.close();
+          } else {
+            controller.enqueue(next.value);
+          }
+        },
+      });
+    },
+    measureByteLength: (): number => {
+      let length = 0;
+      for (const chunk of produce()) {
+        length += chunk.length;
+      }
+      return length;
+    },
+  };
+};

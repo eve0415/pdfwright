@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
-import { pageContent } from '../content/pageContent.ts';
+import { pageContent as pageContentRaw } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -16,20 +16,30 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { BoundedOutput } from '../filter/boundedOutput.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
-import { convertForms } from './convertForms.ts';
-import { convertImages } from './convertImages.ts';
-import { convertOtherCarriers } from './convertOtherCarriers.ts';
-import { convertShadings } from './convertShadings.ts';
+import { convertForms as convertFormsRaw } from './convertForms.ts';
+import { convertImages as convertImagesRaw } from './convertImages.ts';
+import { convertOtherCarriers as convertOtherCarriersRaw } from './convertOtherCarriers.ts';
+import { convertShadings as convertShadingsRaw } from './convertShadings.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
-import { carrierScanBudget, scanPaint } from './paintScan.ts';
+import { carrierScanBudget, scanPaint as scanPaintRaw } from './paintScan.ts';
+
+const convertShadings = inOperationOf(convertShadingsRaw);
+
+const decodedData = inOperationOf(decodedDataRaw);
+const convertForms = inOperationOf(convertFormsRaw);
+const scanPaint = inOperationOf(scanPaintRaw);
+const pageContent = inOperationOf(pageContentRaw);
+const convertOtherCarriers = inOperationOf(convertOtherCarriersRaw);
+const convertImages = inOperationOf(convertImagesRaw);
 
 const FULL = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } } as const;
 const PASS = { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) } as const;
@@ -89,7 +99,8 @@ const internalsFor = (document: LoadedDocument) => {
   return internals;
 };
 
-const deref = (document: LoadedDocument, value: PdfDirectObject | undefined): PdfObject | undefined => internalsFor(document).objects.deref(value);
+const deref = (document: LoadedDocument, value: PdfDirectObject | undefined): PdfObject | undefined =>
+  inOperation(() => internalsFor(document).objects.deref(value));
 
 const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
   if (value?.kind === 'dictionary') {

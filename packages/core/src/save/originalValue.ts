@@ -2,8 +2,9 @@ import type { ObjectStore } from '../document/objectStore.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { FileParseLimits, SourceNode } from '../parse/parseObject.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { Lexer } from '../parse/lexer.ts';
-import { fileValueLimit, parseAnnotated } from '../parse/parseObject.ts';
+import { chargeLexer, fileValueLimit, parseAnnotated } from '../parse/parseObject.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 
 /** An object's value as parsed from the source, with the spans of its parts in `bytes`; for a stream, its dictionary. */
@@ -24,7 +25,11 @@ const quiet = (maxTokenBytes: number): LexContext => ({
 /** Annotates source syntax for verbatim copying or comparison under the limits used to load it. */
 export const annotateOriginal = (bytes: Uint8Array, limits: FileParseLimits): OriginalValue => {
   const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quiet(limits.maxTokenBytes));
-  return { node: parseAnnotated(lexer, limits.maxNesting, fileValueLimit(limits)), bytes };
+  try {
+    return { node: parseAnnotated(lexer, limits.maxNesting, fileValueLimit(limits)), bytes };
+  } finally {
+    chargeLexer(currentMeter(), lexer);
+  }
 };
 
 /** The annotated original of a source object, or undefined for an object the source does not hold. */

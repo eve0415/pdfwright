@@ -7,8 +7,9 @@ import type { PdfX4RuleId, RuleAuthority } from './pdfX4Rules.ts';
 
 import { readContent } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
+import { mustPropagate } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -160,6 +161,10 @@ const checkProfile: Check = context => {
     }
     return passed('an embedded ICC profile with an output transform was parsed');
   } catch (error: unknown) {
+    // The operation's budget running out ends the check rather than leaving one rule unchecked.
+    if (mustPropagate(error)) {
+      throw error;
+    }
     if (error instanceof ResourceLimitError) {
       return unchecked(
         `ISO 15930-7:2010 sets output-profile requirements, and this rule cannot check them because the profile exceeds the 24 MiB parsing limit: ${error.message}`,
@@ -366,7 +371,7 @@ const lzw: Check = context => {
       }
     }
   } catch (error: unknown) {
-    if (error instanceof PdfwrightError) {
+    if (error instanceof PdfwrightError && !mustPropagate(error)) {
       return unchecked(`PDF/X-4 prohibits LZW, and this rule cannot check inline images because content could not be parsed: ${error.message}`);
     }
     throw error;
@@ -490,24 +495,25 @@ const checks: Readonly<Record<PdfX4RuleId, Check>> = {
 };
 
 /** Runs each rule of `pdfX4Rules` and reports it as `violation`, `passed` or `not-checked` with its source and authority; `summary` is `violations-found` when any rule reports a violation, else `no-violation-found-by-these-rules`, which is not a claim of PDF/X-4 conformance. */
-export const checkPdfX4 = (document: LoadedDocument): PdfX4Report => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new TypeError('checkPdfX4 needs a document from loadDocument');
-  }
-  const reachable = reachableObjects(internals);
-  const context: Context = {
-    document,
-    internals,
-    catalog: document.catalog(),
-    metadata: readMetadata(document),
-    reachable: reachable.objects,
-    unreadable: reachable.unreadable.length,
-    version: documentVersion(internals),
-  };
-  const findings: Array<PdfX4Finding> = pdfX4Rules.map(rule => {
-    const outcome = checks[rule.id](context);
-    return { rule: rule.id, source: rule.source, authority: rule.authority, status: outcome.status, detail: outcome.detail, location: outcome.location };
+export const checkPdfX4 = (document: LoadedDocument): PdfX4Report =>
+  withDocumentOperation(document, () => {
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new TypeError('checkPdfX4 needs a document from loadDocument');
+    }
+    const reachable = reachableObjects(internals);
+    const context: Context = {
+      document,
+      internals,
+      catalog: document.catalog(),
+      metadata: readMetadata(document),
+      reachable: reachable.objects,
+      unreadable: reachable.unreadable.length,
+      version: documentVersion(internals),
+    };
+    const findings: Array<PdfX4Finding> = pdfX4Rules.map(rule => {
+      const outcome = checks[rule.id](context);
+      return { rule: rule.id, source: rule.source, authority: rule.authority, status: outcome.status, detail: outcome.detail, location: outcome.location };
+    });
+    return { findings, summary: findings.some(finding => finding.status === 'violation') ? 'violations-found' : 'no-violation-found-by-these-rules' };
   });
-  return { findings, summary: findings.some(finding => finding.status === 'violation') ? 'violations-found' : 'no-violation-found-by-these-rules' };
-};

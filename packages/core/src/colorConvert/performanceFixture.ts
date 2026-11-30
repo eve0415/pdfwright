@@ -5,6 +5,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { createDocument } from '../document/pdfDocument.ts';
 import { rect } from '../document/rect.ts';
 import { pt } from '../length/length.ts';
+import { inOperation } from '../testing/inOperation.ts';
 
 import { convertImages } from './convertImages.ts';
 
@@ -54,7 +55,7 @@ export const measureImageConversion = async (input: Uint8Array, { source, output
   const document = loadDocument(input);
   sample?.();
   const start = performance.now();
-  const report = convertImages(document, { sourceRgbProfile: source, outputProfile: output });
+  const report = inOperation(() => convertImages(document, { sourceRgbProfile: source, outputProfile: output }));
   sample?.();
   const saved = document.save();
   let savedBytes = 0;

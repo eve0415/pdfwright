@@ -276,7 +276,7 @@ const unfilter = (input: {
       }
     }
     // PNG Third Edition, 9.2 to 9.4 define the same None, Sub, Up, Average and Paeth filters as the PDF PNG predictors.
-    const rows = undoPredictor(slice, { predictor: 15, colors: channels, bitsPerComponent: header.bitDepth, columns: pass.width });
+    const rows = undoPredictor(slice, { predictor: 15, colors: channels, bitsPerComponent: header.bitDepth, columns: pass.width }, undefined);
     for (let row = 0; row < pass.height; row++) {
       const bytes = rows.subarray(row * pass.rowBytes, (row + 1) * pass.rowBytes);
       const target = (pass.y + row * pass.stepY) * header.width;

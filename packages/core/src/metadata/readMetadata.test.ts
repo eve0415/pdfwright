@@ -354,3 +354,24 @@ describe('reading metadata of an edited document', () => {
     expect(readMetadata(document).info?.reference).toStrictEqual(pdfReference(3, 0));
   });
 });
+
+describe('the processed-bytes budget of the document packet', () => {
+  // Decoding the unfiltered packet charges its raw length; the packet scan does not decode an unfiltered stream, and the data holds no packet header for the byte scan to attribute, so nothing charged follows.
+  it('refuses readMetadata when reading the catalog metadata stream exhausts the budget', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Metadata 3 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+            { number: 3, body: streamBody('/Type/Metadata/Subtype/XML', ' '.repeat(1024 * 1024)) },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+      { maxProcessedBytes: 512 * 1024 },
+    );
+    expect(() => readMetadata(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
+  });
+});

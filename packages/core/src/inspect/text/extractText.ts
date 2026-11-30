@@ -12,7 +12,7 @@ import type { ActualTextSpan } from './textUnits.ts';
 import { Clip } from '../../content/clip.ts';
 import { FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf } from '../../document/documentInternals.ts';
+import { internalsOf, withDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -489,45 +489,46 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: Array
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
  * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `maxGlyphs`, `maxOperations` or `maxContentBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs` or the interpreter's fixed limits ResourceLimitError.
  */
-export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText => {
-  const parts = internalsOf(document);
-  if (parts === undefined) {
-    throw new InvalidArgumentError('the document was not loaded by loadDocument');
-  }
-  const maxGlyphs = options.maxGlyphs ?? MAX_GLYPHS;
-  // A limit that is not a count is refused rather than compared: no glyph count is ever past NaN.
-  if (!Number.isSafeInteger(maxGlyphs) || maxGlyphs < 0) {
-    const shown = typeof maxGlyphs === 'number' ? String(maxGlyphs) : JSON.stringify(maxGlyphs);
-    throw new InvalidArgumentError(`extractText: maxGlyphs ${shown} is not a non-negative safe integer`);
-  }
-  const limits = interpreterLimits('extractText', options);
-  const collector = new TextCollector(parts, maxGlyphs);
-  const covers: Array<CoverEvent> = [];
-  const result = interpretPage(parts, pageIndex, {
-    fonts: new FontCache(parts, options.cmapProvider),
-    maxGlyphs,
-    ...limits,
-    annotations: options.annotations ?? 'none',
-    text: event => {
-      collector.add(event);
-    },
-    glyph: event => {
-      collector.drawn(event);
-    },
-    cover: event => {
-      covers.push(event);
-    },
+export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText =>
+  withDocumentOperation(document, () => {
+    const parts = internalsOf(document);
+    if (parts === undefined) {
+      throw new InvalidArgumentError('the document was not loaded by loadDocument');
+    }
+    const maxGlyphs = options.maxGlyphs ?? MAX_GLYPHS;
+    // A limit that is not a count is refused rather than compared: no glyph count is ever past NaN.
+    if (!Number.isSafeInteger(maxGlyphs) || maxGlyphs < 0) {
+      const shown = typeof maxGlyphs === 'number' ? String(maxGlyphs) : JSON.stringify(maxGlyphs);
+      throw new InvalidArgumentError(`extractText: maxGlyphs ${shown} is not a non-negative safe integer`);
+    }
+    const limits = interpreterLimits('extractText', options);
+    const collector = new TextCollector(parts, maxGlyphs);
+    const covers: Array<CoverEvent> = [];
+    const result = interpretPage(parts, pageIndex, {
+      fonts: new FontCache(parts, options.cmapProvider),
+      maxGlyphs,
+      ...limits,
+      annotations: options.annotations ?? 'none',
+      text: event => {
+        collector.add(event);
+      },
+      glyph: event => {
+        collector.drawn(event);
+      },
+      cover: event => {
+        covers.push(event);
+      },
+    });
+    const warnings = [...result.warnings];
+    const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
+    return {
+      page: pageIndex,
+      glyphs: collector.hidden(covers),
+      fonts: collector.fonts(),
+      actualText: collector.spans.spans,
+      cropBox,
+      mediaBox,
+      complete: result.complete && cropBox !== undefined,
+      warnings,
+    };
   });
-  const warnings = [...result.warnings];
-  const { cropBox, mediaBox } = boxesOf(parts, pageIndex, warnings);
-  return {
-    page: pageIndex,
-    glyphs: collector.hidden(covers),
-    fonts: collector.fonts(),
-    actualText: collector.spans.spans,
-    cropBox,
-    mediaBox,
-    complete: result.complete && cropBox !== undefined,
-    warnings,
-  };
-};

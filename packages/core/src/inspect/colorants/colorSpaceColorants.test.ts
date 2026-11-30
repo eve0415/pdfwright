@@ -5,6 +5,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { pdfReference } from '../../object/pdfObject.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdf } from '../../testing/textPdf.ts';
 
@@ -22,7 +23,7 @@ const REFERENCED: ReadonlyArray<TestObject> = [
 // The colorants of the colour space written as object 100, with the other objects it refers to.
 const colorants = (space: string, objects: ReadonlyArray<TestObject> = []): SpaceColorants => {
   const document = textPdf({ pages: [{}], objects: [{ number: 100, body: space }, ...objects] });
-  return colorSpaceColorants(document.objects, document.objects.deref(pdfReference(100, 0)));
+  return inOperation(() => colorSpaceColorants(document.objects, document.objects.deref(pdfReference(100, 0))));
 };
 
 const summary = (result: SpaceColorants): Array<string> =>
@@ -160,7 +161,7 @@ describe('colorants of colour spaces', () => {
 
   it('reads a space given as a reference as the space it refers to', () => {
     const document = textPdf({ pages: [{}], objects: [{ number: 100, body: `[/Separation/Gold/DeviceCMYK ${TINT}]` }] });
-    expect(summary(colorSpaceColorants(document.objects, pdfReference(100, 0)))).toStrictEqual(['Gold:spot:DeviceCMYK']);
+    expect(summary(inOperation(() => colorSpaceColorants(document.objects, pdfReference(100, 0))))).toStrictEqual(['Gold:spot:DeviceCMYK']);
   });
 
   it('reports the family of an alternate that is neither a name nor an array as unknown', () => {

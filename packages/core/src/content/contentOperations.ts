@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LexContext, Token } from '../parse/lexer.ts';
 import type { ValueLimit } from '../parse/parseObject.ts';
@@ -5,7 +6,7 @@ import type { ValueLimit } from '../parse/parseObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
-import { parseObject } from '../parse/parseObject.ts';
+import { chargeLexer, parseObject } from '../parse/parseObject.ts';
 import { WindowEndError } from '../parse/windowEndError.ts';
 
 import { inlineImageData } from './inlineImageData.ts';
@@ -123,13 +124,15 @@ const joined = (pieces: ReadonlyArray<Uint8Array>): Uint8Array => {
 /** Reads operations from successive streams with one operand stack, as the streams of a page's Contents array are read. */
 class OperationReader {
   private readonly maxNesting: number;
+  private readonly meter: WorkBudget | undefined;
   private operands: Array<ContentOperand> = [];
   private firstOperand: { readonly stream: number; readonly offset: number } | undefined = undefined;
   private image: PendingImage | undefined = undefined;
   private open: OpenOperand | undefined = undefined;
 
-  constructor(maxNesting: number) {
+  constructor(maxNesting: number, meter: WorkBudget | undefined) {
     this.maxNesting = maxNesting;
+    this.meter = meter;
   }
 
   private take(): Array<ContentOperand> {
@@ -192,74 +195,83 @@ class OperationReader {
     const lexer = new Lexer({ bytes, base: 0, final: true }, start, context);
     // A stream other than the last may end inside an array or dictionary operand, which this lexer reports by throwing WindowEndError.
     const unfinished = last ? undefined : new Lexer({ bytes, base: 0, final: false }, 0, context);
-    for (let token = lexer.peek(); token.kind !== 'eof'; token = lexer.peek()) {
-      if (isStray(token)) {
-        lexer.next();
-        this.append({ kind: 'stray-delimiter', bytes: bytes.slice(token.start, token.end) }, stream, token.start);
-        continue;
-      }
-      if (!isOperator(token)) {
-        if (this.operands.length >= MAX_CONTENT_OPERANDS) {
-          throw new ResourceLimitError('content-operands', `content has more than ${String(MAX_CONTENT_OPERANDS)} pending operands`);
-        }
-        if (unfinished !== undefined && (token.kind === 'arrayOpen' || token.kind === 'dictionaryOpen')) {
-          unfinished.seek(token.start);
-          let operand: ContentOperand;
-          try {
-            operand = parseObject(unfinished, this.maxNesting, CONTENT_VALUE_LIMIT);
-          } catch (error: unknown) {
-            if (!(error instanceof WindowEndError)) {
-              throw error;
-            }
-            // Lexing the piece alone throws ParseError for a token that the end of the stream cuts, such as a string.
-            const { depth } = closingEnd(bytes, token.start, 0, context);
-            this.open = { pieces: [bytes.subarray(token.start)], stream, offset: token.start, depth };
-            return;
-          }
-          lexer.seek(unfinished.position);
-          this.append(operand, stream, token.start);
+    try {
+      for (let token = lexer.peek(); token.kind !== 'eof'; token = lexer.peek()) {
+        if (isStray(token)) {
+          lexer.next();
+          this.append({ kind: 'stray-delimiter', bytes: bytes.slice(token.start, token.end) }, stream, token.start);
           continue;
         }
-        this.append(parseObject(lexer, this.maxNesting, CONTENT_VALUE_LIMIT), stream, token.start);
-        continue;
-      }
-      lexer.next();
-      const operator = latin1(bytes.subarray(token.start, token.end));
-      const { image } = this;
-      if (image !== undefined) {
-        this.image = undefined;
-        // ISO 32000-1:2008, 8.9.7: "BI and ID shall bracket a series of key-value pairs specifying the characteristics of the image, such as its dimensions and colour space; the image data shall follow between the ID and EI operators".
-        if (operator === 'ID') {
-          const parameters = this.take();
-          const data = inlineImageData(lexer, directValues(parameters));
+        if (!isOperator(token)) {
+          if (this.operands.length >= MAX_CONTENT_OPERANDS) {
+            throw new ResourceLimitError('content-operands', `content has more than ${String(MAX_CONTENT_OPERANDS)} pending operands`);
+          }
+          if (unfinished !== undefined && (token.kind === 'arrayOpen' || token.kind === 'dictionaryOpen')) {
+            unfinished.seek(token.start);
+            let operand: ContentOperand;
+            try {
+              operand = parseObject(unfinished, this.maxNesting, CONTENT_VALUE_LIMIT);
+            } catch (error: unknown) {
+              if (!(error instanceof WindowEndError)) {
+                throw error;
+              }
+              // Lexing the piece alone throws ParseError for a token that the end of the stream cuts, such as a string.
+              const { depth } = closingEnd(bytes, token.start, 0, context);
+              this.open = { pieces: [bytes.subarray(token.start)], stream, offset: token.start, depth };
+              return;
+            }
+            lexer.seek(unfinished.position);
+            this.append(operand, stream, token.start);
+            continue;
+          }
+          this.append(parseObject(lexer, this.maxNesting, CONTENT_VALUE_LIMIT), stream, token.start);
+          continue;
+        }
+        lexer.next();
+        const operator = latin1(bytes.subarray(token.start, token.end));
+        const { image } = this;
+        if (image !== undefined) {
+          this.image = undefined;
+          // ISO 32000-1:2008, 8.9.7: "BI and ID shall bracket a series of key-value pairs specifying the characteristics of the image, such as its dimensions and colour space; the image data shall follow between the ID and EI operators".
+          if (operator === 'ID') {
+            const parameters = this.take();
+            const data = inlineImageData(lexer, directValues(parameters));
+            yield {
+              operator: 'BI',
+              operands: image.operands,
+              inlineImage: { parameters, data },
+              stream: image.stream,
+              offset: image.offset,
+              start: image.start,
+              endStream: stream,
+              end: lexer.position,
+            };
+            continue;
+          }
+          // Without ID the parameters stay on the operand stack for the operator that follows them.
           yield {
             operator: 'BI',
             operands: image.operands,
-            inlineImage: { parameters, data },
             stream: image.stream,
             offset: image.offset,
             start: image.start,
-            endStream: stream,
-            end: lexer.position,
+            endStream: image.stream,
+            end: image.offset + 2,
           };
-          continue;
         }
-        // Without ID the parameters stay on the operand stack for the operator that follows them.
-        yield {
-          operator: 'BI',
-          operands: image.operands,
-          stream: image.stream,
-          offset: image.offset,
-          start: image.start,
-          endStream: image.stream,
-          end: image.offset + 2,
-        };
+        const start = this.firstOperand?.stream === stream ? this.firstOperand.offset : token.start;
+        if (operator === 'BI') {
+          this.image = { operands: this.take(), stream, offset: token.start, start };
+        } else {
+          yield { operator, operands: this.take(), stream, offset: token.start, start, endStream: stream, end: token.end };
+        }
       }
-      const start = this.firstOperand?.stream === stream ? this.firstOperand.offset : token.start;
-      if (operator === 'BI') {
-        this.image = { operands: this.take(), stream, offset: token.start, start };
-      } else {
-        yield { operator, operands: this.take(), stream, offset: token.start, start, endStream: stream, end: token.end };
+    } finally {
+      if (this.meter !== undefined) {
+        chargeLexer(this.meter, lexer);
+        if (unfinished !== undefined) {
+          chargeLexer(this.meter, unfinished);
+        }
       }
     }
   }
@@ -288,11 +300,18 @@ class OperationReader {
  * Streams are lexed one at a time with one operand stack across them: Table 30 says "The division between streams may occur only at the boundaries between lexical tokens", so no token spans two streams but an operation, or an array or dictionary operand, may.
  * Operands left after the last operator are the generator's return value. Iterating throws ParseError for an operand that cannot be read, such as an unterminated string, and ResourceLimitError for nesting deeper than maxNesting.
  */
-export const readContentSpans = function* (
+export const readContentSpans = (
   content: Uint8Array | ReadonlyArray<Uint8Array>,
   maxNesting: number,
+): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> => spannedOperations(content, maxNesting, undefined);
+
+// Content the interpreter reads is bounded by its maxOperations and maxContentBytes, so readContent and readContentSpans charge no meter.
+const spannedOperations = function* (
+  content: Uint8Array | ReadonlyArray<Uint8Array>,
+  maxNesting: number,
+  meter: WorkBudget | undefined,
 ): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> {
-  const reader = new OperationReader(maxNesting);
+  const reader = new OperationReader(maxNesting, meter);
   const streams: ReadonlyArray<Uint8Array> = Array.isArray(content) ? content : [content];
   for (const [index, bytes] of streams.entries()) {
     yield* reader.read(bytes, index, index === streams.length - 1);
@@ -301,16 +320,26 @@ export const readContentSpans = function* (
 };
 
 /** Reads operations without byte spans for inspection and comparison. */
-export const readContent = function* (
-  content: Uint8Array | ReadonlyArray<Uint8Array>,
-  maxNesting: number,
+export const readContent = (content: Uint8Array | ReadonlyArray<Uint8Array>, maxNesting: number): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
+  withoutSpans(spannedOperations(content, maxNesting, undefined));
+
+/** Reads operations like readContent from content that no interpreter limit bounds, such as a Type 3 glyph procedure read for inspection, charging the values and bytes lexed to `meter`. */
+export const readMeteredContent = (content: Uint8Array, maxNesting: number, meter: WorkBudget): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
+  withoutSpans(spannedOperations(content, maxNesting, meter));
+
+const withoutSpans = function* (
+  reader: Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>>,
 ): Generator<ContentOperation, ReadonlyArray<ContentOperand>> {
-  const reader = readContentSpans(content, maxNesting);
-  for (let step = reader.next(); ; step = reader.next()) {
-    if (step.done === true) {
-      return step.value;
+  try {
+    for (let step = reader.next(); ; step = reader.next()) {
+      if (step.done === true) {
+        return step.value;
+      }
+      const { start: _start, endStream: _endStream, end: _end, ...operation } = step.value;
+      yield operation;
     }
-    const { start: _start, endStream: _endStream, end: _end, ...operation } = step.value;
-    yield operation;
+  } finally {
+    // A caller that stops early closes the reader too, so that a metered reader charges what it lexed.
+    reader.return([]);
   }
 };

@@ -1,0 +1,495 @@
+import type { SavedPdf, StreamedSavedPdf } from '../write/savedPdf.ts';
+import type { LoadedDocument } from './loadDocument.ts';
+import type { LoadedPage } from './loadedPage.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { compareDocuments } from '../compare/compareDocuments.ts';
+import { pdfDate } from '../date/pdfDate.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ParseError } from '../error/parseError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { pt } from '../length/length.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { VALUE_WEIGHT } from '../parse/parseObject.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+
+import { loadDocument } from './loadDocument.ts';
+import { currentMeter, defaultMaxProcessedBytes, OperationScopeError, withMeter, withOperation } from './operation.ts';
+import { createDocument } from './pdfDocument.ts';
+import { rect } from './rect.ts';
+
+const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
+
+const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
+const pages = { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' };
+const page = { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<>>>>' };
+
+describe('operation scope', () => {
+  it('refuses to read the meter outside an operation', () => {
+    expect(() => currentMeter()).toThrow(OperationScopeError);
+  });
+
+  it('gives each outermost call a fresh budget and lets a nested call share the outer one under the outer limit', () => {
+    const outer = withOperation(10, () => {
+      currentMeter().charge(6);
+      withOperation(1000, () => {
+        currentMeter().charge(4);
+      });
+      return currentMeter().used;
+    });
+    expect(outer).toBe(10);
+    expect(() => {
+      withOperation(10, () => {
+        currentMeter().charge(6);
+        withOperation(1000, () => {
+          currentMeter().charge(5);
+        });
+      });
+    }).toThrow(exhausted);
+    // The slot is empty again after a call that threw, and the next call starts from nothing.
+    expect(() => currentMeter()).toThrow(OperationScopeError);
+    expect(withOperation(10, () => (currentMeter().charge(10), currentMeter().used))).toBe(10);
+  });
+
+  it('installs a caller-held meter around one step and restores the running operation after it', () => {
+    const held = processedBytesBudget(100);
+    const used = withOperation(10, () => {
+      withMeter(held, () => {
+        currentMeter().charge(50);
+      });
+      return currentMeter().used;
+    });
+    expect([held.used, used]).toStrictEqual([50, 0]);
+  });
+});
+
+describe('defaultMaxProcessedBytes', () => {
+  it('is 1 GiB up to a 16 MiB source and 64 times the source past it', () => {
+    const sixteenMiB = 16 * 1024 * 1024;
+    expect([defaultMaxProcessedBytes(0), defaultMaxProcessedBytes(sixteenMiB), defaultMaxProcessedBytes(sixteenMiB + 1)]).toStrictEqual([
+      1024 * 1024 * 1024,
+      1024 * 1024 * 1024,
+      64 * (sixteenMiB + 1),
+    ]);
+  });
+});
+
+describe('maxProcessedBytes', () => {
+  it('refuses a value that is not a non-negative integer', () => {
+    const { bytes } = buildPdf([{ xref: 'classic', objects: [catalog, pages, page], trailer: '/Root 1 0 R' }]);
+    for (const maxProcessedBytes of [-1, 1.5, Number.NaN]) {
+      expect(() => loadDocument(bytes, { maxProcessedBytes })).toThrow(InvalidArgumentError);
+    }
+  });
+
+  // An object whose parse costs far more than loading the file: an array of 2,000 integers.
+  const array = `[${Array.from({ length: 2000 }, (_, index) => String(index % 97)).join(' ')}]`;
+  const big = { number: 4, body: array };
+  const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages, page, big], trailer: '/Root 1 0 R' }]);
+  const headerStart = pdf.offsets.get(4) ?? 0;
+  const endobjEnd = pdf.text.indexOf('endobj', headerStart) + 'endobj'.length;
+  // The array and its 2,000 items, and every byte from the object header through endobj.
+  const cost = VALUE_WEIGHT * 2001 + (endobjEnd - headerStart);
+
+  it('lets a call parse exactly its budget and refuses it one byte less, each call starting afresh', () => {
+    // With no parsed-object cache, every get parses the object again.
+    const fits = loadDocument(pdf.bytes, { maxProcessedBytes: cost, parsedObjectCacheBytes: 0 });
+    expect(fits.get(pdfReference(4, 0))).toMatchObject({ kind: 'array' });
+    expect(fits.get(pdfReference(4, 0))).toMatchObject({ kind: 'array' });
+    const short = loadDocument(pdf.bytes, { maxProcessedBytes: cost - 1, parsedObjectCacheBytes: 0 });
+    expect(() => short.get(pdfReference(4, 0))).toThrow(exhausted);
+    // The refusal ended that call only: a cheap call after it has the whole budget again.
+    expect(short.get(pdfReference(3, 0))).toMatchObject({ kind: 'dictionary' });
+  });
+
+  it('charges a recovery scan that lexes each unclosed string to the end of the file', () => {
+    const repeated = '1 0 obj ('.repeat(60);
+    const bytes = latin1Bytes(`%PDF-1.7\n${repeated}`);
+    const starts = Array.from({ length: 60 }, (_, index) => 9 + index * 9);
+    // Each candidate lexes from its header to the end of the file.
+    const scanned = starts.reduce((sum, start) => sum + bytes.length - start, 0);
+    expect(() => loadDocument(bytes, { maxProcessedBytes: scanned - 1 })).toThrow(exhausted);
+    expect(() => loadDocument(bytes, { maxProcessedBytes: 2 * scanned })).toThrow(ParseError);
+  });
+});
+
+const documentWith = (content: Uint8Array): Uint8Array => {
+  const deflated = deflateZlib(content);
+  return buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        catalog,
+        pages,
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('/Filter/FlateDecode', latin1Text(deflated)) },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+};
+
+const limited = (content: Uint8Array, maxProcessedBytes: number): LoadedDocument => loadDocument(documentWith(content), { maxProcessedBytes });
+
+describe('compareDocuments', () => {
+  // Pages whose contents differ in their last operator and inflate to about 64 KiB of path operators, so that comparing them costs far more than loading them.
+  const lines = 3600;
+  const contentOf = (last: string): Uint8Array => latin1Bytes(`${'q 0 0 m 1 1 l S Q\n'.repeat(lines)}${last}\n`);
+  const first = contentOf('n');
+  const second = contentOf('W n');
+  // One side's comparison decodes its content (raw plus inflated bytes) and lexes it (each byte once, and four numbers on every line).
+  const side = (content: Uint8Array): number => deflateZlib(content).length + 2 * content.length + VALUE_WEIGHT * 4 * lines;
+  const oneSide = Math.max(side(first), side(second));
+
+  it('reads both documents under one budget, the smaller of their two limits', () => {
+    const unlimited = Number.MAX_SAFE_INTEGER;
+    expect(compareDocuments(limited(first, unlimited), limited(second, unlimited), { include: ['content'] }).differences).toMatchObject([
+      { kind: 'page-content' },
+    ]);
+    // Half again one side's work: enough for either document alone, not for both.
+    const tight = Math.round(1.5 * oneSide);
+    expect(() => compareDocuments(limited(first, tight), limited(second, tight), { include: ['content'] })).toThrow(exhausted);
+    expect(() => compareDocuments(limited(first, unlimited), limited(second, tight), { include: ['content'] })).toThrow(exhausted);
+    expect(() => compareDocuments(limited(first, tight), limited(second, unlimited), { include: ['content'] })).toThrow(exhausted);
+    expect(compareDocuments(limited(first, 3 * oneSide), limited(second, 3 * oneSide), { include: ['content'] }).differences).toHaveLength(1);
+  });
+});
+
+// The package entry as a value, so that its function exports can be listed.
+const core = await import('../index.ts');
+
+// What a row of the entry-point table claims: the call can process more than any budget that loading fitted in, or it cannot, and why.
+type Row<Target> = { readonly exhausts: (target: Target) => void } | { readonly exempt: string; readonly rereads?: (target: Target) => object | undefined };
+
+type Core = typeof core;
+// The exports whose first parameter is a loaded document.
+type TakesDocument = {
+  [Name in keyof Core]: Core[Name] extends (document: infer First, ...rest: never) => void ? ([First] extends [LoadedDocument] ? Name : never) : never;
+}[keyof Core];
+
+const exhaustible = <Target>(rows: Readonly<Record<string, Row<Target>>>): Array<readonly [string, (target: Target) => void]> =>
+  Object.entries(rows).flatMap(([name, row]) => ('exhausts' in row ? [[name, row.exhausts] as const] : []));
+
+const rereading = <Target>(rows: Readonly<Record<string, Row<Target>>>): Array<readonly [string, (target: Target) => object | undefined]> =>
+  Object.entries(rows).flatMap(([name, row]) => ('rereads' in row ? [[name, row.rereads] as const] : []));
+
+const flated = (text: string): string => latin1Text(deflateZlib(latin1Bytes(text)));
+
+// About 1 MiB of path operators, which costs more than the entry-point budget to decode.
+const pathContent = (last: string): string => `${'q 0 0 m 1 1 l S Q\n'.repeat(58_255)}${last}\n`;
+
+describe('every public entry point that takes a document', () => {
+  const budget = 512 * 1024;
+  // A comment longer than the budget. Every byte of it is lexed, so reading an object that holds one costs more than the budget, while loading, which never reads such an object, costs a few KiB.
+  const padding = `%${'x'.repeat(600 * 1024)}\n`;
+  // An XMP packet whose padding takes it to about 1 MiB.
+  const xmp = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>${' '.repeat(1024 * 1024)}<?xpacket end="w"?>`;
+  // Loading reads the cross-reference table, the trailer, objects 1 to 4 and nothing else; every other object costs more than the budget to read. The two variants differ in their last content operator, so that comparing them decodes both.
+  const fixture = (last: string): Uint8Array =>
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Metadata 8 0 R/OutputIntents[9 0 R]>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox 12 0 R>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox 11 0 R/Resources 4 0 R/Contents 5 0 R/LastModified 13 0 R/PieceInfo 14 0 R>>' },
+          { number: 4, body: '<</Font 15 0 R/ColorSpace 16 0 R>>' },
+          // An indirect Contents array, which appending content reads through.
+          { number: 5, body: `[${padding}6 0 R]` },
+          { number: 6, body: streamBody('/Filter/FlateDecode', flated(pathContent(last))) },
+          { number: 7, body: `<<${padding}/Title(Title)>>` },
+          { number: 8, body: streamBody('/Type/Metadata/Subtype/XML/Filter/FlateDecode', flated(xmp)) },
+          { number: 9, body: '<</Type/OutputIntent/S/GTS_PDFX/OutputConditionIdentifier(Custom)/Info(Custom)/DestOutputProfile 10 0 R>>' },
+          // An output profile that inflates to 1 MiB, which replacing the intent decodes before it finds that the profile differs.
+          { number: 10, body: streamBody('/N 4/Filter/FlateDecode', flated('\0'.repeat(1024 * 1024))) },
+          { number: 11, body: `[0 0 612 ${padding}792]` },
+          // The parent's MediaBox, which removing the page's own reads to check that one is still inherited.
+          { number: 12, body: `[0 0 612 ${padding}792]` },
+          { number: 13, body: `${padding}(D:20240101000000Z)` },
+          { number: 14, body: `<<${padding}>>` },
+          { number: 15, body: '<</F1 17 0 R>>' },
+          // The ColorSpace category, which adding a colour space resource reads to find a free name.
+          { number: 16, body: `<<${padding}>>` },
+          { number: 17, body: `<<${padding}/Type/Font/Subtype/Type1/BaseFont/Helvetica>>` },
+          { number: 18, body: `[${padding}0]` },
+          { number: 19, body: streamBody(padding, 'abc') },
+          // An object no call reads, so that reading it afterwards charges its parse.
+          { number: 20, body: '<</Unread true>>' },
+        ],
+        trailer: '/Root 1 0 R/Info 7 0 R/ID[<00112233445566778899AABBCCDDEEFF><00112233445566778899AABBCCDDEEFF>]',
+      },
+    ]).bytes;
+  const pdf = fixture('n');
+  const variant = fixture('W n');
+  const date = pdfDate({ year: 2025, month: 6, day: 30, hour: 12, minute: 0, second: 0, offset: 'Z' });
+
+  const documentRows = {
+    structure: { exempt: 'a copy of the structure loading read' },
+    warnings: { exempt: 'a copy of the warnings so far' },
+    pageCount: { exempt: 'the number of pages loading enumerated' },
+    page: { exempt: 'a handle on a page loading enumerated, which reads nothing until one of its methods is called' },
+    get: { exhausts: document => document.get(pdfReference(18, 0)) },
+    set: { exempt: 'checks the reference against the cross-reference index and keeps a copy of the value, parsing no object' },
+    replaceStreamData: {
+      exhausts: document => {
+        document.replaceStreamData(pdfReference(19, 0), latin1Bytes('new'), { filter: 'FlateDecode' });
+      },
+    },
+    delete: { exempt: 'checks the reference against the cross-reference index, parsing no object' },
+    object: { exempt: 'numbers a new object above the cross-reference index, parsing no object' },
+    separation: { exempt: 'a handle for appended content, made from its options alone' },
+    image: { exempt: 'a handle for appended content, made from its options alone' },
+    group: { exempt: 'a handle for appended content, made from its options and drawing alone' },
+    save: { exhausts: document => document.save() },
+    catalog: { exempt: 'reads only the catalog, which loading read', rereads: document => document.catalog() },
+  } as const satisfies Record<keyof LoadedDocument, Row<LoadedDocument>>;
+
+  const pageRows = {
+    index: { exempt: 'a number fixed when the handle is made' },
+    reference: { exempt: 'a reference fixed when the handle is made' },
+    boxes: { exhausts: page => page.boxes() },
+    resources: { exempt: 'reads the page and its Resources, which loading read', rereads: page => page.resources() },
+    setBox: {
+      exhausts: page => {
+        page.setBox('MediaBox', undefined);
+      },
+    },
+    addResource: { exhausts: page => page.addResource('ColorSpace', pdfName('DeviceCMYK')) },
+    appendContent: {
+      exhausts: page => {
+        page.appendContent(latin1Bytes('q Q\n'));
+      },
+    },
+    lastModified: { exhausts: page => page.lastModified() },
+    setLastModified: {
+      exempt: 'reads only the page, which loading read',
+      rereads: page => {
+        page.setLastModified(date);
+        return page.lastModified();
+      },
+    },
+    pieceInfo: { exhausts: page => page.pieceInfo() },
+  } as const satisfies Record<keyof LoadedPage, Row<LoadedPage>>;
+
+  const functionRows = {
+    convertToCmyk: document =>
+      core.convertToCmyk(document, {
+        sourceRgbProfile: srgbBytes,
+        outputProfile: fograBytes,
+        outputIntent: { outputConditionIdentifier: 'FOGRA28', existing: 'replace' },
+        pdfx: false,
+      }),
+    writeGtsPdfxOutputIntent: document =>
+      core.writeGtsPdfxOutputIntent(document, { outputProfile: fograBytes, outputConditionIdentifier: 'FOGRA28', existing: 'replace' }),
+    writePdfX4Metadata: document => core.writePdfX4Metadata(document, { metadataDate: date, trapped: 'False' }),
+    preparePdfX4Pages: document => core.preparePdfX4Pages(document),
+    checkPdfX4: document => core.checkPdfX4(document),
+    listFonts: document => core.listFonts(document),
+    listColorants: document => core.listColorants(document),
+    extractText: document => core.extractText(document, 0),
+    readMetadata: document => core.readMetadata(document),
+    setMetadata: document => core.setMetadata(document, { title: 'New', modificationDate: date }),
+    compareDocuments: document => core.compareDocuments(document, loadDocument(variant, { maxProcessedBytes: budget })),
+  } as const satisfies Record<TakesDocument, (document: LoadedDocument) => void>;
+
+  // The function exports that take no loaded document: values, bytes, profiles, created documents, or text already extracted. loadDocument is an operation of its own, tested above.
+  const takesNoDocument = [
+    'EncryptedDocumentError',
+    'InvalidArgumentError',
+    'InvalidProfileError',
+    'ParseError',
+    'PdfDictionaryEntries',
+    'PdfwrightError',
+    'ResourceLimitError',
+    'UnsupportedFeatureError',
+    'ValidationError',
+    'add',
+    'adler32',
+    'cmyk',
+    'compare',
+    'createColorTransform',
+    'createDeflateStream',
+    'createDocument',
+    'createPdfFunction',
+    'createPdfFunctionReader',
+    'decodeJpeg',
+    'decodePng',
+    'deflateRaw',
+    'deflateZlib',
+    'equals',
+    'formatInteger',
+    'formatLength',
+    'formatNumber',
+    'gray',
+    'inch',
+    'inflateChunks',
+    'inflateRaw',
+    'inflateZlib',
+    'loadDocument',
+    'matchText',
+    'md5',
+    'mm',
+    'multiply',
+    'negate',
+    'orderGlyphs',
+    'parseIccProfile',
+    'parsePdfDate',
+    'pdfArray',
+    'pdfDate',
+    'pdfDateFromDate',
+    'pdfDateString',
+    'pdfDictionary',
+    'pdfInteger',
+    'pdfLiteralString',
+    'pdfName',
+    'pdfNameFromBytes',
+    'pdfReal',
+    'pdfReference',
+    'pdfString',
+    'pngToRgba8',
+    'pt',
+    'rect',
+    'rgb',
+    'serializeObject',
+    'srgbColorSource',
+    'srgbProfileBytes',
+    'subtract',
+  ];
+
+  const unread = pdfReference(20, 0);
+  const load = (): LoadedDocument => loadDocument(pdf, { maxProcessedBytes: budget });
+  // With no parsed-object cache every read parses again, and a parse outside an operation throws OperationScopeError.
+  const uncached = (): LoadedDocument => loadDocument(pdf, { maxProcessedBytes: budget, parsedObjectCacheBytes: 0 });
+
+  it('classifies every function the package exports', () => {
+    const exported = Object.entries(core)
+      .filter(([, value]) => typeof value === 'function')
+      .map(([name]) => name);
+    expect([...Object.keys(functionRows), ...takesNoDocument].toSorted()).toStrictEqual(exported.toSorted());
+  });
+
+  const calls = [
+    ...exhaustible(documentRows).map(([name, call]) => [`LoadedDocument.${name}`, call] as const),
+    ...exhaustible(pageRows).map(
+      ([name, call]) =>
+        [
+          `LoadedPage.${name}`,
+          (document: LoadedDocument) => {
+            call(document.page(0));
+          },
+        ] as const,
+    ),
+    ...Object.entries(functionRows),
+  ];
+
+  for (const [name, call] of calls) {
+    it(`refuses ${name} past the budget and gives the next call the whole budget`, () => {
+      const document = load();
+      expect(() => {
+        call(document);
+      }).toThrow(exhausted);
+      // A budget kept across calls, or shared with the refused call, would refuse this parse of an object no call has read; a cached object would charge nothing and pass either way.
+      expect(document.get(unread)).toMatchObject({ kind: 'dictionary' });
+    });
+  }
+
+  const rereads = [
+    ...rereading(documentRows).map(([name, read]) => [`LoadedDocument.${name}`, read] as const),
+    ...rereading(pageRows).map(([name, read]) => [`LoadedPage.${name}`, (document: LoadedDocument) => read(document.page(0))] as const),
+  ];
+
+  for (const [name, read] of rereads) {
+    it(`runs ${name} inside its own operation, with no parsed-object cache`, () => {
+      expect(read(uncached())).toStrictEqual(read(load()));
+    });
+  }
+});
+
+const imageData = (document: LoadedDocument): Uint8Array => {
+  const resources = document.page(0).resources().get(pdfName('XObject').bytes);
+  const reference = resources?.kind === 'dictionary' ? resources.entries.get(pdfName('Im1').bytes) : undefined;
+  const stream = reference?.kind === 'reference' ? document.get(reference) : undefined;
+  if (stream?.kind !== 'stream') {
+    throw new Error('the fixture has no image Im1');
+  }
+  return stream.data;
+};
+
+const streamed = (saved: SavedPdf): StreamedSavedPdf => {
+  if (saved.kind !== 'streamed') {
+    throw new Error('expected a streamed save');
+  }
+  return saved;
+};
+
+const joined = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+};
+
+const streamRead = async (saved: StreamedSavedPdf): Promise<Uint8Array> => {
+  const chunks: Array<Uint8Array> = [];
+  for await (const chunk of saved.toStream()) {
+    chunks.push(chunk);
+  }
+  return joined(chunks);
+};
+
+const thrice = async <T>(read: () => T | Promise<T>): Promise<Array<T>> => [await read(), await read(), await read()];
+
+describe('streamed saves', () => {
+  // An RGB image whose conversion is generated again on every read of the save, so that one generation of it costs more than everything else a read processes.
+  const side = 768;
+  const samples = new Uint8Array(side * side * 3);
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      const offset = (y * side + x) * 3;
+      samples[offset] = x % 256;
+      samples[offset + 1] = y % 256;
+      samples[offset + 2] = (x * 17 + y * 29) % 256;
+    }
+  }
+  const created = createDocument();
+  const image = created.image({ width: side, height: side, colorSpace: 'DeviceRGB', bitsPerComponent: 8, samples });
+  created.addPage({ mediaBox: rect(pt(0), pt(0), pt(side), pt(side)) }).draw(content => {
+    content.image(image, [side, 0, 0, side, 0, 0]);
+  });
+  const source = created.save().toBytes();
+  const options = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' }, pdfx: false } as const;
+  // One generation of the converted image: its Flate data, and every inflated byte twice, once in the inflater's checking pass and once in its decoding pass.
+  const generation = (): number => imageData(loadDocument(source)).length + 2 * samples.length;
+
+  it('gives every read of one save its own budget, so that each read can run again', async () => {
+    // Room for two and a half generations: enough for the conversion and for save, which generates the image twice to measure the stream and derive the file identifier, and not for three reads sharing a budget or for a read that starts from what save used.
+    const document = loadDocument(source, { maxProcessedBytes: Math.round(2.5 * generation()) });
+    core.convertToCmyk(document, options);
+    const saved = streamed(document.save());
+    const toBytes = await thrice(() => saved.toBytes());
+    const measureByteLength = await thrice(() => saved.measureByteLength());
+    const [bytes] = toBytes;
+    const [length] = measureByteLength;
+    expect(bytes?.length).toBe(length);
+    expect({
+      chunks: await thrice(() => joined(saved.chunks)),
+      byteLength: await thrice(() => saved.byteLength),
+      toBytes,
+      measureByteLength,
+      toStream: await thrice(() => streamRead(saved)),
+    }).toStrictEqual({
+      chunks: [bytes, bytes, bytes],
+      byteLength: [length, length, length],
+      toBytes: [bytes, bytes, bytes],
+      measureByteLength: [length, length, length],
+      toStream: [bytes, bytes, bytes],
+    });
+  }, 120_000);
+});

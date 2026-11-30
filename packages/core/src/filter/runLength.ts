@@ -1,10 +1,9 @@
+import type { BoundedOutput } from './boundedOutput.ts';
+
 import { ParseError } from '../error/parseError.ts';
 
-import { BoundedOutput } from './boundedOutput.ts';
-
 // ISO 32000-1:2008, 7.4.5: a length byte of 0 to 127 copies the next length + 1 bytes, 129 to 255 repeats the next byte 257 - length times, and 128 marks EOD.
-export const decodeRunLength = (data: Uint8Array, maxOutputBytes: number): Uint8Array => {
-  const output = new BoundedOutput(maxOutputBytes, 'RunLengthDecode');
+export const decodeRunLength = (data: Uint8Array, output: BoundedOutput): Uint8Array => {
   let position = 0;
   while (position < data.length) {
     const length = data[position] ?? 128;

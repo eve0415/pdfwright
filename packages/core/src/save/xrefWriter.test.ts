@@ -10,11 +10,15 @@ import { inflateZlib } from '../flate/inflate.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
-import { readClassicSection } from '../xref/classicSection.ts';
-import { readXrefStream } from '../xref/xrefStream.ts';
+import { readClassicSection as readClassicSectionRaw } from '../xref/classicSection.ts';
+import { readXrefStream as readXrefStreamRaw } from '../xref/xrefStream.ts';
 
 import { byteWidth, coveringStreamData, fieldWidths, indexRuns, streamData, writeCoveringTable, writeTable } from './xrefWriter.ts';
+
+const readClassicSection = inOperationOf(readClassicSectionRaw);
+const readXrefStream = inOperationOf(readXrefStreamRaw);
 
 const ignore = (): void => {
   // The sections written here are well formed; a warning would show in the entries compared.

@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { IndirectObjectContext, ParsedIndirectObject } from './indirectObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
@@ -7,12 +8,15 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName } from '../object/pdfObject.ts';
 
 import { ByteSource } from './byteSource.ts';
 import { parseIndirectObject } from './indirectObject.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from './lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from './parseObject.ts';
+
+const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
@@ -30,13 +34,18 @@ type Hooks = Pick<IndirectObjectContext, 'findEndstream' | 'lastEndstream'>;
 it('counts the stream dictionary as the object and leaves the raw stream data outside the count', () => {
   const bytes = encode('7 0 obj\n<</Length 3>>\nstream\nabc\nendstream\nendobj');
   const read = (maxObjectValues: number): ParsedIndirectObject =>
-    parseIndirectObject({ bytes, base: 0, final: true }, 0, {
-      warn: () => undefined,
-      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-      names: new Map(),
-      maxNesting: 256,
-      maxObjectValues,
-    });
+    parseIndirectObject(
+      { bytes, base: 0, final: true },
+      0,
+      {
+        warn: () => undefined,
+        maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+        names: new Map(),
+        maxNesting: 256,
+        maxObjectValues,
+      },
+      unlimited(),
+    );
   expect(read(3).value).toStrictEqual({
     kind: 'stream',
     dictionary: new PdfDictionaryEntries([[pdfName('Length').bytes, pdfInteger(3)]]),
@@ -50,14 +59,19 @@ const parse = (text: string, offset = 0, base = 0, hooks: Hooks = {}, warnings: 
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  const object = parseIndirectObject({ bytes: encode(text), base, final: true }, offset, {
-    ...hooks,
-    warn,
-    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-    names: new Map(),
-    maxNesting: 256,
-    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
-  });
+  const object = parseIndirectObject(
+    { bytes: encode(text), base, final: true },
+    offset,
+    {
+      ...hooks,
+      warn,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      names: new Map(),
+      maxNesting: 256,
+      maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+    },
+    unlimited(),
+  );
   return { object, warnings };
 };
 
@@ -65,7 +79,7 @@ const data = (result: Result): string => (result.object.value.kind === 'stream' 
 
 const parseInSource = (source: ByteSource, offset: number): ParsedIndirectObject =>
   source.parseAt(offset, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }),
+    parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, unlimited()),
   );
 
 // Parses the object after the comment that starts the file, collecting its warnings.
@@ -75,7 +89,7 @@ const parseCollecting = (source: ByteSource): Result => {
     warnings.push(warning);
   };
   const parsedObject = source.parseAt(7, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }),
+    parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, unlimited()),
   );
   return { object: parsedObject, warnings };
 };
@@ -197,7 +211,7 @@ describe('indirect object parser', () => {
     const bytes = encode('1 0 obj <</Length 10>> stream\n0123456789\nendstream\nendobj\n');
     const chunks = [bytes.subarray(0, 12), bytes.subarray(12, 35), bytes.subarray(35)];
     const object = new ByteSource(chunks).parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-      parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }),
+      parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, unlimited()),
     );
     expect([data({ object, warnings: [] }), object.source.objectEnd]).toStrictEqual(['0123456789', bytes.length - 1]);
   });
@@ -266,5 +280,34 @@ describe('properties', () => {
         expect(parseCollecting(new ByteSource(segments))).toStrictEqual(parseCollecting(new ByteSource(whole)));
       }),
     );
+  });
+});
+
+describe('processed bytes', () => {
+  const context = {
+    warn: ignore,
+    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+    names: new Map<string, Uint8Array>(),
+    maxNesting: 256,
+    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+  };
+
+  it('charges a parse that fails, up to where it failed: an unclosed string lexed to the end of the bytes', () => {
+    const bytes = encode('1 0 obj ('.repeat(3));
+    const used = [0, 9, 18].map(start => {
+      const meter = unlimited();
+      expect(() => parseIndirectObject({ bytes, base: 0, final: true }, start, context, meter)).toThrow(ParseError);
+      return meter.used;
+    });
+    expect(used).toStrictEqual([27, 18, 9]);
+  });
+
+  it('charges each value and key, and the bytes lexed, but not the stream data the Length skips', () => {
+    const text = '7 0 obj\n<</Length 3/A[1 2]>>\nstream\nabc\nendstream\nendobj';
+    const meter = unlimited();
+    parseIndirectObject({ bytes: encode(text), base: 0, final: true }, 0, context, meter);
+    // The dictionary, two keys, the integer 3, the array and its two items; every byte but the data line, its end-of-line markers and endstream, which the lexer skips.
+    const skipped = '\nabc\nendstream'.length;
+    expect(meter.used).toBe(7 * 128 + text.length - skipped);
   });
 });

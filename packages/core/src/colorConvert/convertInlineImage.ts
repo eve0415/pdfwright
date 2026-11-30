@@ -20,7 +20,7 @@ import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { convertIndexedColorSpace } from './convertIndexed.ts';
-import { drainRows } from './drainRows.ts';
+import { chargedRows, drainRows } from './drainRows.ts';
 import { convertImageRow } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
@@ -202,7 +202,7 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
   if (jpeg.components !== 3 || jpeg.width !== width || jpeg.height !== height) {
     return invalid('inline JPEG frame geometry differs from its dictionary');
   }
-  const rows = jpeg.rows();
+  const rows = chargedRows(jpeg.rows());
   drainRows(rows);
   const space = resolveSourceSpace(document, pdfName('DeviceRGB'), { resources, sourceRgbProfile: options.sourceRgbProfile });
   if (space.kind !== 'rgb') {
@@ -217,7 +217,7 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
       lut8LabEncoding: options.lut8LabEncoding ?? 'icc',
     });
     const deflater = createDeflateStream();
-    for (const row of jpeg.rows()) {
+    for (const row of chargedRows(jpeg.rows())) {
       yield* deflater.push(convertImageRow(row, { width, channels: 3, bits: 8, transform, decode }));
     }
     yield deflater.finish();

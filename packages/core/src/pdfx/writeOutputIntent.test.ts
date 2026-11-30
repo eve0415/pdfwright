@@ -22,7 +22,7 @@ import { pdfTextString, readTextString } from '../metadata/documentInfo.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { iccProfileBytes } from '../testing/iccProfileBytes.ts';
-import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { checkPdfX4 } from './checkPdfX4.ts';
 import { registeredPrintingConditions } from './printingConditions.ts';
@@ -851,4 +851,41 @@ describe('gts pdfx output intent', () => {
       expect([document.catalog().get(pdfName('OutputIntents').bytes), intentOf(document)]).toStrictEqual([intents, intent]);
     },
   );
+});
+
+const MEBIBYTE = 1024 * 1024;
+const commented = (value: string): string => `%${'x'.repeat(MEBIBYTE)}\n${value}`;
+
+describe('the processed-bytes budget of replacing an output intent', () => {
+  // Loading reads neither intent 5 nor object 6, and object 6 is the only large read of the call; the intent is removed, so its identifier is not read, and the catalog and every other object the call reads afterwards come from the parsed-object cache.
+  it.each([
+    {
+      read: 'the profile of the intent',
+      intent: '/S/GTS_PDFX/DestOutputProfile 6 0 R',
+      object: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(new Uint8Array(MEBIBYTE)))),
+    },
+    { read: 'the subtype of an intent it removes', intent: '/S 6 0 R', object: commented('/GTS_PDFX') },
+    { read: 'an object behind an intent it removes', intent: '/S/GTS_PDFX/Extra 6 0 R', object: commented('<<>>') },
+  ])('refuses the call when reading $read exhausts the budget and leaves the document unchanged', ({ intent, object }) => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OutputIntents[5 0 R]>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+            { number: 5, body: `<</Type/OutputIntent/OutputConditionIdentifier(Old)${intent}>>` },
+            { number: 6, body: object },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+      { maxProcessedBytes: 256 * 1024 },
+    );
+    const before = [document.get(pdfReference(1, 0)), document.save().toBytes()];
+    expect(() => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'Custom', info: 'x', existing: 'replace' })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
+    );
+    expect([document.get(pdfReference(1, 0)), document.save().toBytes()]).toStrictEqual(before);
+  });
 });

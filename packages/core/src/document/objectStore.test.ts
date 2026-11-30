@@ -12,11 +12,14 @@ import { ParseError } from '../error/parseError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
-import { readSectionChain, searchOrder } from '../xref/sectionChain.ts';
+import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
-import { ObjectStore } from './objectStore.ts';
+import { ObjectStore as ObjectStoreOutsideOperation } from './objectStore.ts';
+
+const readSectionChain = inOperationOf(readSectionChainRaw);
 
 interface Store {
   store: ObjectStore;
@@ -82,6 +85,17 @@ class CountingSource extends ByteSource {
   override parseAt<T>(offset: number, context: LexContext, parse: (window: LexWindow, local: number, context: LexContext) => T): T {
     this.parsed.push(offset);
     return super.parseAt(offset, context, parse);
+  }
+}
+
+// An ObjectStore whose reads run inside an operation, as they do when a loaded document makes them.
+class ObjectStore extends ObjectStoreOutsideOperation {
+  override parse(...args: Parameters<ObjectStoreOutsideOperation['parse']>): ReturnType<ObjectStoreOutsideOperation['parse']> {
+    return inOperation(() => super.parse(...args));
+  }
+
+  override resolve(...args: Parameters<ObjectStoreOutsideOperation['resolve']>): ReturnType<ObjectStoreOutsideOperation['resolve']> {
+    return inOperation(() => super.resolve(...args));
   }
 }
 

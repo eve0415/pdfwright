@@ -1,10 +1,11 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LexContext, Token } from '../parse/lexer.ts';
 
 import { inlineImageData } from '../content/inlineImageData.ts';
 import { ParseError } from '../error/parseError.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
-import { parseObject } from '../parse/parseObject.ts';
+import { chargeLexer, parseObject } from '../parse/parseObject.ts';
 
 const quiet = (): LexContext => ({
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
@@ -65,10 +66,19 @@ const operatorText = (lexer: Lexer, token: Token): string => new TextDecoder('la
 /**
  * Splits content into operations, each its operands followed by its operator, as canonical text that ignores white space, comments and number spellings; operations compare as exact text.
  * ISO 32000-1:2008, 7.8.2: "A content stream is a PDF stream object whose data consists of a sequence of instructions describing the graphical elements to be painted on a page."
- * Throws ParseError for operands that cannot be read, such as an unterminated string.
+ * Throws ParseError for operands that cannot be read, such as an unterminated string. The values and bytes lexed are charged to `meter`, also when reading fails.
  */
-export const contentOperations = (bytes: Uint8Array, maxNesting: number): Array<string> => {
+export const contentOperations = (bytes: Uint8Array, maxNesting: number, meter: WorkBudget): Array<string> => {
   const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quiet());
+  try {
+    return operationsFrom(lexer, maxNesting);
+  } finally {
+    chargeLexer(meter, lexer);
+  }
+};
+
+const operationsFrom = (lexer: Lexer, maxNesting: number): Array<string> => {
+  const { bytes } = lexer;
   const operations: Array<string> = [];
   let operands: Array<string> = [];
   let imageParameters: Array<PdfDirectObject> = [];
@@ -100,9 +110,9 @@ export const contentOperations = (bytes: Uint8Array, maxNesting: number): Array<
 export type ContentOperations = { readonly ok: true; readonly operations: ReadonlyArray<string> } | { readonly ok: false; readonly reason: string };
 
 /** The operations of decoded content, or why they cannot be read; resource limits propagate. */
-export const readOperations = (bytes: Uint8Array, maxNesting: number): ContentOperations => {
+export const readOperations = (bytes: Uint8Array, maxNesting: number, meter: WorkBudget): ContentOperations => {
   try {
-    return { ok: true, operations: contentOperations(bytes, maxNesting) };
+    return { ok: true, operations: contentOperations(bytes, maxNesting, meter) };
   } catch (error: unknown) {
     if (error instanceof ParseError) {
       return { ok: false, reason: error.message };

@@ -5,6 +5,7 @@ import type { LexContext } from '../parse/lexer.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
 import type { XrefEntry } from './xrefSection.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { deepEqual } from '../object/deepEqual.ts';
@@ -13,7 +14,7 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
-import { fileValueLimit, parseObject } from '../parse/parseObject.ts';
+import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { refuseEncryption } from './encryption.ts';
 import { ObjectIndex } from './objectIndex.ts';
@@ -218,12 +219,17 @@ class Scanner {
   private parseObjectAt(offset: number): ParsedIndirectObject | undefined {
     try {
       return this.source.parseAt(offset, quiet(this.context.maxTokenBytes), (window, local, context) =>
-        parseIndirectObject(window, local, {
-          ...context,
-          maxNesting: this.context.maxNesting,
-          maxObjectValues: this.context.maxObjectValues,
-          findEndstream: start => this.findEndstream(start),
-        }),
+        parseIndirectObject(
+          window,
+          local,
+          {
+            ...context,
+            maxNesting: this.context.maxNesting,
+            maxObjectValues: this.context.maxObjectValues,
+            findEndstream: start => this.findEndstream(start),
+          },
+          currentMeter(),
+        ),
       );
     } catch (error: unknown) {
       // A match that does not parse as an object is not one; the scan goes on after its keyword.
@@ -236,6 +242,7 @@ class Scanner {
 
   private trailerAt(keyword: number): number {
     const lexer = new Lexer({ bytes: this.bytes, base: 0, final: true }, keyword + TRAILER.length, quiet(this.context.maxTokenBytes));
+    const meter = currentMeter();
     try {
       const value = parseObject(lexer, this.context.maxNesting, fileValueLimit(this.context));
       if (value.kind === 'dictionary') {
@@ -247,6 +254,8 @@ class Scanner {
         return keyword + TRAILER.length;
       }
       throw error;
+    } finally {
+      chargeLexer(meter, lexer);
     }
   }
 
@@ -310,7 +319,7 @@ class Scanner {
 
   private decode(object: ParsedIndirectObject): DecodedObjectStream | undefined {
     try {
-      return decodeObjectStream(object.objectNumber, object.value, this.context);
+      return decodeObjectStream(object.objectNumber, object.value, this.context, currentMeter());
     } catch (error: unknown) {
       if (!(error instanceof ParseError || error instanceof UnsupportedFeatureError)) {
         throw error;
@@ -337,7 +346,7 @@ class Scanner {
         }
         const entry: XrefEntry = { objectNumber: member.objectNumber, type: 'compressed', location: object.objectNumber, generation: index };
         try {
-          const value = parseMember(stream, { objectNumber: member.objectNumber, index }, this.context);
+          const value = parseMember(stream, { objectNumber: member.objectNumber, index }, this.context, currentMeter());
           this.add({ entry, position: candidate.position, bytes: stream.data.subarray(member.start, member.end), value: () => value });
         } catch (error: unknown) {
           if (!(error instanceof ParseError)) {

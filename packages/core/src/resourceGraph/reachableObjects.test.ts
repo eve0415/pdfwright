@@ -8,9 +8,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { PdfDictionaryEntries, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
-import { reachableObjects } from './reachableObjects.ts';
+import { reachableObjects as reachableObjectsRaw } from './reachableObjects.ts';
+
+const reachableObjects = inOperationOf(reachableObjectsRaw);
 
 const PAGES = [
   { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]>>' },

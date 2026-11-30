@@ -7,16 +7,22 @@ import type { ResourceOrigin, ResourceVisit, UnreadableObject } from './walkReso
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
-import { interpretPage } from '../content/interpreter.ts';
+import { interpretPage as interpretPageRaw } from '../content/interpreter.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { ParseError } from '../error/parseError.ts';
 import { fontKey, pageResourcesOwner } from '../font/loadFont.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { walkAcroFormResources, walkResources } from './walkResources.ts';
+import { walkAcroFormResources as walkAcroFormResourcesRaw, walkResources as walkResourcesRaw } from './walkResources.ts';
+
+const interpretPage = inOperationOf(interpretPageRaw);
+
+const walkAcroFormResources = inOperationOf(walkAcroFormResourcesRaw);
+const walkResources = inOperationOf(walkResourcesRaw);
 
 const internals = (page: string, objects: ReadonlyArray<TestObject>, tree = '', catalog = ''): DocumentInternals => {
   const document = loadDocument(

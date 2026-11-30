@@ -4,9 +4,12 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { originalValue } from './originalValue.ts';
+import { originalValue as originalValueRaw } from './originalValue.ts';
+
+const originalValue = inOperationOf(originalValueRaw);
 
 // Object 1 and stream 4 are top-level, 2 and 3 are members 0 and 1 of object stream 6, and 5 is free.
 const source = (): string =>

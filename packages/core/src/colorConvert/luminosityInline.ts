@@ -2,6 +2,7 @@ import type { InlineImage } from '../content/contentOperations.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -135,6 +136,7 @@ export const grayInlineImage = (image: InlineImage, gray: (values: ReadonlyArray
     { kind: 'stream', dictionary, data: image.data },
     {
       maxDecodedBytes,
+      meter: currentMeter(),
       warn: () => {
         throw new ValidationError('luminosity inline image has a decoder warning', 'color-space');
       },
