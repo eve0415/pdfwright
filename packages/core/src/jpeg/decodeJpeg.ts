@@ -46,7 +46,7 @@ export interface DecodeJpegOptions {
   readonly maxDecodedBytes?: number;
   /** Maximum storage for one MCU row, 4 MiB by default; a wider image throws ResourceLimitError before any sample is decoded. */
   readonly maxRowBytes?: number;
-  /** Largest coefficient buffer, 32 MiB by default: a frame coded in several scans stores 128 bytes per block of every component's grid padded to whole MCUs, and a larger one throws ResourceLimitError before any sample is decoded. The limit applies to each started iteration of `rows`, so two iterations alive at once hold two buffers; the colour converters iterate an image two or three times, one iteration after another. */
+  /** Largest coefficient buffer, 32 MiB by default: a frame coded in several scans stores 128 bytes per block of every component's grid padded to whole MCUs, and a larger one throws ResourceLimitError before any sample is decoded. The limit applies to each started iteration of `rows`, so two iterations alive at once hold two buffers; the colour converters iterate an image several times, each iteration finishing before the next starts. */
   readonly maxCoefficientBytes?: number;
   /** Most scans read, 500 by default; the next SOS marker throws ResourceLimitError while the headers are read. */
   readonly maxScans?: number;

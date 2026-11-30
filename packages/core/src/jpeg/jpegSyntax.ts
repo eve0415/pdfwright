@@ -49,7 +49,7 @@ export const ZIGZAG: ReadonlyArray<number> = [
   15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
-// EntropyReader calls these module-private bindings rather than the exported ones: V8 reads an exported binding through its module cell with a hole check, which made bit-level decoding about 12% slower.
+// EntropyReader calls these module-private bindings rather than the exported ones: calling the exported bindings from the reader measured about 12% slower decoding under V8.
 const fail = (offset: number, detail: string, reason: ParseReason = 'image-invalid'): never => {
   throw new ParseError(`invalid JPEG: ${detail}`, offset, reason);
 };
