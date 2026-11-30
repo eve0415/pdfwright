@@ -225,6 +225,11 @@ describe('native data the tokenizer cannot size', () => {
   it.each([
     { case: 'a raster of 16 bits per component', text: '[ 1 0 0 1 0 0 ] 0 0 2 1 2 1 16 4 1 18 1 0 4 4 0 0\r%%BeginData: 19\rXI\n0123456789abcdef1122\r' },
     { case: 'binary data after no raster size line', text: '%!PS\r%%BeginData: 5\rXI\nab\r' },
+    // Only the line just before %%BeginData sizes the data, so a size written in an earlier comment does not.
+    {
+      case: 'binary data after a line other than a size line',
+      text: '%[ 1 0 0 1 0 0 ] 0 0 1 1 1 1 8 4 0 2 1 0 4 4 0 0\r% unrelated\r%%BeginData: 7\rXI\nabcd\r',
+    },
   ])('refuses $case with UnsupportedFeatureError', ({ text }) => {
     const error = thrown(() => {
       tokenizeNative(encoder.encode(text));
@@ -300,6 +305,17 @@ describe('malformed native bytes', () => {
   it.each([
     { name: 'a data count below 3', native: `${sizeLine}%%BeginData: 2\rXI\n12\r`, offset: 49 },
     { name: 'raster data that does not start with XI LF', native: `${sizeLine}%%BeginData: 3\rXJ\n12\r`, offset: 64 },
+    // A width past the largest double times a height of 0 gives no number of pixels, which must not let the data run past its end unchecked.
+    {
+      name: 'a raster size whose pixel count is not a number',
+      native: `[ 1 0 0 1 0 0 ] 0 0 ${'9'.repeat(309)} 0 ${'9'.repeat(309)} 0 8 4 1 18 1 0 4 4 0 0\r%%BeginData: 4\rXI\na\r%AI5_BeginLayer\r`,
+      offset: 0,
+    },
+    {
+      name: 'a raster size of more than 2^53 pixels',
+      native: `[ 1 0 0 1 0 0 ] 0 0 99999999999 99999 99999999999 99999 8 4 1 18 1 0 4 4 0 0\r%%BeginData: 3\rXI\n\r`,
+      offset: 0,
+    },
   ])('reports $name at its offset', ({ native, offset }) => {
     const error = thrown(() => {
       tokenizeNative(encoder.encode(native));
