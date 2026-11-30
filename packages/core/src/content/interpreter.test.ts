@@ -112,6 +112,50 @@ describe('graphics state', () => {
     expect(paints.map(paint => paint.context.sources)).toStrictEqual([[{ kind: 'page' }], [{ kind: 'page' }], [{ kind: 'page' }]]);
   });
 
+  // ISO 32000-1:2008, 8.6.8, Table 74: CS and cs "shall also set the current stroking colour to its initial value, which depends on the colour space".
+  it.each([
+    ['DeviceGray', '/DeviceGray', [0]],
+    ['DeviceRGB', '/DeviceRGB', [0, 0, 0]],
+    ['DeviceCMYK', '/DeviceCMYK', [0, 0, 0, 1]],
+    ['DeviceCMYK named by a resource', '/C', [0, 0, 0, 1]],
+    ['CalGray', '/G', [0]],
+    ['CalRGB', '/R', [0, 0, 0]],
+    ['Lab', '/L', [0, 0, 0]],
+    ['Lab whose Range excludes 0', '/LR', [0, 10, -5]],
+    ['Lab whose Range ends at 0', '/LZ', [0, 0, 0]],
+    ['ICCBased', '/I', [0]],
+    ['ICCBased whose Range excludes 0', '/IR', [0.25, -0.5, 0]],
+    ['Indexed', '/X', [0]],
+    ['Separation', '/S', [1]],
+    ['DeviceN of three colorants', '/N', [1, 1, 1]],
+    ['Pattern', '/Pattern', []],
+    ['Pattern with an underlying space', '/P', []],
+    ['a missing resource', '/Missing', []],
+  ] as const)('sets the initial colour of %s when cs or CS selects it', (_, name, initial) => {
+    const tint = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>';
+    const { selects } = run(
+      {
+        content: `${name} cs ${name} CS`,
+        resources: `/ColorSpace<</C/DeviceCMYK/G[/CalGray<</WhitePoint[0.9505 1 1.089]>>]/R[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]/L[/Lab<</WhitePoint[0.9505 1 1.089]>>]/LR[/Lab<</WhitePoint[0.9505 1 1.089]/Range[10 20 -30 -5]>>]/LZ[/Lab<</WhitePoint[0.9505 1 1.089]/Range[0 20 -30 0]>>]/I[/ICCBased 120 0 R]/IR[/ICCBased 121 0 R]/X[/Indexed/DeviceRGB 1<000000FFFFFF>]/S[/Separation/Spot/DeviceCMYK ${tint}]/N[/DeviceN[/A/B/C]/DeviceCMYK 122 0 R]/P[/Pattern/DeviceRGB]>>`,
+      },
+      [
+        { number: 120, body: streamBody('/N 1', '') },
+        { number: 121, body: streamBody('/N 3/Range[0.25 1 -1 -0.5 0 1]', '') },
+        { number: 122, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1 0 1 0 1 0 1]', '{ pop pop pop 0 0 0 0 }') },
+      ],
+    );
+    expect(selects.map(select => [select.target, select.use.components])).toStrictEqual([
+      ['fill', initial],
+      ['stroke', initial],
+    ]);
+  });
+
+  it('paints a fill in the initial colour of the space cs selected', () => {
+    const { paints } = textRun('1 0 0 0 k /DeviceCMYK cs 0 0 10 10 re f');
+    // Table 74: the initial DeviceCMYK colour is [0.0 0.0 0.0 1.0], not the colour k set before.
+    expect(paints.map(paint => paint.colorSpaces[0]?.components)).toStrictEqual([[0, 0, 0, 1]]);
+  });
+
   it('paints images, image masks, inline images and shadings in their colour spaces', () => {
     const { paints } = run(
       {
