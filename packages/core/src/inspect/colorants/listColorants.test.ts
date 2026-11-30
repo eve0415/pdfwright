@@ -22,8 +22,8 @@ const separation = (name: string, alternate = '/DeviceCMYK'): string => `[/Separ
 const FONT = '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
 const SPACES = `/ColorSpace<</CS1 ${separation('Gold')}/CS2 ${separation('Silver')}>>`;
 
-const pagesOf = (pages: ReadonlyArray<TestPage>, objects: ReadonlyArray<TestObject> = []): ReadonlyArray<PageColorants> =>
-  listColorants(loadDocument(textPdfBytes({ pages, objects })));
+const pagesOf = (pages: ReadonlyArray<TestPage>, objects: ReadonlyArray<TestObject> = [], options: ListColorantsOptions = {}): ReadonlyArray<PageColorants> =>
+  listColorants(loadDocument(textPdfBytes({ pages, objects })), options);
 
 const describeUse = ({ name, kind, painted, selected, declared }: ColorantUse): string =>
   `${latin1Text(name)} ${kind} p=${painted.join(',')} s=${selected.join(',')} d=${declared.join(',')}`;
@@ -744,6 +744,49 @@ describe('pages', () => {
       Reflect.set(options, 'pages', value);
       expect(() => listColorants(document, options)).toThrow(InvalidArgumentError);
     }
+  });
+
+  describe('interpreter limits', () => {
+    const FORM: TestObject = { number: 121, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 600 800]', '0 g 0 0 1 1 re f') };
+    const LONG_FORM: TestObject = { number: 122, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 600 800]', `%${'x'.repeat(1000)}\n0 g`) };
+
+    it('stops a page at maxOperations, counting the operations of a form each time it is drawn', () => {
+      // Two Do operators and two executions of the form's three operators make 8, where counting the form once would make 5.
+      const page = { content: '/Fm Do /Fm Do', resources: '/XObject<</Fm 121 0 R>>' };
+      expect(pagesOf([page], [FORM], { maxOperations: 8 })).toStrictEqual(pagesOf([page], [FORM]));
+      expect(() => pagesOf([page], [FORM], { maxOperations: 7 })).toThrow(ResourceLimitError);
+      expect(() => pagesOf([page], [FORM], { maxOperations: 7 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    });
+
+    it('applies maxOperations to each page, not to the document', () => {
+      const page = { content: '/Fm Do /Fm Do', resources: '/XObject<</Fm 121 0 R>>' };
+      expect(pagesOf([page, page], [FORM], { maxOperations: 8 })).toStrictEqual(pagesOf([page, page], [FORM]));
+    });
+
+    it('stops a page at maxContentBytes, counting the bytes of a form each time it is drawn', () => {
+      // The page's 14 bytes and two executions of the form's 1,005 make 2,024, where counting the form once would make 1,019.
+      const page = { content: '/Fm Do\n/Fm Do\n', resources: '/XObject<</Fm 122 0 R>>' };
+      expect(pagesOf([page], [LONG_FORM], { maxContentBytes: 2024 })).toStrictEqual(pagesOf([page], [LONG_FORM]));
+      expect(() => pagesOf([page], [LONG_FORM], { maxContentBytes: 2023 })).toThrow(ResourceLimitError);
+      expect(() => pagesOf([page], [LONG_FORM], { maxContentBytes: 2023 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    it('applies maxContentBytes to each page, not to the document', () => {
+      const page = { content: '/Fm Do\n/Fm Do\n', resources: '/XObject<</Fm 122 0 R>>' };
+      expect(pagesOf([page, page], [LONG_FORM], { maxContentBytes: 2024 })).toStrictEqual(pagesOf([page, page], [LONG_FORM]));
+    });
+
+    it('refuses a limit that is not a non-negative safe integer, also for no pages, and accepts 0 for a page with no content', () => {
+      const document = loadDocument(textPdfBytes({ pages: [{ content: '' }] }));
+      for (const key of ['maxOperations', 'maxContentBytes']) {
+        for (const value of [-1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '10']) {
+          const options: ListColorantsOptions = { pages: [] };
+          Reflect.set(options, key, value);
+          expect(() => listColorants(document, options)).toThrow(InvalidArgumentError);
+        }
+      }
+      expect(listColorants(document, { maxOperations: 0, maxContentBytes: 0 }).map(page => page.complete)).toStrictEqual([true]);
+    });
   });
 });
 
