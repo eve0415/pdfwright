@@ -1,6 +1,6 @@
 import type { ClipClass, Quad } from '../../content/clip.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { ContentSource, CoverEvent, GraphicsState, MarkedContent, TextShowEvent } from '../../content/interpreter.ts';
+import type { ContentSource, CoverEvent, GlyphDrawnEvent, GraphicsState, MarkedContent, TextShowEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
@@ -90,7 +90,7 @@ export interface PageGlyph {
   /** Tr, 0 to 7 (ISO 32000-1:2008, 9.3.6, Table 106). */
   readonly renderMode: number;
   /**
-   * False for render modes 3 and 7, text whose render mode paints only at alpha 0, text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
+   * False for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for a d0 one every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
    * Text painted under a soft mask stays visible, with `softMasked` set.
    */
   readonly visible: boolean;
@@ -230,20 +230,25 @@ const unsplitText = (unsplit: NonNullable<TextShowEvent['unsplit']>): Pick<PageG
   reason: unsplit.kind === 'cmap-unavailable' ? 'predefined-cmap-unavailable' : 'undecodable',
 });
 
+interface Visibility {
+  readonly type3: boolean;
+  /** Whether a paint of a d0 glyph's procedure is seen at its alpha, which replaces the text's alphas; undefined for other glyphs. */
+  readonly seen: boolean | undefined;
+  readonly sources: ReadonlyArray<ContentSource>;
+  readonly degenerate: boolean;
+  readonly empty: boolean;
+}
+
 // ISO 32000-1:2008, 9.3.6, Table 106 and 8.4.5, Table 58: what a glyph's render mode paints with, and whether any of it is seen; a transparency group's alpha applies to everything in it (11.6.4.4).
-const invisibility = (
-  state: GraphicsState,
-  { type3, sources, degenerate, empty }: { type3: boolean; sources: ReadonlyArray<ContentSource>; degenerate: boolean; empty: boolean },
-): InvisibleBecause | undefined => {
+const invisibility = (state: GraphicsState, { type3, seen, sources, degenerate, empty }: Visibility): InvisibleBecause | undefined => {
   const { renderMode } = state;
-  // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font". Its glyph procedure may fill or stroke, so the glyph is invisible by alpha only when both alphas are 0.
+  // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", whose glyphs are painted as in mode 0 unless their procedure's own paints say otherwise.
   const fills = type3 ? renderMode !== 3 : FILLING_MODES.has(renderMode);
-  const strokes = type3 ? renderMode !== 3 : STROKING_MODES.has(renderMode);
+  const strokes = !type3 && STROKING_MODES.has(renderMode);
   if (!fills && !strokes) {
     return 'render-mode';
   }
-  const seen = (fills && state.fillAlpha * state.group.alpha > 0) || (strokes && state.strokeAlpha * state.group.alpha > 0);
-  if (!seen) {
+  if (!(seen ?? ((fills && state.fillAlpha * state.group.alpha > 0) || (strokes && state.strokeAlpha * state.group.alpha > 0)))) {
     return 'alpha';
   }
   if (sources.some(source => source.kind === 'soft-mask')) {
@@ -320,6 +325,8 @@ class TextCollector {
   private readonly clips: Array<Clip> = [];
   // Each glyph's core box, and that box inset by CORE_BOX_TOLERANCE.
   private readonly cores: Array<readonly [Quad, Quad]> = [];
+  // The latest text-show event's sequence, and for each of its glyphs in a Type 3 font the index of its PageGlyph and what decides its visibility, until its procedure has run.
+  private type3: { sequence: number; glyphs: Array<{ index: number; state: GraphicsState; visibility: Visibility } | undefined> } | undefined;
   readonly spans: ActualTextSpans;
   private readonly document: DocumentInternals;
   private readonly maxGlyphs: number;
@@ -344,6 +351,7 @@ class TextCollector {
     const { unsplit } = event;
     // ISO 32000-1:2008, 8.7.3.1: "Painting with the pattern replicates the cell at fixed horizontal and vertical intervals to fill an area"; the area is not tracked, so where the cell's glyphs land is unknown.
     const inPattern = event.context.sources.some(({ kind }) => kind === 'tiling-pattern');
+    const pending: Array<{ index: number; state: GraphicsState; visibility: Visibility }> = [];
     const push = (
       glyph: FontGlyph | undefined,
       place: { textMatrix: TextShowEvent['textMatrix']; positionKnown: boolean },
@@ -352,7 +360,17 @@ class TextCollector {
       const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix });
       const index = this.glyphs.length;
       const empty = glyph?.empty ?? false;
-      const invisibleBecause = invisibility(state, { type3: font.type3 !== undefined, sources: event.context.sources, degenerate: geometry.degenerate, empty });
+      const visibility: Visibility = {
+        type3: font.type3 !== undefined,
+        seen: undefined,
+        sources: event.context.sources,
+        degenerate: geometry.degenerate,
+        empty,
+      };
+      const invisibleBecause = invisibility(state, visibility);
+      if (glyph !== undefined && visibility.type3) {
+        pending.push({ index, state, visibility });
+      }
       this.sequences.push(event.sequence);
       this.clips.push(state.clip);
       this.cores.push([geometry.core, geometry.coreInner]);
@@ -395,6 +413,18 @@ class TextCollector {
     for (const shown of event.glyphs) {
       push(shown.glyph, shown, glyphText(font, shown.glyph));
     }
+    this.type3 = { sequence: event.sequence, glyphs: pending };
+  }
+
+  // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so whether it is seen at alpha 0 is what its own paints say; a d1 glyph's shape is painted with the text's colour and fill alpha.
+  drawn(event: GlyphDrawnEvent): void {
+    const glyph = this.type3?.sequence === event.text ? this.type3.glyphs[event.glyph] : undefined;
+    const record = glyph === undefined ? undefined : this.glyphs[glyph.index];
+    if (glyph === undefined || record === undefined || event.described !== 'd0' || event.paints === 0) {
+      return;
+    }
+    const invisibleBecause = invisibility(glyph.state, { ...glyph.visibility, seen: event.seenPaints > 0 });
+    this.glyphs[glyph.index] = { ...record, visible: invisibleBecause === undefined, invisibleBecause };
   }
 
   fonts(): Array<TextFont> {
@@ -480,6 +510,9 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
     annotations: options.annotations ?? 'none',
     text: event => {
       collector.add(event);
+    },
+    glyph: event => {
+      collector.drawn(event);
     },
     cover: event => {
       covers.push(event);

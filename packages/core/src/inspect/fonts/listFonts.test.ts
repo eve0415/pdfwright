@@ -705,6 +705,31 @@ describe('pages that show each font', () => {
     ]);
   });
 
+  it('counts a Type 3 font whose d0 glyph a Type 3 glyph procedure shows, in render modes 0 and 7', () => {
+    const result = [0, 7].map(mode =>
+      shown(
+        [{ resources: '/Font<</T3 110 0 R>>', content: `BT /T3 10 Tf ${String(mode)} Tr (a) Tj ET` }],
+        [
+          { number: 110, body: `<<${TYPE3}/Resources<</Font<</F9 112 0 R>>>>>>` },
+          { number: 111, body: streamBody('', '1000 0 d0 BT /F9 1 Tf 0 Tr (a) Tj ET') },
+          { number: 112, body: `<<${TYPE3.replace('/a 111 0 R', '/a 113 0 R')}>>` },
+          { number: 113, body: streamBody('', '1000 0 d0 0 0 1000 1000 re f') },
+        ],
+      ),
+    );
+    // ISO 32000-1:2008, 9.3.6: only render mode 3 changes Type 3 text, so the procedure of the outer glyph runs in mode 7 too.
+    expect(result).toStrictEqual([
+      [
+        ['110.0', '0'],
+        ['112.0', '0'],
+      ],
+      [
+        ['110.0', '0'],
+        ['112.0', '0'],
+      ],
+    ]);
+  });
+
   it('lists a direct font in a shared indirect Font dictionary or graphics state once, and every page that shows it', () => {
     const pages = [0, 1].map(() => ({ resources: '/Font 100 0 R/ExtGState<</G1 101 0 R>>', content: 'BT /F1 12 Tf (a) Tj /G1 gs (b) Tj ET' }));
     const result = shown(pages, [

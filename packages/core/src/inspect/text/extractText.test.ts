@@ -139,6 +139,15 @@ const vertical = (cidFont: string): ReadonlyArray<TestObject> => [
 const boxes = (shown: ReadonlyArray<PageGlyph>): Array<unknown> =>
   shown.map(glyph => [glyph.writingMode, round(glyph.origin), round(glyph.advance), round(glyph.quad)]);
 
+// A Type 3 font whose glyph a is drawn by the procedure given, with an ExtGState Opaque of its own.
+const type3Font = (procedure: string): ReadonlyArray<TestObject> => [
+  {
+    number: 105,
+    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</ExtGState<</Opaque<</ca 1/CA 1>>>>>>>>',
+  },
+  { number: 106, body: streamBody('', procedure) },
+];
+
 // A Type 3 font whose code 97 (a) is 1000 glyph units wide and drawn by one procedure.
 const type3Glyphs = (
   content: string,
@@ -898,28 +907,33 @@ describe('text extraction', () => {
       ]);
     });
 
-    it('makes Type 3 text invisible only in render mode 3, or when both alpha constants are 0', () => {
+    const type3Flags = (procedure: string, content: string): Array<unknown> =>
+      glyphs(content, type3Font(procedure), `/Font<</T 105 0 R>>${states}`).map(glyph => (glyph.visible ? 'visible' : glyph.invisibleBecause));
+
+    it('makes a d1 Type 3 glyph invisible only in render mode 3 or at fill alpha 0', () => {
       // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font"; each row is modes 0 to 7 under one ExtGState.
-      const type3: ReadonlyArray<TestObject> = [
-        {
-          number: 105,
-          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>',
-        },
-        { number: 106, body: streamBody('', '1000 0 0 0 800 700 d1 0 0 800 700 re f') },
-      ];
-      const seen = ['', '/Clear gs', '/NoStroke gs', '/Clear gs /NoStroke gs'].map(state =>
-        [0, 1, 2, 3, 4, 5, 6, 7].flatMap(mode =>
-          glyphs(`q ${state} BT /T 10 Tf ${String(mode)} Tr (a) Tj ET Q`, type3, `/Font<</T 105 0 R>>${states}`).map(glyph =>
-            glyph.visible ? 'visible' : glyph.invisibleBecause,
-          ),
-        ),
+      const seen = ['', '/Clear gs', '/NoStroke gs'].map(state =>
+        [0, 1, 2, 3, 4, 5, 6, 7].flatMap(mode => type3Flags('1000 0 0 0 800 700 d1 0 0 800 700 re f', `q ${state} BT /T 10 Tf ${String(mode)} Tr (a) Tj ET Q`)),
       );
       expect(seen).toStrictEqual([
         ['visible', 'visible', 'visible', 'render-mode', 'visible', 'visible', 'visible', 'visible'],
-        ['visible', 'visible', 'visible', 'render-mode', 'visible', 'visible', 'visible', 'visible'],
-        ['visible', 'visible', 'visible', 'render-mode', 'visible', 'visible', 'visible', 'visible'],
         ['alpha', 'alpha', 'alpha', 'render-mode', 'alpha', 'alpha', 'alpha', 'alpha'],
+        ['visible', 'visible', 'visible', 'render-mode', 'visible', 'visible', 'visible', 'visible'],
       ]);
+    });
+
+    // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape", painted in the colour of the text at its fill alpha; a d0 glyph's own operators paint it, each at its own alpha. Each row gives modes 0 and 1 under ca 0, under CA 0 and under both.
+    it.each([
+      ['a d1 glyph that fills', '1000 0 0 0 800 700 d1 0 0 800 700 re f', ['alpha', 'alpha', 'visible', 'visible', 'alpha', 'alpha']],
+      ['a d1 glyph that strokes', '1000 0 0 0 800 700 d1 100 w 100 100 500 500 re S', ['alpha', 'alpha', 'visible', 'visible', 'alpha', 'alpha']],
+      ['a d0 glyph that fills', '1000 0 d0 0 0 800 700 re f', ['alpha', 'alpha', 'visible', 'visible', 'alpha', 'alpha']],
+      ['a d0 glyph that strokes', '1000 0 d0 100 w 100 100 500 500 re S', ['visible', 'visible', 'alpha', 'alpha', 'alpha', 'alpha']],
+      ['a d0 glyph that sets its own alpha', '1000 0 d0 /Opaque gs 0 0 800 700 re f', ['visible', 'visible', 'visible', 'visible', 'visible', 'visible']],
+    ])('makes %s invisible when what it paints has alpha 0', (_, procedure, expected) => {
+      const seen = ['/Clear gs', '/NoStroke gs', '/Clear gs /NoStroke gs'].flatMap(state =>
+        [0, 1].flatMap(mode => type3Flags(procedure, `q ${state} BT /T 10 Tf ${String(mode)} Tr (a) Tj ET Q`)),
+      );
+      expect(seen).toStrictEqual(expected);
     });
 
     it('makes Type 3 text in a transparency group drawn at alpha 0 invisible', () => {

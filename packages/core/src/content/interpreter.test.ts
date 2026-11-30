@@ -937,9 +937,11 @@ describe('glyph procedures of Type 3 fonts', () => {
       TYPE3,
     );
     // 9.6.5: the glyph's CTM is "the concatenation of the font matrix … and the text space that was in effect at the time the text-showing operator was invoked".
+    // Table 113: before each glyph, a text event in no space for the d0 glyph a, which paints itself, and in the text colour for the d1 glyph b, whose description gives only its shape.
     expect(paints.map(paint => [paint.kind, paint.context.colour, paint.state.ctm, paint.colorSpaces[0]?.components])).toStrictEqual([
-      ['text', 'used', [1, 0, 0, 1, 0, 0], [1, 1, 0]],
+      ['text', 'used', [1, 0, 0, 1, 0, 0], undefined],
       ['fill', 'used', [0.01, 0, 0, 0.01, 0, 0], [1, 0, 0]],
+      ['text', 'used', [1, 0, 0, 1, 0, 0], [1, 1, 0]],
       ['fill', 'd1-glyph', [0.01, 0, 0, 0.01, 10, 0], [1, 1, 0]],
       ['text', 'd1-glyph', [0.01, 0, 0, 0.01, 10, 0], [1, 1, 0]],
     ]);
@@ -962,7 +964,10 @@ describe('glyph procedures of Type 3 fonts', () => {
       { number: 112, body: streamBody('', '1000 0 d0 BT /F9 1 Tf (A) Tj ET') },
     ]);
     // The font model's key names a direct font by the nearest indirect object holding its resource dictionary, here the Type 3 font 110.
-    expect(paints.slice(1).map(paint => paint.state.font?.key)).toStrictEqual(['direct:110.0:4639', 'direct:110.0:4639']);
+    expect(paints.filter(paint => paint.context.sources.length > 1).map(paint => paint.state.font?.key)).toStrictEqual([
+      'direct:110.0:4639',
+      'direct:110.0:4639',
+    ]);
   });
 
   it('reports a pattern chosen in a d1 glyph procedure, whose colour operators are ignored', () => {

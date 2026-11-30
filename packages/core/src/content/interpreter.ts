@@ -176,9 +176,10 @@ export interface MarkedContent {
 export type PaintKind = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'inline-image-mask' | 'shading';
 
 /**
- * A painting operation. `colorSpaces` are the spaces it paints in: the fill space, the stroke space or both for paths and text, only the fill space for the text of a Type 3 font, an image's own space or the fill space for an image mask, a shading's space.
+ * A painting operation. `colorSpaces` are the spaces it paints in: the fill space, the stroke space or both for paths and text, an image's own space or the fill space for an image mask, a shading's space.
  * A Pattern space is followed by the space the pattern paints in when it has one: a shading pattern's shading space, or an uncoloured tiling pattern's base space with the components set by scn; a coloured tiling pattern's cell reports its own events.
  * A `clip` event is a path ended by n after W or W*, which paints nothing; its spaces are the fill and stroke spaces current when it was built.
+ * Text in a Type 3 font gives one `text` event before each glyph it draws: in the fill space for a `d1` glyph or one whose procedure cannot be read, whose shape is painted in the colour of the text, and in no space for a `d0` glyph, whose procedure's own events report what it paints (ISO 32000-1:2008, 9.6.5, Table 113).
  */
 export interface PaintEvent {
   readonly kind: PaintKind;
@@ -244,8 +245,21 @@ export interface CoverEvent {
   readonly sequence: number;
 }
 
+/** A glyph of page text in a Type 3 font whose procedure ran, with how many paint events the procedure made and how many of them are seen at their alpha constant. */
+export interface GlyphDrawnEvent {
+  /** The `sequence` of the TextShowEvent that showed the glyph. */
+  readonly text: number;
+  /** The glyph's index in that event's `glyphs`. */
+  readonly glyph: number;
+  readonly described: 'd0' | 'd1' | undefined;
+  readonly paints: number;
+  readonly seenPaints: number;
+}
+
 export interface InterpretHandlers {
   readonly paint?: (event: PaintEvent) => void;
+  /** Called after the procedure of each glyph of page text in a Type 3 font runs. */
+  readonly glyph?: (event: GlyphDrawnEvent) => void;
   readonly cover?: (event: CoverEvent) => void;
   readonly text?: (event: TextShowEvent) => void;
   readonly select?: (event: ColorSelectEvent) => void;
@@ -372,12 +386,18 @@ const CLIPPING_MODES: ReadonlySet<number> = new Set([4, 5, 6, 7]);
 /** Table 106: render modes 1, 2, 5 and 6 stroke glyphs; 3 and 7 paint nothing. */
 export const STROKING_MODES: ReadonlySet<number> = new Set([1, 2, 5, 6]);
 
-// The spaces shown text paints in. 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so its glyphs are drawn in every other mode as in mode 0, in the fill colour.
-const textSpaces = (font: FontModel, { renderMode, fill, stroke }: GraphicsState): Array<ColorSpaceUse> => {
-  if (font.type3 !== undefined) {
-    return renderMode === 3 ? [] : [fill];
+/**
+ * The alpha a paint event's space at an index is painted at: the stroke alpha for a stroke, the second space of a fill-stroke and the stroke space of text, the fill alpha otherwise, times the alpha of the enclosing transparency groups (ISO 32000-1:2008, 11.6.4.4).
+ * Text fills before it strokes, and text in a Type 3 font is painted in its fill space only.
+ */
+export const paintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => {
+  let strokes = kind === 'stroke';
+  if (kind === 'fill-stroke') {
+    strokes = index === 1;
+  } else if (kind === 'text') {
+    strokes = state.font?.type3 === undefined && (index > 0 || !FILLING_MODES.has(state.renderMode));
   }
-  return [...(FILLING_MODES.has(renderMode) ? [fill] : []), ...(STROKING_MODES.has(renderMode) ? [stroke] : [])];
+  return (strokes ? state.strokeAlpha : state.fillAlpha) * state.group.alpha;
 };
 
 const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
@@ -528,6 +548,8 @@ class Interpreter {
   private complete = true;
   private operations = 0;
   private sequence = 0;
+  // The paints of the running glyph procedure of page text, counted for its GlyphDrawnEvent.
+  private glyphPaints: { paints: number; seen: number } | undefined;
 
   constructor(document: DocumentInternals, options: InterpretOptions, fonts: FontCache) {
     this.document = document;
@@ -666,6 +688,13 @@ class Interpreter {
   }
 
   private emitSpaces(kind: PaintKind, { colorSpaces, spaceOf }: Pick<PaintEvent, 'colorSpaces' | 'spaceOf'>, scope: Scope): void {
+    const { glyphPaints } = this;
+    if (glyphPaints !== undefined && kind !== 'clip' && colorSpaces.length > 0) {
+      glyphPaints.paints++;
+      if (spaceOf.some(owner => paintAlpha({ kind, state: this.state }, owner) > 0)) {
+        glyphPaints.seen++;
+      }
+    }
     this.handlers.paint?.({
       kind,
       colorSpaces,
@@ -1186,10 +1215,11 @@ class Interpreter {
     }
     const { renderMode } = this.state;
     this.textClip ||= CLIPPING_MODES.has(renderMode) && string.length > 0;
-    const spaces = textSpaces(font, this.state);
-    if (string.length > 0 && spaces.length > 0) {
+    const spaces = [...(FILLING_MODES.has(renderMode) ? [this.state.fill] : []), ...(STROKING_MODES.has(renderMode) ? [this.state.stroke] : [])];
+    if (font.type3 === undefined && string.length > 0 && spaces.length > 0) {
       this.paintWith('text', spaces, step);
     }
+    const text = this.sequence;
     if (scope.pageText) {
       this.handlers.text?.({
         font,
@@ -1204,36 +1234,46 @@ class Interpreter {
         sequence: this.sequence++,
       });
     }
-    // A glyph of a Type 3 font is drawn by its procedure, in every render mode but 3.
-    if (font.type3 !== undefined && spaces.length > 0) {
-      for (const shown of glyphs) {
-        this.glyphProcedure(step, font, shown);
+    // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so in every other mode each glyph is drawn.
+    if (font.type3 !== undefined && renderMode !== 3) {
+      for (const [index, shown] of glyphs.entries()) {
+        this.glyphProcedure(step, font, shown, scope.pageText ? { text, glyph: index } : undefined);
       }
     }
   }
 
   // 9.6.5: "the current transformation matrix (CTM) shall be the concatenation of the font matrix (FontMatrix in the current font dictionary) and the text space that was in effect at the time the text-showing operator was invoked".
-  private glyphProcedure(step: Step, font: FontModel, { glyph, textMatrix }: ShownGlyph): void {
+  private glyphProcedure(step: Step, font: FontModel, { glyph, textMatrix }: ShownGlyph, pageGlyph: Pick<GlyphDrawnEvent, 'text' | 'glyph'> | undefined): void {
     const name = glyph.glyphName;
     const value = name === undefined ? undefined : font.type3?.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
     const stream = this.deref(value);
-    if (name === undefined || stream?.kind !== 'stream') {
-      return;
-    }
-    const data = this.decoded(stream, step.where);
-    if (data === undefined) {
+    const data = name === undefined || stream?.kind !== 'stream' ? undefined : this.decoded(stream, step.where);
+    const described = data === undefined ? undefined : this.described(data);
+    // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
+    this.paintWith('text', described === 'd0' ? [] : [this.state.fill], step);
+    if (name === undefined || stream?.kind !== 'stream' || data === undefined) {
       return;
     }
     const { fontSize, horizontalScaling, rise, ctm } = this.state;
     const textSpace = multiply([fontSize * horizontalScaling, 0, 0, fontSize, 0, rise], multiply(textMatrix, ctm));
-    const described = this.described(data);
     const reference = value?.kind === 'reference' ? value : undefined;
     const source: ContentSource = { kind: 'type3-glyph', font: font.key, glyphName: name, described };
     const colour = described === 'd1' ? 'd1-glyph' : step.scope.context.colour;
     const state: GraphicsState = { ...this.state, ctm: multiply(font.glyphMatrix, textSpace) };
     // Table 112, Resources: without it the glyph procedures' names "shall be looked up in the resource dictionary of the page on which the font is used".
     const scope = this.childScope(step.scope, { stream, reference, source, colour, state, resources: font.type3?.resources, holder: font.key });
-    this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
+    if (pageGlyph === undefined) {
+      this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
+      return;
+    }
+    const counted = { paints: 0, seen: 0 };
+    this.glyphPaints = counted;
+    try {
+      this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
+    } finally {
+      this.glyphPaints = undefined;
+    }
+    this.handlers.glyph?.({ ...pageGlyph, described, paints: counted.paints, seenPaints: counted.seen });
   }
 
   // 9.6.5: a glyph procedure's first operator is d0 or d1.

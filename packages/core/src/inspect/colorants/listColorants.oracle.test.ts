@@ -375,41 +375,54 @@ describe('colorants against Ghostscript separations', () => {
   });
 });
 
-// A d1 glyph of a Type 3 font covering 50…150 on the page, its fill colour the spot FillSpot (magenta) and its stroke colour the spot StrokeSpot (cyan).
-const type3InMode = (mode: number): Uint8Array =>
+// A glyph of a Type 3 font drawn by the procedure given over 50…150 on the page, under the ExtGState NoFill (ca 0, CA 1) when asked, with the fill colour the spot FillSpot (magenta) and the stroke colour the spot StrokeSpot (cyan).
+const type3Page = (procedure: string, mode: number, state = ''): Uint8Array =>
   textPdfBytes({
     pages: page(
-      `/F cs 1 scn /S CS 1 SCN BT /T 100 Tf ${String(mode)} Tr 50 50 Td (a) Tj ET`,
-      `/ColorSpace<</F ${separation('FillSpot')}/S ${separation('StrokeSpot', '1 0 0 0')}>>/Font<</T 110 0 R>>`,
+      `${state} /F cs 1 scn /S CS 1 SCN BT /T 100 Tf ${String(mode)} Tr 50 50 Td (a) Tj ET`,
+      `/ColorSpace<</F ${separation('FillSpot')}/S ${separation('StrokeSpot', '1 0 0 0')}>>/Font<</T 110 0 R>>/ExtGState<</NoFill<</ca 0/CA 1>>>>`,
     ),
     objects: [
       {
         number: 110,
         body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 111 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>',
       },
-      { number: 111, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') },
+      { number: 111, body: streamBody('', procedure) },
     ],
   });
 
-describe('Type 3 text in render modes against Ghostscript separations', () => {
-  // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font". Ghostscript inks the fill spot in modes 1 and 7 and leaves the stroke plate blank; MuPDF, recorded here, draws the d1 glyph in the stroke colour in mode 1 and not at all in mode 7.
+const D1_FILL = '1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f';
+// A square outline 100 units wide whose left edge runs along x = 70 on the page.
+const D1_STROKE = '1000 0 0 0 1000 1000 d1 100 w 200 200 600 600 re S';
+const D0_STROKE = '1000 0 d0 100 w 200 200 600 600 re S';
+
+describe('Type 3 text against Ghostscript separations', () => {
+  // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font"; Table 113: a d1 glyph's description gives only its shape, painted in the colour of the text, and a d0 glyph's paints itself.
+  // MuPDF is recorded as it draws the point: a d1 glyph in the stroke colour in mode 1 and not at all in mode 7.
   it.each([
-    ['type3-tr1', 1, [0, 255, 255]],
-    ['type3-tr7', 7, [255, 255, 255]],
-  ] as const)('reports as painted the spot Ghostscript inks for the %s case', { timeout: 60_000 }, async (_, mode, mupdf) => {
-    const bytes = type3InMode(mode);
+    ['type3-tr1', D1_FILL, 1, '', 100, ['FillSpot'], [0, 255, 255]],
+    ['type3-tr7', D1_FILL, 7, '', 100, ['FillSpot'], [255, 255, 255]],
+    ['a d1 glyph that strokes, in mode 0', D1_STROKE, 0, '', 70, ['FillSpot'], [255, 0, 255]],
+    ['a d1 glyph that strokes, in mode 1', D1_STROKE, 1, '', 70, ['FillSpot'], [0, 255, 255]],
+    ['a d1 glyph that strokes, in mode 0 at fill alpha 0', D1_STROKE, 0, '/NoFill gs', 70, [], [255, 255, 255]],
+    ['a d0 glyph that strokes, in mode 0', D0_STROKE, 0, '', 70, ['StrokeSpot'], [0, 255, 255]],
+    ['a d0 glyph that strokes, in mode 1', D0_STROKE, 1, '', 70, ['StrokeSpot'], [0, 255, 255]],
+  ] as const)('reports as painted the spots Ghostscript inks for %s', { timeout: 60_000 }, async (_, procedure, mode, state, x, inked, mupdf) => {
+    const bytes = type3Page(procedure, mode, state);
     const [colorants] = listColorants(loadDocument(bytes), { pages: [0] });
-    const painted = (name: string): boolean => colorants?.colorants.some(use => latin1Text(use.name) === name && use.painted.length > 0) ?? false;
+    const painted = (colorants?.colorants ?? []).filter(use => use.painted.length > 0).map(use => latin1Text(use.name));
     const rendered = await withDirectory(async directory => {
       const file = path.join(directory, 'case.pdf');
       await writeFile(file, bytes);
       const plates = await renderPlates(file, directory);
-      const ink = async (name: string): Promise<boolean> => {
-        const plate = await readPlate(plates, latin1Bytes(name));
-        return plate.inkAt(100, plate.height - 100) > 0;
-      };
-      return { fill: await ink('FillSpot'), stroke: await ink('StrokeSpot'), mupdf: await renderRgbPixel(file, path.join(directory, 'mupdf.pam'), 100, 700) };
+      const inks = await Promise.all(
+        ['FillSpot', 'StrokeSpot'].map(async name => {
+          const plate = await readPlate(plates, latin1Bytes(name));
+          return plate.inkAt(x, plate.height - 100) > 0 ? [name] : [];
+        }),
+      );
+      return { inked: inks.flat(), mupdf: await renderRgbPixel(file, path.join(directory, 'mupdf.pam'), x, 700) };
     });
-    expect([painted('FillSpot'), painted('StrokeSpot'), rendered]).toStrictEqual([true, false, { fill: true, stroke: false, mupdf }]);
+    expect([painted, rendered]).toStrictEqual([inked, { inked, mupdf }]);
   });
 });

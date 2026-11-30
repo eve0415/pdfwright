@@ -146,7 +146,7 @@ describe('painted colorants', () => {
       colorants('BT /T3 12 Tf /CS1 cs 1 scn (a) Tj ET', { resources, objects: d1 }),
     ]).toStrictEqual([
       ['Gold spot p= s= d=resources', 'Silver spot p=fill,type3-glyph s= d='],
-      ['Gold spot p=fill,text,type3-glyph s= d=', 'Silver spot p= s= d=resources,d1-glyph'],
+      ['Gold spot p=text,type3-glyph s= d=', 'Silver spot p= s= d=resources,d1-glyph'],
     ]);
   });
 
@@ -157,7 +157,7 @@ describe('painted colorants', () => {
     ];
     const resources = '/Font<</T3 110 0 R>>/ExtGState<</NoStroke<</CA 0>>>>';
     // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so each mode but 3 paints the glyph as mode 0 does, with the fill colour and fill alpha.
-    const painted = ['Gold spot p=fill,text,type3-glyph s= d=', 'Silver spot p= s=colour-space-only d=resources'];
+    const painted = ['Gold spot p=text,type3-glyph s= d=', 'Silver spot p= s=colour-space-only d=resources'];
     expect(
       [0, 1, 2, 3, 4, 5, 6, 7].map(mode =>
         colorants(`/NoStroke gs BT /T3 12 Tf ${String(mode)} Tr /CS1 cs 1 scn /CS2 CS 1 SCN (a) Tj ET`, { resources, objects }),
@@ -171,6 +171,58 @@ describe('painted colorants', () => {
       painted,
       painted,
       painted,
+    ]);
+  });
+
+  const GOLD_ONLY_SELECTED = 'Gold spot p= s=colour-space-only d=resources';
+  const SILVER_ONLY_SELECTED = 'Silver spot p= s=colour-space-only d=resources';
+
+  // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape", which is painted in the colour of the text, its fill colour at the fill alpha in every render mode but 3 (9.3.6); a d0 glyph's own operators paint it. Each row gives the colorants under ca 0 CA 1, then under ca 1 CA 0.
+  it.each([
+    [
+      'a d1 glyph that fills',
+      '1000 0 0 0 750 750 d1 0 0 750 750 re f',
+      ['Gold spot p= s=invisible-text d=resources', SILVER_ONLY_SELECTED],
+      ['Gold spot p=text,type3-glyph s= d=', SILVER_ONLY_SELECTED],
+    ],
+    [
+      'a d1 glyph that strokes',
+      '1000 0 0 0 750 750 d1 100 w 100 100 500 500 re S',
+      ['Gold spot p= s=invisible-text d=resources', SILVER_ONLY_SELECTED],
+      ['Gold spot p=text,type3-glyph s= d=', SILVER_ONLY_SELECTED],
+    ],
+    [
+      'a d0 glyph that fills',
+      '1000 0 d0 0 0 750 750 re f',
+      ['Gold spot p= s=invisible-text d=resources', SILVER_ONLY_SELECTED],
+      ['Gold spot p=fill,type3-glyph s= d=', SILVER_ONLY_SELECTED],
+    ],
+    [
+      'a d0 glyph that strokes',
+      '1000 0 d0 100 w 100 100 500 500 re S',
+      [GOLD_ONLY_SELECTED, 'Silver spot p=stroke,type3-glyph s= d='],
+      [GOLD_ONLY_SELECTED, 'Silver spot p= s=invisible-text d=resources'],
+    ],
+  ])('counts what %s paints at the alpha of the operator that paints it, in render modes 0 and 1', (_, procedure, noFill, noStroke) => {
+    const objects: Array<TestObject> = [
+      { number: 110, body: type3Font(SPACES) },
+      { number: 111, body: streamBody('', procedure) },
+    ];
+    const resources = '/Font<</T3 110 0 R>>/ExtGState<</NoFill<</ca 0/CA 1>>/NoStroke<</ca 1/CA 0>>>>';
+    const lines = (state: string, mode: number): Array<string> =>
+      colorants(`/${state} gs BT /T3 12 Tf ${String(mode)} Tr /CS1 cs 1 scn /CS2 CS 1 SCN (a) Tj ET`, { resources, objects });
+    expect([lines('NoFill', 0), lines('NoFill', 1), lines('NoStroke', 0), lines('NoStroke', 1)]).toStrictEqual([noFill, noFill, noStroke, noStroke]);
+  });
+
+  it('counts a d0 glyph that sets its own alpha as painted under text at alpha 0', () => {
+    const objects: Array<TestObject> = [
+      { number: 110, body: type3Font(`${SPACES}/ExtGState<</Opaque<</ca 1/CA 1>>>>`) },
+      { number: 111, body: streamBody('', '1000 0 d0 /Opaque gs 0 0 750 750 re f') },
+    ];
+    const resources = '/Font<</T3 110 0 R>>/ExtGState<</Clear<</ca 0/CA 0>>>>';
+    expect(colorants('/Clear gs BT /T3 12 Tf /CS1 cs 1 scn (a) Tj ET', { resources, objects })).toStrictEqual([
+      'Gold spot p=fill,type3-glyph s= d=',
+      SILVER_UNUSED,
     ]);
   });
 
@@ -234,9 +286,10 @@ describe('colorants in patterns', () => {
       objects: [...SHADINGS, ...glyphs],
     });
     const inPattern = colorants('/Clear gs BT /F1 12 Tf /Pattern cs /R scn (a) Tj ET', { resources, objects: SHADINGS });
+    // Table 113: the d0 glyph's procedure sets its own colour, so the text's colour Gold paints nothing.
     expect([inGlyphs, inPattern.find(line => line.startsWith('Red'))]).toStrictEqual([
       [
-        'Gold spot p= s=invisible-text d=resources',
+        'Gold spot p= s=colour-space-only d=resources',
         'Green spot p= s= d=resources',
         'Red spot p= s= d=resources',
         'Silver spot p= s=invisible-text d=resources',
@@ -334,7 +387,7 @@ describe('declared colorants', () => {
       { number: 111, body: streamBody('', '1000 0 0 0 750 750 d1 /CS1 cs 0 0 750 750 re f') },
     ];
     expect(colorants('BT /T3 12 Tf /CS1 cs 1 scn (a) Tj ET', { resources: '/Font<</T3 110 0 R>>', objects: d1 })).toStrictEqual([
-      'Gold spot p=fill,text,type3-glyph s= d=d1-glyph',
+      'Gold spot p=text,type3-glyph s= d=d1-glyph',
       'Silver spot p= s= d=resources',
     ]);
   });
@@ -347,7 +400,7 @@ describe('declared colorants', () => {
       { number: 151, body: `<</PatternType 2/Shading<</ShadingType 2/ColorSpace ${separation('Shade')}/Coords[0 0 1 0]/Function ${TINT}>>>>` },
     ];
     expect(colorants('BT /T3 12 Tf /CS1 cs 1 scn (a) Tj ET', { resources: '/Font<</T3 110 0 R>>', objects: glyph })).toStrictEqual([
-      'Gold spot p=fill,text,type3-glyph s= d=',
+      'Gold spot p=text,type3-glyph s= d=',
       'Shade spot p= s= d=resources,d1-glyph',
       SILVER_UNUSED,
     ]);
@@ -665,7 +718,7 @@ describe('damaged colour spaces', () => {
       DAMAGED,
     ];
     expect(colorants('BT /T3 12 Tf /CS1 cs 1 scn (a) Tj ET', { resources: '/Font<</T3 110 0 R>>', objects: glyph })[0]).toBe(
-      'Gold spot p=fill,text,type3-glyph s= d=',
+      'Gold spot p=text,type3-glyph s= d=',
     );
   });
 
