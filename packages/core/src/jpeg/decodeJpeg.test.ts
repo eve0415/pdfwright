@@ -10,7 +10,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { md5 } from '../hash/md5.ts';
 
-import { decodeJpeg, inverseDct } from './decodeJpeg.ts';
+import { createInverseDctScratch, decodeJpeg, inverseDct, inverseDctInto } from './decodeJpeg.ts';
 
 const frame = (marker: number, precision = 8, components = 3): Uint8Array => {
   const entries = Array.from({ length: components }, (_, index) => [index + 1, 0x11, 0]);
@@ -1302,7 +1302,69 @@ describe('jpeg decoded samples of generated images', () => {
     const bytes = codedJpeg(image);
     expect({ input: hex(md5(bytes)), output: decodedDigest(bytes) }).toStrictEqual({ input, output });
   });
+
+  it('decodes generators advanced in turn independently, on one image and on different images', () => {
+    const subsampled = decodeJpeg(codedJpeg({ width: 50, height: 35, sampling: [0x22, 0x11, 0x11], seed: 21, interval: 2 }));
+    const cmyk = decodeJpeg(codedJpeg({ width: 45, height: 26, sampling: [0x22, 0x11, 0x11, 0x22], seed: 22, adobeTransform: 2 }));
+    const expected = { subsampled: [...subsampled.rows()], cmyk: [...cmyk.rows()] };
+    // Each generator takes a different number of rows per turn, so that those of one image sit in different MCU rows.
+    const generators = [
+      { name: 'subsampled', turn: 1, rows: subsampled.rows(), seen: Array<Uint8Array>() },
+      { name: 'cmyk', turn: 2, rows: cmyk.rows(), seen: Array<Uint8Array>() },
+      { name: 'subsampled', turn: 5, rows: subsampled.rows(), seen: Array<Uint8Array>() },
+      { name: 'cmyk', turn: 3, rows: cmyk.rows(), seen: Array<Uint8Array>() },
+    ] as const;
+    while (generators.some(generator => generator.seen.length < expected[generator.name].length)) {
+      for (const generator of generators) {
+        for (let taken = 0; taken < generator.turn; taken++) {
+          const step = generator.rows.next();
+          if (step.done !== true) {
+            generator.seen.push(step.value);
+          }
+        }
+      }
+    }
+    expect(generators.map(generator => generator.seen)).toStrictEqual(generators.map(generator => expected[generator.name]));
+  });
 });
+
+// cos((2x + 1) × u × π / 16) for x of 0 to 3, written as the decoder fixes them so that its rounding repeats across runtimes; the other four positions mirror these.
+const REFERENCE_COSINES = [
+  [1, 0.98078528040323043, 0.92387953251128674, 0.83146961230254524, Math.SQRT1_2, 0.55557023301960229, 0.38268343236508984, 0.19509032201612833],
+  [1, 0.83146961230254524, 0.38268343236508984, -0.19509032201612819, -Math.SQRT1_2, -0.98078528040323043, -0.92387953251128685, -0.55557023301960218],
+  [1, 0.55557023301960229, -0.38268343236508973, -0.98078528040323043, -Math.SQRT1_2, 0.1950903220161283, 0.92387953251128652, 0.83146961230254546],
+  [1, 0.19509032201612833, -0.92387953251128674, -0.55557023301960218, Math.SQRT1_2, 0.83146961230254546, -0.38268343236508989, -0.98078528040323065],
+];
+
+const referenceBasis = (position: number, frequency: number): number => {
+  const value = REFERENCE_COSINES[position < 4 ? position : 7 - position]?.[frequency] ?? Number.NaN;
+  return position < 4 || frequency % 2 === 0 ? value : -value;
+};
+
+// ITU-T T.81 (1992), A.3.3: the direct sum over the 64 coefficients, with the sums taken in order of increasing frequency.
+const referenceInverseDct = (block: Int32Array): Uint8Array => {
+  const intermediate = new Float64Array(64);
+  const output = new Uint8Array(64);
+  for (let row = 0; row < 8; row++) {
+    for (let x = 0; x < 8; x++) {
+      let sum = 0;
+      for (let frequency = 0; frequency < 8; frequency++) {
+        sum += (frequency === 0 ? Math.SQRT1_2 : 1) * (block[row * 8 + frequency] ?? 0) * referenceBasis(x, frequency);
+      }
+      intermediate[row * 8 + x] = sum;
+    }
+  }
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      let sum = 0;
+      for (let frequency = 0; frequency < 8; frequency++) {
+        sum += (frequency === 0 ? Math.SQRT1_2 : 1) * (intermediate[frequency * 8 + x] ?? 0) * referenceBasis(y, frequency);
+      }
+      output[y * 8 + x] = clamped(128 + sum / 4);
+    }
+  }
+  return output;
+};
 
 describe('properties', () => {
   it('decodes a DC-only grey image to 128 plus each data unit’s predicted DC, on every iteration of rows', () => {
@@ -1336,6 +1398,37 @@ describe('properties', () => {
           bytes[offset] = value;
           expect(['decoded', 'refused']).toContain(outcome(bytes));
         }
+      }),
+    );
+  });
+
+  it('writes the samples of the direct inverse DCT, into any place of a destination and with a scratch reused across blocks', () => {
+    // Mostly zeros, as dequantized blocks are, with magnitudes from a single step up to the whole Int32 range, which saturates the samples.
+    const coefficient = fc.oneof(
+      { weight: 6, arbitrary: fc.constant(0) },
+      { weight: 3, arbitrary: fc.integer({ min: -300, max: 300 }) },
+      { weight: 1, arbitrary: fc.integer({ min: -(2 ** 31), max: 2 ** 31 - 1 }) },
+    );
+    const block = fc.array(coefficient, { minLength: 64, maxLength: 64 }).map(values => Int32Array.from(values));
+    fc.assert(
+      fc.property(block, block, fc.integer({ min: 0, max: 8 }), fc.integer({ min: 0, max: 8 }), (first, second, column, row) => {
+        const scratch = createInverseDctScratch();
+        const stride = 24;
+        const destination = new Uint8Array(stride * 24).fill(7);
+        const expected = new Uint8Array(stride * 24).fill(7);
+        inverseDctInto(first, scratch, destination, row * stride + column, stride);
+        inverseDctInto(second, scratch, destination, row * stride + column + 8 * stride + 8, stride);
+        for (const [offset, source] of [
+          [row * stride + column, first],
+          [row * stride + column + 8 * stride + 8, second],
+        ] as const) {
+          const samples = referenceInverseDct(source);
+          for (let y = 0; y < 8; y++) {
+            expected.set(samples.subarray(y * 8, y * 8 + 8), offset + y * stride);
+          }
+        }
+        expect(destination).toStrictEqual(expected);
+        expect(inverseDct(first)).toStrictEqual(referenceInverseDct(first));
       }),
     );
   });

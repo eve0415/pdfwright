@@ -94,11 +94,6 @@ interface SegmentBounds {
   readonly end: number;
 }
 
-interface DecodedBlock {
-  readonly samples: Uint8Array;
-  readonly dc: number;
-}
-
 interface ParserState {
   readonly quantization: Array<Uint16Array | undefined>;
   readonly dc: Array<HuffmanTable | undefined>;
@@ -487,38 +482,77 @@ const cosine = (position: number, frequency: number): number => {
   return position < 4 || frequency % 2 === 0 ? value : -value;
 };
 
+// The basis value of sample `position` for coefficient `frequency`, at index position * 8 + frequency.
+const BASIS = Float64Array.from({ length: 64 }, (_, index) => cosine(Math.floor(index / 8), index % 8));
+
 const clamp = (value: number): number => Math.max(0, Math.min(255, Math.round(value)));
 
-// ITU-T T.81 (1992), A.3.3 and F.2.1.5: dequantize then inverse-DCT each 8-by-8 data unit, adding the 8-bit level shift.
-export const inverseDct = (coefficients: Int32Array): Uint8Array => {
-  const intermediate = new Float64Array(64);
-  const output = new Uint8Array(64);
+/** Working storage `inverseDctInto` needs: eight rows of the first pass, then the sums of the second. */
+export const createInverseDctScratch = (): Float64Array => new Float64Array(128);
+
+// ITU-T T.81 (1992), A.3.3 and F.2.1.5: inverse-DCT one dequantized 8-by-8 data unit and add the 8-bit level shift, writing sample (x, y) to destination[offset + y * stride + x].
+// Each sum adds its terms in the order of increasing frequency, and a term whose coefficient is zero is left out: it is ±0, which changes no sum that starts at +0, so the samples are those of the full 8-term sums.
+export const inverseDctInto = (coefficients: Int32Array, scratch: Float64Array, destination: Uint8Array, offset: number, stride: number): void => {
+  let acOnly = true;
+  for (let index = 1; index < 64 && acOnly; index++) {
+    acOnly = (coefficients[index] ?? 0) === 0;
+  }
+  if (acOnly) {
+    // Only S00 is nonzero, so every first-pass sum is S00 / √2 × 1 and every second-pass sum √2⁻¹ times that, the same value at every position.
+    const level = clamp(128 + (Math.SQRT1_2 * (Math.SQRT1_2 * (coefficients[0] ?? 0))) / 4);
+    for (let y = 0; y < 8; y++) {
+      destination.fill(level, offset + y * stride, offset + y * stride + 8);
+    }
+    return;
+  }
+  scratch.fill(0);
   for (let row = 0; row < 8; row++) {
-    for (let x = 0; x < 8; x++) {
-      let sum = 0;
-      for (let frequency = 0; frequency < 8; frequency++) {
-        const scale = frequency === 0 ? Math.SQRT1_2 : 1;
-        sum += scale * (coefficients[row * 8 + frequency] ?? 0) * cosine(x, frequency);
+    const base = row * 8;
+    let populated = false;
+    for (let frequency = 0; frequency < 8; frequency++) {
+      const coefficient = coefficients[base + frequency] ?? 0;
+      if (coefficient === 0) {
+        continue;
       }
-      intermediate[row * 8 + x] = sum;
+      populated = true;
+      const weighted = frequency === 0 ? Math.SQRT1_2 * coefficient : coefficient;
+      for (let x = 0; x < 8; x++) {
+        scratch[base + x] = (scratch[base + x] ?? 0) + weighted * (BASIS[x * 8 + frequency] ?? 0);
+      }
+    }
+    if (populated) {
+      // Row 0 is the second pass's frequency 0 and carries its 1/√2 scale; the other rows have a scale of 1.
+      if (row === 0) {
+        for (let x = 0; x < 8; x++) {
+          scratch[x] = Math.SQRT1_2 * (scratch[x] ?? 0);
+        }
+      }
+      for (let y = 0; y < 8; y++) {
+        for (let x = 0; x < 8; x++) {
+          scratch[64 + y * 8 + x] = (scratch[64 + y * 8 + x] ?? 0) + (scratch[base + x] ?? 0) * (BASIS[y * 8 + row] ?? 0);
+        }
+      }
     }
   }
   for (let y = 0; y < 8; y++) {
+    const target = offset + y * stride;
     for (let x = 0; x < 8; x++) {
-      let sum = 0;
-      for (let frequency = 0; frequency < 8; frequency++) {
-        const scale = frequency === 0 ? Math.SQRT1_2 : 1;
-        sum += scale * (intermediate[frequency * 8 + x] ?? 0) * cosine(y, frequency);
-      }
-      output[y * 8 + x] = clamp(128 + sum / 4);
+      destination[target + x] = clamp(128 + (scratch[64 + y * 8 + x] ?? 0) / 4);
     }
   }
+};
+
+/** Inverse-DCTs one dequantized data unit of 64 coefficients in natural order into 64 samples in raster order. */
+export const inverseDct = (coefficients: Int32Array): Uint8Array => {
+  const output = new Uint8Array(64);
+  inverseDctInto(coefficients, createInverseDctScratch(), output, 0, 8);
   return output;
 };
 
-const block = (reader: EntropyReader, component: ScanComponent, previous: number): DecodedBlock => {
+// Decodes one data unit into `coefficients`, dequantized, and returns its DC value for the next unit's prediction.
+const block = (reader: EntropyReader, component: ScanComponent, previous: number, coefficients: Int32Array): number => {
   // ITU-T T.81 (1992), F.2.2.1 and F.2.2.2: DC differences and AC run/size symbols use separate Huffman tables.
-  const coefficients = new Int32Array(64);
+  coefficients.fill(0);
   const dcLength = reader.huffman(component.dc);
   if (dcLength > 16) {
     return invalid(0, 'DC category is invalid');
@@ -547,7 +581,7 @@ const block = (reader: EntropyReader, component: ScanComponent, previous: number
     coefficients[natural] = reader.signed(size) * (component.quantization[natural] ?? 0);
     index++;
   }
-  return { samples: inverseDct(coefficients), dc };
+  return dc;
 };
 
 interface Plane {
@@ -562,26 +596,27 @@ const rowBytes = (frame: Frame): number => {
   return mcuColumns * 64 * units + frame.width * frame.components.length;
 };
 
-const decodeMcu = (input: {
+// What one call of `rows` reuses from data unit to data unit, so that two calls decode independently.
+interface DecodeState {
   readonly scan: Scan;
   readonly reader: EntropyReader;
   readonly predictors: Array<number>;
   readonly planes: ReadonlyArray<Plane>;
-  readonly mcuColumn: number;
-}): void => {
-  const { scan, reader, predictors, planes, mcuColumn } = input;
-  for (const [position, scanned] of scan.components.entries()) {
+  readonly coefficients: Int32Array;
+  readonly scratch: Float64Array;
+}
+
+const decodeMcu = (state: DecodeState, mcuColumn: number): void => {
+  const { scan, reader, predictors, planes, coefficients, scratch } = state;
+  for (let position = 0; position < scan.components.length; position++) {
+    const scanned = scan.components[position] ?? invalid(0, 'scan component is missing');
     const { component } = scanned;
     const plane = planes[scanned.index] ?? invalid(0, 'component plane is missing');
     for (let vertical = 0; vertical < component.vertical; vertical++) {
       for (let horizontal = 0; horizontal < component.horizontal; horizontal++) {
-        const decoded = block(reader, scanned, predictors[position] ?? 0);
-        predictors[position] = decoded.dc;
+        predictors[position] = block(reader, scanned, predictors[position] ?? 0, coefficients);
         const x = (mcuColumn * component.horizontal + horizontal) * 8;
-        const y = vertical * 8;
-        for (let row = 0; row < 8; row++) {
-          plane.samples.set(decoded.samples.subarray(row * 8, row * 8 + 8), (y + row) * plane.width + x);
-        }
+        inverseDctInto(coefficients, scratch, plane.samples, vertical * 8 * plane.width + x, plane.width);
       }
     }
   }
@@ -654,20 +689,26 @@ const rows = function* (scan: Scan, maxRowBytes: number): Generator<Uint8Array> 
     const width = mcuColumns * component.horizontal * 8;
     return { width, samples: new Uint8Array(width * component.vertical * 8) };
   });
-  const reader = new EntropyReader(scan.data, scan.start, scan.end);
-  const predictors = scan.components.map(() => 0);
+  const state: DecodeState = {
+    scan,
+    reader: new EntropyReader(scan.data, scan.start, scan.end),
+    predictors: scan.components.map(() => 0),
+    planes,
+    coefficients: new Int32Array(64),
+    scratch: createInverseDctScratch(),
+  };
   let decodedMcus = 0;
   for (let mcuRow = 0; mcuRow < mcuRows; mcuRow++) {
     for (let mcuColumn = 0; mcuColumn < mcuColumns; mcuColumn++) {
       if (scan.restartInterval > 0 && decodedMcus > 0 && decodedMcus % scan.restartInterval === 0) {
-        reader.restart((decodedMcus / scan.restartInterval - 1) % 8);
-        predictors.fill(0);
+        state.reader.restart((decodedMcus / scan.restartInterval - 1) % 8);
+        state.predictors.fill(0);
       }
-      decodeMcu({ scan, reader, predictors, planes, mcuColumn });
+      decodeMcu(state, mcuColumn);
       decodedMcus++;
     }
     if (mcuRow === mcuRows - 1) {
-      reader.finish();
+      state.reader.finish();
     }
     for (let localY = 0; localY < frame.maxVertical * 8 && mcuRow * frame.maxVertical * 8 + localY < frame.height; localY++) {
       yield renderRow(scan, planes, localY);
