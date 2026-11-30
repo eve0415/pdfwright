@@ -21,7 +21,7 @@ export interface DecodedJpeg {
   /** The transform flag of an Adobe APP14 segment, or undefined when the file has none. */
   readonly adobeColorTransform: number | undefined;
   /**
-   * True when the image has four components and an Adobe APP14 segment, the files Adobe applications write with inverted CMYK: a sample of 0 is full ink and 255 is none. False for every other image.
+   * True when the image has four components and an Adobe APP14 segment, the files Adobe applications write with inverted CMYK: a sample of 0 is full ink and 255 is none. False for grey and three-component images, and for four components without the segment, whose file does not state which way its samples run.
    * The samples are returned as stored and never inverted. libjpeg does not invert them either, and documents the convention as Photoshop's; a PDF processor reads DCTDecode DeviceCMYK samples as stored and inverts them only through the image's Decode array, so a PDF that keeps such an image needs `Decode [1 0 1 0 1 0 1 0]` to show the colours the file means.
    */
   readonly invertedCmyk: boolean;
@@ -221,10 +221,6 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
     // ITU-T T.81 (1992), A.2.2: a scan of one component is non-interleaved, one data unit per MCU in raster order, and A.1.1 makes a lone component the frame's own size whatever its factors.
     return { width, height, components: [{ ...only, horizontal: 1, vertical: 1 }], maxHorizontal: 1, maxVertical: 1 };
   }
-  // ITU-T T.81 (1992), B.2.3: an interleaved MCU holds at most 10 data units, and the one scan this decoder reads interleaves every frame component.
-  if (components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0) > 10) {
-    return invalid(start + 6, 'interleaved MCU exceeds 10 data units');
-  }
   const maxHorizontal = Math.max(...components.map(component => component.horizontal));
   const maxVertical = Math.max(...components.map(component => component.vertical));
   return { width, height, components, maxHorizontal, maxVertical };
@@ -328,6 +324,10 @@ const scanHeader = (
   const count = byte(data, start);
   if (count !== frame.components.length) {
     return unsupported('jpeg-multi-scan');
+  }
+  // ITU-T T.81 (1992), B.2.3: an interleaved scan's MCU holds at most 10 data units; a frame scanned one component at a time has no such bound.
+  if (count > 1 && frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0) > 10) {
+    return invalid(start, 'interleaved MCU exceeds 10 data units');
   }
   if (end - start !== 1 + count * 2 + 3) {
     return invalid(start, 'scan header length is invalid');

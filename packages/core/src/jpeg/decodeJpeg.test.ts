@@ -460,6 +460,17 @@ describe('jpeg sampling factors', () => {
       reason: 'image-invalid',
     });
   });
+
+  it('refuses a frame of 11 data units per MCU that scans one component at a time as multi-scan', () => {
+    // ITU-T T.81 (1992), B.2.3 bounds only an interleaved scan, so a frame whose components are coded in separate scans may sum to more than 10.
+    const components = [
+      [1, 0x33, 0],
+      [2, 0x11, 0],
+      [3, 0x11, 0],
+    ];
+    const separate = jpeg([Q_ONE, DC_ZERO, AC_EOB, sof({ height: 8, width: 8, components }), sos([[1, 0x00]])], [0x3f]);
+    expect(failure(() => decodeJpeg(separate))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-multi-scan' });
+  });
 });
 
 // A four-component 8 × 8 image whose data units are 129, 144, 112 and 168.
