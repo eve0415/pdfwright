@@ -29,8 +29,10 @@ export interface IllustratorPdfContents {
   readonly lastModified: { readonly page: Uint8Array; readonly application: Uint8Array };
   /** The keys of the Illustrator `/Private` dictionary in file order. */
   readonly privateDataKeys: ReadonlyArray<string>;
-  /** The length of each `AIPDFPrivateData` block in block order, after any stream filter is removed. */
+  /** The length of each private-data block (`AIPDFPrivateData<n>` or `AIPrivateData<n>`) in block order, after any stream filter is removed. */
   readonly blockLengths: ReadonlyArray<number>;
+  /** Block 1, after any stream filter is removed, when it holds a text header and the compression wrapper starts block 2, as in files saved by Illustrator 28 to 31 with ContainerVersion 11; `undefined` when the wrapper starts block 1. */
+  readonly privateDataHeader: Uint8Array | undefined;
   /** The payload's compression and, for Zstandard, its frame header bytes. */
   readonly compression: NativePayloadCompression;
 }
@@ -76,6 +78,7 @@ export const readIllustratorPdf = (pdf: Uint8Array, options: ReadIllustratorPdfO
     lastModified: { page: facts.pageDate, application: facts.applicationDate },
     privateDataKeys: facts.privateKeys,
     blockLengths: facts.blockLengths,
+    privateDataHeader: facts.privateDataHeader,
     compression: facts.compression,
   };
 };

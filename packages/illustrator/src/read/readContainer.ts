@@ -26,6 +26,8 @@ export interface ContainerFacts {
   readonly roundtripVersion: number | undefined;
   readonly numBlock: number | undefined;
   readonly blockLengths: ReadonlyArray<number>;
+  /** Block 1 when it holds only a text header and the compression wrapper starts block 2; `undefined` when the wrapper starts block 1. */
+  readonly privateDataHeader: Uint8Array | undefined;
   readonly compression: NativePayloadCompression;
   readonly frameHeaderDescriptor: number | undefined;
   readonly windowDescriptor: number | undefined;
@@ -41,7 +43,8 @@ const key = (name: string): Uint8Array => pdfName(name).bytes;
 const ZSTANDARD_WRAPPER = '%AI24_ZStandard_Data';
 const ZLIB_WRAPPER = '%AI12_CompressedData';
 const WRAPPER_LENGTH = 20;
-const BLOCK_KEY = /^AIPDFPrivateData(\d+)$/u;
+// No specification defines the private-data blocks. Two key spellings are observed: AIPDFPrivateData<n>, which this package writes and which files with ContainerVersion 9 carry, and AIPrivateData<n>, which files saved by Illustrator 28 to 31 with ContainerVersion 11 and 12 carry.
+const BLOCK_KEY = /^(AIPDFPrivateData|AIPrivateData)(\d+)$/u;
 // ISO 32000-1:2008, 7.3.5: a name is its sequence of bytes, so a block key is matched on every byte written, and a leading UTF-8 byte order mark is kept rather than dropped.
 const blockKeyDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
@@ -116,12 +119,12 @@ interface Decoded {
   readonly compression: NativePayloadCompression;
 }
 
-const decompressZstandard = (frame: Uint8Array, zstandard: ZstandardDecompressor): Decoded => {
+const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard: ZstandardDecompressor): Decoded => {
   // RFC 8878, 3.1.1: a four-byte magic number precedes the Frame_Header_Descriptor, which the Window_Descriptor follows.
   const frameHeaderDescriptor = frame.at(4);
   const windowDescriptor = frame.at(5);
   if (frameHeaderDescriptor === undefined) {
-    throw new ParseError('Zstandard frame header is truncated', WRAPPER_LENGTH + frame.length);
+    throw new ParseError('Zstandard frame header is truncated', wrapperOffset + WRAPPER_LENGTH + frame.length);
   }
   // RFC 8878, 3.1.1.1.1: bit 5 of the Frame_Header_Descriptor is the Single_Segment_flag, and a single-segment frame has no Window_Descriptor.
   const singleSegment = Math.floor(frameHeaderDescriptor / 32) % 2 === 1;
@@ -132,16 +135,29 @@ const decompressZstandard = (frame: Uint8Array, zstandard: ZstandardDecompressor
   return { native, compression: { kind: 'zstandard', frameHeaderDescriptor, windowDescriptor: singleSegment ? undefined : windowDescriptor } };
 };
 
-const decodeWrapped = (wrapped: Uint8Array, zstandard: ZstandardDecompressor): Decoded => {
-  const wrapper = decoder.decode(wrapped.subarray(0, WRAPPER_LENGTH));
-  const data = wrapped.subarray(WRAPPER_LENGTH);
-  if (wrapper === ZSTANDARD_WRAPPER) {
-    return decompressZstandard(data, zstandard);
+const isWrapperAt = (joined: Uint8Array, offset: number): boolean => {
+  const wrapper = decoder.decode(joined.subarray(offset, offset + WRAPPER_LENGTH));
+  return wrapper === ZSTANDARD_WRAPPER || wrapper === ZLIB_WRAPPER;
+};
+
+// The wrapper starts the joined blocks, or, as observed in files saved by Illustrator 28 to 31 with ContainerVersion 11, block 1 holds only a text header (bounding-box comments and an %AI7_Thumbnail) and the wrapper starts block 2. Only those two block boundaries are compared, so the data is never searched and a wrapper named inside the header is not mistaken for one.
+const wrapperOffset = (joined: Uint8Array, blockLengths: ReadonlyArray<number>): number => {
+  if (isWrapperAt(joined, 0)) {
+    return 0;
   }
-  if (wrapper === ZLIB_WRAPPER) {
-    return { native: inflateZlib(data).data, compression: { kind: 'zlib' } };
+  const headerLength = blockLengths[0] ?? 0;
+  if (blockLengths.length > 1 && isWrapperAt(joined, headerLength)) {
+    return headerLength;
   }
   throw new UnsupportedFeatureError('Illustrator native data has an unsupported compression wrapper');
+};
+
+const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardDecompressor): Decoded => {
+  const data = joined.subarray(offset + WRAPPER_LENGTH);
+  if (decoder.decode(joined.subarray(offset, offset + WRAPPER_LENGTH)) === ZSTANDARD_WRAPPER) {
+    return decompressZstandard(data, offset, zstandard);
+  }
+  return { native: inflateZlib(data).data, compression: { kind: 'zlib' } };
 };
 
 /** Resolves the first page's Illustrator page-piece data, joins its private-data blocks and decompresses the native payload they wrap. */
@@ -176,11 +192,16 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
     .flatMap(([bytes]) => {
       const name = blockKeyDecoder.decode(bytes);
       const match = BLOCK_KEY.exec(name);
-      return match === null ? [] : [{ name, index: Number(match[1]) }];
+      return match === null ? [] : [{ name, spelling: match[1], index: Number(match[2]) }];
     })
     .toSorted((left, right) => left.index - right.index);
   if (indexed.length === 0) {
     throw new ValidationError('the Illustrator page-piece data has no native private-data blocks');
+  }
+  const spelling = indexed[0]?.spelling;
+  // The two spellings do not share one numbering, so blocks under both leave the order of the payload unknown, whatever NumBlock says.
+  if (indexed.some(block => block.spelling !== spelling)) {
+    throw new ParseError('Illustrator private-data blocks mix the AIPDFPrivateData and AIPrivateData key spellings', 0);
   }
   const numBlock = optionalInteger(loaded, privateData, 'NumBlock');
   // The dictionary as read keeps only the last value of a repeated key, so a block key repeated in the object that holds Private leaves the blocks NumBlock counts unknown.
@@ -193,10 +214,13 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
   );
   // A NumBlock entry counts the blocks, which are numbered from 1, so a gap, an extra block, two keys for one number, such as 1 and 01, or a repeated block key is refused before a block is read or decoded.
   if (numBlock !== undefined && (repeatedBlock || indexed.length !== numBlock || indexed.some((block, position) => block.index !== position + 1))) {
-    throw new ParseError(`Illustrator AIPDFPrivateData blocks are not numbered 1 to NumBlock ${String(numBlock)}`, 0);
+    throw new ParseError(`Illustrator ${spelling ?? 'private-data'} blocks are not numbered 1 to NumBlock ${String(numBlock)}`, 0);
   }
   const blocks = indexed.map(({ name }) => stream(loaded, privateData.get(key(name)), name));
-  const { native, compression } = decodeWrapped(join(blocks), zstandard);
+  const blockLengths = blocks.map(block => block.length);
+  const joined = join(blocks);
+  const offset = wrapperOffset(joined, blockLengths);
+  const { native, compression } = decodeWrapped(joined, offset, zstandard);
   return {
     privateKeys,
     containerVersion: optionalInteger(loaded, privateData, 'ContainerVersion'),
@@ -204,7 +228,8 @@ export const readIllustratorContainer = (pdf: Uint8Array, zstandard: ZstandardDe
     roundtripStreamType: optionalInteger(loaded, privateData, 'RoundtripStreamType'),
     roundtripVersion: optionalInteger(loaded, privateData, 'RoundtripVersion'),
     numBlock,
-    blockLengths: blocks.map(block => block.length),
+    blockLengths,
+    privateDataHeader: offset === 0 ? undefined : blocks[0],
     compression,
     frameHeaderDescriptor: compression.kind === 'zstandard' ? compression.frameHeaderDescriptor : undefined,
     windowDescriptor: compression.kind === 'zstandard' ? compression.windowDescriptor : undefined,

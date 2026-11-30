@@ -21,7 +21,7 @@ import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from '../native/writeNative.ts';
-import { illustratorShapedPdf, zlibWrapped } from '../testing/illustratorShapedPdf.ts';
+import { illustratorShapedPdf, privateDataBlocks, privateDataTextHeader, splitBlocks, zlibWrapped } from '../testing/illustratorShapedPdf.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
@@ -169,6 +169,19 @@ describe('reading package output', () => {
     expect(read.native).toStrictEqual(native);
     expect(read.privateDataKeys).toStrictEqual(['AIPDFPrivateData1']);
     expect(read.document).toStrictEqual(normalizeModel(model));
+  });
+
+  // As observed in files saved by Illustrator 28 to 31 with ContainerVersion 11: block 1 is a text header and the zlib wrapper starts block 2.
+  it('reads AIPrivateData blocks behind a text header and returns the header', () => {
+    const native = writeNative(model).bytes;
+    const header = privateDataTextHeader();
+    const pdf = illustratorShapedPdf({
+      streams: privateDataBlocks('AIPrivateData', [header, ...splitBlocks(zlibWrapped(native), [500])]),
+      privateEntries: '/ContainerVersion 11 /NumBlock 3',
+      pageDate: pdfDateString(date),
+    });
+    const read = readIllustratorPdf(pdf, options);
+    expect([read.document, read.native, read.privateDataHeader, read.compression]).toStrictEqual([normalizeModel(model), native, header, { kind: 'zlib' }]);
   });
 });
 

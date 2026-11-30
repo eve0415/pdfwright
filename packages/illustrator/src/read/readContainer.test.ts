@@ -6,7 +6,15 @@ import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { attachPrivateData } from '../container/privateData.ts';
-import { SHAPED_DATE, illustratorShapedPdf, zlibWrapped } from '../testing/illustratorShapedPdf.ts';
+import {
+  SHAPED_DATE,
+  illustratorShapedPdf,
+  privateDataBlocks,
+  privateDataTextHeader,
+  splitBlocks,
+  zlibWrapped,
+  zstandardWrapped,
+} from '../testing/illustratorShapedPdf.ts';
 import { rawZstandardFrame } from '../testing/rawZstandardFrame.ts';
 import { encodeRawFrame, encodeZstandardFrame } from '../zstd/frame.ts';
 
@@ -31,25 +39,6 @@ const thrown = (action: () => void): Error | undefined => {
   return undefined;
 };
 
-const chunks = (bytes: Uint8Array, lengths: ReadonlyArray<number>): Array<Uint8Array> => {
-  const output: Array<Uint8Array> = [];
-  let offset = 0;
-  for (const length of lengths) {
-    output.push(bytes.slice(offset, offset + length));
-    offset += length;
-  }
-  output.push(bytes.slice(offset));
-  return output;
-};
-
-const zstandardWrapped = (frame: Uint8Array): Uint8Array => {
-  const header = encoder.encode('%AI24_ZStandard_Data');
-  const output = new Uint8Array(header.length + frame.length);
-  output.set(header);
-  output.set(frame, header.length);
-  return output;
-};
-
 describe('Illustrator container reader', () => {
   it('reads the facts of a container written without the package writer', () => {
     const facts = readIllustratorContainer(
@@ -63,6 +52,7 @@ describe('Illustrator container reader', () => {
       roundtripStreamType: undefined,
       roundtripVersion: undefined,
       numBlock: 1,
+      privateDataHeader: undefined,
       blockLengths: [wrapped.length],
       compression: { kind: 'zlib' },
       frameHeaderDescriptor: undefined,
@@ -77,7 +67,7 @@ describe('Illustrator container reader', () => {
   it('joins private-data blocks in numeric order whatever order their keys are written in', () => {
     // Ten blocks of distinct lengths written 10, 2, 1, 3 … 9, so neither the written order nor the text order of the keys is the numeric one.
     const lengths = [11, 12, 13, 14, 15, 16, 17, 18, 19];
-    const pieces = chunks(wrapped, lengths);
+    const pieces = splitBlocks(wrapped, lengths);
     const order = [10, 2, 1, 3, 4, 5, 6, 7, 8, 9];
     const streams = order.map(index => ({ key: `AIPDFPrivateData${String(index)}`, stored: pieces[index - 1] ?? new Uint8Array() }));
     const facts = readIllustratorContainer(illustratorShapedPdf({ streams }), decompress);
@@ -87,7 +77,7 @@ describe('Illustrator container reader', () => {
 
   // ISO 32000-1:2008, 7.4.4: FlateDecode data is a zlib stream.
   it('inflates FlateDecode blocks and metadata', () => {
-    const [first = new Uint8Array(), second = new Uint8Array()] = chunks(wrapped, [30]);
+    const [first = new Uint8Array(), second = new Uint8Array()] = splitBlocks(wrapped, [30]);
     const streams = [
       { key: 'AIMetaData', stored: deflateZlib(metaData), filter: 'FlateDecode' },
       { key: 'AIPDFPrivateData1', stored: first },
@@ -177,7 +167,7 @@ const countedPrivate = `/LastModified(${SHAPED_DATE})/Private << /AIPDFPrivateDa
 describe('NumBlock', () => {
   // A Zstandard payload in three blocks, so the decoder would be called for any set of blocks the reader joined.
   const content = Uint8Array.from({ length: 300 }, (_, index) => index % 251);
-  const pieces = chunks(zstandardWrapped(rawZstandardFrame(content, 0x60)), [100, 100]);
+  const pieces = splitBlocks(zstandardWrapped(rawZstandardFrame(content, 0x60)), [100, 100]);
   const blockStreams = (indices: ReadonlyArray<string>): ShapedPdfInput['streams'] =>
     indices.map(index => ({ key: `AIPDFPrivateData${index}`, stored: pieces[Number(index) - 1] ?? new Uint8Array() }));
 
@@ -322,6 +312,124 @@ describe('NumBlock', () => {
     const facts = readIllustratorContainer(pdf, decompress);
     expect(facts.blockLengths).toStrictEqual(pieces.map(piece => piece.length));
     expect(facts.native).toStrictEqual(content);
+  });
+});
+
+interface Recording {
+  readonly calls: Array<Uint8Array>;
+  readonly zstandard: (frame: Uint8Array) => Uint8Array;
+}
+
+// A decoder that records each frame it is passed, so a test can tell whether a payload reached it.
+const recording = (): Recording => {
+  const calls: Array<Uint8Array> = [];
+  return {
+    calls,
+    zstandard: frame => {
+      calls.push(frame);
+      return decompress(frame);
+    },
+  };
+};
+
+// Neither key spelling nor layout is in a specification; both are as observed in files saved by Illustrator, the AIPDFPrivateData spelling with ContainerVersion 9 and the AIPrivateData spelling with ContainerVersion 11 and 12.
+describe('private-data key spellings and layouts', () => {
+  const content = Uint8Array.from({ length: 300 }, (_, index) => index % 251);
+  // The header names the Zstandard wrapper in a comment, so a reader that searched for a wrapper would find it inside block 1 and decode the wrong bytes with the wrong codec.
+  const header = privateDataTextHeader(['%%Title: (%AI24_ZStandard_Data)']);
+  const headerLayout = [header, ...splitBlocks(zlibWrapped(native), [40])];
+  const zstandardLayout = splitBlocks(zstandardWrapped(rawZstandardFrame(content, 0x60)), [100, 100]);
+
+  it('reads AIPrivateData blocks whose joined data starts with the Zstandard wrapper', () => {
+    const { calls, zstandard } = recording();
+    const pdf = illustratorShapedPdf({
+      streams: privateDataBlocks('AIPrivateData', zstandardLayout),
+      privateEntries: '/ContainerVersion 12 /NumBlock 3 /RoundtripStreamType 2 /RoundtripVersion 24',
+    });
+    const facts = readIllustratorContainer(pdf, zstandard);
+    expect([facts.native, facts.compression, facts.blockLengths, facts.privateDataHeader, calls.length]).toStrictEqual([
+      content,
+      { kind: 'zstandard', frameHeaderDescriptor: 0x60, windowDescriptor: undefined },
+      [100, 100, 130],
+      undefined,
+      1,
+    ]);
+    expect([facts.containerVersion, facts.roundtripStreamType, facts.roundtripVersion, facts.numBlock]).toStrictEqual([12, 2, 24, 3]);
+  });
+
+  it.each(['AIPrivateData', 'AIPDFPrivateData'] as const)(
+    'reads %s blocks whose first block is a text header and whose second starts with the zlib wrapper',
+    spelling => {
+      const { calls, zstandard } = recording();
+      const pdf = illustratorShapedPdf({ streams: privateDataBlocks(spelling, headerLayout), privateEntries: '/ContainerVersion 11 /NumBlock 3' });
+      const facts = readIllustratorContainer(pdf, zstandard);
+      // The header is shorter than 65,536 bytes, so skipping a full-size first block would land past the wrapper.
+      expect(header.length).toBeLessThan(65_536);
+      expect([facts.native, facts.compression, facts.privateDataHeader, facts.blockLengths, calls.length]).toStrictEqual([
+        native,
+        { kind: 'zlib' },
+        header,
+        headerLayout.map(block => block.length),
+        0,
+      ]);
+    },
+  );
+
+  it('reads a header layout whose wrapper runs on from block 2 into block 3', () => {
+    const pdf = illustratorShapedPdf({ streams: privateDataBlocks('AIPrivateData', [header, ...splitBlocks(zlibWrapped(native), [7])]) });
+    const facts = readIllustratorContainer(pdf, decompress);
+    expect([facts.native, facts.privateDataHeader]).toStrictEqual([native, header]);
+  });
+
+  it('reports a truncated Zstandard frame after a text header at its offset in the joined blocks', () => {
+    const pdf = illustratorShapedPdf({ streams: privateDataBlocks('AIPrivateData', [header, zstandardWrapped(Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd))]) });
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ offset: header.length + 24 }));
+  });
+
+  it.each([
+    { name: 'a header block alone', blocks: [header] },
+    { name: 'a second block that does not start with a wrapper', blocks: [header, encoder.encode('%%Trailer\r'), zlibWrapped(native)] },
+    { name: 'a wrapper one byte into the second block', blocks: [header, Uint8Array.of(13, ...zlibWrapped(native))] },
+  ])('refuses $name', ({ blocks }) => {
+    const { calls, zstandard } = recording();
+    const pdf = illustratorShapedPdf({ streams: privateDataBlocks('AIPrivateData', blocks) });
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(UnsupportedFeatureError);
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(/compression wrapper/u);
+    expect(calls).toHaveLength(0);
+  });
+
+  // The two spellings never share a numbering, so blocks 1 and 2 under different spellings, which a reader merging the spellings would count as 1 to 2, are refused.
+  it.each([
+    { name: 'blocks 1 and 2 under different spellings', keys: ['AIPDFPrivateData1', 'AIPrivateData2'], privateEntries: '' },
+    { name: 'blocks 1 and 2 under different spellings with NumBlock 2', keys: ['AIPDFPrivateData1', 'AIPrivateData2'], privateEntries: '/NumBlock 2' },
+    { name: 'block 1 under each spelling', keys: ['AIPrivateData1', 'AIPDFPrivateData1'], privateEntries: '/NumBlock 1' },
+  ])('refuses $name before decoding', ({ keys, privateEntries }) => {
+    const { calls, zstandard } = recording();
+    const blocks = splitBlocks(zstandardWrapped(rawZstandardFrame(content, 0x60)), [100]);
+    const pdf = illustratorShapedPdf({ streams: keys.map((key, index) => ({ key, stored: blocks[index] ?? new Uint8Array() })), privateEntries });
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(/AIPDFPrivateData and AIPrivateData/u);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a repeated AIPrivateData key before decoding', () => {
+    const { calls, zstandard } = recording();
+    const pdf = illustratorShapedPdf({
+      streams: privateDataBlocks('AIPrivateData', [zstandardWrapped(rawZstandardFrame(content, 0x60))]),
+      privateEntries: '/AIPrivateData1 10 0 R /NumBlock 1',
+    });
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(ParseError);
+    expect(() => readIllustratorContainer(pdf, zstandard)).toThrow(/NumBlock/u);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reads AIPrivateData blocks beside a name that is an AIPrivateData key behind a byte order mark', () => {
+    const pdf = illustratorShapedPdf({
+      streams: [...privateDataBlocks('AIPrivateData', zstandardLayout), { key: '#EF#BB#BFAIPrivateData1', stored: encoder.encode('other') }],
+      privateEntries: '/NumBlock 3',
+    });
+    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
   });
 });
 
