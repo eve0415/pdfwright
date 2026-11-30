@@ -2,8 +2,10 @@ import type { IllustratorDocument, Item, PathItem, RasterItem } from '../model/i
 import type { NativeRecord } from './nativeTokenizer.ts';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 
@@ -509,5 +511,29 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toMatchObject({ reason: 'native-path-transparency' });
     expect(error).toHaveProperty('message', expect.stringMatching(new RegExp(String.raw`native byte ${String(offsetOf(text, line))}\b`, 'u')));
+  });
+
+  describe('properties', () => {
+    // Coordinates and corners with up to 14 fractional digits cover values the writer could write and values only Illustrator writes; the exact decimal formatting the writer uses is the independent result.
+    const decimal = fc
+      .tuple(fc.integer({ min: -999_999_999_999, max: 999_999_999_999 }), fc.integer({ min: 0, max: 14 }))
+      .map(([digits, places]) => (digits / 10 ** places).toFixed(places));
+
+    it('reads every restored coordinate as the writer formats it', () => {
+      fc.assert(
+        fc.property(decimal, decimal, (x, left) => {
+          const corner = Number(left);
+          const text = edited(
+            edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', `%AI3_Cropmarks: ${left} 0 ${String(corner + 100)} 70`),
+            '\r2 3 m\r',
+            `\r${x} 3 m\r`,
+          );
+          expect(readNative(text, date).document.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [
+            Number(formatNativeNumber(Number(x) - corner)),
+            3,
+          ]);
+        }),
+      );
+    });
   });
 });

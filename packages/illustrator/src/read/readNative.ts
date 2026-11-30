@@ -23,7 +23,7 @@ import type { PdfDate } from '@pdfwright/core';
 import { ParseError, ResourceLimitError, UnsupportedFeatureError } from '@pdfwright/core';
 
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
-import { formatNativeNumber } from '../native/formatNativeNumber.ts';
+import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
 
 import { parseNativeLiteral, tokenizeNative } from './nativeTokenizer.ts';
 
@@ -635,6 +635,17 @@ interface NativeFrame extends ModelAxes {
 // Native numbers keep at most 15 significant digits; see formatNativeNumber.
 const NATIVE_LIMIT = 1e15;
 
+// Rounds a value below NATIVE_LIMIT as formatNativeNumber writes it. A value whose shortest decimal form already has no more fractional digits than native precision allows is that form, so it is returned without the exact decimal formatting, which most coordinates would otherwise pay for.
+const nativePrecision = (value: number): number => {
+  if (value === 0) {
+    return 0;
+  }
+  const text = String(value);
+  const point = text.indexOf('.');
+  const fraction = point === -1 ? 0 : text.length - point - 1;
+  return !text.includes('e') && fraction <= nativeFractionDigits(value) ? value : Number(formatNativeNumber(value));
+};
+
 // A native coordinate becomes a model one by subtracting the artboard corner. The writer's top-left origin moves every y down by the artboard height and rounds the result to native precision, so the read rounds the restored value the same way, and rounds on every axis, because Illustrator writes more fractional digits than the writer keeps and a value read must write back as itself.
 const shiftedAxis =
   (corner: number): Cursor['modelX'] =>
@@ -643,7 +654,7 @@ const shiftedAxis =
     if (Math.abs(shifted) >= NATIVE_LIMIT) {
       throw new ParseError('native coordinate is out of range', offset);
     }
-    return Number(formatNativeNumber(shifted));
+    return nativePrecision(shifted);
   };
 
 // %AI3_Cropmarks gives the artboard as left, bottom, right, top in native coordinates, with y increasing upward; the writer's two origins put its lower-left or upper-left corner at 0 0, and Illustrator puts it anywhere.
