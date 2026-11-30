@@ -1,0 +1,137 @@
+import type { Frame, ScanComponent } from './jpegSyntax.ts';
+
+import { EntropyReader, invalid, ZIGZAG } from './jpegSyntax.ts';
+
+/** A grid of 8 × 8 blocks. */
+export interface BlockGrid {
+  readonly columns: number;
+  readonly rows: number;
+}
+
+/** One scan's entropy-coded data and the parameters its SOS marker latched. */
+export interface CoefficientScan {
+  readonly data: Uint8Array;
+  readonly start: number;
+  readonly end: number;
+  readonly components: ReadonlyArray<ScanComponent>;
+  readonly restartInterval: number;
+}
+
+/** Bytes of one stored coefficient. */
+const COEFFICIENT_BYTES = 2;
+
+/**
+ * Each frame component's blocks in whole MCUs: (⌈X / (8 × Hmax)⌉ × Hi) by (⌈Y / (8 × Vmax)⌉ × Vi).
+ * ITU-T T.81 (1992), A.2.3 and A.2.4: an interleaved scan codes every block of these grids, so a buffer of this size holds each component under any scan.
+ */
+export const paddedGrids = (frame: Frame): Array<BlockGrid> => {
+  const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
+  const mcuRows = Math.ceil(frame.height / (8 * frame.maxVertical));
+  return frame.components.map(component => ({ columns: mcuColumns * component.horizontal, rows: mcuRows * component.vertical }));
+};
+
+/**
+ * The blocks a non-interleaved scan of frame component `index` codes: ⌈xi / 8⌉ by ⌈yi / 8⌉, where xi = ⌈X × Hi / Hmax⌉ and yi = ⌈Y × Vi / Vmax⌉.
+ * ITU-T T.81 (1992), A.1.1 defines xi and yi, and A.2.2 and A.2.4 complete only the last block of a row or column when Ns = 1, not the MCU.
+ */
+export const nonInterleavedGrid = (frame: Frame, index: number): BlockGrid => {
+  const component = frame.components[index] ?? invalid(0, 'scan component is missing');
+  const samplesWide = Math.ceil((frame.width * component.horizontal) / frame.maxHorizontal);
+  const samplesHigh = Math.ceil((frame.height * component.vertical) / frame.maxVertical);
+  return { columns: Math.ceil(samplesWide / 8), rows: Math.ceil(samplesHigh / 8) };
+};
+
+/** The bytes of a coefficient buffer for every component of `frame`: 64 coefficients of 2 bytes per block of each padded grid. */
+export const coefficientBytes = (frame: Frame): number => paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows * 64 * COEFFICIENT_BYTES, 0);
+
+/** The blocks one scan codes: every block of its MCUs when it interleaves components (A.2.3), its component's own grid when it does not (A.2.2). */
+export const scanBlocks = (frame: Frame, components: ReadonlyArray<ScanComponent>): number => {
+  const [only] = components;
+  if (components.length === 1 && only !== undefined) {
+    const grid = nonInterleavedGrid(frame, only.index);
+    return grid.columns * grid.rows;
+  }
+  const mcus = Math.ceil(frame.width / (8 * frame.maxHorizontal)) * Math.ceil(frame.height / (8 * frame.maxVertical));
+  return mcus * components.reduce((sum, scanned) => sum + scanned.component.horizontal * scanned.component.vertical, 0);
+};
+
+/** Allocates one zeroed buffer of quantized coefficients per frame component, 64 per block of its padded grid in raster order of blocks and natural order within a block. */
+export const allocateCoefficients = (frame: Frame): Array<Int16Array> => paddedGrids(frame).map(grid => new Int16Array(grid.columns * grid.rows * 64));
+
+const INT16_MIN = -32_768;
+const INT16_MAX = 32_767;
+
+// ITU-T T.81 (1992), F.2.2.1 and F.2.2.2: decodes one block's DC difference and AC run/size symbols into quantized coefficients at `base`, and returns the DC value for the next block's prediction.
+const sequentialBlock = (reader: EntropyReader, scanned: ScanComponent, previous: number, coefficients: Int16Array, base: number): number => {
+  const dcLength = reader.huffman(scanned.dc);
+  if (dcLength > 16) {
+    return invalid(0, 'DC category is invalid');
+  }
+  const dc = previous + reader.signed(dcLength);
+  // A value outside the stored range is refused rather than wrapped; AC sizes of at most 15 bits always fit.
+  if (dc < INT16_MIN || dc > INT16_MAX) {
+    return invalid(0, 'DC coefficient is out of range');
+  }
+  coefficients[base] = dc;
+  for (let index = 1; index < 64;) {
+    const symbol = reader.huffman(scanned.ac);
+    if (symbol === 0) {
+      break;
+    }
+    const run = Math.floor(symbol / 16);
+    const size = symbol % 16;
+    if (size === 0 && run !== 15) {
+      return invalid(0, 'AC run is invalid');
+    }
+    index += size === 0 ? 16 : run;
+    // ITU-T T.81 (1992), F.2.2.2: a final ZRL may cover coefficients through position 63.
+    if (index > 64 || (index === 64 && size !== 0)) {
+      return invalid(0, 'AC run exceeds block');
+    }
+    if (size === 0) {
+      continue;
+    }
+    coefficients[base + (ZIGZAG[index] ?? 0)] = reader.signed(size);
+    index++;
+  }
+  return dc;
+};
+
+/**
+ * Decodes one sequential scan (Ss 0, Se 63, Ah and Al 0) into the coefficient buffers of its components.
+ * ITU-T T.81 (1992), E.2.3 to E.2.5 and F.2.1: MCUs in raster order, restart intervals counted in the scan's own MCUs with RSTm numbered modulo 8 from 0, and DC predictions reset at the scan's start and at each restart.
+ */
+export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffers: ReadonlyArray<Int16Array>): void => {
+  const grids = paddedGrids(frame);
+  const reader = new EntropyReader(scan.data, scan.start, scan.end);
+  const predictors = scan.components.map(() => 0);
+  const [only] = scan.components;
+  const interleaved = scan.components.length > 1 || only === undefined;
+  const mcuGrid = interleaved
+    ? { columns: Math.ceil(frame.width / (8 * frame.maxHorizontal)), rows: Math.ceil(frame.height / (8 * frame.maxVertical)) }
+    : nonInterleavedGrid(frame, only.index);
+  let decodedMcus = 0;
+  for (let mcuRow = 0; mcuRow < mcuGrid.rows; mcuRow++) {
+    for (let mcuColumn = 0; mcuColumn < mcuGrid.columns; mcuColumn++) {
+      if (scan.restartInterval > 0 && decodedMcus > 0 && decodedMcus % scan.restartInterval === 0) {
+        reader.restart((decodedMcus / scan.restartInterval - 1) % 8);
+        predictors.fill(0);
+      }
+      for (const [position, scanned] of scan.components.entries()) {
+        const buffer = buffers[scanned.index] ?? invalid(0, 'coefficient buffer is missing');
+        const stride = (grids[scanned.index] ?? invalid(0, 'block grid is missing')).columns;
+        // A non-interleaved MCU is one block (A.2.2); an interleaved one holds Hi × Vi blocks of each component (A.2.3).
+        const across = interleaved ? scanned.component.horizontal : 1;
+        const down = interleaved ? scanned.component.vertical : 1;
+        for (let vertical = 0; vertical < down; vertical++) {
+          for (let horizontal = 0; horizontal < across; horizontal++) {
+            const blockIndex = (mcuRow * down + vertical) * stride + mcuColumn * across + horizontal;
+            predictors[position] = sequentialBlock(reader, scanned, predictors[position] ?? 0, buffer, blockIndex * 64);
+          }
+        }
+      }
+      decodedMcus++;
+    }
+  }
+  reader.finish();
+};

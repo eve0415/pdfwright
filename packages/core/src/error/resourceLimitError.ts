@@ -31,8 +31,10 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `luminosity-function-samples` — Samples generated for a luminosity shading function.
  * - `marked-content-depth` — Nested marked-content sequences during content interpretation.
  * - `max-carrier-scan-steps` — Repeated work during colour conversion, bounded by maxCarrierScanSteps.
+ * - `max-coefficient-bytes` — Quantized coefficients a JPEG decode stores for a frame coded in several scans, bounded by maxCoefficientBytes.
  * - `max-content-bytes` — Content bytes lexed per page by the interpreter, bounded by maxContentBytes.
  * - `max-cycle-steps` — Work spent describing reference cycles during comparison.
+ * - `max-decode-steps` — Steps spent reading a JPEG's headers or decoding its scans, bounded by maxDecodeSteps.
  * - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
  * - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
  * - `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
@@ -45,6 +47,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
  * - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
  * - `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
+ * - `max-scans` — Scans read from a JPEG, bounded by maxScans.
  * - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
  * - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
  * - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
@@ -84,8 +87,10 @@ export type ResourceLimitReason =
   | 'luminosity-function-samples'
   | 'marked-content-depth'
   | 'max-carrier-scan-steps'
+  | 'max-coefficient-bytes'
   | 'max-content-bytes'
   | 'max-cycle-steps'
+  | 'max-decode-steps'
   | 'max-decoded-bytes'
   | 'max-generated-xref-entries'
   | 'max-glyphs'
@@ -98,6 +103,7 @@ export type ResourceLimitReason =
   | 'max-output-bytes'
   | 'max-page-tree-depth'
   | 'max-row-bytes'
+  | 'max-scans'
   | 'max-table-gap-entries'
   | 'max-token-bytes'
   | 'mesh-working-bytes'

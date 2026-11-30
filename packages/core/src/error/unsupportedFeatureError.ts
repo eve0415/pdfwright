@@ -12,7 +12,6 @@ export type UnsupportedFeatureReason =
   | 'jpeg-color-transform'
   | 'jpeg-components'
   | 'jpeg-lossless'
-  | 'jpeg-multi-scan'
   | 'jpeg-process'
   | 'jpeg-progressive'
   | 'jpx-color-space'

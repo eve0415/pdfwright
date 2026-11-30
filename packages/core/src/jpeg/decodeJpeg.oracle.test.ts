@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises';
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -292,11 +293,8 @@ describe('jpeg decoding against ImageMagick libjpeg', () => {
     expect(maximumDifference(ycbcrToRgb(rowsWith(vivid, 0)), decoded(vivid))).toBeLessThanOrEqual(1);
   });
 
-  it('refuses multi-scan files and an Adobe YCCK marker on three components with typed reasons', async () => {
+  it('refuses an Adobe YCCK marker on three components with a typed reason', async () => {
     const jpeg = await magick(['-size', '32x32', '-depth', '8', 'rgb:-', '-quality', '90', 'jpeg:-'], rgb());
-    const multiscanned = Uint8Array.from(jpeg);
-    multiscanned[markerOffset(multiscanned, 0xda) + 4] = 2;
-    expect(unsupportedReason(() => decodeJpeg(multiscanned))).toBe('jpeg-multi-scan');
     expect(unsupportedReason(() => decodeJpeg(withAdobe(jpeg, 2)))).toBe('jpeg-color-transform');
   });
 
@@ -332,6 +330,65 @@ describe('jpeg decoding against ImageMagick libjpeg', () => {
     expect(decodeJpeg(jpeg).iccProfile).toStrictEqual(new Uint8Array(await readFile(profilePath)));
     const progressive = await magick(['-size', '32x32', '-depth', '8', 'rgb:-', '-interlace', 'JPEG', '-quality', '90', 'jpeg:-'], rgb());
     expect(() => decodeJpeg(progressive)).toThrow(UnsupportedFeatureError);
+  });
+});
+
+// jpegtran rewrites a baseline file with the scans a script lists; a script of whole components with no spectral selection keeps the frame sequential. It drops the input's restart markers unless `options` asks for them again.
+const rescanned = async (jpeg: Uint8Array, script: string, options: ReadonlyArray<string> = []): Promise<Uint8Array> => {
+  await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-jpeg-scans-'));
+  const scripts = path.join(directory.path, 'scans.txt');
+  await writeFile(scripts, script);
+  const { stdout, stderr } = await runChecked('jpegtran', [...options, '-scans', scripts], jpeg);
+  expect(stderr).toBe('');
+  return stdout;
+};
+
+// The marker codes of a file's SOF, DHT and SOS segments and RSTm markers in order.
+const structure = (jpeg: Uint8Array): Array<number> =>
+  [...jpeg.entries()].flatMap(([index, value]) =>
+    jpeg[index - 1] === 0xff && (value === 0xc0 || value === 0xc4 || value === 0xda || (value >= 0xd0 && value <= 0xd7)) ? [value] : [],
+  );
+
+describe('jpeg sequential frames in several scans against libjpeg-turbo', () => {
+  it.each([
+    {
+      name: 'Y, then Cb and Cr interleaved, of a 4:2:0 RGB image',
+      sample: ['-sample', '2x2,1x1,1x1'],
+      options: [],
+      script: '0;\n1 2;\n',
+      scans: 2,
+      restarts: 0,
+    },
+    // Y codes 5 × 3 blocks and Cb and Cr 3 × 3 each, so a restart after every block gives 14 + 8 + 8 markers.
+    {
+      name: 'each component of a 4:2:2 RGB image with a restart after every block',
+      sample: ['-sample', '2x1,1x1,1x1'],
+      options: ['-restart', '1B'],
+      script: '2;\n0;\n1;\n',
+      scans: 3,
+      restarts: 30,
+    },
+  ])('decodes $name as djpeg does and as the same blocks in one scan', async ({ sample, options, script, scans, restarts }) => {
+    const single = await cjpeg(sample, netpbm(37, 21, rgb(37, 21)));
+    const jpeg = await rescanned(single, script, options);
+    expect(structure(jpeg).filter(marker => marker >= 0xd0 && marker <= 0xd7)).toHaveLength(restarts);
+    // jpegtran writes each scan's Huffman tables before its SOS marker, so the scans also use tables defined between them.
+    expect(structure(jpeg).filter(marker => marker === 0xda)).toHaveLength(scans);
+    expect(structure(jpeg).slice(0, 2)).toStrictEqual([0xc0, 0xc4]);
+    const image = decodeJpeg(jpeg);
+    expect({ scans: image.scans, streamed: image.coefficientBytes === 0 }).toStrictEqual({ scans, streamed: false });
+    const actual = decoded(jpeg);
+    expect(actual).toStrictEqual(decoded(single));
+    const reference = await djpegRaster(jpeg);
+    expect(maximumDifference(actual, reference.samples)).toBeLessThanOrEqual(2);
+  });
+
+  it('decodes an Adobe YCCK image coded one component per scan to the samples of the same blocks in one scan', async () => {
+    const single = await cmykJpeg('2x2,1x1,1x1,2x2');
+    const jpeg = await rescanned(single, '3;\n0;\n1 2;\n');
+    expect(decodeJpeg(jpeg).scans).toBe(3);
+    expect(decoded(jpeg)).toStrictEqual(decoded(single));
+    expect(maximumDifference(decoded(jpeg), await magickStoredCmyk(jpeg))).toBeLessThanOrEqual(2);
   });
 });
 
