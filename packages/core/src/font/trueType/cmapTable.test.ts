@@ -313,6 +313,14 @@ describe('embedded TrueType cmap tables', () => {
         ]),
       ),
     ).toThrow(ResourceLimitError);
+    expect(() =>
+      readTrueTypeCmap(
+        programWith([
+          [3, 1, base],
+          [0, 5, variations],
+        ]),
+      ),
+    ).toThrow(expect.objectContaining({ reason: 'cmap-variation-entries' }));
   });
 
   it('reports a program without a cmap table or without a Unicode subtable', () => {
@@ -467,11 +475,15 @@ describe('embedded TrueType cmap tables, damaged or at their limits', () => {
   it('accepts 16,384 format 14 selector records and throws ResourceLimitError for one more', () => {
     expect(readTrueTypeCmap(withVariations(emptySelectors(16_384))).kind).toBe('cmap');
     expect(() => readTrueTypeCmap(withVariations(emptySelectors(16_385)))).toThrow(ResourceLimitError);
+    expect(() => readTrueTypeCmap(withVariations(emptySelectors(16_385)))).toThrow(expect.objectContaining({ reason: 'cmap-variation-entries' }));
   });
 
   it('accepts 16,384 format 14 entries counting its record and throws ResourceLimitError for one more', () => {
     expect(readTrueTypeCmap(withVariations(format14(0xfe_0f, [], variationMappings(16_383)))).kind).toBe('cmap');
     expect(() => readTrueTypeCmap(withVariations(format14(0xfe_0f, [], variationMappings(16_384))))).toThrow(ResourceLimitError);
+    expect(() => readTrueTypeCmap(withVariations(format14(0xfe_0f, [], variationMappings(16_384))))).toThrow(
+      expect.objectContaining({ reason: 'cmap-variation-entries' }),
+    );
   });
 
   it('reports a default UVS table that runs past the subtable as unreadable', () => {

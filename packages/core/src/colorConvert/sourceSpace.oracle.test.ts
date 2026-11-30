@@ -197,6 +197,7 @@ describe('source colour space resolution', () => {
   it('resolves 32 levels of named colour-space resources and refuses a 33rd', () => {
     expect(resolveText('/C0', { resources: chain(32) })).toStrictEqual({ kind: 'deviceGray' });
     expect(() => resolveText('/C0', { resources: chain(33) })).toThrow(ResourceLimitError);
+    expect(() => resolveText('/C0', { resources: chain(33) })).toThrow(expect.objectContaining({ reason: 'color-space-depth' }));
   });
 
   it.each([

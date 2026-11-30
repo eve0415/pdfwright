@@ -639,7 +639,7 @@ const rows = function* (scan: Scan, maxRowBytes: number): Generator<Uint8Array> 
   const mcuRows = Math.ceil(frame.height / (8 * frame.maxVertical));
   const storage = mcuColumns * 64 * frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0);
   if (storage + frame.width * frame.components.length > maxRowBytes) {
-    throw new ResourceLimitError('JPEG MCU row exceeds maxRowBytes');
+    throw new ResourceLimitError('max-row-bytes', 'JPEG MCU row exceeds maxRowBytes');
   }
   const reader = new EntropyReader(scan.data, scan.start, scan.end);
   const predictors = new Map<number, number>();
@@ -722,10 +722,10 @@ const finishScan = (input: {
   const rowBytes =
     mcuColumns * 64 * frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0) + frame.width * frame.components.length;
   if (rowBytes > maxRowBytes) {
-    throw new ResourceLimitError('JPEG MCU row exceeds maxRowBytes');
+    throw new ResourceLimitError('max-row-bytes', 'JPEG MCU row exceeds maxRowBytes');
   }
   if (frame.width * frame.height * frame.components.length > maxDecodedBytes) {
-    throw new ResourceLimitError('JPEG decoded samples exceed maxDecodedBytes');
+    throw new ResourceLimitError('max-decoded-bytes', 'JPEG decoded samples exceed maxDecodedBytes');
   }
   // ISO 32000-1:2008, 7.4.8, Table 13: an Adobe marker overrides DecodeParms ColorTransform, whose absent three-component default is 1.
   const scan: Scan = {

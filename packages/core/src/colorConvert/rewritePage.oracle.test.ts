@@ -717,12 +717,14 @@ describe('page colour conversion', () => {
     // Each row holds 30 input and 40 output bytes, so 14 rows use 980 bytes.
     expect(rewrite(tenWide(14), {}, undefined, 980).inlineImages).toBe(1);
     expect(() => rewrite(tenWide(14), {}, undefined, 979)).toThrow(ResourceLimitError);
+    expect(() => rewrite(tenWide(14), {}, undefined, 979)).toThrow(expect.objectContaining({ reason: 'inline-image-working-bytes' }));
   });
 
   it('caps the in-memory ceiling at 4 MiB under a larger maxDecodedBytes', () => {
     // 1024 pixels a row take 7168 bytes: 585 rows fit in 4 MiB and 586 rows do not.
     expect(rewrite(kibiWide(585)).newInlineImages).toHaveLength(1);
     expect(() => rewrite(kibiWide(586))).toThrow(ResourceLimitError);
+    expect(() => rewrite(kibiWide(586))).toThrow(expect.objectContaining({ reason: 'inline-image-working-bytes' }));
   });
 
   it('refuses to transcode an inline JPEG that is not a single 8-bit DCT image of its stated size', async () => {

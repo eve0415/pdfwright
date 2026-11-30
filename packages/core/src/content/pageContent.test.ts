@@ -78,5 +78,6 @@ describe('page content', () => {
     // '0 g' and '1 g' decode to 3 bytes each.
     expect(contentOf('/Contents[111 0 R 112 0 R]', STREAMS, 6).indexes).toStrictEqual([0, 1]);
     expect(() => contentOf('/Contents[111 0 R 112 0 R]', STREAMS, 5)).toThrow(ResourceLimitError);
+    expect(() => contentOf('/Contents[111 0 R 112 0 R]', STREAMS, 5)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 });

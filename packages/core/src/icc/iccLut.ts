@@ -52,7 +52,7 @@ const dimensions = (view: DataView, offset: number, width: 1 | 2) => {
   let clutEntries = outputChannels;
   for (let channel = 0; channel < inputChannels; channel++) {
     if (clutEntries > Math.floor(16_777_216 / grid)) {
-      throw new ResourceLimitError('ICC CLUT exceeds 16777216 entries');
+      throw new ResourceLimitError('icc-clut-entries', 'ICC CLUT exceeds 16777216 entries');
     }
     clutEntries *= grid;
   }

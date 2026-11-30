@@ -15,7 +15,7 @@ export class ChunkedInflateOutput {
 
   push(byte: number): void {
     if (this.total >= this.limit) {
-      throw new ResourceLimitError(`inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
+      throw new ResourceLimitError('max-output-bytes', `inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
     }
     this.window[this.total & 32_767] = byte;
     this.total++;

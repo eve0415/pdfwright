@@ -284,6 +284,9 @@ describe('text matching', () => {
     // Two thousand glyphs of 山 against two thousand Ａ share no character, so the alignment takes more than 2,000,000 steps. The glyphs run past the page, so every one is selected, and they are kept, since equal glyphs in a row would collapse as copies.
     const proof = page({ texts: ['山'], content: `BT /T 1 Tf 0 700 Td ${show(...Array.from({ length: 2000 }, () => 1))} ET` });
     expect(() => matchText(proof, 'Ａ'.repeat(2000), { select: () => true, duplicates: 'keep' })).toThrow(ResourceLimitError);
+    expect(() => matchText(proof, 'Ａ'.repeat(2000), { select: () => true, duplicates: 'keep' })).toThrow(
+      expect.objectContaining({ reason: 'alignment-work' }),
+    );
   });
 
   it('leaves out glyphs outside the CropBox', () => {

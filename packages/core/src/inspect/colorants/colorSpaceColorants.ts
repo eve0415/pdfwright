@@ -229,7 +229,7 @@ class Reader {
     const view: ColorantsView = { entries: new Map(), unlisted: new Set() };
     for (const [key, value] of colorants.entries()) {
       if (++this.budget.entries > MAX_COLORANTS_ENTRIES) {
-        throw new ResourceLimitError(`the page's colour spaces read more than ${String(MAX_COLORANTS_ENTRIES)} Colorants entries`);
+        throw new ResourceLimitError('colorants-entries', `the page's colour spaces read more than ${String(MAX_COLORANTS_ENTRIES)} Colorants entries`);
       }
       const text = latin1(key);
       view.entries.set(text, { key, value, resolved: undefined, alternate: undefined });

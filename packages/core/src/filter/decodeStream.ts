@@ -82,7 +82,17 @@ const FLATE_WARNINGS = {
 } as const;
 
 const inflate = (data: Uint8Array, context: DecodeContext): Uint8Array => {
-  const inflated = inflateZlib(data, { maxOutputBytes: context.maxDecodedBytes });
+  const inflated = ((): ReturnType<typeof inflateZlib> => {
+    try {
+      return inflateZlib(data, { maxOutputBytes: context.maxDecodedBytes });
+    } catch (error: unknown) {
+      // The inflater's output limit is maxDecodedBytes here, so its refusal names that limit.
+      if (error instanceof ResourceLimitError) {
+        throw new ResourceLimitError('max-decoded-bytes', `FlateDecode output exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
+      }
+      throw error;
+    }
+  })();
   for (const warning of inflated.warnings) {
     context.warn({ code: FLATE_WARNINGS[warning.code], detail: `FlateDecode data: ${warning.code} at byte ${String(warning.offset)}` });
   }
@@ -162,7 +172,7 @@ export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Ar
     data = applyFilter({ name, parameters: parameter?.kind === 'dictionary' ? parameter.entries : undefined }, data, context);
   }
   if (data.length > context.maxDecodedBytes) {
-    throw new ResourceLimitError(`decoded stream exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
+    throw new ResourceLimitError('max-decoded-bytes', `decoded stream exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
   }
   return data;
 };

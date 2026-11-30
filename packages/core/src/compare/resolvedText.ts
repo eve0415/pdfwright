@@ -417,7 +417,7 @@ export class ResolvedTexts {
   private step(count: number): void {
     this.cycleSteps.taken += count;
     if (this.cycleSteps.taken > this.maxCycleSteps) {
-      throw new ResourceLimitError(`describing the reference cycles of compared values takes more than ${String(this.maxCycleSteps)} steps`);
+      throw new ResourceLimitError('max-cycle-steps', `describing the reference cycles of compared values takes more than ${String(this.maxCycleSteps)} steps`);
     }
   }
 
@@ -865,7 +865,7 @@ export class ResolvedTexts {
         return;
       }
       if (frames.length >= MAX_DEPTH) {
-        throw new ResourceLimitError(`a compared value leads through more than ${String(MAX_DEPTH)} references`);
+        throw new ResourceLimitError('reference-depth', `a compared value leads through more than ${String(MAX_DEPTH)} references`);
       }
       const entered = walk.entered++;
       open.set(key, entered);

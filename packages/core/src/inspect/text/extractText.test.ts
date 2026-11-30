@@ -407,6 +407,7 @@ describe('text extraction', () => {
       'predefined-cmap-unavailable',
     ]);
     expect(() => extract(page, [font], { maxGlyphs: 1 })).toThrow(ResourceLimitError);
+    expect(() => extract(page, [font], { maxGlyphs: 1 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
   it('reports a page that fills rectangles and shows no glyphs', () => {
@@ -508,6 +509,7 @@ describe('text extraction', () => {
     const page = { content: '/Fm Do /Fm Do /Fm Do', resources: '/XObject<</Fm 120 0 R>>' };
     expect(extract(page, [form], { maxGlyphs: 6 }).glyphs).toHaveLength(6);
     expect(() => extract(page, [form], { maxGlyphs: 5 })).toThrow(ResourceLimitError);
+    expect(() => extract(page, [form], { maxGlyphs: 5 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
   describe('glyph text', () => {
@@ -638,7 +640,7 @@ describe('text extraction', () => {
       expect(extractText(loadDocument(bytes, { maxObjectStreamMembers: 2 }), 0).actualText).toStrictEqual([{ text: '山', language: undefined, glyphs: [0] }]);
       const past = () => extractText(loadDocument(bytes, { maxObjectStreamMembers: 1 }), 0);
       expect(past).toThrow(ResourceLimitError);
-      expect(past).toThrow(/maxObjectStreamMembers/u);
+      expect(past).toThrow(expect.objectContaining({ reason: 'max-object-stream-members' }));
     });
 
     // ISO 32000-1:2008, 7.9.2.2: an escape holds a 2-byte ISO 639 code, which is letters, so other code units are text; an odd final byte is not a code unit.

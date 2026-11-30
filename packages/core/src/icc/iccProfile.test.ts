@@ -49,8 +49,10 @@ describe('icc profile basic tags', () => {
   it('limits profile bytes before parsing and accepts an explicit larger limit', () => {
     const bytes = sharedLutProfile();
     expect(() => parseIccProfile(bytes, { maxIccProfileBytes: bytes.length - 1 })).toThrow(ResourceLimitError);
+    expect(() => parseIccProfile(bytes, { maxIccProfileBytes: bytes.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-icc-profile-bytes' }));
     expect(parseIccProfile(bytes, { maxIccProfileBytes: bytes.length }).header.size).toBe(bytes.length);
     expect(() => parseIccProfile(new Uint8Array(24 * 1024 * 1024 + 1))).toThrow(ResourceLimitError);
+    expect(() => parseIccProfile(new Uint8Array(24 * 1024 * 1024 + 1))).toThrow(expect.objectContaining({ reason: 'max-icc-profile-bytes' }));
   });
 
   it('exposes gray TRC and media white point from a complete profile', () => {

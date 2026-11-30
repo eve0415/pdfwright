@@ -314,6 +314,7 @@ describe('icc multi-process lut tags', () => {
     expect(failure(exact)).toStrictEqual({ reason: 'bad-tag-data', offset: START + clutAt + 16 });
     const over = multiLutTag('mAB ', [6, 2], { b: identities(2), a: identities(6), clut: { grid, precision: 1, values: [] } }, ['b', 'a', 'clut']);
     expect(() => read(over)).toThrow(ResourceLimitError);
+    expect(() => read(over)).toThrow(expect.objectContaining({ reason: 'icc-clut-entries' }));
   });
 
   it('stops each curve element at the next element', () => {

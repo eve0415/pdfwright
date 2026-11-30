@@ -371,7 +371,7 @@ const imageGeometry = (scan: ImageScan, image: PdfStream, space: SourceSpace): I
   const alphaRowBytes = matte === undefined ? 0 : matte.geometry.inputRow * 3 + width * Float64Array.BYTES_PER_ELEMENT;
   const workingBytes = inputRow * 3 + outputRowBytes + maskRowBytes + alphaRowBytes;
   if (!Number.isSafeInteger(inputRow * height) || !Number.isSafeInteger(workingBytes) || workingBytes > scan.internals.maxDecodedBytes) {
-    throw new ResourceLimitError(`RGB image rows exceed maxDecodedBytes (${String(scan.internals.maxDecodedBytes)} bytes)`);
+    throw new ResourceLimitError('max-decoded-bytes', `RGB image rows exceed maxDecodedBytes (${String(scan.internals.maxDecodedBytes)} bytes)`);
   }
   return { width, height, bits, channels, inputRow, outputBits, ranges, matte };
 };
@@ -685,7 +685,7 @@ const planCompressedRgb = (
     return;
   }
   if (input.space.kind === 'rgb' && input.space.source.kind === 'icc' && input.space.source.profile.bytes.length > MAX_IMAGE_WORKING_BYTES) {
-    throw new ResourceLimitError(`RGB image profile exceeds the in-memory ceiling (${String(MAX_IMAGE_WORKING_BYTES)} bytes)`);
+    throw new ResourceLimitError('image-working-bytes', `RGB image profile exceeds the in-memory ceiling (${String(MAX_IMAGE_WORKING_BYTES)} bytes)`);
   }
   const explicitColorSpace =
     input.color.kind === 'name' && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB' ? explicitDefaultRgb(scan, input.resources) : undefined;

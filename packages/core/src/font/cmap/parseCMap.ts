@@ -147,7 +147,7 @@ class CMapReader {
   private count(): void {
     this.entries++;
     if (this.entries > MAX_CMAP_ENTRIES) {
-      throw new ResourceLimitError(`a CMap defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
+      throw new ResourceLimitError('cmap-entries', `a CMap defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
     }
   }
 
@@ -274,7 +274,7 @@ class CMapReader {
     const count = range.high - range.low + 1;
     this.entries += items.length;
     if (this.entries > MAX_CMAP_ENTRIES) {
-      throw new ResourceLimitError(`a CMap defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
+      throw new ResourceLimitError('cmap-entries', `a CMap defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
     }
     const strings: Array<string | undefined> = [];
     for (let index = 0; index < Math.min(items.length, count); index++) {

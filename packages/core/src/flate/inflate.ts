@@ -59,7 +59,7 @@ class InflateOutput {
 
   private reserve(additional: number): void {
     if (this.bytes.length + additional > this.limit) {
-      throw new ResourceLimitError(`inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
+      throw new ResourceLimitError('max-output-bytes', `inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
     }
   }
 

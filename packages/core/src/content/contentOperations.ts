@@ -138,7 +138,7 @@ class OperationReader {
 
   private append(operand: ContentOperand, stream: number, offset: number): void {
     if (this.operands.length >= MAX_CONTENT_OPERANDS) {
-      throw new ResourceLimitError(`content has more than ${String(MAX_CONTENT_OPERANDS)} pending operands`);
+      throw new ResourceLimitError('content-operands', `content has more than ${String(MAX_CONTENT_OPERANDS)} pending operands`);
     }
     this.firstOperand ??= { stream, offset };
     this.operands.push(operand);
@@ -197,7 +197,7 @@ class OperationReader {
       }
       if (!isOperator(token)) {
         if (this.operands.length >= MAX_CONTENT_OPERANDS) {
-          throw new ResourceLimitError(`content has more than ${String(MAX_CONTENT_OPERANDS)} pending operands`);
+          throw new ResourceLimitError('content-operands', `content has more than ${String(MAX_CONTENT_OPERANDS)} pending operands`);
         }
         if (unfinished !== undefined && (token.kind === 'arrayOpen' || token.kind === 'dictionaryOpen')) {
           unfinished.seek(token.start);

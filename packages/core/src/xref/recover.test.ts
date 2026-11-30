@@ -197,6 +197,7 @@ describe('cross-reference reconstruction', () => {
   it('propagates decoded object-stream size limits', () => {
     const text = `3 0 obj\n${streamBody('/Type/ObjStm/N 1/First 4', '9 0 null')}\nendobj\n`;
     expect(() => reconstruct(text, 100, 4)).toThrow(ResourceLimitError);
+    expect(() => reconstruct(text, 100, 4)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('ranks object-stream members at their stream position against top-level copies', () => {
@@ -232,6 +233,7 @@ describe('cross-reference reconstruction', () => {
     ]);
     expect(cycleWarnings(pdf.text)).toStrictEqual([4, 5]);
     expect(() => reconstruct(pdf.text, 0)).toThrow(ResourceLimitError);
+    expect(() => reconstruct(pdf.text, 0)).toThrow(expect.objectContaining({ reason: 'max-object-stream-members' }));
   });
 
   // ISO 32000-1:2008, 7.5.7, Table 16, Extends: the links "form a directed acyclic graph". Only a stream on a cycle is reported, not one whose links lead into it.
@@ -310,7 +312,7 @@ describe('cross-reference reconstruction', () => {
   it('skips an object-stream member numbered above 2^31 - 1 without parsing it', () => {
     const deep = '['.repeat(257);
     expect(() => reconstruct(objectStream(2_147_483_647, deep))).toThrow(ResourceLimitError);
-    expect(() => reconstruct(objectStream(2_147_483_647, deep))).toThrow(/maxNesting/);
+    expect(() => reconstruct(objectStream(2_147_483_647, deep))).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
     expect(
       [2_147_483_648, 4_294_967_297].map(number =>
         located(reconstruct(objectStream(number, deep)).reconstruction).map(([objectNumber, type]) => [objectNumber, type]),
@@ -378,6 +380,7 @@ describe('cross-reference reconstruction', () => {
       });
     expect(located(nested(3))).toStrictEqual([[1, 'file', 9]]);
     expect(() => nested(2)).toThrow(ResourceLimitError);
+    expect(() => nested(2)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 });
 

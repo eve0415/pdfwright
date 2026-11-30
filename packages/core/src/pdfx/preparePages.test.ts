@@ -410,7 +410,7 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(nested(kind, 256))).toStrictEqual([0]);
     const prepare = () => preparePdfX4Pages(nested(kind, 257));
     expect(prepare).toThrow(ResourceLimitError);
-    expect(prepare).toThrow(/maxNesting \(256\)/u);
+    expect(prepare).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 
   it('leaves a page that already has a Group as it is', () => {
@@ -536,7 +536,7 @@ describe('pdfx page preparation', () => {
       expect(addedGroups(document(4000))).toStrictEqual([0]);
       const prepare = () => preparePdfX4Pages(document(4001));
       expect(prepare).toThrow(ResourceLimitError);
-      expect(prepare).toThrow(/maxNesting \(4000\)/u);
+      expect(prepare).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
     },
   );
 
@@ -544,7 +544,7 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(chained(256))).toStrictEqual([0]);
     const prepare = () => preparePdfX4Pages(chained(257));
     expect(prepare).toThrow(ResourceLimitError);
-    expect(prepare).toThrow(/maxNesting \(256\)/u);
+    expect(prepare).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 
   it('adds a page group for transparency in an annotation appearance', () => {
@@ -684,7 +684,7 @@ describe('pdfx page preparation', () => {
       expect(addedGroups(sharedGlyphs(fonts, glyphs, names, steps, charProcs))).toStrictEqual([0]);
       const prepare = () => preparePdfX4Pages(sharedGlyphs(fonts, glyphs, names, steps - 1, charProcs));
       expect(prepare).toThrow(ResourceLimitError);
-      expect(prepare).toThrow(new RegExp(`glyph procedures .*maxDecodedBytes \\(${String(steps - 1)}\\)`, 'u'));
+      expect(prepare).toThrow(expect.objectContaining({ reason: 'type3-glyph-read-steps' }));
     },
   );
 
@@ -699,7 +699,7 @@ describe('pdfx page preparation', () => {
       expect(addedGroups(sharedGlyphs(2, glyphs, 30, steps, charProcs, 0))).toStrictEqual([0]);
       const prepare = () => preparePdfX4Pages(sharedGlyphs(2, glyphs, 30, steps - 1, charProcs, 0));
       expect(prepare).toThrow(ResourceLimitError);
-      expect(prepare).toThrow(new RegExp(`glyph procedures .*maxDecodedBytes \\(${String(steps - 1)}\\)`, 'u'));
+      expect(prepare).toThrow(expect.objectContaining({ reason: 'type3-glyph-read-steps' }));
     },
   );
 
@@ -766,7 +766,7 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(chain(steps))).toStrictEqual([0]);
     const prepare = () => preparePdfX4Pages(chain(steps - 1));
     expect(prepare).toThrow(ResourceLimitError);
-    expect(prepare).toThrow(new RegExp(`glyph procedures .*maxDecodedBytes \\(${String(steps - 1)}\\)`, 'u'));
+    expect(prepare).toThrow(expect.objectContaining({ reason: 'type3-glyph-read-steps' }));
   });
 
   it.each<[string, string, ReadonlyArray<TestObject>, LoadOptions]>([
@@ -912,7 +912,7 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(fontChain(256))).toStrictEqual([0]);
     const prepare = () => preparePdfX4Pages(fontChain(257));
     expect(prepare).toThrow(ResourceLimitError);
-    expect(prepare).toThrow(/maxNesting \(256\)/u);
+    expect(prepare).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 
   it.each<[string, string, string, ReadonlyArray<TestObject>, string]>([

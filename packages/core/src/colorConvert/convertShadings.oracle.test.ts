@@ -481,7 +481,7 @@ const outcome = (document: LoadedDocument, intent: 'document' | 'saturation' = '
       return `ValidationError ${error.reason ?? ''}`;
     }
     if (error instanceof ResourceLimitError) {
-      return 'ResourceLimitError';
+      return `ResourceLimitError ${error.reason}`;
     }
     throw error;
   }
@@ -729,7 +729,7 @@ describe('function shading conversion', () => {
 
   it.each([
     { name: 'paints a form twice in sequence', content: '/Fm Do /Fm Do', form: '0 0 10 10 re f', result: 'converted 1' },
-    { name: 'draws a form that draws itself', content: '/Fm Do', form: '/Fm Do', result: 'ResourceLimitError' },
+    { name: 'draws a form that draws itself', content: '/Fm Do', form: '/Fm Do', result: 'ResourceLimitError recursive-form' },
   ])('scans shading intents through forms: $name', ({ content, form, result }) => {
     const document = loadDocument(
       shadingPdf('<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function 6 0 R>>', {

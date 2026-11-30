@@ -102,7 +102,7 @@ export class CMap {
       parsed.unicode.reduce((count, mapping) => count + ('strings' in mapping ? mapping.strings.length : 1), 0) +
       (parent?.entryCount ?? 0);
     if (this.entryCount > MAX_CMAP_ENTRIES) {
-      throw new ResourceLimitError(`a usecmap chain defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
+      throw new ResourceLimitError('cmap-chain-entries', `a usecmap chain defines more than ${String(MAX_CMAP_ENTRIES)} entries`);
     }
     this.unavailableParent = unavailable ?? parent?.unavailableParent;
     this.parent = parent;
@@ -114,7 +114,7 @@ export class CMap {
 
   private match(range: CodespaceRange, bytes: Uint8Array, offset: number, budget: CodespaceBudget): number {
     if (++budget.checks > MAX_CODESPACE_CHECKS) {
-      throw new ResourceLimitError(`the page's shown strings take more than ${String(MAX_CODESPACE_CHECKS)} codespace checks to split`);
+      throw new ResourceLimitError('codespace-checks', `the page's shown strings take more than ${String(MAX_CODESPACE_CHECKS)} codespace checks to split`);
     }
     return matchesPrefix(range, bytes, offset);
   }

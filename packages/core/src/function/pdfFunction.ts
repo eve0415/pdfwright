@@ -97,7 +97,7 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
       throw new ParseError('sampled function Size must be a positive integer', 0);
     }
     if (count * size > 16_777_216) {
-      throw new ResourceLimitError('sampled function table is too large');
+      throw new ResourceLimitError('sampled-function-entries', 'sampled function table is too large');
     }
     count *= size;
   }
@@ -306,20 +306,20 @@ export const createPdfFunctionReader = (resolve: FunctionResolver = value => val
   let count = 0;
   const reuse = (built: Built, depth: number): Built => {
     if (depth + built.height > MAX_NESTING) {
-      throw new ResourceLimitError(`PDF function nesting exceeds ${String(MAX_NESTING)}`);
+      throw new ResourceLimitError('function-nesting', `PDF function nesting exceeds ${String(MAX_NESTING)}`);
     }
     return built;
   };
   const read = (value: PdfObject, depth: number): Built => {
     if (depth > MAX_NESTING) {
-      throw new ResourceLimitError(`PDF function nesting exceeds ${String(MAX_NESTING)}`);
+      throw new ResourceLimitError('function-nesting', `PDF function nesting exceeds ${String(MAX_NESTING)}`);
     }
     if (value.kind === 'reference') {
       // ISO 32000-1:2008, 7.3.10: an indirect object is one object however many references name it, so its function is built once.
       const id = referenceKey(value);
       const known = byReference.get(id);
       if (known === BUILDING) {
-        throw new ResourceLimitError('PDF function refers to itself');
+        throw new ResourceLimitError('function-cycle', 'PDF function refers to itself');
       }
       if (known !== undefined) {
         return reuse(known, depth);
@@ -344,7 +344,7 @@ export const createPdfFunctionReader = (resolve: FunctionResolver = value => val
     }
     count += 1;
     if (count > MAX_FUNCTIONS) {
-      throw new ResourceLimitError(`PDF function graph needs more than ${String(MAX_FUNCTIONS)} function objects`);
+      throw new ResourceLimitError('function-objects', `PDF function graph needs more than ${String(MAX_FUNCTIONS)} function objects`);
     }
     let height = 0;
     const fn = buildFunction(value, resolve, item => {

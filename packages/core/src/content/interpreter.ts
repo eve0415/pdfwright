@@ -572,13 +572,13 @@ class Interpreter {
     // Bytes that produce no operations, such as comments, are invisible to maxOperations, so the bytes lexed are bounded apart.
     this.contentBytes += streams.reduce((sum, stream) => sum + stream.length, 0);
     if (this.contentBytes > this.maxContentBytes) {
-      throw new ResourceLimitError(`the page interprets more than maxContentBytes (${String(this.maxContentBytes)} bytes) of content`);
+      throw new ResourceLimitError('max-content-bytes', `the page interprets more than maxContentBytes (${String(this.maxContentBytes)} bytes) of content`);
     }
     try {
       const operations = readContent(streams, this.document.maxNesting);
       for (let step = operations.next(); step.done !== true; step = operations.next()) {
         if (++this.operations > this.maxOperations) {
-          throw new ResourceLimitError(`the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
+          throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }
         this.execute(step.value, scope);
       }
@@ -803,7 +803,8 @@ class Interpreter {
     }
     const limit = Math.min(this.document.maxNesting, MAX_CONTENT_DEPTH);
     if (this.depth >= limit) {
-      throw new ResourceLimitError(`content streams nest deeper than ${String(limit)}`);
+      const depthReason = this.document.maxNesting <= MAX_CONTENT_DEPTH ? 'max-nesting' : 'content-stream-depth';
+      throw new ResourceLimitError(depthReason, `content streams nest deeper than ${String(limit)}`);
     }
     const saved = {
       state: this.state,
@@ -888,7 +889,7 @@ class Interpreter {
   private graphics(operator: string, values: ReadonlyArray<PdfDirectObject>): boolean {
     if (operator === 'q') {
       if (this.stack.length >= MAX_STATE_DEPTH) {
-        throw new ResourceLimitError(`graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
+        throw new ResourceLimitError('graphics-state-depth', `graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
       }
       this.stack.push(this.state);
     }
@@ -1303,7 +1304,7 @@ class Interpreter {
   private marked(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
     if (operator === 'BMC' || operator === 'BDC') {
       if (this.markedContent.length >= MAX_STATE_DEPTH) {
-        throw new ResourceLimitError(`marked content nests deeper than ${String(MAX_STATE_DEPTH)}`);
+        throw new ResourceLimitError('marked-content-depth', `marked content nests deeper than ${String(MAX_STATE_DEPTH)}`);
       }
       const [tag, list] = values;
       const properties = list?.kind === 'name' ? dictionaryOf(this.deref(this.resource(step, PROPERTIES, list.bytes))) : dictionaryOf(list);

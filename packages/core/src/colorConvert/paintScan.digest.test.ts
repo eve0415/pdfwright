@@ -9,7 +9,7 @@ import { md5 } from '../hash/md5.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
-import { scanPaint, WorkBudget } from './paintScan.ts';
+import { carrierScanBudget, scanPaint } from './paintScan.ts';
 
 vi.mock(import('../hash/md5.ts'), { spy: true });
 
@@ -73,7 +73,7 @@ const formHashes = (pages: number): number => {
 const formScan = (pages: number, form: FormShape = {}) => {
   const document = sharedFormPdf(pages, form);
   vi.mocked(md5).mockClear();
-  const budget = new WorkBudget(Number.MAX_SAFE_INTEGER);
+  const budget = carrierScanBudget(Number.MAX_SAFE_INTEGER);
   scanPaint(document, PASS, budget);
   return { steps: budget.used, digests: vi.mocked(md5).mock.calls.filter(([bytes]) => bytes.length === (form.length ?? FORM_LENGTH)).length };
 };

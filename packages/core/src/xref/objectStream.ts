@@ -102,6 +102,7 @@ export const decodeObjectStream = (objectNumber: number, stream: PdfObject, cont
   // House limit, not a PDF rule: a member count above maxObjectStreamMembers is refused rather than read.
   if (count > context.maxObjectStreamMembers) {
     throw new ResourceLimitError(
+      'max-object-stream-members',
       `object stream ${String(objectNumber)} declares ${String(count)} members, more than maxObjectStreamMembers (${String(context.maxObjectStreamMembers)})`,
     );
   }

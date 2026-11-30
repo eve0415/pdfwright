@@ -146,7 +146,7 @@ const readTags = (bytes: Uint8Array, view: DataView, warnings: Array<IccWarning>
   // ICC.1:2022, 7.3.1 Table 24 gives 12-byte records; 7.3.1 permits complete sharing but forbids partial overlap and duplicate signatures.
   const count = view.getUint32(128);
   if (count > 8192) {
-    throw new ResourceLimitError('ICC tag count exceeds 8192');
+    throw new ResourceLimitError('icc-tags', 'ICC tag count exceeds 8192');
   }
   if (count > Math.floor((bytes.length - 132) / 12)) {
     throw new InvalidProfileError('ICC tag table exceeds profile size', 'tag-table-out-of-bounds', { offset: 128 });

@@ -1,5 +1,6 @@
 import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
@@ -19,7 +20,7 @@ import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.t
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
-import { scanShadingIntents, useKey, WorkBudget } from './paintScan.ts';
+import { carrierScanBudget, scanShadingIntents, useKey } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
@@ -498,7 +499,7 @@ export const convertShadings = (
   }
   const usage: ShadingIntents =
     options.intent === undefined || options.intent === 'document'
-      ? scanShadingIntents(document, options, budget ?? new WorkBudget(internals.maxCarrierScanSteps), inherited)
+      ? scanShadingIntents(document, options, budget ?? carrierScanBudget(internals.maxCarrierScanSteps), inherited)
       : { indirect: new Map(), direct: new Map(), patterns: new Map() };
   const plans = new Map<number, ShadingPlan>();
   const patternPlans = new Map<number, PatternShadingPlan>();

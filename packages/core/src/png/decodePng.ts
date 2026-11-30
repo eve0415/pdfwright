@@ -196,6 +196,10 @@ const inflateChecked = (input: { readonly stream: Uint8Array; readonly limit: nu
       if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
         return fail(offset, `${what} is invalid: ${error.message}`, error.message.includes('truncated') ? 'image-truncated' : 'image-invalid');
       }
+      // Every limit passed here is maxDecodedBytes or a size already checked against it, so a refusal names maxDecodedBytes.
+      if (error instanceof ResourceLimitError) {
+        throw new ResourceLimitError('max-decoded-bytes', `${what} inflates past maxDecodedBytes (${String(limit)} bytes)`);
+      }
       throw error;
     }
   })();
@@ -518,7 +522,7 @@ const decodeSamples = (input: { readonly header: Header; readonly datastream: Da
   const sampleCount = header.width * header.height * header.info.channels;
   const sampleBytes = sampleCount * (header.bitDepth === 16 ? 2 : 1);
   if (!Number.isSafeInteger(filteredLength) || !Number.isSafeInteger(sampleBytes) || Math.max(filteredLength, sampleBytes) > maxBytes) {
-    throw new ResourceLimitError(`PNG image data exceeds maxDecodedBytes (${String(maxBytes)} bytes)`);
+    throw new ResourceLimitError('max-decoded-bytes', `PNG image data exceeds maxDecodedBytes (${String(maxBytes)} bytes)`);
   }
   // PNG Third Edition, 10.2: the contents of all the IDAT chunks, concatenated, make up one zlib datastream.
   const filtered = inflateImageData(concatenate(datastream.parts), filteredLength, datastream.firstIdat);

@@ -582,6 +582,7 @@ const entryResolutions = (selections: number, shape: 'entries' | 'component' | '
     if (!(error instanceof ResourceLimitError)) {
       throw error;
     }
+    expect(error).toMatchObject({ reason: 'colorants-entries' });
     return { limited: true, resolutions: resolutions() };
   }
 };

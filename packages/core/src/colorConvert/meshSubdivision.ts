@@ -82,7 +82,7 @@ const readVertex = (reader: MeshBitReader, options: MeshSubdivisionOptions): Ver
 
 const pushTriangle = (triangles: Array<Triangle>, triangle: Triangle, maxTriangles: number): void => {
   if (triangles.length >= maxTriangles) {
-    throw new ResourceLimitError('mesh subdivision exceeds maxMeshOutputBytes');
+    throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
   }
   triangles.push(triangle);
 };
@@ -97,7 +97,7 @@ const latticeTriangles = (reader: MeshBitReader, options: MeshSubdivisionOptions
   while (reader.remainingBits > 0) {
     vertices.push(readVertex(reader, options).vertex);
     if (vertices.length > maxTriangles + 2) {
-      throw new ResourceLimitError('mesh subdivision exceeds maxMeshOutputBytes');
+      throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
     }
   }
   if (vertices.length < perRow * 2 || vertices.length % perRow !== 0) {
@@ -327,7 +327,7 @@ const patches = (reader: MeshBitReader, options: MeshSubdivisionOptions, maxTria
     previous = { points, colors };
     const patch = patchTriangles(previous, options.type === 6 ? 6 : 7, options.transform);
     if (triangles.length + patch.length > maxTriangles) {
-      throw new ResourceLimitError('mesh subdivision exceeds maxMeshOutputBytes');
+      throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
     }
     triangles.push(...patch);
   }
@@ -401,7 +401,7 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
   const emit = (triangle: Triangle): void => {
     outputBytes += recordBytes * 3;
     if (outputBytes > options.maxBytes) {
-      throw new ResourceLimitError('mesh subdivision exceeds maxMeshOutputBytes');
+      throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
     }
     for (const vertex of triangle) {
       writer.write(8, 0);
@@ -436,7 +436,7 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
     );
     if (error > 0.5 && depth < MAX_MESH_SUBDIVISION_DEPTH) {
       if ((pending.length + 4 + triangleCount) * recordBytes * 3 > options.maxBytes) {
-        throw new ResourceLimitError('mesh subdivision exceeds maxMeshOutputBytes');
+        throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
       }
       pending.push(
         { triangle: [a, ab, ca], depth: depth + 1 },

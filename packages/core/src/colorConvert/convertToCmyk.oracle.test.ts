@@ -193,8 +193,14 @@ describe('convert to cmyk', () => {
     expect(() => convertToCmyk(loadDocument(fixture.bytes), { ...options, sourceRgbProfile: padded(source, cap + 1), outputProfile: output })).toThrow(
       ResourceLimitError,
     );
+    expect(() => convertToCmyk(loadDocument(fixture.bytes), { ...options, sourceRgbProfile: padded(source, cap + 1), outputProfile: output })).toThrow(
+      expect.objectContaining({ reason: 'max-icc-profile-bytes' }),
+    );
     expect(() => convertToCmyk(loadDocument(fixture.bytes), { ...options, sourceRgbProfile: source, outputProfile: padded(output, cap + 1) })).toThrow(
       ResourceLimitError,
+    );
+    expect(() => convertToCmyk(loadDocument(fixture.bytes), { ...options, sourceRgbProfile: source, outputProfile: padded(output, cap + 1) })).toThrow(
+      expect.objectContaining({ reason: 'max-icc-profile-bytes' }),
     );
   });
 });

@@ -267,6 +267,7 @@ describe('decoding PNG datastreams', () => {
     // Four rows of four 16-bit RGBA pixels inflate to 4 × (1 + 32) bytes, which is more than the 128 sample bytes.
     expect(decodePng(png, { maxDecodedBytes: 132 }).width).toBe(4);
     expect(() => decodePng(png, { maxDecodedBytes: 131 })).toThrow(ResourceLimitError);
+    expect(() => decodePng(png, { maxDecodedBytes: 131 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     for (const value of [0, -1, 0.5, Number.POSITIVE_INFINITY]) {
       expect(() => decodePng(png, { maxDecodedBytes: value })).toThrow(InvalidArgumentError);
     }
@@ -275,6 +276,7 @@ describe('decoding PNG datastreams', () => {
       before: [pngChunk('iCCP', [...asciiBytes('p'), 0, 0, ...deflateZlib(srgbV4Bytes)])],
     });
     expect(() => decodePng(profile, { maxDecodedBytes: srgbV4Bytes.length - 1 })).toThrow(ResourceLimitError);
+    expect(() => decodePng(profile, { maxDecodedBytes: srgbV4Bytes.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(decodePng(profile, { maxDecodedBytes: srgbV4Bytes.length }).iccProfile?.profile).toStrictEqual(srgbV4Bytes);
   });
 
@@ -282,6 +284,7 @@ describe('decoding PNG datastreams', () => {
     // Sixteen 1-bit samples filter to 3 bytes but unpack to 16.
     const png = encodeTestPng(image(0, 1, { width: 16, height: 1 }));
     expect(() => decodePng(png, { maxDecodedBytes: 15 })).toThrow(ResourceLimitError);
+    expect(() => decodePng(png, { maxDecodedBytes: 15 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(decodePng(png, { maxDecodedBytes: 16 }).samples).toHaveLength(16);
   });
 });
@@ -307,6 +310,7 @@ describe('decoding PNG structure', () => {
 
   it('refuses an image of width 2^31 − 1 by its size, not its header', () => {
     expect(() => decodePng(withHeader(headerData({ width: 2 ** 31 - 1, bitDepth: 1 })))).toThrow(ResourceLimitError);
+    expect(() => decodePng(withHeader(headerData({ width: 2 ** 31 - 1, bitDepth: 1 })))).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it.each([

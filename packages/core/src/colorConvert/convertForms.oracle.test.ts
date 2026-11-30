@@ -420,6 +420,7 @@ describe('form colour conversion', () => {
       { number: 5, body: formBody('/Fm Do', '/Resources<</XObject<</Fm 5 0 R>>>>') },
     ]);
     expect(() => convertForms(document, options)).toThrow(ResourceLimitError);
+    expect(() => convertForms(document, options)).toThrow(expect.objectContaining({ reason: 'recursive-form' }));
   });
 
   it('skips a generated form name the page already uses', () => {
@@ -489,6 +490,9 @@ describe('form colour conversion', () => {
     expect(() => convertForms(onePage('/Contents 4 0 R/Resources<</XObject<</Fm 5 0 R>>>>', '/Fm Do', objects, limit - 1), options)).toThrow(
       ResourceLimitError,
     );
+    expect(() => convertForms(onePage('/Contents 4 0 R/Resources<</XObject<</Fm 5 0 R>>>>', '/Fm Do', objects, limit - 1), options)).toThrow(
+      expect.objectContaining({ reason: 'max-decoded-bytes' }),
+    );
   });
 
   it('accepts renamed page content of exactly maxDecodedBytes and refuses one byte more', () => {
@@ -502,6 +506,7 @@ describe('form colour conversion', () => {
     expect(convertForms(atLimit, options)).toStrictEqual({ forms: 2, clones: 1 });
     expect(pageText(atLimit)).toBe(renamed);
     expect(() => convertForms(onePage(page, content, objects, renamed.length - 1), options)).toThrow(ResourceLimitError);
+    expect(() => convertForms(onePage(page, content, objects, renamed.length - 1), options)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('neutralises overprint a form inherits from the page at Do', () => {

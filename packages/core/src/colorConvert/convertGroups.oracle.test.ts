@@ -596,7 +596,7 @@ const outcome = (document: ReturnType<typeof loadDocument>, blendingSpace: 'cmyk
       return 'UnsupportedFeatureError';
     }
     if (error instanceof ResourceLimitError) {
-      return 'ResourceLimitError';
+      return `ResourceLimitError ${error.reason}`;
     }
     throw error;
   }
@@ -1019,8 +1019,8 @@ describe('transparency group conversion', () => {
 
   it.each([
     { name: 'converts a chain of seven nested forms under a nesting limit of 8', depth: 7, selfReference: false, result: 'converted 1' },
-    { name: 'refuses a chain of eight nested forms under a nesting limit of 8', depth: 8, selfReference: false, result: 'ResourceLimitError' },
-    { name: 'refuses a form that draws itself', depth: 1, selfReference: true, result: 'ResourceLimitError' },
+    { name: 'refuses a chain of eight nested forms under a nesting limit of 8', depth: 8, selfReference: false, result: 'ResourceLimitError max-nesting' },
+    { name: 'refuses a form that draws itself', depth: 1, selfReference: true, result: 'ResourceLimitError recursive-form' },
   ])('$name', ({ depth, selfReference, result }) => {
     const forms = Array.from({ length: depth }, (_, index) => {
       const number = 10 + index;

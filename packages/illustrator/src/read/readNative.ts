@@ -477,7 +477,10 @@ const endsScope = (cursor: Cursor, ending: ItemScope['ending'], line: string): b
 
 const parseItems = (cursor: Cursor, { ending, depth }: ItemScope, state: PaintState): Array<Item> => {
   if (depth > GROUP_NESTING_LIMIT) {
-    throw new ResourceLimitError(`native group nesting exceeds ${String(GROUP_NESTING_LIMIT)} levels at native byte ${String(cursor.at())}`);
+    throw new ResourceLimitError(
+      'native-group-depth',
+      `native group nesting exceeds ${String(GROUP_NESTING_LIMIT)} levels at native byte ${String(cursor.at())}`,
+    );
   }
   const items: Array<Item> = [];
   while (!cursor.done()) {

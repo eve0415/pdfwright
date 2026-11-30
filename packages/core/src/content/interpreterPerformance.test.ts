@@ -46,5 +46,6 @@ describe('content interpretation cost', () => {
     await annotate(`10,000 form executions, ${String(operations)} operations, in ${time.toFixed(0)} ms`);
     expect([operations, time < TIME_LIMIT_MS]).toStrictEqual([40_000, true]);
     expect(() => interpretPage(document, 0, { maxOperations: 39_999 })).toThrow(ResourceLimitError);
+    expect(() => interpretPage(document, 0, { maxOperations: 39_999 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
   });
 });

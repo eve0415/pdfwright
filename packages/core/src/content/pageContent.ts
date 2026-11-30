@@ -45,7 +45,10 @@ export const pageContent = (document: DocumentInternals, page: PageEntry): PageC
       }
       total += data.length;
       if (total > document.maxDecodedBytes) {
-        throw new ResourceLimitError(`the content of a page decodes to more than maxDecodedBytes (${String(document.maxDecodedBytes)} bytes)`);
+        throw new ResourceLimitError(
+          'max-decoded-bytes',
+          `the content of a page decodes to more than maxDecodedBytes (${String(document.maxDecodedBytes)} bytes)`,
+        );
       }
       streams.push(data);
       indexes.push(index);

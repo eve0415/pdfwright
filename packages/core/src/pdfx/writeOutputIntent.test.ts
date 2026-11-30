@@ -659,6 +659,9 @@ describe('gts pdfx output intent', () => {
   it('refuses an existing intent whose profile decodes past the limit by default', () => {
     const { document } = compressedIntent(profile.length - 1);
     expect(() => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' })).toThrow(ResourceLimitError);
+    expect(() => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' })).toThrow(
+      expect.objectContaining({ reason: 'max-decoded-bytes' }),
+    );
   });
 
   it('reuses an identical indirect profile and refuses a conflicting one by default', () => {
@@ -754,7 +757,7 @@ describe('gts pdfx output intent', () => {
     const document = objectStreamSubtype(profile, { maxObjectStreamMembers: 1 });
     const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39', existing: 'replace' });
     expect(write).toThrow(ResourceLimitError);
-    expect(write).toThrow(/maxObjectStreamMembers/u);
+    expect(write).toThrow(expect.objectContaining({ reason: 'max-object-stream-members' }));
   });
 
   it('writes N 4 on a reused profile that lacks it', () => {

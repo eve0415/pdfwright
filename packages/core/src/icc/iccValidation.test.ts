@@ -39,9 +39,6 @@ const reason = (bytes: Uint8Array): string => {
     if (error instanceof UnsupportedFeatureError) {
       return error.reason ?? 'unsupported';
     }
-    if (error instanceof ResourceLimitError) {
-      return 'resource-limit';
-    }
     return 'other';
   }
 };
@@ -126,7 +123,9 @@ describe('malformed icc profiles', () => {
     const hugeView = new DataView(huge.buffer);
     hugeView.setUint16(192, 2);
     hugeView.setUint16(194, 2);
-    expect(reason(huge)).toBe('resource-limit');
+    const parse = (): ReturnType<typeof parseIccProfile> => parseIccProfile(huge);
+    expect(parse).toThrow(ResourceLimitError);
+    expect(parse).toThrow(expect.objectContaining({ reason: 'icc-clut-entries' }));
   });
 
   it('refuses preferred multi-process tags instead of silently using older LUT tags', () => {

@@ -112,6 +112,7 @@ describe('resolved CMaps, at their limits', () => {
   it('resolves a usecmap chain as deep as maxNesting and throws ResourceLimitError for one CMap more', () => {
     expect(cmapOf(resolveChain(8)).cid({ value: 0x41, length: 2 })).toBe(165);
     expect(() => resolveChain(9)).toThrow(ResourceLimitError);
+    expect(() => resolveChain(9)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 
   it('reads an embedded CMap stream once', () => {

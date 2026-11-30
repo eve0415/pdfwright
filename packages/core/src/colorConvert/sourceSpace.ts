@@ -288,7 +288,7 @@ const special = (
 
 const resolve: Resolver = (context, value) => {
   if (context.depth > 32) {
-    throw new ResourceLimitError('colour-space resource nesting exceeds 32 levels');
+    throw new ResourceLimitError('color-space-depth', 'colour-space resource nesting exceeds 32 levels');
   }
   const found = deref(context, value);
   if (found?.kind === 'name') {

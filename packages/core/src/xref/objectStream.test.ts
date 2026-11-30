@@ -176,6 +176,7 @@ describe('object streams', () => {
     const stream = objectStream('11 0 12 1 ', '56');
     expect(decode(stream, 2).stream.members.map(item => item.objectNumber)).toStrictEqual([11, 12]);
     expect(() => decode(stream, 1)).toThrow(ResourceLimitError);
+    expect(() => decode(stream, 1)).toThrow(expect.objectContaining({ reason: 'max-object-stream-members' }));
   });
 });
 

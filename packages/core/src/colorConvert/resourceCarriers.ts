@@ -257,7 +257,7 @@ class CarrierWalk {
       return;
     }
     if (depth > this.internals.maxNesting) {
-      throw new ResourceLimitError(`resource carriers nest deeper than maxNesting (${String(this.internals.maxNesting)})`);
+      throw new ResourceLimitError('max-nesting', `resource carriers nest deeper than maxNesting (${String(this.internals.maxNesting)})`);
     }
     const listed = { ...carrier, resources: own.entries };
     this.carriers.push(listed);
@@ -365,7 +365,7 @@ class CarrierWalk {
 
   private step(): void {
     if (++this.seen.steps > this.seen.maxSteps) {
-      throw new ResourceLimitError(`the resource carrier walk takes more than ${String(this.seen.maxSteps)} steps`);
+      throw new ResourceLimitError('carrier-walk-steps', `the resource carrier walk takes more than ${String(this.seen.maxSteps)} steps`);
     }
   }
 

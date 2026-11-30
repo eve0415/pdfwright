@@ -137,6 +137,7 @@ describe('icc structure', () => {
       view.setUint32(record + 8, 8);
     }
     expect(() => parseIccStructure(bytes)).toThrow(ResourceLimitError);
+    expect(() => parseIccStructure(bytes)).toThrow(expect.objectContaining({ reason: 'icc-tags' }));
   });
 
   it('accepts a tag table of exactly 8192 shared tags', () => {

@@ -18,7 +18,7 @@ describe('pdf errors', () => {
       [new EncryptedDocumentError('encrypted'), 'encrypted-document', 'EncryptedDocumentError'],
       [new UnsupportedFeatureError('unsupported'), 'unsupported-feature', 'UnsupportedFeatureError'],
       [new ValidationError('invalid'), 'validation', 'ValidationError'],
-      [new ResourceLimitError('too large'), 'resource-limit', 'ResourceLimitError'],
+      [new ResourceLimitError('max-decoded-bytes', 'too large'), 'resource-limit', 'ResourceLimitError'],
       [new InvalidProfileError('bad ICC header', 'bad-signature', { offset: 36 }), 'invalid-profile', 'InvalidProfileError'],
     ] as const;
 

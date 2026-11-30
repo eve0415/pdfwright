@@ -67,7 +67,7 @@ An unknown ancillary chunk and bytes after `IEND` are ignored.
 | Progressive, lossless, arithmetic-coded, 12-bit, four-component, multi-scan or other JPEG process | `UnsupportedFeatureError` | `'jpeg-progressive'`, `'jpeg-lossless'`, `'jpeg-arithmetic'`, `'jpeg-12-bit'`, `'jpeg-cmyk'`, … |
 | A DNL segment after a JPEG scan, which a JPEG frame of height 0 requires                          | `UnsupportedFeatureError` | `'jpeg-process'`                                                                                |
 | A PNG critical chunk this decoder does not know                                                   | `UnsupportedFeatureError` | `'png-critical-chunk'`                                                                          |
-| A size past a limit below                                                                         | `ResourceLimitError`      |                                                                                                 |
+| A size past a limit below                                                                         | `ResourceLimitError`      | `'max-decoded-bytes'`, `'max-row-bytes'`                                                        |
 | A limit that is not a positive integer                                                            | `InvalidArgumentError`    |                                                                                                 |
 
 | Limit                                                                            | Default | Option            |
@@ -77,5 +77,58 @@ An unknown ancillary chunk and bytes after `IEND` are ignored.
 | PNG inflated image data and returned sample bytes, each; an inflated ICC profile |  16 MiB | `maxDecodedBytes` |
 
 Both decoders check their limits against the header before decoding any sample.
+
+## Resource limit errors
+
+`ResourceLimitError.reason` is a `ResourceLimitReason`.
+
+- `alignment-work` — Work steps spent aligning found and expected text.
+- `calculator-execution-nesting` — Nested procedure calls while executing a calculator function.
+- `calculator-procedure-nesting` — Nested braces in calculator function source.
+- `calculator-stack` — Values on the calculator operand stack.
+- `calculator-steps` — Steps executed by a calculator function.
+- `calculator-tokens` — Tokens in calculator function source.
+- `carrier-walk-steps` — Steps spent walking resource carriers.
+- `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.
+- `cmap-entries` — Definitions and array destinations read from one CMap.
+- `cmap-variation-entries` — Selector records, ranges and mappings in a TrueType format 14 cmap.
+- `codespace-checks` — CMap codespace checks used to split shown strings.
+- `color-function-samples` — Samples generated for a converted colour function.
+- `color-space-depth` — Levels of nested colour-space resources.
+- `colorants-entries` — Colorants dictionary entries read for a page.
+- `content-operands` — Pending operands for a content operation.
+- `content-stream-depth` — The fixed ceiling on nested content streams during interpretation.
+- `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
+- `function-cycle` — A PDF function refers to itself, directly or through other functions.
+- `function-nesting` — Nesting depth of PDF function objects.
+- `function-objects` — Function objects built by one PDF function reader.
+- `graphics-state-depth` — Graphics-state saves within one content stream.
+- `icc-clut-entries` — Entries in an ICC lookup table’s CLUT.
+- `icc-tags` — Tags in an ICC profile.
+- `image-working-bytes` — Bytes in an RGB image’s ICC profile under the conversion working limit.
+- `inline-image-working-bytes` — Combined input and output bytes for inline RGB image conversion.
+- `luminosity-function-samples` — Samples generated for a luminosity shading function.
+- `marked-content-depth` — Nested marked-content sequences during content interpretation.
+- `max-carrier-scan-steps` — Repeated work during colour conversion, bounded by maxCarrierScanSteps.
+- `max-content-bytes` — Content bytes lexed per page by the interpreter, bounded by maxContentBytes.
+- `max-cycle-steps` — Work spent describing reference cycles during comparison.
+- `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
+- `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
+- `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
+- `max-icc-profile-bytes` — ICC profile input bytes, bounded by maxIccProfileBytes.
+- `max-nesting` — Nesting depth bounded by maxNesting.
+- `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
+- `max-operations` — Content operations executed per page, bounded by maxOperations.
+- `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
+- `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
+- `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
+- `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
+- `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
+- `native-group-depth` — Levels of Illustrator native groups and clipping groups.
+- `object-values` — Values in one direct object, including its root value.
+- `recursive-form` — A form XObject paints itself through Do operators.
+- `reference-depth` — References followed when describing a compared value.
+- `sampled-function-entries` — Entries in the sample table of a PDF function.
+- `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
 
 Licensed under MIT OR Apache-2.0.
