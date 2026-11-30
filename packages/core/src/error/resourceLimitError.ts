@@ -55,10 +55,12 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
  * - `object-values` — Values in one content operand, including its root value.
+ * - `optional-content-entries` — Array entries read from optional content structures in one inspection: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, membership dictionary OCGs and visibility expression elements.
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `reference-depth` — References followed when describing a compared value.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
  * - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
+ * - `visibility-expression-depth` — Nested arrays of one optional content visibility expression.
  */
 export type ResourceLimitReason =
   | 'alignment-work'
@@ -113,10 +115,12 @@ export type ResourceLimitReason =
   | 'mesh-working-bytes'
   | 'native-group-depth'
   | 'object-values'
+  | 'optional-content-entries'
   | 'recursive-form'
   | 'reference-depth'
   | 'sampled-function-entries'
-  | 'type3-glyph-read-steps';
+  | 'type3-glyph-read-steps'
+  | 'visibility-expression-depth';
 
 /** An input exceeds a documented size, depth or work limit. */
 export class ResourceLimitError extends PdfwrightError {

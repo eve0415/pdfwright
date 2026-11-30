@@ -207,9 +207,11 @@ A WOFF file's sizes are checked against `maxFontBytes` before any table is infla
 - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
 - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
 - `object-values` — Values in one content operand, including its root value.
+- `optional-content-entries` — Array entries read from optional content structures in one inspection: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, membership dictionary OCGs and visibility expression elements.
 - `recursive-form` — A form XObject paints itself through Do operators.
 - `reference-depth` — References followed when describing a compared value.
 - `sampled-function-entries` — Entries in the sample table of a PDF function.
 - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
+- `visibility-expression-depth` — Nested arrays of one optional content visibility expression.
 
 Licensed under MIT OR Apache-2.0.

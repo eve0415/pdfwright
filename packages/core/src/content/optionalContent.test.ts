@@ -1,0 +1,393 @@
+import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { Membership } from './optionalContent.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { textPdf } from '../testing/textPdf.ts';
+
+import { OptionalContent } from './optionalContent.ts';
+
+// Groups A, B and C as objects 10, 11 and 12; the catalog entries decide their states.
+const GROUPS: ReadonlyArray<TestObject> = [
+  { number: 10, body: '<</Type/OCG/Name(A)>>' },
+  { number: 11, body: '<</Type/OCG/Name(B)>>' },
+  { number: 12, body: '<</Type/OCG/Name(C)>>' },
+];
+
+const A = '10 0 R';
+const B = '11 0 R';
+const C = '12 0 R';
+
+const properties = (configuration: string, groups = `${A} ${B} ${C}`): string => `/OCProperties<</OCGs[${groups}]/D<<${configuration}>>>>`;
+
+// A reader over a one-page document with the catalog entries and objects given.
+const reader = (catalog: string, objects: ReadonlyArray<TestObject> = []): OptionalContent =>
+  new OptionalContent(textPdf({ pages: [{}], objects: [...GROUPS, ...objects], catalog }));
+
+const summary = ({ visibility, warnings, complete }: Membership): string =>
+  [visibility, ...warnings.map(warning => warning.code), ...(complete ? [] : ['incomplete'])].join(' ');
+
+// The membership of each object number, read in order by one reader.
+const memberships = (catalog: string, objects: ReadonlyArray<TestObject>, numbers: ReadonlyArray<number>): Array<string> => {
+  const content = reader(catalog, objects);
+  return numbers.map(number => summary(content.membership(pdfReference(number, 0))));
+};
+
+// Membership dictionaries numbered from 20, one per body.
+const numbered = (bodies: ReadonlyArray<string>): Array<TestObject> => bodies.map((body, index) => ({ number: 20 + index, body }));
+
+const each = (objects: ReadonlyArray<TestObject>): Array<number> => objects.map(object => object.number);
+
+// A visibility expression whose given levels of arrays wrap the expression written as `inner`.
+const nestedExpression = (levels: number, inner: string): string => '[/And '.repeat(levels) + inner + ']'.repeat(levels);
+
+// The text given the number of times, separated by spaces.
+const repeat = (text: string, count: number): string => Array.from({ length: count }, () => text).join(' ');
+
+describe('optional content configuration', () => {
+  it('gives no optional content any effect without OCProperties', () => {
+    // 8.11.4.2: without OCProperties a reader "shall ignore any optional content structures", so an AllOff membership is not hidden, as it would be with every group on.
+    const objects = numbered([`<</Type/OCMD/OCGs[${A}]/P/AllOff>>`]);
+    expect(memberships('', objects, [10, 20])).toStrictEqual(['none', 'none']);
+    expect(memberships('/OCProperties 90 0 R', [...objects, { number: 91, body: '0' }], [10, 20])).toStrictEqual(['none', 'none']);
+    expect(memberships(properties(''), objects, [10, 20])).toStrictEqual(['visible', 'hidden']);
+  });
+
+  it('applies BaseState, then ON, then OFF', () => {
+    expect([
+      memberships(properties(`/OFF[${B}]`), [], [10, 11, 12]),
+      memberships(properties(`/ON[${A}]/OFF[${A} ${B}]`), [], [10, 11, 12]),
+      memberships(properties(`/BaseState/ON/OFF[${C}]`), [], [10, 11, 12]),
+    ]).toStrictEqual([
+      ['visible', 'hidden', 'visible'],
+      ['hidden', 'hidden', 'visible'],
+      ['visible', 'visible', 'hidden'],
+    ]);
+  });
+
+  it('applies a BaseState of OFF and reads Unchanged and other values as ON, with a warning', () => {
+    // Table 101 requires ON in the default configuration; the 8.11.4.4 EXAMPLE sets OFF, and renderers apply it. A group both arrays list stays off, OFF being applied last.
+    expect([
+      memberships(properties(`/BaseState/OFF/ON[${A} ${C}]/OFF[${C}]`), [], [10, 11, 12]),
+      memberships(properties(`/BaseState/Unchanged/OFF[${B}]`), [], [10, 11]),
+      memberships(properties('/BaseState/Sideways'), [], [10]),
+    ]).toStrictEqual([
+      ['visible optional-content', 'hidden optional-content', 'hidden optional-content'],
+      ['visible optional-content', 'hidden optional-content'],
+      ['visible optional-content'],
+    ]);
+  });
+
+  it('gives a group OCProperties OCGs does not list no effect, with a warning', () => {
+    expect(memberships(properties(`/OFF[${B}]`, A), [], [10, 11])).toStrictEqual(['visible', 'none optional-content']);
+  });
+
+  it('warns when OCProperties has no default configuration and reads every listed group as on', () => {
+    expect(memberships(`/OCProperties<</OCGs[${A}]>>`, [], [10])).toStrictEqual(['visible optional-content']);
+  });
+
+  it.each([
+    ['the default View', '', ['visible', 'none']],
+    ['Design', '/Intent/Design', ['none optional-content', 'visible optional-content']],
+    ['All', '/Intent/All', ['visible optional-content', 'visible optional-content']],
+    ['an empty array', '/Intent[]', ['none optional-content', 'none optional-content']],
+    ['View and Design', '/Intent[/View/Design]', ['visible optional-content', 'visible optional-content']],
+  ])('uses the groups whose intents the configuration Intent of %s names', (_name, intent, expected) => {
+    // 8.11.2.3: a group whose intents the configuration does not contain "shall have no effect on visibility"; Table 101 requires View in the default configuration, so another value is read as given with a warning.
+    const objects = [{ number: 13, body: '<</Type/OCG/Name(D)/Intent[/Design]>>' }];
+    expect(memberships(properties(intent, `${A} 13 0 R`), objects, [10, 13])).toStrictEqual(expected);
+  });
+
+  it.each([
+    ['Print with a View category and a ViewState that differs', `/Event/Print/Category[/View]`, '/View<</ViewState/OFF>>', 'visible optional-content'],
+    ['Print with a PrintState that differs', `/Event/Print/Category[/Print]`, '/Print<</PrintState/OFF>>', 'visible optional-content'],
+    ['Print with a Zoom category', `/Event/Print/Category[/Zoom]`, '/Zoom<</min 2>>', 'visible optional-content'],
+    ['View with a ViewState that differs', `/Event/View/Category[/View]`, '/View<</ViewState/OFF>>', 'visible'],
+    ['Print with a PrintState equal to the default', `/Event/Print/Category[/Print]`, '/Print<</PrintState/ON>>', 'visible'],
+    ['Print with a category the usage dictionary lacks', `/Event/Print/Category[/Print]`, '/View<</ViewState/OFF>>', 'visible'],
+    ['Print with a Language category the usage dictionary lacks', `/Event/Print/Category[/Language]`, '/View<</ViewState/ON>>', 'visible optional-content'],
+    ['Print with a User category the usage dictionary lacks', `/Event/Print/Category[/User]`, '/View<</ViewState/ON>>', 'visible optional-content'],
+  ])('warns of a usage application dictionary with Event %s only when printing could change a state', (_name, application, usage, expected) => {
+    // Table 103: each category of a usage application dictionary for Print yields a recommended state; a printing application uses the default configuration (8.11.4.5), so the state stays as D gives it.
+    const objects = [{ number: 13, body: `<</Type/OCG/Name(D)/Usage<<${usage}>>>>` }];
+    expect(memberships(properties(`/AS[<<${application}/OCGs[13 0 R]>>]`, `${A} 13 0 R`), objects, [13, 10])).toStrictEqual([expected, 'visible']);
+  });
+
+  it('does not warn of printing that can only give a group the state it has', () => {
+    // Table 103: a group is ON only when every category recommends ON, so a PrintState of OFF decides an off group's printed state whatever Zoom gives.
+    const objects = [{ number: 13, body: '<</Type/OCG/Usage<</Zoom<</min 2>>/Print<</PrintState/OFF>>>>>>' }];
+    expect(memberships(properties(`/OFF[13 0 R]/AS[<</Event/Print/Category[/Zoom/Print]/OCGs[13 0 R]>>]`, '13 0 R'), objects, [13])).toStrictEqual(['hidden']);
+  });
+
+  it('reads a free or stale Intent as absent', () => {
+    expect(memberships(properties('/Intent 10 1 R'), [], [10])).toStrictEqual(['visible']);
+  });
+
+  it('reports the configuration objects that cannot be read in one warning however many there are', () => {
+    const intent = Array.from({ length: 5 }, (_, index) => `${String(30 + index)} 0 R`).join(' ');
+    const damaged = Array.from({ length: 5 }, (_, index) => ({ number: 30 + index, body: '<</Damaged' }));
+    expect(memberships(properties(`/Intent[/View ${intent}]`), damaged, [10, 11])).toStrictEqual([
+      'visible content-unreadable incomplete',
+      'visible content-unreadable incomplete',
+    ]);
+  });
+
+  it('gives a value that is not a group or membership dictionary no effect', () => {
+    const objects = [
+      { number: 20, body: '<</Name(A)>>' },
+      { number: 21, body: '<</Type/OCProperties>>' },
+      { number: 22, body: '/OCG' },
+    ];
+    expect(memberships(properties(`/OFF[${A}]`), objects, [20, 21, 22])).toStrictEqual(['none', 'none', 'none']);
+  });
+});
+
+describe('optional content membership dictionaries', () => {
+  // Groups A on, B and C off.
+  const CATALOG = properties(`/OFF[${B} ${C}]`);
+
+  it.each([
+    ['[On Off]', `${A} ${B}`, ['hidden', 'visible', 'visible', 'hidden', 'visible']],
+    ['[On On]', `${A} ${A}`, ['visible', 'visible', 'hidden', 'hidden', 'visible']],
+    ['[Off Off]', `${B} ${C}`, ['hidden', 'hidden', 'visible', 'visible', 'hidden']],
+  ])('applies each policy P to OCGs %s, AnyOn by default', (_name, groups, expected) => {
+    const objects = numbered([
+      ...['AllOn', 'AnyOn', 'AnyOff', 'AllOff'].map(policy => `<</Type/OCMD/OCGs[${groups}]/P/${policy}>>`),
+      `<</Type/OCMD/OCGs[${groups}]>>`,
+    ]);
+    expect(memberships(CATALOG, objects, each(objects))).toStrictEqual(expected);
+  });
+
+  it('reads a single group as OCGs, and an unknown policy as AnyOn with a warning', () => {
+    const objects = numbered([`<</Type/OCMD/OCGs ${B}/P/AllOff>>`, `<</Type/OCMD/OCGs[${A} ${B}]/P/Most>>`, `<</Type/OCMD/OCGs[${B} ${C}]/P/Most>>`]);
+    expect(memberships(CATALOG, objects, each(objects))).toStrictEqual(['visible', 'visible optional-content', 'hidden optional-content']);
+  });
+
+  it('ignores null and free entries in OCGs, and gives a dictionary with none left no effect', () => {
+    // Table 99: "Null values or references to deleted objects shall be ignored", and OCGs with references "only to null or deleted objects" has no effect. Object 91 makes 90 a free entry of the table, 900 is past it, and 10 1 R names a generation object 10 does not have, which the default load options would refuse to resolve.
+    const objects = numbered([
+      `<</Type/OCMD/OCGs[${A} null 90 0 R 900 0 R 10 1 R]/P/AllOn>>`,
+      '<</Type/OCMD/OCGs[null 90 0 R 900 0 R 10 1 R]/P/AllOff>>',
+      '<</Type/OCMD/OCGs[]/P/AllOff>>',
+      '<</Type/OCMD/P/AllOff>>',
+    ]);
+    expect(memberships(CATALOG, [...objects, { number: 91, body: '0' }], each(objects))).toStrictEqual(['visible', 'none', 'none', 'none']);
+  });
+
+  it('ignores an OCGs entry that is not a group, with a warning', () => {
+    const objects = numbered([`<</Type/OCMD/OCGs[${A} 30 0 R]/P/AllOn>>`, `<</Type/OCMD/OCGs[${A} 31 0 R]/P/AllOn>>`]);
+    const extra = [
+      { number: 30, body: '<</Type/OCMD/OCGs[11 0 R]>>' },
+      { number: 31, body: '(B)' },
+    ];
+    expect(memberships(CATALOG, [...objects, ...extra], each(objects))).toStrictEqual(['visible optional-content', 'visible optional-content']);
+  });
+
+  it('ignores an entry that cannot be read and marks the membership incomplete', () => {
+    const objects = numbered([`<</Type/OCMD/OCGs[${A} 30 0 R]/P/AllOn>>`]);
+    expect(memberships(CATALOG, [...objects, { number: 30, body: '<</Type/OCG/Name(Damaged)' }], [20])).toStrictEqual([
+      'visible content-unreadable incomplete',
+    ]);
+  });
+
+  it('uses a valid visibility expression in preference to OCGs and P', () => {
+    // Table 99, NOTE 2. OCGs and P alone would give the opposite of each expression.
+    const objects = numbered([
+      `<</Type/OCMD/VE[/Not ${A}]/OCGs[${A}]/P/AnyOn>>`,
+      `<</Type/OCMD/VE[/And ${A} ${B}]/OCGs[${A} ${B}]/P/AnyOn>>`,
+      `<</Type/OCMD/VE[/Or ${B} ${A}]/OCGs[${B} ${A}]/P/AllOn>>`,
+      // 8.11.2.2, EXAMPLE 3: A or (not B) or (A and C).
+      `<</Type/OCMD/VE[/Or ${C} [/Not ${A}] [/And ${A} ${C}]]/OCGs[${A}]>>`,
+      `<</Type/OCMD/VE[/Or ${C} [/Not ${B}] [/And ${A} ${C}]]/OCGs[${B}]>>`,
+    ]);
+    expect(memberships(CATALOG, objects, each(objects))).toStrictEqual(['hidden', 'hidden', 'visible', 'hidden', 'visible']);
+  });
+
+  it.each([
+    ['Not with two operands', `[/Not ${A} ${B}]`],
+    ['And with no operands', '[/And]'],
+    ['an unknown operator', `[/Xor ${A}]`],
+    ['an operand that is not a group', `[/And ${A} 5]`],
+    ['an operand that is a membership dictionary', `[/And ${A} 30 0 R]`],
+    ['a value that is not an array', '/And'],
+    ['a nested malformed expression', `[/Or ${B} [/Not]]`],
+    // The list after Table 99 says operands "shall be either optional content groups or other visibility expressions"; its rule ignoring null and deleted objects is for OCGs only.
+    ['an operand that is null', `[/And ${B} null]`],
+    ['an operand that is a free reference', `[/And ${B} 90 0 R]`],
+  ])('reads OCGs and P instead of a visibility expression with %s, with a warning', (_name, expression) => {
+    // A or B under AnyOn is visible; each malformed expression read as if valid would hide it, from Not A, from B alone or from an empty And.
+    const objects = numbered([`<</Type/OCMD/VE${expression}/OCGs[${A} ${B}]>>`, `<</Type/OCMD/VE${expression}>>`]);
+    expect(memberships(CATALOG, [...objects, { number: 30, body: `<</Type/OCMD/OCGs[${A}]>>` }, { number: 91, body: '0' }], each(objects))).toStrictEqual([
+      'visible optional-content',
+      'none optional-content',
+    ]);
+  });
+
+  it('leaves groups with no effect out of an expression', () => {
+    // 8.11.2.3 gives a group of an unused intent no effect, and so does this reader a group OCProperties does not list; an expression left with no operand has none either. OCGs and P would give the opposite of each.
+    const objects = numbered([
+      `<</Type/OCMD/VE[/And ${A} 13 0 R]/OCGs[${B}]>>`,
+      `<</Type/OCMD/VE[/Not 13 0 R]/OCGs[${B}]>>`,
+      `<</Type/OCMD/VE[/Or ${B} [/Not 14 0 R]]/OCGs[${A}]>>`,
+    ]);
+    const groups = [
+      { number: 13, body: '<</Type/OCG/Intent/Design>>' },
+      { number: 14, body: '<</Type/OCG>>' },
+    ];
+    expect(memberships(properties(`/OFF[${B} ${C}]`, `${A} ${B} ${C} 13 0 R`), [...objects, ...groups], each(objects))).toStrictEqual([
+      'visible',
+      'none',
+      'hidden optional-content',
+    ]);
+  });
+
+  it('reads a free or stale visibility expression as absent', () => {
+    const objects = numbered([`<</Type/OCMD/VE 10 1 R/OCGs[${A}]>>`, `<</Type/OCMD/VE 90 0 R/OCGs[${B}]>>`]);
+    expect(memberships(CATALOG, [...objects, { number: 91, body: '0' }], each(objects))).toStrictEqual(['visible', 'hidden']);
+  });
+
+  it('reports a group entry whose Type cannot be read as unreadable', () => {
+    const objects = numbered([`<</Type/OCMD/OCGs[${A} 30 0 R]/P/AllOn>>`]);
+    const damaged = [
+      { number: 30, body: '<</Type 31 0 R>>' },
+      { number: 31, body: '<</Damaged' },
+    ];
+    expect(memberships(CATALOG, [...objects, ...damaged], [20])).toStrictEqual(['visible optional-content content-unreadable incomplete']);
+  });
+
+  it('reads OCGs and P instead of an expression that contains itself', () => {
+    const objects = numbered([`<</Type/OCMD/VE 30 0 R/OCGs[${A}]>>`, `<</Type/OCMD/VE[/Or ${B} 31 0 R]/OCGs[${A}]>>`]);
+    const cycles = [
+      { number: 30, body: `[/And ${A} 30 0 R]` },
+      { number: 31, body: `[/Or ${C} [/Not 32 0 R]]` },
+      { number: 32, body: `[/And ${A} 31 0 R]` },
+    ];
+    expect(memberships(CATALOG, [...objects, ...cycles], each(objects))).toStrictEqual(['visible optional-content', 'visible optional-content']);
+  });
+
+  it('reads each membership dictionary, expression and group once however often it is met', () => {
+    // Each object read once stays far under the limit of 1,000,000 entries; read at each reference, each would pass it.
+    const objects = [
+      { number: 13, body: `<</Type/OCG/Intent[${repeat('/View', 1000)}]>>` },
+      { number: 20, body: `<</Type/OCMD/OCGs[${repeat(A, 99_000)}]>>` },
+      { number: 21, body: `<</Type/OCMD/VE[/And ${repeat('30 0 R', 20)}]>>` },
+      { number: 22, body: `<</Type/OCMD/OCGs[${repeat('13 0 R', 2000)}]>>` },
+      { number: 30, body: `[/And ${repeat(A, 99_000)}]` },
+    ];
+    const catalog = properties('', `${A} 13 0 R`);
+    const byReference = reader(catalog, objects);
+    expect([
+      [...new Set(Array.from({ length: 20 }, () => summary(byReference.membership(pdfReference(20, 0)))))],
+      memberships(catalog, objects, [21, 22]),
+    ]).toStrictEqual([['visible'], ['visible', 'visible']]);
+  });
+
+  it('reads a membership written in place once however often it is met', () => {
+    // 200 entries read 10,000 times would pass the limit of 1,000,000 entries; one reading does not.
+    const groups = Array.from({ length: 200 }, () => A).join(' ');
+    const document = textPdf({ pages: [{}], objects: [...GROUPS, { number: 20, body: `<</MC0<</Type/OCMD/OCGs[${groups}]/P/AllOn>>>>` }], catalog: CATALOG });
+    const holder = document.objects.resolve(20, 0);
+    const value = holder.kind === 'dictionary' ? holder.entries.get(pdfName('MC0').bytes) : undefined;
+    const content = new OptionalContent(document);
+    const results = new Set(Array.from({ length: 10_000 }, () => summary(content.membership(value))));
+    expect([...results]).toStrictEqual(['visible']);
+  });
+});
+
+describe('optional content limits', () => {
+  const ref = pdfReference(10, 0);
+
+  // A membership dictionary written in place whose OCGs lists group A the given number of times.
+  const repeated = (count: number): PdfDirectObject =>
+    pdfDictionary(
+      parsedDictionaryEntries([
+        [pdfName('Type').bytes, pdfName('OCMD')],
+        [pdfName('OCGs').bytes, pdfArray(Array.from({ length: count }, () => ref))],
+      ]),
+    );
+
+  it('reads 1,000,000 array entries in one inspection and refuses one more', () => {
+    // The configuration's OCGs is the first entry read.
+    const catalog = properties('', A);
+    expect(summary(reader(catalog).membership(repeated(999_999)))).toBe('visible');
+    expect(() => reader(catalog).membership(repeated(1_000_000))).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
+    expect(() => reader(catalog).membership(repeated(1_000_000))).toThrow(ResourceLimitError);
+  });
+
+  it('counts the entries of every kind of array toward the limit', () => {
+    // The configuration reads 6 entries: OCGs, Intent, AS, its Category and OCGs, and its one category again for group A. A single group as OCGs counts 1, and the expression all of its elements.
+    const catalog = properties(`/Intent[/View]/AS[<</Event/Print/Category[/Print]/OCGs[${A}]>>]`, A);
+    const single = pdfDictionary(
+      parsedDictionaryEntries([
+        [pdfName('Type').bytes, pdfName('OCMD')],
+        [pdfName('OCGs').bytes, ref],
+      ]),
+    );
+    const expression = (count: number): PdfDirectObject =>
+      pdfDictionary(
+        parsedDictionaryEntries([
+          [pdfName('Type').bytes, pdfName('OCMD')],
+          [pdfName('VE').bytes, pdfArray([pdfName('And'), ...Array.from({ length: count - 1 }, () => ref)])],
+        ]),
+      );
+    const read = (count: number): Array<string> => {
+      const content = reader(catalog);
+      return [summary(content.membership(single)), summary(content.membership(expression(count)))];
+    };
+    expect(read(999_993)).toStrictEqual(['visible', 'visible']);
+    expect(() => read(999_994)).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
+  });
+
+  it('counts the entries of every membership dictionary read toward one budget', () => {
+    const content = reader(properties('', A));
+    expect(summary(content.membership(repeated(500_000)))).toBe('visible');
+    expect(() => content.membership(repeated(500_000))).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
+  });
+
+  it('reads a visibility expression of 32 nested arrays and refuses 33', () => {
+    const objects = numbered([`<</Type/OCMD/VE${nestedExpression(32, A)}>>`, `<</Type/OCMD/VE${nestedExpression(33, A)}>>`]);
+    const content = reader(properties(''), objects);
+    expect(summary(content.membership(pdfReference(20, 0)))).toBe('visible');
+    expect(() => content.membership(pdfReference(21, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+  });
+
+  it('holds the depth limit for an expression read before at a shallower depth', () => {
+    // Object 30 is three arrays deep: met at depth 2 it reaches depth 4, at depth 30 depth 32, and at depth 31 depth 33.
+    const objects = [
+      { number: 30, body: nestedExpression(3, A) },
+      { number: 20, body: '<</Type/OCMD/VE[/And 30 0 R]>>' },
+      { number: 21, body: `<</Type/OCMD/VE${nestedExpression(29, '30 0 R')}>>` },
+      { number: 22, body: `<</Type/OCMD/VE${nestedExpression(30, '30 0 R')}>>` },
+    ];
+    const content = reader(properties(''), objects);
+    expect([summary(content.membership(pdfReference(20, 0))), summary(content.membership(pdfReference(21, 0)))]).toStrictEqual(['visible', 'visible']);
+    expect(() => content.membership(pdfReference(22, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+    expect(() => reader(properties(''), objects).membership(pdfReference(22, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+    // A reader that refused an expression while reading it refuses it again rather than reading it as one that contains itself.
+    const deep = reader(properties(''), [
+      { number: 40, body: nestedExpression(33, A) },
+      { number: 23, body: '<</Type/OCMD/VE 40 0 R>>' },
+      { number: 24, body: `<</Type/OCMD/VE 40 0 R/OCGs[${A}]>>` },
+    ]);
+    expect(() => deep.membership(pdfReference(23, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+    expect(() => deep.membership(pdfReference(24, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+  });
+
+  it('holds the depth limit through expressions that lead back to each other, in either order', () => {
+    // Object 30 leads to 31 and holds 31 arrays; 31 leads back to 30. Entered at 31, 30 is at depth 2 and its arrays reach depth 33; entered at 30 first, nothing passes 32.
+    const objects = [
+      { number: 30, body: `[/Or 31 0 R ${nestedExpression(31, A)}]` },
+      { number: 31, body: '[/Or 30 0 R]' },
+      { number: 20, body: '<</Type/OCMD/VE 30 0 R>>' },
+      { number: 21, body: '<</Type/OCMD/VE 31 0 R>>' },
+    ];
+    const first = reader(properties(''), objects);
+    expect(summary(first.membership(pdfReference(20, 0)))).toBe('none optional-content');
+    expect(() => first.membership(pdfReference(21, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+    expect(() => reader(properties(''), objects).membership(pdfReference(21, 0))).toThrow(expect.objectContaining({ reason: 'visibility-expression-depth' }));
+  });
+});
