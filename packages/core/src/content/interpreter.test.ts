@@ -366,6 +366,12 @@ describe('text state', () => {
     }
     expect(interpretPage(document, 0, { maxOperations: 0, maxContentBytes: 0 }).complete).toBe(true);
   });
+
+  it('stops a page with content at a limit of 0', () => {
+    const document = textPdf({ pages: [{ content: 'q Q' }] });
+    expect(() => interpretPage(document, 0, { maxOperations: 0 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    expect(() => interpretPage(document, 0, { maxContentBytes: 0 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+  });
 });
 
 // Fonts W1 and W2 read an embedded CMap of 2000 one-code ranges <0000> to <07CF>: the code FFFF matches none, so it costs 4000 checks, 2000 to read and 2000 to consume as invalid.

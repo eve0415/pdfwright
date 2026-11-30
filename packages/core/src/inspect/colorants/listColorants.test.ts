@@ -756,6 +756,8 @@ describe('pages', () => {
       expect(pagesOf([page], [FORM], { maxOperations: 8 })).toStrictEqual(pagesOf([page], [FORM]));
       // The limit is that of each page: two such pages pass it together.
       expect(pagesOf([page, page], [FORM], { maxOperations: 8 })).toStrictEqual(pagesOf([page, page], [FORM]));
+      // A page after the first is bounded too.
+      expect(() => pagesOf([{ content: '' }, page], [FORM], { maxOperations: 7 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
       expect(() => pagesOf([page], [FORM], { maxOperations: 7 })).toThrow(ResourceLimitError);
       expect(() => pagesOf([page], [FORM], { maxOperations: 7 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
     });
@@ -765,8 +767,29 @@ describe('pages', () => {
       const page = { content: '/Fm Do\n/Fm Do\n', resources: '/XObject<</Fm 122 0 R>>' };
       expect(pagesOf([page], [LONG_FORM], { maxContentBytes: 2024 })).toStrictEqual(pagesOf([page], [LONG_FORM]));
       expect(pagesOf([page, page], [LONG_FORM], { maxContentBytes: 2024 })).toStrictEqual(pagesOf([page, page], [LONG_FORM]));
+      expect(() => pagesOf([{ content: '' }, page], [LONG_FORM], { maxContentBytes: 2023 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
       expect(() => pagesOf([page], [LONG_FORM], { maxContentBytes: 2023 })).toThrow(ResourceLimitError);
       expect(() => pagesOf([page], [LONG_FORM], { maxContentBytes: 2023 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    const APPEARANCE: TestObject = { number: 130, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', 'q Q') };
+    const ANNOTATION: TestObject = { number: 131, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 130 0 R>>>>' };
+    const ANNOTATED = { content: 'q Q', entries: '/Annots[131 0 R]' };
+
+    it('counts the operations and bytes of an annotation appearance', () => {
+      // The page's 2 operations and 3 bytes and the appearance's 2 and 3 make 4 and 6.
+      expect(pagesOf([ANNOTATED], [APPEARANCE, ANNOTATION], { maxOperations: 4, maxContentBytes: 6 })).toStrictEqual(
+        pagesOf([ANNOTATED], [APPEARANCE, ANNOTATION]),
+      );
+      expect(() => pagesOf([ANNOTATED], [APPEARANCE, ANNOTATION], { maxOperations: 3 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+      expect(() => pagesOf([ANNOTATED], [APPEARANCE, ANNOTATION], { maxContentBytes: 5 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    it('stops a page with content at a limit of 0, and interprets no page it was not asked for', () => {
+      const page = { content: 'q Q' };
+      expect(() => pagesOf([page], [], { maxOperations: 0 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+      expect(() => pagesOf([page], [], { maxContentBytes: 0 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+      expect(pagesOf([{ content: '' }, page], [], { pages: [0], maxOperations: 0, maxContentBytes: 0 }).map(result => result.complete)).toStrictEqual([true]);
     });
 
     it('refuses a limit that is not a non-negative safe integer, also for no pages, and accepts 0 for a page with no content', () => {
