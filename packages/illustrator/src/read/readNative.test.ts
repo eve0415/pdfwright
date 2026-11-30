@@ -401,6 +401,14 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(read.nativeOrigin).toBeUndefined();
   });
 
+  // 0.3 − 0.1 and 100.1 − 0.1 are not exact in binary floating point, so a reader that does not round the restored value reads 0.19999999999999998 and 99.99999999999999.
+  it('rounds coordinates restored from an artboard away from the native origin to native precision', () => {
+    const text = edited(edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: 0.1 0.1 100.1 70.1'), '\r2 3 m\r', '\r0.3 0.3 m\r');
+    const read = readNative(text, date).document;
+    expect([read.artboard.width, read.artboard.height]).toStrictEqual([100, 70]);
+    expect(read.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [0.2, 0.2]);
+  });
+
   describe('restored x range', () => {
     // The artboard's left edge is −1, so the reader adds 1 to every native x and refuses a sum of 1e15 or more, which native numbers cannot hold.
     const leftShifted = edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: -1 0 99 70');
