@@ -1,6 +1,17 @@
 import type { ShapedPdfInput } from '../testing/illustratorShapedPdf.ts';
 
-import { ParseError, UnsupportedFeatureError, ValidationError, createDocument, deflateZlib, pdfDate, pt, rect } from '@pdfwright/core';
+import {
+  InvalidArgumentError,
+  ParseError,
+  ResourceLimitError,
+  UnsupportedFeatureError,
+  ValidationError,
+  createDocument,
+  deflateZlib,
+  pdfDate,
+  pt,
+  rect,
+} from '@pdfwright/core';
 import fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
@@ -430,6 +441,23 @@ describe('private-data key spellings and layouts', () => {
       privateEntries: '/NumBlock 3',
     });
     expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+  });
+});
+
+describe('maxNativeBytes', () => {
+  const content = Uint8Array.from({ length: 300 }, (_, index) => index % 251);
+  it.each([
+    { name: 'zlib', stored: zlibWrapped(native), length: native.length },
+    { name: 'Zstandard', stored: zstandardWrapped(rawZstandardFrame(content, 0x60)), length: content.length },
+  ])('reads $name native data of exactly maxNativeBytes and refuses one byte less', ({ stored, length }) => {
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPrivateData1', stored }] });
+    expect(readIllustratorContainer(pdf, decompress, length).native).toHaveLength(length);
+    expect(() => readIllustratorContainer(pdf, decompress, length - 1)).toThrow(ResourceLimitError);
+  });
+
+  it.each([-1, 1.5, Number.NaN])('refuses a maxNativeBytes of %s', limit => {
+    const pdf = illustratorShapedPdf({ streams: [block] });
+    expect(() => readIllustratorContainer(pdf, decompress, limit)).toThrow(InvalidArgumentError);
   });
 });
 

@@ -5,6 +5,7 @@ import {
   InvalidArgumentError,
   ParseError,
   PdfDictionaryEntries,
+  ResourceLimitError,
   UnsupportedFeatureError,
   ValidationError,
   createDocument,
@@ -183,9 +184,24 @@ describe('reading package output', () => {
     const read = readIllustratorPdf(pdf, options);
     expect([read.document, read.native, read.privateDataHeader, read.compression]).toStrictEqual([normalizeModel(model), native, header, { kind: 'zlib' }]);
   });
+
+  it('reads native data of exactly maxNativeBytes', () => {
+    const native = writeNative(pathOnly).bytes;
+    const read = readIllustratorPdf(writeIllustratorPdf(pathOnly), { ...options, maxNativeBytes: native.length });
+    expect([read.native, read.privateDataHeader]).toStrictEqual([native, undefined]);
+  });
 });
 
 describe('refusals', () => {
+  it('refuses native data one byte longer than maxNativeBytes', () => {
+    const native = writeNative(pathOnly).bytes;
+    expect(() => readIllustratorPdf(writeIllustratorPdf(pathOnly), { ...options, maxNativeBytes: native.length - 1 })).toThrow(ResourceLimitError);
+  });
+
+  it('refuses a maxNativeBytes that is not a non-negative integer', () => {
+    expect(() => readIllustratorPdf(writeIllustratorPdf(pathOnly), { ...options, maxNativeBytes: -1 })).toThrow(InvalidArgumentError);
+  });
+
   it('refuses a missing or non-function Zstandard decoder', () => {
     const missing: ReadIllustratorPdfOptions = { zstandard: decompress };
     Object.defineProperty(missing, 'zstandard', { value: 'fzstd' });
