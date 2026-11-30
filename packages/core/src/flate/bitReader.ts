@@ -18,8 +18,9 @@ export class BitReader {
   }
 
   peekBits(count: number): number {
-    const offset = this.position >>> 3;
+    // The position is a double, so the byte offset is an exact division rather than a 32-bit shift, which wraps at 2^32 bits; the low three bits that `& 7` keeps survive that wrap.
     const shift = this.position & 7;
+    const offset = (this.position - shift) / 8;
     let value = (this.data[offset] ?? 0) >>> shift;
     if (count > 8 - shift) {
       value |= (this.data[offset + 1] ?? 0) << (8 - shift);
