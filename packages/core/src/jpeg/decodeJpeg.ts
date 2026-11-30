@@ -1,12 +1,12 @@
-import type { ParseReason } from '../error/parseError.ts';
 import type { ExifOrientation, IccChunks } from './jpegMetadata.ts';
+import type { Component, Frame, HuffmanTable, SegmentBounds } from './jpegSyntax.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
 import { assembleIccProfile, isExifSegment, isIccSegment, readExifOrientation, readIccChunk } from './jpegMetadata.ts';
+import { byte, EntropyReader, invalid, segment, word, ZIGZAG } from './jpegSyntax.ts';
 
 /** A JPEG whose headers have been read; its samples are decoded when `rows` is iterated. */
 export interface DecodedJpeg {
@@ -43,28 +43,6 @@ export interface DecodeJpegOptions {
   readonly colorTransform?: 0 | 1;
 }
 
-interface Component {
-  readonly id: number;
-  readonly horizontal: number;
-  readonly vertical: number;
-  readonly quantization: number;
-}
-
-interface Frame {
-  readonly width: number;
-  readonly height: number;
-  readonly components: ReadonlyArray<Component>;
-  readonly maxHorizontal: number;
-  readonly maxVertical: number;
-}
-
-interface HuffmanTable {
-  readonly minimum: Int32Array;
-  readonly maximum: Int32Array;
-  readonly offsets: Int32Array;
-  readonly symbols: Uint8Array;
-}
-
 interface ScanComponent {
   readonly component: Component;
   /** The component's position in the frame header, which orders the planes and the output samples. */
@@ -89,11 +67,6 @@ interface MarkerLocation {
   readonly next: number;
 }
 
-interface SegmentBounds {
-  readonly start: number;
-  readonly end: number;
-}
-
 interface ParserState {
   readonly quantization: Array<Uint16Array | undefined>;
   readonly dc: Array<HuffmanTable | undefined>;
@@ -106,11 +79,6 @@ interface ParserState {
   exifRead: boolean;
 }
 
-const ZIGZAG = [
-  0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22,
-  15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
-];
-
 // Fixed constants and evaluation order make IDCT rounding repeatable across runtimes.
 const COSINE = [
   [1, 0.98078528040323043, 0.92387953251128674, 0.83146961230254524, Math.SQRT1_2, 0.55557023301960229, 0.38268343236508984, 0.19509032201612833],
@@ -118,10 +86,6 @@ const COSINE = [
   [1, 0.55557023301960229, -0.38268343236508973, -0.98078528040323043, -Math.SQRT1_2, 0.1950903220161283, 0.92387953251128652, 0.83146961230254546],
   [1, 0.19509032201612833, -0.92387953251128674, -0.55557023301960218, Math.SQRT1_2, 0.83146961230254546, -0.38268343236508989, -0.98078528040323065],
 ];
-
-const invalid = (offset: number, detail: string, reason: ParseReason = 'image-invalid'): never => {
-  throw new ParseError(`invalid JPEG: ${detail}`, offset, reason);
-};
 
 const unsupported = (
   reason:
@@ -137,9 +101,6 @@ const unsupported = (
   throw new UnsupportedFeatureError(`JPEG feature is unsupported: ${reason}`, reason);
 };
 
-const byte = (data: Uint8Array, offset: number): number => data[offset] ?? invalid(offset, 'truncated marker segment', 'image-truncated');
-const word = (data: Uint8Array, offset: number): number => byte(data, offset) * 256 + byte(data, offset + 1);
-
 const markerAt = (data: Uint8Array, position: number): MarkerLocation => {
   if (byte(data, position) !== 0xff) {
     return invalid(position, 'expected marker');
@@ -153,17 +114,6 @@ const markerAt = (data: Uint8Array, position: number): MarkerLocation => {
     return invalid(next, 'unexpected stuffed byte outside scan');
   }
   return { marker, next: next + 1 };
-};
-
-const segment = (data: Uint8Array, position: number): SegmentBounds => {
-  const length = word(data, position);
-  if (length < 2) {
-    return invalid(position, 'marker segment length is invalid');
-  }
-  if (position + length > data.length) {
-    return invalid(position, 'marker segment is truncated', 'image-truncated');
-  }
-  return { start: position + 2, end: position + length };
 };
 
 const frameComponent = (data: Uint8Array, position: number): Component => {
@@ -393,89 +343,6 @@ const scanEnd = (data: Uint8Array, start: number, frameHeight: number): number =
   }
   return invalid(data.length, 'missing end of image', 'image-truncated');
 };
-
-class EntropyReader {
-  private readonly data: Uint8Array;
-  private readonly end: number;
-  private position: number;
-  private bits = 0;
-  private count = 0;
-
-  constructor(data: Uint8Array, start: number, end: number) {
-    this.data = data;
-    this.position = start;
-    this.end = end;
-  }
-
-  bit(): number {
-    if (this.count === 0) {
-      const { position } = this;
-      if (position >= this.end) {
-        return invalid(position, 'truncated entropy data', 'image-truncated');
-      }
-      this.bits = byte(this.data, this.position++);
-      if (this.bits === 0xff && byte(this.data, this.position++) !== 0) {
-        return invalid(position, 'marker inside entropy code');
-      }
-      this.count = 8;
-    }
-    this.count--;
-    return (this.bits >> this.count) & 1;
-  }
-
-  bitsOf(length: number): number {
-    let result = 0;
-    for (let index = 0; index < length; index++) {
-      result = result * 2 + this.bit();
-    }
-    return result;
-  }
-
-  huffman(table: HuffmanTable): number {
-    let code = 0;
-    for (let length = 1; length <= 16; length++) {
-      code = code * 2 + this.bit();
-      const minimum = table.minimum[length] ?? -1;
-      const maximum = table.maximum[length] ?? -1;
-      if (minimum >= 0 && code <= maximum) {
-        return table.symbols[(table.offsets[length] ?? 0) + code - minimum] ?? invalid(this.position, 'Huffman symbol is missing');
-      }
-    }
-    return invalid(this.position, 'Huffman code is invalid');
-  }
-
-  signed(length: number): number {
-    if (length === 0) {
-      return 0;
-    }
-    const value = this.bitsOf(length);
-    return value < 2 ** (length - 1) ? value - (2 ** length - 1) : value;
-  }
-
-  restart(number: number): void {
-    // ITU-T T.81 (1992), F.1.2.3: the bits left before a restart marker pad the segment to a byte with 1 bits.
-    if (this.bits % 2 ** this.count !== 2 ** this.count - 1) {
-      return invalid(this.position, 'invalid pad bits before restart marker');
-    }
-    this.count = 0;
-    if (this.position >= this.end || byte(this.data, this.position++) !== 0xff) {
-      return invalid(this.position, 'restart marker is missing');
-    }
-    while (this.position < this.end && this.data[this.position] === 0xff) {
-      this.position++;
-    }
-    if (byte(this.data, this.position++) !== 0xd0 + number) {
-      return invalid(this.position, 'restart marker sequence is invalid');
-    }
-  }
-
-  finish(): void {
-    // ITU-T T.81 (1992), B.1.1.5: unused Huffman bits at the end of a segment are all 1.
-    if (this.position !== this.end || this.bits % 2 ** this.count !== 2 ** this.count - 1) {
-      invalid(this.position, 'trailing entropy data or invalid pad bits');
-    }
-  }
-}
 
 const cosine = (position: number, frequency: number): number => {
   const value = COSINE[position < 4 ? position : 7 - position]?.[frequency] ?? 0;
