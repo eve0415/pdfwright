@@ -123,9 +123,9 @@ export interface ListFontsOptions {
   readonly shownOn?: boolean;
   /** Supplies predefined CMaps other than Identity-H and Identity-V, so that their availability is reported. */
   readonly cmapProvider?: CMapProvider;
-  /** The content operations a page may execute, counting each operator and counting a form's operators each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 10,000,000. */
+  /** The content operations a page may execute when `shownOn` interprets it, counting each operator and counting a form's operators each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
   readonly maxOperations?: number;
-  /** The decoded content bytes a page may lex, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB). */
+  /** The decoded content bytes a page may lex when `shownOn` interprets it, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
   readonly maxContentBytes?: number;
 }
 

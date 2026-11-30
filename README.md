@@ -191,7 +191,8 @@ export const addVarnishPlate = (input: Uint8Array): VarnishEdit => {
 Damaged content never makes them throw: what cannot be read becomes a warning or a problem, and the page results of `listColorants` and `extractText` say `complete: false`.
 They throw `InvalidArgumentError` for a page index that is not a page or a mode, limit or page list outside its type, as `orderGlyphs` does for a layout it does not know, and `ResourceLimitError` past their limits.
 The inspection functions bound content interpretation as follows. A form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance counts each time it is drawn.
-`extractText`, `listFonts` and `listColorants` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page.
+`extractText`, `listFonts` and `listColorants` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page; an absent or `null` option is the default.
+`listFonts` checks them always, but they bound content only when `shownOn` has it interpret the pages.
 
 | Limit                                               |      Value | Configurable by   | Error                |
 | --------------------------------------------------- | ---------: | ----------------- | -------------------- |
