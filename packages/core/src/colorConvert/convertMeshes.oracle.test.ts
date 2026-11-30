@@ -719,7 +719,7 @@ describe('mesh shading conversion', () => {
         destination,
         maxBytes: 54,
       }),
-    ).toThrow(expect.objectContaining({ reason: 'max-mesh-output-bytes' }));
+    ).toThrow(expect.objectContaining({ reason: 'mesh-working-bytes' }));
     expect(convert.mock.calls.length).toBeLessThan(30);
   });
 
@@ -1048,7 +1048,7 @@ describe('mesh shading conversion', () => {
 
   it.each([
     { triangles: 2, result: 'converted 1' },
-    { triangles: 3, result: 'ResourceLimitError max-mesh-output-bytes' },
+    { triangles: 3, result: 'ResourceLimitError mesh-working-bytes' },
   ])('converts $triangles flat triangles under a 54-byte decoded-data budget only while they fit', ({ triangles, result }) => {
     const vertices = Array.from({ length: triangles * 3 }, (_, index) => ({ x: index % 3 === 1 ? 255 : 0, y: index % 3 === 2 ? 255 : 0, color: [0, 128, 64] }));
     const document = loadDocument(shadingPdf(rgbDictionary(4), vertexData(vertices)), { maxDecodedBytes: 54 });
@@ -1205,7 +1205,7 @@ describe('properties', () => {
             });
             return { bytes: result.data.length, records: meshRecords(result.data, { flagBits: 8, coordinateBits: 16, componentBits: 8 }) };
           } catch (error) {
-            if (error instanceof ResourceLimitError && error.reason === 'max-mesh-output-bytes') {
+            if (error instanceof ResourceLimitError && error.reason === 'mesh-working-bytes') {
               return undefined;
             }
             throw error;

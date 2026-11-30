@@ -29,7 +29,7 @@ export class MeshBitWriter {
 
   finish(maxBytes: number): Uint8Array {
     if (this.bytes.length > maxBytes) {
-      throw new ResourceLimitError('max-decoded-bytes', `converted mesh exceeds maxDecodedBytes (${String(maxBytes)} bytes)`);
+      throw new ResourceLimitError('mesh-working-bytes', `converted mesh exceeds the in-memory ceiling (${String(maxBytes)} bytes)`);
     }
     return Uint8Array.from(this.bytes);
   }

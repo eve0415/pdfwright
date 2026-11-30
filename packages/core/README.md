@@ -116,7 +116,6 @@ Both decoders check their limits against the header before decoding any sample.
 - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
 - `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
 - `max-icc-profile-bytes` — ICC profile input bytes, bounded by maxIccProfileBytes.
-- `max-mesh-output-bytes` — Bytes required by mesh subdivision, including its generated vertices.
 - `max-nesting` — Nesting depth bounded by maxNesting.
 - `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
 - `max-operations` — Content operations executed per page, bounded by maxOperations.
@@ -124,7 +123,7 @@ Both decoders check their limits against the header before decoding any sample.
 - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
 - `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
 - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
-- `mesh-working-bytes` — Twice the decoded mesh size before rewriting mesh colour fields.
+- `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
 - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
 - `object-values` — Values in one direct object, including its root value.
 - `recursive-form` — A form XObject paints itself through Do operators.
