@@ -137,6 +137,74 @@ const djpeg = async (jpeg: Uint8Array): Promise<Uint8Array> => {
   return stdout.subarray(header.length);
 };
 
+interface Raster {
+  readonly width: number;
+  readonly height: number;
+  readonly channels: number;
+  readonly samples: Uint8Array;
+}
+
+// Netpbm P5 and P6 headers: the magic number, width, height and maximum value, separated by whitespace, then one byte per sample.
+const pnm = (bytes: Uint8Array): Raster => {
+  const match = /^P([56])\s+(\d+)\s+(\d+)\s+255\s/u.exec(new TextDecoder('latin1').decode(bytes.subarray(0, 32)));
+  if (match === null) {
+    throw new Error('djpeg did not write an 8-bit PGM or PPM');
+  }
+  const [header = '', kind, width, height] = match;
+  return { width: Number(width), height: Number(height), channels: kind === '5' ? 1 : 3, samples: bytes.subarray(header.length) };
+};
+
+// djpeg -nosmooth upsamples by replication, as decodeJpeg does.
+const djpegRaster = async (jpeg: Uint8Array): Promise<Raster> => {
+  const { stdout, stderr } = await runChecked('djpeg', ['-nosmooth', '-pnm'], jpeg);
+  expect(stderr).toBe('');
+  return pnm(stdout);
+};
+
+const netpbm = (width: number, height: number, samples: Uint8Array): Uint8Array =>
+  Uint8Array.from([...new TextEncoder().encode(`P${samples.length === width * height ? '5' : '6'}\n${String(width)} ${String(height)}\n255\n`), ...samples]);
+
+const cjpeg = async (args: ReadonlyArray<string>, input: Uint8Array): Promise<Uint8Array> => {
+  const { stdout, stderr } = await runChecked('cjpeg', [...args, '-quality', '90'], input);
+  expect(stderr).toBe('');
+  return stdout;
+};
+
+// The sampling factor bytes of a baseline frame header, ITU-T T.81 (1992), B.2.2.
+const samplingFactors = (jpeg: Uint8Array): Array<string> => {
+  const frame = markerOffset(jpeg, 0xc0);
+  return Array.from({ length: jpeg[frame + 9] ?? 0 }, (_, index) => {
+    const factors = jpeg[frame + 11 + index * 3] ?? 0;
+    return `${String(Math.floor(factors / 16))}x${String(factors % 16)}`;
+  });
+};
+
+// Rewrites the transform flag of the APP14 segment in place.
+const withTransform = (jpeg: Uint8Array, transform: number): Uint8Array => {
+  const bytes = Uint8Array.from(jpeg);
+  bytes[markerOffset(bytes, 0xee) + 15] = transform;
+  return bytes;
+};
+
+const withoutAdobe = (jpeg: Uint8Array): Uint8Array => {
+  const offset = markerOffset(jpeg, 0xee);
+  return Uint8Array.from([...jpeg.subarray(0, offset), ...jpeg.subarray(offset + 2 + (jpeg[offset + 2] ?? 0) * 256 + (jpeg[offset + 3] ?? 0))]);
+};
+
+// ImageMagick reads every CMYK JPEG as the complement of its stored samples, so 255 minus its output is the samples as stored.
+const magickStoredCmyk = async (jpeg: Uint8Array): Promise<Uint8Array> =>
+  (await magick(['-define', 'jpeg:fancy-upsampling=off', 'jpeg:-', '-depth', '8', 'cmyk:-'], jpeg)).map(value => 255 - value);
+
+const cmykJpeg = async (sampling: string): Promise<Uint8Array> =>
+  magick(['-size', '37x21', '-depth', '8', 'rgb:-', '-colorspace', 'CMYK', '-sampling-factor', sampling, '-quality', '90', 'jpeg:-'], rgb(37, 21));
+
+// libjpeg-turbo's djpeg writes four-component output as RGB with R = C × K / 255, and likewise for G and B (cmyk.h), which is the complement of full ink when C and K are stored inverted.
+const djpegRgbFromStored = (cmyk: Uint8Array): Uint8Array =>
+  Uint8Array.from({ length: (cmyk.length / 4) * 3 }, (_, index) => {
+    const pixel = Math.floor(index / 3) * 4;
+    return Math.round(((cmyk[pixel + (index % 3)] ?? 0) * (cmyk[pixel + 3] ?? 0)) / 255);
+  });
+
 const zrlJpeg = (nonzeroAc = 47, finalSymbol = 0xf0): Uint8Array => {
   const bits = `0${'001'.repeat(nonzeroAc)}01${finalSymbol === 0xf1 ? '1' : ''}`;
   const padded = bits.padEnd(Math.ceil(bits.length / 8) * 8, '1');
@@ -224,7 +292,7 @@ describe('jpeg decoding against ImageMagick libjpeg', () => {
     expect(maximumDifference(ycbcrToRgb(rowsWith(vivid, 0)), decoded(vivid))).toBeLessThanOrEqual(1);
   });
 
-  it('refuses multi-scan and Adobe YCCK markers with typed reasons', async () => {
+  it('refuses multi-scan files and an Adobe YCCK marker on three components with typed reasons', async () => {
     const jpeg = await magick(['-size', '32x32', '-depth', '8', 'rgb:-', '-quality', '90', 'jpeg:-'], rgb());
     const multiscanned = Uint8Array.from(jpeg);
     multiscanned[markerOffset(multiscanned, 0xda) + 4] = 2;
@@ -264,5 +332,78 @@ describe('jpeg decoding against ImageMagick libjpeg', () => {
     expect(decodeJpeg(jpeg).iccProfile).toStrictEqual(new Uint8Array(await readFile(profilePath)));
     const progressive = await magick(['-size', '32x32', '-depth', '8', 'rgb:-', '-interlace', 'JPEG', '-quality', '90', 'jpeg:-'], rgb());
     expect(() => decodeJpeg(progressive)).toThrow(UnsupportedFeatureError);
+  });
+});
+
+describe('jpeg sampling factors and four components against libjpeg-turbo', () => {
+  // libjpeg-turbo refuses a component whose factor does not divide the largest one ("Fractional sampling not implemented yet"), so every case here is an integral ratio.
+  it.each(['4x1,1x1,1x1', '1x4,1x1,1x1', '3x1,1x1,1x1', '3x2,1x1,1x1', '4x2,1x1,1x1', '1x1,2x2,1x1', '2x2,1x1,2x1'])(
+    'decodes a 37 × 21 RGB JPEG that cjpeg samples %s as djpeg does',
+    async sampling => {
+      const jpeg = await cjpeg(['-sample', sampling], netpbm(37, 21, rgb(37, 21)));
+      expect(samplingFactors(jpeg).join(',')).toBe(sampling);
+      const reference = await djpegRaster(jpeg);
+      expect({ width: reference.width, height: reference.height, channels: reference.channels }).toStrictEqual({ width: 37, height: 21, channels: 3 });
+      const actual = decoded(jpeg);
+      expect(actual).toHaveLength(reference.samples.length);
+      expect(maximumDifference(actual, reference.samples)).toBeLessThanOrEqual(2);
+    },
+  );
+
+  it.each(['2x2', '3x3', '1x4'])('decodes a 37 × 21 grey JPEG that cjpeg samples %s as djpeg does', async sampling => {
+    const jpeg = await cjpeg(['-grayscale', '-sample', sampling], netpbm(37, 21, rgb(37, 21)));
+    expect(samplingFactors(jpeg)).toStrictEqual([sampling]);
+    const reference = await djpegRaster(jpeg);
+    expect(reference.channels).toBe(1);
+    const actual = decoded(jpeg);
+    expect(actual).toHaveLength(37 * 21);
+    expect(maximumDifference(actual, reference.samples)).toBeLessThanOrEqual(1);
+  });
+
+  it.each(['1x1,1x1,1x1,1x1', '2x2,1x1,1x1,2x2', '4x1,1x1,1x1,4x1', '1x4,1x1,1x1,1x4'])(
+    'decodes an Adobe YCCK JPEG that ImageMagick samples %s to the CMYK samples libjpeg stores',
+    async sampling => {
+      const jpeg = await cmykJpeg(sampling);
+      expect(samplingFactors(jpeg).join(',')).toBe(sampling);
+      const image = decodeJpeg(jpeg);
+      expect({
+        components: image.components,
+        colorSpace: image.colorSpace,
+        adobeColorTransform: image.adobeColorTransform,
+        invertedCmyk: image.invertedCmyk,
+      }).toStrictEqual({
+        components: 4,
+        colorSpace: 'cmyk',
+        adobeColorTransform: 2,
+        invertedCmyk: true,
+      });
+      const actual = decoded(jpeg);
+      const stored = await magickStoredCmyk(jpeg);
+      expect(actual).toHaveLength(37 * 21 * 4);
+      expect(stored).toHaveLength(37 * 21 * 4);
+      expect(maximumDifference(actual, stored)).toBeLessThanOrEqual(2);
+      // djpeg's RGB is C × K / 255 of the stored samples; the same samples inverted give a different image.
+      const reference = await djpegRaster(jpeg);
+      expect(maximumDifference(djpegRgbFromStored(actual), reference.samples)).toBeLessThanOrEqual(3);
+      expect(maximumDifference(djpegRgbFromStored(actual.map(value => 255 - value)), reference.samples)).toBeGreaterThan(100);
+    },
+  );
+
+  it('decodes four components without a colour transform under an Adobe transform of 0 and without an Adobe marker', async () => {
+    const ycck = await cmykJpeg('2x2,1x1,1x1,2x2');
+    const cmyk = withTransform(ycck, 0);
+    const actual = decoded(cmyk);
+    expect(maximumDifference(actual, await magickStoredCmyk(cmyk))).toBeLessThanOrEqual(2);
+    expect(maximumDifference(djpegRgbFromStored(actual), (await djpegRaster(cmyk)).samples)).toBeLessThanOrEqual(3);
+    expect(decodeJpeg(cmyk).invertedCmyk).toBe(true);
+    // libjpeg reads a four-component frame without APP14 as CMYK; PDF's ColorTransform default for four components is 0 as well.
+    const bare = withoutAdobe(ycck);
+    expect({ adobeColorTransform: decodeJpeg(bare).adobeColorTransform, invertedCmyk: decodeJpeg(bare).invertedCmyk }).toStrictEqual({
+      adobeColorTransform: undefined,
+      invertedCmyk: false,
+    });
+    expect(decoded(bare)).toStrictEqual(actual);
+    expect(maximumDifference(decoded(bare), await magickStoredCmyk(bare))).toBeLessThanOrEqual(2);
+    expect(rowsWith(bare, 1)).toStrictEqual(decoded(ycck));
   });
 });
