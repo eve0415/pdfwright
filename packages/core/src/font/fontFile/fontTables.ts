@@ -226,8 +226,9 @@ const readWoff = (data: Uint8Array, limits: FontFileLimits): FontTables => {
     }
   }
   // WOFF 1.0, 3, 5 and 6: the tables follow the table directory without gaps or overlaps, each beginning on a 4-byte boundary after at most three bytes of padding.
+  // An empty table occupies no bytes, so it overlaps nothing and leaves no gap wherever its offset points.
   let tablesEnd = directoryEnd;
-  for (const entry of entries.toSorted((left, right) => left.offset - right.offset)) {
+  for (const entry of entries.filter(item => item.compLength > 0).toSorted((left, right) => left.offset - right.offset)) {
     if (entry.offset !== padded(tablesEnd)) {
       throw invalid(
         `the ${entry.tag} table ${entry.offset < padded(tablesEnd) ? 'overlaps the data before it' : 'leaves a gap after the data before it'}`,

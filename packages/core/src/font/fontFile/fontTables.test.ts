@@ -51,6 +51,29 @@ const extended = (woff: Uint8Array, extra: number): Uint8Array => {
   return patched(copy, 8, copy.length);
 };
 
+// FONT with an empty table under this tag added as the last record of its directory and placed at the end of the file.
+const withEmptyTable = (tag: string): Uint8Array => {
+  const tables = [...TAGS.map(name => [name, findTable(FONT, name) ?? new Uint8Array()] as const), [tag, new Uint8Array()] as const];
+  const bytes = [...FONT.subarray(0, 4), Math.floor(tables.length / 256), tables.length % 256, ...FONT.subarray(6, 12)];
+  let offset = 12 + 16 * tables.length;
+  for (const [name, data] of tables) {
+    bytes.push(
+      ...Array.from(name, character => character.codePointAt(0) ?? 0),
+      0,
+      0,
+      0,
+      0,
+      ...[24, 16, 8, 0].map(shift => Math.floor(offset / 2 ** shift) % 256),
+      ...[24, 16, 8, 0].map(shift => Math.floor(data.length / 2 ** shift) % 256),
+    );
+    offset += data.length + ((4 - (data.length % 4)) % 4);
+  }
+  for (const [, data] of tables) {
+    bytes.push(...data, ...Array.from({ length: (4 - (data.length % 4)) % 4 }, () => 0));
+  }
+  return Uint8Array.from(bytes);
+};
+
 const tablesOf = (data: Uint8Array, limits: FontFileLimits = LIMITS): Record<string, Uint8Array> => Object.fromEntries(readFontTables(data, limits).tables);
 
 const sfntTables = (): Record<string, Uint8Array> => Object.fromEntries(TAGS.map(tag => [tag, findTable(FONT, tag) ?? new Uint8Array()]));
@@ -169,6 +192,15 @@ describe('WOFF 1.0 font files', () => {
     expect(metadata.length).toBe(end);
     expect(tablesOf(extended(metadata, 3))).toStrictEqual(sfntTables());
     expect(parseFailure(() => readFontTables(extended(metadata, 4), LIMITS))).toStrictEqual(['font-invalid', end]);
+  });
+
+  it('accepts an empty table at the offset of the table after it', () => {
+    const woff = woffFile(withEmptyTable('zzzz'), { compress: COMPRESSED });
+    const empty = entry(woff, 'zzzz');
+    expect([empty.compLength, empty.origLength]).toStrictEqual([0, 0]);
+    // The directory lists cmap before zzzz, so the two share an offset in directory order.
+    const shared = patched(woff, empty.record + 4, entry(woff, 'cmap').offset);
+    expect(tablesOf(shared)).toStrictEqual({ ...sfntTables(), zzzz: new Uint8Array() });
   });
 
   it('validates the header fields', () => {
