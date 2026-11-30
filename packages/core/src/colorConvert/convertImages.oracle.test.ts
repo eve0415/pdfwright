@@ -897,7 +897,7 @@ describe('image colour conversion', () => {
   it('reads an embedded JP2 profile of exactly the limit and refuses one byte more', () => {
     expect(jpxHasRgbColor(jp2Icc(source.bytes), source.bytes.length)).toBe(true);
     expect(() => jpxHasRgbColor(jp2Icc(source.bytes), source.bytes.length - 1)).toThrow(ResourceLimitError);
-    expect(() => jpxHasRgbColor(jp2Icc(source.bytes), source.bytes.length - 1)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(() => jpxHasRgbColor(jp2Icc(source.bytes), source.bytes.length - 1)).toThrow(expect.objectContaining({ reason: 'image-working-bytes' }));
   });
 });
 
@@ -1087,7 +1087,7 @@ describe('properties', () => {
         } catch (error: unknown) {
           outcome = error instanceof ResourceLimitError ? error.reason : String(error);
         }
-        expect(['boolean', 'max-decoded-bytes']).toContain(outcome);
+        expect(['boolean', 'image-working-bytes']).toContain(outcome);
       }),
     );
   });
