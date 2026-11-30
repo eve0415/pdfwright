@@ -589,8 +589,16 @@ describe('jpeg four components', () => {
     ['2 on a three-component image', { ...COLOUR, before: [adobe(2)] }],
     ['3 on a four-component image', { ...FOUR, before: [adobe(3)] }],
     ['255 on a four-component image', { ...FOUR, before: [adobe(255)] }],
+    ['3 on a three-component image before an APP14 segment with transform 0', { ...COLOUR, before: [adobe(3), adobe(0)] }],
+    ['3 on a four-component image before an APP14 segment with transform 2', { ...FOUR, before: [adobe(3), adobe(2)] }],
   ])('refuses an Adobe transform of %s as jpeg-color-transform', (_, image) => {
     expect(failure(() => decodeJpeg(dcJpeg(image)))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-color-transform' });
+  });
+
+  it('takes the transform of the last of several APP14 segments', () => {
+    const decoded = decodeJpeg(dcJpeg({ ...FOUR, before: [adobe(0), adobe(2)] }));
+    expect(decoded.adobeColorTransform).toBe(2);
+    expect([...decoded.rows()]).toStrictEqual(FROM_YCCK);
   });
 });
 

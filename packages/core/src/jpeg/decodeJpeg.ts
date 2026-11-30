@@ -699,7 +699,11 @@ const parseHeaderSegment = (input: {
   } else if (marker === 0xee) {
     const adobe = [65, 100, 111, 98, 101];
     if (bounds.end - bounds.start >= 12 && adobe.every((value, index) => data[bounds.start + index] === value)) {
+      // Adobe Technical Note #5116: the transform flag is 0, 1 or 2. A later APP14 segment replaces an earlier one's flag, as in libjpeg, so an unknown flag is refused where it is read.
       state.adobeColorTransform = byte(data, bounds.start + 11);
+      if (state.adobeColorTransform > 2) {
+        unsupported('jpeg-color-transform');
+      }
     }
   } else if (marker === 0xe2 && isIccSegment(data, bounds)) {
     readIccChunk(data, bounds, state.iccChunks);
@@ -726,8 +730,8 @@ const finishScan = (input: {
     return invalid(bounds.start, 'scan has no frame');
   }
   const count = frame.components.length;
-  // Adobe Technical Note #5116: the APP14 transform flag is 0 (none), 1 (YCbCr) or 2 (YCCK, whose K needs a fourth component).
-  if (adobeColorTransform !== undefined && (adobeColorTransform > 2 || (adobeColorTransform === 2 && count !== 4))) {
+  // Adobe Technical Note #5116: an APP14 transform flag of 2 is YCCK, whose K needs a fourth component.
+  if (adobeColorTransform === 2 && count !== 4) {
     return unsupported('jpeg-color-transform');
   }
   const components = scanHeader(data, bounds, { frame, quantization, dc, ac });
