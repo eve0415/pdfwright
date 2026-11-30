@@ -10,6 +10,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ObjectStore } from '../../document/objectStore.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -489,6 +490,68 @@ describe('font inventory', () => {
       Reflect.set(options, 'shownOn', value);
       expect(() => listFonts(document, options)).toThrow(InvalidArgumentError);
     }
+  });
+
+  describe('interpreter limits', () => {
+    const FORM: TestObject = { number: 121, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 600 800]', '0 g 0 0 1 1 re f') };
+    const LONG_FORM: TestObject = { number: 122, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 600 800]', `%${'x'.repeat(1000)}\n0 g`) };
+    const FONT_RESOURCE = '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
+
+    it('stops a page at maxOperations, counting the operations of a form each time it is drawn', () => {
+      // Two Do operators and two executions of the form's three operators make 8, where counting the form once would make 5.
+      const page = { content: '/Fm Do /Fm Do', resources: `${FONT_RESOURCE}/XObject<</Fm 121 0 R>>` };
+      expect(inventory([page], [FORM], { maxOperations: 8 })).toStrictEqual(inventory([page], [FORM]));
+      // The limit is that of each page: two such pages pass it together.
+      expect(inventory([page, page], [FORM], { maxOperations: 8 })).toStrictEqual(inventory([page, page], [FORM]));
+      // A page after the first is bounded too.
+      expect(() => inventory([{ content: '' }, page], [FORM], { maxOperations: 7 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+      expect(() => inventory([page], [FORM], { maxOperations: 7 })).toThrow(ResourceLimitError);
+      expect(() => inventory([page], [FORM], { maxOperations: 7 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    });
+
+    it('stops a page at maxContentBytes, counting the bytes of a form each time it is drawn', () => {
+      // The page's 14 bytes and two executions of the form's 1,005 make 2,024, where counting the form once would make 1,019.
+      const page = { content: '/Fm Do\n/Fm Do\n', resources: `${FONT_RESOURCE}/XObject<</Fm 122 0 R>>` };
+      expect(inventory([page], [LONG_FORM], { maxContentBytes: 2024 })).toStrictEqual(inventory([page], [LONG_FORM]));
+      expect(inventory([page, page], [LONG_FORM], { maxContentBytes: 2024 })).toStrictEqual(inventory([page, page], [LONG_FORM]));
+      expect(() => inventory([{ content: '' }, page], [LONG_FORM], { maxContentBytes: 2023 })).toThrow(
+        expect.objectContaining({ reason: 'max-content-bytes' }),
+      );
+      expect(() => inventory([page], [LONG_FORM], { maxContentBytes: 2023 })).toThrow(ResourceLimitError);
+      expect(() => inventory([page], [LONG_FORM], { maxContentBytes: 2023 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    const APPEARANCE: TestObject = { number: 130, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', 'q Q') };
+    const ANNOTATION: TestObject = { number: 131, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 130 0 R>>>>' };
+    const ANNOTATED = { content: 'q Q', entries: '/Annots[131 0 R]' };
+
+    it('counts the operations and bytes of a printable annotation appearance', () => {
+      // The page's 2 operations and 3 bytes and the appearance's 2 and 3 make 4 and 6.
+      expect(inventory([ANNOTATED], [APPEARANCE, ANNOTATION], { maxOperations: 4, maxContentBytes: 6 })).toStrictEqual(
+        inventory([ANNOTATED], [APPEARANCE, ANNOTATION]),
+      );
+      expect(() => inventory([ANNOTATED], [APPEARANCE, ANNOTATION], { maxOperations: 3 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+      expect(() => inventory([ANNOTATED], [APPEARANCE, ANNOTATION], { maxContentBytes: 5 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    it('stops a page with content at a limit of 0, unless shownOn is false and no page is interpreted', () => {
+      const page = { content: 'q Q' };
+      expect(() => inventory([page], [], { maxOperations: 0 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+      expect(() => inventory([page], [], { maxContentBytes: 0 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+      expect(inventory([page], [], { shownOn: false, maxOperations: 0, maxContentBytes: 0 })).toStrictEqual(inventory([page], [], { shownOn: false }));
+    });
+
+    it('refuses a limit that is not a non-negative safe integer, also when shownOn is false, and accepts 0 for a page with no content', () => {
+      const document = loadDocument(textPdfBytes({ pages: [{ content: '' }] }));
+      for (const key of ['maxOperations', 'maxContentBytes']) {
+        for (const value of [-1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '10']) {
+          const options: ListFontsOptions = { shownOn: false };
+          Reflect.set(options, key, value);
+          expect(() => listFonts(document, options)).toThrow(InvalidArgumentError);
+        }
+      }
+      expect(listFonts(document, { maxOperations: 0, maxContentBytes: 0 }).fonts).toStrictEqual([]);
+    });
   });
 
   it('refuses a value that is not a loaded document', () => {

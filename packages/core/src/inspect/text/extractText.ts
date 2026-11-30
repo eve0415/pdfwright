@@ -10,7 +10,7 @@ import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip } from '../../content/clip.ts';
-import { FILLING_MODES, STROKING_MODES, interpretPage } from '../../content/interpreter.ts';
+import { FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.ts';
@@ -153,7 +153,7 @@ export interface PageText {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-/** Controls annotation appearances, predefined CMaps, and glyph count: annotations default to none and maxGlyphs to one million; exceeding that cap raises ResourceLimitError under ISO 32000-1:2008, 9.7 and 12.5.3. */
+/** Controls annotation appearances, predefined CMaps, and the limits on a page: annotations default to none, maxGlyphs to one million, maxOperations to 10,000,000 and maxContentBytes to 256 MiB; exceeding a limit raises ResourceLimitError under ISO 32000-1:2008, 9.7 and 12.5.3. */
 export interface ExtractTextOptions {
   /** Which annotations' normal appearances are read after the page content: none (the default), those that print (ISO 32000-1:2008, 12.5.3, Table 165), or all. */
   readonly annotations?: 'printable' | 'none' | 'all';
@@ -161,6 +161,10 @@ export interface ExtractTextOptions {
   readonly cmapProvider?: CMapProvider;
   /** The glyphs the page may show, counting those of a form each time it is drawn; past it ResourceLimitError is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
+  /** The content operations a page may execute, counting each operator and counting a form's operators each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
+  readonly maxOperations?: number;
+  /** The decoded content bytes a page may lex, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
+  readonly maxContentBytes?: number;
 }
 
 /** The default for `ExtractTextOptions.maxGlyphs`. */
@@ -452,7 +456,7 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: Array
 
 /**
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
- * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations` or `maxGlyphs` value outside its type, throws InvalidArgumentError, and content past the interpreter's limits or `maxGlyphs` ResourceLimitError.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `maxGlyphs`, `maxOperations` or `maxContentBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs` or the interpreter's fixed limits ResourceLimitError.
  */
 export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText => {
   const parts = internalsOf(document);
@@ -465,11 +469,13 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
     const shown = typeof maxGlyphs === 'number' ? String(maxGlyphs) : JSON.stringify(maxGlyphs);
     throw new InvalidArgumentError(`extractText: maxGlyphs ${shown} is not a non-negative safe integer`);
   }
+  const limits = interpreterLimits('extractText', options);
   const collector = new TextCollector(parts, maxGlyphs);
   const covers: Array<CoverEvent> = [];
   const result = interpretPage(parts, pageIndex, {
     fonts: new FontCache(parts, options.cmapProvider),
     maxGlyphs,
+    ...limits,
     annotations: options.annotations ?? 'none',
     text: event => {
       collector.add(event);

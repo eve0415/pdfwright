@@ -512,6 +512,71 @@ describe('text extraction', () => {
     expect(() => extract(page, [form], { maxGlyphs: 5 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
+  describe('interpreter limits', () => {
+    const FORM: TestObject = { number: 121, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 600 800]', '0 g 0 0 1 1 re f') };
+    const LONG_FORM: TestObject = { number: 122, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 600 800]', `%${'x'.repeat(1000)}\n0 g`) };
+
+    it('stops a page at maxOperations, counting the operations of a form each time it is drawn', () => {
+      // Two Do operators and two executions of the form's three operators make 8, where counting the form once would make 5.
+      const page = { content: '/Fm Do /Fm Do', resources: '/XObject<</Fm 121 0 R>>' };
+      expect(extract(page, [FORM], { maxOperations: 8 })).toStrictEqual(extract(page, [FORM]));
+      expect(() => extract(page, [FORM], { maxOperations: 7 })).toThrow(ResourceLimitError);
+      expect(() => extract(page, [FORM], { maxOperations: 7 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    });
+
+    it('stops a page at maxContentBytes, counting the bytes of a form each time it is drawn', () => {
+      // The page's 14 bytes and two executions of the form's 1,005 make 2,024, where counting the form once would make 1,019.
+      const page = { content: '/Fm Do\n/Fm Do\n', resources: '/XObject<</Fm 122 0 R>>' };
+      expect(extract(page, [LONG_FORM], { maxContentBytes: 2024 })).toStrictEqual(extract(page, [LONG_FORM]));
+      expect(() => extract(page, [LONG_FORM], { maxContentBytes: 2023 })).toThrow(ResourceLimitError);
+      expect(() => extract(page, [LONG_FORM], { maxContentBytes: 2023 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    const APPEARANCE: TestObject = { number: 130, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', 'q Q') };
+    const ANNOTATION: TestObject = { number: 131, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 130 0 R>>>>' };
+    const ANNOTATED = { content: 'q Q', entries: '/Annots[131 0 R]' };
+
+    it('bounds a page after the first', () => {
+      const page = { content: '/Fm Do /Fm Do', resources: '/XObject<</Fm 121 0 R>>' };
+      const document = loadDocument(textPdfBytes({ pages: [{ content: '' }, page], objects: [...FONTS, FORM] }));
+      expect(extractText(document, 1, { maxOperations: 8 })).toStrictEqual(extractText(document, 1));
+      expect(() => extractText(document, 1, { maxOperations: 7 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+      expect(() => extractText(document, 1, { maxContentBytes: 13 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    it('counts the operations and bytes of an annotation appearance only when it is read', () => {
+      // The page's 2 operations and 3 bytes and the appearance's 2 and 3 make 4 and 6.
+      const options = { annotations: 'printable' } as const;
+      expect(extract(ANNOTATED, [APPEARANCE, ANNOTATION], { ...options, maxOperations: 4, maxContentBytes: 6 })).toStrictEqual(
+        extract(ANNOTATED, [APPEARANCE, ANNOTATION], options),
+      );
+      expect(() => extract(ANNOTATED, [APPEARANCE, ANNOTATION], { ...options, maxOperations: 3 })).toThrow(
+        expect.objectContaining({ reason: 'max-operations' }),
+      );
+      expect(() => extract(ANNOTATED, [APPEARANCE, ANNOTATION], { ...options, maxContentBytes: 5 })).toThrow(
+        expect.objectContaining({ reason: 'max-content-bytes' }),
+      );
+      expect(extract(ANNOTATED, [APPEARANCE, ANNOTATION], { maxOperations: 2, maxContentBytes: 3 }).complete).toBe(true);
+    });
+
+    it('stops a page with content at a limit of 0', () => {
+      expect(() => extract({ content: 'q Q' }, [], { maxOperations: 0 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+      expect(() => extract({ content: 'q Q' }, [], { maxContentBytes: 0 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+    });
+
+    it('refuses a limit that is not a non-negative safe integer, and accepts 0 for a page with no content', () => {
+      const document = loadDocument(textPdfBytes({ pages: [{ content: '' }] }));
+      for (const key of ['maxOperations', 'maxContentBytes']) {
+        for (const value of [-1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '10']) {
+          const options: ExtractTextOptions = {};
+          Reflect.set(options, key, value);
+          expect(() => extractText(document, 0, options)).toThrow(InvalidArgumentError);
+        }
+      }
+      expect(extractText(document, 0, { maxOperations: 0, maxContentBytes: 0 }).complete).toBe(true);
+    });
+  });
+
   describe('glyph text', () => {
     it('takes ToUnicode first, then the glyph name of the encoding', () => {
       // 9.10.2: ToUnicode first; for a simple font the glyph name the encoding gives the code.

@@ -273,6 +273,30 @@ export interface InterpretOptions extends InterpretHandlers {
 
 const ANNOTATION_MODES: ReadonlyArray<NonNullable<InterpretOptions['annotations']>> = ['printable', 'none', 'all'];
 
+/** The limits of the content interpreter, each a non-negative safe integer. */
+export type InterpreterLimits = Required<Pick<InterpretOptions, 'maxContentBytes' | 'maxOperations'>>;
+
+const refusedLimit = (caller: string, name: string, value: unknown): InvalidArgumentError => {
+  const shown = typeof value === 'number' || typeof value === 'string' ? JSON.stringify(String(value)) : typeof value;
+  return new InvalidArgumentError(`${caller}: ${name} ${shown} is not a non-negative safe integer`);
+};
+
+/**
+ * The limits of the content interpreter, with defaults applied: `maxOperations` and `maxContentBytes` from `options`, or MAX_OPERATIONS and MAX_CONTENT_BYTES.
+ * A limit that is not a non-negative safe integer, as a caller without type checking can pass, throws InvalidArgumentError naming `caller`, rather than being compared: no count is ever past NaN.
+ */
+export const interpreterLimits = (caller: string, options: Pick<InterpretOptions, 'maxContentBytes' | 'maxOperations'>): InterpreterLimits => {
+  const maxOperations: unknown = options.maxOperations ?? MAX_OPERATIONS;
+  const maxContentBytes: unknown = options.maxContentBytes ?? MAX_CONTENT_BYTES;
+  if (typeof maxOperations !== 'number' || !Number.isSafeInteger(maxOperations) || maxOperations < 0) {
+    throw refusedLimit(caller, 'maxOperations', maxOperations);
+  }
+  if (typeof maxContentBytes !== 'number' || !Number.isSafeInteger(maxContentBytes) || maxContentBytes < 0) {
+    throw refusedLimit(caller, 'maxContentBytes', maxContentBytes);
+  }
+  return { maxOperations, maxContentBytes };
+};
+
 export interface InterpretResult {
   /** False when some content could not be read or interpreted: undecodable streams, bad operands, missing resources. */
   readonly complete: boolean;
@@ -501,8 +525,9 @@ class Interpreter {
     this.document = document;
     this.handlers = options;
     this.fonts = fonts;
-    this.maxOperations = options.maxOperations ?? MAX_OPERATIONS;
-    this.maxContentBytes = options.maxContentBytes ?? MAX_CONTENT_BYTES;
+    const limits = interpreterLimits('interpretPage', options);
+    this.maxOperations = limits.maxOperations;
+    this.maxContentBytes = limits.maxContentBytes;
     this.maxGlyphs = options.maxGlyphs ?? 1_000_000;
   }
 
@@ -1580,7 +1605,7 @@ const pageResources = (
 
 /**
  * Interprets a page's content: the graphics state, colour, text state and text positioning, calling the handlers with each paint, text-show and colour-space selection event in content order.
- * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page or an annotations mode outside the type throws InvalidArgumentError, and a decoded size past the document's limits ResourceLimitError.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, an annotations mode outside the type, or a limit that is not a non-negative safe integer throws InvalidArgumentError, and a decoded size past the document's limits or content past the interpreter's limits ResourceLimitError.
  */
 export const interpretPage = (document: DocumentInternals, pageIndex: number, options: InterpretOptions = {}): InterpretResult => {
   const page = Number.isInteger(pageIndex) ? document.pages[pageIndex] : undefined;

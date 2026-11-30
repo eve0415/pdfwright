@@ -356,6 +356,22 @@ describe('text state', () => {
     expect(() => interpretPage(document, 0, { maxGlyphs: 1.5 })).toThrow(InvalidArgumentError);
     expect(interpretPage(document, 0, { maxGlyphs: 0 }).complete).toBe(true);
   });
+
+  it.each(['maxOperations', 'maxContentBytes'])('refuses a %s that is not a non-negative safe integer', key => {
+    const document = textPdf({ pages: [{ content: '' }] });
+    for (const value of [-1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '10']) {
+      const options: InterpretOptions = {};
+      Reflect.set(options, key, value);
+      expect(() => interpretPage(document, 0, options)).toThrow(InvalidArgumentError);
+    }
+    expect(interpretPage(document, 0, { maxOperations: 0, maxContentBytes: 0 }).complete).toBe(true);
+  });
+
+  it('stops a page with content at a limit of 0', () => {
+    const document = textPdf({ pages: [{ content: 'q Q' }] });
+    expect(() => interpretPage(document, 0, { maxOperations: 0 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    expect(() => interpretPage(document, 0, { maxContentBytes: 0 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
+  });
 });
 
 // Fonts W1 and W2 read an embedded CMap of 2000 one-code ranges <0000> to <07CF>: the code FFFF matches none, so it costs 4000 checks, 2000 to read and 2000 to consume as invalid.

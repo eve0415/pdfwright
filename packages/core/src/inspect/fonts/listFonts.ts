@@ -1,4 +1,5 @@
 import type { InspectWarningCode } from '../../content/inspectWarning.ts';
+import type { InterpreterLimits } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
@@ -9,7 +10,7 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
-import { interpretPage } from '../../content/interpreter.ts';
+import { interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
@@ -116,12 +117,16 @@ export interface FontInventory {
   readonly unreadable: ReadonlyArray<{ readonly page: number; readonly reason: string }>;
 }
 
-/** Controls font inventory: `shownOn` defaults true, and `cmapProvider` supplies non-Identity predefined CMaps when available under ISO 32000-1:2008, 9.7.5. */
+/** Controls font inventory: `shownOn` defaults true, `cmapProvider` supplies non-Identity predefined CMaps when available under ISO 32000-1:2008, 9.7.5, and `maxOperations` and `maxContentBytes` bound the content read of each page for `shownOn`. */
 export interface ListFontsOptions {
   /** Whether to interpret every page's content to fill `shownOn`; default true. False gives an inventory of resources alone. */
   readonly shownOn?: boolean;
   /** Supplies predefined CMaps other than Identity-H and Identity-V, so that their availability is reported. */
   readonly cmapProvider?: CMapProvider;
+  /** The content operations a page may execute when `shownOn` interprets it, counting each operator and counting a form's operators each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
+  readonly maxOperations?: number;
+  /** The decoded content bytes a page may lex when `shownOn` interprets it, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
+  readonly maxContentBytes?: number;
 }
 
 interface Reached {
@@ -383,6 +388,8 @@ interface Listing {
   readonly document: DocumentInternals;
   readonly fonts: FontCache;
   readonly cache: InheritedCache;
+  /** The interpreter limits applied to each page. */
+  readonly limits: InterpreterLimits;
   readonly found: Map<string, Reached>;
   /** Each page's resource dictionary, by page index. */
   readonly pageResources: Array<PdfDictionaryEntries | undefined>;
@@ -472,6 +479,7 @@ const showPage = (listing: Listing, index: number): void => {
   const result = interpretPage(listing.document, index, {
     fonts: listing.fonts,
     inheritance: listing.cache,
+    ...listing.limits,
     annotations: 'printable',
     text: event => {
       if (event.string.length > 0) {
@@ -494,7 +502,7 @@ const showPage = (listing: Listing, index: number): void => {
 
 /**
  * Lists every font dictionary the document's pages reach through their resources, one entry per font dictionary object, with its type, embedding, subset tag, encoding, ToUnicode state, the pages that reach it and the pages that show text with it.
- * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return or a `shownOn` that is not a boolean throws InvalidArgumentError; decoded data past the document's limits and content past the interpreter's limits throw ResourceLimitError.
+ * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations` or `maxContentBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits throw ResourceLimitError.
  */
 export const listFonts = (document: LoadedDocument, options: ListFontsOptions = {}): FontInventory => {
   const parts = internals(document);
@@ -502,10 +510,12 @@ export const listFonts = (document: LoadedDocument, options: ListFontsOptions = 
   if (options.shownOn !== undefined && typeof options.shownOn !== 'boolean') {
     throw new InvalidArgumentError(`listFonts: shownOn ${JSON.stringify(options.shownOn)} is not a boolean`);
   }
+  const limits = interpreterLimits('listFonts', options);
   const listing: Listing = {
     document: parts,
     fonts: new FontCache(parts, options.cmapProvider),
     cache: createInheritedCache(),
+    limits,
     found: new Map(),
     pageResources: [],
     resourcesProblems: [],
