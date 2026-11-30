@@ -420,7 +420,7 @@ class EntropyReader {
       this.count = 8;
     }
     this.count--;
-    return Math.floor(this.bits / 2 ** this.count) % 2;
+    return (this.bits >> this.count) & 1;
   }
 
   bitsOf(length: number): number {
