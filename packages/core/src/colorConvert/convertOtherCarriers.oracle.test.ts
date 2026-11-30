@@ -9,13 +9,17 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { convertOtherCarriers } from './convertOtherCarriers.ts';
+import { convertOtherCarriers as convertOtherCarriersRaw } from './convertOtherCarriers.ts';
+
+const convertOtherCarriers = inOperationOf(convertOtherCarriersRaw);
+const decodedData = inOperationOf(decodedDataRaw);
 
 const fixture = async (name: string): Promise<Uint8Array> =>
   Uint8Array.from(await readFile(new URL(`../../../../tests/fixtures/icc/${name}`, import.meta.url)));

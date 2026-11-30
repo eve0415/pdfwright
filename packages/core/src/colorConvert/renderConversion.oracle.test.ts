@@ -15,12 +15,12 @@ import { xyzToLab } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { readContent } from '../content/contentOperations.ts';
-import { pageContent } from '../content/pageContent.ts';
+import { pageContent as pageContentRaw } from '../content/pageContent.ts';
 import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { checkPdfX4 as checkPublicPdfX4, convertToCmyk } from '../index.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -28,12 +28,19 @@ import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
 import { preparePdfX4Pages } from '../pdfx/preparePages.ts';
 import { writePdfX4Metadata } from '../pdfx/writeMetadata.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { convertTransparencyGroups } from './convertGroups.ts';
-import { convertMeshShadings } from './convertMeshes.ts';
+import { convertTransparencyGroups as convertTransparencyGroupsRaw } from './convertGroups.ts';
+import { convertMeshShadings as convertMeshShadingsRaw } from './convertMeshes.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
-import { rewritePageColors } from './rewritePage.ts';
+import { rewritePageColors as rewritePageColorsRaw } from './rewritePage.ts';
+
+const decodedData = inOperationOf(decodedDataRaw);
+const pageContent = inOperationOf(pageContentRaw);
+const convertTransparencyGroups = inOperationOf(convertTransparencyGroupsRaw);
+const convertMeshShadings = inOperationOf(convertMeshShadingsRaw);
+const rewritePageColors = inOperationOf(rewritePageColorsRaw);
 
 const profilePath = (name: string): string => fileURLToPath(new URL(`../../../../tests/fixtures/icc/${name}`, import.meta.url));
 const sourcePath = profilePath('sRGB.icm');

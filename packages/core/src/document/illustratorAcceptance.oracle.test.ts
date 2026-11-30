@@ -17,13 +17,16 @@ import { compareDocuments } from '../compare/compareDocuments.ts';
 import { pdfDate } from '../date/pdfDate.ts';
 import { pt } from '../length/length.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { originalValue } from '../save/originalValue.ts';
+import { originalValue as originalValueRaw } from '../save/originalValue.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 
 import { cmyk } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
+
+const originalValue = inOperationOf(originalValueRaw);
 
 const fixture = (name: string): URL => new URL(`../../../../tests/fixtures/illustrator-shaped/${name}.pdf`, import.meta.url);
 const names = ['classic', 'object-stream', 'incremental'] as const;
