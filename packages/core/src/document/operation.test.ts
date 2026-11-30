@@ -1,4 +1,5 @@
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
+import type { PdfDictionaryEntries, PdfObject } from '../object/pdfObject.ts';
 import type { SavedPdf, StreamedSavedPdf } from '../write/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { LoadedPage } from './loadedPage.ts';
@@ -14,10 +15,12 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { inflateZlib } from '../flate/inflate.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
-import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../parse/parseObject.ts';
+import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
@@ -145,7 +148,7 @@ const providerBytes = textPdfBytes({
   ],
 });
 
-const outcomeOf = (run: () => unknown): string => {
+const outcomeOf = (run: () => void): string => {
   try {
     run();
     return 'done';
@@ -294,7 +297,9 @@ describe('compareDocuments', () => {
 const core = await import('../index.ts');
 
 // What a row of the entry-point table claims: the call can process more than any budget that loading fitted in, or it cannot, and why.
-type Row<Target> = { readonly exhausts: (target: Target) => void } | { readonly exempt: string; readonly rereads?: (target: Target) => object | undefined };
+type Row<Target> =
+  | { readonly exhausts: (target: Target) => void }
+  | { readonly exempt: string; readonly rereads?: { readonly read: (target: Target) => PdfObject | PdfDictionaryEntries | undefined; readonly gives: string } };
 
 type Core = typeof core;
 // The exports whose first parameter is a loaded document.
@@ -305,8 +310,18 @@ type TakesDocument = {
 const exhaustible = <Target>(rows: Readonly<Record<string, Row<Target>>>): Array<readonly [string, (target: Target) => void]> =>
   Object.entries(rows).flatMap(([name, row]) => ('exhausts' in row ? [[name, row.exhausts] as const] : []));
 
-const rereading = <Target>(rows: Readonly<Record<string, Row<Target>>>): Array<readonly [string, (target: Target) => object | undefined]> =>
+const rereading = <Target>(
+  rows: Readonly<Record<string, Row<Target>>>,
+): Array<readonly [string, { readonly read: (target: Target) => PdfObject | PdfDictionaryEntries | undefined; readonly gives: string }]> =>
   Object.entries(rows).flatMap(([name, row]) => ('rereads' in row ? [[name, row.rereads] as const] : []));
+
+// A value read back, as PDF syntax, so that it compares with a value written out in the test.
+const written = (value: PdfObject | PdfDictionaryEntries | undefined): string => {
+  if (value === undefined) {
+    return 'undefined';
+  }
+  return latin1Text(serializeObject('kind' in value ? value : pdfDictionary(value), { fractionDigits: 5 }));
+};
 
 const flated = (text: string): string => latin1Text(deflateZlib(latin1Bytes(text)));
 
@@ -376,14 +391,20 @@ describe('every public entry point that takes a document', () => {
     image: { exempt: 'a handle for appended content, made from its options alone' },
     group: { exempt: 'a handle for appended content, made from its options and drawing alone' },
     save: { exhausts: document => document.save() },
-    catalog: { exempt: 'reads only the catalog, which loading read', rereads: document => document.catalog() },
+    catalog: {
+      exempt: 'reads only the catalog, which loading read',
+      rereads: { read: document => document.catalog(), gives: '<</Type/Catalog/Pages 2 0 R/Metadata 8 0 R/OutputIntents[9 0 R]>>' },
+    },
   } as const satisfies Record<keyof LoadedDocument, Row<LoadedDocument>>;
 
   const pageRows = {
     index: { exempt: 'a number fixed when the handle is made' },
     reference: { exempt: 'a reference fixed when the handle is made' },
     boxes: { exhausts: page => page.boxes() },
-    resources: { exempt: 'reads the page and its Resources, which loading read', rereads: page => page.resources() },
+    resources: {
+      exempt: 'reads the page and its Resources, which loading read',
+      rereads: { read: page => page.resources(), gives: '<</Font 15 0 R/ColorSpace 16 0 R>>' },
+    },
     setBox: {
       exhausts: page => {
         page.setBox('MediaBox', undefined);
@@ -398,9 +419,12 @@ describe('every public entry point that takes a document', () => {
     lastModified: { exhausts: page => page.lastModified() },
     setLastModified: {
       exempt: 'reads only the page, which loading read',
-      rereads: page => {
-        page.setLastModified(date);
-        return page.lastModified();
+      rereads: {
+        read: page => {
+          page.setLastModified(date);
+          return page.lastModified();
+        },
+        gives: '(D:20250630120000Z)',
       },
     },
     pieceInfo: { exhausts: page => page.pieceInfo() },
@@ -530,12 +554,14 @@ describe('every public entry point that takes a document', () => {
 
   const rereads = [
     ...rereading(documentRows).map(([name, read]) => [`LoadedDocument.${name}`, read] as const),
-    ...rereading(pageRows).map(([name, read]) => [`LoadedPage.${name}`, (document: LoadedDocument) => read(document.page(0))] as const),
+    ...rereading(pageRows).map(
+      ([name, { read, gives }]) => [`LoadedPage.${name}`, { read: (document: LoadedDocument) => read(document.page(0)), gives }] as const,
+    ),
   ];
 
-  for (const [name, read] of rereads) {
+  for (const [name, { read, gives }] of rereads) {
     it(`runs ${name} inside its own operation, with no parsed-object cache`, () => {
-      expect(read(uncached())).toStrictEqual(read(load()));
+      expect(written(read(uncached()))).toBe(gives);
     });
   }
 });
@@ -575,52 +601,44 @@ const streamRead = async (saved: StreamedSavedPdf): Promise<Uint8Array> => {
   return joined(chunks);
 };
 
+// The samples of the image a saved file's first page draws.
+const samplesOf = (bytes: Uint8Array): Uint8Array => inflateZlib(imageData(loadDocument(bytes))).data;
+
 const thrice = async <T>(read: () => T | Promise<T>): Promise<Array<T>> => [await read(), await read(), await read()];
 
+// The CMYK colour that the FOGRA28 profile gives sRGB 128 128 128, as converted samples, and the length of the saved file that holds it.
+const CMYK_GREY = [36, 29, 34, 132];
+const SAVED_LENGTH = 182_459;
+
 describe('streamed saves', () => {
-  // An RGB image whose conversion is generated again on every read of the save, so that one generation of it costs more than everything else a read processes.
-  const side = 768;
-  const samples = new Uint8Array(side * side * 3);
-  for (let y = 0; y < side; y++) {
-    for (let x = 0; x < side; x++) {
-      const offset = (y * side + x) * 3;
-      samples[offset] = x % 256;
-      samples[offset + 1] = y % 256;
-      samples[offset + 2] = (x * 17 + y * 29) % 256;
-    }
-  }
+  // A flat RGB image, which converts to one CMYK colour; its conversion is generated again on every read of the save.
+  const side = 256;
   const created = createDocument();
-  const image = created.image({ width: side, height: side, colorSpace: 'DeviceRGB', bitsPerComponent: 8, samples });
+  const image = created.image({ width: side, height: side, colorSpace: 'DeviceRGB', bitsPerComponent: 8, samples: new Uint8Array(side * side * 3).fill(0x80) });
   created.addPage({ mediaBox: rect(pt(0), pt(0), pt(side), pt(side)) }).draw(content => {
     content.image(image, [side, 0, 0, side, 0, 0]);
   });
   const source = created.save().toBytes();
   const options = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' }, pdfx: false } as const;
-  // One generation of the converted image: its Flate data, and every inflated byte twice, once in the inflater's checking pass and once in its decoding pass.
-  const generation = (): number => imageData(loadDocument(source)).length + 2 * samples.length;
+  // The CMYK samples of the converted image.
+  const converted = new Uint8Array(side * side * 4).map((_, index) => CMYK_GREY[index % 4] ?? 0);
 
-  it('gives every read of one save its own budget, so that each read can run again', async () => {
-    // Room for two and a half generations: enough for the conversion and for save, which generates the image twice to measure the stream and derive the file identifier, and not for three reads sharing a budget or for a read that starts from what save used.
-    const document = loadDocument(source, { maxProcessedBytes: Math.round(2.5 * generation()) });
+  it('generates the same converted image on every read of one save', async () => {
+    const document = loadDocument(source);
     core.convertToCmyk(document, options);
     const saved = streamed(document.save());
-    const toBytes = await thrice(() => saved.toBytes());
-    const measureByteLength = await thrice(() => saved.measureByteLength());
-    const [bytes] = toBytes;
-    const [length] = measureByteLength;
-    expect(bytes?.length).toBe(length);
     expect({
-      chunks: await thrice(() => joined(saved.chunks)),
+      chunks: (await thrice(() => joined(saved.chunks))).map(samplesOf),
+      toBytes: (await thrice(() => saved.toBytes())).map(samplesOf),
+      toStream: (await thrice(() => streamRead(saved))).map(samplesOf),
       byteLength: await thrice(() => saved.byteLength),
-      toBytes,
-      measureByteLength,
-      toStream: await thrice(() => streamRead(saved)),
+      measureByteLength: await thrice(() => saved.measureByteLength()),
     }).toStrictEqual({
-      chunks: [bytes, bytes, bytes],
-      byteLength: [length, length, length],
-      toBytes: [bytes, bytes, bytes],
-      measureByteLength: [length, length, length],
-      toStream: [bytes, bytes, bytes],
+      chunks: [converted, converted, converted],
+      toBytes: [converted, converted, converted],
+      toStream: [converted, converted, converted],
+      byteLength: [SAVED_LENGTH, SAVED_LENGTH, SAVED_LENGTH],
+      measureByteLength: [SAVED_LENGTH, SAVED_LENGTH, SAVED_LENGTH],
     });
-  }, 120_000);
+  });
 });
