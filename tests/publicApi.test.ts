@@ -72,6 +72,7 @@ describe('public API', () => {
         'orderGlyphs',
         'parseIccProfile',
         'parsePdfDate',
+        'parseTrueTypeFont',
         'pdfArray',
         'pdfDate',
         'pdfDateFromDate',
