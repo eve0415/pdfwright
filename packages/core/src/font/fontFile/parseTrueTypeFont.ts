@@ -169,7 +169,7 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
 /**
  * Reads a TrueType font file, a raw sfnt or a W3C WOFF File Format 1.0 file, and returns a handle for measuring text with it.
  * The font needs the `head`, `hhea`, `hmtx`, `maxp`, `cmap`, `loca` and `glyf` tables, and reads `OS/2`, `post` and `name` when present; the tables are read once, so lookups on the handle do constant work and textWidth work linear in the string.
- * Malformed files throw ParseError with a `font-*` reason; CFF outlines, collections, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a font past `maxFontBytes` or `maxFontTables` throws ResourceLimitError.
+ * Malformed files throw ParseError with a `font-*` reason; CFF outlines, collections, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a font past `maxFontBytes` or `maxFontTables`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
  */
 export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOptions = {}): TrueTypeFont => {
   const limits = {

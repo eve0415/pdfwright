@@ -137,6 +137,7 @@ The `ascent` rule is the one the OpenType specification recommends for USE_TYPO_
 | CFF outlines (`OTTO`), a collection (`ttcf`), a WOFF2 file, or a WOFF flavor that is no sfnt version               | `UnsupportedFeatureError` | `'font-cff'`, `'font-collection'`, `'font-woff2'`, `'font-flavor'` |
 | No Unicode `cmap` subtable of format 4 or 12, as in a symbol font                                                  | `UnsupportedFeatureError` | `'font-cmap'`                                                      |
 | A size past a limit below                                                                                          | `ResourceLimitError`      | `'max-font-bytes'`, `'max-font-tables'`                            |
+| A format 14 `cmap` subtable of more than 16,384 selector records, default ranges and non-default mappings          | `ResourceLimitError`      | `'cmap-variation-entries'`                                         |
 | A limit that is not a positive integer, a glyph ID outside the font, or a font size that is negative or not finite | `InvalidArgumentError`    |                                                                    |
 
 `ParseError.offset` is the byte offset in the file for the container, and the offset in the table for a problem inside one.
