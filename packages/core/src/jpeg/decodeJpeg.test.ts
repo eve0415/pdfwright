@@ -1042,6 +1042,268 @@ const ycbcrToRgb = (row: Uint8Array): Uint8Array =>
 const maximumDifference = (actual: ReadonlyArray<Uint8Array>, expected: ReadonlyArray<Uint8Array>): number =>
   Math.max(0, ...actual.flatMap((row, y) => [...row].map((value, x) => Math.abs(value - (expected[y]?.[x] ?? Number.NaN)))));
 
+// ITU-T T.81 (1992), Figure A.6: the zigzag order of the 64 coefficients of a data unit, as the natural index of each position in the scan.
+const ZIGZAG_ORDER = [
+  0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22,
+  15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+
+// mulberry32: a seeded generator whose sequence is the same in every runtime, so that a generated image is the same file everywhere.
+const seeded = (seed: number): (() => number) => {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d_2b_79_f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+};
+
+// ITU-T T.81 (1992), Table K.5 lists run/size symbols for the AC table: EOB, ZRL, and every run of 0 to 15 with a size of 1 to 10. Each gets the eight-bit code equal to its position in the list.
+const AC_SYMBOLS = [0x00, 0xf0, ...Array.from({ length: 16 }, (_, run) => Array.from({ length: 10 }, (_, size) => run * 16 + size + 1)).flat()];
+const AC_FULL = dht(0x10, [0, 0, 0, 0, 0, 0, 0, AC_SYMBOLS.length], AC_SYMBOLS);
+
+// ITU-T T.81 (1992), F.1.2.1.1: a coefficient is its size's count of magnitude bits, negative values in ones' complement.
+const magnitudeBits = (value: number, size: number): string => (value >= 0 ? value : value + 2 ** size - 1).toString(2).padStart(size, '0');
+
+const acBits = (symbol: number): string => AC_SYMBOLS.indexOf(symbol).toString(2).padStart(8, '0');
+
+// The Huffman code of one data unit's 63 AC coefficients in zigzag order (ITU-T T.81 (1992), F.1.2.2): a run of zeros and a nonzero value as one symbol, ZRL for sixteen zeros, EOB when only zeros remain.
+const acUnitBits = (zigzag: ReadonlyArray<number>): string => {
+  let bits = '';
+  let run = 0;
+  for (let index = 1; index < 64; index++) {
+    const value = zigzag[index] ?? 0;
+    if (value === 0) {
+      run++;
+      continue;
+    }
+    for (; run > 15; run -= 16) {
+      bits += acBits(0xf0);
+    }
+    const size = Math.abs(value).toString(2).length;
+    bits += acBits(run * 16 + size) + magnitudeBits(value, size);
+    run = 0;
+  }
+  return run > 0 ? bits + acBits(0x00) : bits;
+};
+
+interface CodedUnit {
+  readonly difference: number;
+  /** Quantised coefficients in zigzag order; index 0 is not used. */
+  readonly zigzag: ReadonlyArray<number>;
+}
+
+// Eight shapes of data unit, so that a generated image exercises a block with a DC coefficient alone, one whose energy is confined to the first row or the first column of the natural order, one with a coefficient at the last position, and saturating values.
+const codedUnit = (next: () => number): CodedUnit => {
+  const signed = (limit: number): number => Math.floor(next() * (2 * limit + 1)) - limit;
+  const nonzero = (limit: number): number => {
+    const value = signed(limit);
+    return value === 0 ? 1 : value;
+  };
+  const kind = Math.floor(next() * 8);
+  const difference = kind === 7 ? signed(900) : signed(60);
+  const zigzag = Array.from({ length: 64 }, (_, index) => {
+    const natural = ZIGZAG_ORDER[index] ?? 0;
+    if (index === 0 || kind === 0) {
+      return 0;
+    }
+    if (kind === 1) {
+      return index < 12 && next() < 0.3 ? nonzero(7) : 0;
+    }
+    if (kind === 2) {
+      return next() < 0.8 ? nonzero(Math.max(1, 40 - index)) : 0;
+    }
+    if (kind === 3) {
+      return natural < 8 && next() < 0.6 ? nonzero(20) : 0;
+    }
+    if (kind === 4) {
+      return natural % 8 === 0 && next() < 0.6 ? nonzero(20) : 0;
+    }
+    if (kind === 5) {
+      return index === 63 || next() < 0.05 ? nonzero(5) : 0;
+    }
+    if (kind === 6) {
+      return next() < 0.03 ? nonzero(3) : 0;
+    }
+    return next() < 0.15 ? nonzero(1000) : 0;
+  });
+  return { difference, zigzag };
+};
+
+interface CodedImage {
+  readonly width: number;
+  readonly height: number;
+  readonly sampling: ReadonlyArray<number>;
+  readonly seed: number;
+  readonly interval?: number;
+  readonly adobeTransform?: number;
+}
+
+// A baseline JPEG of seeded data units with AC coefficients, dequantised by tables that differ per position, so that the output depends on every coefficient and on where it sits.
+const codedJpeg = (image: CodedImage): Uint8Array => {
+  const { factors, mcuColumns, mcuRows } = layout(image);
+  const next = seeded(image.seed);
+  const interval = image.interval ?? 0;
+  const entropy: Array<number> = [];
+  let bits = '';
+  let restarts = 0;
+  for (let mcu = 0; mcu < mcuColumns * mcuRows; mcu++) {
+    if (interval > 0 && mcu > 0 && mcu % interval === 0) {
+      entropy.push(...entropyBytes(bits), 0xff, 0xd0 + (restarts % 8));
+      restarts++;
+      bits = '';
+    }
+    for (const factor of factors) {
+      for (let unit = 0; unit < factor.horizontal * factor.vertical; unit++) {
+        const coded = codedUnit(next);
+        bits += dcBits(coded.difference) + acUnitBits(coded.zigzag);
+      }
+    }
+  }
+  entropy.push(...entropyBytes(bits));
+  const components = image.sampling.map((factor, index) => [index + 1, factor, index === 0 || index === 3 ? 0 : 1]);
+  return jpeg(
+    [
+      ...(image.adobeTransform === undefined ? [] : [adobe(image.adobeTransform)]),
+      dqt(
+        0,
+        Array.from({ length: 64 }, (_, index) => 1 + ((index * 7) % 13)),
+      ),
+      dqt(
+        1,
+        Array.from({ length: 64 }, (_, index) => 2 + ((index * 5) % 17)),
+      ),
+      DC_CATEGORIES,
+      AC_FULL,
+      ...(interval > 0 ? [dri(interval)] : []),
+      sof({ height: image.height, width: image.width, components }),
+      sos(components.map(([id = 0]) => [id, 0x00])),
+    ],
+    entropy,
+  );
+};
+
+const hex = (bytes: Uint8Array): string => [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+
+const decodedDigest = (bytes: Uint8Array, options?: DecodeJpegOptions): string =>
+  hex(md5(Uint8Array.from(decodedRows(bytes, options).flatMap(row => [...row]))));
+
+interface CorpusEntry {
+  readonly name: string;
+  readonly image: CodedImage;
+  /** The MD5 of the generated file, which separates a change of the generator from a change of the decoder. */
+  readonly input: string;
+  /** The MD5 of every decoded row in order, recorded from the decoder before its blocks were decoded into reused buffers. */
+  readonly output: string;
+}
+
+const CORPUS: ReadonlyArray<CorpusEntry> = [
+  {
+    name: 'grey of odd size',
+    image: { width: 37, height: 29, sampling: [0x11], seed: 1 },
+    input: 'd1c43a4cd743cc3258aa19a7700dcd29',
+    output: '1116f83e426a2a0000d9ff8136167b65',
+  },
+  {
+    name: 'grey, 8 × 8',
+    image: { width: 8, height: 8, sampling: [0x11], seed: 2 },
+    input: '92c6f1ee0b086c885822e03bbeace578',
+    output: 'b5e26543bc5deaa9bd66b711dd8034a6',
+  },
+  {
+    name: '4:4:4',
+    image: { width: 33, height: 17, sampling: [0x11, 0x11, 0x11], seed: 3 },
+    input: '85e37b9aa696f4d72156453889366aa3',
+    output: 'e7554bd2b9d2c2d19642a2d9a35e506f',
+  },
+  {
+    name: '4:2:2',
+    image: { width: 41, height: 23, sampling: [0x21, 0x11, 0x11], seed: 4 },
+    input: '5b31723b6a999c0dce2cc94d86421e49',
+    output: '643091483aac224aefebc1833d04854f',
+  },
+  {
+    name: '4:4:0',
+    image: { width: 25, height: 41, sampling: [0x12, 0x11, 0x11], seed: 5 },
+    input: '534b74eabbadda3a2cb76211d69b15fb',
+    output: '052f7bb8165849b2fe652b946d38091e',
+  },
+  {
+    name: '4:2:0',
+    image: { width: 50, height: 35, sampling: [0x22, 0x11, 0x11], seed: 6 },
+    input: '814d476c156dfb54a6b48c8ebcd98ee3',
+    output: 'd50882b76c5f961eb3b9485dadfe52fa',
+  },
+  {
+    name: 'factor 3',
+    image: { width: 52, height: 19, sampling: [0x31, 0x11, 0x11], seed: 7 },
+    input: '7700f664fd7de6d83823fa4ad18ed6e6',
+    output: '28b643e16cd9384a2533df77783e185c',
+  },
+  {
+    name: 'factors 3 and 2 with a fractional ratio',
+    image: { width: 49, height: 27, sampling: [0x32, 0x21, 0x11], seed: 8 },
+    input: 'e091110812d57ce3900bb94b521be384',
+    output: 'c2ef908de51b3a3fb15299ca8d1bd2b2',
+  },
+  {
+    name: 'factor 4',
+    image: { width: 70, height: 21, sampling: [0x41, 0x11, 0x11], seed: 9 },
+    input: 'ce70dad650ff75c6c3aca1a28a156348',
+    output: '97d988d755edafa3c5eb6c56d350c81d',
+  },
+  {
+    name: 'factor 4 with two rows',
+    image: { width: 66, height: 18, sampling: [0x42, 0x11, 0x11], seed: 10 },
+    input: '5d30fce735d9ca3885a96f8d25d7c06d',
+    output: '7ad027fcc4b6d55fce688421fe9711df',
+  },
+  {
+    name: 'CMYK',
+    image: { width: 35, height: 31, sampling: [0x11, 0x11, 0x11, 0x11], seed: 11 },
+    input: 'f560d8a68460cdb62ec1759d799f59db',
+    output: '5e8e5722175cfc3b2f4d2657f909cdca',
+  },
+  {
+    name: 'CMYK as stored under an Adobe transform of 0',
+    image: { width: 45, height: 26, sampling: [0x22, 0x11, 0x11, 0x22], seed: 12, adobeTransform: 0 },
+    input: '11c90cf7421e9eaf5578cc315b548a2a',
+    output: 'eb216217e88eb48ce0552164341162e2',
+  },
+  {
+    name: 'YCCK',
+    image: { width: 45, height: 26, sampling: [0x22, 0x11, 0x11, 0x22], seed: 13, adobeTransform: 2 },
+    input: '9108bf4bbf0181651d7828ec1db2a7d7',
+    output: 'c8281ea7baa4bbe89e865fb0aa30b3df',
+  },
+  {
+    name: 'YCbCr under an Adobe transform of 1',
+    image: { width: 29, height: 21, sampling: [0x21, 0x11, 0x11], seed: 14, adobeTransform: 1 },
+    input: '848116ba215cd93c2b1eeaf01f4543de',
+    output: 'd2153fb6465b6b51fe72a1ab479440f7',
+  },
+  {
+    name: 'restart interval of 1, past eight restarts',
+    image: { width: 72, height: 24, sampling: [0x22, 0x11, 0x11], seed: 15, interval: 1 },
+    input: 'af0d051ea853e626f08dd12c40d86881',
+    output: 'd7fbce6bb9f627ac2d5ba8fde73302ac',
+  },
+  {
+    name: 'restart interval of 3 on grey',
+    image: { width: 61, height: 43, sampling: [0x11], seed: 16, interval: 3 },
+    input: '21eefa4055a1b47f8146da03ad1d400e',
+    output: 'd71fdc8013d87adb16d3af68f89b5536',
+  },
+];
+
+describe('jpeg decoded samples of generated images', () => {
+  it.each(CORPUS)('decodes $name to the recorded samples', ({ image, input, output }) => {
+    const bytes = codedJpeg(image);
+    expect({ input: hex(md5(bytes)), output: decodedDigest(bytes) }).toStrictEqual({ input, output });
+  });
+});
+
 describe('properties', () => {
   it('decodes a DC-only grey image to 128 plus each data unit’s predicted DC, on every iteration of rows', () => {
     fc.assert(
