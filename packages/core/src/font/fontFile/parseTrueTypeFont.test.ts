@@ -57,6 +57,7 @@ const read16 = (data: Uint8Array, offset: number): number => (data[offset] ?? 0)
 const read32 = (data: Uint8Array, offset: number): number => read16(data, offset) * 65_536 + read16(data, offset + 2);
 const u16 = (value: number): Array<number> => [Math.floor(value / 256) % 256, value % 256];
 const u32 = (value: number): Array<number> => [...u16(Math.floor(value / 65_536)), ...u16(value % 65_536)];
+const words = (...values: ReadonlyArray<number>): Array<number> => values.flatMap(value => u16(value));
 
 // The font with a big-endian field of one table replaced, found through the table directory.
 const withField = (font: Uint8Array, tag: string, offset: number, value: number, width: 2 | 4 = 2): Uint8Array => {
@@ -499,7 +500,7 @@ describe('TrueType font handles', () => {
     }
   });
 
-  it('reads the tables once at load, so lookups do not read the font again', () => {
+  it('decodes the tables once at load, so lookups do not read the font again', () => {
     const counted = countReads(FONT);
     const font = parseTrueTypeFont(counted.data, { copyInput: false });
     const loaded = counted.reads();
@@ -510,6 +511,20 @@ describe('TrueType font handles', () => {
       font.glyphId(0x41 + (index % 8));
     }
     expect(counted.reads()).toBe(loaded);
+  });
+
+  it('reads two bytes of glyphIdArray per lookup in a format 4 segment that uses it, and nothing else', () => {
+    // One (3, 1) subtable: U+0041 to U+0043 through glyphIdArray [1, 2, 4], and the terminal 0xFFFF segment.
+    const format4 = [...words(4, 38, 0, 4, 4, 1, 0), ...words(0x43, 0xff_ff, 0), ...words(0x41, 0xff_ff), ...words(0, 1), ...words(4, 0), ...words(1, 2, 4)];
+    const font = withTable(FONT, 'cmap', [...words(0, 1, 3, 1), ...u32(12), ...format4]);
+    const counted = countReads(font);
+    const handle = parseTrueTypeFont(counted.data, { copyInput: false });
+    expect([0x41, 0x42, 0x43, 0x44].map(codePoint => handle.glyphId(codePoint))).toStrictEqual([1, 2, 4, 0]);
+    const loaded = counted.reads();
+    for (let index = 0; index < 1000; index++) {
+      handle.glyphId(0x41 + (index % 3));
+    }
+    expect(counted.reads() - loaded).toBe(2 * 1000);
   });
 });
 
