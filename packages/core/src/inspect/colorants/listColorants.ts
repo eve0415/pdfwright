@@ -36,7 +36,7 @@ const DEFAULT_SPACES: ReadonlyMap<string, Uint8Array> = new Map([
 /** How a painting operation reached a colorant: the operation, and whether it happened in a pattern, a Type 3 glyph procedure or a printable annotation appearance. */
 export type PaintedBy = 'fill' | 'stroke' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'shading' | 'pattern' | 'type3-glyph' | 'annotation';
 
-/** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, text in render mode 3 or at alpha 0, or a path that only clips. */
+/** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, text in render mode 3 or at alpha 0, text in render mode 7 in a font other than Type 3, or a path that only clips. */
 export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
 
 /** Why a colorant is named without being painted there. */
@@ -163,13 +163,13 @@ const OPERATION: Readonly<Record<Exclude<PaintEvent['kind'], 'fill-stroke' | 'cl
   shading: 'shading',
 };
 
-// Whether the direct space at an index is painted by stroking: fill-stroke paints its first space by filling and its second by stroking; text fills before it strokes.
+// Whether the direct space at an index is painted by stroking: fill-stroke paints its first space by filling and its second by stroking; text fills before it strokes, and the text of a Type 3 font only fills (9.3.6).
 const strokesAt = (event: PaintEvent, index: number): boolean => {
   if (event.kind === 'fill-stroke') {
     return index === 1;
   }
   if (event.kind === 'text') {
-    return index > 0 || !FILLING_MODES.has(event.state.renderMode);
+    return event.state.font?.type3 === undefined && (index > 0 || !FILLING_MODES.has(event.state.renderMode));
   }
   return event.kind === 'stroke';
 };
@@ -387,10 +387,10 @@ class PageScan {
     }
   }
 
-  // 9.3.6, Table 106: render mode 3 paints nothing and mode 7 only adds the glyphs to the clipping path.
+  // 9.3.6, Table 106: render mode 3 paints nothing and mode 7 only adds the glyphs to the clipping path; for a Type 3 font, "Only a value of 3 for text rendering mode shall have any effect".
   text(event: TextShowEvent): void {
     const mode = event.state.renderMode;
-    if (event.string.length === 0 || (mode !== 3 && mode !== 7)) {
+    if (event.string.length === 0 || (mode !== 3 && (mode !== 7 || event.font.type3 !== undefined))) {
       return;
     }
     const reason: SelectedBy = mode === 3 ? 'invisible-text' : 'clip-only';

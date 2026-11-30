@@ -176,7 +176,7 @@ export interface MarkedContent {
 export type PaintKind = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'inline-image-mask' | 'shading';
 
 /**
- * A painting operation. `colorSpaces` are the spaces it paints in: the fill space, the stroke space or both for paths and text, an image's own space or the fill space for an image mask, a shading's space.
+ * A painting operation. `colorSpaces` are the spaces it paints in: the fill space, the stroke space or both for paths and text, only the fill space for the text of a Type 3 font, an image's own space or the fill space for an image mask, a shading's space.
  * A Pattern space is followed by the space the pattern paints in when it has one: a shading pattern's shading space, or an uncoloured tiling pattern's base space with the components set by scn; a coloured tiling pattern's cell reports its own events.
  * A `clip` event is a path ended by n after W or W*, which paints nothing; its spaces are the fill and stroke spaces current when it was built.
  */
@@ -371,6 +371,14 @@ const CLIPPING_MODES: ReadonlySet<number> = new Set([4, 5, 6, 7]);
 
 /** Table 106: render modes 1, 2, 5 and 6 stroke glyphs; 3 and 7 paint nothing. */
 export const STROKING_MODES: ReadonlySet<number> = new Set([1, 2, 5, 6]);
+
+// The spaces shown text paints in. 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so its glyphs are drawn in every other mode as in mode 0, in the fill colour.
+const textSpaces = (font: FontModel, { renderMode, fill, stroke }: GraphicsState): Array<ColorSpaceUse> => {
+  if (font.type3 !== undefined) {
+    return renderMode === 3 ? [] : [fill];
+  }
+  return [...(FILLING_MODES.has(renderMode) ? [fill] : []), ...(STROKING_MODES.has(renderMode) ? [stroke] : [])];
+};
 
 const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
 
@@ -1178,7 +1186,7 @@ class Interpreter {
     }
     const { renderMode } = this.state;
     this.textClip ||= CLIPPING_MODES.has(renderMode) && string.length > 0;
-    const spaces = [...(FILLING_MODES.has(renderMode) ? [this.state.fill] : []), ...(STROKING_MODES.has(renderMode) ? [this.state.stroke] : [])];
+    const spaces = textSpaces(font, this.state);
     if (string.length > 0 && spaces.length > 0) {
       this.paintWith('text', spaces, step);
     }
@@ -1196,7 +1204,7 @@ class Interpreter {
         sequence: this.sequence++,
       });
     }
-    // A glyph of a Type 3 font is drawn by its procedure, when the render mode paints.
+    // A glyph of a Type 3 font is drawn by its procedure, in every render mode but 3.
     if (font.type3 !== undefined && spaces.length > 0) {
       for (const shown of glyphs) {
         this.glyphProcedure(step, font, shown);

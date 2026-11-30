@@ -898,6 +898,52 @@ describe('text extraction', () => {
       ]);
     });
 
+    it('makes Type 3 text invisible only in render mode 3, or when both alpha constants are 0', () => {
+      // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font"; each row is modes 0 to 7 under one ExtGState.
+      const type3: ReadonlyArray<TestObject> = [
+        {
+          number: 105,
+          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>',
+        },
+        { number: 106, body: streamBody('', '1000 0 0 0 800 700 d1 0 0 800 700 re f') },
+      ];
+      const seen = ['', '/Clear gs', '/NoStroke gs', '/Clear gs /NoStroke gs'].map(state =>
+        [0, 1, 2, 3, 4, 5, 6, 7].flatMap(mode =>
+          glyphs(`q ${state} BT /T 10 Tf ${String(mode)} Tr (a) Tj ET Q`, type3, `/Font<</T 105 0 R>>${states}`).map(glyph =>
+            glyph.visible ? 'visible' : glyph.invisibleBecause,
+          ),
+        ),
+      );
+      expect(seen).toStrictEqual([
+        ['visible', 'visible', 'visible', 'render-mode', 'visible', 'visible', 'visible', 'visible'],
+        ['visible', 'visible', 'visible', 'render-mode', 'visible', 'visible', 'visible', 'visible'],
+        ['visible', 'visible', 'visible', 'render-mode', 'visible', 'visible', 'visible', 'visible'],
+        ['alpha', 'alpha', 'alpha', 'render-mode', 'alpha', 'alpha', 'alpha', 'alpha'],
+      ]);
+    });
+
+    it('makes Type 3 text in a transparency group drawn at alpha 0 invisible', () => {
+      const group: TestObject = {
+        number: 126,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 600 800]/Group<</S/Transparency>>/Resources<</Font<</T 105 0 R>>>>',
+          'BT /T 10 Tf 1 Tr (a) Tj ET',
+        ),
+      };
+      const type3: ReadonlyArray<TestObject> = [
+        {
+          number: 105,
+          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>',
+        },
+        { number: 106, body: streamBody('', '1000 0 0 0 800 700 d1 0 0 800 700 re f') },
+        group,
+      ];
+      const shown = (state: string): Array<unknown> =>
+        glyphs(`${state} /G Do`, type3, `${states}/XObject<</G 126 0 R>>`).map(glyph => [glyph.visible, glyph.invisibleBecause]);
+      // 11.6.4.4: the group's result is composited at the ca in force where it is drawn, whatever the alphas inside it.
+      expect([shown(''), shown('/Clear gs')]).toStrictEqual([[[true, undefined]], [[false, 'alpha']]]);
+    });
+
     it('multiplies the alpha constants by the alpha of the enclosing transparency group', () => {
       // 11.6.4.4: the group is painted at the ca in force where it is drawn, 0.5, so text at ca 0.6 and CA 0.25 inside it is seen at 0.3 and 0.125.
       const group: TestObject = {

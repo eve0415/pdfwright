@@ -9,9 +9,9 @@ import { env } from 'node:process';
 
 import { describe, expect, it } from 'vitest';
 
-import { renderPagePlates } from '../../../../../scripts/plateOracle.ts';
+import { readPlate, renderPagePlates, renderPlates, renderRgbPixel } from '../../../../../scripts/plateOracle.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { listColorants } from './listColorants.ts';
@@ -372,5 +372,44 @@ describe('colorants against Ghostscript separations', () => {
 
   it('agrees with the plates of the fetched govdocs1 files', { timeout: 600_000 }, async () => {
     await expect(corpusDifferences('govdocs1', path.join(CORPUS, 'govdocs1/.cache/files'))).resolves.toStrictEqual([]);
+  });
+});
+
+// A d1 glyph of a Type 3 font covering 50…150 on the page, its fill colour the spot FillSpot (magenta) and its stroke colour the spot StrokeSpot (cyan).
+const type3InMode = (mode: number): Uint8Array =>
+  textPdfBytes({
+    pages: page(
+      `/F cs 1 scn /S CS 1 SCN BT /T 100 Tf ${String(mode)} Tr 50 50 Td (a) Tj ET`,
+      `/ColorSpace<</F ${separation('FillSpot')}/S ${separation('StrokeSpot', '1 0 0 0')}>>/Font<</T 110 0 R>>`,
+    ),
+    objects: [
+      {
+        number: 110,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 111 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>',
+      },
+      { number: 111, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') },
+    ],
+  });
+
+describe('Type 3 text in render modes against Ghostscript separations', () => {
+  // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font". Ghostscript inks the fill spot in modes 1 and 7 and leaves the stroke plate blank; MuPDF, recorded here, draws the d1 glyph in the stroke colour in mode 1 and not at all in mode 7.
+  it.each([
+    ['type3-tr1', 1, [0, 255, 255]],
+    ['type3-tr7', 7, [255, 255, 255]],
+  ] as const)('reports as painted the spot Ghostscript inks for the %s case', { timeout: 60_000 }, async (_, mode, mupdf) => {
+    const bytes = type3InMode(mode);
+    const [colorants] = listColorants(loadDocument(bytes), { pages: [0] });
+    const painted = (name: string): boolean => colorants?.colorants.some(use => latin1Text(use.name) === name && use.painted.length > 0) ?? false;
+    const rendered = await withDirectory(async directory => {
+      const file = path.join(directory, 'case.pdf');
+      await writeFile(file, bytes);
+      const plates = await renderPlates(file, directory);
+      const ink = async (name: string): Promise<boolean> => {
+        const plate = await readPlate(plates, latin1Bytes(name));
+        return plate.inkAt(100, plate.height - 100) > 0;
+      };
+      return { fill: await ink('FillSpot'), stroke: await ink('StrokeSpot'), mupdf: await renderRgbPixel(file, path.join(directory, 'mupdf.pam'), 100, 700) };
+    });
+    expect([painted('FillSpot'), painted('StrokeSpot'), rendered]).toStrictEqual([true, false, { fill: true, stroke: false, mupdf }]);
   });
 });

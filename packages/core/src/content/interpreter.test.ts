@@ -984,6 +984,26 @@ describe('glyph procedures of Type 3 fonts', () => {
     ]);
   });
 
+  it.each([
+    [0, 'inside'],
+    [1, 'inside'],
+    [2, 'inside'],
+    [4, 'unknown'],
+    [5, 'unknown'],
+    [6, 'unknown'],
+    [7, 'unknown'],
+  ] as const)('draws the glyph procedures in render mode %i with the fill colour, the clip then %s', (mode, clip) => {
+    const { paints } = run({ content: `BT /T3 10 Tf ${String(mode)} Tr 1 0 0 rg 0 0 0 1 K (a) Tj ET 20 20 5 5 re f`, resources: '/Font<</T3 110 0 R>>' }, [
+      { number: 110, body: TYPE3_FONT },
+      { number: 111, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 750 750 re f') },
+    ]);
+    // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font"; the glyph outlines a clipping mode adds are not read, so the clip after ET is unknown in modes 4 to 7.
+    expect([paintSpaces(paints), paints.map(paint => paint.state.clip.classifyPoint(22, 22))]).toStrictEqual([
+      ['text:DeviceRGB', 'fill:DeviceRGB', 'fill:DeviceRGB'],
+      ['inside', 'inside', clip],
+    ]);
+  });
+
   it('draws no glyph procedures for text that paints nothing', () => {
     const { paints } = run({ content: 'BT /T3 10 Tf 3 Tr (ab) Tj ET', resources: `/Font<</T3 110 0 R/F1 101 0 R>>/ColorSpace<</CS1/DeviceCMYK>>` }, TYPE3);
     expect(paints).toStrictEqual([]);

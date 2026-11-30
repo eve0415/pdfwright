@@ -233,11 +233,12 @@ const unsplitText = (unsplit: NonNullable<TextShowEvent['unsplit']>): Pick<PageG
 // ISO 32000-1:2008, 9.3.6, Table 106 and 8.4.5, Table 58: what a glyph's render mode paints with, and whether any of it is seen; a transparency group's alpha applies to everything in it (11.6.4.4).
 const invisibility = (
   state: GraphicsState,
-  { sources, degenerate, empty }: { sources: ReadonlyArray<ContentSource>; degenerate: boolean; empty: boolean },
+  { type3, sources, degenerate, empty }: { type3: boolean; sources: ReadonlyArray<ContentSource>; degenerate: boolean; empty: boolean },
 ): InvisibleBecause | undefined => {
   const { renderMode } = state;
-  const fills = FILLING_MODES.has(renderMode);
-  const strokes = STROKING_MODES.has(renderMode);
+  // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font". Its glyph procedure may fill or stroke, so the glyph is invisible by alpha only when both alphas are 0.
+  const fills = type3 ? renderMode !== 3 : FILLING_MODES.has(renderMode);
+  const strokes = type3 ? renderMode !== 3 : STROKING_MODES.has(renderMode);
   if (!fills && !strokes) {
     return 'render-mode';
   }
@@ -351,7 +352,7 @@ class TextCollector {
       const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix });
       const index = this.glyphs.length;
       const empty = glyph?.empty ?? false;
-      const invisibleBecause = invisibility(state, { sources: event.context.sources, degenerate: geometry.degenerate, empty });
+      const invisibleBecause = invisibility(state, { type3: font.type3 !== undefined, sources: event.context.sources, degenerate: geometry.degenerate, empty });
       this.sequences.push(event.sequence);
       this.clips.push(state.clip);
       this.cores.push([geometry.core, geometry.coreInner]);

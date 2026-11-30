@@ -150,6 +150,30 @@ describe('painted colorants', () => {
     ]);
   });
 
+  it('counts the fill colour of Type 3 text in every render mode but 3, and never its stroke colour', () => {
+    const objects: Array<TestObject> = [
+      { number: 110, body: type3Font(SPACES) },
+      { number: 111, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 750 750 re f') },
+    ];
+    const resources = '/Font<</T3 110 0 R>>/ExtGState<</NoStroke<</CA 0>>>>';
+    // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so each mode but 3 paints the glyph as mode 0 does, with the fill colour and fill alpha.
+    const painted = ['Gold spot p=fill,text,type3-glyph s= d=', 'Silver spot p= s=colour-space-only d=resources'];
+    expect(
+      [0, 1, 2, 3, 4, 5, 6, 7].map(mode =>
+        colorants(`/NoStroke gs BT /T3 12 Tf ${String(mode)} Tr /CS1 cs 1 scn /CS2 CS 1 SCN (a) Tj ET`, { resources, objects }),
+      ),
+    ).toStrictEqual([
+      painted,
+      painted,
+      painted,
+      ['Gold spot p= s=invisible-text d=resources', 'Silver spot p= s=colour-space-only d=resources'],
+      painted,
+      painted,
+      painted,
+      painted,
+    ]);
+  });
+
   it('reports printable annotation appearances as painted and others as declared', () => {
     const annotations =
       '/Annots[<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 140 0 R>>>> <</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 6/AP<</N 141 0 R>>>>]';
