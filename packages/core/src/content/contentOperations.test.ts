@@ -37,6 +37,8 @@ const spansAndLeftOver = (content: string): readonly [Array<SpannedContentOperat
 };
 
 // Arrays nested `depth` deep as the operand of TJ.
+const dictionaryEntries = (count: number): string => Array.from({ length: count }, (_, index) => `/K${String(index)} 0`).join('');
+
 const nested = (depth: number): string => `${'['.repeat(depth)}${']'.repeat(depth)} TJ`;
 // An open array of count values, the array included, its last value ending the stream. Booleans, because an integer reads ahead for a reference and reaches the token after it before it is counted.
 const openArray = (count: number): string => `[${'true '.repeat(count - 2)}true`;
@@ -332,6 +334,14 @@ describe('content operations', () => {
     const [operation] = operations(`[${'0 '.repeat(16_383)}] TJ`);
     const [array] = operation?.operands ?? [];
     expect([operation?.operator, array?.kind === 'array' ? array.items.length : undefined]).toStrictEqual(['TJ', 16_383]);
+  });
+
+  it('counts the values of a dictionary operand but not its keys', () => {
+    const [operation] = operations(`<<${dictionaryEntries(16_383)}>> BDC`);
+    const [dictionary] = operation?.operands ?? [];
+    expect([operation?.operator, dictionary?.kind === 'dictionary' ? dictionary.entries.size : undefined]).toStrictEqual(['BDC', 16_383]);
+    expect(() => operations(`<<${dictionaryEntries(16_384)}>> BDC`)).toThrow(ResourceLimitError);
+    expect(() => operations(`<<${dictionaryEntries(16_384)}>> BDC`)).toThrow(expect.objectContaining({ reason: 'object-values' }));
   });
 
   it('throws ParseError for an operand it cannot read', () => {
