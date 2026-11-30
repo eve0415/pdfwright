@@ -276,7 +276,7 @@ describe('decoding PNG datastreams', () => {
       before: [pngChunk('iCCP', [...asciiBytes('p'), 0, 0, ...deflateZlib(srgbV4Bytes)])],
     });
     expect(() => decodePng(profile, { maxDecodedBytes: srgbV4Bytes.length - 1 })).toThrow(ResourceLimitError);
-    expect(() => decodePng(profile, { maxDecodedBytes: srgbV4Bytes.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
+    expect(() => decodePng(profile, { maxDecodedBytes: srgbV4Bytes.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(decodePng(profile, { maxDecodedBytes: srgbV4Bytes.length }).iccProfile?.profile).toStrictEqual(srgbV4Bytes);
   });
 

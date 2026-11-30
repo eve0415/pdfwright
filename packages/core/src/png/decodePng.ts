@@ -196,6 +196,10 @@ const inflateChecked = (input: { readonly stream: Uint8Array; readonly limit: nu
       if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
         return fail(offset, `${what} is invalid: ${error.message}`, error.message.includes('truncated') ? 'image-truncated' : 'image-invalid');
       }
+      // Every limit passed here is maxDecodedBytes or a size already checked against it, so a refusal names maxDecodedBytes.
+      if (error instanceof ResourceLimitError) {
+        throw new ResourceLimitError('max-decoded-bytes', `${what} inflates past maxDecodedBytes (${String(limit)} bytes)`);
+      }
       throw error;
     }
   })();

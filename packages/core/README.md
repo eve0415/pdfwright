@@ -67,7 +67,7 @@ An unknown ancillary chunk and bytes after `IEND` are ignored.
 | Progressive, lossless, arithmetic-coded, 12-bit, four-component, multi-scan or other JPEG process | `UnsupportedFeatureError` | `'jpeg-progressive'`, `'jpeg-lossless'`, `'jpeg-arithmetic'`, `'jpeg-12-bit'`, `'jpeg-cmyk'`, … |
 | A DNL segment after a JPEG scan, which a JPEG frame of height 0 requires                          | `UnsupportedFeatureError` | `'jpeg-process'`                                                                                |
 | A PNG critical chunk this decoder does not know                                                   | `UnsupportedFeatureError` | `'png-critical-chunk'`                                                                          |
-| A size past a limit below                                                                         | `ResourceLimitError`      | `'max-decoded-bytes'`, `'max-output-bytes'` (PNG inflation), `'max-row-bytes'`                  |
+| A size past a limit below                                                                         | `ResourceLimitError`      | `'max-decoded-bytes'`, `'max-row-bytes'`                                                        |
 | A limit that is not a positive integer                                                            | `InvalidArgumentError`    |                                                                                                 |
 
 | Limit                                                                            | Default | Option            |

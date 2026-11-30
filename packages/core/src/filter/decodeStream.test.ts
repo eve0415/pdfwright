@@ -183,7 +183,7 @@ describe('stream decoding', () => {
     expect(() => decode(jbig2)).toThrow(UnsupportedFeatureError);
     expect(() => decode(numeric)).toThrow(ParseError);
     expect(() => decode(large, 100)).toThrow(ResourceLimitError);
-    expect(() => decode(large, 100)).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
+    expect(() => decode(large, 100)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
   it('applies filters in order, accepts abbreviations and follows indirect filters when given a resolver', () => {
