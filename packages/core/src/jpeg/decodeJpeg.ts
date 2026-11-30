@@ -458,6 +458,10 @@ class EntropyReader {
   }
 
   restart(number: number): void {
+    // ITU-T T.81 (1992), F.1.2.3: the bits left before a restart marker pad the segment to a byte with 1 bits.
+    if (this.bits % 2 ** this.count !== 2 ** this.count - 1) {
+      return invalid(this.position, 'invalid pad bits before restart marker');
+    }
     this.count = 0;
     if (this.position >= this.end || byte(this.data, this.position++) !== 0xff) {
       return invalid(this.position, 'restart marker is missing');

@@ -858,6 +858,17 @@ describe('jpeg entropy-coded data', () => {
     );
   });
 
+  it('refuses a pad bit of 0 before a restart marker', () => {
+    // ITU-T T.81 (1992), F.1.2.3: the entropy-coded segment before a marker is padded to a byte with 1 bits. The first interval holds the six bits 000110, padded to 00011011.
+    const bytes = dcJpeg({ width: 16, height: 8, differences: [1, 1], interval: 1 });
+    const restart = bytes.findIndex((value, index) => value === 0xff && bytes[index + 1] === 0xd0);
+    expect(bytes[restart - 1]).toBe(0b0001_1011);
+    expect(decodedRows(bytes)).toStrictEqual(banded(8, [129, 129]));
+    const zeroPad = Uint8Array.from(bytes);
+    zeroPad[restart - 1] = 0b0001_1010;
+    expect(failure(() => decodedRows(zeroPad))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+  });
+
   it('decodes an explicit restart interval of 0 as no restart intervals', () => {
     const plain = dcJpeg({ width: 16, height: 8, differences: [1, 1] });
     const disabled = dcJpeg({ width: 16, height: 8, differences: [1, 1], before: [dri(0)] });
