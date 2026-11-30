@@ -21,8 +21,8 @@ export interface DecodedJpeg {
   /** The transform flag of an Adobe APP14 segment, or undefined when the file has none. */
   readonly adobeColorTransform: number | undefined;
   /**
-   * True when the image has four components and an Adobe APP14 segment, the files Adobe applications write with inverted CMYK: a sample of 0 is full ink and 255 is none. False for grey and three-component images, and for four components without the segment, whose file does not state which way its samples run.
-   * The samples are returned as stored and never inverted. libjpeg does not invert them either, and documents the convention as Photoshop's; a PDF processor reads DCTDecode DeviceCMYK samples as stored and inverts them only through the image's Decode array, so a PDF that keeps such an image needs `Decode [1 0 1 0 1 0 1 0]` to show the colours the file means.
+   * True when the image has four components and an Adobe APP14 segment, the files in which Adobe applications store CMYK inverted, a sample of 0 meaning full ink and 255 none. The segment carries no polarity of its own, so this is the convention's hint rather than a fact the file proves. False for grey and three-component images, and for four components without the segment.
+   * The samples are never inverted: under transform 0 they are as stored, and from YCCK, C, M and Y are 255 minus the YCbCr-to-RGB result while K is as stored. libjpeg does not invert them either, and documents the convention as Photoshop's. A PDF processor renders DCTDecode DeviceCMYK samples as decoded and inverts them only through the image's Decode array, so a caller that keeps such an image as DCT and trusts the hint gives it `Decode [1 0 1 0 1 0 1 0]`.
    */
   readonly invertedCmyk: boolean;
   /** The ICC profile reassembled from APP2 `ICC_PROFILE` segments (ICC.1:2022, Annex B.4), or undefined when the file has none. It is returned as bytes and not parsed; `parseIccProfile` reads it. */
@@ -783,7 +783,7 @@ const checkFrameMarker = (marker: number): void => {
 
 /**
  * Reads a baseline or extended sequential 8-bit Huffman JPEG with one scan (ITU-T T.81 (1992), B.2 and Annex F), grey, three-component or four-component, with any sampling factors from 1 to 4, and returns its headers with a row decoder.
- * Each component is upsampled to the frame's largest factors by replication, the nearest-neighbour rule libjpeg uses with fancy upsampling off; libjpeg's default "fancy" upsampling interpolates 2:1 chroma instead, so its samples can differ by a few levels near edges in a subsampled component.
+ * Each component is upsampled to the frame's largest factors by replication, the nearest-neighbour rule libjpeg uses with fancy upsampling off where each factor divides the largest one (libjpeg refuses other ratios); libjpeg's default "fancy" upsampling interpolates 2:1 chroma instead, so its samples can differ by a few levels near edges in a subsampled component.
  * Progressive, lossless, arithmetic-coded, 12-bit and multi-scan files, frames of 2 or more than 4 components, and files with a DNL segment after the scan, which a frame of height 0 requires, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, throw ParseError with an `image-*` reason; images past `maxDecodedBytes` or `maxRowBytes` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): DecodedJpeg => {
