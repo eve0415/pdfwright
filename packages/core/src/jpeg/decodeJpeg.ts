@@ -118,7 +118,7 @@ const COSINE = [
 ];
 
 const unsupported = (
-  reason: 'jpeg-progressive' | 'jpeg-arithmetic' | 'jpeg-lossless' | 'jpeg-12-bit' | 'jpeg-components' | 'jpeg-color-transform' | 'jpeg-process',
+  reason: 'jpeg-12-bit' | 'jpeg-arithmetic' | 'jpeg-color-transform' | 'jpeg-components' | 'jpeg-lossless' | 'jpeg-process' | 'jpeg-progressive',
 ): never => {
   throw new UnsupportedFeatureError(`JPEG feature is unsupported: ${reason}`, reason);
 };
