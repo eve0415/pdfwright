@@ -65,6 +65,7 @@ describe('native layer round trips', () => {
     const read = readNative(first.bytes, date);
     const second = writeNative(read.document);
     expect(second.bytes).toStrictEqual(first.bytes);
+    expect(read.skipped).toStrictEqual([]);
   });
 
   it('reads the model after native-number rounding and default materialization', () => {
@@ -552,11 +553,12 @@ const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbi
 };
 
 describe('properties', () => {
-  it('reads every generated model back as its normalized form, which the model accepts', () => {
+  it('reads every generated model back as its normalized form, which the model accepts, leaving nothing out', () => {
     fc.assert(
       fc.property(modelsFrom(anyNumbers), generated => {
-        const read = readNative(writeNative(generated).bytes, date).document;
+        const { document: read, skipped } = readNative(writeNative(generated).bytes, date);
         expect(read).toStrictEqual(normalizeModel(generated));
+        expect(skipped).toStrictEqual([]);
         expect(() => {
           validateDocument(read);
         }).not.toThrow();

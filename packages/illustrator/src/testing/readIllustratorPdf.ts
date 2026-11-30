@@ -13,6 +13,7 @@ export interface ReadResult extends ContainerFacts {
   readonly nativeOrigin: NativeReadResult['nativeOrigin'];
   readonly header: ReadonlyMap<string, string>;
   readonly unknownBlocks: ReadonlyArray<string>;
+  readonly skipped: NativeReadResult['skipped'];
 }
 
 /** Resolves Illustrator page-piece streams and decompresses their native payload with fzstd, a development dependency. */
@@ -21,5 +22,5 @@ export const readIllustratorContainer = (pdf: Uint8Array): ContainerFacts => rea
 /** Reads the supported Illustrator-native layer model and every container fact, decompressing with fzstd. */
 export const readIllustratorPdf = (pdf: Uint8Array): ReadResult => {
   const { facts, read } = readIllustratorPdfParts(pdf, decompress);
-  return { ...facts, document: read.document, nativeOrigin: read.nativeOrigin, header: read.header, unknownBlocks: read.unknownBlocks };
+  return { ...facts, document: read.document, nativeOrigin: read.nativeOrigin, header: read.header, unknownBlocks: read.unknownBlocks, skipped: read.skipped };
 };

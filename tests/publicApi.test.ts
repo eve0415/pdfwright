@@ -158,6 +158,7 @@ describe('@pdfwright/illustrator', () => {
     });
 
     const read = readIllustratorPdf(bytes, { zstandard: decompress });
+    expect(read.skipped).toStrictEqual([]);
     expect(read.document.layers.map(({ name, visible }) => ({ name, visible }))).toStrictEqual([
       { name: 'Die', visible: true },
       { name: 'Cut', visible: false },

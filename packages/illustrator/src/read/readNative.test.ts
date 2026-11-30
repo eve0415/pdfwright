@@ -1,5 +1,6 @@
 import type { FillRule, IllustratorDocument, Item, Paint, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
+import type { SkippedNativeKind } from './skippedNativeContent.ts';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
@@ -7,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
-import { artDictionary, savedNative, savedPath } from '../testing/nativeBuilder.ts';
+import { artDictionary, savedEffect, savedNative, savedPath, savedPluginArt, savedText } from '../testing/nativeBuilder.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 
 import { tokenizeNative } from './nativeTokenizer.ts';
@@ -509,13 +510,16 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(readNative(writeNative(saved, { creator: '/String (ArtboardUUID) ,' }).bytes, date).document).toStrictEqual(normalizeModel(saved));
   });
 
-  // The model has no opacity, blending or knockout on a path, so only the neutral state line can be read.
-  it.each(['0 0.5 0 0 0 Xy', '0 1 1 0 0 Xy', '0 1 0 0 1 Xy'])('refuses a path whose transparency line is %s', line => {
+  // The model has no opacity, blending or knockout on a path, so only the neutral state line can be read; the raster after the path is painted under the neutral line set before it.
+  it.each(['0 0.5 0 0 0 Xy', '0 1 1 0 0 Xy', '0 1 0 0 1 Xy'])('skips a path whose transparency line is %s as object transparency', line => {
     const text = edited(savedBytes, '\r0 1 0 0 0 Xy\r', `\r${line}\r`);
-    const error = thrown(() => readNative(text, date));
+    const read = readNative(text, date);
+    expect(read.document).toStrictEqual(normalizeModel({ ...saved, layers: [{ name: 'Art', items: [savedRaster] }] }));
+    expect(read.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(text, '3 As') }]);
+    const error = thrown(() => readNative(text, date, 'refuse'));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-path-transparency' });
-    expect(error).toHaveProperty('message', expect.stringMatching(new RegExp(String.raw`native byte ${String(offsetOf(text, line))}\b`, 'u')));
+    expect(error).toMatchObject({ reason: 'native-object-transparency' });
+    expect(error).toHaveProperty('message', expect.stringMatching(new RegExp(String.raw`native byte ${String(offsetOf(text, '3 As'))}\b`, 'u')));
   });
 
   describe('properties', () => {
@@ -868,13 +872,6 @@ describe('grammar of files saved by Illustrator', () => {
     it.each([
       { case: 'a CMYK raster of kind 2', needle: '] 1 1 0 Xh', replacement: '] 1 1 2 Xh', at: '] 1 1 2 Xh' },
       { case: 'a spot raster of kind 0', needle: '] 1 1 3 Xh', replacement: '] 1 1 0 Xh', at: '] 1 1 0 Xh' },
-      { case: 'a mirrored raster', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ -3 0 0 4 4 6 ] 1 1 0 Xh', at: '[ -3 0 0 4 4 6 ] 1 1 0 Xh' },
-      {
-        case: 'a raster in a process colour space',
-        needle: '/DeviceCMYK XN',
-        replacement: '1 [0 0 0 1 /DeviceCMYK (placeholder) /Process] XC',
-        at: '1 [0 0 0 1 /DeviceCMYK (placeholder) /Process] XC',
-      },
     ])('refuses $case with UnsupportedFeatureError at its line', ({ needle, replacement, at }) => {
       const bytes = edited(nativeBytes, needle, replacement);
       const error = thrown(() => readNative(bytes, date));
@@ -886,24 +883,12 @@ describe('grammar of files saved by Illustrator', () => {
   // Every row starts with a path written without an anchor count, so the refusal is reached only by reading that path first.
   const lead = [...blackFill, ...savedPath(fourth, ['f'])];
   const refusalRows = [
-    { name: 'a text object', body: ['/AI11Text :', '0 /FreeUndo ,', ';'], at: '/AI11Text :' },
     { name: 'an open stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['S'])], at: 'S\rLB' },
     { name: 'an open filled and stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['B'])], at: 'B\rLB' },
-    { name: 'an unpainted closed path', body: savedPath(first, ['n']), at: 'n\rLB' },
-    { name: 'an unpainted open path', body: savedPath(first, ['N']), at: 'N\rLB' },
-    { name: 'an unpainted path ended with H', body: savedPath(first, ['H']), at: 'H\rLB' },
-    { name: 'a guide', body: savedPath(first, ['(placeholder) *']), at: '(placeholder) *' },
     { name: 'a gray fill', body: ['0.5 g', ...savedPath(first, ['f'])], at: '0.5 g' },
     { name: 'a gray stroke', body: ['0.5 G'], at: '0.5 G' },
     { name: 'a named process fill', body: ['0 0 0 1 (placeholder) 0 0 Xk'], at: '0 0 0 1 (placeholder) 0 0 Xk' },
     { name: 'a custom paint', body: ['0 0 0 1 0 0 0 (placeholder) 0 1 XX'], at: '0 0 0 1 0 0 0 (placeholder) 0 1 XX' },
-    { name: 'a hidden object', body: ['1 Xw', ...savedPath(first, ['f'])], at: '1 Xw' },
-    { name: 'a named appearance after a path', body: [...savedPath(first, ['f']), ...artDictionary, '6 (placeholder) XW'], at: '6 (placeholder) XW' },
-    {
-      name: 'a named appearance after a group',
-      body: ['0 Ae', 'u', ...savedPath(first, ['f']), 'U', '0 0 Xd', '6 (placeholder) XW'],
-      at: '6 (placeholder) XW',
-    },
     { name: 'a group opened with 1 Ae', body: ['1 Ae', 'u', ...savedPath(first, ['f']), 'U'], at: '1 Ae' },
     {
       name: 'a clipping path inside a group',
@@ -941,6 +926,15 @@ describe('grammar of files saved by Illustrator', () => {
       at: 'f\r*U',
     },
     { name: 'a stroke with no stroke paint', body: savedPath(first, ['s']), at: 's\rLB' },
+    { name: 'a named appearance after a state line', body: ['0 R', '6 (placeholder) XW'], at: '6 (placeholder) XW' },
+    { name: 'a named appearance first in a group', body: ['0 Ae', 'u', '6 (placeholder) XW', ...savedPath(first, ['f']), 'U'], at: '6 (placeholder) XW' },
+    {
+      name: 'commented-out art that no named appearance follows',
+      body: ['0 Ae', 'u', ...savedPath(first, ['f']), 'U', '0 0 Xd', '6 () XW', '%_0 Ae', '%_u', '%_U'],
+      at: '%_0 Ae',
+    },
+    { name: 'a text record with a line that is no entry', body: ['/AI11Text :', '0 /FreeUndo ,', '1 2 m', ';', ''], at: '1 2 m' },
+    { name: 'plugin art without its numbers', body: ['0 Ae', '(placeholder) XP', '9 () XW'], at: '(placeholder) XP' },
     { name: 'a commented-out point', body: ['%_0 0 m'], at: '%_0 0 m' },
     { name: 'a commented-out stroke width', body: ['%_1 w'], at: '%_1 w' },
     { name: 'a commented-out paint', body: ['%_0 0 0 1 k'], at: '%_0 0 0 1 k' },
@@ -956,5 +950,402 @@ describe('grammar of files saved by Illustrator', () => {
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toMatchObject({ reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
+  });
+});
+
+const readBody = (body: ReadonlyArray<string>) => {
+  const bytes = savedNative([body], date);
+  const read = readNative(bytes, date);
+  return { bytes, items: read.document.layers[0]?.items ?? [], skipped: read.skipped };
+};
+const refusal = (bytes: Uint8Array): Error | undefined => thrown(() => readNative(bytes, date, 'refuse'));
+// The offset of the whole line or lines `start`, so that 6 10 m is not found inside 26 10 m.
+const startOf = (bytes: Uint8Array, start: string): number => offsetOf(bytes, `\r${start}\r`) + 1;
+// The Design layer's items are a path, a compound path, a spot raster, a group and a clipping group around a CMYK raster.
+const withoutDesignItem = (index: number): IllustratorDocument =>
+  normalizeModel({
+    ...document,
+    layers: document.layers.map(layer => (layer.name === 'Design' ? { ...layer, items: layer.items.filter((_, at) => at !== index) } : layer)),
+  });
+const latin1 = new TextDecoder('latin1');
+const lastLine = (bytes: Uint8Array, needle: string): number => latin1.decode(bytes).lastIndexOf(needle);
+
+describe('skipped content', () => {
+  const kept = filled([first], black);
+
+  // Each construct leaves the paint state as it found it, has a first line no other line of its fixture has, and is written as files saved by Illustrator 28 to 31 write it.
+  const constructs = [
+    { name: 'a text object', kind: 'text', lines: savedText, start: '/AI11Text :' },
+    { name: 'plugin art', kind: 'plugin-art', lines: savedPluginArt, start: '0 Ae\r(placeholder) 0 1 2 XP' },
+    { name: 'a guide', kind: 'guide', lines: savedPath(outline(5), ['(placeholder) *']), start: '5 10 m' },
+    { name: 'an unpainted path', kind: 'unpainted-path', lines: savedPath(outline(6), ['n']), start: '6 10 m' },
+    { name: 'a hidden path', kind: 'hidden-object', lines: ['1 Xw', ...savedPath(outline(7), ['f']), '0 Xw'], start: '7 10 m' },
+    {
+      name: 'a path under a transparency',
+      kind: 'object-transparency',
+      lines: ['0 0.5 0 0 0 Xy', ...savedPath(outline(8), ['f']), '0 1 0 0 0 Xy'],
+      start: '8 10 m',
+    },
+    {
+      name: 'a path with a named appearance',
+      kind: 'appearance',
+      lines: [...savedPath(outline(9), ['f']), ...artDictionary, '6 (placeholder) XW'],
+      start: '9 10 m',
+    },
+    {
+      name: 'a group with an effect',
+      kind: 'appearance',
+      lines: savedEffect(['0 Ae', 'u', ...savedPath(outline(11), ['f']), 'U'], savedPath(outline(12), ['n'])),
+      start: '0 Ae\ru\r11 10 m',
+    },
+  ] as const satisfies Array<{ name: string; kind: SkippedNativeKind; lines: ReadonlyArray<string>; start: string }>;
+
+  describe.each(constructs)('$name', ({ kind, lines, start }) => {
+    it('is left out twice, counted twice from the first one, around a path that is read', () => {
+      const { bytes, items, skipped } = readBody([...blackFill, ...lines, ...savedPath(first, ['f']), ...lines]);
+      expect(items).toStrictEqual([kept]);
+      expect(skipped).toStrictEqual([{ kind, count: 2, firstOffset: startOf(bytes, start) }]);
+    });
+
+    it('is refused with the reason that names its kind when content is refused', () => {
+      const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), ...lines, ...lines]], date);
+      const error = refusal(bytes);
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: `native-${kind}` });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, start))));
+    });
+
+    it('is left out of a group, which keeps its other item', () => {
+      const { items, skipped } = readBody([...blackFill, '0 Ae', 'u', ...lines, ...savedPath(first, ['f']), 'U', '9 () XW']);
+      expect(items).toStrictEqual([{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [kept] }]);
+      expect(skipped).toMatchObject([{ kind, count: 1 }]);
+    });
+
+    it('is left out of a clipping group, which keeps its clipping path and its other item', () => {
+      const { items, skipped } = readBody([
+        ...blackFill,
+        '0 Ae',
+        'q',
+        ...lines,
+        ...savedPath(first, ['f']),
+        ...savedPath(second, ['h', 'W', 'n']),
+        'Q',
+        '9 () XW',
+      ]);
+      expect(items).toStrictEqual([{ kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(second)], fillRule: 'nonzero' }, items: [kept] }]);
+      expect(skipped).toMatchObject([{ kind, count: 1 }]);
+    });
+
+    // A group left with no item would not validate, and the writer puts an item before every clipping path.
+    it('leaves out a group and a clipping group it is the only item of', () => {
+      const body = [
+        ...blackFill,
+        '0 Ae',
+        'u',
+        ...lines,
+        'U',
+        '9 () XW',
+        '0 Ae',
+        'q',
+        ...lines,
+        ...savedPath(second, ['h', 'W', 'n']),
+        'Q',
+        '9 () XW',
+        ...savedPath(first, ['f']),
+      ];
+      const { bytes, items, skipped } = readBody(body);
+      expect(items).toStrictEqual([kept]);
+      expect(skipped).toStrictEqual([
+        { kind: 'emptied-group', count: 2, firstOffset: offsetOf(bytes, '0 Ae\ru\r') },
+        { kind, count: 2, firstOffset: startOf(bytes, start) },
+      ]);
+    });
+  });
+
+  const members = [
+    { name: 'a guide', kind: 'guide', member: savedPath(fourth, ['(placeholder) *']) },
+    { name: 'an unpainted path', kind: 'unpainted-path', member: savedPath(fourth, ['n']) },
+    { name: 'a hidden path', kind: 'hidden-object', member: ['1 Xw', ...savedPath(fourth, ['f']), '0 Xw'] },
+    { name: 'a path under a transparency', kind: 'object-transparency', member: ['0 0.5 0 0 0 Xy', ...savedPath(fourth, ['f']), '0 1 0 0 0 Xy'] },
+  ] as const;
+  const clipping = (member: ReadonlyArray<string>): Array<string> => [
+    ...blackFill,
+    '0 Ae',
+    'q',
+    ...savedPath(third, ['f']),
+    '0 Ae',
+    '*u',
+    ...savedPath(second, ['h', 'W', 'n']),
+    ...member.flatMap(line => (line === 'f' ? ['h', 'W', 'n'] : [line])),
+    '*U',
+    'Q',
+    '9 () XW',
+    ...savedPath(first, ['f']),
+  ];
+
+  // A member of a compound path cannot be left out alone, since the compound path without it is another shape.
+  it.each(members)('leaves out a compound path with $name as a member whole, counted once', ({ kind, member }) => {
+    const { bytes, items, skipped } = readBody([...blackFill, '0 Ae', '*u', ...savedPath(second, ['f']), ...member, '*U', ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind, count: 1, firstOffset: offsetOf(bytes, '0 Ae\r*u\r') }]);
+  });
+
+  // A clipping path is never left out alone.
+  it.each(members.slice(0, 3))('leaves out the clipping group of a compound clipping path with $name as a member, counted once', ({ kind, member }) => {
+    const { bytes, items, skipped } = readBody(clipping(member));
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind, count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
+  });
+
+  // A transparency changes nothing a clipping path does.
+  it('reads a compound clipping path with a member under a transparency', () => {
+    const [, , , transparent] = members;
+    const { items, skipped } = readBody(clipping(transparent.member));
+    expect(items).toStrictEqual([
+      {
+        kind: 'clipGroup',
+        locked: false,
+        clip: { subpaths: [subpathOf(second), subpathOf(fourth)], fillRule: 'nonzero' },
+        items: [filled([third], black)],
+      },
+      kept,
+    ]);
+    expect(skipped).toStrictEqual([]);
+  });
+
+  it('refuses a compound path with a text record as a member', () => {
+    const bytes = savedNative([[...blackFill, '0 Ae', '*u', ...savedPath(second, ['f']), ...savedText, '*U']], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '/AI11Text :'))));
+  });
+
+  // Skipping the lines from 1 Xw to 0 Xw would leave the black fill in effect for the path after it.
+  it('keeps the paint a hidden object sets in effect after it', () => {
+    const { items, skipped } = readBody([...blackFill, '1 Xw', '0 1 0 0 k', ...savedPath(second, ['f']), '0 Xw', ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([filled([first], magenta)]);
+    expect(skipped).toMatchObject([{ kind: 'hidden-object', count: 1 }]);
+  });
+
+  // Leaving out the clipping path alone would leave its items unclipped.
+  it('leaves out a clipping group whose clipping path is hidden, counted once', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(third, ['f']),
+      '1 Xw',
+      ...savedPath(second, ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      '0 Xw',
+      ...savedPath(first, ['f']),
+    ];
+    const { bytes, items, skipped } = readBody(body);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
+    const error = refusal(bytes);
+    expect(error).toMatchObject({ reason: 'native-hidden-object' });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '2 10 m'))));
+  });
+
+  // Reading a clipping group that is left out still saves the state at q and marks what Q may restore, so the black Q would restore and the magenta set inside stay ambiguous.
+  it('refuses a path after a clipping group left out for its opacity when Q may restore its fill', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      '0 1 0 0 k',
+      ...savedPath(second, ['f']),
+      ...savedPath(fourth, ['h', 'W', 'n']),
+      'Q',
+      '0 0.3 0 2 0 Xy',
+      '0 0 Xd',
+      '6 () XW',
+      ...savedPath(third, ['f']),
+    ];
+    const bytes = savedNative([body], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+    const settled = readBody([...body.slice(0, -savedPath(third, ['f']).length), '0 1 0 0 k', ...savedPath(third, ['f'])]);
+    expect(settled.items).toStrictEqual([filled([third], magenta)]);
+    expect(settled.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(settled.bytes, '0 Ae\rq\r') }]);
+  });
+
+  // The transparency Q may restore is refused before its value would leave the path out.
+  it('refuses a path under a transparency a clipping group leaves ambiguous', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(second, ['f']),
+      '0 0.5 0 0 0 Xy',
+      ...savedPath(fourth, ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      ...savedPath(third, ['f']),
+    ];
+    const bytes = savedNative([body], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+  });
+
+  // The transparency line before 0 0 Xd belongs to the text, while the width line sets the stroke of what follows.
+  it('restores the transparency a text object sets for itself and keeps the stroke width it sets', () => {
+    const text = [...savedText.slice(0, -2), '0 0.5 0 0 0 Xy', '2 w', '0 0 Xd', '6 () XW'];
+    const { items, skipped } = readBody(['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...text, ...savedPath(first, ['b'])]);
+    expect(items).toStrictEqual([{ ...kept, stroke: { paint: black, width: 2, overprint: false } }]);
+    expect(skipped).toMatchObject([{ kind: 'text', count: 1 }]);
+  });
+
+  it('refuses a text record that no empty line ends', () => {
+    const bytes = savedNative([[...blackFill, ...savedText.filter(line => line !== '')]], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r;\r'))));
+  });
+
+  // The art an effect draws sets magenta, which stays in effect; the source art's commented-out cyan sets nothing.
+  it('leaves out an object with an effect while its drawn art sets state and its source art does not', () => {
+    const effect = savedEffect(['0 Ae', 'u', '0 1 0 0 k', ...savedPath(second, ['f']), 'U'], ['1 0 0 0 k', ...savedPath(fourth, ['f'])]);
+    const { bytes, items, skipped } = readBody([...blackFill, ...effect, ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([filled([first], magenta)]);
+    expect(skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: offsetOf(bytes, '0 Ae\ru\r') }]);
+  });
+
+  // The text inside the group is part of the group the appearance leaves out, so it is not counted again; refusing content names the text, which is read first.
+  it('counts a group left out for its named appearance once, whatever it holds', () => {
+    const body = [...blackFill, '0 Ae', 'u', ...savedText, ...savedPath(second, ['f']), 'U', '0 0 Xd', '6 (placeholder) XW', ...savedPath(first, ['f'])];
+    const { bytes, items, skipped } = readBody(body);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: offsetOf(bytes, '0 Ae\ru\r') }]);
+    expect(refusal(bytes)).toMatchObject({ reason: 'native-text' });
+  });
+
+  // Mid-layer the opacity line after Q can only be the clipping group's; right before LB it may be the layer's, and stays refused.
+  it('leaves out a clipping group with an opacity line between Q and another object', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(second, ['f']),
+      ...savedPath(fourth, ['h', 'W', 'n']),
+      'Q',
+      '0 0.3 0 2 0 Xy',
+      '0 0 Xd',
+      '6 () XW',
+      ...savedPath(first, ['f']),
+    ];
+    const { bytes, items, skipped } = readBody(body);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
+  });
+
+  // Only flag lines and art dictionaries stand between the opacity lines and LB, so the line may still be the layer's.
+  it('refuses a clipping group opacity line that no object follows before LB', () => {
+    const bytes = savedNative(
+      [
+        [
+          ...blackFill,
+          '0 Ae',
+          'q',
+          ...savedPath(second, ['f']),
+          ...savedPath(fourth, ['h', 'W', 'n']),
+          'Q',
+          '0 0.3 0 2 0 Xy',
+          '0 0 Xd',
+          '6 () XW',
+          '0 Xw',
+          ...artDictionary,
+        ],
+      ],
+      date,
+    );
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0 2 0 Xy'))));
+  });
+
+  // The path is left out as hidden first, so its named appearance adds no second count.
+  it('counts a hidden object with a named appearance once, as hidden', () => {
+    const { bytes, items, skipped } = readBody([
+      ...blackFill,
+      '1 Xw',
+      ...savedPath(second, ['f']),
+      ...artDictionary,
+      '6 (placeholder) XW',
+      '0 Xw',
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, '\r2 10 m\r') + 1 }]);
+  });
+
+  it('leaves out a group whose transparency has a knockout before another object, and reads a group with opacity', () => {
+    const group = (line: string): Array<string> => ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', line, '0 0 Xd', '6 () XW'];
+    const { bytes, items, skipped } = readBody([...blackFill, ...group('0 0.5 0 1 0 Xy'), ...group('0 0.5 1 0 0 Xy'), ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([{ kind: 'group', locked: false, opacity: 0.5, isolated: true, items: [filled([second], black)] }, kept]);
+    expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(bytes, '0 Ae\ru\r') }]);
+  });
+
+  describe('rasters', () => {
+    it.each([
+      { case: 'mirrored', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ -3 0 0 4 4 6 ] 1 1 0 Xh' },
+      { case: 'rotated', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ 0 3 -4 0 5 6 ] 1 1 0 Xh' },
+      { case: 'upside down', kind: 'raster-transform', needle: '[ 3 0 0 4 1 6 ] 1 1 0 Xh', replacement: '[ 3 0 0 -4 1 2 ] 1 1 0 Xh' },
+      { case: 'under a transparency', kind: 'object-transparency', needle: 'q\r0 1 0 0 0 Xy\r', replacement: 'q\r0 0.5 0 0 0 Xy\r' },
+    ] as const)('leaves out a CMYK raster $case and the clipping group it was the only item of', ({ kind, needle, replacement }) => {
+      const bytes = edited(nativeBytes, needle, replacement);
+      const read = readNative(bytes, date);
+      expect(read.document).toStrictEqual(withoutDesignItem(4));
+      expect(read.skipped).toStrictEqual([
+        { kind: 'emptied-group', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') },
+        { kind, count: 1, firstOffset: lastLine(bytes, '%AI5_File:') },
+      ]);
+      expect(refusal(bytes)).toMatchObject({ reason: `native-${kind}` });
+    });
+
+    it('reads a CMYK raster after the alpha-is-shape line', () => {
+      expect(readNative(edited(nativeBytes, 'q\r0 1 0 0 0 Xy\r', 'q\r0 1 0 0 1 Xy\r'), date).skipped).toStrictEqual([]);
+    });
+
+    // The raster is in a process colour and mirrored, and counts once, by its colour, which its lines give first.
+    it('leaves out a raster in a named process colour once, mirrored or not', () => {
+      const process = edited(nativeBytes, '1 [0.2 0 0 0 /DeviceCMYK (White) /Separation] XC', '1 [0.2 0 0 0 /DeviceCMYK (placeholder) /Process] XC');
+      for (const bytes of [process, edited(process, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ -7 0 0 8 12 14 ] 1 1 3 Xh')]) {
+        const read = readNative(bytes, date);
+        expect(read.document).toStrictEqual(withoutDesignItem(2));
+        expect(read.skipped).toStrictEqual([{ kind: 'raster-colour', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
+      }
+    });
+
+    it('refuses a process raster with four components', () => {
+      const bytes = edited(nativeBytes, '/DeviceCMYK XN', '1 [0 0 0 1 /DeviceCMYK (placeholder) /Process] XC');
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '[ 3 0 0 4 1 6 ] 1 1 0 Xh'))));
+    });
+  });
+
+  describe('properties', () => {
+    // Inserting a construct anywhere among paths that are read leaves the model as it is without the construct and counts the construct once, from its first line.
+    it('leaves the model unchanged and counts one construct inserted between paths that are read', () => {
+      fc.assert(
+        fc.property(fc.integer({ min: 1, max: 4 }), fc.nat(), fc.constantFrom(...constructs), (count, at, { kind, lines, start }) => {
+          const paths = Array.from({ length: count }, (_, index) => savedPath(outline(20 + index * 3), ['f']));
+          const position = at % (count + 1);
+          const without = readBody([...blackFill, ...paths.flat()]);
+          const withConstruct = readBody([...blackFill, ...paths.slice(0, position).flat(), ...lines, ...paths.slice(position).flat()]);
+          expect(withConstruct.items).toStrictEqual(without.items);
+          expect(without.skipped).toStrictEqual([]);
+          expect(withConstruct.skipped).toStrictEqual([{ kind, count: 1, firstOffset: startOf(withConstruct.bytes, start) }]);
+        }),
+      );
+    });
   });
 });

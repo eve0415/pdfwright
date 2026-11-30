@@ -117,6 +117,7 @@ describe('reading package output', () => {
   it('reads the artwork and header of a bottom-left native copy', () => {
     const read = readIllustratorPdf(writeIllustratorPdf(model), options);
     expect(read.document).toStrictEqual(normalizeModel(model));
+    expect(read.skipped).toStrictEqual([]);
     expect(read.nativeOrigin).toBe('artboard-bottom-left');
     expect(read.header.get('%AI3_Cropmarks')).toBe('0 0 283.4645669291 198.4251968504');
     expect(read.native).toStrictEqual(writeNative(model).bytes);
@@ -341,6 +342,30 @@ describe('refusals', () => {
   it('refuses an unknown compression wrapper', () => {
     const pdf = wrappedPdf('%AI99_UnknownPayload', Uint8Array.of(1, 2, 3));
     expect(() => readIllustratorPdf(pdf, options)).toThrow(UnsupportedFeatureError);
+  });
+
+  it('skips native content the model cannot hold by default and refuses it on request', () => {
+    const native = decoder.decode(writeNative(pathOnly).bytes).replace('0 Xw\r', '0 Xw\r/AI11Text :\r;\r\r');
+    const zstandard = (): Uint8Array => encoder.encode(native);
+    const pdf = writeIllustratorPdf(pathOnly);
+    const offset = native.indexOf('/AI11Text :');
+    for (const skipping of [{ zstandard }, { zstandard, unsupportedContent: 'skip' } as const]) {
+      const read = readIllustratorPdf(pdf, skipping);
+      expect(read.document).toStrictEqual(normalizeModel(pathOnly));
+      expect(read.skipped).toStrictEqual([{ kind: 'text', count: 1, firstOffset: offset }]);
+    }
+    const error = thrown(() => {
+      readIllustratorPdf(pdf, { zstandard, unsupportedContent: 'refuse' });
+    });
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-text' });
+    expect(error?.message).toMatch(new RegExp(String.raw`native byte ${String(offset)}\b`, 'u'));
+  });
+
+  it('refuses an unsupportedContent other than skip and refuse', () => {
+    const wrong: ReadIllustratorPdfOptions = { ...options };
+    Object.defineProperty(wrong, 'unsupportedContent', { value: 'drop', enumerable: true });
+    expect(() => readIllustratorPdf(writeIllustratorPdf(pathOnly), wrong)).toThrow(InvalidArgumentError);
   });
 
   it('refuses native grammar the reader does not support', () => {
