@@ -735,13 +735,14 @@ const finishScan = (input: {
     return unsupported('jpeg-color-transform');
   }
   const components = scanHeader(data, bounds, { frame, quantization, dc, ac });
-  const end = scanEnd(data, start, frame.height);
+  // Both limits are known from the headers, so they are checked before the entropy-coded data is read.
   if (rowBytes(frame) > maxRowBytes) {
     throw new ResourceLimitError('max-row-bytes', 'JPEG MCU row exceeds maxRowBytes');
   }
   if (frame.width * frame.height * count > maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'JPEG decoded samples exceed maxDecodedBytes');
   }
+  const end = scanEnd(data, start, frame.height);
   // ISO 32000-1:2008, 7.4.8, Table 13: an Adobe marker overrides DecodeParms ColorTransform, whose absent default is 1 for three components and 0 otherwise; a nonzero transform turns three components from YCbCr to RGB and four from YCCK to CMYK.
   const transform = adobeColorTransform ?? colorTransform ?? (count === 3 ? 1 : 0);
   const conversion = transform === 0 || count === 1 ? 'none' : count === 3 ? 'ycbcr' : 'ycck';

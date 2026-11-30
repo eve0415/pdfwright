@@ -968,8 +968,20 @@ describe('jpeg limits', () => {
   it('counts one data unit per MCU of a subsampled grey frame against maxRowBytes', () => {
     // A one-component scan is non-interleaved, so the 24-pixel row holds three data units of 64 bytes and 24 samples: 216 bytes.
     const image = sampled(24, 9, [0x22]);
+    expect(() => decodeJpeg(dcJpeg(image), { maxRowBytes: 215 })).toThrow(ResourceLimitError);
     expect(() => decodeJpeg(dcJpeg(image), { maxRowBytes: 215 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
     expect(decodedRows(dcJpeg(image), { maxRowBytes: 216 })).toStrictEqual(dcSamples(image));
+  });
+
+  it('checks both limits from the headers before reading the entropy-coded data', () => {
+    // A 4096 × 4096 four-component frame is 64 MiB of samples, and the scan's data ends without an EOI marker, which reading it first would report as truncated.
+    const components = [0x41, 0x11, 0x11, 0x41].map((factors, index) => [index + 1, factors, 0]);
+    const header = [Q_ONE, DC_ZERO, AC_EOB, sof({ height: 4096, width: 4096, components }), sos(components.map(([id = 0]) => [id, 0x00]))];
+    const unterminated = Uint8Array.from([0xff, 0xd8, ...header.flat(), ...new Uint8Array(4096)]);
+    expect(failure(() => decodeJpeg(unterminated, { maxDecodedBytes: 2 ** 30 }))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
+    expect(() => decodeJpeg(unterminated)).toThrow(ResourceLimitError);
+    expect(() => decodeJpeg(unterminated)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(() => decodeJpeg(unterminated, { maxDecodedBytes: 2 ** 30, maxRowBytes: 1024 })).toThrow(expect.objectContaining({ reason: 'max-row-bytes' }));
   });
 
   it('refuses an infinite limit', () => {
