@@ -117,15 +117,17 @@ const reasonOf = (run: () => void): string => {
   }
 };
 
-describe('maxImageBytes', () => {
-  // A flat 64 by 100 RGB image: 19,200 decoded bytes, which Flate encodes in a few dozen.
-  const rgb = `/Width ${String(WIDTH)}/Height 100/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode`;
-  const declared = WIDTH * 100 * 3;
-  const flat = deflateZlib(new Uint8Array(declared).fill(0x80));
+// A flat 64 by 100 RGB image: 19,200 decoded bytes, which Flate encodes in a few dozen.
+const rgb = `/Width ${String(WIDTH)}/Height 100/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode`;
+const declared = WIDTH * 100 * 3;
+const flat = deflateZlib(new Uint8Array(declared).fill(0x80));
 
+// How converting the flat image's file ends under a maxImageBytes.
+const convertingFlat = (maxImageBytes: number): string => reasonOf(() => convertToCmyk(loadDocument(drawing(rgb, flat), { maxImageBytes }), CONVERSION));
+
+describe('maxImageBytes', () => {
   it('charges an image once at its declared decoded size: conversion passes at that size and is refused one byte below it', () => {
-    const at = (maxImageBytes: number): string => reasonOf(() => convertToCmyk(loadDocument(drawing(rgb, flat), { maxImageBytes }), CONVERSION));
-    expect([at(declared), at(declared - 1)]).toStrictEqual(['done', 'ResourceLimitError max-image-bytes']);
+    expect([convertingFlat(declared), convertingFlat(declared - 1)]).toStrictEqual(['done', 'ResourceLimitError max-image-bytes']);
   });
 
   it('refuses before decoding any row: data that cannot be inflated is refused by the budget below the declared size', () => {
@@ -155,7 +157,7 @@ describe('maxImageBytes', () => {
     convertToCmyk(document, CONVERSION);
     const saved = document.save();
     expect(saved.kind).toBe('streamed');
-    const lengths = [saved.toBytes().length, saved.toBytes().length, saved.measureByteLength()];
+    const lengths = [saved.toBytes().length, saved.toBytes().length, saved.byteLength];
     expect(lengths).toStrictEqual([SAVED_LENGTH, SAVED_LENGTH, SAVED_LENGTH]);
   });
 
