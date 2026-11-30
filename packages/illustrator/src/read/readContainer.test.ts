@@ -1,4 +1,4 @@
-import type { ShapedPdfInput } from '../testing/illustratorShapedPdf.ts';
+import type { ShapedPdfInput, ShapedStream } from '../testing/illustratorShapedPdf.ts';
 
 import {
   InvalidArgumentError,
@@ -504,6 +504,76 @@ describe('maxNativeBytes', () => {
   it.each([-1, 1.5, Number.NaN])('refuses a maxNativeBytes of %s', limit => {
     const pdf = illustratorShapedPdf({ streams: [block] });
     expect(() => readIllustratorContainer(pdf, decompress, limit)).toThrow(InvalidArgumentError);
+  });
+});
+
+const withMetadata = (size: number): Uint8Array =>
+  illustratorShapedPdf({ streams: [block, { key: 'AIMetaData', stored: deflateZlib(new Uint8Array(size)), filter: 'FlateDecode' }] });
+
+describe('private-data block bytes', () => {
+  // The joined blocks may total maxNativeBytes plus 1 MiB (1,048,576 bytes): the wrapper, the framing of incompressible data and the text header of block 1.
+  const maxNativeBytes = 4096;
+  const limit = 1_052_672;
+  type Storage = 'flate' | 'raw';
+  const filtered = (parts: ReadonlyArray<Uint8Array>, storages: ReadonlyArray<Storage>): Array<ShapedStream> =>
+    parts.map((part, index) =>
+      storages[index] === 'flate'
+        ? { key: `AIPDFPrivateData${String(index + 1)}`, stored: deflateZlib(part), filter: 'FlateDecode' }
+        : { key: `AIPDFPrivateData${String(index + 1)}`, stored: part },
+    );
+  // Block 1 is a text header of whatever length makes the blocks total `total` bytes, and the wrapped payload follows in two blocks.
+  const container = (total: number, storages: ReadonlyArray<Storage>) => {
+    const header = new Uint8Array(total - wrapped.length).fill(0x41);
+    header[0] = 0x25;
+    const parts = [header, ...splitBlocks(wrapped, [40])];
+    return { pdf: illustratorShapedPdf({ streams: filtered(parts, storages) }), lengths: parts.map(part => part.length) };
+  };
+
+  it.each([
+    { name: 'Flate', storages: ['flate', 'flate', 'flate'] as const },
+    { name: 'unfiltered', storages: ['raw', 'raw', 'raw'] as const },
+    { name: 'mixed', storages: ['flate', 'raw', 'flate'] as const },
+  ])('reads $name blocks that total exactly the limit and refuses one byte more', ({ storages }) => {
+    const atLimit = container(limit, storages);
+    const facts = readIllustratorContainer(atLimit.pdf, decompress, maxNativeBytes);
+    expect([facts.native, facts.blockLengths]).toStrictEqual([native, atLimit.lengths]);
+    const past = container(limit + 1, storages).pdf;
+    expect(() => readIllustratorContainer(past, decompress, maxNativeBytes)).toThrow(ResourceLimitError);
+    expect(() => readIllustratorContainer(past, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+  });
+
+  it('refuses blocks that are each under the limit and together over it', () => {
+    const { pdf, lengths } = container(limit + 1, ['raw', 'raw', 'raw']);
+    expect(lengths.every(length => length < limit)).toBe(true);
+    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+  });
+
+  it('stops at the block that crosses the limit without reading the blocks after it', () => {
+    // Block 3 is not a zlib stream, so inflating it would raise a ParseError instead.
+    const header = new Uint8Array(limit - 10).fill(0x41);
+    header[0] = 0x25;
+    const streams = [
+      ...filtered([header, wrapped], ['flate', 'flate']),
+      { key: 'AIPDFPrivateData3', stored: Uint8Array.of(1, 2, 3, 4), filter: 'FlateDecode' },
+    ];
+    const pdf = illustratorShapedPdf({ streams });
+    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(ResourceLimitError);
+    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+  });
+
+  it('refuses a Flate block that inflates past the limit on its own', () => {
+    const pdf = illustratorShapedPdf({ streams: filtered([new Uint8Array(limit + 1).fill(0x41)], ['flate']) });
+    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+  });
+
+  it('reads Flate metadata of exactly the limit', () => {
+    expect(readIllustratorContainer(withMetadata(limit), decompress, maxNativeBytes).metaData).toStrictEqual(new Uint8Array(limit));
+  });
+
+  it('refuses Flate metadata one byte past the limit', () => {
+    const pdf = withMetadata(limit + 1);
+    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(ResourceLimitError);
+    expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
   });
 });
 
