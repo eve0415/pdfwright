@@ -3,6 +3,7 @@ import type { PdfDictionaryEntries, PdfObject } from '../object/pdfObject.ts';
 import type { SavedPdf, StreamedSavedPdf } from '../write/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { LoadedPage } from './loadedPage.ts';
+import type { OperationLimits } from './operation.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -13,7 +14,6 @@ import { pdfDate } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { extractText } from '../inspect/text/extractText.ts';
@@ -25,7 +25,7 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { loadDocument } from './loadDocument.ts';
-import { currentMeter, defaultMaxProcessedBytes, OperationScopeError, withMeter, withOperation } from './operation.ts';
+import { currentMeter, defaultMaxProcessedBytes, operationBudgets, OperationScopeError, withBudgets, withOperation } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
@@ -34,6 +34,9 @@ const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError',
 const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
 const pages = { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' };
 const page = { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<>>>>' };
+
+// Limits of an operation that bound the processed bytes only.
+const budget = (maxProcessedBytes: number): OperationLimits => ({ maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER });
 
 describe('operation scope', () => {
   it('refuses to read the meter outside an operation', () => {
@@ -45,18 +48,18 @@ describe('operation scope', () => {
   const second = {};
 
   it('gives each outermost call a fresh budget and lets a nested call on the same document share it under the outer limit', () => {
-    const outer = withOperation([first], 10, () => {
+    const outer = withOperation([first], budget(10), () => {
       currentMeter().charge(6);
-      withOperation([first], 1000, () => {
+      withOperation([first], budget(1000), () => {
         currentMeter().charge(4);
       });
       return currentMeter().used;
     });
     expect(outer).toBe(10);
     expect(() => {
-      withOperation([first], 10, () => {
+      withOperation([first], budget(10), () => {
         currentMeter().charge(6);
-        withOperation([first], 1000, () => {
+        withOperation([first], budget(1000), () => {
           currentMeter().charge(5);
         });
       });
@@ -64,7 +67,7 @@ describe('operation scope', () => {
     // The slot is empty again after a call that threw, and the next call starts from nothing.
     expect(() => currentMeter()).toThrow(OperationScopeError);
     expect(
-      withOperation([first], 10, () => {
+      withOperation([first], budget(10), () => {
         currentMeter().charge(10);
         return currentMeter().used;
       }),
@@ -72,14 +75,14 @@ describe('operation scope', () => {
   });
 
   it('runs a nested call on another document under its own budget and resumes the outer one after it', () => {
-    const used = withOperation([first], 10, () => {
+    const used = withOperation([first], budget(10), () => {
       currentMeter().charge(6);
-      const inner = withOperation([second], 1000, () => {
+      const inner = withOperation([second], budget(1000), () => {
         currentMeter().charge(500);
         return currentMeter().used;
       });
       expect(() => {
-        withOperation([second], 4, () => {
+        withOperation([second], budget(4), () => {
           currentMeter().charge(5);
         });
       }).toThrow(exhausted);
@@ -89,11 +92,11 @@ describe('operation scope', () => {
   });
 
   it('shares an operation on two documents with a nested call on either, but not with one on a third', () => {
-    const used = withOperation([first, second], 10, () => {
-      withOperation([second], 1000, () => {
+    const used = withOperation([first, second], budget(10), () => {
+      withOperation([second], budget(1000), () => {
         currentMeter().charge(4);
       });
-      withOperation([{}], 1000, () => {
+      withOperation([{}], budget(1000), () => {
         currentMeter().charge(400);
       });
       return currentMeter().used;
@@ -101,15 +104,15 @@ describe('operation scope', () => {
     expect(used).toBe(4);
   });
 
-  it('installs a caller-held meter around one step and restores the running operation after it', () => {
-    const held = processedBytesBudget(100);
-    const used = withOperation([first], 10, () => {
-      withMeter(held, () => {
+  it('installs caller-held budgets around one step and restores the running operation after it', () => {
+    const held = operationBudgets(budget(100));
+    const used = withOperation([first], budget(10), () => {
+      withBudgets(held, () => {
         currentMeter().charge(50);
       });
       return currentMeter().used;
     });
-    expect([held.used, used]).toStrictEqual([50, 0]);
+    expect([held.meter.used, used]).toStrictEqual([50, 0]);
   });
 });
 

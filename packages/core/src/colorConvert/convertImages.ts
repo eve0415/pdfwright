@@ -15,7 +15,7 @@ import type { SourceSpace } from './sourceSpace.ts';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { currentMeter } from '../document/operation.ts';
+import { chargeImage } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -30,7 +30,7 @@ import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { deleteDiscarded } from './discardedObjects.ts';
-import { chargedRows, drainRows } from './drainRows.ts';
+import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { convertImageRow, readImageSample } from './imageRows.ts';
 import { jpxHasRgbColor } from './jpxColor.ts';
 import { scanPaint } from './paintScan.ts';
@@ -458,11 +458,12 @@ const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageG
   const settings = imagePredictor(scan, image);
   const encodedRow = geometry.inputRow + (settings.predictor >= 10 ? 1 : 0);
   const expected = encodedRow * geometry.height;
+  // The conversion's declared decoded size is charged before any row is decoded; decodeStream charges the data of other filters itself.
   const chunks = imageChunks(image, filters, expected);
   if (chunks !== undefined) {
-    // Each reading of the rows reads the image's data again; decodeStream charges the other filters' data itself.
-    currentMeter().charge(image.data.length);
+    chargeImageRead({ image: geometry, declared: geometry.inputRow * geometry.height, encoded: image.data });
   } else {
+    chargeImage(geometry, geometry.inputRow * geometry.height);
     const data = decodedData(scan.internals, image);
     if (typeof data === 'string') {
       throw new ValidationError(`image data cannot be decoded: ${data}`, 'color-space');
@@ -602,11 +603,14 @@ const transcodeJpegImage = (
   const maxRowBytes = Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES);
   const colorTransform = jpegColorTransform(scan, image);
   const { maxDecodedBytes } = scan.internals;
+  const read = { image: geometry, declared: 3 * geometry.width * geometry.height, encoded: image.data };
+  // Charged before the JPEG is parsed, so that a declared size past the budget is refused before any of it is decoded.
+  chargeImage(read.image, read.declared);
   const jpeg = decodeJpeg(image.data, colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform });
   if (jpeg.components !== 3 || jpeg.width !== geometry.width || jpeg.height !== geometry.height) {
     return invalid('JPEG frame geometry differs from the image dictionary');
   }
-  const rows = chargedRows(image.data, jpeg.rows());
+  const rows = chargedRows(read, () => jpeg.rows());
   drainRows(rows);
   const { matte } = geometry;
   checkSoftMaskRows(scan, matte);
@@ -614,7 +618,11 @@ const transcodeJpegImage = (
   const decode = decodeArray(scan, image, 3);
   const data: StreamProducer = function* () {
     const deflater = createDeflateStream();
-    for (const [row, rowMatte] of withMatte(scan, chargedRows(image.data, jpeg.rows()), matte)) {
+    for (const [row, rowMatte] of withMatte(
+      scan,
+      chargedRows(read, () => jpeg.rows()),
+      matte,
+    )) {
       yield* deflater.push(convertImageRow(row, { width: geometry.width, channels: 3, bits: 8, transform, decode, matte: rowMatte }));
     }
     yield deflater.finish();
@@ -625,7 +633,7 @@ const transcodeJpegImage = (
       ? undefined
       : function* () {
           const deflater = createDeflateStream();
-          for (const row of chargedRows(image.data, jpeg.rows())) {
+          for (const row of chargedRows(read, () => jpeg.rows())) {
             yield* deflater.push(stencilRow(row, { width: geometry.width, channels: 3, bits: 8, ranges }));
           }
           yield deflater.finish();

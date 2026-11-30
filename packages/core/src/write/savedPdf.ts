@@ -1,7 +1,7 @@
+import type { OperationLimits } from '../document/operation.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 
-import { withMeter } from '../document/operation.ts';
-import { processedBytesBudget } from '../error/workBudget.ts';
+import { operationBudgets, withBudgets } from '../document/operation.ts';
 
 /** A saved PDF held as ordered chunks: views of the source file and new buffers, never joined. */
 export interface BufferedSavedPdf {
@@ -75,11 +75,11 @@ export const savedPdf = (input: ReadonlyArray<Uint8Array>, details: SaveDetails 
 };
 
 // One read of a streamed save: its output generated again, each step under the read's own meter, which is installed only while a step runs so that a read left unfinished holds no operation open.
-const metered = function* (produce: () => Generator<Uint8Array>, maxProcessedBytes: number): Generator<Uint8Array> {
-  const meter = processedBytesBudget(maxProcessedBytes);
-  const iterator = withMeter(meter, produce);
+const metered = function* (produce: () => Generator<Uint8Array>, limits: OperationLimits): Generator<Uint8Array> {
+  const budgets = operationBudgets(limits);
+  const iterator = withBudgets(budgets, produce);
   for (;;) {
-    const next = withMeter(meter, () => iterator.next());
+    const next = withBudgets(budgets, () => iterator.next());
     if (next.done === true) {
       return;
     }
@@ -88,8 +88,8 @@ const metered = function* (produce: () => Generator<Uint8Array>, maxProcessedByt
 };
 
 /** A repeatable save whose output is generated as the reader consumes it. */
-export const streamedPdf = (generate: () => Generator<Uint8Array>, details: SaveDetails & { readonly maxProcessedBytes: number }): StreamedSavedPdf => {
-  const produce = (): Generator<Uint8Array> => metered(generate, details.maxProcessedBytes);
+export const streamedPdf = (generate: () => Generator<Uint8Array>, details: SaveDetails & OperationLimits): StreamedSavedPdf => {
+  const produce = (): Generator<Uint8Array> => metered(generate, details);
   return {
     kind: 'streamed',
     mode: details.mode,

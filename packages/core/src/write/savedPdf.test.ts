@@ -83,7 +83,12 @@ const counted = (): CountedOutput => {
 describe('streamed saved PDFs', () => {
   it('generates the output again for each read, and every read agrees', () => {
     const counter = counted();
-    const saved = streamedPdf(counter.produce, { mode: 'full', warnings: [], maxProcessedBytes: Number.MAX_SAFE_INTEGER });
+    const saved = streamedPdf(counter.produce, {
+      mode: 'full',
+      warnings: [],
+      maxProcessedBytes: Number.MAX_SAFE_INTEGER,
+      maxImageBytes: Number.MAX_SAFE_INTEGER,
+    });
     const reads = [saved.chunks, saved.byteLength, saved.toBytes(), saved.toBytes(), saved.measureByteLength()];
     expect([reads, counter.runs()]).toStrictEqual([
       [[Uint8Array.of(1, 2), Uint8Array.of(3), Uint8Array.of(4, 5, 6)], 6, Uint8Array.of(1, 2, 3, 4, 5, 6), Uint8Array.of(1, 2, 3, 4, 5, 6), 6],
@@ -93,7 +98,12 @@ describe('streamed saved PDFs', () => {
 
   it('keeps a frozen copy of the warnings', () => {
     const warnings = [warning];
-    const saved = streamedPdf(counted().produce, { mode: 'incremental', warnings, maxProcessedBytes: Number.MAX_SAFE_INTEGER });
+    const saved = streamedPdf(counted().produce, {
+      mode: 'incremental',
+      warnings,
+      maxProcessedBytes: Number.MAX_SAFE_INTEGER,
+      maxImageBytes: Number.MAX_SAFE_INTEGER,
+    });
     warnings.push({ code: 'junk-dropped', detail: 'dropped' });
     expect([saved.kind, saved.mode, saved.warnings, Object.isFrozen(saved.warnings)]).toStrictEqual(['streamed', 'incremental', [warning], true]);
   });
@@ -101,7 +111,14 @@ describe('streamed saved PDFs', () => {
   // WHATWG Streams: a read of an empty stream calls pull, whose enqueue fulfils that read directly, and the next pull waits until the promise pull returned has settled.
   it('generates chunks only as the stream is read', async () => {
     const counter = counted();
-    const reader = streamedPdf(counter.produce, { mode: 'full', warnings: [], maxProcessedBytes: Number.MAX_SAFE_INTEGER }).toStream().getReader();
+    const reader = streamedPdf(counter.produce, {
+      mode: 'full',
+      warnings: [],
+      maxProcessedBytes: Number.MAX_SAFE_INTEGER,
+      maxImageBytes: Number.MAX_SAFE_INTEGER,
+    })
+      .toStream()
+      .getReader();
     const first = await reader.read();
     const producedAfterFirst = counter.produced();
     const rest = [await reader.read(), await reader.read(), await reader.read()];
@@ -121,11 +138,11 @@ describe('processed bytes of streamed reads', () => {
   const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
 
   it('gives every read its own budget of the save limit: each fits at the bytes one generation charges and none at one byte less', async () => {
-    const fits = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6 });
+    const fits = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6, maxImageBytes: Number.MAX_SAFE_INTEGER });
     const whole = Uint8Array.of(1, 2, 3, 4, 5, 6);
     const reads = [fits.toBytes(), fits.toBytes(), joined(fits.chunks), joined(await readAll(fits.toStream())), joined(await readAll(fits.toStream()))];
     expect([reads, fits.byteLength, fits.measureByteLength()]).toStrictEqual([[whole, whole, whole, whole, whole], 6, 6]);
-    const short = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 5 });
+    const short = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 5, maxImageBytes: Number.MAX_SAFE_INTEGER });
     for (const read of [() => short.toBytes(), () => short.chunks, () => short.byteLength, () => short.measureByteLength()]) {
       expect(read).toThrow(exhausted);
     }
@@ -133,7 +150,7 @@ describe('processed bytes of streamed reads', () => {
   });
 
   it('keeps no meter installed between the chunks a stream reader pulls', async () => {
-    const reader = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6 }).toStream().getReader();
+    const reader = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6, maxImageBytes: Number.MAX_SAFE_INTEGER }).toStream().getReader();
     await reader.read();
     expect(() => currentMeter()).toThrow(OperationScopeError);
     await reader.cancel();

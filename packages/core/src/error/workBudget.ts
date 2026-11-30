@@ -40,5 +40,10 @@ export class WorkBudget {
 export const processedBytesBudget = (limit: number): WorkBudget =>
   new WorkBudget(limit, 'max-processed-bytes', `the operation processes more than maxProcessedBytes (${String(limit)} bytes)`);
 
-/** Whether an error is an operation's processed-bytes budget running out, which every tolerant reader must let through. */
-export const isExhausted = (error: unknown): error is ResourceLimitError => error instanceof ResourceLimitError && error.reason === 'max-processed-bytes';
+/** A budget of the decoded image bytes that colour conversion reads in one operation. */
+export const imageBytesBudget = (limit: number): WorkBudget =>
+  new WorkBudget(limit, 'max-image-bytes', `the operation converts images of more than maxImageBytes (${String(limit)} bytes) decoded`);
+
+/** Whether an error is one of an operation's budgets running out, which every tolerant reader must let through. */
+export const isExhausted = (error: unknown): error is ResourceLimitError =>
+  error instanceof ResourceLimitError && (error.reason === 'max-processed-bytes' || error.reason === 'max-image-bytes');

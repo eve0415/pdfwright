@@ -15,6 +15,8 @@ export interface DocumentInternals {
   readonly maxDecodedBytes: number;
   /** The bytes one operation on the document may process: stream bytes decoded and file syntax parsed. */
   readonly maxProcessedBytes: number;
+  /** The decoded image bytes colour conversion may read in one operation on the document. */
+  readonly maxImageBytes: number;
   readonly maxNesting: number;
   /** The most steps of repeated work one colour conversion may spend on content that carriers paint. */
   readonly maxCarrierScanSteps: number;
@@ -36,5 +38,5 @@ export const internalsOf = (document: LoadedDocument): DocumentInternals | undef
 /** Runs a public operation on `document` under the document's processed-bytes budget; a value this library did not load has no source to process. */
 export const withDocumentOperation = <T>(document: LoadedDocument, run: () => T): T => {
   const parts = internals.get(document);
-  return parts === undefined ? run() : withOperation([document], parts.maxProcessedBytes, run);
+  return parts === undefined ? run() : withOperation([document], parts, run);
 };

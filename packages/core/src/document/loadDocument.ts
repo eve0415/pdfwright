@@ -8,6 +8,7 @@ import type { ObjectChange } from './editedObjects.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, PdfImage } from './image.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
+import type { OperationLimits } from './operation.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
 import type { ResourceNumbers } from './resourceRecord.ts';
@@ -35,7 +36,7 @@ import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { LoadLog } from './loadLog.ts';
-import { defaultMaxProcessedBytes, withOperation } from './operation.ts';
+import { defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
@@ -61,6 +62,11 @@ export interface LoadOptions {
    * Loading is one operation, and so is each later call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`; each read of a streamed save is its own operation. Past it, ResourceLimitError with reason `max-processed-bytes`.
    */
   maxProcessedBytes?: number;
+  /**
+   * Most decoded image bytes that colour conversion may read in one operation, each image counted once at its declared size (rows times row bytes) before any of it is decoded, however many times the conversion reads its rows; default 4 GiB or 64 times the file's length, whichever is larger.
+   * Soft masks and inline images count as images; an image converted again in another call or another read of a streamed save counts again. Past it, ResourceLimitError with reason `max-image-bytes`.
+   */
+  maxImageBytes?: number;
   /** Approximate memory budget for parsed objects, in bytes; default 8 MiB. */
   parsedObjectCacheBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
@@ -167,7 +173,7 @@ interface LoadedParts {
   readonly pages: ReadonlyArray<PageEntry>;
   readonly maxNesting: number;
   readonly maxDecodedBytes: number;
-  readonly maxProcessedBytes: number;
+  readonly limits: OperationLimits;
   readonly maxCarrierScanSteps: number;
   readonly asciiOnlyColorants: boolean;
 }
@@ -184,7 +190,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly features = { transparency: false };
   private readonly base: SaveBase | undefined;
   private readonly maxDecodedBytes: number;
-  private readonly maxProcessedBytes: number;
+  private readonly limits: OperationLimits;
   private pdfx4Version = false;
   private pdfx4CatalogLowered = false;
 
@@ -192,7 +198,7 @@ class LoadedPdf implements LoadedDocument {
     this.handles = createDocumentHandles({ fractionDigits: DEFAULT_FRACTION_DIGITS, asciiOnlyColorants: parts.asciiOnlyColorants });
     this.base = parts.read.base;
     this.maxDecodedBytes = parts.maxDecodedBytes;
-    this.maxProcessedBytes = parts.maxProcessedBytes;
+    this.limits = parts.limits;
     this.read = parts.read.structure;
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.warnings;
@@ -203,7 +209,7 @@ class LoadedPdf implements LoadedDocument {
       structure: this.read,
       base: this.base,
       maxDecodedBytes: parts.maxDecodedBytes,
-      maxProcessedBytes: parts.maxProcessedBytes,
+      ...parts.limits,
       maxNesting: parts.maxNesting,
       maxCarrierScanSteps: parts.maxCarrierScanSteps,
       lowerPdfX4Version: catalogLowered => {
@@ -248,7 +254,7 @@ class LoadedPdf implements LoadedDocument {
 
   // Each public call that can read the source is one operation under the document's processed-bytes budget.
   private operation<T>(run: () => T): T {
-    return withOperation([this], this.maxProcessedBytes, run);
+    return withOperation([this], this.limits, run);
   }
 
   // Appending writes objects before it reads the page and its Contents for the last time, so a failure there, such as the budget running out, undoes every edit and every placement it made.
@@ -430,7 +436,7 @@ class LoadedPdf implements LoadedDocument {
       maxGeneratedXrefEntries: count(options.maxGeneratedXrefEntries, 10_000_000, 'maxGeneratedXrefEntries'),
       fileIdentifier: options.fileIdentifier ?? 'derive',
       warnings,
-      maxProcessedBytes: this.maxProcessedBytes,
+      ...this.limits,
     };
     return mode === 'full' ? fullRewrite(input) : incrementalSave(input);
   }
@@ -473,12 +479,15 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
  */
 export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, options: LoadOptions = {}): LoadedDocument => {
   const source = new ByteSource(input);
-  const maxProcessedBytes = count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes');
+  const limits = {
+    maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
+    maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
+  };
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget.
-  return withOperation([source], maxProcessedBytes, () => load(source, { options, maxProcessedBytes }));
+  return withOperation([source], limits, () => load(source, { options, limits }));
 };
 
-const load = (source: ByteSource, { options, maxProcessedBytes }: { options: LoadOptions; maxProcessedBytes: number }): LoadedDocument => {
+const load = (source: ByteSource, { options, limits }: { options: LoadOptions; limits: OperationLimits }): LoadedDocument => {
   const session: LoadSession = { source, log: new LoadLog(), options: sessionOptions(options), names: new Map() };
   const { log } = session;
   const header = locateHeader(session.source);
@@ -534,7 +543,7 @@ const load = (source: ByteSource, { options, maxProcessedBytes }: { options: Loa
     pages,
     maxNesting: session.options.maxNesting,
     maxDecodedBytes: session.options.maxDecodedBytes,
-    maxProcessedBytes,
+    limits,
     maxCarrierScanSteps: count(options.maxCarrierScanSteps, 16 * 1024 * 1024, 'maxCarrierScanSteps'),
     asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true,
   });
