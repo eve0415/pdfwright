@@ -680,6 +680,34 @@ describe('jpeg header segments', () => {
     expect(failure(() => decodeJpeg(duplicate))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
   });
 
+  it('refuses scan components in another order than the frame’s', () => {
+    // ITU-T T.81 (1992), B.2.3: the components of a scan follow the order of the frame header.
+    const four = [
+      [1, 0x11, 0],
+      [2, 0x11, 0],
+      [3, 0x11, 0],
+      [4, 0x11, 0],
+    ];
+    const ordered = jpeg([Q_ONE, DC_ZERO, AC_EOB, sof({ height: 8, width: 8, components: four }), sos(four.map(([id = 0]) => [id, 0x00]))], [0x00]);
+    expect(decodedRows(ordered)).toStrictEqual(filled(32, 8, 128));
+    const swapped = jpeg(
+      [
+        Q_ONE,
+        DC_ZERO,
+        AC_EOB,
+        sof({ height: 8, width: 8, components: four }),
+        sos([
+          [1, 0x00],
+          [3, 0x00],
+          [2, 0x00],
+          [4, 0x00],
+        ]),
+      ],
+      [0x00],
+    );
+    expect(failure(() => decodeJpeg(swapped))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+  });
+
   it('refuses a frame component that selects quantization table 4', () => {
     // ITU-T T.81 (1992), B.2.2: Tqi is 0 to 3. There is no scan after the frame, because a scan would refuse the absent table 4 with the same reason; a parser that accepted the frame reports a missing scan instead.
     const selector = Uint8Array.from([0xff, 0xd8, ...sof({ height: 8, width: 8, components: [[1, 0x11, 4]] })]);

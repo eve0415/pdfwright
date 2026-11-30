@@ -339,7 +339,8 @@ const scanHeader = (
     const selector = byte(data, position + 1);
     const frameIndex = frame.components.findIndex(item => item.id === id);
     const component = frame.components[frameIndex];
-    if (component === undefined || components.some(item => item.component.id === id)) {
+    // ITU-T T.81 (1992), B.2.3: each scan component is a frame component, once, in the frame header's order.
+    if (component === undefined || frameIndex <= (components.at(-1)?.index ?? -1)) {
       return invalid(position, 'scan component is invalid');
     }
     const dcTable = dc[Math.floor(selector / 16)];
