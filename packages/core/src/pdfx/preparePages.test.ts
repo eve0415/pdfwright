@@ -1283,3 +1283,46 @@ describe('pdfx page preparation', () => {
     });
   });
 });
+
+describe('processed bytes', () => {
+  // Two pages without a TrimBox whose dictionaries each hold a 64 KiB comment, so that every parse of a page is expensive and, with the cache off, every read of a page parses it again.
+  const padding = `%${'x'.repeat(64 * 1024)}\n`;
+  const pages = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R${padding}/MediaBox[0 0 612 792]/Resources<<>>>>` },
+        { number: 4, body: `<</Type/Page/Parent 2 0 R${padding}/MediaBox[0 0 612 792]/Resources<<>>>>` },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+  it('leaves the document unchanged when the budget runs out part way through the pages it edits', () => {
+    const outcomes = new Set<string>();
+    // Budgets from less than loading needs to well past what the call needs, in steps of a quarter of a page parse, so that some run out after the first page's TrimBox was set.
+    for (let budget = 64 * 1024; budget <= 60 * 64 * 1024; budget += 16 * 1024) {
+      let document: LoadedDocument;
+      try {
+        document = loadDocument(pages, { maxProcessedBytes: budget, parsedObjectCacheBytes: 0 });
+      } catch (error: unknown) {
+        // Too small a budget for loading itself.
+        expect(error).toMatchObject({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
+        continue;
+      }
+      try {
+        preparePdfX4Pages(document);
+        outcomes.add('prepared');
+      } catch (error: unknown) {
+        expect(error).toMatchObject({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
+        // Saving would need a budget of its own, so the edits are read where the save would take them from.
+        const objects = internalsOf(document)?.objects;
+        expect([objects?.changes.size, objects?.fullRewriteReason]).toStrictEqual([0, undefined]);
+        outcomes.add('refused');
+      }
+    }
+    expect([...outcomes].toSorted()).toStrictEqual(['prepared', 'refused']);
+  });
+});

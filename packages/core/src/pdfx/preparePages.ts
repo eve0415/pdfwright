@@ -650,44 +650,55 @@ export const preparePdfX4Pages = (document: LoadedDocument, options: PdfX4PageOp
     if (internals === undefined) {
       throw new ValidationError('document internals are unavailable', 'unreadable-resource');
     }
-    const trim = new Map<number, readonly [number, number, number, number]>();
-    const groups: Array<number> = [];
-    for (let index = 0; index < document.pageCount; index++) {
-      const page = document.page(index);
-      const boxes = page.boxes();
-      if (!boxes.TrimBox.explicit && !boxes.ArtBox.explicit) {
-        if (options.pageBoxes === 'refuse') {
-          throw new ValidationError(`page ${String(index)} has no TrimBox or ArtBox`);
-        }
-        trim.set(index, defaultTrim(boxes, index));
-      }
-      const owner = document.get(page.reference);
-      if (owner.kind !== 'dictionary') {
-        throw new ValidationError('page is not a dictionary', 'unreadable-resource');
-      }
-      if (!owner.entries.has(key('Group')) && pageUsesTransparency(document, internals, index)) {
-        groups.push(index);
-      }
+    // A page read after the first edit can run out of the operation's budget, so every edit is undone on failure.
+    const previous = internals.objects.fork();
+    try {
+      return preparePages(document, internals, options);
+    } catch (error: unknown) {
+      internals.objects.adopt(previous);
+      throw error;
     }
-    for (const [index, [left, bottom, right, top]] of trim) {
-      document.page(index).setBox('TrimBox', [pt(left), pt(bottom), pt(right), pt(top)]);
-    }
-    for (const index of groups) {
-      const page = document.page(index);
-      const owner = document.get(page.reference);
-      if (owner.kind !== 'dictionary') {
-        throw new ValidationError('page is not a dictionary', 'unreadable-resource');
-      }
-      const group = new Entries([
-        [key('S'), pdfName('Transparency')],
-        [key('CS'), pdfName('DeviceCMYK')],
-        [key('I'), { kind: 'boolean', value: true }],
-      ]);
-      owner.entries.set(key('Group'), pdfDictionary(group));
-      document.set(page.reference, owner);
-    }
-    if (trim.size > 0 || groups.length > 0) {
-      internals.objects.requireFullRewrite('color-conversion');
-    }
-    return { addedTrimBoxes: [...trim.keys()], addedPageGroups: groups };
   });
+
+const preparePages = (document: LoadedDocument, internals: DocumentInternals, options: PdfX4PageOptions): PdfX4PageChange => {
+  const trim = new Map<number, readonly [number, number, number, number]>();
+  const groups: Array<number> = [];
+  for (let index = 0; index < document.pageCount; index++) {
+    const page = document.page(index);
+    const boxes = page.boxes();
+    if (!boxes.TrimBox.explicit && !boxes.ArtBox.explicit) {
+      if (options.pageBoxes === 'refuse') {
+        throw new ValidationError(`page ${String(index)} has no TrimBox or ArtBox`);
+      }
+      trim.set(index, defaultTrim(boxes, index));
+    }
+    const owner = document.get(page.reference);
+    if (owner.kind !== 'dictionary') {
+      throw new ValidationError('page is not a dictionary', 'unreadable-resource');
+    }
+    if (!owner.entries.has(key('Group')) && pageUsesTransparency(document, internals, index)) {
+      groups.push(index);
+    }
+  }
+  for (const [index, [left, bottom, right, top]] of trim) {
+    document.page(index).setBox('TrimBox', [pt(left), pt(bottom), pt(right), pt(top)]);
+  }
+  for (const index of groups) {
+    const page = document.page(index);
+    const owner = document.get(page.reference);
+    if (owner.kind !== 'dictionary') {
+      throw new ValidationError('page is not a dictionary', 'unreadable-resource');
+    }
+    const group = new Entries([
+      [key('S'), pdfName('Transparency')],
+      [key('CS'), pdfName('DeviceCMYK')],
+      [key('I'), { kind: 'boolean', value: true }],
+    ]);
+    owner.entries.set(key('Group'), pdfDictionary(group));
+    document.set(page.reference, owner);
+  }
+  if (trim.size > 0 || groups.length > 0) {
+    internals.objects.requireFullRewrite('color-conversion');
+  }
+  return { addedTrimBoxes: [...trim.keys()], addedPageGroups: groups };
+};
