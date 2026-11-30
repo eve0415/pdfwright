@@ -63,6 +63,16 @@ describe('file object limits', () => {
       expect(resourceLimit(() => loadDocument(pdf.bytes, options))).toMatchObject({ reason });
     });
 
+    it('limits the dictionary of the stream a hybrid section names in XRefStm', () => {
+      const pdf = buildPdf([{ xref: 'hybrid', objects: [catalog, pages], trailer: root }]);
+      const extra = `/Extra ${body}`;
+      const startxref = `startxref\n${String(pdf.sections[0])}`;
+      expect([pdf.text.split('/Type/XRef').length, pdf.text.split(startxref).length]).toStrictEqual([2, 2]);
+      const text = pdf.text.replace('/Type/XRef', `/Type/XRef${extra}`).replace(startxref, `startxref\n${String((pdf.sections[0] ?? 0) + extra.length)}`);
+      expect(loadDocument(latin1Bytes(text)).structure.status).toBe(loadDocument(pdf.bytes).structure.status);
+      expect(resourceLimit(() => loadDocument(latin1Bytes(text), options))).toMatchObject({ reason });
+    });
+
     it('limits a recovery scan of an indirect object', () => {
       const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages, limitedObject(body)], trailer: root }]);
       expect(resourceLimit(() => loadDocument(pdf.bytes.subarray(0, pdf.sections[0]), options))).toMatchObject({ reason });
@@ -139,10 +149,13 @@ describe('file object limits', () => {
     expect([document.structure.status, document.warnings.at(-1)?.code, document.pageCount]).toStrictEqual([status, warning, 0]);
   });
 
-  it('refuses an object stream above the default member limit before reading its header', () => {
-    const carrier = limitedObject(streamBody('/Type/ObjStm/N 100001/First 0', ''));
+  it.each([
+    { members: 100_000, reason: undefined },
+    { members: 100_001, reason: 'max-object-stream-members' },
+  ])('checks an object stream declaring $members members against the default member limit before reading its header', ({ members, reason }) => {
+    const carrier = limitedObject(streamBody(`/Type/ObjStm/N ${String(members)}/First 0`, ''));
     const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages, carrier], trailer: root }]);
-    expect(resourceLimit(() => loadDocument(pdf.bytes.subarray(0, pdf.sections[0])))).toMatchObject({ reason: 'max-object-stream-members' });
+    expect(resourceLimit(() => loadDocument(pdf.bytes.subarray(0, pdf.sections[0])))?.reason).toBe(reason);
   });
 
   it('bounds parsing of a large Flate object-stream member with the defaults', () => {
