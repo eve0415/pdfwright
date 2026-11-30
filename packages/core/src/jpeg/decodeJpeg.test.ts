@@ -1236,10 +1236,56 @@ describe('jpeg frames coded in several scans', () => {
 
   it('reads the colour transform, ICC profile and orientation only from the segments before the first scan', () => {
     const image = dcImage(8, 8, [0x11, 0x11, 0x11]);
+    // ICC.1:2022, Annex B.4: one ICC_PROFILE chunk of four bytes; TIFF 6.0 and Exif: a little-endian IFD0 whose one entry is Orientation (0x0112), SHORT, 6.
+    const icc = segment(0xe2, [...Array.from('ICC_PROFILE', character => character.codePointAt(0) ?? 0), 0, 1, 1, 1, 2, 3, 4]);
+    const exif = segment(0xe1, [
+      ...Array.from('Exif', character => character.codePointAt(0) ?? 0),
+      0,
+      0,
+      0x49,
+      0x49,
+      42,
+      0,
+      8,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0x12,
+      0x01,
+      3,
+      0,
+      1,
+      0,
+      0,
+      0,
+      6,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+    ]);
     const plain = multiScanJpeg(image, separately(3), { quantization: [Q_EIGHT, Q1_EIGHT] });
-    const marked = multiScanJpeg(image, [{ group: [0] }, { group: [1], before: [adobe(0)] }, { group: [2] }], { quantization: [Q_EIGHT, Q1_EIGHT] });
-    expect(decodeJpeg(marked).adobeColorTransform).toBeUndefined();
-    expect(decodedRows(marked)).toStrictEqual(decodedRows(plain));
+    // The same segments before the frame header are read, so the fixture is one the decoder reads.
+    const leading = decodeJpeg(multiScanJpeg(image, separately(3), { quantization: [adobe(0), icc, exif, Q_EIGHT, Q1_EIGHT] }));
+    expect({ transform: leading.adobeColorTransform, icc: leading.iccProfile, orientation: leading.orientation }).toStrictEqual({
+      transform: 0,
+      icc: Uint8Array.of(1, 2, 3, 4),
+      orientation: 6,
+    });
+    const marked = decodeJpeg(
+      multiScanJpeg(image, [{ group: [0] }, { group: [1], before: [adobe(0), icc, exif] }, { group: [2] }], { quantization: [Q_EIGHT, Q1_EIGHT] }),
+    );
+    expect({ transform: marked.adobeColorTransform, icc: marked.iccProfile, orientation: marked.orientation }).toStrictEqual({
+      transform: undefined,
+      icc: undefined,
+      orientation: undefined,
+    });
+    expect([...marked.rows()]).toStrictEqual(decodedRows(plain));
     expect(decodedRows(plain)).not.toStrictEqual(storedRows(plain));
   });
 

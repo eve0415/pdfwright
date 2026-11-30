@@ -333,32 +333,45 @@ describe('jpeg decoding against ImageMagick libjpeg', () => {
   });
 });
 
-// jpegtran rewrites a baseline file with the scans a script lists; a script of whole components with no spectral selection keeps the frame sequential.
-const rescanned = async (jpeg: Uint8Array, script: string): Promise<Uint8Array> => {
+// jpegtran rewrites a baseline file with the scans a script lists; a script of whole components with no spectral selection keeps the frame sequential. It drops the input's restart markers unless `options` asks for them again.
+const rescanned = async (jpeg: Uint8Array, script: string, options: ReadonlyArray<string> = []): Promise<Uint8Array> => {
   await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-jpeg-scans-'));
   const scripts = path.join(directory.path, 'scans.txt');
   await writeFile(scripts, script);
-  const { stdout, stderr } = await runChecked('jpegtran', ['-scans', scripts], jpeg);
+  const { stdout, stderr } = await runChecked('jpegtran', [...options, '-scans', scripts], jpeg);
   expect(stderr).toBe('');
   return stdout;
 };
 
-// The marker codes of a file's SOF, DHT and SOS segments in order.
+// The marker codes of a file's SOF, DHT and SOS segments and RSTm markers in order.
 const structure = (jpeg: Uint8Array): Array<number> =>
-  [...jpeg.entries()].flatMap(([index, value]) => (jpeg[index - 1] === 0xff && (value === 0xc0 || value === 0xc4 || value === 0xda) ? [value] : []));
+  [...jpeg.entries()].flatMap(([index, value]) =>
+    jpeg[index - 1] === 0xff && (value === 0xc0 || value === 0xc4 || value === 0xda || (value >= 0xd0 && value <= 0xd7)) ? [value] : [],
+  );
 
 describe('jpeg sequential frames in several scans against libjpeg-turbo', () => {
   it.each([
-    { name: 'Y, then Cb and Cr interleaved, of a 4:2:0 RGB image', sample: ['-sample', '2x2,1x1,1x1'], script: '0;\n1 2;\n', scans: 2 },
     {
-      name: 'each component of a 4:2:2 RGB image with a restart every MCU',
-      sample: ['-sample', '2x1,1x1,1x1', '-restart', '1B'],
+      name: 'Y, then Cb and Cr interleaved, of a 4:2:0 RGB image',
+      sample: ['-sample', '2x2,1x1,1x1'],
+      options: [],
+      script: '0;\n1 2;\n',
+      scans: 2,
+      restarts: 0,
+    },
+    // Y codes 5 × 3 blocks and Cb and Cr 3 × 3 each, so a restart after every block gives 14 + 8 + 8 markers.
+    {
+      name: 'each component of a 4:2:2 RGB image with a restart after every block',
+      sample: ['-sample', '2x1,1x1,1x1'],
+      options: ['-restart', '1B'],
       script: '2;\n0;\n1;\n',
       scans: 3,
+      restarts: 30,
     },
-  ])('decodes $name as djpeg does and as the same blocks in one scan', async ({ sample, script, scans }) => {
+  ])('decodes $name as djpeg does and as the same blocks in one scan', async ({ sample, options, script, scans, restarts }) => {
     const single = await cjpeg(sample, netpbm(37, 21, rgb(37, 21)));
-    const jpeg = await rescanned(single, script);
+    const jpeg = await rescanned(single, script, options);
+    expect(structure(jpeg).filter(marker => marker >= 0xd0 && marker <= 0xd7)).toHaveLength(restarts);
     // jpegtran writes each scan's Huffman tables before its SOS marker, so the scans also use tables defined between them.
     expect(structure(jpeg).filter(marker => marker === 0xda)).toHaveLength(scans);
     expect(structure(jpeg).slice(0, 2)).toStrictEqual([0xc0, 0xc4]);
