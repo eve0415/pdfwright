@@ -1300,29 +1300,28 @@ describe('processed bytes', () => {
     },
   ]).bytes;
 
-  it('leaves the document unchanged when the budget runs out part way through the pages it edits', () => {
-    const outcomes = new Set<string>();
-    // Budgets from less than loading needs to well past what the call needs, in steps of a quarter of a page parse, so that some run out after the first page's TrimBox was set.
-    for (let budget = 64 * 1024; budget <= 60 * 64 * 1024; budget += 16 * 1024) {
-      let document: LoadedDocument;
-      try {
-        document = loadDocument(pages, { maxProcessedBytes: budget, parsedObjectCacheBytes: 0 });
-      } catch (error: unknown) {
-        // Too small a budget for loading itself.
-        expect(error).toMatchObject({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
-        continue;
-      }
-      try {
-        preparePdfX4Pages(document);
-        outcomes.add('prepared');
-      } catch (error: unknown) {
-        expect(error).toMatchObject({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
-        // Saving would need a budget of its own, so the edits are read where the save would take them from.
-        const objects = internalsOf(document)?.objects;
-        expect([objects?.changes.size, objects?.fullRewriteReason]).toStrictEqual([0, undefined]);
-        outcomes.add('refused');
-      }
+  // What one budget gives: loading refused, the pages prepared, or the call refused with the edits that remain afterwards, read where a save would take them from.
+  const attempt = (budget: number): string => {
+    let document: LoadedDocument;
+    try {
+      document = loadDocument(pages, { maxProcessedBytes: budget, parsedObjectCacheBytes: 0 });
+    } catch (error: unknown) {
+      return `load refused: ${error instanceof ResourceLimitError ? error.reason : String(error)}`;
     }
-    expect([...outcomes].toSorted()).toStrictEqual(['prepared', 'refused']);
+    try {
+      preparePdfX4Pages(document);
+      return 'prepared';
+    } catch (error: unknown) {
+      const objects = internalsOf(document)?.objects;
+      return `refused: ${error instanceof ResourceLimitError ? error.reason : String(error)}, ${String(objects?.changes.size)} edits, ${String(objects?.fullRewriteReason)}`;
+    }
+  };
+
+  it('leaves the document unchanged when the budget runs out part way through the pages it edits', () => {
+    // Budgets from less than loading needs to well past what the call needs, in steps of a quarter of a page parse, so that some run out after the first page's TrimBox was set.
+    const budgets = Array.from({ length: 237 }, (_, step) => (64 + 16 * step) * 1024);
+    expect(new Set(budgets.map(budget => attempt(budget)))).toStrictEqual(
+      new Set(['load refused: max-processed-bytes', 'refused: max-processed-bytes, 0 edits, undefined', 'prepared']),
+    );
   });
 });
