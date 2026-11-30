@@ -8,8 +8,8 @@ import { findTable, sfntReader } from './sfnt.ts';
 const MAX_GLYPH_EMS = 16;
 
 // The OpenType specification's head chapter: unitsPerEm is "Set to a value from 16 to 16384".
-const MIN_UNITS_PER_EM = 16;
-const MAX_UNITS_PER_EM = 16_384;
+export const MIN_UNITS_PER_EM = 16;
+export const MAX_UNITS_PER_EM = 16_384;
 
 /** The bounding boxes of the glyphs of an embedded TrueType program, from the headers of its `glyf` entries. */
 export interface TrueTypeGlyphBounds {

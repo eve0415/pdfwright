@@ -1,0 +1,257 @@
+import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
+import type { HheaTable, Os2Table } from './fontMetrics.ts';
+
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { readCmapTable } from '../trueType/cmapTable.ts';
+
+import { checkGlyphLocations, readAdvances, readGlyphCount, readHead, readHhea, readName, readOs2, readPost, requiredTable } from './fontMetrics.ts';
+import { readFontTables } from './fontTables.ts';
+
+/** Limits and input handling for `parseTrueTypeFont`. */
+export interface ParseTrueTypeFontOptions {
+  /** Largest size accepted for the font's tables after unwrapping, in bytes: the file's length for an sfnt, and both the totalSfntSize field and the size its tables need for a WOFF file, checked before any table is inflated; 64 MiB by default. */
+  readonly maxFontBytes?: number;
+  /** Largest number of entries accepted in the table directory; 256 by default. */
+  readonly maxFontTables?: number;
+  /** Whether the handle keeps a copy of the input; true by default. With false the handle reads the caller's buffer, which must not change while the handle is in use. */
+  readonly copyInput?: boolean;
+}
+
+/** The vertical metrics a font declares, in font units, as `hhea` and `OS/2` store them; descenders are negative below the baseline. */
+export interface TrueTypeLineMetrics {
+  /** The table `ascent`, `descent` and `lineGap` were taken from. */
+  readonly source: 'hhea' | 'typo' | 'win';
+  readonly hhea: { readonly ascender: number; readonly descender: number; readonly lineGap: number };
+  /** `OS/2` sTypoAscender, sTypoDescender and sTypoLineGap, or undefined without an `OS/2` table that holds them. */
+  readonly typo: { readonly ascender: number; readonly descender: number; readonly lineGap: number } | undefined;
+  /** `OS/2` usWinAscent and usWinDescent, both positive as stored, or undefined without an `OS/2` table that holds them. */
+  readonly win: { readonly ascent: number; readonly descent: number } | undefined;
+  /** Whether `OS/2` fsSelection bit 7 (USE_TYPO_METRICS) is set in a version 4 or later table. */
+  readonly useTypoMetrics: boolean;
+}
+
+/**
+ * The embedding licensing rights of `OS/2` fsType (OpenType 1.9.1, OS/2), reported and never enforced.
+ * `permission` is the usage permission of bits 0 to 3: `installable` when none is set, otherwise the least restrictive one set, as the specification says some applications assume when more than one is.
+ * `noSubsetting` (bit 8) and `bitmapOnly` (bit 9) are false in a version 0 or 1 table, whose readers must ignore bits 4 to 15.
+ */
+export interface TrueTypeEmbedding {
+  readonly fsType: number;
+  readonly permission: 'installable' | 'restricted' | 'preview-and-print' | 'editable';
+  readonly noSubsetting: boolean;
+  readonly bitmapOnly: boolean;
+}
+
+/** A TrueType font read from an sfnt or WOFF 1.0 file. The handle and every value it returns are immutable; lengths and positions are in font units unless a member says otherwise. */
+export interface TrueTypeFont {
+  /** The container the font was read from. */
+  readonly format: 'sfnt' | 'woff';
+  /** `head` unitsPerEm, from 16 to 16384. */
+  readonly unitsPerEm: number;
+  /** `maxp` numGlyphs; glyph IDs run from 0 (.notdef) to glyphCount − 1. */
+  readonly glyphCount: number;
+  /**
+   * The default line metrics: `OS/2` sTypoAscender, sTypoDescender and sTypoLineGap when USE_TYPO_METRICS is set in a version 4 or later `OS/2` table, as OpenType 1.9.1, OS/2 recommends; otherwise `hhea` ascender, descender and lineGap.
+   * When `hhea` ascender and descender are both 0, the typo values are used instead, or, when those are 0 too, usWinAscent and −usWinDescent with a line gap of 0.
+   * `lineMetrics.source` names the table used and `lineMetrics` holds every set of values.
+   */
+  readonly ascent: number;
+  /** Negative below the baseline; see `ascent`. */
+  readonly descent: number;
+  /** See `ascent`. */
+  readonly lineGap: number;
+  readonly lineMetrics: TrueTypeLineMetrics;
+  /** `head` xMin, yMin, xMax and yMax: the bounding box of all glyphs. */
+  readonly bbox: readonly [number, number, number, number];
+  /** `post` italicAngle in degrees counter-clockwise from the vertical, or undefined without a `post` table. */
+  readonly italicAngle: number | undefined;
+  /** `post` isFixedPitch, or undefined without a `post` table. */
+  readonly isFixedPitch: boolean | undefined;
+  /** `OS/2` usWeightClass, or undefined without an `OS/2` table. */
+  readonly weightClass: number | undefined;
+  /** `OS/2` sxHeight and sCapHeight, defined from version 2, or undefined. */
+  readonly xHeight: number | undefined;
+  readonly capHeight: number | undefined;
+  /** `name` ID 6 and ID 1, preferring the Windows English (United States) record, or undefined when the font has none readable. */
+  readonly postScriptName: string | undefined;
+  readonly familyName: string | undefined;
+  /** The `OS/2` fsType embedding rights, or undefined without an `OS/2` table. */
+  readonly embedding: TrueTypeEmbedding | undefined;
+  /** The tags of the font's tables, sorted. */
+  readonly tableTags: ReadonlyArray<string>;
+  /** A copy of the bytes of the table with this tag, inflated for a WOFF file, or undefined when the font has no such table. */
+  readonly table: (tag: string) => Uint8Array | undefined;
+  /** The glyph ID the Unicode `cmap` subtable maps a code point to; 0 when it maps it to nothing, to a glyph past glyphCount, or when the argument is not a code point. */
+  readonly glyphId: (codePoint: number) => number;
+  /** Whether `glyphId(codePoint)` is not 0. */
+  readonly hasGlyph: (codePoint: number) => boolean;
+  /** The advance width of a glyph from `hmtx`; a glyph at or past numberOfHMetrics takes the last advance width the table lists. Throws InvalidArgumentError for an ID that is not from 0 to glyphCount − 1. */
+  readonly advanceWidth: (glyphId: number) => number;
+  /**
+   * The advance width of a string at a font size, in the units of the size: the sum of the advance widths of its glyphs, times fontSize / unitsPerEm.
+   * The string is read by code point, not by UTF-16 code unit, and each code point is mapped through the Unicode `cmap` subtable alone: there is no shaping, kerning, ligature or normalization, so pass NFC text, because a combining sequence is measured as its separate characters.
+   * A code point the font does not map, including an unpaired surrogate, adds the advance of glyph 0 (.notdef).
+   * A variation selector (U+FE00 to U+FE0F or U+E0100 to U+E01EF) adds nothing; when the font's format 14 subtable maps it and the code point before it to a glyph of their own, that glyph's advance replaces the advance of the code point before it.
+   * Throws InvalidArgumentError when fontSize is not a finite number of 0 or more.
+   */
+  readonly textWidth: (text: string, fontSize: number) => number;
+}
+
+const DEFAULT_MAX_FONT_BYTES = 64 * 1024 * 1024;
+const DEFAULT_MAX_FONT_TABLES = 256;
+
+const positiveInteger = (value: number, name: string): number => {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new InvalidArgumentError(`${name} must be a positive integer`);
+  }
+  return value;
+};
+
+const isVariationSelector = (codePoint: number): boolean =>
+  (codePoint >= 0xfe_00 && codePoint <= 0xfe_0f) || (codePoint >= 0xe_01_00 && codePoint <= 0xe_01_ef);
+
+// OpenType 1.9.1, OS/2, fsType: bits 0 to 3 hold one usage permission, bit 8 forbids subsetting and bit 9 allows only bitmaps to be embedded.
+const embeddingOf = (os2: Os2Table): TrueTypeEmbedding => {
+  const { fsType } = os2;
+  const permission = (fsType & 0x8) !== 0 ? 'editable' : (fsType & 0x4) !== 0 ? 'preview-and-print' : (fsType & 0x2) !== 0 ? 'restricted' : 'installable';
+  const later = os2.version >= 2;
+  return Object.freeze({ fsType, permission, noSubsetting: later && (fsType & 0x1_00) !== 0, bitmapOnly: later && (fsType & 0x2_00) !== 0 });
+};
+
+const lineMetricsOf = (hhea: HheaTable, os2: Os2Table | undefined): TrueTypeLineMetrics => {
+  const typo = os2?.typo;
+  const win = os2?.win;
+  const useTypoMetrics = os2?.useTypoMetrics ?? false;
+  const hheaZero = hhea.ascender === 0 && hhea.descender === 0;
+  const source =
+    typo !== undefined && (useTypoMetrics || (hheaZero && (typo.ascender !== 0 || typo.descender !== 0)))
+      ? 'typo'
+      : hheaZero && win !== undefined && (typo === undefined || (typo.ascender === 0 && typo.descender === 0))
+        ? 'win'
+        : 'hhea';
+  return Object.freeze({
+    source,
+    hhea: Object.freeze({ ascender: hhea.ascender, descender: hhea.descender, lineGap: hhea.lineGap }),
+    typo: typo === undefined ? undefined : Object.freeze({ ...typo }),
+    win: win === undefined ? undefined : Object.freeze({ ...win }),
+    useTypoMetrics,
+  });
+};
+
+const lineValues = (metrics: TrueTypeLineMetrics): readonly [number, number, number] => {
+  if (metrics.source === 'typo' && metrics.typo !== undefined) {
+    return [metrics.typo.ascender, metrics.typo.descender, metrics.typo.lineGap];
+  }
+  if (metrics.source === 'win' && metrics.win !== undefined) {
+    return [metrics.win.ascent, -metrics.win.descent, 0];
+  }
+  return [metrics.hhea.ascender, metrics.hhea.descender, metrics.hhea.lineGap];
+};
+
+const readCmap = (table: Uint8Array): TrueTypeCmap => {
+  let reading: ReturnType<typeof readCmapTable>;
+  try {
+    reading = readCmapTable(table);
+  } catch (error) {
+    if (error instanceof ParseError) {
+      throw new ParseError(`the cmap table is damaged: ${error.message}`, error.offset, 'font-invalid');
+    }
+    throw error;
+  }
+  if (reading.kind === 'absent') {
+    throw new UnsupportedFeatureError('the cmap table has no Unicode subtable of format 4 or 12', 'font-cmap');
+  }
+  return reading.cmap;
+};
+
+/**
+ * Reads a TrueType font file, a raw sfnt or a W3C WOFF File Format 1.0 file, and returns a handle for measuring text with it.
+ * The font needs the `head`, `hhea`, `hmtx`, `maxp`, `cmap`, `loca` and `glyf` tables, and reads `OS/2`, `post` and `name` when present; the tables are read once, so lookups on the handle do constant work and textWidth work linear in the string.
+ * Malformed files throw ParseError with a `font-*` reason; CFF outlines, collections, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a font past `maxFontBytes` or `maxFontTables` throws ResourceLimitError.
+ */
+export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOptions = {}): TrueTypeFont => {
+  const limits = {
+    maxFontBytes: positiveInteger(options.maxFontBytes ?? DEFAULT_MAX_FONT_BYTES, 'maxFontBytes'),
+    maxFontTables: positiveInteger(options.maxFontTables ?? DEFAULT_MAX_FONT_TABLES, 'maxFontTables'),
+    copyInput: options.copyInput ?? true,
+  };
+  const { format, tables } = readFontTables(data, limits);
+  const headValues = readHead(requiredTable(tables, 'head'));
+  const glyphCount = readGlyphCount(requiredTable(tables, 'maxp'));
+  const hhea = readHhea(requiredTable(tables, 'hhea'), glyphCount);
+  const advances = readAdvances(requiredTable(tables, 'hmtx'), hhea, glyphCount);
+  checkGlyphLocations(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues, glyphCount);
+  const cmap = readCmap(requiredTable(tables, 'cmap'));
+  const os2Table = tables.get('OS/2');
+  const os2 = os2Table === undefined ? undefined : readOs2(os2Table);
+  const postTable = tables.get('post');
+  const post = postTable === undefined ? undefined : readPost(postTable);
+  const nameTable = tables.get('name');
+  const names = nameTable === undefined ? undefined : readName(nameTable);
+  const lineMetrics = lineMetricsOf(hhea, os2);
+  const [ascent, descent, lineGap] = lineValues(lineMetrics);
+  const lastAdvance = advances[hhea.longMetrics - 1] ?? 0;
+  const advance = (glyph: number): number => (glyph < hhea.longMetrics ? (advances[glyph] ?? 0) : lastAdvance);
+  const glyphId = (codePoint: number): number => {
+    if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10_ff_ff) {
+      return 0;
+    }
+    const glyph = cmap.glyph(codePoint) ?? 0;
+    return glyph < glyphCount ? glyph : 0;
+  };
+  return Object.freeze({
+    format,
+    unitsPerEm: headValues.unitsPerEm,
+    glyphCount,
+    ascent,
+    descent,
+    lineGap,
+    lineMetrics,
+    bbox: Object.freeze(headValues.bbox),
+    italicAngle: post?.italicAngle,
+    isFixedPitch: post?.isFixedPitch,
+    weightClass: os2?.weightClass,
+    xHeight: os2?.xHeight,
+    capHeight: os2?.capHeight,
+    postScriptName: names?.postScriptName,
+    familyName: names?.familyName,
+    embedding: os2 === undefined ? undefined : embeddingOf(os2),
+    tableTags: Object.freeze([...tables.keys()].toSorted()),
+    table: (tag: string): Uint8Array | undefined => tables.get(tag)?.slice(),
+    glyphId,
+    hasGlyph: (codePoint: number): boolean => glyphId(codePoint) !== 0,
+    advanceWidth: (glyph: number): number => {
+      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
+        throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`);
+      }
+      return advance(glyph);
+    },
+    textWidth: (text: string, fontSize: number): number => {
+      if (!Number.isFinite(fontSize) || fontSize < 0) {
+        throw new InvalidArgumentError('fontSize must be a finite number of 0 or more');
+      }
+      let units = 0;
+      // The code point before a variation selector and its advance; a base of -1 means there is none.
+      let base = -1;
+      let baseAdvance = 0;
+      for (const character of text) {
+        const codePoint = character.codePointAt(0) ?? 0;
+        if (isVariationSelector(codePoint)) {
+          // OpenType 1.9.1, cmap, format 14: a non-default UVS entry maps the sequence of a base character and this selector to a glyph of its own.
+          const variant = base === -1 ? undefined : cmap.variant(base, codePoint);
+          if (typeof variant === 'number' && variant > 0 && variant < glyphCount) {
+            units += advance(variant) - baseAdvance;
+          }
+          base = -1;
+          continue;
+        }
+        baseAdvance = advance(glyphId(codePoint));
+        units += baseAdvance;
+        base = codePoint;
+      }
+      return (units * fontSize) / headValues.unitsPerEm;
+    },
+  });
+};
