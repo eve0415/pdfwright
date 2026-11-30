@@ -1152,7 +1152,7 @@ describe('skipped content', () => {
       member: ['0 R', '0 0 0 1 K', defaultStyle, '[3 2 ]0 d', '1 Xw', ...savedPath(fourth, ['s']), '0 Xw'],
       reason: 'native-stroke-style',
     },
-    { case: 'members drawn differently', member: ['0 1 0 0 k', ...savedPath(third, ['f']), '1 Xw', ...savedPath(fourth, ['f']), '0 Xw'], reason: undefined },
+    { case: 'a fill unlike the other members', member: ['1 Xw', '0 1 0 0 k', ...savedPath(fourth, ['f']), '0 Xw'], reason: undefined },
   ])('refuses a compound path with a hidden member and $case', ({ member, reason }) => {
     const bytes = savedNative([[...blackFill, '0 Ae', '*u', ...savedPath(second, ['f']), ...member, '*U']], date);
     const error = thrown(() => readNative(bytes, date));
@@ -1183,8 +1183,12 @@ describe('skipped content', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '1 (placeholder) XW'))));
   });
 
-  it('refuses a second named appearance after the one an object has', () => {
-    const bytes = savedNative([[...blackFill, ...savedPath(second, ['f']), '6 (placeholder) XW', '6 (other) XW']], date);
+  it.each([
+    { name: 'a path', object: [...savedPath(second, ['f']), '6 (placeholder) XW'] },
+    { name: 'a group', object: ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 0 Xd', '6 (placeholder) XW'] },
+    { name: 'a text object', object: [...savedText.slice(0, -1), '6 (placeholder) XW'] },
+  ])('refuses a second named appearance after the one $name has', ({ object }) => {
+    const bytes = savedNative([[...blackFill, ...object, '6 (other) XW']], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '6 (other) XW'))));

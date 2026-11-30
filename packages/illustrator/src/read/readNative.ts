@@ -256,6 +256,8 @@ interface LayerState {
   hidden: boolean;
   /** Whether the end of the object read last was followed by a state line other than an art dictionary that belongs to no object. */
   loose: boolean;
+  /** Whether the object read last ended with a named appearance. */
+  named: boolean;
   fillRule: FillRule | undefined;
   /** The graphic state at each open `q` and the values ambiguous there, innermost last. */
   readonly saved: Array<{ readonly graphic: GraphicState; readonly ambiguous: ReadonlySet<GraphicKey> }>;
@@ -280,6 +282,7 @@ const initialLayerState = (lock: boolean): LayerState => ({
   lock,
   hidden: false,
   loose: false,
+  named: false,
   fillRule: undefined,
   saved: [],
   ambiguous: new Set(),
@@ -621,6 +624,7 @@ const HIDDEN: Unholdable = { skip: 'hidden-object', description: 'hidden native 
 interface CompoundMember {
   readonly object: PathObject;
   readonly drawing: Drawing | Unholdable;
+  readonly hidden: boolean;
 }
 
 // Reads compound path members through the line that closes them, flattening a group member (0 Ae u … U) into its paths, as observed in files saved by Illustrator 28 to 31.
@@ -653,9 +657,8 @@ const readCompoundMembers = (cursor: Cursor, state: LayerState, closing: '*U' | 
     } else if (isPathStart(line)) {
       const hiddenBefore = state.hidden;
       const object = parsePathObject(cursor, state);
-      // A refusal of how the member is drawn comes before its being hidden.
-      const drawing = drawingOf(object, state);
-      members.push({ object, drawing: hiddenBefore || state.hidden ? HIDDEN : drawing });
+      // How a hidden member is drawn is still checked, and compared with the other members.
+      members.push({ object, drawing: drawingOf(object, state), hidden: hiddenBefore || state.hidden });
     } else {
       throw unsupported(`unsupported compound path member ${line}`, offset);
     }
@@ -679,11 +682,14 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
   readCompoundMembers(cursor, state, '*U', depth, members);
   const drawn: Array<{ readonly object: PathObject; readonly drawing: Drawing }> = [];
   let unholdable: Unholdable | undefined;
-  for (const { object, drawing } of members) {
-    if ('skip' in drawing) {
-      unholdable ??= drawing;
-    } else {
+  for (const { object, drawing, hidden } of members) {
+    if (!('skip' in drawing)) {
       drawn.push({ object, drawing });
+    }
+    if (hidden) {
+      unholdable ??= HIDDEN;
+    } else if ('skip' in drawing) {
+      unholdable ??= drawing;
     }
   }
   const [first] = drawn;
@@ -855,6 +861,7 @@ interface ItemScope {
 const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending']): Appearance | Unholdable => {
   const neutral = { opacity: 1, isolated: false };
   state.loose = false;
+  state.named = false;
   while (peekLine(cursor) === '%_/ArtDictionary :') {
     skipArtDictionary(cursor);
   }
@@ -893,6 +900,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     state.ambiguous.add('transparency');
   }
   if (named) {
+    state.named = true;
     return { skip: 'appearance', description: `native ${kind === 'clip' ? 'clipping group' : 'group'} with a named appearance` };
   }
   if (transparency === undefined || transparency.text === '0 1 0 0 0 Xy') {
@@ -1082,7 +1090,9 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     }
     const read = readObject(cursor, scope, state, log);
     apart = state.loose;
+    const { named } = state;
     state.loose = false;
+    state.named = false;
     if ('clip' in read) {
       finishClipItems(cursor, ending, read.at);
       // A clipping path is never left out alone: the clipping group goes with it.
@@ -1092,7 +1102,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       const { skip, description } = 'skip' in read && !hidden ? read : HIDDEN;
       log.rollback(mark);
       log.skip(skip, offset, description);
-      previous = { offset, mark, kept: false, named: false };
+      previous = { offset, mark, kept: false, named };
     } else if ((read.item.kind === 'group' || read.item.kind === 'clipGroup') && read.item.items.length === 0 && log.mark() > mark) {
       // validateDocument rejects an empty group, and a clipping group is written with an item before its clipping path.
       log.skip('emptied-group', offset, 'native group whose items were all left out');
