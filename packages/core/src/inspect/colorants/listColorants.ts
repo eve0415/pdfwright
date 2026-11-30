@@ -574,7 +574,7 @@ const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => 
 
 /**
  * Lists the colorants of each page: those painting operators reach in content, forms, patterns, Type 3 glyphs, images, shadings and annotation appearances (`painted`), those executed content selects without a visible mark (`selected`), and those named without being executed (`declared`), each with every reason that applies.
- * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, or a `maxOperations` or `maxContentBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations` or `maxContentBytes`, or more than 65,536 reads of Colorants entries for a page, ResourceLimitError.
+ * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, or a `maxOperations` or `maxContentBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits, or more than 65,536 reads of Colorants entries for a page, ResourceLimitError.
  */
 export const listColorants = (document: LoadedDocument, options: ListColorantsOptions = {}): ReadonlyArray<PageColorants> => {
   const parts = internalsOf(document);

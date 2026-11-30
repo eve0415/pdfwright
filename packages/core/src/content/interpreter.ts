@@ -1605,7 +1605,7 @@ const pageResources = (
 
 /**
  * Interprets a page's content: the graphics state, colour, text state and text positioning, calling the handlers with each paint, text-show and colour-space selection event in content order.
- * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page or an annotations mode outside the type throws InvalidArgumentError, and a decoded size past the document's limits ResourceLimitError.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, an annotations mode outside the type, or a limit that is not a non-negative safe integer throws InvalidArgumentError, and a decoded size past the document's limits or content past the interpreter's limits ResourceLimitError.
  */
 export const interpretPage = (document: DocumentInternals, pageIndex: number, options: InterpretOptions = {}): InterpretResult => {
   const page = Number.isInteger(pageIndex) ? document.pages[pageIndex] : undefined;

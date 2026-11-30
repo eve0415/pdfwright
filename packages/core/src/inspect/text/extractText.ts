@@ -456,7 +456,7 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: Array
 
 /**
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
- * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `maxGlyphs`, `maxOperations` or `maxContentBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes` or `maxGlyphs` ResourceLimitError.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `maxGlyphs`, `maxOperations` or `maxContentBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs` or the interpreter's fixed limits ResourceLimitError.
  */
 export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText => {
   const parts = internalsOf(document);

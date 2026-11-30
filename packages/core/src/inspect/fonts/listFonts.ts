@@ -502,7 +502,7 @@ const showPage = (listing: Listing, index: number): void => {
 
 /**
  * Lists every font dictionary the document's pages reach through their resources, one entry per font dictionary object, with its type, embedding, subset tag, encoding, ToUnicode state, the pages that reach it and the pages that show text with it.
- * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations` or `maxContentBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits and content past `maxOperations` or `maxContentBytes` throw ResourceLimitError.
+ * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations` or `maxContentBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits throw ResourceLimitError.
  */
 export const listFonts = (document: LoadedDocument, options: ListFontsOptions = {}): FontInventory => {
   const parts = internals(document);
