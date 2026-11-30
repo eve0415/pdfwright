@@ -54,6 +54,8 @@ const ZLIB_WRAPPER = '%AI12_CompressedData';
 const WRAPPER_LENGTH = 20;
 // The largest native payload decompressed by default, 256 MiB, the default output limit of inflateZlib.
 const DEFAULT_MAX_NATIVE_BYTES = 256 * 1024 * 1024;
+// What the private-data blocks may total beyond maxNativeBytes: the 20-byte wrapper, the framing of incompressible native data (zlib stored blocks add 5 bytes per 65,535, about 20 KiB at the default limit, and raw Zstandard blocks 3 bytes per 128 KiB) and the text header of block 1.
+const BLOCK_ALLOWANCE_BYTES = 1024 * 1024;
 // No specification defines the private-data blocks. Two key spellings are observed: AIPDFPrivateData<n>, which this package writes and which files with ContainerVersion 9 carry, and AIPrivateData<n>, which files saved by Illustrator 28 to 31 with ContainerVersion 11 and 12 carry.
 const BLOCK_KEY = /^(AIPDFPrivateData|AIPrivateData)(\d+)$/u;
 // ISO 32000-1:2008, 7.3.5: a name is its sequence of bytes, so a block key is matched on every byte written, and a leading UTF-8 byte order mark is kept rather than dropped.
@@ -95,20 +97,34 @@ const optionalInteger = (loaded: LoadedDocument, entries: PdfDictionaryEntries, 
   return object.value;
 };
 
-const stream = (loaded: LoadedDocument, value: PdfObject | undefined, what: string): Uint8Array => {
+const blockLimitError = (): ResourceLimitError =>
+  new ResourceLimitError('max-native-bytes', `Illustrator private-data blocks exceed maxNativeBytes plus ${String(BLOCK_ALLOWANCE_BYTES)} bytes`);
+
+// A stream's bytes, which a FlateDecode stream inflates to at most `limit` of.
+const stream = (loaded: LoadedDocument, value: PdfObject | undefined, what: string, limit: number): Uint8Array => {
   const object = resolve(loaded, value, what);
   if (object.kind !== 'stream') {
     throw new ParseError(`Illustrator ${what} is not a stream`, 0);
   }
   const filter = object.dictionary.get(key('Filter'));
   if (filter === undefined) {
+    if (object.data.length > limit) {
+      throw blockLimitError();
+    }
     return object.data;
   }
   // ISO 32000-1:2008, 7.4.4: FlateDecode data is a zlib stream.
   if (filter.kind !== 'name' || decoder.decode(filter.bytes) !== 'FlateDecode') {
     throw new UnsupportedFeatureError(`Illustrator ${what} has a filter other than FlateDecode`);
   }
-  return inflateZlib(object.data).data;
+  try {
+    return inflateZlib(object.data, { maxOutputBytes: limit }).data;
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
+      throw blockLimitError();
+    }
+    throw error;
+  }
 };
 
 // The object a value is written in: its own when it is a reference, or else the object that holds it.
@@ -193,7 +209,7 @@ const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardD
   }
 };
 
-/** Resolves the first page's Illustrator page-piece data, joins its private-data blocks and decompresses the native payload they wrap, refusing a payload larger than `maxNativeBytes`. */
+/** Resolves the first page's Illustrator page-piece data, joins its private-data blocks and decompresses the native payload they wrap, refusing blocks that total more than `maxNativeBytes` plus 1 MiB and a payload larger than `maxNativeBytes`. */
 export const readIllustratorContainer = (
   pdf: Uint8Array,
   zstandard: ZstandardDecompressor,
@@ -264,7 +280,15 @@ export const readIllustratorContainer = (
   if (new Set(references).size !== references.length) {
     throw new ParseError('Illustrator private-data blocks name one stream object under two keys', 0);
   }
-  const blocks = indexed.map(({ name }) => stream(loaded, privateData.get(key(name)), name));
+  // The blocks are read in order against what remains of one total, so the first block to cross it stops the work and no later block is read.
+  const blockLimit = Math.min(maxNativeBytes + BLOCK_ALLOWANCE_BYTES, Number.MAX_SAFE_INTEGER);
+  let remaining = blockLimit;
+  const blocks: Array<Uint8Array> = [];
+  for (const { name } of indexed) {
+    const block = stream(loaded, privateData.get(key(name)), name, remaining);
+    blocks.push(block);
+    remaining -= block.length;
+  }
   const blockLengths = blocks.map(block => block.length);
   const joined = join(blocks);
   const offset = wrapperOffset(joined, blockLengths);
@@ -283,7 +307,7 @@ export const readIllustratorContainer = (
     windowDescriptor: compression.kind === 'zstandard' ? compression.windowDescriptor : undefined,
     pageDate,
     applicationDate,
-    metaData: privateData.has(key('AIMetaData')) ? stream(loaded, privateData.get(key('AIMetaData')), 'AIMetaData') : undefined,
+    metaData: privateData.has(key('AIMetaData')) ? stream(loaded, privateData.get(key('AIMetaData')), 'AIMetaData', blockLimit) : undefined,
     native,
   };
 };
