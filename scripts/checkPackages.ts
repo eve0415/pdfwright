@@ -1,5 +1,6 @@
 // Checks what a consumer installs: packs every published package from a fresh build, installs the tarballs together into a project outside the repository, and imports every entry of each package there under Node, Bun and Deno.
 // The entries are the subpaths the manifests' exports maps name, which must be the same in `exports` and `publishConfig.exports`; each runtime must see the same export names as each entry's source module, and must run one call into each package.
+// Every name each source module exports must also type-check through the published declarations, under Deno and under TypeScript's node16 and bundler resolutions.
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -8,7 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { workspacePackages } from './packageEntries.ts';
+import { reExports, workspacePackages } from './packageEntries.ts';
 
 const REPO = path.dirname(import.meta.dirname);
 const BIN = path.join(REPO, 'node_modules', '.bin');
@@ -45,6 +46,25 @@ const lastModified = pdfDate({ year: 2026, month: 1, day: 2, hour: 3, minute: 4,
 const pageCount = loadDocument(writeIllustratorPdf({ artboards: [{ width: 100, height: 70 }], layers: [{ name: 'Layer', items: [] }], lastModified })).pageCount;
 console.log(JSON.stringify({ runtime, exports, pageCount }));
 `;
+
+// One module per entry that imports, as types, every name the entry's source module exports, so that a `types` target that is missing, or that holds another entry's declarations, fails to type-check.
+const typeConsumer = (specifier: string, names: ReadonlyArray<string>): string => `import type { ${names.join(', ')} } from '${specifier}';\n`;
+
+// Each checker reads the published `types` conditions: Deno, and TypeScript under the Node and bundler module resolutions a consumer's tsconfig may choose.
+const typeCheckers = (files: ReadonlyArray<string>) =>
+  [
+    ['deno check', path.join(BIN, 'deno'), ['check', ...files]],
+    [
+      'TypeScript with node16 resolution',
+      path.join(BIN, 'tsrs'),
+      ['--noEmit', '--strict', '--target', 'esnext', '--module', 'node16', '--moduleResolution', 'node16', ...files],
+    ],
+    [
+      'TypeScript with bundler resolution',
+      path.join(BIN, 'tsrs'),
+      ['--noEmit', '--strict', '--target', 'esnext', '--module', 'preserve', '--moduleResolution', 'bundler', ...files],
+    ],
+  ] as const;
 
 const main = async (): Promise<void> => {
   // Read before the build, so that exports maps naming different subpaths fail in seconds.
@@ -84,6 +104,7 @@ const main = async (): Promise<void> => {
 
   const failures: Array<string> = [];
   const expected: Record<string, Array<string>> = {};
+  const typeFiles: Array<string> = [];
   for (const { directory, name, entries } of packages) {
     const installed = path.join(consumer, 'node_modules', ...name.split('/'));
     for (const target of await exportTargets(path.join(installed, 'package.json'))) {
@@ -97,6 +118,25 @@ const main = async (): Promise<void> => {
         throw new Error(`${specifier}'s source entry did not load as a module`);
       }
       expected[specifier] = Object.keys(module).toSorted();
+      const file = `types${String(typeFiles.length)}.ts`;
+      await writeFile(
+        path.join(consumer, file),
+        typeConsumer(
+          specifier,
+          reExports(await readFile(path.join(directory, source), 'utf8')).map(({ name: exported }) => exported),
+        ),
+      );
+      typeFiles.push(file);
+    }
+  }
+
+  for (const [checker, command, args] of typeCheckers(typeFiles)) {
+    try {
+      await run(command, args, { cwd: consumer });
+    } catch (error: unknown) {
+      const output =
+        typeof error === 'object' && error !== null && 'stdout' in error && 'stderr' in error ? `${String(error.stdout)}${String(error.stderr)}` : '';
+      failures.push(`${checker}: the installed declarations do not type-check:\n${output}`);
     }
   }
 
@@ -127,7 +167,7 @@ const main = async (): Promise<void> => {
     return;
   }
   console.log(
-    `${packages.map(({ name }) => name).join(' and ')} install from their tarballs and load under Node, Bun and Deno with the source entries' exports.`,
+    `${packages.map(({ name }) => name).join(' and ')} install from their tarballs, type-check, and load under Node, Bun and Deno with the source entries' exports.`,
   );
 };
 
