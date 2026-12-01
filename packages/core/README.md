@@ -98,6 +98,32 @@ An unknown ancillary chunk and bytes after `IEND` are ignored.
 
 Both decoders check their size limits against the headers before decoding any sample. JPEG memory limits use the output scale, and both scales charge the same scan count and work steps. A JPEG's scan count is checked at each SOS marker. Its work steps are counted while `decodeJpeg` reads the headers (1 per marker segment, 1 per fill byte before a marker, 64 per quantization table, 16 plus the value count per Huffman table, and every entropy-coded byte, refused as soon as the count passes the limit) and, separately, in each `rows()` iteration before it allocates or decodes anything (the coefficient positions of each scan's band in every block it codes, 64 for a sequential scan, plus the scan's entropy-coded bytes and restart markers, and for a frame decoded through coefficients 64 per block of the padded grids it dequantizes). The default allows 16 steps per coefficient of the padded frame for a sequential frame and 96 for a progressive one, plus 65,536; until the frame header is read the limit is 65,536. Under the default, the header steps other than entropy-coded bytes also count on their own against the sequential default, so a progressive frame's larger default goes only to its entropy-coded data. A sequential frame needs about 2 steps per coefficient plus its entropy-coded bytes. A progressive frame visits each coefficient in at most 14 scans, a first scan at Al 13 and 13 refinements, so its coefficients need at most 15 steps each, and its entropy-coded bytes and restart markers grow with its scans times their blocks: 500 scans of one coefficient each, restarted after every block, with a 16-bit code in stuffed bytes in every block, take about 66 steps per coefficient in all, and the longest data such scans can hold without fill bytes about 74. T.81 places no limit on the number of segments or fill bytes, and the entropy-coded data of each scan can be longer still, so a file with more of them than the default allows, which libjpeg reads, needs a larger `maxDecodeSteps`. The colour converters iterate an image several times, each iteration finishing before the next starts, and each holds its own coefficient buffer.
 
+## Reading content
+
+`readContentOperations(content, options)` reads the operations of decoded content ([ISO 32000-1:2008, 7.8.2](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)) with their parsed operands, one operation each time its generator is asked for one, through the same reader that the content interpreter and `appendContent` use. It takes bytes, not a document: one stream's decoded data, or the decoded data of each stream of a page's Contents array, read with one operand stack as Table 30 requires.
+
+```ts
+import { readContentOperations } from '@pdfwright/core';
+
+const content = new TextEncoder().encode('q 1 0 0 1 10 20 cm /Im1 Do Q');
+for (const { operator, operands } of readContentOperations(content)) {
+  if (operator === 'Do') {
+    console.log(operands); // [{ kind: 'name', bytes: Uint8Array [73, 109, 49] }]
+  }
+}
+```
+
+Operators are yielded as written, BX, EX and unknown operators included. An inline image comes as one BI operation whose `inlineImage` holds its parameters and its data as stored, not decoded; unfiltered data is measured from its parameters, data whose first filter is DCTDecode ends after the JPEG's end marker, and other data ends at the first `EI` between white-space characters (8.9.7). Operands left after the last operator are the generator's return value.
+
+| `ReadContentOptions` option |    Default | Past it                                                                 |
+| --------------------------- | ---------: | ----------------------------------------------------------------------- |
+| `maxNesting`                |        256 | `ResourceLimitError` `max-nesting`                                      |
+| `maxOperations`             | 10,000,000 | `ResourceLimitError` `max-operations`, before that operation is yielded |
+
+Fixed caps also apply: 16,384 operands before one operator (`content-operands`), 16,384 values in one operand (`object-values`) and 65,536 bytes in one name, number or operator (`max-token-bytes`). Content that cannot be read, such as an unterminated string, throws `ParseError` with the offset where reading failed; malformed numbers and closing delimiters with nothing open are kept as operands. Options are checked when the function is called, and a value that is not a non-negative integer throws `InvalidArgumentError`.
+
+Memory does not grow with the operations read, and stopping early reads nothing further. The content is not copied: inline image data is a view of it, so the content must not change while the generator or the data is in use, except that content whose memory is a `SharedArrayBuffer` or a resizable `ArrayBuffer` is copied when the function is called. Every other value is new, and no two operations share an array.
+
 ## Document parsing limits
 
 `loadDocument(input, options)` applies these limits when reading file objects, including objects read on demand, during reconstruction, or again during save or comparison.
@@ -135,7 +161,7 @@ What does not count, and what bounds it instead:
 
 - Content that the interpreter reads, for text extraction, colorant listing and conversion, is bounded per page by `maxOperations` and `maxContentBytes`.
 - Content that `checkPdfX4` and `preparePdfX4Pages` lex outside the interpreter, and CMap programs, are lexed without the per-value charge; decoding them counts.
-- `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile`, `parseTrueTypeFont`, `readXmp` and `createPdfFunction` called directly, and Illustrator's private data, are bounded by their own caps.
+- `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile`, `parseTrueTypeFont`, `readXmp`, `createPdfFunction` and `readContentOperations` called directly, and Illustrator's private data, are bounded by their own caps. `readContentOperations` reads no document: its `maxOperations` counts the operations it reads, where the interpreter's counts the operations a page executes, counting a form's again each time it is drawn, and it has no byte cap, since the caller holds the bytes and the work is linear in them.
 - Writing a save's output is not counted; the objects it parses and the streams it decodes are.
 - Building an embedded font's objects (`embedFont`) is not counted, since it reads the font, not the document: `maxFontBytes` bounds the font, and each build is linear in it. The first `embedFont` in a loaded document lists the file's fonts as `listFonts` does, and that counts; the append that shows the font reads the page as any append does, and the font's streams count like any other once a later call decodes them.
 - The search for a stream's `endstream` keyword when its Length is wrong is not counted.
@@ -334,7 +360,7 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `max-nesting` — Nesting depth bounded by maxNesting.
 - `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
 - `max-object-values` — Values and dictionary keys in a file object or trailer, bounded by maxObjectValues.
-- `max-operations` — Content operations executed per page, bounded by maxOperations.
+- `max-operations` — Content operations executed per page by the interpreter, or read by `readContentOperations`, bounded by maxOperations.
 - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
 - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
 - `max-processed-bytes` — Stream bytes decoded and file syntax parsed by one operation, bounded by maxProcessedBytes.

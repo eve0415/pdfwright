@@ -3,6 +3,9 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LexContext, Token } from '../parse/lexer.ts';
 import type { ValueLimit } from '../parse/parseObject.ts';
 
+import { fixedBytes } from '../bytes/fixedBytes.ts';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
@@ -15,20 +18,45 @@ import { inlineImageData } from './inlineImageData.ts';
 export const MAX_CONTENT_OPERANDS = 16_384;
 const CONTENT_VALUE_LIMIT: ValueLimit = { max: MAX_CONTENT_OPERANDS, reason: 'object-values' };
 
-/** An operand: a parsed value, or a closing delimiter with nothing open, kept so that the operator it precedes can be seen to have bad operands. */
+/** The default for `maxOperations` of the content interpreter and of `readContentOperations`. */
+export const MAX_OPERATIONS = 10_000_000;
+
+const DEFAULT_MAX_NESTING = 256;
+
+/**
+ * An operand of a content operation (ISO 32000-1:2008, 7.8.2): a value parsed as file syntax is (7.3), or a closing delimiter with nothing open.
+ *
+ * - `integer`, `real`, `boolean` and `null` as written; a number out of range is an `invalid` value instead.
+ * - `name` with its decoded bytes, `#xx` escapes applied (7.3.5), without the slash.
+ * - `string` with its decoded bytes, and whether it was written as a literal or a hexadecimal string (7.3.4).
+ * - `array` and `dictionary` with the values they hold; a dictionary keeps the last value of a repeated key.
+ * - `reference` for two integers followed by `R`, which content may not hold (7.8.2) but which is read as file syntax reads it.
+ * - `invalid` for a token kept as its bytes with the reason it could not be read: a malformed number, a number out of range, or a keyword other than `true`, `false` and `null` inside an array or dictionary.
+ * - `stray-delimiter` for a closing delimiter with nothing open, or a brace, kept with its bytes so that the operator it precedes can be seen to have bad operands.
+ */
 export type ContentOperand = PdfDirectObject | { readonly kind: 'stray-delimiter'; readonly bytes: Uint8Array };
 
+/** An inline image (ISO 32000-1:2008, 8.9.7): the parameters between BI and ID, and the data between ID and EI. */
 export interface InlineImage {
-  /** The key and value operands between BI and ID, in order (ISO 32000-1:2008, 8.9.7, Table 93). */
+  /** The key and value operands between BI and ID, in order and unchecked, keys abbreviated or not (Tables 93 and 94). */
   readonly parameters: ReadonlyArray<ContentOperand>;
-  /** The data between ID and EI, as a view of the stream's bytes. */
+  /**
+   * The data between ID and EI as stored, not decoded, and a view of the bytes of the stream that holds ID, never a copy.
+   * It starts after the one white-space character that follows ID, or at the byte after ID when none does.
+   * Unfiltered data whose W, H and BPC (or IM) and a device CS give its length, each row padded to a whole byte (8.9.3), ends there when white space and EI follow it, so that EI bytes among the samples do not end it.
+   * Data whose first filter is DCTDecode ends at the first EI between white-space characters after the JPEG's end marker, when its markers can be followed that far.
+   * Other data ends before the white-space character that precedes the first EI followed by white space or the end of the stream, or runs to the end of the stream when no EI follows.
+   */
   readonly data: Uint8Array;
 }
 
+/** One content operation (ISO 32000-1:2008, 7.8.2): an operator with the operands before it. */
 export interface ContentOperation {
+  /** The operator's bytes as Latin-1 text: any keyword but `true`, `false` and `null`, whether ISO 32000-1:2008, Annex A defines it or not. */
   readonly operator: string;
+  /** The operands since the operator before, in order; for BI, those before BI. */
   readonly operands: ReadonlyArray<ContentOperand>;
-  /** For BI, the inline image that ID and EI delimit; the ID and EI operators are consumed with it. Absent when no ID follows the parameters. */
+  /** For BI, the inline image that ID and EI delimit; the ID and EI operators are consumed with it. Absent when no ID follows the parameters, which then become operands of the operator after them. */
   readonly inlineImage?: InlineImage;
   /** The index of the stream the operator is in, among the streams given. */
   readonly stream: number;
@@ -45,12 +73,18 @@ export interface SpannedContentOperation extends ContentOperation {
   readonly end: number;
 }
 
-const quiet = (): LexContext => ({
+/** Whether equal name operands read from one stream share one array, or each has its own so that no operation shares an array with another. */
+type NameSharing = 'per-stream' | 'none';
+
+/** Whether each operation is a new object with its own operand array, or one object and array that the reader refills, valid only until it advances. */
+type OperationStorage = 'fresh' | 'reused';
+
+const quiet = (names: NameSharing): LexContext => ({
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
   warn: (): void => {
     // Malformed operands are kept as values; the reader of the operations decides what they mean.
   },
-  names: new Map(),
+  names: names === 'per-stream' ? new Map() : undefined,
 });
 
 const isOperator = (token: Token): boolean => token.kind === 'keyword' && token.keyword !== 'true' && token.keyword !== 'false' && token.keyword !== 'null';
@@ -128,16 +162,18 @@ class OperationReader {
   private readonly maxNesting: number;
   private readonly meter: WorkBudget | undefined;
   private readonly buffer: OperationBuffer | undefined;
+  private readonly names: NameSharing;
   private operands: Array<ContentOperand> = [];
   private firstStream = -1;
   private firstOffset = 0;
   private image: PendingImage | undefined = undefined;
   private open: OpenOperand | undefined = undefined;
 
-  constructor(maxNesting: number, meter: WorkBudget | undefined, transient: boolean) {
+  constructor(maxNesting: number, meter: WorkBudget | undefined, names: NameSharing, storage: OperationStorage) {
     this.maxNesting = maxNesting;
     this.meter = meter;
-    this.buffer = transient ? { operator: '', operands: this.operands, stream: 0, offset: 0, start: 0, endStream: 0, end: 0 } : undefined;
+    this.buffer = storage === 'reused' ? { operator: '', operands: this.operands, stream: 0, offset: 0, start: 0, endStream: 0, end: 0 } : undefined;
+    this.names = names;
   }
 
   private take(): Array<ContentOperand> {
@@ -191,7 +227,7 @@ class OperationReader {
   }
 
   *read(bytes: Uint8Array, stream: number, last: boolean): Generator<SpannedContentOperation> {
-    const context = quiet();
+    const context = quiet(this.names);
     const jpegWalk = { remaining: bytes.length };
     let start = 0;
     if (this.open !== undefined) {
@@ -324,16 +360,17 @@ class OperationReader {
 export const readContentSpans = (
   content: Uint8Array | ReadonlyArray<Uint8Array>,
   maxNesting: number,
-): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> => spannedOperations(content, maxNesting, undefined);
+): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> => spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh');
 
 // Content the interpreter reads is bounded by its maxOperations and maxContentBytes, so readContent and readContentSpans charge no meter.
 const spannedOperations = function* (
   content: Uint8Array | ReadonlyArray<Uint8Array>,
   maxNesting: number,
   meter: WorkBudget | undefined,
-  transient = false,
+  names: NameSharing,
+  storage: OperationStorage,
 ): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> {
-  const reader = new OperationReader(maxNesting, meter, transient);
+  const reader = new OperationReader(maxNesting, meter, names, storage);
   const streams: ReadonlyArray<Uint8Array> = Array.isArray(content) ? content : [content];
   for (const [index, bytes] of streams.entries()) {
     yield* reader.read(bytes, index, index === streams.length - 1);
@@ -343,23 +380,21 @@ const spannedOperations = function* (
 
 /** Reads operations for immediate execution. The operation and its operand array are valid only until the reader advances. */
 export const readTransientContent = (content: ReadonlyArray<Uint8Array>, maxNesting: number): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
-  spannedOperations(content, maxNesting, undefined, true);
+  spannedOperations(content, maxNesting, undefined, 'per-stream', 'reused');
 
-/** Reads operations without byte spans for inspection and comparison. */
-export const readContent = (content: Uint8Array | ReadonlyArray<Uint8Array>, maxNesting: number): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
-  withoutSpans(spannedOperations(content, maxNesting, undefined));
-
-/** Reads operations like readContent from content that no interpreter limit bounds, such as a Type 3 glyph procedure read for inspection, charging the values and bytes lexed to `meter`. */
-export const readMeteredContent = (content: Uint8Array, maxNesting: number, meter: WorkBudget): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
-  withoutSpans(spannedOperations(content, maxNesting, meter));
-
+// Each operation past maxOperations is refused before it is yielded.
 const withoutSpans = function* (
   reader: Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>>,
+  maxOperations: number,
 ): Generator<ContentOperation, ReadonlyArray<ContentOperand>> {
+  let count = 0;
   try {
     for (let step = reader.next(); ; step = reader.next()) {
       if (step.done === true) {
         return step.value;
+      }
+      if (++count > maxOperations) {
+        throw new ResourceLimitError('max-operations', `the content has more than maxOperations (${String(maxOperations)}) operations`);
       }
       const { start: _start, endStream: _endStream, end: _end, ...operation } = step.value;
       yield operation;
@@ -368,4 +403,68 @@ const withoutSpans = function* (
     // A caller that stops early closes the reader too, so that a metered reader charges what it lexed.
     reader.return([]);
   }
+};
+
+/** Reads operations without byte spans for inspection and comparison. */
+export const readContent = (content: Uint8Array | ReadonlyArray<Uint8Array>, maxNesting: number): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
+  withoutSpans(spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh'), Number.POSITIVE_INFINITY);
+
+/** Reads operations like readContent from content that no interpreter limit bounds, such as a Type 3 glyph procedure read for inspection, charging the values and bytes lexed to `meter`. */
+export const readMeteredContent = (content: Uint8Array, maxNesting: number, meter: WorkBudget): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
+  withoutSpans(spannedOperations(content, maxNesting, meter, 'per-stream', 'fresh'), Number.POSITIVE_INFINITY);
+
+/** Options for `readContentOperations`; a value outside its type throws InvalidArgumentError when it is called. */
+export interface ReadContentOptions {
+  /** Deepest nesting of array and dictionary operands; default 256, as `LoadOptions.maxNesting`. Past it, ResourceLimitError `max-nesting`. */
+  readonly maxNesting?: number;
+  /** Most operations read; default 10,000,000, as the content interpreter's. The operation past it throws ResourceLimitError `max-operations` instead of being yielded. */
+  readonly maxOperations?: number;
+}
+
+const limit = (value: unknown, fallback: number, name: string): number => {
+  const result = value ?? fallback;
+  if (typeof result !== 'number' || !Number.isSafeInteger(result) || result < 0) {
+    throw new InvalidArgumentError(`readContentOperations: ${name} must be a non-negative integer`);
+  }
+  return result;
+};
+
+/**
+ * Reads the operations of decoded content (ISO 32000-1:2008, 7.8.2) with their parsed operands, one operation each time the generator is asked for one.
+ * `content` is one content stream's decoded data or, for a page whose Contents is an array, the decoded data of each of its streams in order, read with one operand stack (7.7.3.3, Table 30), so that an operation, an array or dictionary operand, or an inline image's parameters may continue into the next stream; an inline image's ID, data and EI are read from one stream.
+ *
+ * Operators are not judged: BX and EX, which bracket a compatibility section (7.8.2), operators that Annex A does not define, and operators with the wrong operands are yielded like any other.
+ * BI is yielded once with its inline image (8.9.7); ID and EI are consumed with it. Comments and white space are skipped.
+ * Malformed numbers are kept as `invalid` operands, and closing delimiters with nothing open as `stray-delimiter` operands.
+ * Operands left after the last operator are the generator's return value.
+ *
+ * Content that cannot be read throws ParseError, with no `reason`: an unterminated literal or hexadecimal string, a hexadecimal string holding a character that is not a hexadecimal digit, an array or dictionary that the end of the content interrupts or that holds a closing delimiter of the other kind, a `)`, a brace or one of the file-syntax keywords `R`, `obj`, `endobj`, `stream`, `endstream`, `xref`, `trailer` and `startxref`, and a dictionary key that is not a name or has no value.
+ * Its `offset` is where reading failed in the stream; for an array or dictionary operand that continues into later streams, it counts from the operand's start in its first stream as if the streams' pieces of it were joined with one byte between them.
+ * Limits throw ResourceLimitError: `max-nesting` past `maxNesting`, `max-operations` past `maxOperations`, `content-operands` for more than 16,384 operands before one operator, `object-values` for more than 16,384 values in one array or dictionary operand, itself included and dictionary keys not, and `max-token-bytes` for a name, number or operator of more than 65,536 source bytes.
+ * Parsing nests a call for each level of nesting, so a `maxNesting` far above the default can exhaust the runtime's call stack on deeply nested content, which throws the runtime's RangeError.
+ * The options are checked when the function is called: a limit that is not a non-negative integer, or content that is not a Uint8Array or an array of them, throws InvalidArgumentError.
+ *
+ * Memory does not grow with the operations read, except that an array or dictionary operand that continues into later streams is joined into one copy of its bytes; stopping early, as a `break` out of a `for...of` loop does, reads nothing further. The work is linear in the content's length.
+ * The content is not copied: inline image data is a view of it, so the content must not change until iteration ends, nor while the data is in use. Content whose memory is a SharedArrayBuffer or a resizable ArrayBuffer is copied when the function is called. Every other value read is a new object, and no two operations share one.
+ * No document is read, so nothing counts toward a document's operation limits.
+ */
+export const readContentOperations = (
+  content: Uint8Array | ReadonlyArray<Uint8Array>,
+  options: ReadContentOptions = {},
+): Generator<ContentOperation, ReadonlyArray<ContentOperand>> => {
+  const given: unknown = options;
+  if (typeof given !== 'object' || given === null) {
+    throw new InvalidArgumentError('readContentOperations: options must be an object');
+  }
+  const maxNesting = limit(options.maxNesting, DEFAULT_MAX_NESTING, 'maxNesting');
+  const maxOperations = limit(options.maxOperations, MAX_OPERATIONS, 'maxOperations');
+  const streams: Array<Uint8Array> = [];
+  for (const bytes of Array.isArray(content) ? content : [content]) {
+    const item: unknown = bytes;
+    if (!isUint8Array(item)) {
+      throw new InvalidArgumentError('readContentOperations: content must be a Uint8Array or an array of Uint8Array');
+    }
+    streams.push(fixedBytes(item));
+  }
+  return withoutSpans(spannedOperations(streams, maxNesting, undefined, 'none', 'fresh'), maxOperations);
 };

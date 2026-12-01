@@ -1,15 +1,21 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { ContentOperand, ContentOperation, SpannedContentOperation } from './contentOperations.ts';
+import type { ContentOperand, ContentOperation, ReadContentOptions, SpannedContentOperation } from './contentOperations.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { loadDocument } from '../document/loadDocument.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
+import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
-import { readContent, readContentSpans } from './contentOperations.ts';
+import { readContent, readContentOperations, readContentSpans } from './contentOperations.ts';
+import { interpretPage as interpretPageRaw } from './interpreter.ts';
 
 const operations = (content: string | ReadonlyArray<string>): Array<ContentOperation> => [
   ...readContent(typeof content === 'string' ? latin1Bytes(content) : content.map(text => latin1Bytes(text)), 32),
@@ -370,6 +376,375 @@ describe('content operations', () => {
   });
 });
 
+// What a reader yields, and what it returns or throws after that.
+type Outcome =
+  | { readonly read: Array<ContentOperation>; readonly returned: ReadonlyArray<ContentOperand> }
+  | { readonly read: Array<ContentOperation>; readonly thrown: string };
+
+const thrown = (error: unknown): string => {
+  if (error instanceof ResourceLimitError) {
+    return `ResourceLimitError ${error.reason}`;
+  }
+  if (error instanceof ParseError) {
+    return `ParseError ${String(error.reason)} at ${String(error.offset)}`;
+  }
+  throw error;
+};
+
+const outcome = (reader: Generator<ContentOperation, ReadonlyArray<ContentOperand>>): Outcome => {
+  const read: Array<ContentOperation> = [];
+  try {
+    for (let step = reader.next(); ; step = reader.next()) {
+      if (step.done === true) {
+        return { read, returned: step.value };
+      }
+      read.push(step.value);
+    }
+  } catch (error: unknown) {
+    return { read, thrown: thrown(error) };
+  }
+};
+
+const bytesOf = (content: string | ReadonlyArray<string>): Uint8Array | Array<Uint8Array> =>
+  typeof content === 'string' ? latin1Bytes(content) : content.map(text => latin1Bytes(text));
+
+const publicRead = (content: string | ReadonlyArray<string>, options?: ReadContentOptions): Outcome =>
+  outcome(readContentOperations(bytesOf(content), options));
+
+const operators = (result: Outcome): Array<string> => result.read.map(({ operator }) => operator);
+
+// One operation per operator in the text, each without operands.
+const bare = (text: string): Array<ContentOperation> => {
+  const read: Array<ContentOperation> = [];
+  for (const match of text.matchAll(/\S+/gu)) {
+    read.push({ operator: match[0], operands: [], stream: 0, offset: match.index });
+  }
+  return read;
+};
+
+// Dictionaries nested `depth` deep as the operand of BDC.
+const dictionaries = (depth: number): string => `${'<</K '.repeat(depth)}1${'>>'.repeat(depth)} BDC`;
+
+describe('readContentOperations', () => {
+  it('reads every kind of operand, compatibility sections and unknown operators, and skips comments', () => {
+    const content = '/Tx BMC BX 1 2 foo EX % 0 0 m Do\n<</K [1 (a\\)b) <4142>]/K 2>> -0.5 true null 3 0 R 1..2 [m] ] gs EMC 7 /N#20x';
+    const at = (operator: string): number => content.indexOf(` ${operator} `) + 1;
+    expect(publicRead(content)).toStrictEqual({
+      read: [
+        { operator: 'BMC', operands: [name('Tx')], stream: 0, offset: 4 },
+        { operator: 'BX', operands: [], stream: 0, offset: 8 },
+        { operator: 'foo', operands: [integer(1), integer(2)], stream: 0, offset: at('foo') },
+        { operator: 'EX', operands: [], stream: 0, offset: at('EX') },
+        {
+          operator: 'gs',
+          operands: [
+            { kind: 'dictionary', entries: new PdfDictionaryEntries([[latin1Bytes('K'), { kind: 'integer', value: 2 }]]) },
+            { kind: 'real', value: -0.5 },
+            { kind: 'boolean', value: true },
+            { kind: 'null' },
+            { kind: 'reference', objectNumber: 3, generation: 0 },
+            { kind: 'invalid', bytes: latin1Bytes('1..2'), reason: 'malformed-number' },
+            { kind: 'array', items: [{ kind: 'invalid', bytes: latin1Bytes('m'), reason: 'unknown-keyword' }] },
+            { kind: 'stray-delimiter', bytes: latin1Bytes(']') },
+          ],
+          stream: 0,
+          offset: at('gs'),
+        },
+        { operator: 'EMC', operands: [], stream: 0, offset: at('EMC') },
+      ],
+      returned: [integer(7), name('N x')],
+    });
+  });
+
+  it('reads an array operand and the parameters of an inline image that continue into the next stream', () => {
+    expect(publicRead(['q [1', '2] 0 d BI /W 1 /H 1', '/BPC 8 /CS /G ID A EI Q'])).toStrictEqual({
+      read: [
+        { operator: 'q', operands: [], stream: 0, offset: 0 },
+        { operator: 'd', operands: [array(1, 2), integer(0)], stream: 1, offset: 5 },
+        {
+          operator: 'BI',
+          operands: [],
+          inlineImage: {
+            parameters: [name('W'), integer(1), name('H'), integer(1), name('BPC'), integer(8), name('CS'), name('G')],
+            data: latin1Bytes('A'),
+          },
+          stream: 1,
+          offset: 7,
+        },
+        { operator: 'Q', operands: [], stream: 2, offset: 22 },
+      ],
+      returned: [],
+    });
+  });
+
+  it('gives inline image data as a view of the content, and every name operand an array of its own', () => {
+    const content = latin1Bytes('/A gs BI /W 2 /H 1 /BPC 8 /CS /G ID xy EI /A gs');
+    const [first, image, second] = readContentOperations(content);
+    const data = image?.inlineImage?.data;
+    expect([data?.buffer === content.buffer, data?.byteOffset, data === undefined ? undefined : latin1Text(data)]).toStrictEqual([
+      true,
+      latin1Text(content).indexOf('xy'),
+      'xy',
+    ]);
+    const [one] = first?.operands ?? [];
+    const [two] = second?.operands ?? [];
+    expect([one?.kind === 'name' && two?.kind === 'name' && one.bytes !== two.bytes, two]).toStrictEqual([true, name('A')]);
+  });
+
+  it('copies content whose memory is a resizable ArrayBuffer when it is called', () => {
+    const buffer = new ArrayBuffer(16, { maxByteLength: 32 });
+    const content = new Uint8Array(buffer);
+    content.set(latin1Bytes('BI /W 1 /H 1 ID x EI'.slice(0, 16)));
+    const reader = readContentOperations(content);
+    content.fill(0x20);
+    expect(operators(outcome(reader))).toStrictEqual(['BI']);
+  });
+
+  it('keeps names that a caller changes out of later operations', () => {
+    const reader = readContentOperations(latin1Bytes('/A gs /A gs'));
+    const first = reader.next();
+    const [operand] = first.done === true ? [] : first.value.operands;
+    if (operand?.kind === 'name') {
+      operand.bytes.fill(0x5a);
+    }
+    const second = reader.next();
+    expect([operand, second.done === true ? undefined : second.value.operands]).toStrictEqual([name('Z'), [name('A')]]);
+  });
+
+  describe('maxOperations', () => {
+    it('reads maxOperations operations and returns the operands after them', () => {
+      expect(publicRead('q 1 w Q 2', { maxOperations: 3 })).toStrictEqual({
+        read: [...bare('q'), { operator: 'w', operands: [integer(1)], stream: 0, offset: 4 }, { operator: 'Q', operands: [], stream: 0, offset: 6 }],
+        returned: [integer(2)],
+      });
+    });
+
+    it('throws for the operation past maxOperations before yielding it', () => {
+      expect(publicRead('q 1 w Q 2', { maxOperations: 2 })).toStrictEqual({
+        read: [...bare('q'), { operator: 'w', operands: [integer(1)], stream: 0, offset: 4 }],
+        thrown: 'ResourceLimitError max-operations',
+      });
+    });
+
+    it('counts a BI that the content ends before ID', () => {
+      expect([publicRead('q BI /W 1', { maxOperations: 2 }), publicRead('q BI /W 1', { maxOperations: 1 })]).toStrictEqual([
+        { read: bare('q BI'), returned: [name('W'), integer(1)] },
+        { read: bare('q'), thrown: 'ResourceLimitError max-operations' },
+      ]);
+    });
+
+    it('reads content without operators under a maxOperations of 0 and refuses its first operator', () => {
+      expect([publicRead('% q\n1', { maxOperations: 0 }), publicRead('q', { maxOperations: 0 })]).toStrictEqual([
+        { read: [], returned: [integer(1)] },
+        { read: [], thrown: 'ResourceLimitError max-operations' },
+      ]);
+    });
+  });
+
+  describe('maxNesting', () => {
+    it('reads arrays nested 256 deep by default and refuses 257', () => {
+      expect([operators(publicRead(nested(256))), publicRead(nested(257))]).toStrictEqual([['TJ'], { read: [], thrown: 'ResourceLimitError max-nesting' }]);
+    });
+
+    it('reads a dictionary nested maxNesting deep and refuses one more level', () => {
+      expect([operators(publicRead(dictionaries(3), { maxNesting: 3 })), publicRead(dictionaries(4), { maxNesting: 3 })]).toStrictEqual([
+        ['BDC'],
+        { read: [], thrown: 'ResourceLimitError max-nesting' },
+      ]);
+    });
+
+    it('reads flat operands under a maxNesting of 0 and refuses an array', () => {
+      expect([operators(publicRead('1 w', { maxNesting: 0 })), publicRead('q [] 0 d', { maxNesting: 0 })]).toStrictEqual([
+        ['w'],
+        { read: bare('q'), thrown: 'ResourceLimitError max-nesting' },
+      ]);
+    });
+  });
+
+  it.each([
+    ['an unterminated literal string', 'q (a', 'ParseError undefined at 2'],
+    ['a hexadecimal string with a character that is not a digit', 'q <4G>', 'ParseError undefined at 4'],
+    ['the keyword R inside an array', 'q [1 R]', 'ParseError undefined at 5'],
+    ['a closing parenthesis inside a dictionary', 'q <</K )>>', 'ParseError undefined at 7'],
+    ['a dictionary key that is not a name', 'q <<1 2>>', 'ParseError undefined at 4'],
+    ['more than 16,384 operands before an operator', `q ${'0 '.repeat(16_385)}n`, 'ResourceLimitError content-operands'],
+    ['an array of more than 16,384 values', `q [${'0 '.repeat(16_384)}] TJ`, 'ResourceLimitError object-values'],
+    ['a name of more than 65,536 bytes', `q /${'a'.repeat(65_536)} gs`, 'ResourceLimitError max-token-bytes'],
+  ])('throws for %s after the operations before it', (_, content, error) => {
+    expect(publicRead(content)).toStrictEqual({ read: bare('q'), thrown: error });
+  });
+
+  it('reads a name of 65,536 source bytes, the slash included', () => {
+    expect(operators(publicRead(`/${'a'.repeat(65_535)} gs`))).toStrictEqual(['gs']);
+  });
+
+  it('reads nothing past where the caller stops', () => {
+    const content = latin1Bytes('q Q (unterminated');
+    const read: Array<string> = [];
+    for (const operation of readContentOperations(content, { maxOperations: 1 })) {
+      read.push(operation.operator);
+      break;
+    }
+    expect([read, publicRead('q Q (unterminated')]).toStrictEqual([['q'], { read: bare('q Q'), thrown: 'ParseError undefined at 4' }]);
+  });
+
+  it('yields the first operation before reading the rest of the content', () => {
+    const reader = readContentOperations(latin1Bytes(`q ${'0 0 m '.repeat(100_000)}(unterminated`));
+    expect(reader.next()).toStrictEqual({ done: false, value: { operator: 'q', operands: [], stream: 0, offset: 0 } });
+    reader.return([]);
+  });
+
+  describe('options', () => {
+    it.each([
+      ['a negative maxNesting', { maxNesting: -1 }],
+      ['a fractional maxNesting', { maxNesting: 1.5 }],
+      ['a maxNesting that is not a number', { maxNesting: '8' }],
+      ['an infinite maxOperations', { maxOperations: Number.POSITIVE_INFINITY }],
+      ['a maxOperations of NaN', { maxOperations: Number.NaN }],
+      ['a maxOperations past the largest safe integer', { maxOperations: 2 ** 53 }],
+      ['options that are null', null],
+    ])('refuses %s when called', (_, options) => {
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      expect(() => readContentOperations(latin1Bytes('q'), options)).toThrow(InvalidArgumentError);
+    });
+
+    it.each([
+      ['a string', 'q'],
+      ['an array holding something other than a Uint8Array', [latin1Bytes('q'), 'Q']],
+    ])('refuses content that is %s when called', (_, content) => {
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      expect(() => readContentOperations(content)).toThrow(InvalidArgumentError);
+    });
+
+    it('accepts the largest safe integer as maxOperations', () => {
+      expect(operators(publicRead('q Q', { maxOperations: Number.MAX_SAFE_INTEGER }))).toStrictEqual(['q', 'Q']);
+    });
+  });
+});
+
+describe('readers of the same content', () => {
+  const interpretPage = inOperationOf(interpretPageRaw);
+
+  // The operators each reader sees: the public generator's, whether appendContent accepts the bytes, which it refuses for a Do, and how many operations the interpreter counts.
+  const seen = (content: string): readonly [Array<string>, string, number] => {
+    const document = loadDocument(textPdfBytes({ pages: [{ content: '' }] }));
+    let appended = 'accepted';
+    try {
+      document.page(0).appendContent(latin1Bytes(content));
+    } catch (error: unknown) {
+      if (!(error instanceof ValidationError)) {
+        throw error;
+      }
+      appended = `ValidationError ${String(error.reason)}`;
+    }
+    return [operators(publicRead(content)), appended, interpretPage(textPdf({ pages: [{ content }] }), 0).operations];
+  };
+
+  // Each hides a Do from a reader that ends inline image data, a string or a comment where these readers do not.
+  it.each([
+    ['unfiltered inline image samples', 'BI /W 4 /H 1 /BPC 8 /CS /G ID x Do EI'],
+    ['DCT inline image data with EI in a COM segment', dctImage(jpeg(' EI Do '))],
+    ['a string', String.raw`(\) Do) Tj`],
+    ['a comment', '% Do\n0 w'],
+  ])('reads %s alike', (_, hidden) => {
+    const content = `q ${hidden} Q`;
+    const read = operators(publicRead(content));
+    expect(read.includes('Do')).toBe(false);
+    expect(seen(content)).toStrictEqual([read, 'accepted', read.length]);
+  });
+
+  it('sees a Do outside them', () => {
+    expect(seen('q /Im1 Do Q')).toStrictEqual([['q', 'Do', 'Q'], 'ValidationError raw-content-unchecked', 3]);
+  });
+});
+
+// ISO 32000-1:2008, Annex A, Table A.1, without the BI, ID and EI of an inline image, which come as whole images or alone as malformed content.
+const ANNEX_A_OPERATORS =
+  'b B b* B* BDC BMC BT BX c cm CS cs d d0 d1 Do DP EMC ET EX f F f* G g gs h i j J K k l m M MP n q Q re RG rg ri s S SC sc SCN scn sh T* Tc Td TD Tf Tj TJ TL Tm Tr Ts Tw Tz v w W W* y \' "'.split(
+    ' ',
+  );
+// Table 94 abbreviations and the full names of the standard filters.
+const FILTERS = [
+  'AHx',
+  'A85',
+  'LZW',
+  'Fl',
+  'RL',
+  'CCF',
+  'DCT',
+  'ASCIIHexDecode',
+  'ASCII85Decode',
+  'LZWDecode',
+  'FlateDecode',
+  'RunLengthDecode',
+  'CCITTFaxDecode',
+  'DCTDecode',
+];
+const SCALARS = [
+  '0',
+  '-12',
+  '+7',
+  '1.5',
+  '-.5',
+  '4.',
+  '/A',
+  '/#41b',
+  '/',
+  String.raw`(a\)b)`,
+  '(nested (pair))',
+  String.raw`(\101\n)`,
+  '<41 42>',
+  '<>',
+  '<4>',
+  'true',
+  'false',
+  'null',
+  '3 0 R',
+];
+const MALFORMED = ['1..2', '--1', ']', '>>', ')', '{', '}', 'ID', 'EI'];
+
+const { anyOperand } = fc.letrec<{ anyOperand: string }>(tie => ({
+  anyOperand: fc.oneof(
+    { depthSize: 'small', maxDepth: 6 },
+    fc.constantFrom(...SCALARS, ...MALFORMED),
+    fc.array(tie('anyOperand'), { maxLength: 3 }).map(items => `[${items.join(' ')}]`),
+    fc
+      .array(fc.tuple(fc.constantFrom('/K', '/L', '/K'), tie('anyOperand')), { maxLength: 3 })
+      .map(entries => `<<${entries.map(([key, value]) => `${key} ${value}`).join(' ')}>>`),
+  ),
+}));
+const inlineImage = fc
+  .tuple(
+    fc.option(
+      fc.oneof(
+        fc.constantFrom(...FILTERS).map(filter => `/${filter}`),
+        fc.array(fc.constantFrom(...FILTERS), { minLength: 1, maxLength: 2 }).map(list => `[/${list.join(' /')}]`),
+      ),
+    ),
+    fc.integer({ min: 1, max: 3 }),
+    fc.array(fc.constantFrom('E', 'I', ' ', '\n', 'A', '\u0000', 'ÿ', 'Ø', 'Ù', 'þ'), { maxLength: 12 }),
+  )
+  .map(([filter, width, data]) => `BI /W ${String(width)} /H 1 /BPC 8 /CS /G${filter === null ? '' : ` /F ${filter}`} ID ${data.join('')} EI`);
+const unit = fc.oneof(
+  { weight: 4, arbitrary: anyOperand },
+  { weight: 3, arbitrary: fc.constantFrom(...ANNEX_A_OPERATORS, 'foo', 'BX', 'EX') },
+  { weight: 1, arbitrary: inlineImage },
+  { weight: 1, arbitrary: fc.constantFrom('% comment Do\n', '%\r', '%%EOF\r\n') },
+);
+const separator = fc.constantFrom(' ', '\n', '\r\n', '\t', '\f', '\u0000', '  ');
+const tail = fc.constantFrom('', '(unterminated', '<4G>', '[1 m]', '<<1 2>>', '[[[[[[]]]]]] TJ', 'BI /W 1 ID xx', '[1 2');
+const contentStreams = fc.tuple(fc.array(fc.tuple(unit, separator, fc.boolean()), { maxLength: 30 }), tail).map(([units, end]) => {
+  const streams: Array<Array<string>> = [[]];
+  for (const [text, space, cut] of units) {
+    if (cut) {
+      streams.push([]);
+    }
+    streams.at(-1)?.push(text, space);
+  }
+  streams.at(-1)?.push(end);
+  return streams.map(stream => stream.join(''));
+});
+
 // Whole objects and operators, so that every boundary between two of them is a boundary between lexical tokens.
 const OPERAND_UNITS = ['0', '-12', '1.5', '/A', '/Name#20x', '(a b)', '<41>', '[1 (x) /N]', '<</K 1/L[2]>>', 'true', 'null'];
 const OPERATOR_UNITS = ['m', 'Tj', 're', 'q', 'foo', "'"];
@@ -434,6 +809,16 @@ describe('properties', () => {
           const again = [...readContent(bytes.subarray(operation.start, operation.end), 32)];
           expect(withoutPlaces(again)).toStrictEqual(withoutPlaces([operation]));
         }
+      }),
+    );
+  });
+  it('yields from readContentOperations exactly what the internal reader yields, returns and throws', () => {
+    fc.assert(
+      fc.property(contentStreams, streams => {
+        const split = streams.map(text => latin1Bytes(text));
+        const whole = latin1Bytes(streams.join(''));
+        expect(outcome(readContentOperations(split, { maxNesting: 4 }))).toStrictEqual(outcome(readContent(split, 4)));
+        expect(outcome(readContentOperations(whole, { maxNesting: 4 }))).toStrictEqual(outcome(readContent(whole, 4)));
       }),
     );
   });
