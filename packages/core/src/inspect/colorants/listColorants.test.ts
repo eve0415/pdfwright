@@ -845,6 +845,121 @@ describe('damaged colour spaces', () => {
   });
 });
 
+describe('optional content', () => {
+  // Group On (object 150) is on and Off (151) off; the page's Properties name both, and Gold is the spot every case uses.
+  const CATALOG = '/OCProperties<</OCGs[150 0 R 151 0 R]/D<</OFF[151 0 R]>>>>';
+  const GROUPS: ReadonlyArray<TestObject> = [
+    { number: 150, body: '<</Type/OCG/Name(On)>>' },
+    { number: 151, body: '<</Type/OCG/Name(Off)>>' },
+  ];
+  const PROPERTIES = '/Properties<</On 150 0 R/Off 151 0 R>>';
+
+  // The Gold colorant of the first page, as `name kind p=painted s=selected d=declared`.
+  const gold = (content: string, { resources = '', objects = [], entries = '' }: Fixture = {}, options: ListColorantsOptions = {}): string | undefined => {
+    const [page] = listColorants(
+      loadDocument(
+        textPdfBytes({
+          pages: [{ content, resources: `/ColorSpace<</CS1 ${separation('Gold')}>>${PROPERTIES}${resources}`, entries }],
+          objects: [...GROUPS, ...objects],
+          catalog: CATALOG,
+        }),
+      ),
+      options,
+    );
+    const use = page?.colorants.find(colorant => latin1Text(colorant.name) === 'Gold');
+    return use === undefined ? undefined : describeUse(use);
+  };
+
+  const goldForm = (entry: string): TestObject => ({
+    number: 160,
+    body: streamBody(
+      `/Type/XObject/Subtype/Form/BBox[0 0 10 10]${entry}/Resources<</ColorSpace<</CSf ${separation('Gold')}>>>>`,
+      '/CSf cs 1 scn 0 0 10 10 re f',
+    ),
+  });
+  const goldImage = (entry: string): TestObject => ({
+    number: 161,
+    body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace ${separation('Gold')}/BitsPerComponent 8${entry}`, 'a'),
+  });
+  const goldShading: TestObject = {
+    number: 162,
+    body: `<</ShadingType 2/ColorSpace ${separation('Gold')}/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>`,
+  };
+  const goldCell: TestObject = {
+    number: 163,
+    body: streamBody(
+      `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<</ColorSpace<</CSc ${separation('Gold')}>>>>`,
+      '/CSc cs 1 scn 0 0 10 10 re f',
+    ),
+  };
+  const goldGlyph: ReadonlyArray<TestObject> = [
+    { number: 164, body: type3Font(`/ColorSpace<</CSg ${separation('Gold')}>>`).replace('111 0 R', '165 0 R') },
+    { number: 165, body: streamBody('', '1000 0 d0 /CSg cs 1 scn 0 0 1000 1000 re f') },
+  ];
+  const XOBJECTS = '/XObject<</Fm 160 0 R/Im 161 0 R>>/Shading<</Sh 162 0 R>>/Pattern<</P 163 0 R>>/Font<</T3 164 0 R>>';
+
+  // ISO 32000-1:2008, 8.11.3.1: hidden content "shall not be drawn", but its graphics state operations "shall still be applied", so a colour space it selects is selected; "Objects such as form XObjects and annotations that have been made optional may be skipped entirely", and what they select need not be.
+  it.each([
+    ['a fill in hidden marked content', '/OC /Off BDC /CS1 cs 1 scn 0 0 10 10 re f EMC', 'p= s=colour-space-only d=resources,hidden-optional-content'],
+    [
+      'a fill in hidden marked content after a visible selection',
+      '/CS1 cs 1 scn /OC /Off BDC 0 0 10 10 re f EMC',
+      'p= s=colour-space-only d=resources,hidden-optional-content',
+    ],
+    ['a form drawn in hidden marked content', '/OC /Off BDC /Fm Do EMC', 'p= s=colour-space-only d=resources,hidden-optional-content'],
+    ['a form its own OC entry hides', '/Fm Do', 'p= s= d=resources,hidden-optional-content', '/OC 151 0 R'],
+    ['an image its own OC entry hides', '/Im Do', 'p= s= d=resources,hidden-optional-content', '/OC 151 0 R'],
+    ['an image drawn in hidden marked content', '/OC /Off BDC /Im Do EMC', 'p= s= d=resources,hidden-optional-content'],
+    ['a shading in hidden marked content', '/OC /Off BDC /Sh sh EMC', 'p= s= d=resources,hidden-optional-content'],
+    [
+      'a path that only clips in hidden marked content',
+      '/OC /Off BDC /CS1 cs 1 scn 0 0 10 10 re W n EMC',
+      'p= s=colour-space-only d=resources,hidden-optional-content',
+    ],
+    ['the cell of a pattern a hidden fill paints', '/Pattern cs /P scn /OC /Off BDC 0 0 10 10 re f EMC', 'p= s= d=resources,hidden-optional-content'],
+    ['the procedure of hidden Type 3 text', '/OC /Off BDC BT /T3 10 Tf (a) Tj ET EMC', 'p= s= d=resources,hidden-optional-content'],
+    ['a fill in visible marked content', '/OC /On BDC /CS1 cs 1 scn 0 0 10 10 re f EMC', 'p=fill s= d='],
+    [
+      'a fill hidden in one place and painted in another',
+      '/CS1 cs 1 scn /OC /Off BDC 0 0 10 10 re f EMC 0 0 10 10 re f',
+      'p=fill s= d=hidden-optional-content',
+    ],
+  ])('reports Gold from %s', (_name, content, expected, entry = '') => {
+    expect(gold(content, { resources: XOBJECTS, objects: [goldForm(entry), goldImage(entry), goldShading, goldCell, ...goldGlyph] })).toBe(
+      `Gold spot ${expected}`,
+    );
+  });
+
+  it('reports an annotation its OC entry hides, whether or not it prints, as skippable', () => {
+    const annotations =
+      '/Annots[<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 151 0 R/AP<</N 160 0 R>>>> <</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 6/OC 151 0 R/AP<</N 166 0 R>>>>]';
+    const silver = { number: 166, body: goldForm('').body.replaceAll('Gold', 'Silver') };
+    const [page] = listColorants(
+      loadDocument(
+        textPdfBytes({ pages: [{ content: '', resources: PROPERTIES, entries: annotations }], objects: [...GROUPS, goldForm(''), silver], catalog: CATALOG }),
+      ),
+    );
+    expect(page?.colorants.map(use => describeUse(use))).toStrictEqual([
+      'Gold spot p= s= d=resources,hidden-optional-content',
+      'Silver spot p= s= d=resources,annotation-not-printed,hidden-optional-content',
+    ]);
+  });
+
+  it('reports content as a reader without optional content support draws it when optional content is ignored', () => {
+    const fixture = { resources: XOBJECTS, objects: [goldForm('/OC 151 0 R'), goldImage(''), goldShading, goldCell, ...goldGlyph] };
+    expect([
+      gold('/OC /Off BDC /CS1 cs 1 scn 0 0 10 10 re f EMC', fixture, { optionalContent: 'ignore' }),
+      gold('/Fm Do', fixture, { optionalContent: 'ignore' }),
+    ]).toStrictEqual(['Gold spot p=fill s= d=', 'Gold spot p=fill s= d=']);
+  });
+
+  it('refuses an optionalContent mode outside its type', () => {
+    const options: ListColorantsOptions = {};
+    Reflect.set(options, 'optionalContent', 'on');
+    expect(() => gold('', {}, options)).toThrow(InvalidArgumentError);
+  });
+});
+
 describe('pages', () => {
   it('reports the pages asked for, and says when a page could not be read completely', () => {
     const pages = pagesOf([
