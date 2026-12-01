@@ -48,7 +48,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-nesting` — Nesting depth bounded by maxNesting.
  * - `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
  * - `max-object-values` — Values and dictionary keys in a file object or trailer, bounded by maxObjectValues.
- * - `max-operations` — Content operations executed per page, bounded by maxOperations.
+ * - `max-operations` — Content operations executed per page by the interpreter, or read by `readContentOperations`, bounded by maxOperations.
  * - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
  * - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
  * - `max-processed-bytes` — Stream bytes decoded and file syntax parsed by one operation, bounded by maxProcessedBytes.
