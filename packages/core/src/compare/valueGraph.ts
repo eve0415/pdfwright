@@ -2,6 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
 
 import { currentMeter } from '../document/operation.ts';
@@ -9,6 +10,7 @@ import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { sameStreamBytes, streamMd5 } from '../object/streamBytes.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { readOperations } from './contentTokens.ts';
@@ -64,9 +66,9 @@ interface EncodedDigest {
   readonly digest: Uint8Array;
 }
 
-const encodedDigest = (data: Uint8Array, producer: StreamProducer | undefined): EncodedDigest => {
+const encodedDigest = (data: StreamBytes, producer: StreamProducer | undefined): EncodedDigest => {
   if (producer === undefined) {
-    return { length: data.length, digest: createMd5().update(data).digest() };
+    return { length: data.byteLength, digest: streamMd5(data) };
   }
   const hash = createMd5();
   let length = 0;
@@ -108,7 +110,7 @@ export const summarize = (value: Value): ValueSummary => {
     return { kind: 'absent', text: '' };
   }
   if (value.kind === 'stream') {
-    return { kind: 'stream', text: `stream of ${String(value.data.length)} bytes` };
+    return { kind: 'stream', text: `stream of ${String(value.data.byteLength)} bytes` };
   }
   const text = serializedText(value);
   return { kind: value.kind, text: text.length > 120 ? `${text.slice(0, 117)}...` : text };
@@ -458,14 +460,14 @@ export class ValueGraph {
       });
       return;
     }
-    if (sameBytes(left.data, right.data) && sameText(this.context.texts.a.encoding(left), this.context.texts.b.encoding(right))) {
+    if (sameStreamBytes(left.data, right.data) && sameText(this.context.texts.a.encoding(left), this.context.texts.b.encoding(right))) {
       return;
     }
     if (this.raw) {
       this.report.mismatch({
         path: pathOf(path),
-        a: { kind: 'stream', text: `${String(left.data.length)} stored bytes` },
-        b: { kind: 'stream', text: `${String(right.data.length)} stored bytes` },
+        a: { kind: 'stream', text: `${String(left.data.byteLength)} stored bytes` },
+        b: { kind: 'stream', text: `${String(right.data.byteLength)} stored bytes` },
       });
       return;
     }

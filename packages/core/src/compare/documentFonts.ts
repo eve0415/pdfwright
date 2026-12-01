@@ -6,6 +6,7 @@ import type { ResolvedTexts } from './resolvedText.ts';
 
 import { md5 } from '../hash/md5.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { streamMd5 } from '../object/streamBytes.ts';
 
 import { decodeForComparison } from './pageContent.ts';
 
@@ -68,7 +69,7 @@ export class DocumentFonts {
         continue;
       }
       const decoded = decodeForComparison(this.document, stream);
-      return hex(md5(decoded.ok ? decoded.bytes : stream.data));
+      return hex(streamMd5(decoded.ok ? decoded.bytes : stream.data));
     }
     return '';
   }
@@ -84,7 +85,7 @@ export class DocumentFonts {
       return hex(md5(latin1Bytes(text)));
     }
     const decoded = decodeForComparison(this.document, encoding);
-    return hex(md5(decoded.ok ? decoded.bytes : encoding.data));
+    return hex(streamMd5(decoded.ok ? decoded.bytes : encoding.data));
   }
 
   identity(font: PdfDictionaryEntries, value: PdfDirectObject): FontIdentity {

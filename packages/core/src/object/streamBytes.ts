@@ -1,6 +1,7 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { createMd5, md5 } from '../hash/md5.ts';
 
 /** The bytes of one stream, in order, held by two or more nonempty spans. */
 export interface SegmentedStreamBytes {
@@ -26,4 +27,57 @@ export const contiguousStreamBytes = (bytes: StreamBytes, meter?: Pick<WorkMeter
     offset += span.byteLength;
   }
   return joined;
+};
+
+/** The arrays holding the encoded bytes, in stream order. */
+export const streamSpans = (bytes: StreamBytes): ReadonlyArray<Uint8Array> => (isUint8Array(bytes) ? [bytes] : bytes.spans);
+
+/** Compares encoded byte sequences without copying, even when their span boundaries differ. */
+export const sameStreamBytes = (left: StreamBytes, right: StreamBytes): boolean => {
+  if (left === right) {
+    return true;
+  }
+  if (left.byteLength !== right.byteLength) {
+    return false;
+  }
+  if (isUint8Array(left) && isUint8Array(right)) {
+    return (left.buffer === right.buffer && left.byteOffset === right.byteOffset) || left.every((byte, index) => byte === right[index]);
+  }
+  const rightSpans = streamSpans(right);
+  let index = 0;
+  let offset = 0;
+  for (const span of streamSpans(left)) {
+    let start = 0;
+    while (start < span.byteLength) {
+      const other = rightSpans[index];
+      if (other === undefined) {
+        return false;
+      }
+      const length = Math.min(span.byteLength - start, other.byteLength - offset);
+      for (let byte = 0; byte < length; byte++) {
+        if (span[start + byte] !== other[offset + byte]) {
+          return false;
+        }
+      }
+      start += length;
+      offset += length;
+      if (offset === other.byteLength) {
+        index++;
+        offset = 0;
+      }
+    }
+  }
+  return true;
+};
+
+/** Hashes the encoded bytes in stream order without joining the spans. */
+export const streamMd5 = (data: StreamBytes): Uint8Array => {
+  if (isUint8Array(data)) {
+    return md5(data);
+  }
+  const hash = createMd5();
+  for (const span of data.spans) {
+    hash.update(span);
+  }
+  return hash.digest();
 };

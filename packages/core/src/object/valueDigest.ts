@@ -72,7 +72,7 @@ class Digest {
         return this.entries(hash, value.entries);
       case 'stream':
         // The data counts by its length only, so that a digest never walks stream data; copies of a stream are in the file, where their data can be compared.
-        return mixNumber(this.entries(hash, value.dictionary), value.data.length);
+        return mixNumber(this.entries(hash, value.dictionary), value.data.byteLength);
     }
   }
 

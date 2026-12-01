@@ -11,6 +11,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { sameStreamBytes } from '../object/streamBytes.ts';
 
 import { readOperations } from './contentTokens.ts';
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
@@ -99,10 +100,6 @@ const joinedContent = (document: DocumentInternals, references: ReadonlyArray<Pd
   return { ok: true, bytes: joined };
 };
 
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
-  left.length === right.length &&
-  ((left.buffer === right.buffer && left.byteOffset === right.byteOffset) || left.every((byte, index) => byte === right[index]));
-
 // Streams with the same stored bytes under the same resolved filters hold the same content, without decoding.
 const sameStored = (sides: Pick<PageSides, 'a' | 'b' | 'texts'>, [left, right]: readonly [PdfDirectObject, PdfDirectObject | undefined]): boolean => {
   const streamA = sides.a.objects.deref(left);
@@ -114,7 +111,7 @@ const sameStored = (sides: Pick<PageSides, 'a' | 'b' | 'texts'>, [left, right]: 
   return (
     streamA?.kind === 'stream' &&
     streamB?.kind === 'stream' &&
-    sameBytes(streamA.data, streamB.data) &&
+    sameStreamBytes(streamA.data, streamB.data) &&
     sameText(sides.texts.a.encoding(streamA), sides.texts.b.encoding(streamB))
   );
 };
@@ -194,7 +191,7 @@ export const comparePageContent = (page: number, sides: PageSides, differences: 
       differences.push({ kind: 'undecodable', where: ['page', page, 'Contents'], document: side, reason: result.reason });
     }
   }
-  if (!decoded.a.ok || !decoded.b.ok || sameBytes(decoded.a.bytes, decoded.b.bytes)) {
+  if (!decoded.a.ok || !decoded.b.ok || sameStreamBytes(decoded.a.bytes, decoded.b.bytes)) {
     return;
   }
   const read: Record<Side, ContentOperations> = {
