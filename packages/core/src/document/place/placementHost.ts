@@ -27,6 +27,8 @@ export interface PlacementHost {
   readonly copies: Array<CopiedObject>;
   /** For each source, keyed by its edited objects, the copy of each source object by `${objectNumber} ${generation}`. */
   readonly sources: WeakMap<EditedObjects, Map<string, SourceCopy>>;
+  /** Group copies that a prepared placement registers on draw. */
+  readonly optionalGroups: Set<number>;
   /** Whether a loaded target's own fonts were listed, so that their subset tags are in the target's FontHost. */
   fontsListed: boolean;
 }
@@ -43,7 +45,7 @@ export const placementHostFor = (target: PdfDocument | LoadedDocument): Placemen
   if (known !== undefined) {
     return known;
   }
-  const host: PlacementHost = { copies: [], sources: new WeakMap(), fontsListed: false };
+  const host: PlacementHost = { copies: [], sources: new WeakMap(), optionalGroups: new Set(), fontsListed: false };
   hosts.set(target, host);
   return host;
 };

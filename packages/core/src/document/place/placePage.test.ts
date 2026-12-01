@@ -216,7 +216,7 @@ describe('placePage', () => {
       droppedEntries: 0,
       resourceless: 0,
     });
-    expect(report).not.toHaveProperty('optionalContent');
+    expect(report.optionalContent).toStrictEqual({ addedGroups: [], hidden: 0, alternateConfigurations: 0 });
   });
 
   it('joins an array with whitespace so graphics state and operands cross stream boundaries', () => {
@@ -255,7 +255,7 @@ describe('placePage', () => {
     ['', 'null', '/OCProperties/Unreadable'],
   ])('refuses optional content in %s or its configuration', (page, properties, catalog) => {
     const input = loadDocument(makePdf(page, [{ number: 8, body: properties }], catalog));
-    const place = (): PdfForm => placePage(createDocument(), input, 0);
+    const place = (): PdfForm => placePage(createDocument(), input, 0, { optionalContent: 'refuse' });
     expect(place).toThrow(UnsupportedFeatureError);
     expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
   });

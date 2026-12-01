@@ -108,3 +108,12 @@ export const parsedDictionaryEntries = (entries: ReadonlyArray<readonly [Uint8Ar
 
 /** Whether a parsed dictionary wrote a key more than once; 7.3.7 says no two entries "should have the same key", and the last value is kept. Internal: not exported from the package. */
 export const repeatsKeys = (entries: PdfDictionaryEntries): boolean => repeated.has(entries);
+
+/** Copies the entries and repeated-key flag, sharing their values with the original owned dictionary. */
+export const cloneDictionaryShallow = (entries: PdfDictionaryEntries): PdfDictionaryEntries => {
+  const copy = parsedDictionaryEntries([...entries.entries()]);
+  if (repeatsKeys(entries)) {
+    repeated.add(copy);
+  }
+  return copy;
+};

@@ -1,4 +1,7 @@
+import type { OptionalContentObjects } from '../content/optionalContent.ts';
+import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { EditedObjects } from './editedObjects.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { BoxName } from './loadedPage.ts';
 import type { PdfDocument } from './pdfDocument.ts';
@@ -25,6 +28,15 @@ export interface PlacementReport {
   readonly overprint: boolean;
   /** The source's output intent names, which stay with that document. */
   readonly outputIntents: ReadonlyArray<{ readonly subtype: string; readonly outputConditionIdentifier: string }>;
+  /** The optional content reached by the form. */
+  readonly optionalContent: {
+    /** Names of group copies first prepared for this target by this call. They are saved only if a form using them is drawn. */
+    readonly addedGroups: ReadonlyArray<string>;
+    /** Reached groups that are off under the source's default configuration, counting reused groups and excluding usage overrides. */
+    readonly hidden: number;
+    /** Number of source alternate configurations that stay with the source. */
+    readonly alternateConfigurations: number;
+  };
   /** Printable annotations and entries left behind, the source document's structure tree presence, and objects that use the caller's resources. */
   readonly leftBehind: {
     readonly printableAnnotations: number;
@@ -44,15 +56,30 @@ export interface PdfForm {
   readonly placement: PlacementReport;
 }
 
+export type FormCatalogObjects = OptionalContentObjects & Partial<Pick<EditedObjects, 'watchObjects'>>;
+
+export interface FormCatalogUpdate {
+  readonly changed: boolean;
+  readonly installed: () => void;
+}
+
+/** Updates the catalog after the form objects for one draw or save have been written. */
+export type FormCatalogEdit = (catalog: PdfDictionaryEntries, objects: FormCatalogObjects) => FormCatalogUpdate;
+
 /** Allocates an object number before visiting its references, so cycles and shared objects require one number each. */
 export interface FormObjects {
+  readonly firstNewObject?: number;
   readonly reserve: () => number;
   readonly write: (number: number, value: PdfObject) => void;
   readonly copies: Map<object, number>;
+  readonly catalogEdits: Set<FormCatalogEdit>;
 }
+
+export type OptionalContentVersion = 0 | 15 | 16;
 
 /** The page form and the objects it reaches, written on the first draw that needs them. */
 export interface FormRecord {
+  readonly optionalContentVersion: OptionalContentVersion;
   readonly build: (objects: FormObjects) => number;
 }
 

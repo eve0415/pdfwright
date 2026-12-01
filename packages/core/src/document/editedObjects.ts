@@ -55,6 +55,10 @@ const keptObject = (value: PdfObject): PdfObject => {
 
 const label = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
 
+interface ObjectWatch {
+  readonly revision: number;
+}
+
 /** The source file's objects with the changes made to them: set, deleted and new objects, which are kept until the document is saved. */
 export class EditedObjects implements ObjectResolver {
   readonly store: ObjectStore;
@@ -62,6 +66,7 @@ export class EditedObjects implements ObjectResolver {
   readonly producedStreams: Map<number, StreamProducer> = new Map<number, StreamProducer>();
   private next: number;
   private revision = 0;
+  private watched: { readonly numbers: ReadonlySet<number>; revision: number } | undefined;
 
   private objectStreams: ReadonlySet<number> | undefined = undefined;
   private readonly trailerEdits = new Map<string, TrailerChange>();
@@ -99,6 +104,20 @@ export class EditedObjects implements ObjectResolver {
   /** Changes whenever an edit can change how indirect objects resolve. */
   get objectRevision(): number {
     return this.revision;
+  }
+
+  /** Watches the indirect objects an index reads, replacing the previous watch. The set can grow as the index is extended. */
+  watchObjects(numbers: ReadonlySet<number>): ObjectWatch {
+    const watch = { numbers, revision: 0 };
+    this.watched = watch;
+    return watch;
+  }
+
+  private objectChanged(number: number): void {
+    this.revision++;
+    if (this.watched?.numbers.has(number) === true) {
+      this.watched.revision++;
+    }
   }
 
   /** Whether `objectNumber` was assigned by `add` rather than read from the source file. */
@@ -205,16 +224,26 @@ export class EditedObjects implements ObjectResolver {
   // ISO 32000-1:2008, 7.5.6, EXAMPLE: a changed object "retains the same object number and generation number as before".
   set(reference: PdfReference, value: PdfObject): void {
     this.current(reference);
+    this.record(reference, keptObject(value));
+  }
+
+  /** Stores an internally assembled value that shares no mutable objects with public callers. */
+  setOwned(reference: PdfReference, value: PdfObject): void {
+    this.current(reference);
+    this.record(reference, value);
+  }
+
+  private record(reference: PdfReference, value: PdfObject): void {
     this.producedStreams.delete(reference.objectNumber);
-    this.changes.set(reference.objectNumber, { generation: reference.generation, value: keptObject(value) });
-    this.revision++;
+    this.changes.set(reference.objectNumber, { generation: reference.generation, value });
+    this.objectChanged(reference.objectNumber);
   }
 
   delete(reference: PdfReference): void {
     this.current(reference);
     this.producedStreams.delete(reference.objectNumber);
     this.changes.set(reference.objectNumber, { generation: reference.generation, deleted: true });
-    this.revision++;
+    this.objectChanged(reference.objectNumber);
   }
 
   /**
@@ -228,6 +257,7 @@ export class EditedObjects implements ObjectResolver {
     }
     this.trailerEdits.delete(name);
     this.trailerEdits.set(name, { key: Uint8Array.from(key), value: value === undefined ? undefined : cloneDirect(value) });
+    this.revision++;
   }
 
   /** Marks the edits as needing a full rewrite: a save in auto mode then rewrites, and an incremental save throws InvalidArgumentError with this reason. */
@@ -294,12 +324,15 @@ export class EditedObjects implements ObjectResolver {
     this.incrementalRequired = other.incrementalRequired;
     this.hook = other.hook;
     this.revision++;
+    if (this.watched !== undefined) {
+      this.watched.revision++;
+    }
   }
 
   add(value: PdfObject): PdfReference {
     const objectNumber = this.next++;
     this.changes.set(objectNumber, { generation: 0, value: keptObject(value) });
-    this.revision++;
+    this.objectChanged(objectNumber);
     return { kind: 'reference', objectNumber, generation: 0 };
   }
 }

@@ -1,13 +1,27 @@
 import type { LoadedDocument } from '../../index.ts';
 
-import { mkdtempDisposable, writeFile } from 'node:fs/promises';
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { expect, it } from 'vitest';
 
 import { runChecked, runQpdf } from '../../../../../scripts/readerOracle.ts';
-import { createDocument, embedFont, extractText, loadDocument, parseTrueTypeFont, placePage, pt, rect, rgb } from '../../index.ts';
+import {
+  UnsupportedFeatureError,
+  createDocument,
+  embedFont,
+  extractText,
+  loadDocument,
+  parseTrueTypeFont,
+  pdfDictionary,
+  pdfName,
+  pdfReference,
+  placePage,
+  pt,
+  rect,
+  rgb,
+} from '../../index.ts';
 import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
@@ -84,13 +98,33 @@ const pixels = (ppm: Uint8Array): Raster => {
 
 type Renderer = 'ghostscript' | 'mupdf' | 'poppler';
 
-const render = async (renderer: Renderer, file: string, dpi: string): Promise<ReturnType<typeof pixels>> => {
+const render = async (renderer: Renderer, file: string, dpi: string, event?: 'view' | 'print'): Promise<ReturnType<typeof pixels>> => {
   switch (renderer) {
     case 'ghostscript':
-      return pixels((await runChecked('gs', ['-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=ppmraw', `-r${dpi}`, '-sOutputFile=-', file])).stdout);
+      return pixels(
+        (
+          await runChecked('gs', [
+            '-q',
+            '-dBATCH',
+            '-dNOPAUSE',
+            '-dSAFER',
+            '-sDEVICE=ppmraw',
+            `-r${dpi}`,
+            '-sOutputFile=-',
+            ...(event === undefined ? [] : [`-dPrinted=${String(event === 'print')}`]),
+            file,
+          ])
+        ).stdout,
+      );
     case 'mupdf':
       return pixels((await runChecked('mutool', ['draw', '-q', '-r', dpi, '-c', 'rgb', '-F', 'ppm', '-o', '-', file, '1'])).stdout);
     case 'poppler':
+      if (event === 'print') {
+        const postscript = await runChecked('pdftops', ['-level3', '-r', dpi, file, '-']);
+        return pixels(
+          (await runChecked('gs', ['-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=ppmraw', `-r${dpi}`, '-sOutputFile=-', '-'], postscript.stdout)).stdout,
+        );
+      }
       return pixels((await runChecked('pdftoppm', ['-r', dpi, '-singlefile', file])).stdout);
   }
 };
@@ -197,4 +231,396 @@ it.each([
     ['mupdf', 240, 160, 0],
     ['poppler', 240, 160, 0],
   ]);
+});
+
+const layer = (number: number, name: string, usage = '') => ({
+  number,
+  body: `<</Type/OCG/Name(${name})${usage}>>`,
+});
+
+it.each([
+  ['ghostscript', 'view'],
+  ['ghostscript', 'print'],
+  ['mupdf', 'view'],
+  ['poppler', 'view'],
+  ['poppler', 'print'],
+] as const)('renders placed optional content like the source in %s %s mode', async (renderer, event) => {
+  const original = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        {
+          number: 1,
+          body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R 6 0 R 7 0 R]/D<</OFF[6 0 R]/AS[<</Event/Print/Category[/Print]/OCGs[7 0 R]>>]>>>>>>',
+        },
+        { number: 2, body: '<</Type/Pages/Count 1/Kids[3 0 R]>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Properties<</Shown 5 0 R/Hidden 6 0 R/Screen 7 0 R/Membership 8 0 R>>/XObject<</Hidden 9 0 R>>>>/Contents 4 0 R>>',
+        },
+        {
+          number: 4,
+          body: streamBody(
+            '',
+            '/OC /Shown BDC 1 0 0 rg 10 10 20 20 re f EMC /OC /Hidden BDC 0 0 1 rg 40 10 20 20 re f EMC /Hidden Do /OC /Screen BDC 0 g 70 10 20 20 re f EMC /OC /Membership BDC 1 0 1 rg 10 50 20 20 re f EMC',
+          ),
+        },
+        layer(5, 'Shown'),
+        layer(6, 'Hidden'),
+        layer(7, 'Screen', '/Usage<</Print<</PrintState/OFF>>>>'),
+        { number: 8, body: '<</Type/OCMD/OCGs[5 0 R]/P/AllOff>>' },
+        { number: 9, body: streamBody('/Type/XObject/Subtype/Form/OC 6 0 R/BBox[0 0 100 100]/Resources<<>>', '0 1 0 rg 40 50 20 20 re f') },
+      ],
+    },
+  ]).bytes;
+  const target = createDocument();
+  const form = placePage(target, loadDocument(original), 0);
+  target.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+  });
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layers-'));
+  const input = path.join(dir.path, 'source.pdf');
+  const output = path.join(dir.path, 'placed.pdf');
+  await writeFile(input, original);
+  await writeFile(output, target.save().toBytes());
+  await runQpdf(['--check', input]);
+  await runQpdf(['--check', output]);
+  const [expected, actual] = await Promise.all([render(renderer, input, '72', event), render(renderer, output, '72', event)]);
+  const at = (x: number, y: number): Array<number> => [...expected.data.subarray(3 * (y * expected.width + x), 3 * (y * expected.width + x) + 3)];
+  expect([at(20, 80), at(50, 80), at(50, 40), at(20, 40), at(80, 80)]).toStrictEqual([
+    [255, 0, 0],
+    [255, 255, 255],
+    [255, 255, 255],
+    [255, 255, 255],
+    event === 'print' && renderer === 'ghostscript' ? [255, 255, 255] : [0, 0, 0],
+  ]);
+  expect([actual.width, actual.height, actual.data]).toStrictEqual([expected.width, expected.height, expected.data]);
+});
+
+const marks = (x: number, layer?: string): string => {
+  const square = `0 0 1 rg ${String(x)} 10 12 12 re f`;
+  return layer === undefined ? square : `/OC /${layer} BDC ${square} EMC`;
+};
+
+const layeredPage = (artwork: string, resources: string, catalog: string, objects: ReadonlyArray<{ number: number; body: string }>): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
+        { number: 2, body: '<</Type/Pages/Count 1/Kids[3 0 R]>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<${resources}>>/Contents 4 0 R>>` },
+        { number: 4, body: streamBody('', artwork) },
+        ...objects,
+      ],
+    },
+  ]).bytes;
+
+const layerModes = [
+  ['ghostscript', 'view'],
+  ['ghostscript', 'print'],
+  ['mupdf', 'view'],
+  ['mupdf', 'print'],
+  ['mupdf', 'export'],
+  ['poppler', 'view'],
+  ['poppler', 'print'],
+] as const;
+
+const renderLayerPage = async (directory: string, name: string, bytes: Uint8Array): Promise<ReadonlyArray<Raster>> => {
+  const file = path.join(directory, `${name}.pdf`);
+  await writeFile(file, bytes);
+  const rasters = [];
+  for (const [renderer, event] of layerModes) {
+    if (renderer === 'mupdf') {
+      const script = path.join(directory, 'layer-render.js');
+      const output = path.join(directory, 'layer-render.ppm');
+      await writeFile(
+        script,
+        'var doc = Document.openDocument(scriptArgs[0]); doc.loadPage(0).toPixmap(Matrix.identity, ColorSpace.DeviceRGB, false, true, scriptArgs[1]).saveAsPNM(scriptArgs[2]);',
+      );
+      await runChecked('mutool', ['run', script, file, event.charAt(0).toUpperCase() + event.slice(1), output]);
+      rasters.push(pixels(await readFile(output)));
+    } else {
+      rasters.push(await render(renderer, file, '72', event));
+    }
+  }
+  return rasters;
+};
+
+const placeLayerPage = (input: Uint8Array, optionalContent: 'merge' | 'refuse'): Uint8Array => {
+  const target = createDocument();
+  const form = placePage(target, loadDocument(input), 0, { optionalContent });
+  target.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+  });
+  return target.save().toBytes();
+};
+
+it('renders plain artwork from a catalog with repeated keys and unused layers', async () => {
+  const original = layeredPage(`${marks(8)} ${marks(32)}`, '', '/PageMode/UseNone/PageMode/UseOC/OCProperties<</OCGs[20 0 R]/D<<>>>>', [layer(20, 'Unused')]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-plain-'));
+  const expected = await renderLayerPage(dir.path, 'source', original);
+  for (const mode of ['merge', 'refuse'] as const) {
+    expect(await renderLayerPage(dir.path, mode, placeLayerPage(original, mode))).toStrictEqual(expected);
+  }
+});
+
+const layerCatalog = (groups: string, d: string, extra = ''): string => `/OCProperties<</OCGs[${groups}]/D<<${d}>>${extra}>>`;
+const twoLayerSource = (d: string, extra = ''): Uint8Array =>
+  layeredPage(`${marks(8, 'A')} ${marks(32, 'B')}`, '/Properties<</A 20 0 R/B 21 0 R>>', layerCatalog('20 0 R 21 0 R', d, extra), [
+    layer(20, 'A'),
+    layer(21, 'B'),
+  ]);
+
+const addLayerPages = (target: LoadedDocument, inputs: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const forms = inputs.map(input => placePage(target, loadDocument(input), 0));
+  target.page(0).appendContent(content => {
+    for (const form of forms) {
+      content.form(form, [1, 0, 0, 1, 0, 0]);
+    }
+  });
+  return target.save().toBytes();
+};
+
+const targetBytes = (off: string): Uint8Array => layeredPage('', '', layerCatalog('20 0 R', `/OFF[${off}]`), [layer(20, 'Unused')]);
+
+it('preserves visibility at the last existing object and refuses a dangling target layer reference', async () => {
+  const input = twoLayerSource('/OFF[21 0 R]');
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-reference-'));
+  const expected = await renderLayerPage(dir.path, 'source', input);
+  const existing = addLayerPages(loadDocument(targetBytes('20 0 R')), [input]);
+  expect(await renderLayerPage(dir.path, 'existing', existing)).toStrictEqual(expected);
+  const place = (): Uint8Array => addLayerPages(loadDocument(targetBytes('20 0 R 21 0 R 22 0 R')), [input]);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
+it('refuses a missing target layer before allocation can change layer visibility', async () => {
+  const input = twoLayerSource('/OFF[21 0 R]');
+  const existing = layer(20, 'Target');
+  const target = (objects: ReadonlyArray<ReturnType<typeof layer>>): Uint8Array =>
+    layeredPage(marks(64, 'T'), '/Properties<</T 20 0 R>>', layerCatalog('20 0 R 21 0 R', '/OFF[20 0 R]'), objects);
+  const valid = target([existing, layer(21, 'Unused')]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-missing-layer-'));
+  const sourceRasters = await renderLayerPage(dir.path, 'source', input);
+  const targetRasters = await renderLayerPage(dir.path, 'target', valid);
+  const placed = addLayerPages(loadDocument(valid), [input]);
+  expect(await renderLayerPage(dir.path, 'placed', placed)).toStrictEqual(combineLayerRasters(sourceRasters, targetRasters));
+  const place = (): Uint8Array => addLayerPages(loadDocument(target([existing])), [input]);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
+it('preserves placed and target visibility across unknown target state entries', async () => {
+  const source = twoLayerSource('/OFF[21 0 R]');
+  const target = layeredPage(marks(64, 'T'), '/Properties<</T 20 0 R>>', layerCatalog('20 0 R', '/BaseState/OFF/ON[/Unknown 20 0 R]'), [layer(20, 'Target')]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-order-'));
+  const original = await renderLayerPage(dir.path, 'source', source);
+  const before = await renderLayerPage(dir.path, 'target', target);
+  const placed = await renderLayerPage(dir.path, 'placed', addLayerPages(loadDocument(target), [source]));
+  expect(placed).toStrictEqual(combineLayerRasters(original, before));
+});
+
+const combineLayerRasters = (first: ReadonlyArray<Raster>, second: ReadonlyArray<Raster>): ReadonlyArray<Raster> =>
+  first.map(({ width, height, data }, index) => ({
+    width,
+    height,
+    data: data.map((byte, offset) => Math.min(byte, second[index]?.data[offset] ?? 255)),
+  }));
+
+it('refuses source visibility that differs after an unknown source state entry', async () => {
+  const source = twoLayerSource('/OFF[/Unknown 21 0 R]');
+  const control = twoLayerSource('/OFF[21 0 R]');
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-source-layer-order-'));
+  const original = await renderLayerPage(dir.path, 'source', source);
+  const expected = await renderLayerPage(dir.path, 'control', control);
+  expect(original.map((raster, index) => raster.data.every((byte, offset) => byte === expected[index]?.data[offset]))).toStrictEqual([
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+    false,
+  ]);
+  const place = (): Uint8Array => placeLayerPage(source, 'merge');
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
+it.each(['target', 'source'])('preserves opposite states for equal group dictionaries from another %s', async collision => {
+  const first = twoLayerSource('/OFF[21 0 R]');
+  const second = layeredPage(`${marks(64, 'A')} ${marks(80, 'B')}`, '/Properties<</A 20 0 R/B 21 0 R>>', layerCatalog('20 0 R 21 0 R', '/OFF[20 0 R]'), [
+    { number: 20, body: '<</Name<41>/Type/OCG>>' },
+    layer(21, 'B'),
+  ]);
+  const blank = layeredPage('', '', '', []);
+  const target = loadDocument(collision === 'target' ? first : blank);
+  const sources = collision === 'target' ? [second] : [first, second];
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-equal-layers-'));
+  const expected = combineLayerRasters(await renderLayerPage(dir.path, 'first', first), await renderLayerPage(dir.path, 'second', second));
+  const placed = addLayerPages(target, sources);
+  expect(await renderLayerPage(dir.path, 'placed', placed)).toStrictEqual(expected);
+  await runQpdf(['--check', path.join(dir.path, 'placed.pdf')]);
+});
+
+it('preserves the print usage of a group separated from an equal target group', async () => {
+  const groups = [layer(20, 'Ink', '/Usage<</Print<</PrintState/OFF>>>>')];
+  const catalog = layerCatalog('20 0 R', '/AS[<</Event/Print/Category[/Print]/OCGs[20 0 R]>>]');
+  const input = layeredPage(marks(8, 'Ink'), '/Properties<</Ink 20 0 R>>', catalog, groups);
+  const target = layeredPage(marks(64, 'Ink'), '/Properties<</Ink 20 0 R>>', catalog, groups);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-equal-print-usage-'));
+  const sourceRasters = await renderLayerPage(dir.path, 'source', input);
+  const targetRasters = await renderLayerPage(dir.path, 'target', target);
+  const placed = await renderLayerPage(dir.path, 'placed', addLayerPages(loadDocument(target), [input]));
+  expect(placed).toStrictEqual(combineLayerRasters(sourceRasters, targetRasters));
+});
+
+it('preserves placed visibility when the target applies an alternate configuration', async () => {
+  const source = twoLayerSource('/OFF[21 0 R]');
+  const target = layeredPage(marks(64, 'T'), '/Properties<</T 20 0 R>>', layerCatalog('20 0 R', '/OFF[20 0 R]', '/Configs[<</BaseState/OFF/ON[20 0 R]>>]'), [
+    layer(20, 'Target'),
+  ]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-configs-'));
+  const original = await renderLayerPage(dir.path, 'source', source);
+  const before = await renderLayerPage(dir.path, 'target', target);
+  const placed = await renderLayerPage(dir.path, 'placed', addLayerPages(loadDocument(target), [source]));
+  expect(placed).toStrictEqual(combineLayerRasters(original, before));
+});
+
+it.each([
+  ['unlisted membership', '/OCGs[21 0 R]/P/AllOff', layerCatalog('20 0 R', '')],
+  ['unlisted expression operand', '/OCGs[20 0 R]/VE[/Not 21 0 R]', layerCatalog('20 0 R', '')],
+  ['missing configuration', '/OCGs[21 0 R]/P/AllOff', ''],
+] as const)('refuses to put %s into another layer configuration', async (_, membership, catalog) => {
+  const source = layeredPage(`${marks(8, 'M')} ${marks(32)}`, '/Properties<</M 22 0 R>>', catalog, [
+    layer(20, 'A'),
+    layer(21, 'Unlisted'),
+    { number: 22, body: `<</Type/OCMD${membership}>>` },
+  ]);
+  const target = layeredPage('', '', layerCatalog('20 0 R', '/BaseState/OFF'), [layer(20, 'Target')]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-unlisted-layer-'));
+  const original = await renderLayerPage(dir.path, 'source', source);
+  const blank = await renderLayerPage(dir.path, 'target', target);
+  expect(original.map(raster => [raster.width, raster.height])).toStrictEqual(blank.map(raster => [raster.width, raster.height]));
+  expect(original.map(({ width, data }) => data[(84 * width + 38) * 3])).toStrictEqual(layerModes.map(() => 0));
+  const place = (): Uint8Array => addLayerPages(loadDocument(target), [source]);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
+it.each([
+  ['group states', '', '1.5'],
+  ['visibility expression', '/VE[/Not 21 0 R]', '1.6'],
+] as const)('renders placed %s at the required file version', async (_, expression, version) => {
+  const input =
+    expression === ''
+      ? twoLayerSource('/OFF[21 0 R]')
+      : layeredPage(`${marks(8, 'M')} ${marks(32, 'B')}`, '/Properties<</M 22 0 R/B 21 0 R>>', layerCatalog('21 0 R', '/OFF[21 0 R]'), [
+          layer(21, 'B'),
+          { number: 22, body: `<</Type/OCMD/OCGs[21 0 R]/P/AllOff${expression}>>` },
+        ]);
+  const blank = layeredPage('', '', '', []);
+  blank.set(new TextEncoder().encode('%PDF-1.4'));
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-version-'));
+  const original = await renderLayerPage(dir.path, 'source', input);
+  const placed = addLayerPages(loadDocument(blank), [input]);
+  expect(await renderLayerPage(dir.path, 'placed', placed)).toStrictEqual(original);
+  expect(loadDocument(placed).catalog().get(pdfName('Version').bytes)).toStrictEqual(pdfName(version));
+});
+
+it('preserves ON and OFF artwork when the target base state is Unchanged', async () => {
+  const source = twoLayerSource('/BaseState/OFF/ON[20 0 R]');
+  const target = layeredPage(
+    `${marks(64, 'T')} ${marks(80, 'Other')}`,
+    '/Properties<</T 20 0 R/Other 21 0 R>>',
+    layerCatalog('20 0 R 21 0 R', '/BaseState/Unchanged/OFF[20 0 R]'),
+    [layer(20, 'Target hidden'), layer(21, 'Target shown')],
+  );
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-unchanged-'));
+  const original = await renderLayerPage(dir.path, 'source', source);
+  const before = await renderLayerPage(dir.path, 'target', target);
+  const placed = await renderLayerPage(dir.path, 'placed', addLayerPages(loadDocument(target), [source]));
+  expect(placed).toStrictEqual(combineLayerRasters(original, before));
+});
+
+const equalSource = (usage: string): Uint8Array =>
+  layeredPage(`${marks(8, 'A')} ${marks(32, 'B')}`, '/Properties<</A 20 0 R/B 21 0 R>>', layerCatalog('20 0 R 21 0 R', '/OFF[20 0 R]'), [
+    layer(20, 'Layer'),
+    layer(21, 'Layer', usage),
+  ]);
+
+it('refuses to separate equal groups with inconsistent source visibility', async () => {
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-source-collision-'));
+  const equal = equalSource('');
+  const original = await renderLayerPage(dir.path, 'equal', equal);
+  const distinguished = await renderLayerPage(dir.path, 'distinct', equalSource('/Usage<<>>'));
+  expect(original.map((page, index) => page.data.every((byte, offset) => byte === distinguished[index]?.data[offset]))).toStrictEqual([
+    true,
+    true,
+    false,
+    false,
+    false,
+    true,
+    true,
+  ]);
+  const place = (): Uint8Array => placeLayerPage(equal, 'merge');
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
+it('renders the layers from successive draws after refusing a changed registration', async () => {
+  const source = twoLayerSource('/OFF[21 0 R]');
+  const second = layeredPage(
+    `${marks(64, 'C')} ${marks(80, 'D')}`,
+    '/Properties<</C 20 0 R/D 21 0 R>>',
+    layerCatalog('20 0 R 21 0 R', '/BaseState/OFF/ON[21 0 R]'),
+    [layer(20, 'C'), layer(21, 'D')],
+  );
+  const document = loadDocument(source);
+  const target = loadDocument(layeredPage('', '', '', []));
+  const firstForm = placePage(target, document, 0);
+  target.page(0).appendContent(content => {
+    content.form(firstForm, [1, 0, 0, 1, 0, 0]);
+  });
+  addLayerPages(target, [second]);
+  const changed = loadDocument(twoLayerSource('/OFF[21 0 R]/Locked[21 0 R]'));
+  document.set(pdfReference(1, 0), pdfDictionary(changed.catalog()));
+  const next = placePage(target, document, 0);
+  const draw = (): void => {
+    target.page(0).appendContent(content => {
+      content.form(next, [1, 0, 0, 1, 0, 0]);
+    });
+  };
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-draws-'));
+  const expected = combineLayerRasters(await renderLayerPage(dir.path, 'first', source), await renderLayerPage(dir.path, 'second', second));
+  expect(draw).toThrow(UnsupportedFeatureError);
+  expect(draw).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+  expect(await renderLayerPage(dir.path, 'placed', target.save().toBytes())).toStrictEqual(expected);
+  expect([firstForm.placement.optionalContent, next.placement.optionalContent]).toStrictEqual([
+    { addedGroups: ['A', 'B'], hidden: 1, alternateConfigurations: 0 },
+    { addedGroups: [], hidden: 1, alternateConfigurations: 0 },
+  ]);
+});
+
+it('renders the same layer states after a loaded target is rewritten with object streams', async () => {
+  const source = twoLayerSource('/OFF[21 0 R]');
+  const originalTarget = layeredPage(
+    marks(64, 'T'),
+    '/Properties<</T 20 0 R>>',
+    layerCatalog('20 0 R', '/OFF[20 0 R]', '/Configs[<</BaseState/OFF/ON[20 0 R]>>]'),
+    [layer(20, 'Target')],
+  );
+  const target = loadDocument(originalTarget);
+  const form = placePage(target, loadDocument(source), 0);
+  target.page(0).appendContent(content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+  });
+  const bytes = target.save({ objectStreams: 'generate' }).toBytes();
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-packed-layers-'));
+  const expected = combineLayerRasters(await renderLayerPage(dir.path, 'source', source), await renderLayerPage(dir.path, 'target', originalTarget));
+  expect(await renderLayerPage(dir.path, 'packed', bytes)).toStrictEqual(expected);
+  await runQpdf(['--check', path.join(dir.path, 'packed.pdf')]);
 });

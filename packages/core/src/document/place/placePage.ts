@@ -4,14 +4,13 @@ import type { LoadedDocument } from '../loadDocument.ts';
 import type { BoxName, EffectiveBoxes, ObjectResolver } from '../loadedPage.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopyPageOptions, PageCopy } from './copyPage.ts';
+import type { PlacedOptionalContent } from './mergeOptionalContent.ts';
 import type { CopiedObject } from './placementHost.ts';
 
-import { readOptionalContentConfiguration } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../../error/validationError.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
@@ -27,15 +26,17 @@ import { currentMeter } from '../operation.ts';
 import { versionNumber } from '../readStructure.ts';
 
 import { preparePageCopy } from './copyPage.ts';
+import { prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
+import { placementHostOf } from './placementHost.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
+const optionalContentPolicies: ReadonlySet<string> = new Set(['merge', 'refuse']);
 const groupPolicies: ReadonlySet<string> = new Set(['isolated', 'as-page']);
 const boxNames = new Set<BoxName>(['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']);
 const TYPE = key('Type');
 const SUBTYPE = key('Subtype');
 const GROUP = key('Group');
 const RESOURCES = key('Resources');
-const OC = key('OC');
 const S = key('S');
 const CS = key('CS');
 const I = key('I');
@@ -55,6 +56,8 @@ export interface PlacePageOptions extends CopyPageOptions {
    * With either option, a source page with an explicit blending colour space requires a target page with the same blending space to match its appearance.
    */
   readonly group?: 'isolated' | 'as-page';
+  /** 'merge' (default) carries the source default layer states. 'refuse' rejects pages with optional content. */
+  readonly optionalContent?: 'merge' | 'refuse';
 }
 
 interface Geometry {
@@ -114,35 +117,6 @@ const deref = (page: PageCopy, value: PdfDirectObject | undefined): PdfDirectObj
 
 const enabled = (value: PdfDirectObject | undefined): boolean => value?.kind === 'boolean' && value.value;
 
-const unsupportedOptionalContent = (): UnsupportedFeatureError =>
-  new UnsupportedFeatureError('a page with optional content cannot be placed', 'optional-content');
-
-const catalogOf = (page: PageCopy): PdfDictionaryEntries | undefined => {
-  const { objects, structure } = page.source;
-  return dictionaryOf(objects.deref(objects.trailer(structure.trailer).get(key('Root'))));
-};
-
-const checkOptionalContent = (page: PageCopy, catalog: PdfDictionaryEntries | undefined): void => {
-  // ISO 32000-1:2008, 8.11.3 and 8.11.4: an unregistered group can lose its visibility state, including when an OCMD names it.
-  const configuration = readOptionalContentConfiguration(page.source.objects, catalog?.get(key('OCProperties')));
-  if (configuration !== undefined && (!configuration.readable || !configuration.complete || configuration.repeated)) {
-    throw unsupportedOptionalContent();
-  }
-  const oc = page.page.get(OC);
-  if (oc !== undefined && oc.kind !== 'null') {
-    throw unsupportedOptionalContent();
-  }
-  if (configuration !== undefined) {
-    for (const number of page.references) {
-      currentMeter().charge(VALUE_WEIGHT);
-      const generation = page.source.objects.generationOf(number);
-      if (configuration.states.has(`${String(number)} ${String(generation)}`)) {
-        throw unsupportedOptionalContent();
-      }
-    }
-  }
-};
-
 const blends = (page: PageCopy, value: PdfDirectObject | undefined): boolean => {
   const mode = deref(page, value);
   const modes = mode?.kind === 'array' ? mode.items : [mode];
@@ -154,6 +128,9 @@ const blends = (page: PageCopy, value: PdfDirectObject | undefined): boolean => 
 
 interface Features {
   readonly transparency: boolean;
+  readonly membership: boolean;
+  readonly expression: boolean;
+  readonly layers: ReadonlySet<number | undefined>;
   readonly overprint: boolean;
   readonly colorants: ReadonlyArray<Uint8Array>;
 }
@@ -168,10 +145,16 @@ const featuresOf = (page: PageCopy): Features => {
   const colorants = new Map<string, Uint8Array>();
   let transparency = false;
   let overprint = false;
-  const scan = (entries: PdfDictionaryEntries, isStream: boolean): void => {
+  let membership = false;
+  let expression = false;
+  const layers = new Set<number | undefined>();
+  const scan = (entries: PdfDictionaryEntries, isStream: boolean, id?: number): void => {
     const entry = (name: Uint8Array): PdfDirectObject | undefined => deref(page, entries.get(name));
-    if (nameOf(entry(TYPE)) === 'OCMD') {
-      throw unsupportedOptionalContent();
+    const type = nameOf(entry(TYPE));
+    membership ||= type === 'OCMD';
+    expression ||= type === 'OCMD' && entries.has(key('VE'));
+    if (type === 'OCG') {
+      layers.add(id);
     }
     // ISO 32000-1:2008, Tables 58, 89, 95 and 147: graphics states, images and nested forms can introduce transparency.
     if (isStream) {
@@ -218,6 +201,8 @@ const featuresOf = (page: PageCopy): Features => {
       const object = page.at(value.objectNumber);
       if (object?.kind === 'stream') {
         scan(object.dictionary, true);
+      } else if (object?.kind === 'value' && object.value.kind === 'dictionary') {
+        scan(object.value.entries, false, value.objectNumber);
       } else if (object?.kind === 'value') {
         pending.push(object.value);
       }
@@ -242,7 +227,7 @@ const featuresOf = (page: PageCopy): Features => {
     }
   }
   const sorted = [...colorants].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  return { transparency, overprint, colorants: sorted.map(([, bytes]) => bytes.slice()) };
+  return { transparency, membership, expression, layers, overprint, colorants: sorted.map(([, bytes]) => bytes.slice()) };
 };
 
 interface FormGroup {
@@ -443,21 +428,34 @@ const printableAnnotations = (page: PageCopy): number => {
 };
 
 /** Remaps copy ids to the target's object numbers and writes only the objects the form actually references. */
-const materialize = (at: PageCopy['at'], entries: PdfDictionaryEntries, chunks: ReadonlyArray<Uint8Array>, objects: FormObjects): number => {
+const materialize = (
+  at: PageCopy['at'],
+  entries: PdfDictionaryEntries,
+  chunks: ReadonlyArray<Uint8Array>,
+  layers: PlacedOptionalContent,
+  objects: FormObjects,
+): number => {
   const pending: Array<{ readonly number: number; readonly copy: CopiedObject }> = [];
+  const reference = (id: number): PdfReference => {
+    const original = layers.originals.get(id);
+    if (original !== undefined) {
+      return original;
+    }
+    const copy = at(id);
+    if (copy === undefined) {
+      throw new ValidationError('a placed form is missing a copied object');
+    }
+    let number = objects.copies.get(copy);
+    if (number === undefined) {
+      number = objects.reserve();
+      objects.copies.set(copy, number);
+      pending.push({ number, copy });
+    }
+    return pdfReference(number, 0);
+  };
   const map = (value: PdfDirectObject): PdfDirectObject => {
     if (value.kind === 'reference') {
-      const copy = at(value.objectNumber);
-      if (copy === undefined) {
-        throw new ValidationError('a placed form is missing a copied object');
-      }
-      let number = objects.copies.get(copy);
-      if (number === undefined) {
-        number = objects.reserve();
-        objects.copies.set(copy, number);
-        pending.push({ number, copy });
-      }
-      return pdfReference(number, 0);
+      return reference(value.objectNumber);
     }
     if (value.kind === 'array') {
       return pdfArray(value.items.map(map));
@@ -471,15 +469,27 @@ const materialize = (at: PageCopy['at'], entries: PdfDictionaryEntries, chunks: 
     parsedDictionaryEntries([...entries.entries()].map(([name, value]) => [name, map(value)] as const));
   const root = objects.reserve();
   objects.write(root, streamFromViews(dictionary(entries), chunks));
+  for (const group of layers.groups) {
+    reference(group.id);
+  }
   for (const { number, copy } of pending) {
     objects.write(number, copy.kind === 'value' ? map(copy.value) : streamFromViews(dictionary(copy.dictionary), copy.chunks));
   }
+  registerOptionalContent(layers, objects, reference);
   return root;
 };
 
 // The record retains the copied objects and stream chunks; its builder needs no source document.
-const formRecord = (at: PageCopy['at'], entries: PdfDictionaryEntries, chunks: ReadonlyArray<Uint8Array>): FormRecord => ({
-  build: objects => materialize(at, entries, chunks, objects),
+const formRecord = (
+  at: PageCopy['at'],
+  entries: PdfDictionaryEntries,
+  chunks: ReadonlyArray<Uint8Array>,
+  layers: PlacedOptionalContent,
+  expression: boolean,
+): FormRecord => ({
+  // ISO 32000-1:2008, Tables 98, 99 and 101 distinguish optional content from visibility expressions and locks.
+  optionalContentVersion: expression || layers.groups.some(group => group.locked) ? 16 : layers.used ? 15 : 0,
+  build: objects => materialize(at, entries, chunks, layers, objects),
 });
 
 /**
@@ -487,7 +497,8 @@ const formRecord = (at: PageCopy['at'], entries: PdfDictionaryEntries, chunks: R
  * The caller may place into a created or loaded document, including the source itself. The form's size includes source rotation and UserUnit.
  * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy.
  * With streamData: 'view', changing the source input bytes after placement can change what the target saves.
- * Throws UnsupportedFeatureError for optional content, external-file streams or streams generated on save; ResourceLimitError past a copy cap or decoding limit; ValidationError for a box with no area; and ParseError for unreadable page data.
+ * On draw, reachable optional content groups in the source configuration are registered with their default states in the target. Use optionalContent: 'refuse' to reject pages that use layers.
+ * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap or decoding limit; ValidationError for a box with no area; and ParseError for unreadable page data.
  * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
 export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: PlacePageOptions = {}): PdfForm => {
@@ -497,17 +508,22 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
   }
   const box = options.box ?? 'CropBox';
   const policy = options.group ?? 'isolated';
+  const optionalContent = options.optionalContent ?? 'merge';
   if (!boxNames.has(box)) {
     throw new InvalidArgumentError('placePage: box must name a page boundary');
   }
   if (!groupPolicies.has(policy)) {
     throw new InvalidArgumentError(`placePage: unsupported group policy ${JSON.stringify(policy)}`);
   }
-  const { handle, record } = preparePageCopy(target, source, pageIndex, options, page => {
+  if (!optionalContentPolicies.has(optionalContent)) {
+    throw new InvalidArgumentError('placePage: optionalContent must be merge or refuse');
+  }
+  const { handle, record, layers } = preparePageCopy(target, source, pageIndex, options, page => {
     const { bbox, rotate, userUnit, width, height, matrix } = geometry(page.copy.boxes, box);
-    const catalog = catalogOf(page);
-    checkOptionalContent(page, catalog);
-    const { colorants, overprint, transparency } = featuresOf(page);
+    const { catalog } = page;
+    const features = featuresOf(page);
+    const { colorants, overprint, transparency } = features;
+    const layers = prepareOptionalContent(target, page, catalog, optionalContent, features);
     const group = formGroup(page, policy, transparency);
     const contents = formContents(page);
     const resources = deref(page, page.copy.resources);
@@ -537,6 +553,11 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       colorants,
       overprint,
       outputIntents: outputIntents(page, catalog),
+      optionalContent: {
+        addedGroups: layers.addedGroups.map(group => group.name),
+        hidden: layers.hidden,
+        alternateConfigurations: layers.alternateConfigurations,
+      },
       leftBehind: {
         ...page.copy.leftBehind,
         printableAnnotations: printableAnnotations(page),
@@ -544,8 +565,12 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       },
     };
     const handle: PdfForm = Object.freeze({ kind: 'PdfForm', width, height, placement: report });
-    return { handle, record: formRecord(page.at, entries, contents.chunks) };
+    return { handle, record: formRecord(page.at, entries, contents.chunks, layers, features.expression), layers };
   });
+  const known = placementHostOf(target)?.optionalGroups;
+  for (const group of layers.addedGroups) {
+    known?.add(group.id);
+  }
   records.set(handle, record);
   return handle;
 };

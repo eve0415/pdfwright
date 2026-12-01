@@ -6,6 +6,7 @@ import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { IndirectObject } from '../write/writeDocument.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { FontRecord } from './fontRecord.ts';
+import type { FormCatalogEdit, FormObjects } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, ImageRecord, PdfImage } from './image.ts';
 import type { DocumentPieceInfoInput, PieceInfoInput, PieceInfoRecord } from './pieceInfo.ts';
@@ -33,6 +34,7 @@ import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
+import { defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { rect } from './rect.ts';
 import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
@@ -390,19 +392,34 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       const groupNumbers = allocateGroupNumbers(groups, imageAllocation.nextNumber);
       const fontNumbers = allocateFontNumbers(handles.fontHost.fonts, [...pages, ...groups], imageAllocation.nextNumber + groups.length);
       const resourceNumbers: ResourceNumbers = { imageNumbers, groupNumbers, fontNumbers, formNumbers: new Map(), copiedNumbers: new Map() };
-      const formObjects: Array<IndirectObject> = [];
-      let nextFormNumber = imageAllocation.nextNumber + groups.length + fontNumbers.size * 6;
+      const formObjects: Array<PdfObject> = [];
+      const formStart = imageAllocation.nextNumber + groups.length + fontNumbers.size * 6;
+      let nextFormNumber = formStart;
+      const formWriter: FormObjects = {
+        copies: resourceNumbers.copiedNumbers,
+        catalogEdits: new Set<FormCatalogEdit>(),
+        reserve: () => nextFormNumber++,
+        write: (number, value) => {
+          formObjects[number - formStart] = value;
+        },
+      };
       for (const record of [...pages, ...groups]) {
         for (const [form, use] of record.forms) {
           if (use.drawn && !resourceNumbers.formNumbers.has(form)) {
-            const number = form.build({
-              copies: resourceNumbers.copiedNumbers,
-              reserve: () => nextFormNumber++,
-              write: (objectNumber, value) => formObjects.push({ objectNumber, generation: 0, value }),
-            });
-            resourceNumbers.formNumbers.set(form, number);
+            resourceNumbers.formNumbers.set(form, form.build(formWriter));
           }
         }
+      }
+      if (formWriter.catalogEdits.size > 0) {
+        const limits = { maxProcessedBytes: defaultMaxProcessedBytes(0), maxImageBytes: defaultMaxImageBytes(0) };
+        withOperation([document], limits, () => {
+          for (const update of formWriter.catalogEdits) {
+            update(catalog, {
+              generationOf: number => (formObjects[number - formStart] === undefined ? undefined : 0),
+              resolve: number => formObjects[number - formStart] ?? { kind: 'null' },
+            });
+          }
+        });
       }
       let nextContentNumber = contentStart;
       for (let index = 0; index < pages.length; index++) {
@@ -441,8 +458,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           objects.push({ objectNumber: numbers[index] ?? 0, generation: 0, value });
         }
       }
-      for (const object of formObjects) {
-        objects.push(object);
+      for (const [index, value] of formObjects.entries()) {
+        objects.push({ objectNumber: formStart + index, generation: 0, value });
       }
       const trailer = new PdfDictionaryEntries([[pdfName('Root').bytes, pdfReference(1, 0)]]);
       if (options.info !== undefined) {
