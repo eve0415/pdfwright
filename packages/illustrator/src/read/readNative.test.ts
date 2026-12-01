@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
-import { artDictionary, savedEffect, savedNative, savedPath, savedPluginArt, savedText } from '../testing/nativeBuilder.ts';
+import { artDictionary, savedEffect, savedNative, savedPath, savedPluginArt, savedPluginArtWithSource, savedText } from '../testing/nativeBuilder.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 
 import { tokenizeNative } from './nativeTokenizer.ts';
@@ -1013,6 +1013,89 @@ describe('grammar of files saved by Illustrator', () => {
     ]);
   });
 
+  it('reads a group and a clipping group opened with 1 Ae as it reads them opened with 0 Ae', () => {
+    const body = (flag: string): Array<string> => [
+      ...blackFill,
+      flag,
+      'q',
+      flag,
+      'u',
+      ...savedPath(first, ['f']),
+      'U',
+      ...artDictionary,
+      '9 () XW',
+      ...savedPath(second, ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      ...savedPath(third, ['f']),
+    ];
+    const expected = [
+      {
+        kind: 'clipGroup',
+        locked: false,
+        clip: { subpaths: [subpathOf(second)], fillRule: 'nonzero' },
+        items: [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([first], black)] }],
+      },
+      filled([third], black),
+    ];
+    expect(read(body('1 Ae'))).toStrictEqual([expected]);
+    expect(read(body('0 Ae'))).toStrictEqual([expected]);
+  });
+
+  it.each([
+    { name: 'a path', clip: savedPath(second, ['h', 'W', 'n']), subpaths: [subpathOf(second)], fillRule: 'nonzero' },
+    {
+      name: 'a compound path under the even-odd rule',
+      clip: ['1 XR', '0 Ae', '*u', ...savedPath(second, ['h', 'W', 'n']), ...savedPath(fourth, ['h', 'W', 'n']), '*U'],
+      subpaths: [subpathOf(second), subpathOf(fourth)],
+      fillRule: 'evenodd',
+    },
+  ] as const)('reads $name that is the only object of a group last in its clipping group as the clipping path', ({ clip, subpaths, fillRule }) => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(first, ['f']),
+      '0 Ae',
+      'u',
+      '0 1 0 0 0 Xy',
+      ...clip,
+      ...artDictionary,
+      'U',
+      ...artDictionary,
+      '9 () XW',
+      'Q',
+      '9 () XW',
+      '0 XR',
+      ...savedPath(third, ['f']),
+    ];
+    expect(read(body)).toStrictEqual([
+      [{ kind: 'clipGroup', locked: false, clip: { subpaths, fillRule }, items: [filled([first], black)] }, filled([third], black)],
+    ]);
+  });
+
+  // A clipping path is never left out alone, so its clipping group goes with it.
+  it('leaves out the clipping group whose clipping path is hidden inside a group', () => {
+    const { bytes, items, skipped } = readBody([
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(first, ['f']),
+      '0 Ae',
+      'u',
+      '1 Xw',
+      ...savedPath(second, ['h', 'W', 'n']),
+      'U',
+      '9 () XW',
+      'Q',
+      '9 () XW',
+      '0 Xw',
+      ...savedPath(third, ['f']),
+    ]);
+    expect(items).toStrictEqual([filled([third], black)]);
+    expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
+  });
+
   it('reads an empty hidden layer that ends after 1 Xw', () => {
     expect(readNative(edited(nativeBytes, '1 Xw\r0 Xw\r', '1 Xw\r'), date).document).toStrictEqual(normalizeModel(document));
   });
@@ -1262,16 +1345,172 @@ describe('grammar of files saved by Illustrator', () => {
   const refusalRows = [
     { name: 'an open stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['S'])], at: 'S\rLB' },
     { name: 'an open filled and stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['B'])], at: 'B\rLB' },
-    { name: 'a group opened with 1 Ae', body: ['1 Ae', 'u', ...savedPath(first, ['f']), 'U'], at: '1 Ae' },
+    { name: 'a group opened with 2 Ae', body: ['2 Ae', 'u', ...savedPath(first, ['f']), 'U', '9 () XW'], at: '2 Ae' },
+    { name: 'a compound path opened with 1 Ae', body: ['1 Ae', '*u', ...savedPath(first, ['f']), '*U'], at: '1 Ae' },
+    { name: 'plugin art opened with 1 Ae', body: ['1 Ae', '(placeholder) 0 1 2 XP', '9 () XW'], at: '1 Ae' },
     {
-      name: 'a clipping path inside a group',
-      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', 'Q', '9 () XW'],
+      name: 'a compound path member group opened with 1 Ae',
+      body: ['0 Ae', '*u', ...savedPath(first, ['f']), '1 Ae', 'u', ...savedPath(second, ['f']), 'U', '*U'],
+      at: '1 Ae',
+    },
+    {
+      name: 'a clipping path inside a group on a layer',
+      body: ['0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', '9 () XW'],
       at: 'h\rW\rn\rU',
     },
     {
-      name: 'a clipping path that also fills',
-      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 'f']), 'Q', '9 () XW'],
-      at: 'f\rQ',
+      name: 'a clipping path after a painted path in a group in a clipping group',
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        'u',
+        ...savedPath(third, ['f']),
+        ...savedPath(second, ['h', 'W', 'n']),
+        'U',
+        '9 () XW',
+        'Q',
+        '9 () XW',
+      ],
+      at: 'h\rW\rn\rU',
+    },
+    {
+      name: 'a clipping path before a painted path in a group in a clipping group',
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        'u',
+        ...savedPath(second, ['h', 'W', 'n']),
+        ...savedPath(third, ['f']),
+        'U',
+        '9 () XW',
+        'Q',
+        '9 () XW',
+      ],
+      at: '3 10 m',
+    },
+    {
+      name: 'a group holding a clipping path that is not the last object of its clipping group',
+      body: ['0 Ae', 'q', '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', '9 () XW', ...savedPath(first, ['f']), 'Q', '9 () XW'],
+      at: '1 10 m',
+    },
+    {
+      name: 'a group holding a clipping path with an opacity',
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        'u',
+        ...savedPath(second, ['h', 'W', 'n']),
+        'U',
+        '0 0.5 0 0 0 Xy',
+        '0 0 Xd',
+        '6 () XW',
+        'Q',
+        '9 () XW',
+      ],
+      at: '0 0.5 0 0 0 Xy',
+    },
+    {
+      name: 'a clipping path in a group in a group in a clipping group',
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        'u',
+        '0 Ae',
+        'u',
+        ...savedPath(second, ['h', 'W', 'n']),
+        'U',
+        '9 () XW',
+        'U',
+        '9 () XW',
+        'Q',
+        '9 () XW',
+      ],
+      at: 'h\rW\rn\rU',
+    },
+    {
+      name: 'a clipping path that also strokes',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 's']), 'Q', '9 () XW'],
+      at: 's\rQ',
+    },
+    {
+      name: 'an open clipping path that also fills',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['H', 'W', 'F']), 'Q', '9 () XW'],
+      at: 'F\rQ',
+    },
+    {
+      name: 'compound clipping path members that fill with different paints',
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        '*u',
+        ...savedPath(second, ['h', 'W', 'f']),
+        '0 1 0 0 k',
+        ...savedPath(third, ['h', 'W', 'f']),
+        '*U',
+        'Q',
+        '9 () XW',
+      ],
+      at: 'h\rW\rf\r*U',
+    },
+    {
+      name: 'compound clipping path members that fill under different overprints',
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        '*u',
+        ...savedPath(second, ['h', 'W', 'f']),
+        '1 O',
+        ...savedPath(third, ['h', 'W', 'f']),
+        '*U',
+        'Q',
+        '9 () XW',
+      ],
+      at: 'h\rW\rf\r*U',
+    },
+    {
+      name: 'compound clipping path members that fill under different transparencies',
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        '*u',
+        ...savedPath(second, ['h', 'W', 'f']),
+        '0 0.5 0 0 0 Xy',
+        ...savedPath(third, ['h', 'W', 'f']),
+        '*U',
+        'Q',
+        '9 () XW',
+      ],
+      at: 'h\rW\rf\r*U',
+    },
+    {
+      name: 'compound clipping path members of which one also fills',
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        '*u',
+        ...savedPath(second, ['h', 'W', 'f']),
+        ...savedPath(third, ['h', 'W', 'n']),
+        '*U',
+        'Q',
+        '9 () XW',
+      ],
+      at: 'h\rW\rn\r*U',
     },
     {
       name: 'a clipping group with opacity',
@@ -1308,6 +1547,58 @@ describe('grammar of files saved by Illustrator', () => {
     },
     { name: 'a text record with a line that is no entry', body: ['/AI11Text :', '0 /FreeUndo ,', '1 2 m', ';', ''], at: '1 2 m' },
     { name: 'plugin art without its numbers', body: ['0 Ae', '(placeholder) XP', '9 () XW'], at: '(placeholder) XP' },
+    {
+      name: 'plugin art whose line holds further operators after its name',
+      body: ['0 Ae', '(placeholder) 0 1 2 XP 0 1 0 0 k 0 Ae (other) 0 1 2 XP', '9 () XW', ...savedPath(second, ['f'])],
+      at: '(placeholder) 0 1 2 XP 0',
+    },
+    {
+      name: 'plugin art with its source art whose plugin line holds further operators',
+      body: [
+        ...savedPluginArtWithSource(savedPath(third, ['f']), savedPath(fourth, ['f'])).map(line =>
+          line === '(placeholder) 0 1 2 XP' ? '(placeholder) 0 1 2 XP 0 1 0 0 k 0 Ae (other) 0 1 2 XP' : line,
+        ),
+        ...savedPath(second, ['f']),
+      ],
+      at: '(placeholder) 0 1 2 XP 0',
+    },
+    { name: 'plugin art whose name is unbalanced', body: ['0 Ae', '(place(holder) 0 1 2 XP', '9 () XW'], at: '(place(holder)' },
+    {
+      name: 'a named appearance line that holds further operators',
+      body: [...savedPath(second, ['f']), '6 (placeholder) XW 0 1 0 0 k 6 (other) XW', ...savedPath(third, ['f'])],
+      at: '6 (placeholder) XW 0',
+    },
+    { name: 'a guide line that holds further operators', body: savedPath(second, ['(placeholder) * 0 1 0 0 k (other) *']), at: '(placeholder) * 0' },
+    {
+      name: 'commented-out art followed by a path rather than a group',
+      body: ['%_0 Ae', '%_u', '%_U', '%_9 () XW', ...savedPath(second, ['f'])],
+      at: '%_0 Ae',
+    },
+    {
+      name: 'commented-out art and a group that no plugin line follows',
+      body: ['%_0 Ae', '%_u', '%_U', '%_9 () XW', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', ...savedPath(third, ['f'])],
+      at: '3 10 m',
+    },
+    {
+      name: 'commented-out art and a group followed by a group rather than plugin art',
+      body: [
+        '%_0 Ae',
+        '%_u',
+        '%_U',
+        '%_9 () XW',
+        '0 Ae',
+        'u',
+        ...savedPath(second, ['f']),
+        'U',
+        '9 () XW',
+        '0 Ae',
+        'u',
+        ...savedPath(third, ['f']),
+        'U',
+        '9 () XW',
+      ],
+      at: 'u\r3 10 m',
+    },
     { name: 'a commented-out point', body: ['%_0 0 m'], at: '%_0 0 m' },
     { name: 'a commented-out stroke width', body: ['%_1 w'], at: '%_1 w' },
     { name: 'a commented-out paint', body: ['%_0 0 0 1 k'], at: '%_0 0 0 1 k' },
@@ -1350,6 +1641,12 @@ describe('skipped content', () => {
   const constructs = [
     { name: 'a text object', kind: 'text', lines: savedText, start: '/AI11Text :' },
     { name: 'plugin art', kind: 'plugin-art', lines: savedPluginArt, start: '0 Ae\r(placeholder) 0 1 2 XP' },
+    {
+      name: 'plugin art with its source art',
+      kind: 'plugin-art',
+      lines: savedPluginArtWithSource(savedPath(outline(20), ['f']), savedPath(outline(21), ['f'])),
+      start: '%_0 Ae',
+    },
     { name: 'a guide', kind: 'guide', lines: savedPath(outline(5), ['(placeholder) *']), start: '5 10 m' },
     { name: 'an unpainted path', kind: 'unpainted-path', lines: savedPath(outline(6), ['n']), start: '6 10 m' },
     { name: 'a hidden path', kind: 'hidden-object', lines: ['1 Xw', ...savedPath(outline(7), ['f']), '0 Xw'], start: '7 10 m' },
@@ -1366,6 +1663,29 @@ describe('skipped content', () => {
       start: '13 10 m',
     },
     { name: 'a filled path of a single point', kind: 'point-path', lines: savedPath([[14, 10]], ['f']), start: '14 10 m' },
+    {
+      name: 'a clipping group whose clipping path also fills',
+      kind: 'filled-clip',
+      lines: ['0 Ae', 'q', ...savedPath(outline(15), ['f']), ...savedPath(outline(16), ['h', 'W', 'f']), 'Q', '9 () XW'],
+      start: '0 Ae\rq\r15 10 m',
+    },
+    {
+      name: 'a clipping group whose compound clipping path also fills',
+      kind: 'filled-clip',
+      lines: [
+        '0 Ae',
+        'q',
+        ...savedPath(outline(17), ['f']),
+        '0 Ae',
+        '*u',
+        ...savedPath(outline(18), ['h', 'W', 'f']),
+        ...savedPath(outline(19), ['h', 'W', 'f']),
+        '*U',
+        'Q',
+        '9 () XW',
+      ],
+      start: '0 Ae\rq\r17 10 m',
+    },
     {
       name: 'a path with a named appearance',
       kind: 'appearance',
@@ -1759,6 +2079,169 @@ describe('skipped content', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r;\r'))));
   });
 
+  // Commented-out art belongs to the object before it when a named appearance follows, and to the plugin art after it when a group and a plugin line follow.
+  it('leaves out the object before commented-out art only when a named appearance follows the art', () => {
+    const source = ['%_0 Ae', '%_u', ...savedPath(fourth, ['f']).map(line => `%_${line}`), '%_U', '%_9 () XW'];
+    const effect = readBody([...blackFill, ...savedPath(second, ['f']), ...source, '1 (placeholder) XW', ...savedPath(first, ['f'])]);
+    expect(effect.items).toStrictEqual([kept]);
+    expect(effect.skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: startOf(effect.bytes, '2 10 m') }]);
+    const plugin = readBody([
+      ...blackFill,
+      ...savedPath(second, ['f']),
+      ...savedPluginArtWithSource(savedPath(fourth, ['f']), savedPath(third, ['f'])),
+      ...savedPath(first, ['f']),
+    ]);
+    expect(plugin.items).toStrictEqual([filled([second], black), kept]);
+    expect(plugin.skipped).toStrictEqual([{ kind: 'plugin-art', count: 1, firstOffset: startOf(plugin.bytes, '%_0 Ae') }]);
+  });
+
+  // The group the plugin draws sets magenta, which stays in effect; the commented-out source art's cyan sets nothing.
+  it('keeps the paint the art plugin art draws sets in effect after it', () => {
+    const { items, skipped } = readBody([
+      ...blackFill,
+      ...savedPluginArtWithSource(['1 0 0 0 k', ...savedPath(fourth, ['f'])], ['0 1 0 0 k', ...savedPath(second, ['f'])]),
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([filled([first], magenta)]);
+    expect(skipped).toMatchObject([{ kind: 'plugin-art', count: 1 }]);
+  });
+
+  // The clipping path is plugin art's drawn art, and a clipping path is never left out alone.
+  it('leaves out a clipping group whose clipping path is drawn by plugin art with its source art, counted once', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(third, ['f']),
+      ...savedPluginArtWithSource(savedPath(fourth, ['n']), savedPath(second, ['h', 'W', 'n'])),
+      'Q',
+      '9 () XW',
+      ...savedPath(first, ['f']),
+    ];
+    const { bytes, items, skipped } = readBody(body);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'plugin-art', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
+    const error = refusal(bytes);
+    expect(error).toMatchObject({ reason: 'native-plugin-art' });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '%_0 Ae'))));
+  });
+
+  // Commented-out art is plugin art only once its plugin line is read, so strict reading refuses the rest as unknown grammar too.
+  it.each([
+    { name: 'no plugin line', after: [...savedPath(third, ['f'])], at: '3 10 m' },
+    { name: 'a group rather than plugin art', after: ['0 Ae', 'u', ...savedPath(third, ['f']), 'U', '9 () XW'], at: 'u\r3 10 m' },
+  ])('refuses commented-out art and a group followed by $name without a reason when content is refused', ({ after, at }) => {
+    const bytes = savedNative([[...blackFill, '%_0 Ae', '%_u', '%_U', '%_9 () XW', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', ...after]], date);
+    const error = refusal(bytes);
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
+  });
+
+  // Plugin art with its source art is recognised only whole, so a construct inside its drawn art is never reported before its plugin line is read.
+  it.each([
+    { name: 'plugin art', hidden: [] },
+    { name: 'hidden plugin art', hidden: ['1 Xw'] },
+  ])('refuses $name with its source art whose drawn text no plugin line follows without a reason when content is refused', ({ hidden }) => {
+    const plugin = savedPluginArtWithSource(savedPath(fourth, ['f']), [...savedText, ...savedPath(second, ['f'])]).slice(0, -savedPluginArt.length);
+    const bytes = savedNative([[...blackFill, ...hidden, ...plugin, ...savedPath(third, ['f'])]], date);
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '3 10 m'))));
+    }
+  });
+
+  it.each([
+    { name: 'a comment that is no group', source: ['%_1 w'], at: '%_1 w' },
+    { name: 'a group that 9 () XW does not end', source: ['%_0 Ae', '%_u', '%_U'], at: '%_0 Ae' },
+  ])('refuses commented-out $name before a group and a plugin line', ({ source, at }) => {
+    const plugin = savedPluginArtWithSource([], savedPath(second, ['f'])).slice(4);
+    const bytes = savedNative([[...blackFill, ...savedPath(fourth, ['f']), ...source, ...plugin, ...savedPath(first, ['f'])]], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, at))));
+  });
+
+  // The drawn group ends as written too, since anything between its U and the plugin line's 0 Ae would set state for the objects after the construct, or give the group a transparency or appearance of its own.
+  it.each([
+    { name: 'a fill rule line with 0 0 Xd', end: ['1 XR', '0 0 Xd', '6 () XW'], at: '1 XR' },
+    { name: 'a fill rule line', end: ['1 XR'], at: '1 XR' },
+    { name: 'a paint line', end: ['0 1 0 0 k'], at: '0 1 0 0 k' },
+    { name: 'a named appearance', end: ['0 0 Xd', '1 (placeholder) XW'], at: '0 0 Xd' },
+    { name: 'an opacity', end: ['0 0.5 0 0 0 Xy', '0 0 Xd', '6 () XW'], at: '0 0.5 0 0 0 Xy' },
+  ])('refuses plugin art with its source art whose drawn group ends with $name', ({ end, at }) => {
+    const plugin = savedPluginArtWithSource(savedPath(fourth, ['f']), savedPath(second, ['f']));
+    const drawnEnd = plugin.indexOf('U', plugin.indexOf('u') + 1);
+    const lines = [...plugin.slice(0, drawnEnd + 1), ...end, ...plugin.slice(drawnEnd + 2)];
+    const bytes = savedNative([[...blackFill, ...lines, ...savedPath(first, ['f'])]], date);
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, at))));
+    }
+  });
+
+  // A state line after the plugin line would set state for the objects after a construct left out whole, so the plugin line ends exactly as written.
+  it.each([
+    {
+      name: 'that draws a clipping path',
+      drawn: savedPath(second, ['h', 'W', 'n']),
+      wrap: (plugin: ReadonlyArray<string>) => ['0 Ae', 'q', ...savedPath(third, ['f']), ...plugin, 'Q', '9 () XW'],
+    },
+    { name: 'that draws a path', drawn: savedPath(second, ['f']), wrap: (plugin: ReadonlyArray<string>) => [...plugin] },
+  ])('refuses a fill rule line in the trailer of plugin art with its source art $name', ({ drawn, wrap }) => {
+    const plugin = [...savedPluginArtWithSource(savedPath(fourth, ['n']), drawn).slice(0, -1), '1 XR', '0 0 Xd', '6 () XW'];
+    const bytes = savedNative([[...blackFill, ...wrap(plugin), ...savedPath(first, ['f'])]], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '1 XR'))));
+  });
+
+  // The 0 Xw among the state lines before the drawn art does not make plugin art that starts after 1 Xw visible.
+  it('leaves out plugin art with its source art that starts after 1 Xw as hidden', () => {
+    const { bytes, items, skipped } = readBody([
+      ...blackFill,
+      '1 Xw',
+      ...savedPluginArtWithSource(savedPath(fourth, ['f']), savedPath(second, ['f'])),
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: startOf(bytes, '%_0 Ae') }]);
+    expect(refusal(bytes)).toMatchObject({ reason: 'native-hidden-object' });
+  });
+
+  it('refuses a state line after the plugin line of plugin art that draws a clipping path, before Q', () => {
+    // The state line stands where the plugin line's 9 () XW would.
+    const plugin = savedPluginArtWithSource(savedPath(fourth, ['n']), savedPath(second, ['h', 'W', 'n'])).slice(0, -1);
+    const bytes = savedNative([[...blackFill, '0 Ae', 'q', ...savedPath(third, ['f']), ...plugin, '0 1 0 0 k', 'Q', '9 () XW']], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '0 1 0 0 k'))));
+  });
+
+  it('refuses plugin art with its source art whose drawn clipping path is not the last object of its clipping group', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPluginArtWithSource(savedPath(fourth, ['n']), savedPath(second, ['h', 'W', 'n'])),
+      ...savedPath(third, ['f']),
+      'Q',
+      '9 () XW',
+    ];
+    const bytes = savedNative([body], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '3 10 m'))));
+  });
+
   // The art an effect draws sets magenta, which stays in effect; the source art's commented-out cyan sets nothing.
   it('leaves out an object with an effect while its drawn art sets state and its source art does not', () => {
     const effect = savedEffect(['0 1 0 0 k', ...savedPath(second, ['f'])], ['1 0 0 0 k', ...savedPath(fourth, ['f'])]);
@@ -1796,11 +2279,16 @@ describe('skipped content', () => {
   });
 
   // Only flag lines and art dictionaries stand between the opacity lines and LB, so the line may still be the layer's.
-  it('refuses a clipping group opacity line that no object follows before LB', () => {
+  // The layer may hold an object before the clipping group, read or left out, which an opacity of the layer would apply to as well.
+  it.each([
+    { name: 'a path that is read', before: savedPath(first, ['f']) },
+    { name: 'text that is left out', before: savedText },
+  ])('refuses a clipping group opacity line that no object follows before LB after $name', ({ before }) => {
     const bytes = savedNative(
       [
         [
           ...blackFill,
+          ...before,
           '0 Ae',
           'q',
           ...savedPath(second, ['f']),
@@ -1819,6 +2307,115 @@ describe('skipped content', () => {
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toMatchObject({ reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0 2 0 Xy'))));
+  });
+
+  // When the clipping group is its layer's only object, an opacity of the layer and one of the clipping group paint alike, and the clipping group is left out either way.
+  it('leaves out a clipping group with an opacity line before LB that is the only object of its layer', () => {
+    const clipGroup = ['0 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q', '0 0.3 0 2 0 Xy', '0 0 Xd'];
+    const bytes = savedNative(
+      [
+        [...blackFill, ...clipGroup, '6 () XW', '0 Xw', ...artDictionary],
+        [...blackFill, ...savedPath(first, ['f'])],
+      ],
+      date,
+    );
+    const { document: read, skipped } = readNative(bytes, date);
+    expect(read.layers.map(({ opacity, items }) => ({ opacity, items }))).toStrictEqual([
+      { opacity: 1, items: [] },
+      { opacity: 1, items: [kept] },
+    ]);
+    expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
+    // The trailer this package writes for a layer's opacity is the layer's, and leaves the clipping group to be read.
+    const layerOpacity = readNative(savedNative([[...blackFill, ...clipGroup, '7 () XW']], date), date);
+    expect(layerOpacity.document.layers.map(({ opacity, items }) => ({ opacity, items }))).toStrictEqual([
+      {
+        opacity: 0.3,
+        items: [{ kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(fourth)], fillRule: 'nonzero' }, items: [filled([second], black)] }],
+      },
+    ]);
+    expect(layerOpacity.skipped).toStrictEqual([]);
+  });
+
+  // A transparency line that no object uses may be the opacity of the object before it or of the layer, so it is refused rather than read as neutral or lost.
+  it.each([
+    {
+      name: 'after a clipping group with no 0 0 Xd before LB',
+      body: [...savedPath(first, ['f']), '1 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q', '0 0.3 0 2 0 Xy'],
+    },
+    {
+      name: 'after a group with no 0 0 Xd before another object',
+      body: ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 0.3 0 0 0 Xy', ...savedPath(first, ['f'])],
+    },
+    { name: 'after a path before LB', body: [...savedPath(first, ['f']), '0 0.3 0 2 0 Xy'] },
+    { name: 'replaced by another before any object uses it', body: ['0 0.3 0 2 0 Xy', '0 1 0 0 0 Xy', ...savedPath(first, ['f'])] },
+  ])('refuses a transparency line $name', ({ body }) => {
+    const bytes = savedNative([[...blackFill, ...body]], date);
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0'))));
+    }
+  });
+
+  it('leaves out plugin art whose name holds escaped and balanced parentheses', () => {
+    const { bytes, items, skipped } = readBody([...blackFill, '0 Ae', String.raw`(place\)(hold) er) 0 1 2 XP`, '9 () XW', ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'plugin-art', count: 1, firstOffset: offsetOf(bytes, '0 Ae\r(place') }]);
+  });
+
+  // An object's own transparency line, followed by 0 0 Xd, neither replaces nor uses the line in effect before it, which the path after the object uses.
+  it.each([
+    {
+      name: 'a group of text with an opacity',
+      object: ['0 Ae', 'u', ...savedText, 'U', '0 0.3 0 0 0 Xy', '0 0 Xd', '6 () XW'],
+      kinds: ['emptied-group', 'text', 'object-transparency'],
+    },
+    {
+      name: 'text with the neutral transparency line',
+      object: [...savedText.slice(0, -2), '0 1 0 0 0 Xy', ...savedText.slice(-2)],
+      kinds: ['text', 'object-transparency'],
+    },
+    {
+      name: 'plugin art with an opacity',
+      object: ['0 Ae', '(placeholder) 0 1 2 XP', '0 0.3 0 0 0 Xy', '0 0 Xd', '6 () XW'],
+      kinds: ['plugin-art', 'object-transparency'],
+    },
+  ])('keeps a transparency line in effect after $name for the path after it', ({ object, kinds }) => {
+    const { items, skipped } = readBody([...blackFill, '0 0.5 0 0 0 Xy', ...object, ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([]);
+    expect(skipped.map(({ kind, count }) => ({ kind, count }))).toStrictEqual(kinds.map(kind => ({ kind, count: 1 })));
+  });
+
+  it('keeps a transparency line set last inside a group with an opacity in effect after the group', () => {
+    const { items, skipped } = readBody([
+      ...blackFill,
+      '0 Ae',
+      'u',
+      ...savedPath(second, ['f']),
+      '0 0.5 0 0 0 Xy',
+      'U',
+      '0 0.3 0 0 0 Xy',
+      '0 0 Xd',
+      '6 () XW',
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([{ kind: 'group', locked: false, opacity: 0.3, isolated: false, items: [filled([second], black)] }]);
+    expect(skipped.map(({ kind, count }) => ({ kind, count }))).toStrictEqual([{ kind: 'object-transparency', count: 1 }]);
+  });
+
+  it('refuses a transparency line that the neutral line after a group without 0 0 Xd replaces', () => {
+    const bytes = savedNative([[...blackFill, '0 0.5 0 0 0 Xy', '0 Ae', 'u', ...savedText, 'U', '0 1 0 0 0 Xy', ...savedPath(first, ['f'])]], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.5 0 0 0 Xy'))));
+  });
+
+  it('reads a group and a path after it with the neutral transparency line between them', () => {
+    expect(read([...blackFill, '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 1 0 0 0 Xy', ...savedPath(first, ['f'])])).toStrictEqual([
+      [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([second], black)] }, kept],
+    ]);
   });
 
   // The path is left out as hidden first, so its named appearance adds no second count.

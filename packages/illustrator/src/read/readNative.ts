@@ -382,6 +382,8 @@ interface LayerState {
   readonly ambiguous: Set<GraphicKey>;
   /** The identity given to each paint and transparency line text. */
   readonly identities: Map<string, number>;
+  /** The transparency line other than the neutral one that set the transparency in effect when no object has used it yet. */
+  unusedTransparency: LineRecord | undefined;
 }
 
 const initialLayerState = (lock: boolean): LayerState => ({
@@ -405,6 +407,7 @@ const initialLayerState = (lock: boolean): LayerState => ({
   saved: [],
   ambiguous: new Set(),
   identities: new Map(),
+  unusedTransparency: undefined,
 });
 
 const tagged = <T>(state: LayerState, text: string, value: T): Tagged<T> => {
@@ -443,6 +446,9 @@ const closeClipState = (state: LayerState): void => {
 // The value a painting operator uses, refused when it is unset or ambiguous.
 const used = <K extends GraphicKey>(state: LayerState, key: K, offset: number): NonNullable<GraphicState[K]> => {
   const value = state.graphic[key];
+  if (key === 'transparency') {
+    state.unusedTransparency = undefined;
+  }
   if (state.ambiguous.has(key)) {
     throw unsupported(`native ${key} state was last set inside a clipping group that has ended`, offset);
   }
@@ -570,7 +576,10 @@ const skipArtDictionary = (cursor: Cursor): void => {
   expectLine(cursor, '%_');
 };
 
-const isNamedAppearance = (line: string): boolean => /^\d+ \(.+\) XW$/u.test(line);
+// A named appearance: a number, then one non-empty PostScript literal string, then XW, so that a second command on the line is never taken as part of the name.
+const NAMED_APPEARANCE = new RegExp(String.raw`^\d+ (?!\(\) )${LITERAL} XW$`, 'u');
+
+const isNamedAppearance = (line: string): boolean => NAMED_APPEARANCE.test(line);
 
 // Reads one line that sets state and reports whether it did; any other line is left unread.
 const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
@@ -620,8 +629,16 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   }
   if (TRANSPARENCY_LINE.test(line)) {
     numbers(line.split(' ').slice(1, 5), offset);
-    const transparency = transparencyOf(cursor.takeRecord());
-    setGraphic(state, 'transparency', tagged(state, transparency.kind === 'neutral' ? 'neutral' : line.split(' ').map(Number).join(' '), transparency));
+    const record = cursor.takeRecord();
+    const transparency = transparencyOf(record);
+    const value = tagged(state, transparency.kind === 'neutral' ? 'neutral' : line.split(' ').map(Number).join(' '), transparency);
+    // A transparency line that no object uses before another replaces it would be lost, whether it was meant for the object before it or for the layer.
+    const unused = state.unusedTransparency;
+    if (unused !== undefined && state.graphic.transparency?.id !== value.id) {
+      throw unsupported(`native transparency line ${unused.text} is used by no object`, unused.offset);
+    }
+    setGraphic(state, 'transparency', value);
+    state.unusedTransparency = transparency.kind === 'neutral' ? undefined : record;
     return true;
   }
   const record = cursor.peek();
@@ -632,8 +649,10 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   return false;
 };
 
-/** How a path object ends: painted, as a clipping path (`h W n`, or `H W N` for one left open), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
-type PathEnding = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'unpainted' | 'guide';
+/** How a path object ends: painted, as a clipping path (`h W n`, or `H W N` for one left open), as a clipping path that also fills (`h W f`), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
+type PathEnding = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'filled-clip' | 'unpainted' | 'guide';
+
+const isClipEnding = (ending: PathEnding): boolean => ending === 'clip' || ending === 'filled-clip';
 
 interface PathObject {
   readonly subpath: Subpath;
@@ -657,6 +676,9 @@ interface PathEndingRead {
   readonly operator: LineRecord;
 }
 
+// A guide's ending: one PostScript literal string and *.
+const GUIDE_ENDING = new RegExp(String.raw`^${LITERAL} \*$`, 'u');
+
 const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   const operator = cursor.takeRecord();
   const { text, offset } = operator;
@@ -666,13 +688,17 @@ const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   }
   if ((text === 'h' || text === 'H') && peekLine(cursor) === 'W') {
     cursor.takeLine();
+    if (text === 'h' && peekLine(cursor) === 'f') {
+      cursor.takeLine();
+      return { ending: 'filled-clip', closed: true, operator };
+    }
     expectLine(cursor, text === 'h' ? 'n' : 'N');
     return { ending: 'clip', closed: text === 'h', operator };
   }
   if (text === 'n' || text === 'N' || text === 'H') {
     return { ending: 'unpainted', closed: text === 'n', operator };
   }
-  if (/^\(.*\) \*$/u.test(text)) {
+  if (GUIDE_ENDING.test(text)) {
     return { ending: 'guide', closed: true, operator };
   }
   throw unsupported(`unsupported native path operator ${text}`, offset);
@@ -731,6 +757,8 @@ const POINT_PATH: Unholdable = { skip: 'point-path', description: 'native path w
 
 const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state: LayerState): Drawing | Unholdable => {
   const { lock } = state;
+  // The transparency in effect applies to every path object, even one it changes nothing for.
+  state.unusedTransparency = undefined;
   if (ending === 'guide') {
     return { skip: 'guide', description: 'native guide' };
   }
@@ -741,6 +769,16 @@ const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state:
     const fillRule = usedFillRule(state, offset);
     const signature = `clip ${fillRule} ${String(lock)}`;
     return subpath.segments.length === 0 ? { ...POINT_PATH, signature } : { painting: undefined, fillRule, locked: lock, signature };
+  }
+  if (ending === 'filled-clip') {
+    // A clipping group in the model has no fill, so a clipping path that also fills leaves its clipping group out; every value the fill uses is still refused when it is unset or ambiguous.
+    const fillRule = usedFillRule(state, offset);
+    used(state, 'transparency', offset);
+    fillOf(state, offset);
+    const { graphic } = state;
+    // Compound clipping path members that also fill are compared on everything the fill uses, as painted members are.
+    const signature = JSON.stringify(['filled-clip', fillRule, lock, identityOf(graphic, 'fill'), graphic.overprintFill, identityOf(graphic, 'transparency')]);
+    return { skip: 'filled-clip', description: 'native clipping path that also fills', signature };
   }
   // Every value the operator uses is refused when it is unset or ambiguous, before any of them decides that the path is left out.
   const transparency = used(state, 'transparency', offset).value;
@@ -890,7 +928,7 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
     throw unsupported('compound path members are drawn differently', mismatch.object.operator.offset);
   }
   if (unholdable !== undefined) {
-    return { ...unholdable, clip: members.some(member => member.object.ending === 'clip') };
+    return { ...unholdable, clip: members.some(member => isClipEnding(member.object.ending)) };
   }
   if (first === undefined) {
     throw unsupported('compound path has no members', opening);
@@ -898,6 +936,8 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
   return { geometry: { subpaths: members.map(member => member.object.subpath), fillRule: first.drawing.fillRule }, drawing: first.drawing };
 };
 
+// A raster's source line: the path of its linked file, one PostScript literal string, and a flag.
+const RASTER_SOURCE = new RegExp(String.raw`^${LITERAL} [01] XG$`, 'u');
 // The raster colour declaration of a spot raster: one component in a Separation space with a CMYK alternate.
 const SEPARATION_DECLARATION = new RegExp(String.raw`^1 \[(\S+) (\S+) (\S+) (\S+) /DeviceCMYK ${LITERAL} /Separation\] XC$`, 'u');
 // One component tinting a named process colour, which the model has no raster colour for.
@@ -911,7 +951,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   expectLine(cursor, '%AI5_File:');
   expectLine(cursor, '%AI5_BeginRaster');
   const source = cursor.takeRecord();
-  if (!/^\(.*\) [01] XG$/u.test(source.text)) {
+  if (!RASTER_SOURCE.test(source.text)) {
     throw unsupported('unsupported raster source', source.offset);
   }
   const declaration = cursor.takeRecord();
@@ -1052,12 +1092,14 @@ const endsLayer = (cursor: Cursor): boolean => {
 interface ItemScope {
   readonly ending: 'layer' | 'group' | 'clip';
   readonly depth: number;
+  /** Whether the scope is a group among a clipping group's items, which may hold that clipping group's clipping path as its only object. */
+  readonly clipObject?: boolean;
 }
 
 /**
- * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
+ * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object, except a transparency line other than the neutral one, which is refused, since it may belong to the object. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
  */
-const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending']): Appearance | Unholdable => {
+const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending'], first: boolean): Appearance | Unholdable => {
   const neutral = { opacity: 1, isolated: false };
   state.loose = false;
   state.named = false;
@@ -1070,6 +1112,9 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   }
   const before = state.graphic.transparency;
   const beforeAmbiguous = state.ambiguous.has('transparency');
+  // A transparency line here may be the object's own, so it is not yet taken to replace a line no object has used.
+  const beforeUnused = state.unusedTransparency;
+  state.unusedTransparency = undefined;
   let transparency: LineRecord | undefined;
   // The writer's layer opacity lines end the layer, not the group.
   while (!isWriterLayerTrailer(cursor)) {
@@ -1084,6 +1129,15 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     state.loose ||= line !== '%_/ArtDictionary :';
   }
   if (peekLine(cursor) !== '0 0 Xd') {
+    // Without 0 0 Xd, a transparency line here may be the object's or the next object's, so only the neutral one is read, as state for the objects after it.
+    if (transparency !== undefined && transparency.text !== '0 1 0 0 0 Xy') {
+      throw unsupported(`native transparency line ${transparency.text} after an object's end has no 0 0 Xd`, transparency.offset);
+    }
+    // The neutral line stays in effect for the objects after the object, so it replaces a line no object has used.
+    if (transparency !== undefined && beforeUnused !== undefined) {
+      throw unsupported(`native transparency line ${beforeUnused.text} is used by no object`, beforeUnused.offset);
+    }
+    state.unusedTransparency ??= beforeUnused;
     return neutral;
   }
   state.loose = false;
@@ -1095,13 +1149,14 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   }
   // The transparency line belongs to the group, so the objects after it keep the transparency state in effect before it.
   setGraphic(state, 'transparency', before);
+  state.unusedTransparency = beforeUnused;
   if (beforeAmbiguous) {
     state.ambiguous.add('transparency');
   }
   const line = transparency === undefined || transparency.text === '0 1 0 0 0 Xy' ? undefined : transparency;
   const group = line === undefined ? null : /^0 (\S+) ([01]) 0 0 Xy$/u.exec(line.text);
-  // When no object follows before the layer's LB, a line a group cannot hold may set the layer's opacity rather than the object's, which the files saved by Illustrator 28 to 31 leave unsettled, whatever the appearance line after it says.
-  if (line !== undefined && (kind === 'clip' || group === null) && scope === 'layer' && endsLayer(cursor)) {
+  // When no object follows before the layer's LB, a line a group cannot hold may set the layer's opacity rather than the object's, whatever the appearance line after it says, so it is refused. When no object precedes it in the layer either, the object is the layer's only one, which paints alike under either reading and is left out under both.
+  if (line !== undefined && (kind === 'clip' || group === null) && scope === 'layer' && !first && endsLayer(cursor)) {
     throw unsupported(`unsupported native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}`, line.offset);
   }
   if (named) {
@@ -1149,26 +1204,59 @@ const skipTextRecord = (cursor: Cursor): void => {
   expectLine(cursor, '');
 };
 
-// Plugin art: its name and three numbers, after 0 Ae.
-const PLUGIN_ART = /^\(.*\) (\S+) (\S+) (\S+) XP$/u;
+// Plugin art: its name, one PostScript literal string, and three numbers, after 0 Ae.
+const PLUGIN_ART = new RegExp(String.raw`^${LITERAL} (\S+) (\S+) (\S+) XP$`, 'u');
+
+const PLUGIN: Unholdable = { skip: 'plugin-art', description: 'native plugin art' };
+
+// Checks a plugin line, which follows its 0 Ae.
+const checkPluginLine = (opening: LineRecord): void => {
+  const plugin = PLUGIN_ART.exec(opening.text);
+  if (plugin === null) {
+    throw unsupported(`unknown native group opener ${opening.text}`, opening.offset);
+  }
+  parseNativeLiteral(plugin[1] ?? '', opening.offset);
+  numbers(plugin.slice(2, 5), opening.offset);
+};
+
+// Whether the cursor stands on plugin art's source art: a group commented out with %_, from %_0 Ae and %_u to %_U and %_9 () XW, that no named appearance follows. The look-ahead stops at the end of the commented lines, which are read once more afterwards, so the read stays linear.
+const isPluginSource = (cursor: Cursor): boolean => {
+  const commented = (ahead: number): string | undefined => {
+    const record = cursor.peekOffset(ahead);
+    return record?.kind === 'line' && record.text.startsWith('%_') ? record.text : undefined;
+  };
+  if (commented(0) !== '%_0 Ae' || commented(1) !== '%_u') {
+    return false;
+  }
+  let end = 2;
+  while (commented(end) !== undefined) {
+    end++;
+  }
+  const after = cursor.peekOffset(end);
+  return end >= 4 && commented(end - 2) === '%_U' && commented(end - 1) === '%_9 () XW' && !(after?.kind === 'line' && isNamedAppearance(after.text));
+};
 
 /** One object as read: an item, a clipping path with the offset a misplaced one is refused at, or a construct the model cannot hold. */
 type ObjectRead = { readonly item: Item } | { readonly clip: ClipRead; readonly at: number } | Unholdable;
 
-// Reads the object that starts at the cursor, whole, with every state line in it.
-const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerState, log: SkipLog): ObjectRead => {
+// Reads the object that starts at the cursor, whole, with every state line in it; `first` tells whether no object precedes it in its run of items.
+const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerState, log: SkipLog, first: boolean): ObjectRead => {
   const line = peekLine(cursor) ?? '';
   const offset = cursor.at();
-  if (line === '0 Ae') {
+  if (line === '0 Ae' || line === '1 Ae') {
     cursor.takeLine();
     const opening = cursor.takeRecord();
     const locked = state.lock;
+    // 1 Ae before u or q is read without effect, as 0 Ae; what the flag records is not known, so it is refused anywhere else.
+    if (line === '1 Ae' && opening.text !== 'u' && opening.text !== 'q') {
+      throw unsupported(`unsupported native object flag 1 Ae before ${opening.text}`, offset);
+    }
     if (opening.text === 'q') {
       state.saved.push({ graphic: { ...state.graphic }, ambiguous: new Set(state.ambiguous) });
       const clipped = parseItems(cursor, { ending: 'clip', depth: depth + 1 }, state, log);
       expectLine(cursor, 'Q');
       closeClipState(state);
-      const end = readGroupEnd(cursor, state, 'clip', ending);
+      const end = readGroupEnd(cursor, state, 'clip', ending, first);
       if (clipped.clip === undefined) {
         throw unsupported('native clipping group has no clipping path', opening.offset);
       }
@@ -1178,10 +1266,18 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       return 'skip' in end ? end : { item: { kind: 'clipGroup', locked, clip: clipped.clip.geometry, items: clipped.items } };
     }
     if (opening.text === 'u') {
-      const grouped = parseItems(cursor, { ending: 'group', depth: depth + 1 }, state, log).items;
+      const grouped = parseItems(cursor, { ending: 'group', depth: depth + 1, clipObject: ending === 'clip' }, state, log);
       expectLine(cursor, 'U');
-      const end = readGroupEnd(cursor, state, 'group', ending);
-      return 'skip' in end ? end : { item: { kind: 'group', locked, items: grouped, ...end } };
+      if (grouped.clip !== undefined) {
+        // A group that holds its clipping group's clipping path clips as that path does, so it ends with no transparency and no appearance of its own.
+        while (peekLine(cursor) === '%_/ArtDictionary :') {
+          skipArtDictionary(cursor);
+        }
+        expectLine(cursor, '9 () XW');
+        return { clip: grouped.clip, at: offset };
+      }
+      const end = readGroupEnd(cursor, state, 'group', ending, first);
+      return 'skip' in end ? end : { item: { kind: 'group', locked, items: grouped.items, ...end } };
     }
     if (opening.text === '*u') {
       const compound = parseCompoundPath(cursor, state, depth);
@@ -1193,24 +1289,20 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       const { geometry, drawing } = compound;
       return drawing.painting === undefined ? { clip: { geometry }, at: offset } : { item: pathItem(geometry, drawing.painting, drawing.locked) };
     }
-    const plugin = PLUGIN_ART.exec(opening.text);
-    if (plugin !== null) {
-      numbers(plugin.slice(1, 4), opening.offset);
-      readGroupEnd(cursor, state, 'group', ending);
-      return { skip: 'plugin-art', description: 'native plugin art' };
-    }
-    throw unsupported(`unknown native group opener ${opening.text}`, opening.offset);
+    checkPluginLine(opening);
+    readGroupEnd(cursor, state, 'group', ending, first);
+    return PLUGIN;
   }
   if (isPathStart(line)) {
     const object = parsePathObject(cursor, state);
     const drawing = drawingOf(object, state);
     // A 1 Xw between the anchor count and the first point hides the path it stands in, as a lock line there locks it.
     if (state.hidden) {
-      return object.ending === 'clip' ? { clip: HIDDEN, at: object.operator.offset } : HIDDEN;
+      return isClipEnding(object.ending) ? { clip: HIDDEN, at: object.operator.offset } : HIDDEN;
     }
     if ('skip' in drawing) {
       // A clipping path left out takes its clipping group with it.
-      return object.ending === 'clip' ? { clip: drawing, at: object.operator.offset } : drawing;
+      return isClipEnding(object.ending) ? { clip: drawing, at: object.operator.offset } : drawing;
     }
     const geometry: PathGeometry = { subpaths: [object.subpath], fillRule: drawing.fillRule };
     return drawing.painting === undefined ? { clip: { geometry }, at: object.operator.offset } : { item: pathItem(geometry, drawing.painting, drawing.locked) };
@@ -1221,7 +1313,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
   }
   if (line === '/AI11Text :') {
     skipTextRecord(cursor);
-    readGroupEnd(cursor, state, 'group', ending);
+    readGroupEnd(cursor, state, 'group', ending, first);
     return { skip: 'text', description: 'native text object' };
   }
   throw unsupported(`unknown native layer operator ${line}`, offset);
@@ -1273,6 +1365,47 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     if (line === '%AI5_BeginLayer') {
       throw unsupported('sublayers are unsupported', offset);
     }
+    if (line === '%_0 Ae' && isPluginSource(cursor)) {
+      // Plugin art kept with its source art is that source art commented out with %_ as a group, the lock, hidden and Ap lines of the art the plugin draws, a group holding that art, then 0 Ae, the plugin line, its art dictionaries and 9 () XW. It is left out whole, as one object, hidden when it starts after 1 Xw whatever Xw lines stand inside it. The drawn art is read through, so that its state lines set state as kept art's do, but with a log of its own, so that nothing in it is counted or refused before the plugin line shows the whole to be plugin art.
+      const mark = log.mark();
+      const left = state.hidden ? HIDDEN : PLUGIN;
+      while (peekLine(cursor)?.startsWith('%_') === true) {
+        cursor.takeLine();
+      }
+      while (/^[01] (?:A|Ap|Xw)$/u.test(peekLine(cursor) ?? '')) {
+        consumeStateLine(cursor, state);
+      }
+      const opener = cursor.peekOffset(1);
+      if (peekLine(cursor) !== '0 Ae' || opener?.kind !== 'line' || opener.text !== 'u') {
+        throw unsupported(`unknown native layer operator ${line}`, offset);
+      }
+      const drawnAt = cursor.at();
+      cursor.takeLine();
+      cursor.takeLine();
+      const drawn = parseItems(cursor, { ending: 'group', depth: scope.depth + 1, clipObject: ending === 'clip' }, state, skipLog('skip'));
+      expectLine(cursor, 'U');
+      while (peekLine(cursor) === '%_/ArtDictionary :') {
+        skipArtDictionary(cursor);
+      }
+      expectLine(cursor, '9 () XW');
+      expectLine(cursor, '0 Ae');
+      checkPluginLine(cursor.takeRecord());
+      while (peekLine(cursor) === '%_/ArtDictionary :') {
+        skipArtDictionary(cursor);
+      }
+      expectLine(cursor, '9 () XW');
+      state.loose = false;
+      state.named = false;
+      apart = false;
+      log.refuse(left.skip, offset, left.description);
+      if (drawn.clip !== undefined) {
+        finishClipItems(cursor, ending, drawnAt);
+        return { items, clip: left };
+      }
+      log.skip(left.skip, offset, left.description);
+      previous = { offset, mark, kept: false, named: false, emptied: false };
+      continue;
+    }
     if (line.startsWith('%_') || isNamedAppearance(line)) {
       // An object with an effect is written as a group holding the art the effect draws, then its source art commented out with %_, then its named appearance, as observed in files saved by Illustrator 28 to 31; one without an effect has the named appearance right after it.
       if (previous === undefined || previous.named || apart) {
@@ -1294,13 +1427,23 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     if (hidden && isObjectStart(line)) {
       log.refuse(HIDDEN.skip, offset, HIDDEN.description);
     }
-    const read = readObject(cursor, scope, state, log);
+    const read = readObject(cursor, scope, state, log, previous === undefined);
     apart = state.loose;
     const { named } = state;
     state.loose = false;
     state.named = false;
     if ('clip' in read) {
-      finishClipItems(cursor, ending, read.at);
+      // A clipping group's clipping path may be the only object of a group that is the clipping group's last object.
+      if (ending === 'group' && scope.clipObject === true && previous === undefined) {
+        while (peekLine(cursor) === '%_/ArtDictionary :') {
+          skipArtDictionary(cursor);
+        }
+        if (peekLine(cursor) !== 'U') {
+          throw unsupported('native clipping path is not the only object of its group', cursor.at());
+        }
+      } else {
+        finishClipItems(cursor, ending, read.at);
+      }
       // A clipping path is never left out alone: the clipping group goes with it.
       return { items, clip: hidden ? HIDDEN : read.clip };
     }
@@ -1364,7 +1507,11 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   if (!hidden || peekLine(cursor) !== 'LB') {
     expectLine(cursor, '0 Xw');
   }
-  const { items } = parseItems(cursor, { ending: 'layer', depth: 0 }, initialLayerState(itemLock), log);
+  const state = initialLayerState(itemLock);
+  const { items } = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
+  if (state.unusedTransparency !== undefined) {
+    throw unsupported(`native transparency line ${state.unusedTransparency.text} is used by no object`, state.unusedTransparency.offset);
+  }
   let opacity = 1;
   if (isWriterLayerTrailer(cursor)) {
     const trailer = cursor.takeRecord();
