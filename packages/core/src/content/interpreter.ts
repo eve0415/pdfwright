@@ -319,7 +319,7 @@ export interface InterpretHandlers {
   /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
   readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
-  readonly fontKey?: (key: string) => void;
+  readonly fontKey?: (key: string) => InterpretControl;
 }
 
 export interface InterpretOptions extends InterpretHandlers {
@@ -1285,7 +1285,7 @@ class Interpreter {
     }
     const { owner, name: resourceName } = fontResourceOwner(step.scope.resources?.get(FONT), step.scope.owner, name);
     const key = fontKey(value, owner, resourceName);
-    this.handlers.fontKey?.(key);
+    stopAt(this.handlers.fontKey?.(key));
     return this.font(key, () => this.fonts.font(value, key));
   }
 
@@ -1310,7 +1310,7 @@ class Interpreter {
       } else {
         const holder = graphicsStateFontOwner({ category: scope.resources?.get(EXT_G_STATE), state: value }, scope.owner, name);
         const key = fontKey(fontValue, holder.owner, holder.name);
-        this.handlers.fontKey?.(key);
+        stopAt(this.handlers.fontKey?.(key));
         this.state = { ...this.state, font: this.font(key, () => this.fonts.font(fontValue, key)), fontSize };
       }
     }

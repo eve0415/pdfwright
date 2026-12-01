@@ -37,13 +37,23 @@ const OBJECTS: ReadonlyArray<TestObject> = [
   { number: 107, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0 g 0 0 10 10 re f') },
   // A printable annotation without an appearance.
   { number: 108, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4>>' },
+  // A soft mask's group, which fills and shows text.
+  {
+    number: 109,
+    body: streamBody(
+      '/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</Font<</F1 101 0 R>>>>',
+      '0.5 g 0 0 10 10 re f BT /F1 10 Tf (A) Tj ET',
+    ),
+  },
 ];
 
-const RESOURCES = '/Font<</F1 101 0 R/T3 102 0 R>>/Pattern<</P 104 0 R>>/XObject<</F 105 0 R>>/Properties<</Off 10 0 R>>';
+const RESOURCES =
+  '/Font<</F1 101 0 R/T3 102 0 R>>/Pattern<</P 104 0 R>>/XObject<</F 105 0 R>>/Properties<</Off 10 0 R>>/ExtGState<</M<</SMask<</S/Luminosity/G 109 0 R>>>>>>';
 
-// Every kind of event: a selection, text whose paint draws pattern cells, a form, Type 3 glyphs, hidden content, a cover, an annotation and one without an appearance.
+// Every kind of event: a selection, text whose paint draws pattern cells, a form, Type 3 glyphs, hidden content, a soft mask's group, a cover, an annotation and one without an appearance.
 const CONTENT = [
   '/P BMC',
+  'q /M gs 0 0 5 5 re f Q',
   '/Pattern cs /P scn BT /F1 10 Tf [(A) -100 (A)] TJ ET',
   '/F Do',
   '0 g BT /T3 10 Tf (aa) Tj ET',
@@ -89,6 +99,7 @@ const logged = (source: DocumentInternals, shared: Caches, stopAt = Number.POSIT
     drawn: event => note(`drawn ${String(event.paint)} ${String(event.paints)}`),
     glyph: event => note(`glyph ${String(event.text)} ${String(event.glyph)}`),
     missingAppearance: event => note(`missing ${String(event.sequence)} ${String(event.index)} ${event.reason}`),
+    fontKey: key => note(`font ${key}`),
   };
   return { log, result: interpretPage(source, 0, options) };
 };
@@ -120,19 +131,39 @@ describe('stopping interpretation', () => {
     const source = document();
     const shared = caches(source);
     // A fresh document read whole gives every kind of event once at least.
-    expect(new Set(fresh.log.map(entry => entry.split(' ')[0]))).toStrictEqual(new Set(['select', 'paint', 'drawn', 'text', 'glyph', 'cover', 'missing']));
-    expect(fresh.log.some(entry => entry.endsWith('hidden'))).toBe(true);
-    expect(fresh.result.stopped).toBe(false);
+    expect(new Set(fresh.log.map(entry => entry.split(' ')[0]))).toStrictEqual(
+      new Set(['select', 'paint', 'drawn', 'text', 'glyph', 'cover', 'missing', 'font']),
+    );
+    expect([fresh.log.some(entry => entry.endsWith('hidden')), fresh.log.some(entry => entry.includes('soft-mask')), fresh.result.stopped]).toStrictEqual([
+      true,
+      true,
+      false,
+    ]);
+    // A later stop has executed at least the operations of an earlier one, and no stop more than the whole page.
+    const operations: Array<number> = [];
     for (const position of fresh.log.keys()) {
       const stopped = logged(source, shared, position);
       expect([stopped.log, stopped.result.stopped]).toStrictEqual([fresh.log.slice(0, position + 1), true]);
+      operations.push(stopped.result.operations);
       expect(logged(source, shared)).toStrictEqual(fresh);
     }
+    expect(operations).toStrictEqual(operations.toSorted((left, right) => left - right));
+    expect(Math.max(...operations)).toBeLessThanOrEqual(fresh.result.operations);
   });
 
   it('stops inside a TJ, skipping its later strings, the cells of the stopping paint and the annotations', () => {
     const source = document();
-    const { log } = logged(source, caches(source), 1);
-    expect(log).toStrictEqual(['select 0 fill', 'paint 1 text page']);
+    const fresh = logged(source, caches(source));
+    const first = fresh.log.findIndex(entry => entry.endsWith(' text page'));
+    const { log } = logged(source, caches(source), first);
+    // The stop at the paint of the TJ's first string comes before the cell its pattern draws, that string's text event, the second string and the annotations.
+    const after = fresh.log.slice(first + 1);
+    // A whole run goes on with the cell's selection, fill, stroke and its drawn event, then the text event, and later the second string's paint.
+    expect([
+      log,
+      after.slice(0, 6).map(entry => entry.split(' ')[0]),
+      after.slice(0, 6).filter(entry => entry.endsWith('page/tiling-pattern')).length,
+    ]).toStrictEqual([fresh.log.slice(0, first + 1), ['select', 'paint', 'paint', 'drawn', 'text', 'paint'], 2]);
+    expect(after[5]).toMatch(/ text page$/u);
   });
 });
