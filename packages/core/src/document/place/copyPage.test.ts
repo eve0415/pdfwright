@@ -744,14 +744,22 @@ describe('stream data', () => {
   });
 });
 
+// The class and reason of the ResourceLimitError a copy throws, or what else it did.
+const limitOf = (run: () => CopiedPage): string => {
+  try {
+    run();
+    return 'copied';
+  } catch (error: unknown) {
+    return error instanceof ResourceLimitError ? `ResourceLimitError ${error.reason}` : String(error);
+  }
+};
+
 // What a copy that stops at the limit charges, for a chain of `length` objects; a walk that went on before throwing would charge more for the longer chain.
 const chargedAtTenObjects = (length: number): number => {
   const chain = Array.from({ length }, (_, index) => ({ number: 5 + index, body: `<</Next ${String(6 + index)} 0 R>>` }));
   const source = load('/Resources<</Properties<</P 5 0 R>>>>', chain);
   return withOperation([source], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
-    expect(() => copyPage(createDocument(), source, 0, { maxCopiedObjects: 10 })).toThrow(
-      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-copied-objects' }),
-    );
+    expect(limitOf(() => copyPage(createDocument(), source, 0, { maxCopiedObjects: 10 }))).toBe('ResourceLimitError max-copied-objects');
     return currentMeter().used;
   });
 };
@@ -787,9 +795,7 @@ describe('the limits of one copy', () => {
     const copies = copiesOf(target);
     const fontHost = placementHostOf(target);
     const copied = [...(fontHost?.sources.get(editedOf(source))?.entries() ?? [])];
-    expect(() => copyPage(target, source, 0, { maxCopiedObjects: 1 })).toThrow(
-      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-copied-objects' }),
-    );
+    expect(limitOf(() => copyPage(target, source, 0, { maxCopiedObjects: 1 }))).toBe('ResourceLimitError max-copied-objects');
     expect([copiesOf(target), [...(fontHost?.sources.get(editedOf(source))?.entries() ?? [])]]).toStrictEqual([copies, copied]);
     expect(copyPage(target, source, 0, { maxCopiedObjects: 2 }).copied.objects).toBe(2);
   });
