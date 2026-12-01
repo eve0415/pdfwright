@@ -465,3 +465,32 @@ it('refuses to reset a previously registered copy after the source default chang
     { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] } },
   ]);
 });
+
+it('places a page with unused optional content and repeated catalog keys byte for byte', () => {
+  const place = (catalog: string, optionalContent: 'merge' | 'refuse'): Uint8Array => {
+    const source = pdf([{ content: '8 8 12 12 re f 32 8 12 12 re f', resources: '' }], [group(20, 'Unused')], catalog);
+    const target = createDocument();
+    const form = placePage(target, source, 0, { optionalContent });
+    target.addPage({ mediaBox: box }).draw(content => {
+      content.form(form, [...matrix]);
+    });
+    return target.save().toBytes();
+  };
+  const clean = place('', 'refuse');
+  const repeated = '/PageMode/UseNone/PageMode/UseOC' + config('', '20 0 R');
+  expect([place(repeated, 'refuse'), place(repeated, 'merge')]).toStrictEqual([clean, clean]);
+});
+
+it('refuses a registered optional content group reached by marked content', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const place = (): PdfForm => placePage(createDocument(), source, 0, { optionalContent: 'refuse' });
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+});
+
+it('refuses layers from a source whose catalog repeats a key', () => {
+  const source = pdf([basicPage], layers, '/PageMode/UseNone/PageMode/UseOC' + config('/OFF[21 0 R]'));
+  const place = (): PdfForm => placePage(createDocument(), source, 0);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+});

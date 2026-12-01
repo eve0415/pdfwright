@@ -127,9 +127,10 @@ const configuration = (
   objects: OptionalContentObjects,
   catalog: PdfDictionaryEntries | undefined,
   failed: () => never,
+  checkCatalog = true,
 ): OptionalContentConfiguration | undefined => {
   const value = readOptionalContentConfiguration(objects, catalog?.get(PROPERTIES));
-  if (value !== undefined && (!value.readable || !value.complete || value.repeated || (catalog !== undefined && repeatsKeys(catalog)))) {
+  if (value !== undefined && (!value.readable || !value.complete || value.repeated || (checkCatalog && catalog !== undefined && repeatsKeys(catalog)))) {
     return failed();
   }
   return value;
@@ -225,7 +226,8 @@ export const prepareOptionalContent = (
   features: { readonly membership: boolean; readonly layers: boolean },
 ): PlacedOptionalContent => {
   const { objects } = page.source;
-  const config = configuration(objects, catalog, refuse);
+  const used = features.layers || features.membership || page.page.has(OC);
+  const config = configuration(objects, catalog, refuse, used);
   // Page dictionaries are outside the form closure. Page-level OC has no form-independent meaning (ISO 32000-1:2008, 8.11.3).
   if (page.page.has(OC) || (policy === 'refuse' && features.membership)) {
     return refuse();
@@ -268,7 +270,6 @@ export const prepareOptionalContent = (
     const name = labelValue?.kind === 'string' ? readTextString(labelValue.bytes, version).text : '';
     groups.push({ id, name, state, intents, effective: applies(intents, config?.intents ?? view), locked: locked.has(label) });
   }
-  const used = features.layers || features.membership;
   const alternateConfigurations = !used || own || policy === 'refuse' ? 0 : items(read, properties?.get(CONFIGS), refuse).length;
   if (groups.length === 0) {
     return { used, groups, originals, applications: [], radios: [], addedGroups: [], alternateConfigurations };

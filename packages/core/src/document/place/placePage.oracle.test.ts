@@ -1,6 +1,6 @@
 import type { LoadedDocument } from '../../index.ts';
 
-import { mkdtempDisposable, writeFile } from 'node:fs/promises';
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -282,4 +282,73 @@ it.each([
     event === 'print' && renderer === 'ghostscript' ? [255, 255, 255] : [0, 0, 0],
   ]);
   expect([actual.width, actual.height, actual.data]).toStrictEqual([expected.width, expected.height, expected.data]);
+});
+
+const marks = (x: number, layer?: string): string => {
+  const square = `0 0 1 rg ${String(x)} 10 12 12 re f`;
+  return layer === undefined ? square : `/OC /${layer} BDC ${square} EMC`;
+};
+
+const layeredPage = (artwork: string, resources: string, catalog: string, objects: ReadonlyArray<{ number: number; body: string }>): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
+        { number: 2, body: '<</Type/Pages/Count 1/Kids[3 0 R]>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<${resources}>>/Contents 4 0 R>>` },
+        { number: 4, body: streamBody('', artwork) },
+        ...objects,
+      ],
+    },
+  ]).bytes;
+
+const layerModes = [
+  ['ghostscript', 'view'],
+  ['ghostscript', 'print'],
+  ['mupdf', 'view'],
+  ['mupdf', 'print'],
+  ['mupdf', 'export'],
+  ['poppler', 'view'],
+  ['poppler', 'print'],
+] as const;
+
+const renderLayerPage = async (directory: string, name: string, bytes: Uint8Array): Promise<ReadonlyArray<Raster>> => {
+  const file = path.join(directory, `${name}.pdf`);
+  await writeFile(file, bytes);
+  const rasters = [];
+  for (const [renderer, event] of layerModes) {
+    if (renderer === 'mupdf') {
+      const script = path.join(directory, 'layer-render.js');
+      const output = path.join(directory, 'layer-render.ppm');
+      await writeFile(
+        script,
+        'var doc = Document.openDocument(scriptArgs[0]); doc.loadPage(0).toPixmap(Matrix.identity, ColorSpace.DeviceRGB, false, true, scriptArgs[1]).saveAsPNM(scriptArgs[2]);',
+      );
+      await runChecked('mutool', ['run', script, file, event[0]?.toUpperCase() + event.slice(1), output]);
+      rasters.push(pixels(await readFile(output)));
+    } else {
+      rasters.push(await render(renderer, file, '72', event));
+    }
+  }
+  return rasters;
+};
+
+const placeLayerPage = (input: Uint8Array, optionalContent: 'merge' | 'refuse'): Uint8Array => {
+  const target = createDocument();
+  const form = placePage(target, loadDocument(input), 0, { optionalContent });
+  target.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+  });
+  return target.save().toBytes();
+};
+
+it('renders plain artwork from a catalog with repeated keys and unused layers', async () => {
+  const original = layeredPage(`${marks(8)} ${marks(32)}`, '', '/PageMode/UseNone/PageMode/UseOC/OCProperties<</OCGs[20 0 R]/D<<>>>>', [layer(20, 'Unused')]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-plain-'));
+  const expected = await renderLayerPage(dir.path, 'source', original);
+  for (const mode of ['merge', 'refuse'] as const) {
+    expect(await renderLayerPage(dir.path, mode, placeLayerPage(original, mode))).toStrictEqual(expected);
+  }
 });
