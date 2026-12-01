@@ -190,6 +190,42 @@ The tables are checked as the OpenType chapters lay them out: tables begin on 4-
 
 A WOFF file's sizes are checked against `maxFontBytes` before any table is inflated. With `copyInput: false` the handle reads the caller's buffer instead of a copy, and the buffer must not change while the handle is in use.
 
+## Embedding fonts
+
+```ts
+import { createDocument, embedFont, parseTrueTypeFont } from '@pdfwright/core';
+
+const document = createDocument();
+const font = embedFont(document, parseTrueTypeFont(bytes));
+```
+
+`embedFont(document: PdfDocument | LoadedDocument, font: TrueTypeFont, options?: EmbedFontOptions): PdfFont` embeds a font read by `parseTrueTypeFont` as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7). The handle is opaque and belongs to that document; embedding the same font in the same document again returns the same handle. The font's objects are written once content shows text with it, and a font no content shows is not written.
+
+Each distinct character, or character followed by a variation selector, gets the next CID from 1 in the order content first shows it, and content shows it as a two-byte code that Identity-H maps to the equal CID. Its glyph is the one `textWidth` measures: the format 14 `cmap` variant when the font maps the sequence, else the character's own glyph. Because every CID has its own character, the ToUnicode CMap gives the exact text even where two characters share a glyph, such as U+0020 and U+00A0. A character the font does not map, including an unpaired surrogate, is refused before anything of the string is recorded.
+
+Six objects are written per font: the Type 0 font, the CIDFont with `CIDSystemInfo` Adobe-Identity-0, `DW` and `W`, the font descriptor, the font program as `FontFile2`, the ToUnicode CMap named Adobe-Identity-UCS, and a `CIDToGIDMap` stream. Metrics are in glyph space, 1000 units to the em: `W` lists every CID whose width differs from `DW`, the most frequent width rounded, at the save's fraction digits. The descriptor's `Flags` are Symbolic, plus FixedPitch and Italic from `post`; `CapHeight` is `OS/2` sCapHeight, else the top of the glyph of H, else the ascent; `StemV`, which TrueType does not store, is estimated from usWeightClass, or 80 without `OS/2`.
+
+The program is a subset that keeps the glyphs shown and every glyph their composite descriptions place, under their original glyph IDs, with a six-letter subset tag before the name (9.6.4). It keeps `head`, `hhea`, `loca`, `maxp`, `glyf`, `hmtx` and, when the font has them, `cvt `, `fpgm`, `prep` and `OS/2`, the tables 9.9 requires plus the embedding permissions; it drops `cmap`, which 9.9 forbids for a CIDFont, and every other table, so a variable font is drawn at its default instance. With no `cmap` in the program, `matchText` reports such text as `unverified` with `glyph-unchecked`.
+
+| `OS/2` fsType                                   | Default (`embeddingRights: 'from-font'`)         | `embeddingRights: 'granted'` |
+| ----------------------------------------------- | ------------------------------------------------ | ---------------------------- |
+| Installable, Editable, Preview & Print, or none | Embedded                                         | Embedded                     |
+| Restricted License only (bit 1)                 | `ValidationError` `'font-embedding-restricted'`  | Embedded                     |
+| Bitmap embedding only (bit 9, version 2 and up) | `ValidationError` `'font-embedding-restricted'`  | Embedded                     |
+| No subsetting (bit 8, version 2 and up)         | Embedded whole, without `cmap` and without a tag | The same                     |
+
+A created document numbers each font's six objects after its groups, in the order the fonts were embedded, and builds them on each save; two saves give the same bytes. In a loaded document the first append that shows a font adds it to the page's `Font` resources, and each append that shows new characters, directly or through a group, builds that font's objects again, so `get`, `extractText` and `listFonts` read finished objects before any save. CIDs only grow, so earlier content stays valid. A save raises a catalog Version below 1.3 to 1.3 with the warning `version-raised`, since a TrueType program for a CIDFontType2 font is PDF 1.3 (Table 126). Two fonts of this writer never share a subset tag; against fonts already in a loaded file, a distinct tag is likely but not certain.
+
+| Condition                                                                        | Error                  | Reason                        |
+| -------------------------------------------------------------------------------- | ---------------------- | ----------------------------- |
+| More than 65,535 distinct characters in one font                                 | `ResourceLimitError`   | `'font-character-codes'`      |
+| Composite glyphs nested more than 32 deep                                        | `ResourceLimitError`   | `'glyph-component-depth'`     |
+| A component record past its glyph's data, a component ID past numGlyphs, a cycle | `ParseError`           | `'font-invalid'`              |
+| Restricted or bitmap-only fsType without `'granted'`                             | `ValidationError`      | `'font-embedding-restricted'` |
+| A document or font this library did not make, or another `embeddingRights`       | `InvalidArgumentError` |                               |
+
+The work is linear in the font's `loca`, `hmtx` and kept glyph data plus the characters shown, and `maxFontBytes` already bounds the font.
+
 ## Resource limit errors
 
 `ResourceLimitError.reason` is a `ResourceLimitReason`.
@@ -211,9 +247,11 @@ A WOFF file's sizes are checked against `maxFontBytes` before any table is infla
 - `content-operands` — Pending operands for a content operation.
 - `content-stream-depth` — The fixed ceiling on nested content streams during interpretation.
 - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
+- `font-character-codes` — Distinct characters an embedded font shows, at most 65,535, the two-byte codes after CID 0.
 - `function-cycle` — A PDF function refers to itself, directly or through other functions.
 - `function-nesting` — Nesting depth of PDF function objects.
 - `function-objects` — Function objects built by one PDF function reader.
+- `glyph-component-depth` — Levels of composite glyphs nested in a font being subset, at most 32.
 - `graphics-state-depth` — Graphics-state saves within one content stream.
 - `icc-clut-entries` — Entries in an ICC lookup table’s CLUT.
 - `icc-tags` — Tags in an ICC profile.

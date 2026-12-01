@@ -1,5 +1,6 @@
 import type { Length } from '../length/length.ts';
 import type { DeviceColor } from './color.ts';
+import type { PdfFont } from './fontRecord.ts';
 import type { PdfGroup } from './group.ts';
 import type { PdfImage } from './image.ts';
 import type { Separation } from './separation.ts';
@@ -72,6 +73,8 @@ export interface ContentHooks {
   imageMask?: (image: PdfImage) => boolean;
   groupSummary?: (group: PdfGroup) => ContentSummary;
   registerGroup?: (group: PdfGroup) => string;
+  registerFont?: (font: PdfFont) => string;
+  encodeText?: (font: PdfFont, text: string) => Uint8Array;
   // The blending colour space paint is composited in; DeviceCMYK when omitted.
   blendingSpace?: BlendingSpace;
   // True for a form, which starts from the graphics state of whatever content invokes it (ISO 32000-1:2008, 8.10.1).
@@ -122,6 +125,18 @@ export interface ContentSession {
   readonly content: ContentBuilder;
   readonly finish: () => FinishedContent;
 }
+
+/** What showing text with an embedded font needs from a builder: the font's resource name, the character codes of a string in it, and the writing of text operators. */
+export interface TextAccess {
+  readonly font: (font: PdfFont) => string;
+  readonly encode: (font: PdfFont, text: string) => Uint8Array;
+  readonly write: (operators: string) => void;
+}
+
+const textAccess = new WeakMap<ContentBuilder, TextAccess>();
+
+/** The text access of a builder createContentBuilder made, or undefined for any other value. */
+export const textAccessOf = (content: ContentBuilder): TextAccess | undefined => textAccess.get(content);
 
 const EMPTY_SUMMARY: ContentSummary = { whiteRequirements: [], depth: 0 };
 
@@ -233,6 +248,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   const localSeparations = new Map<Separation, string>();
   const localImages = new Map<PdfImage, string>();
   const localGroups = new Map<PdfGroup, string>();
+  const localFonts = new Map<PdfFont, string>();
   const number = (value: ContentNumber): string => (typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
   const emit = (operator: string, operands: Array<ContentNumber> = []): void => {
     push(`${operands.map(value => number(value)).join(' ')}${operands.length === 0 ? '' : ' '}${operator}\n`);
@@ -493,6 +509,25 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
   };
   Object.freeze(content);
+  textAccess.set(content, {
+    font: (font): string => {
+      ensureOpen();
+      let name = localFonts.get(font);
+      if (name === undefined) {
+        name = hooks.registerFont?.(font) ?? `F${String(localFonts.size + 1)}`;
+        localFonts.set(font, name);
+      }
+      return name;
+    },
+    encode: (font, text): Uint8Array => {
+      ensureOpen();
+      if (hooks.encodeText === undefined) {
+        throw new ValidationError('this content has no document to encode text with');
+      }
+      return hooks.encodeText(font, text);
+    },
+    write: push,
+  });
   return {
     content,
     finish: (): FinishedContent => {

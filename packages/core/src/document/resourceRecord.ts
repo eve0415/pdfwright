@@ -1,5 +1,6 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentHooks, ContentSummary, GraphicsStateOptions } from './contentBuilder.ts';
+import type { FontRecord, PdfFont } from './fontRecord.ts';
 import type { GroupAttributes, PdfGroup } from './group.ts';
 import type { ImageRecord, PdfImage } from './image.ts';
 import type { PieceInfoRecord } from './pieceInfo.ts';
@@ -18,6 +19,7 @@ export interface ResourceRecord {
   separations: Map<string, { name: string; separation: SeparationRecord }>;
   images: Map<ImageRecord, string>;
   groups: Map<GroupRecord, string>;
+  fonts: Map<FontRecord, string>;
 }
 
 export interface GroupRecord extends ResourceRecord {
@@ -34,6 +36,7 @@ export interface DocumentRecords {
   separations: WeakMap<Separation, SeparationRecord>;
   images: WeakMap<PdfImage, ImageRecord>;
   groups: WeakMap<PdfGroup, GroupRecord>;
+  fonts: WeakMap<PdfFont, FontRecord>;
 }
 
 export interface ImageObjectNumbers {
@@ -44,6 +47,8 @@ export interface ImageObjectNumbers {
 export interface ResourceNumbers {
   imageNumbers: Map<ImageRecord, ImageObjectNumbers>;
   groupNumbers: Map<GroupRecord, number>;
+  /** The six object numbers of each written font, its Type 0 font first. */
+  fontNumbers: Map<FontRecord, readonly [number, number, number, number, number, number]>;
 }
 
 export const graphicsStateDictionary = (options: GraphicsStateOptions): PdfDictionaryEntries => {
@@ -73,7 +78,13 @@ export const graphicsStateDictionary = (options: GraphicsStateOptions): PdfDicti
   return entries;
 };
 
-export const createResourceRecord = (): ResourceRecord => ({ graphicsStates: new Map(), separations: new Map(), images: new Map(), groups: new Map() });
+export const createResourceRecord = (): ResourceRecord => ({
+  graphicsStates: new Map(),
+  separations: new Map(),
+  images: new Map(),
+  groups: new Map(),
+  fonts: new Map(),
+});
 
 export const separationRecord = (records: DocumentRecords, separation: Separation): SeparationRecord => {
   const record = records.separations.get(separation);
@@ -99,13 +110,22 @@ export const groupRecord = (records: DocumentRecords, group: PdfGroup): GroupRec
   return record;
 };
 
-export type ResourcePrefix = 'GS' | 'CS' | 'Im' | 'Fm';
+export const fontRecord = (records: DocumentRecords, font: PdfFont): FontRecord => {
+  const record = records.fonts.get(font);
+  if (record === undefined) {
+    throw new ValidationError('font was not embedded in this document');
+  }
+  return record;
+};
 
-/** A separation, image or group being registered, for finding a name that already stands for it. */
+export type ResourcePrefix = 'GS' | 'CS' | 'Im' | 'Fm' | 'F';
+
+/** A separation, image, group or font being registered, for finding a name that already stands for it. */
 export type RegisteredResource =
   | { readonly kind: 'separation'; readonly record: SeparationRecord }
   | { readonly kind: 'image'; readonly record: ImageRecord }
-  | { readonly kind: 'group'; readonly record: GroupRecord };
+  | { readonly kind: 'group'; readonly record: GroupRecord }
+  | { readonly kind: 'font'; readonly record: FontRecord };
 
 export interface HookOptions {
   readonly blendingSpace: BlendingSpace;
@@ -172,11 +192,22 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       resources.groups.set(record, assigned);
       return assigned;
     },
+    registerFont: font => {
+      const record = fontRecord(records, font);
+      const existing = resources.fonts.get(record);
+      if (existing !== undefined) {
+        return existing;
+      }
+      const assigned = options.existing?.({ kind: 'font', record }) ?? name('F', resources.fonts.size + 1);
+      resources.fonts.set(record, assigned);
+      return assigned;
+    },
+    encodeText: (font, text) => fontRecord(records, font).encode(text),
   };
 };
 
 export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumbers): PdfDirectObject | undefined => {
-  if (record.graphicsStates.size === 0 && record.separations.size === 0 && record.images.size === 0 && record.groups.size === 0) {
+  if (record.graphicsStates.size === 0 && record.separations.size === 0 && record.images.size === 0 && record.groups.size === 0 && record.fonts.size === 0) {
     return undefined;
   }
   const resources = new PdfDictionaryEntries();
@@ -211,6 +242,18 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
       xObjects.set(pdfName(name).bytes, pdfReference(number, 0));
     }
     resources.set(pdfName('XObject').bytes, pdfDictionary(xObjects));
+  }
+  if (record.fonts.size > 0) {
+    // ISO 32000-1:2008, 7.8.3, Table 33: Font, "A dictionary that maps resource names to font dictionaries".
+    const fonts = new PdfDictionaryEntries();
+    for (const [font, name] of record.fonts) {
+      const objectNumbers = numbers.fontNumbers.get(font);
+      if (objectNumbers === undefined) {
+        throw new ValidationError('font reference is missing');
+      }
+      fonts.set(pdfName(name).bytes, pdfReference(objectNumbers[0], 0));
+    }
+    resources.set(pdfName('Font').bytes, pdfDictionary(fonts));
   }
   return pdfDictionary(resources);
 };

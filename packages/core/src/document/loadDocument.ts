@@ -3,6 +3,7 @@ import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
+import type { ContentContext } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
@@ -34,6 +35,7 @@ import { locateHeader } from '../xref/locate.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
+import { registerFontHost } from './fontRecord.ts';
 import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
@@ -186,8 +188,9 @@ class LoadedPdf implements LoadedDocument {
   private readonly objects: EditedObjects;
   private readonly pages: ReadonlyArray<PageEntry>;
   private readonly handles: ReturnType<typeof createDocumentHandles>;
-  private readonly placed: ResourceNumbers = { imageNumbers: new Map(), groupNumbers: new Map() };
+  private readonly placed: ResourceNumbers = { imageNumbers: new Map(), groupNumbers: new Map(), fontNumbers: new Map() };
   private readonly features = { transparency: false };
+  private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
   private readonly base: SaveBase | undefined;
   private readonly maxDecodedBytes: number;
   private readonly limits: OperationLimits;
@@ -203,6 +206,7 @@ class LoadedPdf implements LoadedDocument {
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.warnings;
     this.pages = parts.pages;
+    registerFontHost(this, this.handles.fontHost);
     registerInternals(this, {
       objects: this.objects,
       pages: this.pages,
@@ -292,6 +296,7 @@ class LoadedPdf implements LoadedDocument {
         placed: this.placed,
         fractionDigits: DEFAULT_FRACTION_DIGITS,
         features: this.features,
+        fontBuilds: this.fontBuilds,
       },
       entry,
       index,
@@ -369,12 +374,13 @@ class LoadedPdf implements LoadedDocument {
     return this.operation(() => this.objects.add(value));
   }
 
-  // ISO 32000-1:2008, 7.5.2: the catalog Version, "if present, shall be used instead of the version specified in the Header"; a transparency group or soft mask needs PDF 1.4 (11.1).
+  // ISO 32000-1:2008, 7.5.2: the catalog Version, "if present, shall be used instead of the version specified in the Header"; a transparency group or soft mask needs PDF 1.4 (11.1), and a TrueType program for a CIDFontType2 font needs PDF 1.3 (9.9, Table 126, FontFile2).
   private versionChange(changes: Map<number, ObjectChange>, warnings: Array<SaveWarning>): void {
     const needsTransparency =
       this.features.transparency || this.placed.groupNumbers.size > 0 || [...this.placed.imageNumbers.values()].some(numbers => numbers.mask !== undefined);
+    const needed = needsTransparency ? 14 : this.placed.fontNumbers.size > 0 ? 13 : 0;
     const root = this.read.trailer.get(ROOT);
-    if (!needsTransparency || root?.kind !== 'reference') {
+    if (needed === 0 || root?.kind !== 'reference') {
       return;
     }
     const catalog = this.get(root);
@@ -383,12 +389,18 @@ class LoadedPdf implements LoadedDocument {
     }
     const declared = catalog.entries.get(VERSION);
     const effective = Math.max(versionNumber(this.read.headerVersion), declared?.kind === 'name' ? versionNumber(new TextDecoder().decode(declared.bytes)) : 0);
-    if (effective >= 14) {
+    if (effective >= needed) {
       return;
     }
-    catalog.entries.set(VERSION, pdfName('1.4'));
+    catalog.entries.set(VERSION, pdfName(needed === 14 ? '1.4' : '1.3'));
     changes.set(root.objectNumber, { generation: root.generation, value: catalog });
-    warnings.push({ code: 'version-raised', detail: 'the catalog Version is set to 1.4 for the transparency the new content uses' });
+    warnings.push({
+      code: 'version-raised',
+      detail:
+        needed === 14
+          ? 'the catalog Version is set to 1.4 for the transparency the new content uses'
+          : 'the catalog Version is set to 1.3 for the embedded TrueType fonts the new content uses',
+    });
   }
 
   save(options: SaveOptions = {}): SavedPdf {

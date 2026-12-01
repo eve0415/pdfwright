@@ -1,6 +1,7 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentBuilder } from './contentBuilder.ts';
 import type { DocumentHandles } from './documentHandles.ts';
+import type { FontRecord } from './fontRecord.ts';
 import type { ResourceAddition, ResourceCategory, ResourceContext } from './pageResources.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecord } from './resourceRecord.ts';
@@ -33,6 +34,8 @@ export interface ContentContext extends ResourceContext {
   readonly fractionDigits: number;
   /** Set when appended content uses a PDF 1.4 transparency feature, so that saving can raise the version. */
   readonly features: { transparency: boolean };
+  /** The unit count and subset tag each written font's objects were last built with. */
+  readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly tag: string | undefined }>;
 }
 
 export interface AppendRequest {
@@ -44,7 +47,7 @@ export interface AppendRequest {
 const CONTENTS = pdfName('Contents').bytes;
 const GROUP = pdfName('Group').bytes;
 const CS = pdfName('CS').bytes;
-const CATEGORY: Readonly<Record<ResourcePrefix, ResourceCategory>> = { GS: 'ExtGState', CS: 'ColorSpace', Im: 'XObject', Fm: 'XObject' };
+const CATEGORY: Readonly<Record<ResourcePrefix, ResourceCategory>> = { GS: 'ExtGState', CS: 'ColorSpace', Im: 'XObject', Fm: 'XObject', F: 'Font' };
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
 // Raw content has no builder state. A resource graphics state or an inherited state can make a white paint invisible, so those paths need the builder instead.
@@ -104,9 +107,15 @@ const blendingSpace = (context: ContentContext, page: PageEntry): BlendingSpace 
   return name === 'DeviceRGB' || name === 'DeviceGray' ? name : 'DeviceCMYK';
 };
 
-// Writes the image and group objects a record uses, nested groups first, once per document.
+// Writes the image and group objects a record uses, nested groups first, once per document, and reserves the six objects of each font it uses, which writeFonts fills.
 const place = (context: ContentContext, record: ResourceRecord): void => {
   const { objects, placed } = context;
+  for (const font of record.fonts.keys()) {
+    if (!placed.fontNumbers.has(font)) {
+      const reserve = (): number => objects.add({ kind: 'null' }).objectNumber;
+      placed.fontNumbers.set(font, [reserve(), reserve(), reserve(), reserve(), reserve(), reserve()]);
+    }
+  }
   for (const image of record.images.keys()) {
     if (placed.imageNumbers.has(image)) {
       continue;
@@ -126,6 +135,29 @@ const place = (context: ContentContext, record: ResourceRecord): void => {
   }
 };
 
+// Builds again the objects of every written font whose units changed since its objects were last built, including units that groups drawn earlier recorded, so that reading the document before a save finds finished objects.
+// CIDs only grow, so content shown with an earlier build stays valid; each font's subset tag is chosen apart from the tags the other fonts hold.
+const writeFonts = (context: ContentContext): void => {
+  const { placed, fontBuilds } = context;
+  for (const [font, numbers] of placed.fontNumbers) {
+    const units = font.unitCount();
+    if (fontBuilds.get(font)?.units === units) {
+      continue;
+    }
+    const taken = new Set<string>();
+    for (const [other, build] of fontBuilds) {
+      if (other !== font && build.tag !== undefined) {
+        taken.add(build.tag);
+      }
+    }
+    const built = font.build(numbers, taken, context.fractionDigits);
+    for (const [index, value] of built.objects.entries()) {
+      context.objects.set(pdfReference(numbers[index] ?? 0, 0), value);
+    }
+    fontBuilds.set(font, { units, tag: built.tag });
+  }
+};
+
 const additions = (resources: PdfDirectObject | undefined): Array<ResourceAddition> => {
   const list: Array<ResourceAddition> = [];
   if (resources?.kind !== 'dictionary') {
@@ -136,7 +168,7 @@ const additions = (resources: PdfDirectObject | undefined): Array<ResourceAdditi
       continue;
     }
     const name = latin1(category);
-    if (name !== 'ExtGState' && name !== 'ColorSpace' && name !== 'XObject') {
+    if (name !== 'ExtGState' && name !== 'ColorSpace' && name !== 'XObject' && name !== 'Font') {
       throw new ValidationError(`unexpected resource category ${name}`);
     }
     for (const [key, value] of entries.entries.entries()) {
@@ -196,8 +228,10 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
     number = context.placed.imageNumbers.get(resource.record)?.parent;
   } else if (resource.kind === 'group') {
     number = context.placed.groupNumbers.get(resource.record);
+  } else if (resource.kind === 'font') {
+    number = context.placed.fontNumbers.get(resource.record)?.[0];
   }
-  const category: ResourceCategory = resource.kind === 'separation' ? 'ColorSpace' : 'XObject';
+  const category: ResourceCategory = resource.kind === 'separation' ? 'ColorSpace' : resource.kind === 'font' ? 'Font' : 'XObject';
   let value: PdfDirectObject | undefined = number === undefined ? undefined : pdfReference(number, 0);
   if (resource.kind === 'separation') {
     value = separationObject(resource.record);
@@ -251,6 +285,7 @@ const built = (context: ContentContext, page: PageEntry, render: (content: Conte
     }
   }
   place(context, record);
+  writeFonts(context);
   addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
   return data;
 };

@@ -1,4 +1,5 @@
 import type { ContentBuilder } from './contentBuilder.ts';
+import type { FontHost } from './fontRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, ImageRecord, PdfImage } from './image.ts';
 import type { PieceInfoInput } from './pieceInfo.ts';
@@ -8,6 +9,7 @@ import type { Separation, SeparationOptions } from './separation.ts';
 import { ValidationError } from '../error/validationError.ts';
 
 import { createContentBuilder } from './contentBuilder.ts';
+import { createFontHost } from './fontRecord.ts';
 import { groupAttributes } from './group.ts';
 import { createImageRecord } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
@@ -19,9 +21,11 @@ export interface HandleOptions {
   readonly asciiOnlyColorants: boolean;
 }
 
-/** The separations, images and groups a document creates, behind opaque handles that only this document accepts. */
+/** The separations, images, groups and fonts a document creates, behind opaque handles that only this document accepts. */
 export interface DocumentHandles {
   readonly records: DocumentRecords;
+  /** The fonts `embedFont` adds to the document. */
+  readonly fontHost: FontHost;
   /** Images and groups in creation order. */
   readonly images: ReadonlyArray<ImageRecord>;
   readonly groups: ReadonlyArray<GroupRecord>;
@@ -34,10 +38,12 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
   const documentSeparations = new Map<string, Separation>();
   const images: Array<ImageRecord> = [];
   const groups: Array<GroupRecord> = [];
-  const records: DocumentRecords = { separations: new WeakMap(), images: new WeakMap(), groups: new WeakMap() };
+  const fontHost = createFontHost();
+  const records: DocumentRecords = { separations: new WeakMap(), images: new WeakMap(), groups: new WeakMap(), fonts: fontHost.records };
   const { fractionDigits } = options;
   return {
     records,
+    fontHost,
     images,
     groups,
     group: (groupOptions, render): PdfGroup => {

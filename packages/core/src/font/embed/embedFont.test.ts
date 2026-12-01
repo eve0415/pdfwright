@@ -1,0 +1,497 @@
+import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
+import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import { loadDocument } from '../../document/loadDocument.ts';
+import { createDocument } from '../../document/pdfDocument.ts';
+import { rect } from '../../document/rect.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { ValidationError } from '../../error/validationError.ts';
+import { inflateZlib } from '../../flate/inflate.ts';
+import { listFonts } from '../../inspect/fonts/listFonts.ts';
+import { extractText } from '../../inspect/text/extractText.ts';
+import { pt } from '../../length/length.ts';
+import { pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { serializeObject } from '../../serialize/serializeObject.ts';
+import { buildPdf } from '../../testing/pdfBuilder.ts';
+import { showText } from '../../testing/showText.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+import { findTable } from '../trueType/sfnt.ts';
+
+import { embedFont } from './embedFont.ts';
+import { nextTag } from './fontNames.ts';
+
+// 2048 units to the em, so widths in glyph space are fractions. Glyph 3 is a composite of glyphs 1 and 2; U+0020 and U+00A0 share glyph 4; U+845B has a variant (glyph 6) with VS17; U+20BB7 is astral.
+const OPTIONS: SyntheticFontOptions = {
+  name: 'EmbedTest-Regular',
+  unitsPerEm: 2048,
+  glyphs: [
+    { advance: 1024, box: [100, 0, 900, 1400] },
+    { advance: 1229, box: [20, 0, 1200, 1434] },
+    { advance: 1024, box: [100, 0, 950, 1434] },
+    { advance: 1229, box: [20, 0, 1200, 1700], components: [{ glyph: 1 }, { glyph: 2, offset: [10, 20] }] },
+    { advance: 512 },
+    { advance: 2048, box: [50, -200, 2000, 1800] },
+    { advance: 2048, box: [60, -200, 1990, 1790] },
+    { advance: 1300, box: [90, 0, 1200, 1400] },
+    { advance: 2000, box: [40, -100, 1950, 1700] },
+    { advance: 777, box: [10, 0, 700, 500] },
+  ],
+  characters: [
+    [0x41, 1],
+    [0x42, 2],
+    [0xc4, 3],
+    [0x20, 4],
+    [0xa0, 4],
+    [0x84_5b, 5],
+    [0x48, 7],
+    [0x2_0b_b7, 8],
+  ],
+  variations: [{ selector: 0xe_01_00, defaults: [], glyphs: [[0x84_5b, 6]] }],
+  ascender: 1802,
+  descender: -446,
+  os2: { capHeight: 1434, weightClass: 700 },
+  extraTables: [
+    ['cvt ', [0, 1, 0, 2]],
+    ['fpgm', [0xb0, 0x00]],
+    ['prep', [0xb0, 0x01]],
+  ],
+};
+
+const fontOf = (options: Partial<SyntheticFontOptions> = {}): TrueTypeFont => parseTrueTypeFont(syntheticTrueType({ ...OPTIONS, ...options }));
+
+const FONT = fontOf();
+
+const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
+
+const written = (object: PdfObject): string =>
+  ascii(serializeObject(object.kind === 'stream' ? { ...object, data: new Uint8Array() } : object, { fractionDigits: 5 }));
+
+const streamData = (object: PdfObject): Uint8Array => {
+  if (object.kind !== 'stream') {
+    throw new Error('the object is not a stream');
+  }
+  return inflateZlib(object.data).data;
+};
+
+const entry = (object: PdfObject, key: string): PdfObject | undefined => (object.kind === 'dictionary' ? object.entries.get(pdfName(key).bytes) : undefined);
+
+const referenceIn = (object: PdfObject, key: string): PdfReference => {
+  const value = entry(object, key);
+  if (value?.kind !== 'reference') {
+    throw new Error(`${key} is not a reference`);
+  }
+  return value;
+};
+
+// The font the resources of the only page, object 3, give a name.
+const fontReference = (document: LoadedDocument, name = 'F1'): PdfReference => {
+  const pageObject = document.get(pdfReference(3, 0));
+  const resources = entry(pageObject, 'Resources');
+  const fonts = resources === undefined ? undefined : entry(resources, 'Font');
+  const font = fonts === undefined ? undefined : entry(fonts, name);
+  if (font?.kind !== 'reference') {
+    throw new Error(`the page names no font ${name}`);
+  }
+  return font;
+};
+
+const drawn = (text: string, font: TrueTypeFont = FONT): LoadedDocument => {
+  const document = createDocument();
+  const handle = embedFont(document, font);
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) }).draw(content => {
+    showText(content, handle, 12, [72, 200], text);
+  });
+  return loadDocument(document.save().toBytes());
+};
+
+const objectsOf = (document: LoadedDocument): Array<PdfObject> => {
+  const type0 = document.get(fontReference(document));
+  const descendants = entry(type0, 'DescendantFonts');
+  const cidFontReference = descendants?.kind === 'array' ? descendants.items[0] : undefined;
+  if (cidFontReference?.kind !== 'reference') {
+    throw new Error('the font has no descendant');
+  }
+  const cidFont = document.get(cidFontReference);
+  const descriptor = document.get(referenceIn(cidFont, 'FontDescriptor'));
+  return [
+    type0,
+    cidFont,
+    descriptor,
+    document.get(referenceIn(descriptor, 'FontFile2')),
+    document.get(referenceIn(type0, 'ToUnicode')),
+    document.get(referenceIn(cidFont, 'CIDToGIDMap')),
+  ];
+};
+
+const baseFont = (document: LoadedDocument): string => {
+  const name = entry(document.get(fontReference(document)), 'BaseFont');
+  return name?.kind === 'name' ? ascii(name.bytes) : '';
+};
+
+const u16s = (bytes: Uint8Array): Array<number> =>
+  Array.from({ length: bytes.length / 2 }, (_, index) => (bytes[2 * index] ?? 0) * 256 + (bytes[2 * index + 1] ?? 0));
+
+// The descriptor of a font showing A, as written, and its Flags and ItalicAngle.
+const descriptorOf = (options: Partial<SyntheticFontOptions>): string => written(objectsOf(drawn('A', fontOf(options)))[2] ?? { kind: 'null' });
+
+const flagsOf = (options: Partial<SyntheticFontOptions>): string =>
+  written(objectsOf(drawn('A', fontOf(options)))[2] ?? { kind: 'null' }).replace(/^.*\/Flags (\d+).*\/ItalicAngle (\S+?)\/.*$/su, '$1 $2');
+
+// A one-page file whose page already names a font F1.
+const sourcePdf = (header = '%PDF-1.7'): Uint8Array =>
+  buildPdf(
+    [
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</F1 4 0 R>>>>>>' },
+          { number: 4, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ],
+    { header },
+  ).bytes;
+
+// The save warnings and catalog Version after showing text with an embedded font in a file with this header.
+const savedVersion = (header: string) => {
+  const document = loadDocument(sourcePdf(header));
+  const handle = embedFont(document, FONT);
+  document.page(0).appendContent(content => {
+    showText(content, handle, 10, [10, 10], 'A');
+  });
+  const result = document.save();
+  const version = loadDocument(result.toBytes()).catalog().get(pdfName('Version').bytes);
+  return { warnings: result.warnings.map(warning => warning.code), version: version?.kind === 'name' ? ascii(version.bytes) : undefined };
+};
+
+describe('embedFont', () => {
+  it('writes the Type 0 font, CIDFont, descriptor, program, ToUnicode CMap and CIDToGIDMap as objects 5 to 10 after the page and its content', () => {
+    const document = drawn('ABA');
+    const tag = baseFont(document).slice(0, 6);
+    expect(baseFont(document)).toMatch(/^[A-Z]{6}\+EmbedTest-Regular$/u);
+    expect(fontReference(document)).toStrictEqual(pdfReference(5, 0));
+    const [type0, cidFont, descriptor, program, toUnicode, map] = objectsOf(document).map(object => object);
+    expect(type0 && written(type0)).toBe(
+      `<</Type/Font/Subtype/Type0/BaseFont/${tag}+EmbedTest-Regular/Encoding/Identity-H/DescendantFonts[6 0 R]/ToUnicode 9 0 R>>`,
+    );
+    // A is 1229 / 2048 em, 600.09766 in glyph space; B is 500. Each width occurs once, so DW takes the smaller.
+    expect(cidFont && written(cidFont)).toBe(
+      `<</Type/Font/Subtype/CIDFontType2/BaseFont/${tag}+EmbedTest-Regular/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 7 0 R/DW 500/W[1 [600.09766]]/CIDToGIDMap 10 0 R>>`,
+    );
+    // The bounding box spans every glyph: xMin 10, yMin −200, xMax 2000, yMax 1800. CapHeight is OS/2 sCapHeight (1434), and StemV is round(50 + (700 / 65)²).
+    expect(descriptor && written(descriptor)).toBe(
+      `<</Type/FontDescriptor/FontName/${tag}+EmbedTest-Regular/Flags 4/FontBBox[4.88281 -97.65625 976.5625 878.90625]/ItalicAngle 0/Ascent 879.88281/Descent -217.77344/CapHeight 700.19531/StemV 166/FontFile2 8 0 R>>`,
+    );
+    const programData = streamData(program ?? { kind: 'null' });
+    expect(program && written(program)).toBe(`<</Length1 ${String(programData.length)}/Filter/FlateDecode/Length 0>>\nstream\n\nendstream`);
+    expect(findTable(programData, 'cmap')).toBeUndefined();
+    expect(ascii(streamData(toUnicode ?? { kind: 'null' }))).toContain('1 beginbfrange\n<0001> <0002> <0041>\nendbfrange');
+    expect(u16s(streamData(map ?? { kind: 'null' }))).toStrictEqual([0, 1, 2]);
+  });
+
+  it('gives each distinct character its own CID, also where characters share a glyph or a variation selector picks one', () => {
+    const document = drawn('\u{845B}\u{E0100} \u{A0}\u{845B}A \u{20BB7}');
+    const [, , , , toUnicode, map] = objectsOf(document);
+    // CIDs in first-use order: 葛+VS17, space, no-break space, 葛, A, U+20BB7.
+    expect(u16s(streamData(map ?? { kind: 'null' }))).toStrictEqual([0, 6, 4, 4, 5, 1, 8]);
+    const cmap = ascii(streamData(toUnicode ?? { kind: 'null' }));
+    expect(cmap.slice(cmap.indexOf('endcodespacerange') + 18, cmap.indexOf('endcmap'))).toBe(
+      ['6 beginbfchar', '<0001> <845BDB40DD00>', '<0002> <0020>', '<0003> <00A0>', '<0004> <845B>', '<0005> <0041>', '<0006> <D842DFB7>', 'endbfchar', ''].join(
+        '\n',
+      ),
+    );
+    expect(extractText(document, 0).glyphs.map(glyph => [glyph.cid, glyph.gid, glyph.text])).toStrictEqual([
+      [1, 6, '\u{845B}\u{E0100}'],
+      [2, 4, ' '],
+      [3, 4, '\u{A0}'],
+      [4, 5, '\u{845B}'],
+      [5, 1, 'A'],
+      [2, 4, ' '],
+      [6, 8, '\u{20BB7}'],
+    ]);
+  });
+
+  it('subsets the program to the glyphs shown and the components they place, keeping glyph IDs and the hinting tables', () => {
+    const [, , , program] = objectsOf(drawn('\u{C4}'));
+    const data = streamData(program ?? { kind: 'null' });
+    const loca = findTable(data, 'loca') ?? new Uint8Array();
+    // Short offsets, halved: glyphs 0 to 3 hold data, glyphs 4 to 9 are empty.
+    const offsets = u16s(loca).map(offset => 2 * offset);
+    const lengths = offsets.slice(1).map((offset, index) => offset - (offsets[index] ?? 0));
+    expect(lengths.map(length => length > 0)).toStrictEqual([true, true, true, true, false, false, false, false, false, false]);
+    expect(['cvt ', 'fpgm', 'prep', 'post', 'name'].map(tag => findTable(data, tag)?.length)).toStrictEqual([4, 2, 2, undefined, undefined]);
+  });
+
+  it('sets the FixedPitch and Italic flags and the italic angle from post, and Symbolic always', () => {
+    expect(flagsOf({})).toBe('4 0');
+    expect(flagsOf({ post: { fixedPitch: true } })).toBe('5 0');
+    expect(flagsOf({ post: { italicAngle: -12.5 } })).toBe('68 -12.5');
+    expect(flagsOf({ omit: ['post'] })).toBe('4 0');
+  });
+
+  it('takes CapHeight from OS/2, else the top of the glyph of H, else the ascent, and StemV 80 without OS/2', () => {
+    // Version 1 has no sCapHeight: H is glyph 7, whose yMax is 1400.
+    expect(descriptorOf({ os2: { version: 1, weightClass: 400 } })).toContain('/CapHeight 683.59375/StemV 88/');
+    expect(descriptorOf({ os2: { version: 1 }, characters: OPTIONS.characters.filter(([codePoint]) => codePoint !== 0x48) })).toContain(
+      '/Ascent 879.88281/Descent -217.77344/CapHeight 879.88281/',
+    );
+    expect(descriptorOf({ omit: ['OS/2'] })).toContain('/CapHeight 683.59375/StemV 80/');
+  });
+
+  it('cuts the BaseFont to printable ASCII, and falls back to the family name', () => {
+    expect(baseFont(drawn('A', fontOf({ name: 'Pdfwright Test(1)', familyName: 'Family' })))).toMatch(/^[A-Z]{6}\+PdfwrightTest1$/u);
+    expect(baseFont(drawn('A', fontOf({ name: '()[]', familyName: 'Fallback Family' })))).toMatch(/^[A-Z]{6}\+FallbackFamily$/u);
+  });
+
+  describe('embedding rights', () => {
+    // OS/2 fsType: 0x2 Restricted License, 0x4 Preview & Print, 0x8 Editable, 0x100 No subsetting, 0x200 Bitmap embedding only (version 2 and later).
+    it.each([0x0, 0x4, 0x8, 0x2 | 0x8])('embeds a font with fsType %i by default', fsType => {
+      expect(embedFont(createDocument(), fontOf({ os2: { fsType } }))).toStrictEqual({ kind: 'PdfFont' });
+    });
+
+    it.each([0x2, 0x2_00, 0x4 | 0x2_00])('refuses a font with fsType %i by default and embeds it when the rights are granted', fsType => {
+      const font = fontOf({ os2: { fsType } });
+      expect(() => embedFont(createDocument(), font)).toThrow(ValidationError);
+      expect(() => embedFont(createDocument(), font)).toThrow(expect.objectContaining({ reason: 'font-embedding-restricted' }));
+      expect(embedFont(createDocument(), font, { embeddingRights: 'granted' })).toStrictEqual({ kind: 'PdfFont' });
+    });
+
+    it('reads bit 9 only from a version 2 or later OS/2 table, and embeds a font without OS/2', () => {
+      expect(embedFont(createDocument(), fontOf({ os2: { version: 1, fsType: 0x2_00 } }))).toStrictEqual({ kind: 'PdfFont' });
+      expect(embedFont(createDocument(), fontOf({ omit: ['OS/2'] }))).toStrictEqual({ kind: 'PdfFont' });
+    });
+
+    it('embeds a font whose fsType forbids subsetting whole, without cmap and without a subset tag', () => {
+      const document = drawn('A', fontOf({ os2: { fsType: 0x1_00 } }));
+      expect(baseFont(document)).toBe('EmbedTest-Regular');
+      const data = streamData(objectsOf(document)[3] ?? { kind: 'null' });
+      expect(['cmap', 'post', 'name', 'vmtx'].map(tag => findTable(data, tag) !== undefined)).toStrictEqual([false, true, true, true]);
+      expect(listFonts(document).fonts[0]?.subset).toStrictEqual({ state: 'not-subset' });
+    });
+
+    it('refuses embeddingRights other than the two values', () => {
+      // @ts-expect-error A caller without type checking can pass any value.
+      expect(() => embedFont(createDocument(), FONT, { embeddingRights: 'yes' })).toThrow(InvalidArgumentError);
+    });
+  });
+
+  describe('handles', () => {
+    it('returns the same handle for the same font in one document, and another in another document', () => {
+      const document = createDocument();
+      expect(embedFont(document, FONT)).toBe(embedFont(document, FONT));
+      expect(embedFont(document, FONT)).not.toBe(embedFont(createDocument(), FONT));
+      expect(embedFont(document, FONT)).not.toBe(embedFont(document, fontOf()));
+    });
+
+    it('refuses a document or a font this library did not make', () => {
+      expect(() => embedFont({ ...createDocument() }, FONT)).toThrow(InvalidArgumentError);
+      expect(() => embedFont(createDocument(), { ...FONT })).toThrow(InvalidArgumentError);
+    });
+
+    it('refuses to show text with a font embedded in another document', () => {
+      const other = embedFont(createDocument(), FONT);
+      const page = createDocument().addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) });
+      expect(() => {
+        page.draw(content => {
+          showText(content, other, 12, [0, 0], 'A');
+        });
+      }).toThrow(ValidationError);
+    });
+  });
+
+  describe('characters', () => {
+    it('refuses a character the font does not map before recording any of the string', () => {
+      const document = createDocument();
+      const handle = embedFont(document, FONT);
+      const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) });
+      expect(() => {
+        page.draw(content => {
+          showText(content, handle, 12, [0, 0], 'BZ');
+        });
+      }).toThrow(ValidationError);
+      expect(() => {
+        page.draw(content => {
+          showText(content, handle, 12, [0, 0], '\u{D800}');
+        });
+      }).toThrow(ValidationError);
+      page.draw(content => {
+        showText(content, handle, 12, [0, 0], 'A');
+      });
+      const [, , , , , map] = objectsOf(loadDocument(document.save().toBytes()));
+      expect(u16s(streamData(map ?? { kind: 'null' }))).toStrictEqual([0, 1]);
+    });
+
+    it('holds 65,535 distinct characters and refuses a string that would add the 65,536th, recording nothing of it', () => {
+      // 255 base characters, each alone and with each of 256 variation selectors, are 65,535 distinct characters.
+      const bases = Array.from({ length: 256 }, (_, index) => 0x4e_00 + index);
+      const selectors = [...Array.from({ length: 16 }, (_, index) => 0xfe_00 + index), ...Array.from({ length: 240 }, (_, index) => 0xe_01_00 + index)];
+      const font = parseTrueTypeFont(
+        syntheticTrueType({
+          name: 'Many',
+          glyphs: [{ advance: 500 }, { advance: 1000, box: [0, 0, 900, 900] }],
+          characters: bases.map(base => [base, 1] as const),
+        }),
+      );
+      const unitsOf = (base: number): string => String.fromCodePoint(base) + selectors.map(selector => String.fromCodePoint(base, selector)).join('');
+      const document = createDocument();
+      const handle = embedFont(document, font);
+      const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) });
+      page.draw(content => {
+        showText(
+          content,
+          handle,
+          1,
+          [0, 0],
+          bases
+            .slice(0, 255)
+            .map(base => unitsOf(base))
+            .join(''),
+        );
+      });
+      const last = String.fromCodePoint(bases[255] ?? 0);
+      expect(() => {
+        page.draw(content => {
+          showText(content, handle, 1, [0, 0], `\u{4E00}${last}`);
+        });
+      }).toThrow(ResourceLimitError);
+      expect(() => {
+        page.draw(content => {
+          showText(content, handle, 1, [0, 0], last);
+        });
+      }).toThrow(expect.objectContaining({ reason: 'font-character-codes' }));
+      const [, , , , , map] = objectsOf(loadDocument(document.save().toBytes()));
+      expect(streamData(map ?? { kind: 'null' })).toHaveLength(2 * 65_536);
+    });
+  });
+
+  describe('created documents', () => {
+    it('numbers fonts after groups in the order they were embedded, leaving out fonts no content draws', () => {
+      const document = createDocument();
+      const first = embedFont(document, FONT);
+      embedFont(document, fontOf({ name: 'Unused' }));
+      const third = embedFont(document, fontOf({ name: 'Third' }));
+      const group = document.group({ bbox: rect(pt(0), pt(0), pt(100), pt(100)) }, content => {
+        showText(content, third, 10, [0, 0], 'B');
+      });
+      document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
+        showText(content, third, 10, [0, 0], 'A');
+        content.group(group, [1, 0, 0, 1, 0, 0]);
+        showText(content, first, 10, [0, 0], 'A');
+      });
+      const loaded = loadDocument(document.save().toBytes());
+      // Catalog, pages, page, content, group (5); the first font embedded is written first.
+      expect([fontReference(loaded, 'F2'), fontReference(loaded, 'F1')]).toStrictEqual([pdfReference(6, 0), pdfReference(12, 0)]);
+      expect(listFonts(loaded).fonts.map(font => ascii(font.name ?? new Uint8Array()).slice(7))).toStrictEqual(['EmbedTest-Regular', 'Third']);
+      const [, , , , , map] = objectsOf(loaded);
+      expect(u16s(streamData(map ?? { kind: 'null' }))).toStrictEqual([0, 2, 1]);
+    });
+
+    it('gives a font whose tag another font holds the next tag', () => {
+      const document = createDocument();
+      const fonts = [embedFont(document, FONT), embedFont(document, fontOf())];
+      document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
+        for (const font of fonts) {
+          showText(content, font, 10, [0, 0], 'A');
+        }
+      });
+      const loaded = loadDocument(document.save().toBytes());
+      const tags = listFonts(loaded).fonts.map(font => (font.subset.state === 'subset' ? font.subset.tag : ''));
+      expect(tags).toStrictEqual([tags[0], nextTag(tags[0] ?? '')]);
+      expect(listFonts(loaded).fonts.flatMap(font => font.problems)).toStrictEqual([]);
+    });
+
+    it('writes the same bytes on every save', () => {
+      const document = createDocument();
+      const handle = embedFont(document, FONT);
+      document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
+        showText(content, handle, 10, [0, 0], 'AB\u{845B}');
+      });
+      expect(document.save().toBytes()).toStrictEqual(document.save().toBytes());
+    });
+  });
+
+  describe('loaded documents', () => {
+    it('writes finished objects on the append that first shows the font, under a name the page does not use', () => {
+      const document = loadDocument(sourcePdf());
+      const handle = embedFont(document, FONT);
+      document.page(0).appendContent(content => {
+        showText(content, handle, 10, [10, 10], 'AB');
+      });
+      const reference = fontReference(document, 'F2');
+      expect(written(document.get(reference))).toMatch(/^<<\/Type\/Font\/Subtype\/Type0\/BaseFont\/[A-Z]{6}\+EmbedTest-Regular\/Encoding\/Identity-H/u);
+      expect(extractText(document, 0).glyphs.map(glyph => glyph.text)).toStrictEqual(['A', 'B']);
+    });
+
+    it('builds the objects again when a later append or a group shows new characters, keeping earlier codes valid', () => {
+      const document = loadDocument(sourcePdf());
+      const handle = embedFont(document, FONT);
+      document.page(0).appendContent(content => {
+        showText(content, handle, 10, [10, 10], 'B');
+      });
+      const group = document.group({ bbox: rect(pt(0), pt(0), pt(100), pt(100)) }, content => {
+        showText(content, handle, 10, [10, 50], '\u{845B}');
+      });
+      document.page(0).appendContent(content => {
+        showText(content, handle, 10, [10, 30], 'AB');
+        content.group(group, [1, 0, 0, 1, 0, 0]);
+      });
+      const expected = ['B', 'A', 'B', '\u{845B}'];
+      expect(extractText(document, 0).glyphs.map(glyph => glyph.text)).toStrictEqual(expected);
+      expect(
+        listFonts(document)
+          .fonts.filter(font => font.subtype === 'Type0')
+          .map(font => font.problems),
+      ).toStrictEqual([[]]);
+      for (const mode of ['incremental', 'full'] as const) {
+        const saved = loadDocument(document.save({ mode }).toBytes());
+        expect([mode, extractText(saved, 0).glyphs.map(glyph => glyph.text)]).toStrictEqual([mode, expected]);
+      }
+    });
+
+    it('reuses the name an earlier append gave the font on the same page', () => {
+      const document = loadDocument(sourcePdf());
+      const handle = embedFont(document, FONT);
+      for (const text of ['A', 'B']) {
+        document.page(0).appendContent(content => {
+          showText(content, handle, 10, [10, 10], text);
+        });
+      }
+      const resources = entry(document.get(pdfReference(3, 0)), 'Resources');
+      const fonts = resources === undefined ? undefined : entry(resources, 'Font');
+      expect(fonts && written(fonts)).toMatch(/^<<\/F1 4 0 R\/F2 \d+ 0 R>>$/u);
+    });
+
+    it('raises a version below 1.3 to 1.3 and leaves 1.3 as it is', () => {
+      expect(savedVersion('%PDF-1.2')).toStrictEqual({ warnings: ['version-raised'], version: '1.3' });
+      expect(savedVersion('%PDF-1.3')).toStrictEqual({ warnings: [], version: undefined });
+    });
+  });
+
+  describe('properties', () => {
+    it('shows any string of mapped characters so that extractText returns its text, glyph IDs and widths', () => {
+      const characters = ['A', 'B', '\u{C4}', ' ', '\u{A0}', '\u{845B}', '\u{845B}\u{E0100}', 'H', '\u{20BB7}'];
+      fc.assert(
+        fc.property(fc.array(fc.constantFrom(...characters), { minLength: 1, maxLength: 40 }), units => {
+          const text = units.join('');
+          const glyphs = extractText(drawn(text), 0).glyphs;
+          expect(glyphs.map(glyph => glyph.text).join('')).toBe(text);
+          const expectedGlyphs = units.map(unit => (unit === '\u{845B}\u{E0100}' ? 6 : FONT.glyphId(unit.codePointAt(0) ?? 0)));
+          expect(glyphs.map(glyph => glyph.gid)).toStrictEqual(expectedGlyphs);
+          for (const [index, glyph] of glyphs.entries()) {
+            expect(glyph.width).toBeCloseTo(FONT.advanceWidth(expectedGlyphs[index] ?? 0) / FONT.unitsPerEm, 5);
+          }
+        }),
+      );
+    });
+  });
+});

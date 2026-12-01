@@ -1,7 +1,22 @@
-import { PdfwrightError, ParseError, cmyk, createDocument, listColorants, loadDocument, pdfDate, pt, rect } from '@pdfwright/core';
+import {
+  PdfwrightError,
+  ParseError,
+  ValidationError,
+  cmyk,
+  createDocument,
+  embedFont,
+  listColorants,
+  loadDocument,
+  parseTrueTypeFont,
+  pdfDate,
+  pt,
+  rect,
+} from '@pdfwright/core';
 import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
+
+import { syntheticTrueType } from '../packages/core/src/testing/syntheticTrueType.ts';
 
 // Each package is imported by its name, so its exports map is resolved as a dependent workspace package resolves it.
 const entries = { '@pdfwright/core': await import('@pdfwright/core'), '@pdfwright/illustrator': await import('@pdfwright/illustrator') };
@@ -51,6 +66,7 @@ describe('public API', () => {
         'decodePng',
         'deflateRaw',
         'deflateZlib',
+        'embedFont',
         'equals',
         'extractText',
         'formatInteger',
@@ -106,6 +122,9 @@ describe('public API', () => {
   });
 });
 
+const syntheticFont = (fsType: number) =>
+  parseTrueTypeFont(syntheticTrueType({ name: 'PublicApi', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]], os2: { fsType } }));
+
 describe('@pdfwright/core', () => {
   it('loads back the boxes and spot colorants of a page it saved', () => {
     const document = createDocument();
@@ -136,6 +155,15 @@ describe('@pdfwright/core', () => {
       { name: 'Cut', kind: 'spot', painted: ['stroke'] },
       { name: 'White', kind: 'spot', painted: ['fill'] },
     ]);
+  });
+
+  it('embeds a font once per document and refuses one whose fsType restricts embedding', () => {
+    const document = createDocument();
+    const installable = syntheticFont(0);
+    expect(embedFont(document, installable)).toBe(embedFont(document, installable));
+    expect(embedFont(document, installable)).not.toBe(embedFont(createDocument(), installable));
+    expect(() => embedFont(document, syntheticFont(2))).toThrow(ValidationError);
+    expect(embedFont(document, syntheticFont(2), { embeddingRights: 'granted' })).toStrictEqual({ kind: 'PdfFont' });
   });
 
   it('refuses bytes that are not a PDF with the exported error classes', () => {
