@@ -578,3 +578,37 @@ it('sets placed states first in each alternate configuration', () => {
     ],
   });
 });
+
+it.each([
+  ['1.4', '', '1.5', ['version-raised']],
+  ['1.5', '', undefined, []],
+  ['1.4', '/Locked[21 0 R]', '1.6', ['version-raised']],
+  ['1.7', '', undefined, []],
+] as const)('selects the version a placement needs in a PDF %s target (%s)', (version, locked, expected, warnings) => {
+  const source = pdf([basicPage], layers, config(`/OFF[21 0 R]${locked}`));
+  const target = loadDocument(
+    buildPdf(
+      [
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Count 1/Kids[3 0 R]>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>' },
+          ],
+        },
+      ],
+      { header: `%PDF-${version}` },
+    ).bytes,
+  );
+  append(target, placePage(target, source, 0));
+  const saved = target.save();
+  const reread = loadDocument(saved.chunks);
+  expect([reread.structure.headerVersion, reread.catalog().get(key('Version')), saved.warnings.map(warning => warning.code), visible(reread)]).toStrictEqual([
+    version,
+    expected === undefined ? undefined : pdfName(expected),
+    warnings,
+    'A',
+  ]);
+});

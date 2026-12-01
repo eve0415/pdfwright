@@ -60,9 +60,11 @@ export interface FormObjects {
   readonly catalogEdits: Set<FormCatalogEdit>;
 }
 
+export type OptionalContentVersion = 0 | 15 | 16;
+
 /** The page form and the objects it reaches, written on the first draw that needs them. */
 export interface FormRecord {
-  readonly optionalContent: boolean;
+  readonly optionalContentVersion: OptionalContentVersion;
   readonly build: (objects: FormObjects) => number;
 }
 

@@ -134,6 +134,7 @@ const blends = (page: PageCopy, value: PdfDirectObject | undefined): boolean => 
 interface Features {
   readonly transparency: boolean;
   readonly membership: boolean;
+  readonly expression: boolean;
   readonly layers: ReadonlySet<number | undefined>;
   readonly overprint: boolean;
   readonly colorants: ReadonlyArray<Uint8Array>;
@@ -150,11 +151,13 @@ const featuresOf = (page: PageCopy): Features => {
   let transparency = false;
   let overprint = false;
   let membership = false;
+  let expression = false;
   const layers = new Set<number | undefined>();
   const scan = (entries: PdfDictionaryEntries, isStream: boolean, id?: number): void => {
     const entry = (name: Uint8Array): PdfDirectObject | undefined => deref(page, entries.get(name));
     const type = nameOf(entry(TYPE));
     membership ||= type === 'OCMD';
+    expression ||= type === 'OCMD' && entries.has(key('VE'));
     if (type === 'OCG') {
       layers.add(id);
     }
@@ -229,7 +232,7 @@ const featuresOf = (page: PageCopy): Features => {
     }
   }
   const sorted = [...colorants].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  return { transparency, membership, layers, overprint, colorants: sorted.map(([, bytes]) => bytes.slice()) };
+  return { transparency, membership, expression, layers, overprint, colorants: sorted.map(([, bytes]) => bytes.slice()) };
 };
 
 interface FormGroup {
@@ -482,8 +485,15 @@ const materialize = (
 };
 
 // The record retains the copied objects and stream chunks; its builder needs no source document.
-const formRecord = (at: PageCopy['at'], entries: PdfDictionaryEntries, chunks: ReadonlyArray<Uint8Array>, layers: PlacedOptionalContent): FormRecord => ({
-  optionalContent: layers.used,
+const formRecord = (
+  at: PageCopy['at'],
+  entries: PdfDictionaryEntries,
+  chunks: ReadonlyArray<Uint8Array>,
+  layers: PlacedOptionalContent,
+  expression: boolean,
+): FormRecord => ({
+  // ISO 32000-1:2008, Tables 98, 99 and 101 distinguish optional content from visibility expressions and locks.
+  optionalContentVersion: expression || layers.groups.some(group => group.locked) ? 16 : layers.used ? 15 : 0,
   build: objects => materialize(at, entries, chunks, layers, objects),
 });
 
@@ -556,7 +566,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       },
     };
     const handle: PdfForm = Object.freeze({ kind: 'PdfForm', width, height, placement: report });
-    return { handle, record: formRecord(page.at, entries, contents.chunks, layers), layers };
+    return { handle, record: formRecord(page.at, entries, contents.chunks, layers, features.expression), layers };
   });
   const known = placementHostOf(target)?.optionalGroups;
   for (const group of layers.addedGroups) {

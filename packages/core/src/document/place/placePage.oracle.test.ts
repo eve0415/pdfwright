@@ -7,7 +7,19 @@ import path from 'node:path';
 import { expect, it } from 'vitest';
 
 import { runChecked, runQpdf } from '../../../../../scripts/readerOracle.ts';
-import { UnsupportedFeatureError, createDocument, embedFont, extractText, loadDocument, parseTrueTypeFont, placePage, pt, rect, rgb } from '../../index.ts';
+import {
+  UnsupportedFeatureError,
+  createDocument,
+  embedFont,
+  extractText,
+  loadDocument,
+  parseTrueTypeFont,
+  pdfName,
+  placePage,
+  pt,
+  rect,
+  rgb,
+} from '../../index.ts';
 import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
@@ -466,4 +478,24 @@ it.each([
   const place = (): Uint8Array => addLayerPages(loadDocument(target), [source]);
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
+it.each([
+  ['group states', '', '1.5'],
+  ['visibility expression', '/VE[/Not 21 0 R]', '1.6'],
+] as const)('renders placed %s at the required file version', async (_, expression, version) => {
+  const input =
+    expression === ''
+      ? twoLayerSource('/OFF[21 0 R]')
+      : layeredPage(`${marks(8, 'M')} ${marks(32, 'B')}`, '/Properties<</M 22 0 R/B 21 0 R>>', layerCatalog('21 0 R', '/OFF[21 0 R]'), [
+          layer(21, 'B'),
+          { number: 22, body: `<</Type/OCMD/OCGs[21 0 R]/P/AllOff${expression}>>` },
+        ]);
+  const blank = layeredPage('', '', '', []);
+  blank.set(new TextEncoder().encode('%PDF-1.4'));
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-version-'));
+  const original = await renderLayerPage(dir.path, 'source', input);
+  const placed = addLayerPages(loadDocument(blank), [input]);
+  expect(await renderLayerPage(dir.path, 'placed', placed)).toStrictEqual(original);
+  expect(loadDocument(placed).catalog().get(pdfName('Version').bytes)).toStrictEqual(pdfName(version));
 });
