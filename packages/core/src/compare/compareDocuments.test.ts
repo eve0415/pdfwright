@@ -88,6 +88,20 @@ const comparisonPage = (entry: string, objects: ReadonlyArray<TestObject>): Load
   );
 
 describe('document comparison: objects that cannot be parsed', () => {
+  it('reports matching page contents with over-deep DecodeParms as undecodable on both sides', () => {
+    const content = { number: 8, body: streamBody('/DecodeParms 10 0 R', '0 0 1 rg') };
+    const page = (depth: number) => comparisonPage('/Contents 8 0 R', [content, ...streamResolutionChain(10, depth)]);
+    expect(compareDocuments(page(32), page(32))).toStrictEqual({ equal: true, differences: [] });
+    const reason: unknown = expect.stringContaining('nests more than 32 object parses and object-stream decodes');
+    expect(compareDocuments(page(33), page(33))).toStrictEqual({
+      equal: false,
+      differences: [
+        { kind: 'undecodable', where: ['page', 0, 'Contents'], document: 'a', reason },
+        { kind: 'undecodable', where: ['page', 0, 'Contents'], document: 'b', reason },
+      ],
+    });
+  });
+
   it.each([
     ['/PieceInfo 10 0 R', [['page', 0, 'PieceInfo']]],
     ['/Contents[10 0 R]', [['page', 0, 'Contents']]],
