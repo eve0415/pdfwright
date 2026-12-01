@@ -1,7 +1,20 @@
 import type { Artboard, Bleed, Fill, IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
-import type { LoadedDocument, PdfDictionaryEntries, PdfObject } from '@pdfwright/core';
+import type { LoadedDocument, PdfObject } from '@pdfwright/core';
 
-import { ValidationError, createDocument, inflateZlib, loadDocument, pdfDate } from '@pdfwright/core';
+import {
+  PdfDictionaryEntries,
+  ValidationError,
+  createDocument,
+  inflateZlib,
+  loadDocument,
+  pdfArray,
+  pdfDate,
+  pdfDictionary,
+  pdfInteger,
+  pdfName,
+  pdfNameFromBytes,
+  pdfReal,
+} from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { drawPage } from './drawPage.ts';
@@ -271,6 +284,32 @@ describe('visible Illustrator page', () => {
       return colorant?.kind === 'name' ? [...colorant.bytes] : [];
     });
     expect(spaces).toStrictEqual([[0x57, 0x65, 0x69, 0xdf]]);
+  });
+
+  it('writes the Separation for an RGB spot with its colorant name bytes and tint transform', () => {
+    const spot: SpotColor = {
+      name: 'Plum� #7',
+      nameBytes: Uint8Array.of(0x50, 0x6c, 0x75, 0x6d, 0xe9, 0x20, 0x23, 0x37),
+      alternate: { space: 'rgb', components: [0.52, 0.31, 0.67], nativeCmyk: [0.17, 0.46, 0.09, 0.26] },
+    };
+    const loaded = render(model([{ name: 'Art', items: [{ kind: 'path', geometry: path.geometry, fill: { paint: { kind: 'spot', spot } } }] }]));
+    const spaces = dictionaryOf(loaded, loaded.page(0).resources().get(key('ColorSpace')));
+    expect([...(spaces?.entries() ?? [])].map(([, value]) => resolved(loaded, value))).toStrictEqual([
+      pdfArray([
+        pdfName('Separation'),
+        pdfNameFromBytes(Uint8Array.of(0x50, 0x6c, 0x75, 0x6d, 0xe9, 0x20, 0x23, 0x37)),
+        pdfName('DeviceRGB'),
+        pdfDictionary(
+          new PdfDictionaryEntries([
+            [key('FunctionType'), pdfInteger(2)],
+            [key('Domain'), pdfArray([pdfInteger(0), pdfInteger(1)])],
+            [key('C0'), pdfArray([pdfInteger(1), pdfInteger(1), pdfInteger(1)])],
+            [key('C1'), pdfArray([pdfReal(0.52), pdfReal(0.31), pdfReal(0.67)])],
+            [key('N'), pdfInteger(1)],
+          ]),
+        ),
+      ]),
+    ]);
   });
 
   it('sets fill and stroke overprint on their own channels', () => {

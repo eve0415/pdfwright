@@ -14,7 +14,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 
-import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, md5, mm, pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, createDocument, listColorants, loadDocument, md5, mm, pdfDate, pt, rect, rgb } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -294,6 +294,8 @@ const spotArtwork = (spot: SpotColor): ReadonlyArray<Item> => {
 };
 const pageNames = (pdf: Uint8Array): ReadonlyArray<Uint8Array> =>
   listColorants(loadDocument(pdf)).flatMap(page => page.colorants.map(colorant => colorant.name));
+const spotAlternates = (pdf: Uint8Array) =>
+  listColorants(loadDocument(pdf)).flatMap(page => page.colorants.map(({ name, alternates }) => ({ name, alternates })));
 
 it('round trips RGB spot fills and strokes with their native CMYK components and swatches', () => {
   const fillSpot: SpotColor = {
@@ -323,11 +325,16 @@ it('round trips RGB spot fills and strokes with their native CMYK components and
     },
   ]);
   const pdf = writeIllustratorPdf(model);
-  const colorants = listColorants(loadDocument(pdf)).flatMap(page => page.colorants);
-  expect(colorants.map(colorant => [new TextDecoder().decode(colorant.name), colorant.alternates.map(alternate => alternate.family)])).toStrictEqual([
-    ['Apricot Glaze', ['DeviceRGB']],
-    ['Iris Ink', ['DeviceRGB']],
-  ]);
+  const expected = createDocument();
+  const expectedFill = expected.separation({ name: fillSpot.name, alternate: rgb(0.582, 0.746, 0.953) });
+  const expectedStroke = expected.separation({ name: strokeSpot.name, alternate: rgb(0.639, 0.78123, 0.867) });
+  expected.addPage({ mediaBox: rect(pt(0), pt(0), pt(40), pt(40)) }).draw(content => {
+    content.fillColor(expectedFill, 0.625);
+    content.strokeColor(expectedStroke, 0.1875);
+    content.path(p => p.rect(3, 7, 34, 22));
+    content.fillAndStroke('nonzero');
+  });
+  expect(spotAlternates(pdf)).toStrictEqual(spotAlternates(expected.save().toBytes()));
   const result = readIllustratorPdf(pdf);
   expect(result.document).toStrictEqual(normalizeModel(model));
   expect(result.skipped).toStrictEqual([]);
