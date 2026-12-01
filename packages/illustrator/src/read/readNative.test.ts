@@ -2038,6 +2038,41 @@ describe('skipped content', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '%_0 Ae'))));
   });
 
+  // Commented-out art is plugin art only once its plugin line is read, so strict reading refuses the rest as unknown grammar too.
+  it.each([
+    { name: 'no plugin line', after: [...savedPath(third, ['f'])], at: '3 10 m' },
+    { name: 'a group rather than plugin art', after: ['0 Ae', 'u', ...savedPath(third, ['f']), 'U', '9 () XW'], at: 'u\r3 10 m' },
+  ])('refuses commented-out art and a group followed by $name without a reason when content is refused', ({ after, at }) => {
+    const bytes = savedNative([[...blackFill, '%_0 Ae', '%_u', '%_U', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', ...after]], date);
+    const error = refusal(bytes);
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
+  });
+
+  // The 0 Xw among the state lines before the drawn art does not make plugin art that starts after 1 Xw visible.
+  it('leaves out plugin art with its source art that starts after 1 Xw as hidden', () => {
+    const { bytes, items, skipped } = readBody([
+      ...blackFill,
+      '1 Xw',
+      ...savedPluginArtWithSource(savedPath(fourth, ['f']), savedPath(second, ['f'])),
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: startOf(bytes, '%_0 Ae') }]);
+    expect(refusal(bytes)).toMatchObject({ reason: 'native-hidden-object' });
+  });
+
+  it('refuses a state line after the plugin line of plugin art that draws a clipping path, before Q', () => {
+    // The state line stands where the plugin line's 9 () XW would.
+    const plugin = savedPluginArtWithSource(savedPath(fourth, ['n']), savedPath(second, ['h', 'W', 'n'])).slice(0, -1);
+    const bytes = savedNative([[...blackFill, '0 Ae', 'q', ...savedPath(third, ['f']), ...plugin, '0 1 0 0 k', 'Q', '9 () XW']], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '0 1 0 0 k\r'))));
+  });
+
   it('refuses plugin art with its source art whose drawn clipping path is not the last object of its clipping group', () => {
     const body = [
       ...blackFill,

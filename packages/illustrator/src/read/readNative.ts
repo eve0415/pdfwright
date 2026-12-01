@@ -1312,8 +1312,12 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
         cursor.takeLine();
       }
       if (line.startsWith('%_') && !isNamedAppearance(peekLine(cursor) ?? '')) {
-        // Plugin art kept with its source art is written as that source art commented out with %_, state lines, a group holding the art the plugin draws, then 0 Ae and the plugin line. It is read through, so that the drawn art's state lines set state, and left out whole, as one object.
+        // Plugin art kept with its source art is written as that source art commented out with %_, state lines, a group holding the art the plugin draws, then 0 Ae and the plugin line. It is read through, so that the drawn art's state lines set state, and left out whole, as one object, hidden when it starts after 1 Xw whatever Xw lines stand inside it.
         const mark = log.mark();
+        const left = state.hidden ? HIDDEN : PLUGIN;
+        if (state.hidden) {
+          log.refuse(HIDDEN.skip, offset, HIDDEN.description);
+        }
         while (consumeStateLine(cursor, state)) {
           // State lines before the drawn art set state like any other.
         }
@@ -1321,17 +1325,21 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
         if (!/^[01] Ae$/u.test(peekLine(cursor) ?? '') || opener?.kind !== 'line' || opener.text !== 'u') {
           throw unsupported(`unknown native layer operator ${line}`, offset);
         }
-        const left = state.hidden ? HIDDEN : PLUGIN;
-        log.refuse(left.skip, offset, left.description);
         const drawn = readObject(cursor, scope, state, log, previous === undefined);
         expectLine(cursor, '0 Ae');
         readPluginLine(cursor, cursor.takeRecord(), state, ending, previous === undefined);
+        // Only now is the object known to be plugin art, so only now is it refused as such.
+        log.refuse(left.skip, offset, left.description);
         apart = state.loose;
         const { named } = state;
         state.loose = false;
         state.named = false;
         log.rollback(mark);
         if ('clip' in drawn) {
+          // As after a clipping path itself, only art dictionaries may stand between the plugin art and Q.
+          if (apart) {
+            throw unsupported('native clipping path is not the last object of its clipping group', cursor.at());
+          }
           finishClipItems(cursor, ending, drawn.at);
           return { items, clip: left };
         }
