@@ -101,6 +101,8 @@ Both decoders check their size limits against the headers before decoding any sa
 | `maxTokenBytes`          |  65,536 | Source bytes in one name, number or keyword, including the slash and escape bytes in a name. Literal and hexadecimal strings are exempt. Content lexers use the default token cap.                |
 | `maxObjectStreamMembers` | 100,000 | Members declared by one object stream.                                                                                                                                                            |
 
+`parsedObjectCacheBytes` (default 8 MiB) is the approximate memory a loaded document keeps of parsed objects and decoded object streams between reads. A parsed object counts 40 bytes per source byte plus 128, and stream data copied out of the file counts its length. A decoded object stream counts its decoded bytes, unless they are a view of the file, plus 64 per member. The cache always keeps the entry it added last, and the object stream read last stays decoded outside the budget, so reading its members one after another decodes it once. An object dropped from the cache is parsed or decoded again when it is next read, which counts toward `maxProcessedBytes` again: an operation that reads members of two object streams in turn, when the earlier one no longer fits the budget, decodes them again at each turn.
+
 ## Work per operation
 
 Two limits bound the work of one operation on a document, each with its own reason: `maxProcessedBytes` (`max-processed-bytes`) bounds the bytes decoded and parsed, and `maxImageBytes` (`max-image-bytes`) bounds the decoded image bytes that colour conversion reads. Past either, the operation throws `ResourceLimitError` with that reason.
