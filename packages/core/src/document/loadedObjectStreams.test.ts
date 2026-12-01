@@ -86,6 +86,20 @@ const expectSamePages = (actual: LoadedDocument, expected: LoadedDocument): void
   expect(readMetadata(actual, { scope: 'catalog' })).toStrictEqual(readMetadata(expected, { scope: 'catalog' }));
 };
 
+const signedSource = (flags: string): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        ...classic(),
+        objects: [
+          { ...root, body: `<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[7 0 R]${flags}>>>>` },
+          ...objects.slice(1),
+          { number: 7, body: '<</FT/Sig/V<</Type/Sig/ByteRange[0 70 74 10]/Contents<0000>>>>>' },
+        ],
+      },
+    ]).bytes,
+  );
+
 const documentValues = (document: LoadedDocument) => {
   const index = internalsOf(document)?.objects.store.index;
   if (index === undefined) {
@@ -355,23 +369,10 @@ describe('object streams in loaded saves', () => {
     expect(save).toThrow(expect.objectContaining({ reason: 'object-streams-incremental' }));
   });
 
-  it.each(['', '/SigFlags 3'])('refuses an intact signed document unless signature invalidation is explicit (flags %s)', flags => {
-    const document = loadDocument(
-      buildPdf(
-        [
-          {
-            ...classic(),
-            objects: [
-              { ...root, body: `<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[7 0 R]${flags}>>>>` },
-              ...objects.slice(1),
-              { number: 7, body: '<</FT/Sig/V<</Type/Sig/ByteRange[0 70 74 10]/Contents<0000>>>>>' },
-            ],
-          },
-        ],
-        pdf14,
-      ).bytes,
-    );
-    for (const options of [generate, full]) {
+  it.each(['', '/SigFlags 3'])('refuses automatic packing when signatures are present (flags %s)', flags => {
+    const document = signedSource(flags);
+    expect(document.save().mode).toBe('incremental');
+    for (const options of [generate, { ...generate, mode: 'auto' } as const]) {
       const save = () => document.save(options);
       expect(save).toThrow(InvalidArgumentError);
       expect(save).toThrow(expect.objectContaining({ reason: 'signed-document' }));
@@ -379,6 +380,39 @@ describe('object streams in loaded saves', () => {
     const saved = document.save({ ...generate, invalidateSignatures: true });
     expect(reload(saved).structure.lastSectionKind).toBe('stream');
     expectSamePages(reload(saved), document);
+  });
+
+  it('packs an explicit full rewrite of a signed source under the ordinary signature policy', () => {
+    const document = signedSource('/SigFlags 3');
+    const ordinary = document.save({ mode: 'full' });
+    const packed = document.save(full);
+    const loaded = reload(packed);
+    expect([packed.mode, packed.warnings, internalsOf(loaded)?.objects.store.index.get(3).type]).toStrictEqual(['full', ordinary.warnings, COMPRESSED]);
+    expect(documentValues(loaded)).toStrictEqual(documentValues(reload(ordinary)));
+  });
+
+  it.each([
+    [
+      'catalog entry',
+      (document: LoadedDocument) => {
+        const catalog = document.catalog();
+        catalog.delete(pdfName('AcroForm').bytes);
+        document.set(pdfReference(1, 0), pdfDictionary(catalog));
+      },
+    ],
+    [
+      'field value',
+      (document: LoadedDocument) => {
+        document.set(pdfReference(7, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('FT').bytes, pdfName('Sig')]])));
+      },
+    ],
+  ] as const)('packs automatically after an edit clears the signature %s', (_, remove) => {
+    const document = signedSource('');
+    remove(document);
+    const saved = document.save(generate);
+    const loaded = reload(saved);
+    expect([saved.mode, internalsOf(loaded)?.objects.store.index.get(3).type]).toStrictEqual(['full', COMPRESSED]);
+    expect(documentValues(loaded)).toStrictEqual(documentValues(reload(document.save())));
   });
 
   it('reads a full 100-member stream at the member limit and refuses it one below', () => {

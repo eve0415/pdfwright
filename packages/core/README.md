@@ -61,7 +61,9 @@ With either group option, a page whose transparency group specifies a blending c
 
 ## Saving a loaded document
 
-`save({ objectStreams: 'generate' })` writes a full rewrite even with the default `mode: 'auto'`. Explicit `mode: 'incremental'` throws `InvalidArgumentError` with reason `object-streams-incremental`. A signed source requires `invalidateSignatures: true`. The default `objectStreams: 'preserve'` keeps the existing bytes for each save mode.
+`save({ objectStreams: 'generate' })` writes a full rewrite even with the default `mode: 'auto'`. Explicit `mode: 'incremental'` throws `InvalidArgumentError` with reason `object-streams-incremental`. The default `objectStreams: 'preserve'` keeps the existing bytes for each save mode.
+
+Automatic generation checks the document's current signature state, including edits, and requires `invalidateSignatures: true` when signature protection is present. Explicit `mode: 'full'` follows the same signature rules with either object stream mode.
 
 The rewrite keeps untouched object streams and packs eligible top-level objects and members of unpacked streams under the same rules as a created save, including the 100-member and 65,536-byte bounds. It writes a Flate-compressed cross-reference stream with PNG Up prediction and raises a header below PDF 1.5 to 1.5. When the highest object number, including the new cross-reference stream, would exceed one third of the final file length in bytes, rounded down, it writes the `'preserve'` full-rewrite bytes and reports `object-streams-skipped` in `warnings`. Buffered saves still carry source views, and saves with produced streams still generate those streams on each read.
 

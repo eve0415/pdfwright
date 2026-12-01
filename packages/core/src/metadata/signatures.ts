@@ -124,7 +124,7 @@ export const readSignatureProtection = (deref: Dereference, [acroForm, permissio
   return populatedSignatureField(deref, acroForm) ? 'signatures-exist' : undefined;
 };
 
-export const signatureProtection = ({ objects, structure }: DocumentInternals): SignatureProtection | undefined => {
+export const signatureProtection = ({ objects, structure }: Pick<DocumentInternals, 'objects' | 'structure'>): SignatureProtection | undefined => {
   const catalog = readOrUndefined(() => objects.deref(structure.trailer.get(ROOT)));
   return catalog?.kind === 'dictionary' ? readSignatureProtection(value => objects.deref(value), signatureEntries(catalog.entries)) : undefined;
 };
