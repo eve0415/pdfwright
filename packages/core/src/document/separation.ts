@@ -46,8 +46,8 @@ export const createSeparationRecord = (options: SeparationOptions, asciiOnly: bo
   if (asciiOnly && [...name].some(byte => byte < 0x21 || byte > 0x7e)) {
     throw new ValidationError('colorant policy requires printable ASCII name bytes', 'colorant-ascii-only');
   }
-  const text = new TextDecoder().decode(name);
-  // ISO 32000-1:2008, 8.6.6.4 reserves All and None as special colorant names with defined output semantics.
+  // ISO 32000-1:2008, 8.6.6.4 reserves the exact names All and None, so retain any leading byte order mark.
+  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(name);
   if ((text === 'All' || text === 'None') && options.allow !== text) {
     throw new ValidationError(`${text} requires an explicit allow option`, 'reserved-colorant');
   }
