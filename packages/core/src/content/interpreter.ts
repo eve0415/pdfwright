@@ -59,6 +59,7 @@ const RANGE = pdfName('Range').bytes;
 const COMPONENT_COUNT = pdfName('N').bytes;
 const RECT = pdfName('Rect').bytes;
 const OPTIONAL_CONTENT = pdfName('OC').bytes;
+const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
 const TRANSFER = pdfName('TR').bytes;
 const TRANSFER_2 = pdfName('TR2').bytes;
 const ROOT = pdfName('Root').bytes;
@@ -326,6 +327,10 @@ export interface InterpretHandlers {
   readonly select?: (event: ColorSelectEvent) => InterpretControl;
   /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
   readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
+  /**
+   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), and an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89).
+   */
+  readonly ambiguous?: (detail: string) => InterpretControl;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
   readonly fontKey?: (key: string) => InterpretControl;
 }
@@ -815,6 +820,9 @@ class Interpreter {
       return;
     }
     const { values } = checked;
+    if (checked.surplus > 0) {
+      this.ambiguity(`${where}: ${String(checked.surplus)} operands past those the operator takes`);
+    }
     const step: Step = { scope, where };
     if (this.graphics(operator, values)) {
       return;
@@ -835,6 +843,18 @@ class Interpreter {
       return;
     }
     this.painting(operation, values, step);
+  }
+
+  // Content renderers draw differently, reported to a handler that asks for it.
+  private ambiguity(detail: string): void {
+    stopAt(this.handlers.ambiguous?.(detail));
+  }
+
+  // Table 89: an image mask's BitsPerComponent "is optional, but if specified, its value shall be 1"; Ghostscript paints the samples of another as an image.
+  private maskBits(where: string, bits: PdfObject | undefined): void {
+    if (bits !== undefined && numberOf(bits) !== 1) {
+      this.ambiguity(`${where}: an image mask has BitsPerComponent other than 1`);
+    }
   }
 
   private emitPaint(kind: PaintKind, colorSpaces: ReadonlyArray<ColorSpaceUse>, scope: Scope, hidden = this.hiddenIn(scope)): void {
@@ -1230,6 +1250,10 @@ class Interpreter {
     } else if (operator === 'TL') {
       this.state = { ...this.state, leading: value };
     } else if (operator === 'Tr') {
+      // Table 105: Tr's operand "shall be an integer", one of the modes of Table 106.
+      if (values[0]?.kind !== 'integer' || value < 0 || value > 7) {
+        this.ambiguity(`${step.where}: render mode ${String(value)} is not an integer from 0 to 7`);
+      }
       this.state = { ...this.state, renderMode: value };
     } else if (operator === 'Ts') {
       this.state = { ...this.state, rise: value };
@@ -1747,6 +1771,10 @@ class Interpreter {
       const open = this.markedContent.at(-1);
       if (open === undefined || this.markedContent.length <= this.markedFloor) {
         this.warn('marked-content-unbalanced', `${step.where}: no marked-content sequence is open in this stream`, false);
+        // Renderers end the sequence the drawing stream opened, which changes what optional content hides after it.
+        if (this.optionalContent !== undefined && open?.hiddenFrom !== undefined) {
+          this.ambiguity(`${step.where}: EMC would end a hidden sequence the drawing stream opened`);
+        }
       } else {
         // 14.6: "each pair of matching operators (BMC … EMC, BDC … EMC, or BT … ET) shall be properly (separately) nested"; renderers end a sequence that is not at its EMC, and so does this. The crossing is reported only where optional content is read, which it can hide.
         if (this.optionalContent !== undefined && open.textObject !== this.textObject) {
@@ -1812,7 +1840,12 @@ class Interpreter {
     let needAppearances: boolean | undefined;
     for (const [index, item] of annotations?.kind === 'array' ? annotations.items.entries() : []) {
       const annotation = dictionaryOf(this.deref(item));
-      const { printable } = annotationFlags(this.deref(annotation?.get(FLAGS)));
+      const flags = this.deref(annotation?.get(FLAGS));
+      const { printable } = annotationFlags(flags);
+      // 12.5.3: F "is an integer"; a renderer reads another number as flags.
+      if (mode === 'printable' && flags !== undefined && flags.kind !== 'integer') {
+        this.ambiguity(`annotation ${String(index)}: its flags are not an integer`);
+      }
       if (annotation === undefined || (mode === 'printable' && !printable)) {
         continue;
       }
@@ -1975,6 +2008,7 @@ class Interpreter {
     const subtype = this.deref(object.dictionary.get(SUBTYPE));
     const kind = subtype?.kind === 'name' ? latin1(subtype.bytes) : undefined;
     if (kind !== 'Form' && kind !== 'Image') {
+      this.ambiguity(`${where}: the XObject ${latin1(name)} is neither a form nor an image`);
       return;
     }
     // 8.11.3.3: a form's or image's visibility is that of its own OC entry "along with the current visibility state in the context in which the XObject is invoked"; 8.11.3.1 lets a reader skip one its own entry hides.
@@ -1998,6 +2032,7 @@ class Interpreter {
     // 8.9.5, Table 89, ImageMask: "unmasked areas shall be painted using the current nonstroking colour".
     const mask = this.deref(object.dictionary.get(IMAGE_MASK));
     if (mask?.kind === 'boolean' && mask.value) {
+      this.maskBits(where, this.deref(object.dictionary.get(BITS_PER_COMPONENT)));
       this.paintWith('image-mask', [this.state.fill], step, hidden);
     } else {
       this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], scope, hidden);
@@ -2025,6 +2060,8 @@ class Interpreter {
     };
     const mask = parameter(['IM', 'ImageMask']);
     if (mask?.kind === 'boolean' && mask.value) {
+      const bits = parameter(['BPC', 'BitsPerComponent']);
+      this.maskBits(step.where, bits?.kind === 'stray-delimiter' ? undefined : bits);
       this.paintWith('inline-image-mask', [this.state.fill], step);
       return;
     }

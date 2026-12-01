@@ -15,7 +15,7 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfObject } from '../../object/pdfObject.ts';
 
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
-import { FILLING_MODES, interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
+import { FILLING_MODES, interpretPage, interpreterLimits, paintAlpha, STROKING_MODES } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -197,6 +197,16 @@ const IDENTITY: PaintCommon['transform'] = Object.freeze([1, 0, 0, 1, 0, 0] as c
 
 // The paint kinds that paint in the current colour, which a d1 glyph procedure gives the fill colour of the text (Table 113).
 const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'text', 'image-mask', 'inline-image-mask']);
+
+const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean =>
+  left === right ||
+  (left !== undefined &&
+    right !== undefined &&
+    JSON.stringify(left.space) === JSON.stringify(right.space) &&
+    left.components.length === right.components.length &&
+    left.components.every((value, index) => value === right.components[index]) &&
+    left.substituted === right.substituted &&
+    sameColour(left.alternate, right.alternate));
 
 const freezeSource = (source: ContentSource): PaintSource => {
   switch (source.kind) {
@@ -450,21 +460,40 @@ class PaintWalker {
     }
     const { sources } = event.context;
     let glyph = false;
+    let undescribed = false;
+    let cell = false;
     for (let index = 0; index < sources.length; index++) {
-      const kind = sources[index]?.kind;
-      if (kind === 'soft-mask') {
+      const source = sources[index];
+      if (source?.kind === 'soft-mask') {
         return NONE['soft-mask-group'];
       }
-      glyph ||= kind === 'type3-glyph';
+      glyph ||= source?.kind === 'type3-glyph';
+      // Table 112: a glyph procedure's first operator is "either d0 or d1"; renderers paint one that begins otherwise in differing colours.
+      undescribed ||= source?.kind === 'type3-glyph' && source.described === undefined;
+      cell ||= source?.kind === 'tiling-pattern';
     }
     const { state } = event;
-    // A renderer paints a Type 3 glyph's shape at the fill or at the stroke alpha, as its render mode fills or strokes.
-    const alpha = glyph ? Math.max(state.fillAlpha, state.strokeAlpha) * state.group.alpha : paintAlpha(event, owner);
-    return alpha === 0 ? NONE['alpha'] : undefined;
+    // A renderer paints a Type 3 glyph's shape at the fill or at the stroke alpha, as its render mode fills or strokes. In a tiling cell only its own alpha counts: 11.6.7 composites the cell at the paint's alpha, which MuPDF 1.25.1 does not. Table 58 gives no range for the alpha constants, and renderers paint nothing below 0.
+    const group = cell ? 1 : state.group.alpha;
+    const strokes =
+      event.kind === 'stroke' ||
+      (event.kind === 'fill-stroke' && owner === 1) ||
+      (event.kind === 'text' && (owner > 0 || !FILLING_MODES.has(state.renderMode)));
+    const own = glyph ? Math.max(state.fillAlpha, state.strokeAlpha) : strokes ? state.strokeAlpha : state.fillAlpha;
+    const alpha = own * group;
+    if (alpha <= 0 || Number.isNaN(alpha)) {
+      return NONE['alpha'];
+    }
+    return undescribed ? UNRESOLVED : undefined;
   }
 
   // What one of an event's own spaces marks; undefined for a tiling pattern, whose cell's paints follow.
   private outcomeOf(event: PaintEvent, operation: PaintOperation, owner: number, use: ColorSpaceUse | undefined): Outcome | undefined {
+    // A tiling pattern's paint is not a paint of its own, whatever would make it leave no mark: its cell's paints say that themselves.
+    const resolution = use === undefined || operation === 'image' || operation === 'shading' ? undefined : this.resolve(use, event.resources);
+    if (resolution === CELLS) {
+      return undefined;
+    }
     const none = this.noMark(event, owner);
     if (none !== undefined) {
       return none;
@@ -475,12 +504,8 @@ class PaintWalker {
     if (operation === 'shading') {
       return SHADING;
     }
-    if (use === undefined) {
+    if (resolution === undefined) {
       return UNRESOLVED;
-    }
-    const resolution = this.resolve(use, event.resources);
-    if (resolution === CELLS) {
-      return undefined;
     }
     if (resolution.mark !== 'colour') {
       return resolution;
@@ -567,7 +592,14 @@ class PaintWalker {
     const d1 = event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind);
     for (let owner = 0; owner < Math.max(own, 1); owner++) {
       const operation = this.operationOf(event, owner);
-      const outcome = this.outcomeOf(event, operation, owner, d1 ? event.state.fill : event.colorSpaces[owner]);
+      let outcome = this.outcomeOf(event, operation, owner, d1 ? event.state.fill : event.colorSpaces[owner]);
+      // 9.3.6 has a d1 glyph painted in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour where the mode strokes; where the two differ, the colour is unknown.
+      if (d1 && outcome?.mark === 'colour' && STROKING_MODES.has(event.state.renderMode)) {
+        const stroked = this.outcomeOf(event, operation, owner, event.state.stroke);
+        if (stroked?.mark !== 'colour' || !sameColour(stroked.colour, outcome.colour)) {
+          outcome = UNRESOLVED;
+        }
+      }
       if (outcome !== undefined && this.deliver(this.build(event, operation, owner, outcome)) === 'stop') {
         return 'stop';
       }
@@ -600,6 +632,12 @@ class PaintWalker {
       markedContent: NO_MARKED_CONTENT,
     } as const;
     return this.deliver(event.hidden ? { ...common, ...NONE['optional-content'] } : { ...common, ...NO_APPEARANCE });
+  }
+
+  ambiguous(detail: string): InterpretControl {
+    this.warnings.push({ code: 'renderers-differ', detail });
+    this.complete = false;
+    return undefined;
   }
 
   finish(): void {
@@ -647,6 +685,7 @@ export const walkPaints = (
       paint: event => walker.paint(event),
       drawn: event => walker.drawn(event),
       missingAppearance: event => walker.missingAppearance(event),
+      ambiguous: detail => walker.ambiguous(detail),
     });
     walker.finish();
     return {

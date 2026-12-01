@@ -144,9 +144,11 @@ describe('paints that leave no mark', () => {
   it.each([
     ['in hidden optional content', `/OC /Off BDC 1 0 0 rg ${FILL} EMC`, 'fill none optional-content'],
     ['at alpha 0', `/Clear gs 1 0 0 rg ${FILL}`, 'fill none alpha'],
+    // Table 58 gives the alpha constants no range; renderers paint nothing below 0.
+    ['at alpha -1', `/Below gs 1 0 0 rg ${FILL}`, 'fill none alpha'],
     ['in a Pattern space with no pattern', `/Pattern cs ${FILL}`, 'fill none empty-pattern'],
   ])('reports a paint %s', (_name, content, expected) => {
-    const resources = `${PROPERTIES}/ExtGState<</Clear<</ca 0>>>>/ColorSpace<</None[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]>>`;
+    const resources = `${PROPERTIES}/ExtGState<</Clear<</ca 0>>/Below<</ca -1>>>>/ColorSpace<</None[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]>>`;
     expect(described({ content, resources })).toStrictEqual([expected]);
   });
 
@@ -244,19 +246,40 @@ describe('patterns and Type 3 glyphs', () => {
     ]);
   });
 
-  it('paints the procedure of a d1 glyph in the fill colour of the text, and leaves it unmarked only where both alphas are 0', () => {
-    // Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted"; a renderer strokes it at the stroke alpha in a stroking mode.
+  it('paints the procedure of a d1 glyph in the fill colour of the text, unknown where a stroking mode has another stroke colour, and unmarked only where both alphas are 0', () => {
+    // Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted"; a renderer strokes it at the stroke alpha in a stroking mode, and MuPDF 1.25.1 in the stroke colour.
     const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 1 rg 0 0 750 750 re f 0 0 10 10 re S') }];
     const resources = '/Font<</T3 100 0 R>>/ExtGState<</Fill0<</ca 0/CA 1>>/Both0<</ca 0/CA 0>>>>';
-    const content = 'BT /T3 10 Tf 1 0 0 rg 0 1 0 RG (a) Tj 1 Tr /Fill0 gs (a) Tj /Both0 gs (a) Tj ET';
+    const content = 'BT /T3 10 Tf 1 0 0 rg 0 1 0 RG (a) Tj 1 Tr (a) Tj 1 0 0 RG /Fill0 gs (a) Tj /Both0 gs (a) Tj ET';
     expect(described({ content, resources }, objects)).toStrictEqual([
       'fill DeviceRGB 1 0 0',
       'stroke DeviceRGB 1 0 0',
+      'fill unknown colour-unresolved',
+      'stroke unknown colour-unresolved',
       'fill DeviceRGB 1 0 0',
       'stroke DeviceRGB 1 0 0',
       'fill none alpha',
       'stroke none alpha',
     ]);
+  });
+
+  it('reports the paints of a glyph procedure that begins with neither d0 nor d1 as unknown', () => {
+    // Table 112: the procedure's "first operator" is "either d0 or d1"; renderers paint such a glyph in differing colours.
+    const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1 g 1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') }];
+    expect(described({ content: 'BT /T3 10 Tf 0 g (a) Tj ET', resources: '/Font<</T3 100 0 R>>' }, objects)).toStrictEqual(['fill unknown colour-unresolved']);
+  });
+
+  it("counts a tiling cell's own alpha, whatever the paint's", () => {
+    // 11.6.7 composites the cell at the paint's alpha, which MuPDF 1.25.1 does not do.
+    const pattern: TestObject = {
+      number: 100,
+      body: streamBody(
+        '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</ExtGState<</One<</ca 1>>/Zero<</ca 0>>>>>>',
+        `/One gs 1 0 0 rg ${FILL} /Zero gs ${FILL}`,
+      ),
+    };
+    const resources = '/Pattern<</C 100 0 R>>/ExtGState<</Clear<</ca 0>>>>';
+    expect(described({ content: `/Clear gs /Pattern cs /C scn ${FILL}`, resources }, [pattern])).toStrictEqual(['fill DeviceRGB 1 0 0', 'fill none alpha']);
   });
 
   it('reports a Type 3 glyph whose procedure is missing as unknown, and a d0 glyph by its own paints', () => {
@@ -265,6 +288,37 @@ describe('patterns and Type 3 glyphs', () => {
       'fill DeviceRGB 0 0 1',
       'text-fill unknown colour-unresolved',
     ]);
+  });
+});
+
+describe('content renderers draw differently', () => {
+  it.each([
+    ['a render mode that is not an integer', `BT /F1 10 Tf 0.5 Tr (A) Tj ET`],
+    ['a render mode past 7', `BT /F1 10 Tf 8 Tr (A) Tj ET`],
+    ['operands past those an operator takes', `0 1 g ${FILL}`],
+    ['an XObject that is neither a form nor an image', '/X Do'],
+    ['an image mask of 8 bits a sample', '/M Do'],
+    ['an inline image mask of 8 bits a sample', 'BI /IM true /W 1 /H 1 /BPC 8 ID x EI'],
+    ['an EMC in a form that would end the hidden sequence drawing it', `/OC /Off BDC /E Do 0 g ${FILL} EMC`],
+  ])('marks the walk incomplete for %s', (_name, content) => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      { number: 101, body: streamBody('/Type/XObject/BBox[0 0 10 10]/Resources<<>>', FILL) },
+      { number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 8', '\u00ff') },
+      form(103, 'EMC'),
+    ];
+    const resources = `${PROPERTIES}/Font<</F1 100 0 R>>/XObject<</X 101 0 R/M 102 0 R/E 103 0 R>>`;
+    const { walk: result } = walk({ content, resources }, objects);
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([false, 1]);
+  });
+
+  it('marks the walk incomplete for printable annotation flags that are not an integer, and not for those that are', () => {
+    const page: TestPage = { content: '', entries: '/Annots[100 0 R]' };
+    const flagged = (flags: string): PaintWalk =>
+      walk(page, [{ number: 100, body: `<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F ${flags}/AP<</N 101 0 R>>>>` }, form(101, FILL)], {
+        annotations: 'printable',
+      }).walk;
+    expect([flagged('4.0').complete, flagged('4').complete, flagged('0').complete]).toStrictEqual([false, true, true]);
   });
 });
 
