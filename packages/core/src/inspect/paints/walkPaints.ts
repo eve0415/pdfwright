@@ -104,8 +104,6 @@ export type NoMarkReason =
   | 'optional-content'
   /** Its alpha constant, times that of the groups it is in, is 0; in a Type 3 glyph procedure both alpha constants are, since a renderer may paint the glyph with either. */
   | 'alpha'
-  /** A Separation space whose colorant is None, which "shall not produce any visible output" (8.6.6.4). */
-  | 'none-colorant'
   /** It is in the group of a soft mask, whose paints make the mask (11.6.5.2). */
   | 'soft-mask-group'
   /** It paints in a Pattern space with no pattern chosen, whose initial colour "causes nothing to be painted" (8.6.8, Table 74). */
@@ -119,8 +117,8 @@ export type UnknownReason =
   | 'shading'
   /** A colour space or colour that cannot be read or resolved, a tint transform that cannot be evaluated, an Indexed index past hival, which renderers paint differently, or a Type 3 glyph whose procedure cannot be read. */
   | 'colour-unresolved'
-  /** A DeviceN space whose colorants are all None, which some renderers paint in the alternate space. */
-  | 'devicen-none'
+  /** A Separation space whose colorant is None, or a DeviceN space whose colorants are all None, which "shall not produce any visible output" (8.6.6.4) but which MuPDF 1.25.1 (Separation) and Ghostscript 10.05.1 (DeviceN) paint in the alternate space. */
+  | 'none-colorant'
   /** An annotation without a normal appearance to draw, or a widget whose appearance a reader constructs (12.7.2, NeedAppearances), which renderers draw differently. */
   | 'no-appearance'
   /** A blend mode other than Normal, which composites the colour with what is below. */
@@ -176,7 +174,6 @@ const unknown = (unknownBecause: UnknownReason): Outcome => Object.freeze({ mark
 const NONE = {
   'optional-content': none('optional-content'),
   alpha: none('alpha'),
-  'none-colorant': none('none-colorant'),
   'soft-mask-group': none('soft-mask-group'),
   'empty-pattern': none('empty-pattern'),
 } as const satisfies Record<NoMarkReason, Outcome>;
@@ -358,10 +355,6 @@ class PaintWalker {
     if (alternateSpace) {
       return UNRESOLVED;
     }
-    // 8.6.6.4: "The special colorant name None shall not produce any visible output".
-    if (described.family === 'Separation' && described.colorant === 'None') {
-      return NONE['none-colorant'];
-    }
     const evaluated = this.tints.alternate(space, clamped);
     let alternate: PaintColour | undefined;
     if (evaluated !== undefined) {
@@ -370,8 +363,12 @@ class PaintWalker {
       alternate = resolved.mark === 'colour' ? resolved.colour : undefined;
     }
     const colour: PaintColour = Object.freeze({ space: described, components: clamped, substituted, alternate });
-    if (described.family === 'DeviceN' && described.colorants.every(name => name === 'None')) {
-      return Object.freeze({ mark: 'unknown', unknownBecause: 'devicen-none', colour });
+    // 8.6.6.4: "The special colorant name None shall not produce any visible output", which renderers do not all follow.
+    if (
+      (described.family === 'Separation' && described.colorant === 'None') ||
+      (described.family === 'DeviceN' && described.colorants.every(name => name === 'None'))
+    ) {
+      return Object.freeze({ mark: 'unknown', unknownBecause: 'none-colorant', colour });
     }
     return Object.freeze(alternate === undefined ? { mark: 'unknown', unknownBecause: 'colour-unresolved', colour } : { mark: 'colour', colour });
   }

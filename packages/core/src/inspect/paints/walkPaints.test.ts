@@ -144,7 +144,6 @@ describe('paints that leave no mark', () => {
   it.each([
     ['in hidden optional content', `/OC /Off BDC 1 0 0 rg ${FILL} EMC`, 'fill none optional-content'],
     ['at alpha 0', `/Clear gs 1 0 0 rg ${FILL}`, 'fill none alpha'],
-    ['in a None separation', `/None cs 1 sc ${FILL}`, 'fill none none-colorant'],
     ['in a Pattern space with no pattern', `/Pattern cs ${FILL}`, 'fill none empty-pattern'],
   ])('reports a paint %s', (_name, content, expected) => {
     const resources = `${PROPERTIES}/ExtGState<</Clear<</ca 0>>>>/ColorSpace<</None[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]>>`;
@@ -196,9 +195,16 @@ describe('paints whose colour is unknown', () => {
     ]);
   });
 
-  it('reports a DeviceN space of None colorants only as unknown, which some renderers paint in the alternate space', () => {
-    const resources = '/ColorSpace<</N[/DeviceN[/None]/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]>>';
-    expect(described({ content: `/N cs 1 sc ${FILL}`, resources })).toStrictEqual(['fill unknown devicen-none [DeviceN(None) 1 -> DeviceGray 0]']);
+  it('reports a None separation and a DeviceN space of None colorants only as unknown, which some renderers paint in the alternate space', () => {
+    const resources =
+      '/ColorSpace<</N[/DeviceN[/None]/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]/S[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]/M[/DeviceN[/None/Ink]/DeviceGray 100 0 R]>>';
+    // Object 100 gives 1 − Ink: the None colorant paints nothing.
+    const objects = [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ exch pop 1 exch sub }') }];
+    expect(described({ content: `/N cs 1 sc ${FILL} /S cs 1 sc ${FILL} /M cs 1 0 sc ${FILL}`, resources }, objects)).toStrictEqual([
+      'fill unknown none-colorant [DeviceN(None) 1 -> DeviceGray 0]',
+      'fill unknown none-colorant [Separation(None) 1 -> DeviceGray 0]',
+      'fill DeviceN(None,Ink) 1 0 -> DeviceGray 1',
+    ]);
   });
 
   it('reports a chosen annotation whose appearance is missing, and walks the appearance of one that has it', () => {
