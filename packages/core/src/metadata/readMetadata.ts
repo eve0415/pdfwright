@@ -112,12 +112,12 @@ export class MetadataReader {
     this.findings.push({ code, detail });
   }
 
-  // Objects that cannot be parsed read as absent here; loading already reported them.
+  // Objects that cannot be parsed read as absent here, as loading already reported them, and so do objects whose resolution nests past the stream resolution limit.
   private resolve(value: PdfDirectObject | undefined): PdfObject | undefined {
     try {
       return this.document.objects.deref(value);
     } catch (error: unknown) {
-      if (error instanceof ParseError) {
+      if (error instanceof ParseError || (error instanceof ResourceLimitError && error.reason === 'stream-resolution-depth')) {
         return undefined;
       }
       throw error;
