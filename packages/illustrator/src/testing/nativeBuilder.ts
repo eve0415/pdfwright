@@ -25,3 +25,32 @@ export const savedPath = (points: ReadonlyArray<readonly [number, number]>, endi
 
 /** An art dictionary holding one placeholder entry, as those saves write after many objects. */
 export const artDictionary: ReadonlyArray<string> = ['%_/ArtDictionary :', '%_(placeholder) /String (Name) ,', '%_;', '%_'];
+
+/** A text object as those saves write it in a layer: its record, an empty line, an art dictionary and its appearance lines. The story itself lies outside the layers. */
+export const savedText: ReadonlyArray<string> = [
+  '/AI11Text :',
+  '0 /FreeUndo ,',
+  '0 /FrameIndex ,',
+  '0 /StoryIndex ,',
+  '2 /TextAntialiasing ,',
+  ';',
+  '',
+  ...artDictionary,
+  '0 0 Xd',
+  '6 () XW',
+];
+
+/** Plugin art as those saves write it: `0 Ae`, a placeholder name with three numbers and `XP`, an art dictionary and `9 () XW`. */
+export const savedPluginArt: ReadonlyArray<string> = ['0 Ae', '(placeholder) 0 1 2 XP', ...artDictionary, '9 () XW'];
+
+/** An object with an effect as those saves write it: a group holding the art the effect draws, ended with `0 0 Xd` and `6 () XW`, then the source art commented out with `%_`, then the named appearance. */
+export const savedEffect = (drawn: ReadonlyArray<string>, source: ReadonlyArray<string>): Array<string> => [
+  '0 Ae',
+  'u',
+  ...drawn,
+  'U',
+  '0 0 Xd',
+  '6 () XW',
+  ...source.map(line => `%_${line}`),
+  '1 (placeholder) XW',
+];

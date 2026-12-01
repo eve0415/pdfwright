@@ -2,6 +2,7 @@ import type { IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
 import type { ContainerFacts, NativePayloadCompression, ZstandardDecompressor } from './readContainer.ts';
 import type { NativeReadResult } from './readNative.ts';
+import type { SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
 import type { PdfDate } from '@pdfwright/core';
 
 import { InvalidArgumentError, ParseError, parsePdfDate } from '@pdfwright/core';
@@ -15,12 +16,16 @@ export interface ReadIllustratorPdfOptions {
   readonly zstandard: ZstandardDecompressor;
   /** The largest decompressed native payload accepted, in bytes; a larger one raises `ResourceLimitError`. Defaults to 256 MiB. A zlib payload stops inflating at the limit, while a Zstandard payload is measured after `zstandard` returns. */
   readonly maxNativeBytes?: number;
+  /** What the reader does with native content `IllustratorDocument` cannot hold, such as text: `'skip'`, the default, leaves it out of `document` and counts it in `skipped`; `'refuse'` raises `UnsupportedFeatureError` at the first such construct, with the reason `native-<kind>` that names its `SkippedNativeKind`. */
+  readonly unsupportedContent?: UnsupportedNativeContent;
 }
 
 /** What `readIllustratorPdf` recovers from the first page's Illustrator page-piece data. */
 export interface IllustratorPdfContents {
   /** The layer artwork in model coordinates, measured from the artboard's lower-left corner wherever the native copy puts it, with every optional field materialized and every number at the native copy's precision. */
   readonly document: IllustratorDocument;
+  /** The native content left out of `document` because the model cannot hold it, one entry per kind, ordered by first offset; empty when nothing was left out, as for this package's output. */
+  readonly skipped: ReadonlyArray<SkippedNativeContent>;
   /** The origin the native copy's `%AI3_Cropmarks` declares, or `undefined` when the artboard has neither its lower-left nor its upper-left corner at the native origin. */
   readonly nativeOrigin: NativeOrigin | undefined;
   /** The native header comments through `%%EndComments`, keyed by the text before the first colon, with values as written, so bounding boxes stay in native coordinates. */
@@ -56,24 +61,34 @@ const pageDate = (bytes: Uint8Array): PdfDate => {
 };
 
 /** Reads the container and its native data; every public refusal comes from here. */
-export const readIllustratorPdfParts = (pdf: Uint8Array, zstandard: ZstandardDecompressor, maxNativeBytes?: number): IllustratorPdfRead => {
+export const readIllustratorPdfParts = (
+  pdf: Uint8Array,
+  zstandard: ZstandardDecompressor,
+  maxNativeBytes?: number,
+  unsupportedContent?: UnsupportedNativeContent,
+): IllustratorPdfRead => {
   const facts = readIllustratorContainer(pdf, zstandard, maxNativeBytes);
-  return { facts, read: readNative(facts.native, pageDate(facts.pageDate)) };
+  return { facts, read: readNative(facts.native, pageDate(facts.pageDate), unsupportedContent) };
 };
 
 /**
  * Reads the Illustrator-native layer copy of a PDF's first page back into an `IllustratorDocument`, with the native header and the container facts a test asserts on.
  *
- * A PDF without Illustrator page-piece data raises `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, a block filter other than FlateDecode and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, or an `options.maxNativeBytes` that is not a non-negative safe integer, raises `InvalidArgumentError`.
+ * A PDF without Illustrator page-piece data raises `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, a block filter other than FlateDecode and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, or an `options.unsupportedContent` other than `'skip'` and `'refuse'` raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.
  */
 export const readIllustratorPdf = (pdf: Uint8Array, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {
   const supplied: unknown = options;
   if (typeof supplied !== 'object' || supplied === null || !('zstandard' in supplied) || typeof supplied.zstandard !== 'function') {
     throw new InvalidArgumentError('options.zstandard must be a Zstandard frame decoder');
   }
-  const { facts, read } = readIllustratorPdfParts(pdf, options.zstandard, options.maxNativeBytes);
+  const unsupportedContent: unknown = 'unsupportedContent' in supplied ? supplied.unsupportedContent : undefined;
+  if (unsupportedContent !== undefined && unsupportedContent !== 'skip' && unsupportedContent !== 'refuse') {
+    throw new InvalidArgumentError("options.unsupportedContent must be 'skip' or 'refuse'");
+  }
+  const { facts, read } = readIllustratorPdfParts(pdf, options.zstandard, options.maxNativeBytes, options.unsupportedContent);
   return {
     document: read.document,
+    skipped: read.skipped,
     nativeOrigin: read.nativeOrigin,
     header: read.header,
     native: facts.native,
