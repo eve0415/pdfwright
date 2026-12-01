@@ -17,7 +17,7 @@ export interface IllustratorDocument {
   /** Paint order, bottom layer first. */
   readonly layers: ReadonlyArray<Layer>;
   readonly lastModified: PdfDate;
-  /** ASCII only; defaults to empty. */
+  /** The native header's `%%Title`, written as UTF-8; any text without control characters or lone surrogates; defaults to empty. */
   readonly title?: string;
 }
 

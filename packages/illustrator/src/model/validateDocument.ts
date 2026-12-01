@@ -59,12 +59,10 @@ const unitInterval = (value: number, name: string): void => {
   }
 };
 
-const nativeName = (value: unknown, name: string): void => {
+// Native strings are written as UTF-8 in a literal string on one native line, which a control character could end or break.
+const nativeText = (value: unknown, name: string): string => {
   if (typeof value !== 'string') {
     throw new ValidationError(`${name} must be a string`, 'illustrator-model');
-  }
-  if (value.length === 0) {
-    throw new ValidationError(`${name} cannot be empty`, 'illustrator-model');
   }
   for (const character of value) {
     const code = character.codePointAt(0);
@@ -74,6 +72,13 @@ const nativeName = (value: unknown, name: string): void => {
     if (code !== undefined && code >= 0xd8_00 && code <= 0xdf_ff) {
       throw new ValidationError(`${name} cannot contain lone surrogates`, 'illustrator-model');
     }
+  }
+  return value;
+};
+
+const nativeName = (value: unknown, name: string): void => {
+  if (nativeText(value, name).length === 0) {
+    throw new ValidationError(`${name} cannot be empty`, 'illustrator-model');
   }
 };
 
@@ -155,16 +160,9 @@ const validateArtboards = (document: IllustratorDocument): void => {
 
 const validateHeader = (document: IllustratorDocument): void => {
   const title: unknown = document.title;
-  if (title !== undefined && typeof title !== 'string') {
-    throw new ValidationError('title must be a string', 'illustrator-model');
-  }
-  if (document.title !== undefined) {
-    for (const character of document.title) {
-      const code = character.codePointAt(0);
-      if (code === undefined || code < 32 || code > 126) {
-        throw new ValidationError('title requires printable ASCII', 'illustrator-model');
-      }
-    }
+  // Unlike a name, the title may be empty, which is written as ().
+  if (title !== undefined) {
+    nativeText(title, 'title');
   }
   validateArtboards(document);
 };

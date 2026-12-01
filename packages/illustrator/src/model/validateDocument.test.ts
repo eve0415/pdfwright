@@ -354,9 +354,24 @@ describe('illustrator document validation', () => {
       { case: 'a unit separator (U+001F)', title: 'A\u001FB', outcome: 'model' },
       { case: 'a tab', title: 'A\tB', outcome: 'model' },
       { case: 'a delete (U+007F)', title: 'A\u007FB', outcome: 'model' },
-      { case: 'an accented letter', title: 'Café', outcome: 'model' },
+      { case: 'the first code point past delete (U+0080)', title: 'A\u0080B', outcome: 'accepted' },
+      { case: 'an accented letter', title: 'Café', outcome: 'accepted' },
+      { case: 'kana and kanji', title: '型抜き（表面）', outcome: 'accepted' },
+      { case: 'a character outside the Basic Multilingual Plane', title: 'Sheet 😀', outcome: 'accepted' },
+      { case: 'the last code point (U+10FFFF)', title: '\u{10FFFF}', outcome: 'accepted' },
+      { case: 'a lone high surrogate', title: 'A\uD83DB', outcome: 'model' },
+      { case: 'a lone low surrogate', title: 'A\uDE00B', outcome: 'model' },
+      { case: 'surrogates in the wrong order', title: '\uDE00\uD83D', outcome: 'model' },
     ] as const)('gives a title with $case the outcome $outcome', ({ title, outcome }) => {
       expect(outcomeOf({ ...document, title })).toBe(outcome);
+    });
+
+    it.each([
+      { case: 'a control character', title: 'A\u001FB' },
+      { case: 'a lone surrogate', title: 'A\uD83DB' },
+    ])('refuses a title with $case with ValidationError naming the title', ({ title }) => {
+      expect(validates({ ...document, title })).toThrow(ValidationError);
+      expect(validates({ ...document, title })).toThrow(/^title /u);
     });
   });
 

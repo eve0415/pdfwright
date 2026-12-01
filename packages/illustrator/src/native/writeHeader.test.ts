@@ -36,6 +36,16 @@ const document: IllustratorDocument = {
   title: 'Print test',
 };
 
+// The bytes between `%%Title: ` and the CR that ends the line.
+const titleLine = (title: string): Uint8Array => {
+  const writer = createNativeWriter();
+  writeHeader(writer, { ...document, title });
+  const bytes = writer.finish();
+  const prefix = new TextEncoder().encode('\r%%Title: ');
+  const start = bytes.findIndex((_byte, index) => prefix.every((value, offset) => bytes[index + offset] === value)) + prefix.length;
+  return bytes.slice(start, bytes.indexOf(13, start));
+};
+
 describe('native header comments', () => {
   it('writes the observed artboard formulas and ends metadata at EndComments CR', () => {
     const writer = createNativeWriter();
@@ -101,8 +111,38 @@ describe('native header comments', () => {
     expect(new TextDecoder().decode(writer.finish())).toContain(`\r${expected}`);
   });
 
-  it('rejects a non-ASCII title', () => {
-    expect(() => writeHeader(createNativeWriter(), { ...document, title: 'é' })).toThrow(ValidationError);
+  // Each title's UTF-8 bytes differ from its nearest wrong encoding: Latin-1 and UTF-16BE for é, the six-byte surrogate form for an astral character, NFC for a decomposed letter, and Shift_JIS for 表, whose second byte there is a backslash.
+  it.each([
+    { case: 'a Latin-1 letter', title: 'é', bytes: [0x28, 0xc3, 0xa9, 0x29] },
+    { case: 'a Greek letter', title: 'Ω', bytes: [0x28, 0xce, 0xa9, 0x29] },
+    { case: 'a character outside the Basic Multilingual Plane', title: '😀', bytes: [0x28, 0xf0, 0x9f, 0x98, 0x80, 0x29] },
+    { case: 'a letter and a combining mark', title: 'e\u0301', bytes: [0x28, 0x65, 0xcc, 0x81, 0x29] },
+    { case: 'a kanji beside escaped delimiters', title: String.raw`表(\)`, bytes: [0x28, 0xe8, 0xa1, 0xa8, 0x5c, 0x28, 0x5c, 0x5c, 0x5c, 0x29, 0x29] },
+    { case: 'a leading byte order mark', title: '\uFEFFA', bytes: [0x28, 0xef, 0xbb, 0xbf, 0x41, 0x29] },
+    { case: 'a percent sign and XML metacharacters', title: '%<&>]]>', bytes: [0x28, 0x25, 0x3c, 0x26, 0x3e, 0x5d, 0x5d, 0x3e, 0x29] },
+  ])('writes a title with $case as a literal string of its UTF-8 bytes', ({ title, bytes }) => {
+    expect(titleLine(title)).toStrictEqual(Uint8Array.from(bytes));
+  });
+
+  it('writes every printable ASCII character as itself, escaping only the parentheses and the backslash', () => {
+    let printable = '';
+    for (let code = 0x20; code <= 0x7e; code++) {
+      printable += String.fromCodePoint(code);
+    }
+    expect(new TextDecoder().decode(titleLine(printable))).toBe(
+      String.raw`( !"#$%&'\(\)*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_` + '`abcdefghijklmnopqrstuvwxyz{|}~)',
+    );
+  });
+
+  it.each([
+    { case: 'a control character', title: 'A\u001FB' },
+    { case: 'a lone surrogate', title: 'A\uD83DB' },
+  ])('refuses a title with $case', ({ title }) => {
+    const write = (): void => {
+      writeHeader(createNativeWriter(), { ...document, title });
+    };
+    expect(write).toThrow(ValidationError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
   });
 
   it('pads the creation date’s day, hour and minute to two digits', () => {
