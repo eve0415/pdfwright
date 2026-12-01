@@ -212,42 +212,82 @@ const cmykOf = (match: RegExpExecArray, offset: number): readonly [number, numbe
 /** The paint operators that set the fill; their capitalised forms set the stroke. */
 const FILL_PAINTS: ReadonlySet<string> = new Set(['k', 'x', 'g', 'Xk', 'Xx']);
 
+/** A native number as the exact decimal its token writes, `digits` / 10^`scale`, so that a comparison or rounding never passes through binary floating point. */
+interface Decimal {
+  readonly digits: bigint;
+  readonly scale: number;
+}
+
+const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/u;
+
+const decimalOf = (token: string | undefined, offset: number): Decimal => {
+  real(token, offset);
+  const match = DECIMAL.exec(token ?? '');
+  const [, sign = '', whole = '', fraction = '', exponent = '0'] = match ?? [];
+  if (match === null || whole.length + fraction.length === 0) {
+    throw new ParseError(`expected a native decimal number, got ${token ?? 'nothing'}`, offset);
+  }
+  const magnitude = BigInt(`${whole}${fraction}`);
+  return { digits: sign === '-' ? -magnitude : magnitude, scale: fraction.length - Number(exponent) };
+};
+
+// Whether a decimal of `digits` with this scale is below 10^-places: its magnitude has fewer whole digits than its scale leaves room for.
+const below = ({ digits, scale }: Decimal, places: number): boolean => scale - String(digits < 0n ? -digits : digits).length >= places;
+
+const isOne = (value: Decimal): boolean => value.scale >= 0 && !below(value, 1) && value.digits === 10n ** BigInt(value.scale);
+
+// The black of a gray level, 1 − level, rounded to native precision as formatNativeNumber writes it.
+const blackOf = (level: Decimal, offset: number): number => {
+  const { digits, scale } = level;
+  // A level of 0, or one below 1e-11, rounds to black 1; any other scale is bounded by the token's length.
+  if (digits === 0n || (digits > 0n && below(level, 11))) {
+    return 1;
+  }
+  if (digits < 0n || scale < 0 || digits > 10n ** BigInt(scale)) {
+    throw new ParseError('native gray level is outside 0 to 1', offset);
+  }
+  const denominator = 10n ** BigInt(scale);
+  return Number(formatNativeNumber({ numerator: denominator - digits, denominator }));
+};
+
+// A PostScript literal string, whose unescaped parentheses balance (PostScript Language Reference, 3.2.2), to one level of nesting, so that a name never runs into a second command on its line.
+const LITERAL = String.raw`(\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))`;
+const SPOT_PAINT = new RegExp(String.raw`^(\S+) (\S+) (\S+) (\S+) ${LITERAL} (\S+) [xX]$`, 'u');
+const NAMED_PAINT = new RegExp(String.raw`^(\S+) (\S+) (\S+) (\S+) ${LITERAL} (\S+) (\S+) X[kK]$`, 'u');
+const CUSTOM_PAINT = new RegExp(String.raw`^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) ${LITERAL} (\S+) (\S+) X[xX]$`, 'u');
+
 const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
   const process = /^(\S+) (\S+) (\S+) (\S+) [kK]$/u.exec(text);
   if (process !== null) {
     return { kind: 'process', cmyk: cmykOf(process, offset) };
   }
-  // A gray level v, from 0 for black to 1 for white (ISO 32000-1:2008, 8.6.4.2), is the process black 1 − v with no cyan, magenta or yellow (10.3.3), rounded as a native number is written.
+  // A gray level v, from 0 for black to 1 for white (ISO 32000-1:2008, 8.6.4.2), is the process black 1 − v with no cyan, magenta or yellow (10.3.3).
   const gray = /^(\S+) [gG]$/u.exec(text);
   if (gray !== null) {
-    const level = real(gray[1], offset);
-    if (level < 0 || level > 1) {
-      throw new ParseError(`native gray level ${String(level)} is outside 0 to 1`, offset);
-    }
-    return { kind: 'process', cmyk: [0, 0, 0, nativePrecision(1 - level)] };
+    return { kind: 'process', cmyk: [0, 0, 0, blackOf(decimalOf(gray[1], offset), offset)] };
   }
-  const spot = /^(\S+) (\S+) (\S+) (\S+) (\(.*\)) (\S+) [xX]$/u.exec(text);
+  const spot = SPOT_PAINT.exec(text);
   if (spot !== null) {
     const color: SpotColor = { name: parseNativeLiteral(spot[5] ?? '', offset), alternate: cmykOf(spot, offset) };
     return { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) };
   }
-  // A named process colour: its CMYK components, its name, then two numbers, both 0 in every such line of files saved by Illustrator 28 to 31, where the page paints the components in DeviceCMYK and names no colorant. What either number paints when it is not 0 those files do not show.
-  const named = /^(\S+) (\S+) (\S+) (\S+) (\(.*\)) (\S+) (\S+) X[kK]$/u.exec(text);
+  // A named process colour: its CMYK components, its name, then two numbers. As observed in files saved by Illustrator 28 to 31, both numbers are 0 and the page paints the components in DeviceCMYK without naming a colorant; what either paints when it is not 0 is not known, so such a line is refused.
+  const named = NAMED_PAINT.exec(text);
   if (named !== null) {
     const cmyk = cmykOf(named, offset);
     parseNativeLiteral(named[5] ?? '', offset);
-    if (real(named[6], offset) !== 0 || real(named[7], offset) !== 0) {
+    if (decimalOf(named[6], offset).digits !== 0n || decimalOf(named[7], offset).digits !== 0n) {
       throw unsupported(`unsupported native named process colour ${text}`, offset);
     }
     return { kind: 'process', cmyk };
   }
-  // A spot colour written with CMYK and RGB components, its name, a tint and a flag. In files saved by Illustrator 28 to 31 the flag is 1, and the page defines the colorant with a DeviceRGB alternate made of the RGB components, which a SpotColor cannot hold; what a flag of 0 paints those files do not show.
-  const custom = /^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\(.*\)) (\S+) (\S+) X[xX]$/u.exec(text);
+  // A spot colour written with CMYK and RGB components, its name, a tint and a flag. As observed in files saved by Illustrator 28 to 31, the flag is 1 and the page defines the colorant with a DeviceRGB alternate made of the RGB components, which a SpotColor cannot hold; what a flag of 0 paints is not known, so such a line is refused.
+  const custom = CUSTOM_PAINT.exec(text);
   if (custom !== null) {
     const components = numbers(custom.slice(1, 8), offset);
     const name = parseNativeLiteral(custom[8] ?? '', offset);
     const tint = real(custom[9], offset);
-    if (real(custom[10], offset) !== 1) {
+    if (!isOne(decimalOf(custom[10], offset))) {
       throw unsupported(`unsupported native spot colour ${text}`, offset);
     }
     return { skip: 'paint', description: 'native spot colour with an RGB alternate', value: JSON.stringify([components, name, tint]) };
@@ -774,9 +814,9 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
 };
 
 // The raster colour declaration of a spot raster: one component in a Separation space with a CMYK alternate.
-const SEPARATION_DECLARATION = /^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK (\(.*\)) \/Separation\] XC$/u;
+const SEPARATION_DECLARATION = new RegExp(String.raw`^1 \[(\S+) (\S+) (\S+) (\S+) /DeviceCMYK ${LITERAL} /Separation\] XC$`, 'u');
 // One component tinting a named process colour, which the model has no raster colour for.
-const PROCESS_DECLARATION = /^1 \[(\S+) (\S+) (\S+) (\S+) \/DeviceCMYK \(.*\) \/Process\] XC$/u;
+const PROCESS_DECLARATION = new RegExp(String.raw`^1 \[(\S+) (\S+) (\S+) (\S+) /DeviceCMYK ${LITERAL} /Process\] XC$`, 'u');
 
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable => {
   const transparency = used(state, 'transparency', cursor.at()).value;

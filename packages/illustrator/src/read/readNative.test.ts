@@ -592,6 +592,8 @@ const clipped = (inside: string, after: ReadonlyArray<string>): Array<string> =>
 ];
 // A path filled and stroked with the given paint lines, after every other value they use, and the item it reads as.
 const fillAndStroke = (fill: string, stroke: string): Array<string> => [...blackFill, '0 R', defaultStyle, fill, stroke, ...savedPath(first, ['b'])];
+// A spot colour with an RGB alternate, which the model cannot hold.
+const rgbSpotLine = '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1 Xx';
 const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false } });
 const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => [
   '0 R',
@@ -922,7 +924,7 @@ describe('grammar of files saved by Illustrator', () => {
       ]);
     });
 
-    const rgbSpot = '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1 Xx';
+    const rgbSpot = rgbSpotLine;
 
     it('leaves out a path filled with a spot colour whose alternate is RGB, and reads a stroked path after it', () => {
       const body = [...blackFill, '0 R', '0 0 0 1 K', defaultStyle, rgbSpot, ...savedPath(first, ['f']), ...savedPath(second, ['s'])];
@@ -932,6 +934,7 @@ describe('grammar of files saved by Illustrator', () => {
       ]);
       expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '1 10 m') }]);
       const error = refusal(bytes);
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
       expect(error).toMatchObject({ reason: 'native-paint' });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '1 10 m'))));
     });
@@ -1008,6 +1011,10 @@ describe('grammar of files saved by Illustrator', () => {
       { case: 'a spot colour with RGB components and flag 0', line: '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 0 Xx' },
       { case: 'an RGB paint', line: '1 0 0.5 Xa' },
       { case: 'a spot colour in the four-number form with a flag', line: '0.1 0.2 0.3 0.4 (placeholder) 0 0 XX' },
+      { case: 'two named process colours on one line', line: '0 0 0 1 (placeholder) 0 0 Xk 0 1 0 0 (other) 0 0 Xk' },
+      { case: 'two spot colours on one line', line: '0 0 0 1 (placeholder) 0 x 0 1 0 0 (other) 0 x' },
+      { case: 'a named process colour with a tint below the smallest double', line: '0 0 0 1 (placeholder) 1e-400 0 Xk' },
+      { case: 'a spot colour with RGB components and a flag just above 1', line: '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1.00000000000000001 Xx' },
     ])('refuses $case at its line, without a reason', ({ line }) => {
       const bytes = savedNative([[...blackFill, ...savedPath(fourth, ['f']), line, ...savedPath(first, ['f'])]], date);
       const error = thrown(() => readNative(bytes, date));
@@ -1017,14 +1024,32 @@ describe('grammar of files saved by Illustrator', () => {
     });
 
     // 0 and 1 are read by the tests above; a level just outside either end is no gray level.
-    it.each(['1.0000000001 g', '-0.0000000001 G', '1e300 g'])('refuses the gray level outside 0 to 1 in %s as malformed', line => {
-      const bytes = savedNative([[...blackFill, line]], date);
-      const error = thrown(() => readNative(bytes, date));
-      expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ offset: startOf(bytes, line) });
+    // A level that binary floating point would round onto 0 or 1 is still outside.
+    it.each(['1.0000000001 g', '-0.0000000001 G', '1e300 g', '1.00000000000000001 g', '-1e-400 G'])(
+      'refuses the gray level outside 0 to 1 in %s as malformed',
+      line => {
+        const bytes = savedNative([[...blackFill, line]], date);
+        const error = thrown(() => readNative(bytes, date));
+        expect(error).toBeInstanceOf(ParseError);
+        expect(error).toMatchObject({ offset: startOf(bytes, line) });
+      },
+    );
+
+    // The exact complements are 5e-11 and 1.5e-10, ties that round to even at ten digits as the writer rounds, where the binary complements round up.
+    it('rounds the black of a gray level from its decimal digits', () => {
+      expect(read(fillAndStroke('0.99999999995 g', '0.99999999985 G'))).toStrictEqual([
+        [painted({ kind: 'process', cmyk: [0, 0, 0, 0] }, { kind: 'process', cmyk: [0, 0, 0, 0.0000000002] })],
+      ]);
     });
 
-    it.each(['0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk', '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) O 1 XX'])('refuses %s as malformed', line => {
+    it('reads a spot colour whose name holds parentheses, escaped and balanced', () => {
+      const name = String.raw`(Spot \( (inner) x)`;
+      expect(read(fillAndStroke(`0.1 0.2 0.3 0.4 ${name} 0 x`, '0 G'))).toStrictEqual([
+        [painted({ kind: 'spot', spot: { name: 'Spot ( (inner) x', alternate: [0.1, 0.2, 0.3, 0.4] }, tint: 1 }, { kind: 'process', cmyk: [0, 0, 0, 1] })],
+      ]);
+    });
+
+    it.each(['0x1 g', '0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk', '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) O 1 XX'])('refuses %s as malformed', line => {
       const bytes = savedNative([[...blackFill, line]], date);
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(ParseError);
@@ -1630,6 +1655,7 @@ describe('skipped content', () => {
         expect(read.document).toStrictEqual(withoutDesignItem(2));
         expect(read.skipped).toStrictEqual([{ kind: 'raster-overprint', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
         const error = refusal(bytes);
+        expect(error).toBeInstanceOf(UnsupportedFeatureError);
         expect(error).toMatchObject({ reason: 'native-raster-overprint' });
         expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_File:'))));
       }
