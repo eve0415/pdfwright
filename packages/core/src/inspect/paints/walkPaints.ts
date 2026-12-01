@@ -22,9 +22,11 @@ import { internalsOf, withDocumentOperation } from '../../document/documentInter
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { FontCache } from '../../font/loadFont.ts';
+import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 const PATTERN_TYPE = pdfName('PatternType').bytes;
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const MAX_GLYPHS = 1_000_000;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const MCID = pdfName('MCID').bytes;
@@ -361,7 +363,14 @@ class PaintWalker {
   private colourIn(given: PdfObject | undefined, components: ReadonlyArray<number>, chain: ResourceChain, alternateSpace = false): Outcome {
     // 8.6.5.6: the Default space of "the current resource dictionary", which renderers read from other streams drawing the content too.
     const space = this.defaults.device(given, chain.at(-1));
-    const agreed = chain.every(resources => this.defaults.device(given, resources) === space);
+    // Ghostscript 10.05.1 reads the first of a repeated Default key, the others the last.
+    const agreed =
+      chain.every(resources => this.defaults.device(given, resources) === space) &&
+      (given?.kind !== 'name' ||
+        !chain.some(resources => {
+          const category = dictionaryOf(this.read(resources?.get(COLOR_SPACE)));
+          return category !== undefined && repeatsKeys(category);
+        }));
     const described = this.describe(space);
     const ranges = componentRanges(this.read, space);
     if (described === undefined || ranges === undefined || ranges.length !== components.length * 2) {

@@ -13,6 +13,7 @@ import type { Matrix } from './matrix.ts';
 import type { OptionalContent } from './optionalContent.ts';
 
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
+import { ancestorsOf } from '../document/pageTree.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodedData, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
@@ -1032,7 +1033,7 @@ class Interpreter {
   }
 
   // An object read only to compare readings for a handler that asks: one that cannot be read is undefined here and reported where content uses it.
-  private quietly(value: PdfDirectObject | undefined): PdfObject | undefined {
+  quietly(value: PdfDirectObject | undefined): PdfObject | undefined {
     try {
       return this.document.objects.deref(value);
     } catch (error: unknown) {
@@ -2483,7 +2484,10 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
     skippable: false,
   };
   try {
-    interpreter.repeatedKeys(document.objects.deref(page.reference));
+    // The page, the page tree nodes it inherits from and the catalog, which renderers read differently where one repeats a key.
+    for (const reference of [page.reference, ...ancestorsOf(page), document.structure.trailer.get(ROOT)]) {
+      interpreter.repeatedKeys(interpreter.quietly(reference));
+    }
     interpreter.commentsAcrossStreams(content.streams);
     interpreter.run(content.streams, scope);
     interpreter.finish();

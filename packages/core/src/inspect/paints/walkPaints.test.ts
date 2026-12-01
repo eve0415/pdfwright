@@ -179,6 +179,12 @@ describe('Default colour spaces', () => {
     ]);
   });
 
+  it('reports a device colour as unknown where the ColorSpace resources repeat a key, of which Ghostscript reads the first', () => {
+    expect(described({ content: `1 g ${FILL}`, resources: `/ColorSpace<</DefaultGray ${SPOT}/DefaultGray null>>` })).toStrictEqual([
+      'fill unknown default-colour-space [DeviceGray 1]',
+    ]);
+  });
+
   it('reports a device colour that every stream drawing it replaces with one ICCBased space as that space', () => {
     const { paints } = walk({ content: '/I Do', resources: '/ColorSpace<</DefaultGray 111 0 R>>/XObject<</I 103 0 R>>' }, objects);
     expect(paints.map(paint => [describePaint(paint), paint.mark === 'colour' && paint.colour.substituted])).toStrictEqual([['fill ICCBased 1', true]]);
@@ -544,6 +550,14 @@ describe('content renderers draw differently', () => {
     const resources = '/ColorSpace<</UP[/Pattern/DeviceGray]>>/Pattern<</P 101 0 R/U 101 0 R/T 104 0 R>>/XObject<</R 102 0 R/C 103 0 R>>/Font<</T3 107 0 R>>';
     const { walk: result } = walk({ ...page, resources }, objects);
     expect([result.complete, result.warnings.some(warning => warning.code === 'renderers-differ')]).toStrictEqual([complete, !complete]);
+  });
+
+  it('marks the walk incomplete where a page tree node the page inherits from repeats a key', () => {
+    const document = loadDocument(
+      textPdfBytes({ pages: [{ content: `/Z gs 1 0 0 rg ${FILL}` }], root: '/Resources<</ExtGState<</Z<</ca 1>>>>>>/Resources<</ExtGState<</Z<</ca 0>>>>>>' }),
+    );
+    const result = walkPaints(document, 0, none);
+    expect([result.complete, result.warnings.some(warning => warning.code === 'renderers-differ')]).toStrictEqual([false, true]);
   });
 
   it('marks the walk incomplete for printable annotation flags that are not an integer, and not for those that are', () => {
