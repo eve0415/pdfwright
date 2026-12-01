@@ -19,7 +19,7 @@ export interface ShownUnits {
   readonly glyphs: ReadonlyArray<number>;
 }
 
-// ISO 32000-1:2008, 9.8.2, Table 123: FixedPitch is bit 1, Symbolic bit 3 and Italic bit 7.
+// ISO 32000-1:2008, 9.8.2, Table 123: FixedPitch is bit 1, Symbolic bit 3 and Italic bit 7. Nonsymbolic needs "the standard names for those glyphs", and a subset program has no post table to name them, so the font is Symbolic; its codes are CIDs of the Adobe-Identity-0 collection in any case.
 const FIXED_PITCH = 1;
 const SYMBOLIC = 4;
 const ITALIC = 64;
@@ -126,6 +126,7 @@ export const fontObjects = (
           ['FontName', fontName],
           ['Flags', pdfInteger(flags)],
           ['FontBBox', pdfArray(font.bbox.map(value => scaled(value)))],
+          // Without post, a font states no italic angle, and 0 is upright. Ascent and Descent are the font's line metrics, as most writers give them, rather than the glyph extremes Table 122 describes, which the FontBBox gives.
           ['ItalicAngle', pdfReal(italicAngle)],
           ['Ascent', scaled(font.ascent)],
           ['Descent', scaled(font.descent)],
