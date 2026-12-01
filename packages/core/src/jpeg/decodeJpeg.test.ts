@@ -334,7 +334,7 @@ describe('jpeg input validation', () => {
   });
 
   it.each([
-    { marker: 0xc2, precision: 8, components: 3, reason: 'jpeg-progressive' },
+    { marker: 0xc2, precision: 12, components: 3, reason: 'jpeg-12-bit' },
     { marker: 0xc9, precision: 8, components: 3, reason: 'jpeg-arithmetic' },
     { marker: 0xc3, precision: 8, components: 3, reason: 'jpeg-lossless' },
     { marker: 0xc1, precision: 12, components: 3, reason: 'jpeg-12-bit' },
@@ -366,12 +366,12 @@ describe('jpeg input validation', () => {
 });
 
 describe('jpeg frame markers and sampling', () => {
-  // ITU-T T.81 (1992), Table B.1: SOF5 to SOF7 are differential Huffman processes, SOF9 to SOF15 and DAC are arithmetic, and JPG and JPG7 are reserved or extensions.
+  // ITU-T T.81 (1992), Table B.1: SOF5 to SOF7 are differential Huffman processes of hierarchical mode, SOF9 to SOF15 and DAC are arithmetic, and JPG and JPG7 are reserved or extensions.
   it.each([
     { marker: 0xc5, reason: 'jpeg-process' },
     { marker: 0xc8, reason: 'jpeg-process' },
     { marker: 0xf7, reason: 'jpeg-process' },
-    { marker: 0xc6, reason: 'jpeg-progressive' },
+    { marker: 0xc6, reason: 'jpeg-process' },
     { marker: 0xc7, reason: 'jpeg-lossless' },
     { marker: 0xca, reason: 'jpeg-arithmetic' },
     { marker: 0xcb, reason: 'jpeg-arithmetic' },
@@ -1494,9 +1494,9 @@ describe('jpeg multi-scan limits', () => {
     expect(decodedRows(bytes, { maxDecodeSteps: decode })).toStrictEqual(banded(8, [129, 130, 131]));
   });
 
-  it('refuses segments between scans past the default limit of 16 steps per coefficient plus 65,536', () => {
-    // 3 blocks of 64 coefficients give 3,072 + 65,536 steps. Before the spam: DQT, DQT, DHT, DHT, SOF, then DRI, SOS and one entropy-coded byte for the first scan.
-    const limit = 16 * 64 * 3 + 65_536;
+  it('refuses segments between scans past the default limit of 32 steps per coefficient plus 65,536', () => {
+    // 3 blocks of 64 coefficients give 6,144 + 65,536 steps. Before the spam: DQT, DQT, DHT, DHT, SOF, then DRI, SOS and one entropy-coded byte for the first scan.
+    const limit = 32 * 64 * 3 + 65_536;
     const [first = Number.NaN, second = Number.NaN, third = Number.NaN] = scanDataLengths(BYTES);
     const before = headerSteps({ segments: 7, quantizationTables: 2, huffmanValues: [12, AC_SYMBOLS.length], entropy: first });
     // Each comment segment is one step, and the second and third scans' DRI and SOS segments are one step each, with their entropy-coded bytes.
