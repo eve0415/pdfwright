@@ -53,6 +53,7 @@ export type FormCatalogEdit = (catalog: PdfDictionaryEntries, objects: OptionalC
 
 /** Allocates an object number before visiting its references, so cycles and shared objects require one number each. */
 export interface FormObjects {
+  readonly firstNewObject?: number;
   readonly reserve: () => number;
   readonly write: (number: number, value: PdfObject) => void;
   readonly copies: Map<object, number>;

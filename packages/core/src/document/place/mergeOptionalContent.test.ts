@@ -494,3 +494,20 @@ it('refuses layers from a source whose catalog repeats a key', () => {
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
 });
+
+it.each(['ON', 'OFF', 'Locked', 'RBGroups', 'Order', 'AS'])('checks the object numbers named by the target %s array', entry => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const target = (number: number): LoadedDocument => {
+    const ref = `${String(number)} 0 R`;
+    const item = entry === 'RBGroups' || entry === 'Order' ? `[${ref}]` : entry === 'AS' ? `<</Event/View/Category[/View]/OCGs[${ref}]>>` : ref;
+    return pdf([{ content: '', resources: '' }], [group(102, 'Target')], config(`/${entry}[${item}]`, '102 0 R'));
+  };
+  const existing = target(102);
+  append(existing, placePage(existing, source, 0));
+  expect(visible(existing)).toBe('A');
+  for (const number of [99, 103]) {
+    const place = (): PdfForm => placePage(target(number), source, 0);
+    expect(place).toThrow(UnsupportedFeatureError);
+    expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+  }
+});

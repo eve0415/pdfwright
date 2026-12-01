@@ -314,6 +314,7 @@ const built = (context: ContentContext, page: PageEntry, render: (content: Conte
   place(context, record, {
     copies: context.placed.copiedNumbers,
     catalogEdits,
+    firstNewObject: context.objects.size,
     reserve: () => context.objects.add({ kind: 'null' }).objectNumber,
     write: (id, value) => {
       context.objects.set(pdfReference(id, 0), value);

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { expect, it } from 'vitest';
 
 import { runChecked, runQpdf } from '../../../../../scripts/readerOracle.ts';
-import { createDocument, embedFont, extractText, loadDocument, parseTrueTypeFont, placePage, pt, rect, rgb } from '../../index.ts';
+import { UnsupportedFeatureError, createDocument, embedFont, extractText, loadDocument, parseTrueTypeFont, placePage, pt, rect, rgb } from '../../index.ts';
 import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
@@ -351,4 +351,33 @@ it('renders plain artwork from a catalog with repeated keys and unused layers', 
   for (const mode of ['merge', 'refuse'] as const) {
     expect(await renderLayerPage(dir.path, mode, placeLayerPage(original, mode))).toStrictEqual(expected);
   }
+});
+
+const layerCatalog = (groups: string, d: string, extra = ''): string => `/OCProperties<</OCGs[${groups}]/D<<${d}>>${extra}>>`;
+const twoLayerSource = (d: string, extra = ''): Uint8Array =>
+  layeredPage(`${marks(8, 'A')} ${marks(32, 'B')}`, '/Properties<</A 20 0 R/B 21 0 R>>', layerCatalog('20 0 R 21 0 R', d, extra), [
+    layer(20, 'A'),
+    layer(21, 'B'),
+  ]);
+
+const addLayerPages = (target: LoadedDocument, inputs: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const forms = inputs.map(input => placePage(target, loadDocument(input), 0));
+  target.page(0).appendContent(content => {
+    for (const form of forms) {
+      content.form(form, [1, 0, 0, 1, 0, 0]);
+    }
+  });
+  return target.save().toBytes();
+};
+
+it('preserves visibility at the last existing object and refuses a dangling target layer reference', async () => {
+  const input = twoLayerSource('/OFF[21 0 R]');
+  const targetBytes = (off: string): Uint8Array => layeredPage('', '', layerCatalog('20 0 R', `/OFF[${off}]`), [layer(20, 'Unused')]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-reference-'));
+  const expected = await renderLayerPage(dir.path, 'source', input);
+  const existing = addLayerPages(loadDocument(targetBytes('20 0 R')), [input]);
+  expect(await renderLayerPage(dir.path, 'existing', existing)).toStrictEqual(expected);
+  const place = (): Uint8Array => addLayerPages(loadDocument(targetBytes('20 0 R 21 0 R 22 0 R')), [input]);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
 });

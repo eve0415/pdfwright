@@ -181,11 +181,40 @@ const targetFailure = (): never => conflict('the target optional content configu
 const defaultEntries = (read: Read, properties: PdfDictionaryEntries | undefined): PdfDictionaryEntries | undefined =>
   dictionaryOf(read(properties?.get(DEFAULT)));
 
-const checkedTarget = (objects: OptionalContentObjects, catalog: PdfDictionaryEntries | undefined, groups: ReadonlyArray<Group>) => {
+// References to absent objects read as null (ISO 32000-1:2008, 7.3.10).
+// Allocating a new number must not turn an existing configuration entry into a reference to that object.
+const checkTargetReferences = (objects: OptionalContentObjects, read: Read, defaults: PdfDictionaryEntries | undefined, firstNewObject: number): void => {
+  const pending = [ON, OFF, LOCKED, ORDER, RADIO, AS].map(key => defaults?.get(key));
+  const visited = new Set<string>();
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (item?.kind === 'reference') {
+      if (item.objectNumber >= firstNewObject || objects.generationOf(item.objectNumber) === undefined) {
+        conflict('the target optional content configuration names an absent object');
+      }
+      const key = referenceKey(item);
+      if (visited.has(key)) {
+        continue;
+      }
+      visited.add(key);
+    }
+    const value = read(item);
+    if (value?.kind === 'array') {
+      for (const member of items(read, value, targetFailure)) {
+        pending.push(member);
+      }
+    } else if (value?.kind === 'dictionary' && nameOf(read(value.entries.get(TYPE))) !== 'OCG') {
+      pending.push(value.entries.get(GROUPS), value.entries.get(EVENT), value.entries.get(CATEGORY));
+    }
+  }
+};
+
+const checkedTarget = (objects: OptionalContentObjects, catalog: PdfDictionaryEntries | undefined, groups: ReadonlyArray<Group>, firstNewObject = Infinity) => {
   const config = configuration(objects, catalog, targetFailure);
   const read = reader(objects, targetFailure);
   const properties = dictionaryOf(read(catalog?.get(PROPERTIES)));
   const defaults = defaultEntries(read, properties);
+  checkTargetReferences(objects, read, defaults, firstNewObject);
   const base = read(defaults?.get(BASE));
   const name = nameOf(base);
   // ISO 32000-1:2008, Table 101: explicit ON and OFF entries override BaseState. Unchanged has no fixed initial state.
@@ -282,7 +311,7 @@ export const prepareOptionalContent = (
         if (catalog === undefined) {
           targetFailure();
         }
-        checkedTarget(parts.objects, catalog, groups);
+        checkedTarget(parts.objects, catalog, groups, parts.objects.size);
       });
     }
   } else if (groups.some(group => group.effective !== applies(group.intents, view))) {
@@ -364,6 +393,7 @@ const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog
     resolver,
     catalog,
     batch.flatMap(({ placement }) => placement.groups),
+    objects.firstNewObject,
   );
   const nextProperties = parsedDictionaryEntries([...(properties?.entries() ?? [])]);
   const nextDefault = parsedDictionaryEntries([...(defaults?.entries() ?? [])]);
