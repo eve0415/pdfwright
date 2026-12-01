@@ -741,6 +741,50 @@ describe('object store', () => {
   });
 });
 
+// Object streams 1 + 3k for k below n, each holding the string `(head k)` as object 2 + 3k and an empty dictionary as object 3 + 3k; every stream but the last takes the next stream's dictionary as its DecodeParms, so reading object 2 decodes all n streams, each inside the decode of the one before.
+const decodeParmsChain = (n: number): TestPdf =>
+  buildPdf([
+    {
+      xref: 'stream',
+      objects: [],
+      objectStreams: Array.from({ length: n }, (_, k) => ({
+        number: 1 + 3 * k,
+        members: [
+          { number: 2 + 3 * k, body: `(head ${String(k)})` },
+          { number: 3 + 3 * k, body: '<< >>' },
+        ],
+        dictionary: k < n - 1 ? `/DecodeParms ${String(6 + 3 * k)} 0 R` : '',
+      })),
+    },
+  ]);
+
+// In-file streams 1 to n: every stream but the last takes the next stream object as its Length, which is not an integer, so reading object 1 parses all n streams, each inside the parse of the one before, and recovers every Length but the last.
+const lengthChain = (n: number): ReadonlyArray<TestObject> =>
+  Array.from({ length: n }, (_, k) => ({
+    number: k + 1,
+    body: k < n - 1 ? `<</Length ${String(k + 2)} 0 R>>\nstream\nq ${String(k)}\nendstream` : '<</Length 3>>\nstream\nq Q\nendstream',
+  }));
+
+// In-file streams 1 + 3k for k below n, each taking its Length from object 3 + 3k, the integer 3 held by object stream 2 + 3k, whose DecodeParms is the next in-file stream; so each level parses a stream and decodes an object stream inside the parse of the level before.
+// With `tail`, the last object stream's DecodeParms is an in-file dictionary, which one more parse reads.
+const mixedChain = (n: number, tail: boolean): TestPdf =>
+  buildPdf([
+    {
+      xref: 'stream',
+      objects: [
+        ...Array.from({ length: n }, (_, k) => ({ number: 1 + 3 * k, body: `<</Length ${String(3 + 3 * k)} 0 R>>\nstream\nq ${String(k)}\nendstream` })),
+        { number: 3 * n + 1, body: '<< >>' },
+      ],
+      objectStreams: Array.from({ length: n }, (_, k) => ({
+        number: 2 + 3 * k,
+        members: [{ number: 3 + 3 * k, body: String(`q ${String(k)}`.length) }],
+        dictionary: k < n - 1 || tail ? `/DecodeParms ${String(4 + 3 * k)} 0 R` : '',
+      })),
+    },
+  ]);
+
+const depthExceeded: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'stream-resolution-depth' });
+
 describe('nested resolution', () => {
   // The self-reference reads the stream object again before naming its own member, which at a cache budget of 0 parses it again inside its own decode.
   it.each([0, 1_048_576])('refuses an object stream whose DecodeParms names the stream itself and then its own member, at a cache budget of %i', budget => {
@@ -758,6 +802,60 @@ describe('nested resolution', () => {
     }
   });
 
+  it.each([0, 1_048_576])('reads a member behind 32 object streams, each decoded inside the decode of the one before, at a cache budget of %i', budget => {
+    const pdf = decodeParmsChain(32);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: budget });
+    expect(store.resolve(2, 0)).toStrictEqual(literal('head 0'));
+  });
+
+  it.each([
+    [33, 0],
+    [33, 1_048_576],
+    [2000, 0],
+    [2000, 1_048_576],
+  ])('refuses a member behind %i object streams, each decoded inside the decode of the one before, at a cache budget of %i', (n, budget) => {
+    const pdf = decodeParmsChain(n);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: budget });
+    expect(() => store.resolve(2, 0)).toThrow(ResourceLimitError);
+    expect(() => store.resolve(2, 0)).toThrow(depthExceeded);
+  });
+
+  it.each([0, 1_048_576])(
+    'reads a stream at the head of 32 streams, each parsed inside the parse of the one before for its Length, at a cache budget of %i',
+    budget => {
+      const { store, warnings } = storeOf(lengthChain(32), { parsedObjectCacheBytes: budget });
+      expect([data(store.resolve(1, 0)), warnings.map(warning => warning.code)]).toStrictEqual([
+        'q 0',
+        Array.from({ length: 31 }, () => 'stream-length-recovered'),
+      ]);
+    },
+  );
+
+  it.each([
+    [33, 0],
+    [33, 1_048_576],
+    [1000, 0],
+    [1000, 1_048_576],
+  ])('refuses a stream at the head of %i streams, each parsed inside the parse of the one before for its Length, at a cache budget of %i', (n, budget) => {
+    const { store } = storeOf(lengthChain(n), { parsedObjectCacheBytes: budget });
+    expect(() => store.resolve(1, 0)).toThrow(ResourceLimitError);
+    expect(() => store.resolve(1, 0)).toThrow(depthExceeded);
+  });
+
+  it('counts parses and decodes nested in each other against one limit', () => {
+    const at = mixedChain(16, false);
+    expect(data(storeFrom(at.bytes, lastSection(at.sections)).store.resolve(1, 0))).toBe('q 0');
+    const past = mixedChain(16, true);
+    expect(() => storeFrom(past.bytes, lastSection(past.sections)).store.resolve(1, 0)).toThrow(depthExceeded);
+  });
+
+  // The limit counts resolution in progress, not the length of a chain, so a read that finds the rest of the chain cached nests only as deep as what it parses.
+  it('reads the head of a 33-stream Length chain once the stream after it is cached, after a refused read of it', () => {
+    const { store } = storeOf(lengthChain(33));
+    expect(() => store.resolve(1, 0)).toThrow(depthExceeded);
+    expect(data(store.resolve(2, 0))).toBe('q 1');
+    expect(data(store.resolve(1, 0))).toBe('q 0');
+  });
 });
 
 describe('properties', () => {

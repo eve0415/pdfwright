@@ -65,6 +65,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `reference-depth` — References followed when describing a compared value.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
+ * - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
  * - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
  * - `visibility-expression-depth` — Nested arrays of one optional content visibility expression.
  * - `xmp-attributes` — Attributes on one element of an XMP packet `readXmp` reads, at most 256.
@@ -133,6 +134,7 @@ export type ResourceLimitReason =
   | 'recursive-form'
   | 'reference-depth'
   | 'sampled-function-entries'
+  | 'stream-resolution-depth'
   | 'type3-glyph-read-steps'
   | 'visibility-expression-depth'
   | 'xmp-attributes'
