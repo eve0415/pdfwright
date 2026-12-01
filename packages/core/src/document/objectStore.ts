@@ -116,9 +116,8 @@ export class ObjectStore {
     this.trim(object.objectNumber);
   }
 
-  // Evicts spare streams, least recently used first, and then parsed objects other than `kept`, until the cache is within its budget.
-  // A spare stream therefore never pushes out a parsed object, and the parsed objects kept are those a cache of parsed objects alone would keep. Each eviction removes one entry, so the work is constant per entry added.
-  private trim(kept?: number): void {
+  // Evicts spare streams, least recently used first, until the cache is within its budget or none is left.
+  private trimSpare(): void {
     for (const [number, oldest] of this.spare) {
       if (this.cached <= this.context.parsedObjectCacheBytes) {
         return;
@@ -126,6 +125,12 @@ export class ObjectStore {
       this.spare.delete(number);
       this.cached -= oldest.cost;
     }
+  }
+
+  // Evicts spare streams, and then parsed objects other than `kept`, least recently used first, until the cache is within its budget.
+  // A spare stream therefore never pushes out a parsed object, and the parsed objects kept are those a cache of parsed objects alone would keep. Each eviction removes one entry, so the work is constant per entry added.
+  private trim(kept: number): void {
+    this.trimSpare();
     for (const [number, oldest] of this.cache) {
       if (this.cached <= this.context.parsedObjectCacheBytes || number === kept) {
         return;
@@ -182,7 +187,8 @@ export class ObjectStore {
       const cost = this.decodedCost(oldest);
       this.spare.set(oldestNumber, { stream: oldest, cost });
       this.cached += cost;
-      this.trim();
+      // Only spare streams make room for it: a stream leaving the pinned four never pushes out a parsed object.
+      this.trimSpare();
     }
     return stream;
   }

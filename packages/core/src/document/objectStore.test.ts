@@ -12,6 +12,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { originalValue } from '../save/originalValue.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
@@ -386,6 +387,36 @@ describe('object store', () => {
     }
     // Object 20 is still parsed, so reading it again decodes nothing more.
     expect([store.resolve(20, 0), decodes()]).toStrictEqual([first, 5]);
+  });
+
+  it('keeps the parsed object added last when a stream leaves the four read last', () => {
+    // Five unfiltered object streams 10 to 14 without DecodeParms, so that decoding one adds no parsed object.
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [],
+        objectStreams: [10, 11, 12, 13, 14].map(number => ({ number, members: [{ number: 2 * number, body: `(${String(number)})` }] })),
+      },
+    ]);
+    const parsed: Array<number> = [];
+    class ParseCountingStore extends ObjectStore {
+      override parse(objectNumber: number): ReturnType<ObjectStore['parse']> {
+        parsed.push(objectNumber);
+        return super.parse(objectNumber);
+      }
+    }
+    const context = contextOf([], { parsedObjectCacheBytes: 0 });
+    const source = new ByteSource(pdf.bytes);
+    const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
+    const store = new ParseCountingStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
+    for (const number of [20, 22, 24, 26]) {
+      store.resolve(number, 0);
+    }
+    // Stream object 14 is the parsed object added last when decoding stream 14 moves stream 10 out of the four, so the empty budget still keeps it.
+    store.resolve(14, 0);
+    inOperation(() => originalValue(store, 28));
+    store.resolve(14, 0);
+    expect(parsed.filter(number => number === 14)).toHaveLength(1);
   });
 
   it.each([
