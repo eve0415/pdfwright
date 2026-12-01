@@ -318,10 +318,21 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           const hooks = createContentHooks(record, records, { blendingSpace: normalized.group?.colorSpace ?? 'DeviceCMYK' });
           hooks.maxDepth = 27;
           const session = createContentBuilder(fractionDigits, hooks);
-          const data = undoUnitsOnFailure(handles.fontHost, () => {
-            render(session.content);
-            return session.finish().data;
-          });
+          // A draw that fails leaves no font in the page's resources, as it leaves no units on the fonts, unless a draw it made on this page committed and may name them.
+          const fonts = new Map(record.fonts);
+          const { draws } = handles.fontHost.commits;
+          let data: Uint8Array;
+          try {
+            data = undoUnitsOnFailure(handles.fontHost, 'draw', () => {
+              render(session.content);
+              return session.finish().data;
+            });
+          } catch (error: unknown) {
+            if (handles.fontHost.commits.draws === draws) {
+              record.fonts = fonts;
+            }
+            throw error;
+          }
           record.contents.push(isolateContent(data));
         },
         pieceInfo: (input): void => {

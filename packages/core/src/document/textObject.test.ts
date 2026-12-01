@@ -62,6 +62,33 @@ const drawn = (render: (content: ContentBuilder, font: PdfFont) => void, font: T
   return pageContent(loadDocument(document.save().toBytes()), 0);
 };
 
+// A saved document whose page drew nothing, after a draw that showed text and then threw when `fail` is set; a draw that did not throw would leave its content in the file.
+const failedDrawSave = (fail: boolean): Uint8Array => {
+  const document = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
+  const font = embedFont(document, FONT);
+  const page = document.addPage(PAGE);
+  if (fail) {
+    try {
+      page.draw(content => {
+        content.text(text => {
+          text.font(font, 9);
+          text.show('A');
+        });
+        throw new RangeError('stop');
+      });
+    } catch {
+      // The draw fails by design.
+    }
+  }
+  return document.save().toBytes();
+};
+
+const refusedText = (content: ContentBuilder): void => {
+  expect(() => {
+    content.text(() => undefined);
+  }).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'text-object' }));
+};
+
 describe('content.text', () => {
   it('writes BT, Tf, Tm, Tj with two-byte codes, Td, Tc, Tz, Ts and ET, one operator to a line', () => {
     const content = drawn((page, font) => {
@@ -290,6 +317,69 @@ describe('content.text', () => {
     expect([0, 1].map(index => extractText(saved, index).glyphs.map(glyph => [glyph.text, glyph.cid]))).toStrictEqual([[['A', 2]], [['B', 1]]]);
   });
 
+  it('leaves no font in the page or the file after a draw that fails', () => {
+    expect(failedDrawSave(true)).toStrictEqual(failedDrawSave(false));
+  });
+
+  it('forgets the characters of a failed draw when what committed inside it showed no text', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const [outer, inner] = [document.addPage(PAGE), document.addPage(PAGE)];
+    expect(() => {
+      outer.draw(content => {
+        content.text(text => {
+          text.font(font, 9);
+          text.show('A');
+        });
+        inner.draw(empty => {
+          empty.path(path => path.rect(0, 0, 1, 1));
+          empty.fill('nonzero');
+        });
+        throw new RangeError('outer');
+      });
+    }).toThrow(RangeError);
+    outer.draw(content => {
+      content.text(text => {
+        text.font(font, 9);
+        text.show('B');
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['B', 1]]);
+  });
+
+  it('forgets the characters of an append nested in a failed append, which the failure undoes too', () => {
+    const source = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+    const document = loadDocument(source);
+    const font = embedFont(document, FONT);
+    const show =
+      (text: string) =>
+      (content: ContentBuilder): void => {
+        content.text(builder => {
+          builder.font(font, 9);
+          builder.show(text);
+        });
+      };
+    expect(() => {
+      document.page(0).appendContent(content => {
+        show('A')(content);
+        document.page(0).appendContent(show('B'));
+        throw new RangeError('outer');
+      });
+    }).toThrow(RangeError);
+    document.page(0).appendContent(show('\u{20BB7}'));
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['\u{20BB7}', 1]]);
+  });
+
   it('records nothing for a draw whose content fails to finish', () => {
     const document = createDocument();
     const font = embedFont(document, FONT);
@@ -313,11 +403,6 @@ describe('content.text', () => {
   });
 
   it('refuses path construction inside a text object, and a text object while a path is open until a paint or clip ends it', () => {
-    const refusedText = (content: ContentBuilder): void => {
-      expect(() => {
-        content.text(() => undefined);
-      }).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'text-object' }));
-    };
     const content = drawn((page, font) => {
       let captured: PathBuilder | undefined;
       page.path(path => {

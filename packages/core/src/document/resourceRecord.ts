@@ -37,6 +37,8 @@ export interface DocumentRecords {
   images: WeakMap<PdfImage, ImageRecord>;
   groups: WeakMap<PdfGroup, GroupRecord>;
   fonts: WeakMap<PdfFont, FontRecord>;
+  /** The FontHost's commit counts, which showing text updates. */
+  fontCommits: { uses: number; draws: number; appends: number };
 }
 
 export interface ImageObjectNumbers {
@@ -202,7 +204,13 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       resources.fonts.set(record, assigned);
       return assigned;
     },
-    encodeText: (font, text) => fontRecord(records, font).encode(text),
+    encodeText: (font, text) => {
+      const codes = fontRecord(records, font).encode(text);
+      if (codes.length > 0) {
+        records.fontCommits.uses++;
+      }
+      return codes;
+    },
   };
 };
 

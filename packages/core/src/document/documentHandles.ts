@@ -39,7 +39,13 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
   const images: Array<ImageRecord> = [];
   const groups: Array<GroupRecord> = [];
   const fontHost = createFontHost();
-  const records: DocumentRecords = { separations: new WeakMap(), images: new WeakMap(), groups: new WeakMap(), fonts: fontHost.records };
+  const records: DocumentRecords = {
+    separations: new WeakMap(),
+    images: new WeakMap(),
+    groups: new WeakMap(),
+    fonts: fontHost.records,
+    fontCommits: fontHost.commits,
+  };
   const { fractionDigits } = options;
   return {
     records,
@@ -65,7 +71,7 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       hooks.maxDepth = 25;
       hooks.inheritsState = true;
       const session = createContentBuilder(fractionDigits, hooks);
-      const { data, summary } = undoUnitsOnFailure(fontHost, () => {
+      const { data, summary } = undoUnitsOnFailure(fontHost, 'draw', () => {
         render(session.content);
         return session.finish();
       });

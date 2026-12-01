@@ -32,23 +32,31 @@ export interface FontHost {
   readonly fonts: Array<FontRecord>;
   readonly handles: WeakMap<TrueTypeFont, PdfFont>;
   readonly existingTags: Set<string>;
-  /** How many pieces of content that may show text have been committed: drawn, made into a group or appended. */
-  readonly commits: { count: number };
+  /** How often content has shown text, and how many draws or groups and appends that showed text have been committed. */
+  readonly commits: { uses: number; draws: number; appends: number };
 }
 
 /**
  * Runs `run`, content that may show text with the document's fonts, and when it throws, forgets the units every font recorded while it ran, so that content which failed leaves nothing on the fonts it showed.
- * When other content was committed while it ran, such as a group made or another page drawn inside it, the units stay, since that content outlives the failure and may show them; a run that returns commits its content.
+ * A run that returns and showed text commits: a draw or a group, which nothing undoes, or an append, which an append around it undoes when it fails.
+ * When a run fails after content inside it committed text that outlives the failure (a draw or a group, or, unless the failing run is an append, an append), the units stay, since that content may show them.
  */
-export const undoUnitsOnFailure = <T>(host: FontHost, run: () => T): T => {
+export const undoUnitsOnFailure = <T>(host: FontHost, kind: 'draw' | 'append', run: () => T): T => {
   const units = host.fonts.map(font => font.unitCount());
-  const commits = host.commits.count;
+  const { uses, draws, appends } = host.commits;
   try {
     const result = run();
-    host.commits.count++;
+    if (host.commits.uses !== uses) {
+      if (kind === 'append') {
+        host.commits.appends++;
+      } else {
+        host.commits.draws++;
+      }
+    }
     return result;
   } catch (error: unknown) {
-    if (host.commits.count === commits) {
+    const outlives = host.commits.draws !== draws || (kind === 'draw' && host.commits.appends !== appends);
+    if (!outlives) {
       for (const [index, font] of host.fonts.entries()) {
         font.restore(units[index] ?? 0);
       }
@@ -57,7 +65,13 @@ export const undoUnitsOnFailure = <T>(host: FontHost, run: () => T): T => {
   }
 };
 
-export const createFontHost = (): FontHost => ({ records: new WeakMap(), fonts: [], handles: new WeakMap(), existingTags: new Set(), commits: { count: 0 } });
+export const createFontHost = (): FontHost => ({
+  records: new WeakMap(),
+  fonts: [],
+  handles: new WeakMap(),
+  existingTags: new Set(),
+  commits: { uses: 0, draws: 0, appends: 0 },
+});
 
 // Keyed by the document objects createDocument and loadDocument return, as registerInternals keys loaded documents.
 const hosts = new WeakMap<PdfDocument | LoadedDocument, FontHost>();
