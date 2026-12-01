@@ -186,6 +186,18 @@ export const addVarnishPlate = (input: Uint8Array): VarnishEdit => {
 };
 ```
 
+### Reading streams
+
+`document.encodedStream(reference)` returns `{ dictionary, data, filters }` for a stream in a loaded document, including edits. The dictionary is a copy and the filter list pairs full filter names with copies of their parameter dictionaries. The `data` array is the stored bytes. It can share memory with the input or an edit, so treat it like a save's chunks and leave its bytes and buffer intact. When a stream spans input segments, the parser joins its bytes once per parse. A converted image generates new bytes on each read.
+
+`document.decodeStream(reference, options)` returns `{ data, remainingFilters, warnings }`. It applies Flate and LZW with their predictors, ASCIIHex, ASCII85, RunLength and Identity Crypt in filter order. Decoder warnings, such as a repaired Flate checksum, belong to the result. The caller owns `data` and can change it, including when the stream has no filters or the read stops before the first filter.
+
+DCTDecode, JPXDecode, CCITTFaxDecode and JBIG2Decode throw `UnsupportedFeatureError` with reason `stream-filter` by default. Pass `{ imageFilters: 'stop' }` to get the bytes before the first image filter, followed in `remainingFilters` by that filter and the rest of the chain with their parameter dictionaries. For example, after stripping ASCII85 from a DCT stream, pass the returned bytes to `decodeJpeg`. Unknown filters throw `UnsupportedFeatureError` with reason `stream-filter` when decoding, and Crypt filters that need decryption throw with reason `crypt-filter`.
+
+Both reads refuse external-file streams with `UnsupportedFeatureError` reason `external-stream` and require a stream reference, throwing `InvalidArgumentError` with reason `not-a-stream` for a free, absent, deleted or non-stream object. References into the source file use the document's generation policy. A mismatched reference to an edited object reads as absent. Malformed filter names and parameter dictionary entries throw `ParseError` with reason `stream-filter`. The encoded read lists filter names and parameters without interpreting the parameters. The decoded read follows references to the values its decoders use.
+
+`decodeStream` defaults to the document's `maxDecodedBytes` (16 MiB by default). An explicit limit can be higher or lower. The limit applies to every filter's output and to the returned bytes, with `ResourceLimitError` reason `max-decoded-bytes` past it. Each method is one [document operation](packages/core/README.md#work-per-operation). The decoded read charges the stream to `maxProcessedBytes` and the encoded read charges the work of resolving objects. Both reads run any pending conversion that produces the stream.
+
 ## Inspecting a file
 
 `listFonts`, `listColorants`, `walkPaints`, `extractText` and `matchText` read a loaded document without changing it.
