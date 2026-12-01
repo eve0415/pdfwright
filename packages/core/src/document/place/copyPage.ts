@@ -1,5 +1,5 @@
 import type { WorkBudget } from '../../error/workBudget.ts';
-import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { EffectiveBox, EffectiveBoxes } from '../loadedPage.ts';
@@ -783,7 +783,7 @@ export interface PageCopy {
   readonly resourceReference: PdfDirectObject | undefined;
   readonly copy: CopiedPage;
   readonly at: (id: number) => CopiedObject | undefined;
-  readonly references: Iterable<number>;
+  readonly copiedReference: (reference: PdfReference) => number | undefined;
   readonly hasNonStreamContents: () => boolean;
 }
 
@@ -891,11 +891,15 @@ export const preparePageCopy = <T>(
 
     const tags = subsetTags({ target, edited, closure, direct: walk.fonts, existing, taken: takenTags(fontHost.existingTags) });
 
+    const copiedReference = (reference: PdfReference): number | undefined => {
+      const index = current(edited, reference) ? closure.index.get(reference.objectNumber) : undefined;
+      const id = index === undefined ? undefined : ids[index];
+      return id === NO_COPY ? undefined : id;
+    };
     const copier = new ValueCopier(
       reference => {
-        const index = current(edited, reference) ? closure.index.get(reference.objectNumber) : undefined;
-        const id = index === undefined || index === SEVERED ? NO_COPY : (ids[index] ?? NO_COPY);
-        return id === NO_COPY ? { kind: 'null' } : { kind: 'reference', objectNumber: id, generation: 0 };
+        const id = copiedReference(reference);
+        return id === undefined ? { kind: 'null' } : { kind: 'reference', objectNumber: id, generation: 0 };
       },
       walk.severedValues,
       (from, to) => {
@@ -925,7 +929,7 @@ export const preparePageCopy = <T>(
       resourceReference: resources,
       copy: result,
       at: copyLookup(existing?.copies, copies, base),
-      references: closure.index.keys(),
+      copiedReference,
       hasNonStreamContents: () =>
         contents.some(member => {
           if (member.kind !== 'reference') {

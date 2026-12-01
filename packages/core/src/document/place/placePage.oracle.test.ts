@@ -84,13 +84,33 @@ const pixels = (ppm: Uint8Array): Raster => {
 
 type Renderer = 'ghostscript' | 'mupdf' | 'poppler';
 
-const render = async (renderer: Renderer, file: string, dpi: string): Promise<ReturnType<typeof pixels>> => {
+const render = async (renderer: Renderer, file: string, dpi: string, event?: 'view' | 'print'): Promise<ReturnType<typeof pixels>> => {
   switch (renderer) {
     case 'ghostscript':
-      return pixels((await runChecked('gs', ['-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=ppmraw', `-r${dpi}`, '-sOutputFile=-', file])).stdout);
+      return pixels(
+        (
+          await runChecked('gs', [
+            '-q',
+            '-dBATCH',
+            '-dNOPAUSE',
+            '-dSAFER',
+            '-sDEVICE=ppmraw',
+            `-r${dpi}`,
+            '-sOutputFile=-',
+            ...(event === undefined ? [] : [`-dPrinted=${String(event === 'print')}`]),
+            file,
+          ])
+        ).stdout,
+      );
     case 'mupdf':
       return pixels((await runChecked('mutool', ['draw', '-q', '-r', dpi, '-c', 'rgb', '-F', 'ppm', '-o', '-', file, '1'])).stdout);
     case 'poppler':
+      if (event === 'print') {
+        const postscript = await runChecked('pdftops', ['-level3', '-r', dpi, file, '-']);
+        return pixels(
+          (await runChecked('gs', ['-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=ppmraw', `-r${dpi}`, '-sOutputFile=-', '-'], postscript.stdout)).stdout,
+        );
+      }
       return pixels((await runChecked('pdftoppm', ['-r', dpi, '-singlefile', file])).stdout);
   }
 };
@@ -197,4 +217,69 @@ it.each([
     ['mupdf', 240, 160, 0],
     ['poppler', 240, 160, 0],
   ]);
+});
+
+const layer = (number: number, name: string, usage = '') => ({
+  number,
+  body: `<</Type/OCG/Name(${name})${usage}>>`,
+});
+
+it.each([
+  ['ghostscript', 'view'],
+  ['ghostscript', 'print'],
+  ['mupdf', 'view'],
+  ['poppler', 'view'],
+  ['poppler', 'print'],
+] as const)('renders placed optional content like the source in %s %s mode', async (renderer, event) => {
+  const original = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        {
+          number: 1,
+          body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R 6 0 R 7 0 R]/D<</OFF[6 0 R]/AS[<</Event/Print/Category[/Print]/OCGs[7 0 R]>>]>>>>>>',
+        },
+        { number: 2, body: '<</Type/Pages/Count 1/Kids[3 0 R]>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Properties<</Shown 5 0 R/Hidden 6 0 R/Screen 7 0 R/Membership 8 0 R>>/XObject<</Hidden 9 0 R>>>>/Contents 4 0 R>>',
+        },
+        {
+          number: 4,
+          body: streamBody(
+            '',
+            '/OC /Shown BDC 1 0 0 rg 10 10 20 20 re f EMC /OC /Hidden BDC 0 0 1 rg 40 10 20 20 re f EMC /Hidden Do /OC /Screen BDC 0 g 70 10 20 20 re f EMC /OC /Membership BDC 1 0 1 rg 10 50 20 20 re f EMC',
+          ),
+        },
+        layer(5, 'Shown'),
+        layer(6, 'Hidden'),
+        layer(7, 'Screen', '/Usage<</Print<</PrintState/OFF>>>>'),
+        { number: 8, body: '<</Type/OCMD/OCGs[5 0 R]/P/AllOff>>' },
+        { number: 9, body: streamBody('/Type/XObject/Subtype/Form/OC 6 0 R/BBox[0 0 100 100]/Resources<<>>', '0 1 0 rg 40 50 20 20 re f') },
+      ],
+    },
+  ]).bytes;
+  const target = createDocument();
+  const form = placePage(target, loadDocument(original), 0);
+  target.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+  });
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layers-'));
+  const input = path.join(dir.path, 'source.pdf');
+  const output = path.join(dir.path, 'placed.pdf');
+  await writeFile(input, original);
+  await writeFile(output, target.save().toBytes());
+  await runQpdf(['--check', input]);
+  await runQpdf(['--check', output]);
+  const [expected, actual] = await Promise.all([render(renderer, input, '72', event), render(renderer, output, '72', event)]);
+  const at = (x: number, y: number): Array<number> => [...expected.data.subarray(3 * (y * expected.width + x), 3 * (y * expected.width + x) + 3)];
+  expect([at(20, 80), at(50, 80), at(50, 40), at(20, 40), at(80, 80)]).toStrictEqual([
+    [255, 0, 0],
+    [255, 255, 255],
+    [255, 255, 255],
+    [255, 255, 255],
+    event === 'print' && renderer === 'ghostscript' ? [255, 255, 255] : [0, 0, 0],
+  ]);
+  expect([actual.width, actual.height, actual.data]).toStrictEqual([expected.width, expected.height, expected.data]);
 });

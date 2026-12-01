@@ -2,6 +2,7 @@ import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentBuilder } from './contentBuilder.ts';
 import type { DocumentHandles } from './documentHandles.ts';
 import type { FontObjects, FontRecord } from './fontRecord.ts';
+import type { FormCatalogEdit, FormObjects } from './formRecord.ts';
 import type { ResourceAddition, ResourceCategory, ResourceContext } from './pageResources.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecord } from './resourceRecord.ts';
@@ -32,7 +33,8 @@ export interface ContentContext extends ResourceContext {
   readonly placed: ResourceNumbers;
   readonly fractionDigits: number;
   /** Set when appended content uses a PDF 1.4 transparency feature, so that saving can raise the version. */
-  readonly features: { transparency: boolean };
+  readonly features: { transparency: boolean; optionalContent: boolean };
+  readonly updateCatalog: (update: FormCatalogEdit) => void;
   /** The unit count and subset tag each written font's objects were last built with. */
   readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly tag: string | undefined }>;
 }
@@ -107,7 +109,7 @@ const blendingSpace = (context: ContentContext, page: PageEntry): BlendingSpace 
 };
 
 // Writes the image and group objects a record uses, nested groups first, once per document, and reserves the six objects of each font it uses, which materializeFonts fills.
-const place = (context: ContentContext, record: ResourceRecord): void => {
+const place = (context: ContentContext, record: ResourceRecord, forms: FormObjects): void => {
   const { objects, placed } = context;
   for (const font of record.fonts.keys()) {
     if (!placed.fontNumbers.has(font)) {
@@ -126,14 +128,9 @@ const place = (context: ContentContext, record: ResourceRecord): void => {
   for (const form of record.forms.keys()) {
     // ISO 32000-1:2008, Table 58: the reset state uses PDF 1.4 transparency parameters.
     context.features.transparency = true;
+    context.features.optionalContent ||= form.optionalContent;
     if (!placed.formNumbers.has(form)) {
-      const number = form.build({
-        copies: placed.copiedNumbers,
-        reserve: () => objects.add({ kind: 'null' }).objectNumber,
-        write: (id, value) => {
-          objects.set(pdfReference(id, 0), value);
-        },
-      });
+      const number = form.build(forms);
       placed.formNumbers.set(form, number);
     }
   }
@@ -141,7 +138,7 @@ const place = (context: ContentContext, record: ResourceRecord): void => {
     if (placed.groupNumbers.has(group)) {
       continue;
     }
-    place(context, group);
+    place(context, group, forms);
     const resources = resourceDictionary(group, placed) ?? pdfDictionary();
     placed.groupNumbers.set(group, objects.add(groupObject(group.attributes, group.content, resources, group.pieceInfo)).objectNumber);
     group.written = true;
@@ -313,7 +310,18 @@ const built = (context: ContentContext, page: PageEntry, render: (content: Conte
       context.features.transparency = true;
     }
   }
-  place(context, record);
+  const catalogEdits = new Set<FormCatalogEdit>();
+  place(context, record, {
+    copies: context.placed.copiedNumbers,
+    catalogEdits,
+    reserve: () => context.objects.add({ kind: 'null' }).objectNumber,
+    write: (id, value) => {
+      context.objects.set(pdfReference(id, 0), value);
+    },
+  });
+  for (const update of catalogEdits) {
+    context.updateCatalog(update);
+  }
   addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
   return data;
 };

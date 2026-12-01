@@ -83,7 +83,9 @@ describe('font writer reachability', () => {
       entries.map(([specifier]) => [
         specifier,
         true,
-        specifier !== '@pdfwright/core/testing' ? ['copyPage.ts', 'placePage.ts', 'placementHost.ts'].map(file => path.join(PLACE, file)).toSorted() : [],
+        specifier !== '@pdfwright/core/testing'
+          ? ['copyPage.ts', 'mergeOptionalContent.ts', 'placePage.ts', 'placementHost.ts'].map(file => path.join(PLACE, file)).toSorted()
+          : [],
       ]),
     );
   });

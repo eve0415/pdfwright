@@ -1,3 +1,5 @@
+import type { OptionalContentObjects } from '../content/optionalContent.ts';
+import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { BoxName } from './loadedPage.ts';
@@ -25,6 +27,8 @@ export interface PlacementReport {
   readonly overprint: boolean;
   /** The source's output intent names, which stay with that document. */
   readonly outputIntents: ReadonlyArray<{ readonly subtype: string; readonly outputConditionIdentifier: string }>;
+  /** Names of the groups added by this placement and the number of source configurations left behind. Groups already prepared for this target are omitted. */
+  readonly optionalContent: { readonly addedGroups: ReadonlyArray<string>; readonly alternateConfigurations: number };
   /** Printable annotations and entries left behind, the source document's structure tree presence, and objects that use the caller's resources. */
   readonly leftBehind: {
     readonly printableAnnotations: number;
@@ -44,15 +48,20 @@ export interface PdfForm {
   readonly placement: PlacementReport;
 }
 
+/** Updates the catalog after the form objects for one draw or save have been written. Returns whether the catalog changed. */
+export type FormCatalogEdit = (catalog: PdfDictionaryEntries, objects: OptionalContentObjects) => boolean;
+
 /** Allocates an object number before visiting its references, so cycles and shared objects require one number each. */
 export interface FormObjects {
   readonly reserve: () => number;
   readonly write: (number: number, value: PdfObject) => void;
   readonly copies: Map<object, number>;
+  readonly catalogEdits: Set<FormCatalogEdit>;
 }
 
 /** The page form and the objects it reaches, written on the first draw that needs them. */
 export interface FormRecord {
+  readonly optionalContent: boolean;
   readonly build: (objects: FormObjects) => number;
 }
 
