@@ -1,3 +1,5 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
+
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 
@@ -47,9 +49,13 @@ export class PdfEmitter {
     this.flushed += bytes.length;
   }
 
-  /** Emits stream data: as a view of its own when it is at least 16,384 bytes long, which replaces `writer`, and otherwise copied into the buffer. */
-  data(bytes: Uint8Array): void {
-    if (bytes.length >= MIN_VIEW_BYTES) {
+  /** Emits each span directly, or copies a contiguous array shorter than 16,384 bytes into the syntax buffer. */
+  data(bytes: StreamBytes): void {
+    if (!isUint8Array(bytes)) {
+      for (const span of bytes.spans) {
+        this.view(span);
+      }
+    } else if (bytes.length >= MIN_VIEW_BYTES) {
       this.view(bytes);
     } else {
       this.writer.writeBytes(bytes);
