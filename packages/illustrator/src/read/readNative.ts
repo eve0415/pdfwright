@@ -1199,15 +1199,31 @@ const PLUGIN_ART = new RegExp(String.raw`^${LITERAL} (\S+) (\S+) (\S+) XP$`, 'u'
 
 const PLUGIN: Unholdable = { skip: 'plugin-art', description: 'native plugin art' };
 
-// Reads the plugin line after its 0 Ae, with the art dictionaries and appearance lines after it.
-const readPluginLine = (cursor: Cursor, opening: LineRecord, state: LayerState, ending: ItemScope['ending'], first: boolean): void => {
+// Checks a plugin line, which follows its 0 Ae.
+const checkPluginLine = (opening: LineRecord): void => {
   const plugin = PLUGIN_ART.exec(opening.text);
   if (plugin === null) {
     throw unsupported(`unknown native group opener ${opening.text}`, opening.offset);
   }
   parseNativeLiteral(plugin[1] ?? '', opening.offset);
   numbers(plugin.slice(2, 5), opening.offset);
-  readGroupEnd(cursor, state, 'group', ending, first);
+};
+
+// Whether the cursor stands on plugin art's source art: a group commented out with %_, from %_0 Ae and %_u to %_U and %_9 () XW, that no named appearance follows. The look-ahead stops at the end of the commented lines, which are read once more afterwards, so the read stays linear.
+const isPluginSource = (cursor: Cursor): boolean => {
+  const commented = (ahead: number): string | undefined => {
+    const record = cursor.peekOffset(ahead);
+    return record?.kind === 'line' && record.text.startsWith('%_') ? record.text : undefined;
+  };
+  if (commented(0) !== '%_0 Ae' || commented(1) !== '%_u') {
+    return false;
+  }
+  let end = 2;
+  while (commented(end) !== undefined) {
+    end++;
+  }
+  const after = cursor.peekOffset(end);
+  return end >= 4 && commented(end - 2) === '%_U' && commented(end - 1) === '%_9 () XW' && !(after?.kind === 'line' && isNamedAppearance(after.text));
 };
 
 /** One object as read: an item, a clipping path with the offset a misplaced one is refused at, or a construct the model cannot hold. */
@@ -1263,7 +1279,8 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       const { geometry, drawing } = compound;
       return drawing.painting === undefined ? { clip: { geometry }, at: offset } : { item: pathItem(geometry, drawing.painting, drawing.locked) };
     }
-    readPluginLine(cursor, opening, state, ending, first);
+    checkPluginLine(opening);
+    readGroupEnd(cursor, state, 'group', ending, first);
     return PLUGIN;
   }
   if (isPathStart(line)) {
@@ -1338,49 +1355,49 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     if (line === '%AI5_BeginLayer') {
       throw unsupported('sublayers are unsupported', offset);
     }
-    if (line.startsWith('%_') || isNamedAppearance(line)) {
+    if (line === '%_0 Ae' && isPluginSource(cursor)) {
+      // Plugin art kept with its source art is that source art commented out with %_ as a group, the lock, hidden and Ap lines of the art the plugin draws, a group holding that art, then 0 Ae, the plugin line, its art dictionaries and 9 () XW. It is left out whole, as one object, hidden when it starts after 1 Xw whatever Xw lines stand inside it. The drawn art is read through, so that its state lines set state as kept art's do, but with a log of its own, so that nothing in it is counted or refused before the plugin line shows the whole to be plugin art.
+      const mark = log.mark();
+      const left = state.hidden ? HIDDEN : PLUGIN;
       while (peekLine(cursor)?.startsWith('%_') === true) {
         cursor.takeLine();
       }
-      if (line.startsWith('%_') && !isNamedAppearance(peekLine(cursor) ?? '')) {
-        // Plugin art kept with its source art is written as that source art commented out with %_, state lines, a group holding the art the plugin draws, then 0 Ae and the plugin line. It is read through, so that the drawn art's state lines set state, and left out whole, as one object, hidden when it starts after 1 Xw whatever Xw lines stand inside it.
-        const mark = log.mark();
-        const left = state.hidden ? HIDDEN : PLUGIN;
-        if (state.hidden) {
-          log.refuse(HIDDEN.skip, offset, HIDDEN.description);
-        }
-        while (consumeStateLine(cursor, state)) {
-          // State lines before the drawn art set state like any other.
-        }
-        const opener = cursor.peekOffset(1);
-        if (!/^[01] Ae$/u.test(peekLine(cursor) ?? '') || opener?.kind !== 'line' || opener.text !== 'u') {
-          throw unsupported(`unknown native layer operator ${line}`, offset);
-        }
-        const drawn = readObject(cursor, scope, state, log, previous === undefined);
-        expectLine(cursor, '0 Ae');
-        readPluginLine(cursor, cursor.takeRecord(), state, ending, previous === undefined);
-        // Only now is the object known to be plugin art, so only now is it refused as such.
-        log.refuse(left.skip, offset, left.description);
-        apart = state.loose;
-        const { named } = state;
-        state.loose = false;
-        state.named = false;
-        log.rollback(mark);
-        if ('clip' in drawn) {
-          // As after a clipping path itself, only art dictionaries may stand between the plugin art and Q.
-          if (apart) {
-            throw unsupported('native clipping path is not the last object of its clipping group', cursor.at());
-          }
-          finishClipItems(cursor, ending, drawn.at);
-          return { items, clip: left };
-        }
-        log.skip(left.skip, offset, left.description);
-        previous = { offset, mark, kept: false, named, emptied: false };
-        continue;
+      while (/^[01] (?:A|Ap|Xw)$/u.test(peekLine(cursor) ?? '')) {
+        consumeStateLine(cursor, state);
       }
+      const opener = cursor.peekOffset(1);
+      if (peekLine(cursor) !== '0 Ae' || opener?.kind !== 'line' || opener.text !== 'u') {
+        throw unsupported(`unknown native layer operator ${line}`, offset);
+      }
+      const drawn = readObject(cursor, scope, state, skipLog('skip'), previous === undefined);
+      expectLine(cursor, '0 Ae');
+      checkPluginLine(cursor.takeRecord());
+      while (peekLine(cursor) === '%_/ArtDictionary :') {
+        skipArtDictionary(cursor);
+      }
+      expectLine(cursor, '9 () XW');
+      state.loose = false;
+      state.named = false;
+      apart = false;
+      log.refuse(left.skip, offset, left.description);
+      if ('clip' in drawn) {
+        finishClipItems(cursor, ending, drawn.at);
+        return { items, clip: left };
+      }
+      log.skip(left.skip, offset, left.description);
+      previous = { offset, mark, kept: false, named: false, emptied: false };
+      continue;
+    }
+    if (line.startsWith('%_') || isNamedAppearance(line)) {
       // An object with an effect is written as a group holding the art the effect draws, then its source art commented out with %_, then its named appearance, as observed in files saved by Illustrator 28 to 31; one without an effect has the named appearance right after it.
       if (previous === undefined || previous.named || apart) {
         throw unsupported(line.startsWith('%_') ? `unknown native layer operator ${line}` : 'named native appearances are unsupported', offset);
+      }
+      while (peekLine(cursor)?.startsWith('%_') === true) {
+        cursor.takeLine();
+      }
+      if (!isNamedAppearance(peekLine(cursor) ?? '')) {
+        throw unsupported(`unknown native layer operator ${line}`, offset);
       }
       cursor.takeLine();
       leaveOutPrevious(previous);

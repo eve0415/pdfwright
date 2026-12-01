@@ -1520,17 +1520,32 @@ describe('grammar of files saved by Illustrator', () => {
     { name: 'a guide line that holds further operators', body: savedPath(second, ['(placeholder) * 0 1 0 0 k (other) *']), at: '(placeholder) * 0' },
     {
       name: 'commented-out art followed by a path rather than a group',
-      body: ['%_0 Ae', '%_u', '%_U', ...savedPath(second, ['f'])],
+      body: ['%_0 Ae', '%_u', '%_U', '%_9 () XW', ...savedPath(second, ['f'])],
       at: '%_0 Ae',
     },
     {
       name: 'commented-out art and a group that no plugin line follows',
-      body: ['%_0 Ae', '%_u', '%_U', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', ...savedPath(third, ['f'])],
+      body: ['%_0 Ae', '%_u', '%_U', '%_9 () XW', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', ...savedPath(third, ['f'])],
       at: '3 10 m',
     },
     {
       name: 'commented-out art and a group followed by a group rather than plugin art',
-      body: ['%_0 Ae', '%_u', '%_U', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', '0 Ae', 'u', ...savedPath(third, ['f']), 'U', '9 () XW'],
+      body: [
+        '%_0 Ae',
+        '%_u',
+        '%_U',
+        '%_9 () XW',
+        '0 Ae',
+        'u',
+        ...savedPath(second, ['f']),
+        'U',
+        '9 () XW',
+        '0 Ae',
+        'u',
+        ...savedPath(third, ['f']),
+        'U',
+        '9 () XW',
+      ],
       at: 'u\r3 10 m',
     },
     { name: 'a commented-out point', body: ['%_0 0 m'], at: '%_0 0 m' },
@@ -2065,11 +2080,55 @@ describe('skipped content', () => {
     { name: 'no plugin line', after: [...savedPath(third, ['f'])], at: '3 10 m' },
     { name: 'a group rather than plugin art', after: ['0 Ae', 'u', ...savedPath(third, ['f']), 'U', '9 () XW'], at: 'u\r3 10 m' },
   ])('refuses commented-out art and a group followed by $name without a reason when content is refused', ({ after, at }) => {
-    const bytes = savedNative([[...blackFill, '%_0 Ae', '%_u', '%_U', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', ...after]], date);
+    const bytes = savedNative([[...blackFill, '%_0 Ae', '%_u', '%_U', '%_9 () XW', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', ...after]], date);
     const error = refusal(bytes);
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toMatchObject({ reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
+  });
+
+  // Plugin art with its source art is recognised only whole, so a construct inside its drawn art is never reported before its plugin line is read.
+  it.each([
+    { name: 'plugin art', hidden: [] },
+    { name: 'hidden plugin art', hidden: ['1 Xw'] },
+  ])('refuses $name with its source art whose drawn text no plugin line follows without a reason when content is refused', ({ hidden }) => {
+    const plugin = savedPluginArtWithSource(savedPath(fourth, ['f']), [...savedText, ...savedPath(second, ['f'])]).slice(0, -savedPluginArt.length);
+    const bytes = savedNative([[...blackFill, ...hidden, ...plugin, ...savedPath(third, ['f'])]], date);
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '3 10 m'))));
+    }
+  });
+
+  it.each([
+    { name: 'a comment that is no group', source: ['%_1 w'], at: '%_1 w' },
+    { name: 'a group that 9 () XW does not end', source: ['%_0 Ae', '%_u', '%_U'], at: '%_0 Ae' },
+  ])('refuses commented-out $name before a group and a plugin line', ({ source, at }) => {
+    const plugin = savedPluginArtWithSource([], savedPath(second, ['f'])).slice(4);
+    const bytes = savedNative([[...blackFill, ...savedPath(fourth, ['f']), ...source, ...plugin, ...savedPath(first, ['f'])]], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, at))));
+  });
+
+  // A state line after the plugin line would set state for the objects after a construct left out whole, so the plugin line ends exactly as written.
+  it.each([
+    {
+      name: 'that draws a clipping path',
+      drawn: savedPath(second, ['h', 'W', 'n']),
+      wrap: (plugin: ReadonlyArray<string>) => ['0 Ae', 'q', ...savedPath(third, ['f']), ...plugin, 'Q', '9 () XW'],
+    },
+    { name: 'that draws a path', drawn: savedPath(second, ['f']), wrap: (plugin: ReadonlyArray<string>) => [...plugin] },
+  ])('refuses a fill rule line in the trailer of plugin art with its source art $name', ({ drawn, wrap }) => {
+    const plugin = [...savedPluginArtWithSource(savedPath(fourth, ['n']), drawn).slice(0, -1), '1 XR', '0 0 Xd', '6 () XW'];
+    const bytes = savedNative([[...blackFill, ...wrap(plugin), ...savedPath(first, ['f'])]], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '1 XR'))));
   });
 
   // The 0 Xw among the state lines before the drawn art does not make plugin art that starts after 1 Xw visible.
@@ -2092,7 +2151,7 @@ describe('skipped content', () => {
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toMatchObject({ reason: undefined });
-    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '0 1 0 0 k\r'))));
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '0 1 0 0 k'))));
   });
 
   it('refuses plugin art with its source art whose drawn clipping path is not the last object of its clipping group', () => {
