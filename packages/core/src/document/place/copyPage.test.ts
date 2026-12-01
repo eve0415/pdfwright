@@ -119,8 +119,22 @@ const type0 = (tag: string, first: number): ReadonlyArray<TestObject> => [
   { number: first + 2, body: `<</Type/FontDescriptor/FontName/${tag}+Sans/Flags 4>>` },
 ];
 
+// A TrueType font and its descriptor: the font without Type, the descriptor without Type, or the font's BaseFont in an object of its own.
+const font = (spelling: 'font' | 'descriptor' | 'name'): ReadonlyArray<TestObject> => [
+  {
+    number: 10,
+    body: `<<${spelling === 'font' ? '' : '/Type/Font'}/Subtype/TrueType/BaseFont ${spelling === 'name' ? '12 0 R' : '/CCCCCC+Sans'}/FontDescriptor 11 0 R>>`,
+  },
+  { number: 11, body: `<<${spelling === 'descriptor' ? '' : '/Type/FontDescriptor'}/FontName/CCCCCC+Sans/Flags 4>>` },
+  ...(spelling === 'name' ? [{ number: 12, body: '/CCCCCC+Sans' }] : []),
+];
+
+// The tag of index `index` in base-26 order from AAAAAA, for indexes below 676.
+const tagAt = (index: number): string => `AAAA${String.fromCodePoint(0x41 + Math.floor(index / 26), 0x41 + (index % 26))}`;
+
+// The tagged font names the copies hold, as BaseFont or FontName values or as name objects, in copy order.
 const tagsOf = (target: PdfDocument | LoadedDocument): ReadonlyArray<string> =>
-  copiesOf(target).flatMap(copy => [...(/\/(?:BaseFont|FontName)\/([A-Z]{6}\+\w+)/gu.exec(copy) ?? [])].slice(1));
+  copiesOf(target).flatMap(copy => [...(/\/([A-Z]{6}\+\w+)/u.exec(copy) ?? [])].slice(1));
 
 const FONT_FILE = parseTrueTypeFont(
   syntheticTrueType({ name: 'Copied-Regular', glyphs: [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] }),
@@ -891,6 +905,74 @@ describe('subset tags', () => {
     });
     const again = copyPage(target, source, 0);
     expect([again.copied.objects, tagsOf(target)]).toStrictEqual([1, ['ABCDEG+Sans', 'ABCDEG+Sans', 'ABCDEG+Sans', 'ABCDEG+Sans']]);
+  });
+
+  it('moves the tags of fonts and descriptors without Type and of a BaseFont held in a name object', () => {
+    const copied = (['font', 'descriptor', 'name'] as const).map(spelling => {
+      const target = load('/Resources<</Font<</F0 5 0 R>>>>', [{ number: 5, body: '<</Type/Font/Subtype/TrueType/BaseFont/CCCCCC+Held>>' }]);
+      copyPage(target, load('/Resources<</Font<</F1 10 0 R>>>>', font(spelling)), 0);
+      return tagsOf(target);
+    });
+    expect(copied).toStrictEqual([
+      ['CCCCCD+Sans', 'CCCCCD+Sans'],
+      ['CCCCCD+Sans', 'CCCCCD+Sans'],
+      ['CCCCCD+Sans', 'CCCCCD+Sans'],
+    ]);
+  });
+
+  it('gives a re-copied font the tag of its own reused descriptor, not that of another font with the same tag', () => {
+    const source = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 1 1]>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<</Font<</F 10 0 R>>>>>>' },
+            { number: 4, body: '<</Type/Page/Parent 2 0 R/Resources<</Font<</F 20 0 R>>>>>>' },
+            { number: 5, body: '<</Type/Page/Parent 2 0 R/Resources<</Font<</F1 20 0 R/F2 10 0 R>>>>>>' },
+            { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/XXXXXX+One/FontDescriptor 11 0 R>>' },
+            { number: 11, body: '<</Type/FontDescriptor/FontName/XXXXXX+One/Flags 4>>' },
+            { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/XXXXXX+Two/FontDescriptor 21 0 R>>' },
+            { number: 21, body: '<</Type/FontDescriptor/FontName/XXXXXX+Two/Flags 4>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const target = createDocument();
+    copyPage(target, source, 0);
+    copyPage(target, source, 1);
+    // Font 20 is copied anew beside its reused descriptor 21 and font 10 with its descriptor 11, all reused.
+    source.set(pdfReference(20, 0), source.get(pdfReference(20, 0)));
+    copyPage(target, source, 2);
+    expect(tagsOf(target)).toStrictEqual(['XXXXXX+One', 'XXXXXX+One', 'XXXXXY+Two', 'XXXXXY+Two', 'XXXXXY+Two']);
+  });
+
+  it('moves tags in steps linear in the tags taken and moved', () => {
+    const count = 30;
+    // Thirty fonts tagged AAAAAA, AAAAAB and on, under resources object 5.
+    const fonts = (): LoadedDocument =>
+      load('/Resources 5 0 R', [
+        { number: 5, body: `<</Font<<${Array.from({ length: count }, (_, index) => `/F${String(index)} ${String(10 + index)} 0 R`).join('')}>>>>` },
+        ...Array.from({ length: count }, (_, index) => ({ number: 10 + index, body: `<</Type/Font/Subtype/Type1/BaseFont/${tagAt(index)}+F>>` })),
+      ]);
+    const target = createDocument();
+    copyPage(target, fonts(), 0);
+    const source = fonts();
+    // A first copy into another target parses the source, so that the copy measured charges the walk and the tag steps alone.
+    const charged = withOperation([source], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+      copyPage(createDocument(), source, 0);
+      const before = currentMeter().used;
+      copyPage(target, source, 0);
+      return currentMeter().used - before;
+    });
+    // The walk visits the reference to 5, its Font dictionary, thirty references and three values in each font, and reaches 31 objects; the first moved tag steps over the thirty taken tags, and each later one over the tag moved before it.
+    const walk = 1 + 1 + count + 3 * count + (count + 1);
+    expect([charged, tagsOf(target).slice(count).toSorted()]).toStrictEqual([
+      (walk + count + (count - 1)) * VALUE_WEIGHT,
+      Array.from({ length: count }, (_, index) => `${tagAt(count + index)}+F`),
+    ]);
   });
 
   it('moves a tag a font the loaded target built holds', () => {

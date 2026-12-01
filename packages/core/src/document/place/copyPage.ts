@@ -73,6 +73,9 @@ const RECT = pdfName('Rect').bytes;
 const OUTLINE_LINKS = [pdfName('Parent').bytes, pdfName('Prev').bytes, pdfName('Next').bytes, pdfName('First').bytes, pdfName('Last').bytes];
 const BASE_FONT = pdfName('BaseFont').bytes;
 const FONT_NAME = pdfName('FontName').bytes;
+const FLAGS = pdfName('Flags').bytes;
+const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
+const DESCENDANT_FONTS = pdfName('DescendantFonts').bytes;
 
 // ISO 32000-1:2008, 7.3.8.2: writers set Length from the data they write, and an indirect Length must not pull its integer object into the copy.
 const LENGTH = 'Length';
@@ -252,18 +255,6 @@ const subsetTagOf = (name: PdfDirectObject | undefined): string | undefined => {
     }
   }
   return latin1(name.bytes.subarray(0, 6));
-};
-
-// The key of a font dictionary or font descriptor that carries a subset tag: BaseFont of a font (ISO 32000-1:2008, Tables 111, 112 and 117) or FontName of a descriptor (Table 122).
-const tagKeyOf = (value: PdfObject): Uint8Array | undefined => {
-  if (value.kind !== 'dictionary') {
-    return undefined;
-  }
-  const type = nameText(value.entries.get(TYPE));
-  if (type === 'Font') {
-    return BASE_FONT;
-  }
-  return type === 'FontDescriptor' ? FONT_NAME : undefined;
 };
 
 // A box that shares nothing with the one read from the source: its rectangle and the reference to the node it is inherited from are new.
@@ -676,43 +667,6 @@ class ValueCopier {
   }
 }
 
-// One subset tag for each tag the copies carry: the tag a reused copy of a font with the same tag carries, else the tag itself when no font of the target holds it, else the next tag by nextTag that neither the target nor another copied font holds (ISO 32000-1:2008, 9.6.4: "Different subsets in the same PDF file shall have different tags").
-// The tags that are kept are settled first, so that a moved tag never lands on a tag another copied font keeps.
-const assignTags = (input: {
-  readonly anewTags: ReadonlySet<string>;
-  readonly reusedTags: ReadonlyMap<string, string>;
-  readonly taken: Set<string>;
-}): Map<string, string> => {
-  const { anewTags, reusedTags, taken } = input;
-  const assigned = new Map<string, string>();
-  for (const tag of anewTags) {
-    const reused = reusedTags.get(tag);
-    if (reused !== undefined) {
-      assigned.set(tag, reused);
-    } else if (!taken.has(tag)) {
-      assigned.set(tag, tag);
-    }
-  }
-  for (const tag of assigned.values()) {
-    taken.add(tag);
-  }
-  for (const tag of anewTags) {
-    if (assigned.has(tag)) {
-      continue;
-    }
-    let chosen = tag;
-    while (taken.has(chosen)) {
-      chosen = nextTag(chosen);
-    }
-    taken.add(chosen);
-    assigned.set(tag, chosen);
-  }
-  return assigned;
-};
-
-const tagOfCopy = (copy: CopiedObject | undefined, key: Uint8Array): string | undefined =>
-  copy?.kind === 'value' && copy.value.kind === 'dictionary' ? subsetTagOf(copy.value.entries.get(key)) : undefined;
-
 /**
  * Copies the objects a page of `source` reaches into the placement host of `target`, without changing either document's objects.
  * The roots are the page's effective Resources (ISO 32000-1:2008, 7.7.3.4 and Table 30), its Group and its content streams; the page dictionary itself is not copied, so none of its other entries is followed.
@@ -797,7 +751,7 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
       ids.push(isAnew ? next++ : (closure.prior[index]?.id ?? NO_COPY));
     }
 
-    const tags = subsetTags({ target, closure, existing, taken: new Set(fontHost.existingTags) });
+    const tags = subsetTags({ target, edited, closure, existing, taken: new Set(fontHost.existingTags) });
 
     const copier = new ValueCopier(reference => {
       const index = current(edited, reference) ? closure.index.get(reference.objectNumber) : undefined;
@@ -810,7 +764,9 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
       if (!isAnew || value === undefined) {
         continue;
       }
-      copies.push(copyObject({ copier, value, data: closure.data[index], source: edited, streamData, tags: tags.assigned }));
+      copies.push(
+        copyObject({ copier, value, data: closure.data[index], source: edited, streamData, holder: tags.holders.get(index), tag: tags.assigned.get(index) }),
+      );
     }
     const result: CopiedPage = {
       resources: resources === undefined ? undefined : copier.value(resources),
@@ -890,71 +846,19 @@ const contentIds = (contents: ReadonlyArray<PdfDirectObject>, closure: Closure, 
   return list;
 };
 
-interface Tags {
-  // The tag each tag carried by a font copied anew is copied as.
-  readonly assigned: ReadonlyMap<string, string>;
-  // The subset tags of a loaded target's own fonts, when this call listed them.
-  readonly listed: ReadonlyArray<string> | undefined;
-}
-
-// Chooses the subset tags of the fonts copied anew: the taken tags are the target's FontHost tags, which hold the tags copied into it before, the tags of the fonts a loaded target holds, listed once per target, and those of the fonts it built.
-const subsetTags = (input: { target: PdfDocument | LoadedDocument; closure: Closure; existing: PlacementHost | undefined; taken: Set<string> }): Tags => {
-  const { target, closure, existing, taken } = input;
-  const anewTags = new Set<string>();
-  const reusedTags = new Map<string, string>();
-  for (const [index, value] of closure.values.entries()) {
-    const key = tagKeyOf(value);
-    const tag = key === undefined || value.kind !== 'dictionary' ? undefined : subsetTagOf(value.entries.get(key));
-    if (key === undefined || tag === undefined) {
-      continue;
-    }
-    const prior = closure.prior[index];
-    if (closure.anew[index] === true || prior === undefined) {
-      anewTags.add(tag);
-      continue;
-    }
-    const carried = tagOfCopy(existing?.copies[prior.id], key);
-    if (carried !== undefined && !reusedTags.has(tag)) {
-      reusedTags.set(tag, carried);
-    }
-  }
-  if (anewTags.size === 0) {
-    return { assigned: new Map(), listed: undefined };
-  }
-  let listed: Array<string> | undefined;
-  if ('page' in target) {
-    if (existing?.fontsListed !== true) {
-      listed = [];
-      for (const font of listFonts(target, { shownOn: false }).fonts) {
-        if (font.subset.state !== 'not-subset' && font.subset.tag !== undefined) {
-          listed.push(font.subset.tag);
-          taken.add(font.subset.tag);
-        }
-      }
-    }
-    for (const tag of internalsOf(target)?.builtFontTags() ?? []) {
-      taken.add(tag);
-    }
-  }
-  return { assigned: assignTags({ anewTags, reusedTags, taken }), listed };
-};
-
 const copyObject = (input: {
   readonly copier: ValueCopier;
   readonly value: PdfObject;
   readonly data: { readonly start: number; readonly end: number } | undefined;
   readonly source: EditedObjects;
   readonly streamData: 'view' | 'copy';
-  readonly tags: ReadonlyMap<string, string>;
+  // The holder of a subset tag the value is, and the tag it is given.
+  readonly holder: TagHolder | undefined;
+  readonly tag: string | undefined;
 }): CopiedObject => {
-  const { copier, value, data, source, streamData, tags } = input;
+  const { copier, value, data, source, streamData, holder, tag } = input;
   if (value.kind !== 'stream') {
-    const copy = copier.value(value);
-    const key = tagKeyOf(copy);
-    if (key !== undefined && copy.kind === 'dictionary') {
-      retag(copy.entries, key, tags);
-    }
-    return { kind: 'value', value: copy };
+    return { kind: 'value', value: retag(copier.value(value), holder, tag) };
   }
   const xobject = isXObject(value.dictionary);
   const dictionary = copier.dictionary(value.dictionary, key => {
@@ -975,16 +879,217 @@ const copyObject = (input: {
   return { kind: 'stream', dictionary, chunks: [joined], views: false };
 };
 
-const retag = (entries: PdfDictionaryEntries, key: Uint8Array, tags: ReadonlyMap<string, string>): void => {
-  const name = entries.get(key);
-  const tag = subsetTagOf(name);
-  const replacement = tag === undefined ? undefined : tags.get(tag);
-  if (name?.kind !== 'name' || replacement === undefined || replacement === tag) {
-    return;
+// ISO 32000-1:2008, Table 110: the font types, whose dictionaries name the font in BaseFont (Tables 111, 112, 117 and 121).
+const FONT_SUBTYPES = new Set(['Type0', 'Type1', 'MMType1', 'Type3', 'TrueType', 'CIDFontType0', 'CIDFontType2']);
+
+/** Where a subset tag a copy carries is: in an entry of a font dictionary or font descriptor, or in a name object such an entry references. */
+interface TagHolder {
+  // The closure index of the object whose copy holds the name.
+  readonly index: number;
+  // The entry that holds the name, or undefined when the object is the name.
+  readonly key: Uint8Array | undefined;
+  readonly tag: string;
+}
+
+interface Tags {
+  // Every tag holder of the closure, by closure index.
+  readonly holders: ReadonlyMap<number, TagHolder>;
+  // The tag each holder copied anew carries, by closure index.
+  readonly assigned: ReadonlyMap<number, string>;
+  // The subset tags of a loaded target's own fonts, when this call listed them.
+  readonly listed: ReadonlyArray<string> | undefined;
+}
+
+// The entry of a font dictionary or font descriptor that holds its name, with or without Type: BaseFont of a font of a type of Table 110, and FontName of a descriptor, which has Flags (Table 122).
+const tagKeyOf = (edited: EditedObjects, value: PdfObject): Uint8Array | undefined => {
+  if (value.kind !== 'dictionary') {
+    return undefined;
   }
+  const { entries } = value;
+  const type = nameThrough(edited, entries.get(TYPE));
+  if (entries.has(BASE_FONT) && (type === 'Font' || FONT_SUBTYPES.has(nameThrough(edited, entries.get(SUBTYPE)) ?? ''))) {
+    return BASE_FONT;
+  }
+  return entries.has(FONT_NAME) && (type === 'FontDescriptor' || entries.has(FLAGS)) ? FONT_NAME : undefined;
+};
+
+// The tag a copy carries where the holder says.
+const tagOfCopy = (copy: CopiedObject | undefined, key: Uint8Array | undefined): string | undefined => {
+  if (copy?.kind !== 'value') {
+    return undefined;
+  }
+  if (key === undefined) {
+    return subsetTagOf(copy.value);
+  }
+  return copy.value.kind === 'dictionary' ? subsetTagOf(copy.value.entries.get(key)) : undefined;
+};
+
+// A name with its subset tag replaced by `tag`.
+const retagged = (name: Extract<PdfDirectObject, { kind: 'name' }>, tag: string): PdfDirectObject => {
   const bytes = Uint8Array.from(name.bytes);
   for (let index = 0; index < 6; index++) {
-    bytes[index] = replacement.codePointAt(index) ?? 0x41;
+    bytes[index] = tag.codePointAt(index) ?? 0x41;
   }
-  entries.set(key, { kind: 'name', bytes });
+  return { kind: 'name', bytes };
+};
+
+/**
+ * The tag holders of the closure grouped by font: a font with its descendant fonts, their descriptors and the name objects they hold their names in, joined through FontDescriptor, DescendantFonts, BaseFont and FontName (ISO 32000-1:2008, Tables 117 and 121), with a union of sets over closure indices.
+ * The groups and their holders are in walk order.
+ */
+const fontGroups = (edited: EditedObjects, closure: Closure): Array<Array<TagHolder>> => {
+  const parent = closure.values.map((_, index) => index);
+  const find = (index: number): number => {
+    let root = index;
+    while ((parent[root] ?? root) !== root) {
+      root = parent[root] ?? root;
+    }
+    for (let node = index; node !== root;) {
+      const next = parent[node] ?? root;
+      parent[node] = root;
+      node = next;
+    }
+    return root;
+  };
+  const indexOf = (value: PdfDirectObject | undefined): number | undefined => {
+    if (value?.kind !== 'reference' || !current(edited, value)) {
+      return undefined;
+    }
+    const index = closure.index.get(value.objectNumber);
+    return index === undefined || index === SEVERED ? undefined : index;
+  };
+  const join = (left: number, right: number | undefined): void => {
+    if (right !== undefined) {
+      parent[find(right)] = find(left);
+    }
+  };
+  const holders: Array<TagHolder> = [];
+  for (const [index, value] of closure.values.entries()) {
+    const key = tagKeyOf(edited, value);
+    if (key === undefined || value.kind !== 'dictionary') {
+      continue;
+    }
+    const name = value.entries.get(key);
+    const held = indexOf(name);
+    const nameObject = held === undefined ? undefined : closure.values[held];
+    const tag = subsetTagOf(name) ?? (nameObject?.kind === 'name' ? subsetTagOf(nameObject) : undefined);
+    if (tag !== undefined) {
+      holders.push(held === undefined ? { index, key, tag } : { index: held, key: undefined, tag });
+    }
+    join(index, held);
+    join(index, indexOf(value.entries.get(FONT_DESCRIPTOR)));
+    const descendants = value.entries.get(DESCENDANT_FONTS);
+    const array = descendants?.kind === 'array' ? descendants : closure.values[indexOf(descendants) ?? -1];
+    if (array?.kind === 'array') {
+      for (const item of array.items) {
+        join(index, indexOf(item));
+      }
+    }
+  }
+  const groups = new Map<number, Array<TagHolder>>();
+  for (const holder of holders) {
+    const root = find(holder.index);
+    const group = groups.get(root) ?? [];
+    group.push(holder);
+    groups.set(root, group);
+  }
+  return [...groups.values()];
+};
+
+/**
+ * Chooses one subset tag for each font a copy holds anew, so that "Different subsets in the same PDF file shall have different tags" (ISO 32000-1:2008, 9.6.4):
+ * the tag a reused member of the font carries, else the font's own tag when the target holds no font with it, else the next tag by nextTag that neither the target nor another copied font holds.
+ * The taken tags are the target's FontHost tags, which hold the tags copied into it before, the tags of the fonts a loaded target holds, listed once per target, so that a font added to the target later is not seen, and those of the fonts it built.
+ * The tags that are kept are settled first, so that a moved tag never lands on a tag another copied font keeps; moved fonts are taken in the order of their tags, with one cursor that only advances, so the steps are linear in the taken and moved tags, and each step is charged.
+ */
+const subsetTags = (input: {
+  readonly target: PdfDocument | LoadedDocument;
+  readonly edited: EditedObjects;
+  readonly closure: Closure;
+  readonly existing: PlacementHost | undefined;
+  readonly taken: Set<string>;
+}): Tags => {
+  const { target, edited, closure, existing, taken } = input;
+  const decided: Array<{ readonly holders: ReadonlyArray<TagHolder>; readonly tag: string }> = [];
+  const undecided: Array<{ readonly holders: ReadonlyArray<TagHolder>; readonly tag: string }> = [];
+  const groups = fontGroups(edited, closure);
+  for (const holders of groups) {
+    if (!holders.some(holder => closure.anew[holder.index] === true)) {
+      continue;
+    }
+    let reused: string | undefined;
+    for (const holder of holders) {
+      const prior = closure.prior[holder.index];
+      if (closure.anew[holder.index] === false && prior !== undefined) {
+        reused ??= tagOfCopy(existing?.copies[prior.id], holder.key);
+      }
+    }
+    const [first] = holders;
+    if (reused !== undefined) {
+      decided.push({ holders, tag: reused });
+    } else if (first !== undefined) {
+      undecided.push({ holders, tag: first.tag });
+    }
+  }
+  let listed: Array<string> | undefined;
+  if (undecided.length > 0 && 'page' in target) {
+    if (existing?.fontsListed !== true) {
+      listed = [];
+      for (const font of listFonts(target, { shownOn: false }).fonts) {
+        if (font.subset.state !== 'not-subset' && font.subset.tag !== undefined) {
+          listed.push(font.subset.tag);
+          taken.add(font.subset.tag);
+        }
+      }
+    }
+    for (const tag of internalsOf(target)?.builtFontTags() ?? []) {
+      taken.add(tag);
+    }
+  }
+  const moved: Array<{ readonly holders: ReadonlyArray<TagHolder>; readonly tag: string }> = [];
+  for (const group of undecided) {
+    if (taken.has(group.tag)) {
+      moved.push(group);
+    } else {
+      taken.add(group.tag);
+      decided.push(group);
+    }
+  }
+  const meter = currentMeter();
+  let cursor: string | undefined;
+  for (const group of moved.toSorted((left, right) => (left.tag < right.tag ? -1 : left.tag > right.tag ? 1 : 0))) {
+    // Every tag from the group's own to the cursor is taken, so the first free tag after the cursor is the first after the group's own.
+    let chosen = cursor !== undefined && cursor > group.tag ? cursor : group.tag;
+    while (taken.has(chosen)) {
+      meter.charge(VALUE_WEIGHT);
+      chosen = nextTag(chosen);
+    }
+    taken.add(chosen);
+    cursor = chosen;
+    decided.push({ holders: group.holders, tag: chosen });
+  }
+  const assigned = new Map<number, string>();
+  for (const { holders, tag } of decided) {
+    for (const holder of holders) {
+      if (closure.anew[holder.index] === true) {
+        assigned.set(holder.index, tag);
+      }
+    }
+  }
+  return { holders: new Map(groups.flat().map(holder => [holder.index, holder] as const)), assigned, listed };
+};
+
+// Gives a copy the tag its holder was assigned, in the entry that holds its name or as the name it is.
+const retag = (copy: PdfDirectObject, holder: TagHolder | undefined, tag: string | undefined): PdfDirectObject => {
+  if (holder === undefined || tag === undefined) {
+    return copy;
+  }
+  if (holder.key === undefined) {
+    return copy.kind === 'name' ? retagged(copy, tag) : copy;
+  }
+  const name = copy.kind === 'dictionary' ? copy.entries.get(holder.key) : undefined;
+  if (copy.kind === 'dictionary' && name?.kind === 'name') {
+    copy.entries.set(holder.key, retagged(name, tag));
+  }
+  return copy;
 };
