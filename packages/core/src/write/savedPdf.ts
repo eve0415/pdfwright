@@ -22,7 +22,7 @@ export interface BufferedSavedPdf {
  */
 export interface StreamedSavedPdf extends SaveDetails {
   readonly kind: 'streamed';
-  /** Generates the whole output again on every read, as one array of chunks. */
+  /** Generates the whole output again on every read, as one array of chunks, which share memory with the document as a buffered save's chunks do. */
   readonly chunks: ReadonlyArray<Uint8Array>;
   readonly byteLength: number;
   readonly toBytes: () => Uint8Array;
