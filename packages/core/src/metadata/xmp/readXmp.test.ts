@@ -1,5 +1,5 @@
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
-import type { ReadXmp, ReadXmpOptions, XmpProperty, XmpReadResult } from './readXmp.ts';
+import type { ReadXmp, ReadXmpOptions, XmpFinding, XmpProperty, XmpReadResult } from './readXmp.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -70,6 +70,25 @@ const utf16be = (text: string): Array<number> =>
   Array.from({ length: text.length }, (_, index) => text.charCodeAt(index)).flatMap(unit => [unit >> 8, unit & 0xff]);
 const utf32be = (text: string): Array<number> =>
   Array.from(text, character => character.codePointAt(0) ?? 0).flatMap(code => [code >>> 24, (code >> 16) & 0xff, (code >> 8) & 0xff, code & 0xff]);
+
+// The result of a read and the work parseXmp charged for it.
+interface CountedRead {
+  readonly result: ReadXmp;
+  readonly steps: number;
+}
+
+// The work parseXmp charges: one step per namespace binding it stores in a scope, and one per character of a key it hashes to find duplicate properties.
+const work = (text: string): CountedRead => {
+  const budget = new WorkBudget(Number.MAX_SAFE_INTEGER, 'max-xmp-tokens', 'unbounded');
+  const result = parseXmp(new TextEncoder().encode(text), DEFAULT_XML_LIMITS.maxTokens, budget);
+  return { result, steps: budget.used };
+};
+
+// The whole result of an unwrapped packet with these properties and findings.
+const unwrapped = (properties: ReadonlyArray<XmpProperty>, findings: ReadonlyArray<XmpFinding> = []): XmpReadResult => ({
+  ok: true,
+  packet: { encoding: 'utf8', wrapper: { begin: false, end: undefined }, subject: '', properties, findings },
+});
 
 describe('reading XMP packets', () => {
   it('reads simple, attribute, URI, language alternative, ordered and opaque properties', () => {
@@ -278,13 +297,6 @@ describe('reading XMP packets', () => {
     ]);
   });
 
-  // The work parseXmp charges: one step per namespace binding it stores in a scope, and one per character of a key it hashes to find duplicate properties.
-  const work = (text: string): { readonly result: ReadXmp; readonly steps: number } => {
-    const budget = new WorkBudget(Number.MAX_SAFE_INTEGER, 'max-xmp-tokens', 'unbounded');
-    const result = parseXmp(encode(text), DEFAULT_XML_LIMITS.maxTokens, budget);
-    return { result, steps: budget.used };
-  };
-
   // 1,000 properties, each with its own local name, in one namespace whose name is 10,004 characters long, then the first again: hashing the namespace with each local name would cost about 10,000,000 steps.
   it('hashes a long namespace name once, not once per property', () => {
     const uri = `urn:${'u'.repeat(10_000)}`;
@@ -436,14 +448,6 @@ describe('readXmp', () => {
   // Seven tokens: the rdf:RDF, rdf:Description and dc:format start tags, the text "a", and the three end tags.
   const sevenTokens = `<rdf:RDF ${RDF}><rdf:Description ${DC}><dc:format>a</dc:format></rdf:Description></rdf:RDF>`;
 
-  // The whole result of an unwrapped packet with these properties and findings.
-  const unwrapped = (
-    properties: ReadonlyArray<XmpProperty>,
-    findings: ReadonlyArray<{ readonly code: string; readonly detail: string }> = [],
-  ): XmpReadResult => ({
-    ok: true,
-    packet: { encoding: 'utf8', wrapper: { begin: false, end: undefined }, subject: '', properties, findings },
-  });
   const sevenTokensRead = unwrapped([
     {
       namespace: 'http://purl.org/dc/elements/1.1/',

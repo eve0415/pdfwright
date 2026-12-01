@@ -405,6 +405,11 @@ const charged = (bytes: Uint8Array, scope: MetadataScope): number => {
   });
 };
 
+// Whether packets that may be absent have no orphans to read, checked as a caller holding such a value would check it.
+const noOrphans = (packets: DocumentMetadata['packets'] | undefined): boolean =>
+  // @ts-expect-error 'not-read' has no orphans, so optional chaining does not compile either.
+  packets?.orphans === undefined;
+
 describe('reading only the catalog metadata', () => {
   const FLATE_PACKET = latin1Text(
     deflateZlib(latin1Bytes(packet('<pdf:Producer>P</pdf:Producer><dc:title><rdf:Alt><rdf:li xml:lang="x-default">T</rdf:li></rdf:Alt></dc:title>'))),
@@ -500,9 +505,7 @@ describe('reading only the catalog metadata', () => {
   // A type-checked caller cannot read the packets until it has ruled out 'not-read'; untyped JavaScript reads undefined from the string.
   it('makes a type-checked caller rule out not-read before reading the packets', () => {
     const metadata = readMetadata(loadDocument(fixture(true, 'classic')), { scope: 'catalog' });
-    // @ts-expect-error 'not-read' has no orphans, so optional chaining does not compile either.
-    const orphans: unknown = metadata.packets?.orphans;
-    expect([metadata.packets, orphans]).toStrictEqual(['not-read', undefined]);
+    expect([metadata.packets, noOrphans(metadata.packets)]).toStrictEqual(['not-read', true]);
   });
 
   it('reads every packet with scope all, as without a scope', () => {
