@@ -101,7 +101,7 @@ export interface PaintMarkedContent {
 export type NoMarkReason =
   /** Optional content hides it (ISO 32000-1:2008, 8.11.3.1). */
   | 'optional-content'
-  /** Its alpha constant, times that of the groups it is in, is 0; in a Type 3 glyph procedure both alpha constants are, since a renderer may paint the glyph with either. */
+  /** Its alpha constant, times that of the groups it is in, is 0; in a Type 3 glyph procedure both alpha constants are, since a renderer may paint the glyph with either; for an image or image mask only the groups' count, since Ghostscript 10.05.1 draws one it downsamples whatever its own alpha constant. */
   | 'alpha'
   /** It is in the group of a soft mask, whose paints make the mask (11.6.5.2). */
   | 'soft-mask-group'
@@ -207,6 +207,8 @@ const IDENTITY: PaintCommon['transform'] = Object.freeze([1, 0, 0, 1, 0, 0] as c
 const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'text', 'image-mask', 'inline-image-mask']);
 
 type ResourceChain = PaintEvent['resourceChain'];
+
+const IMAGES: ReadonlySet<PaintEvent['kind']> = new Set(['image', 'inline-image', 'image-mask', 'inline-image-mask']);
 
 const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean =>
   left === right ||
@@ -495,7 +497,11 @@ class PaintWalker {
       event.kind === 'stroke' ||
       (event.kind === 'fill-stroke' && owner === 1) ||
       (event.kind === 'text' && (owner > 0 || !FILLING_MODES.has(state.renderMode)));
-    const own = glyph ? Math.max(state.fillAlpha, state.strokeAlpha) : strokes ? state.strokeAlpha : state.fillAlpha;
+    let own = glyph ? Math.max(state.fillAlpha, state.strokeAlpha) : strokes ? state.strokeAlpha : state.fillAlpha;
+    // Ghostscript 10.05.1 draws an image or image mask it downsamples whatever its own alpha constant, though not under a group's.
+    if (IMAGES.has(event.kind)) {
+      own = 1;
+    }
     const alpha = own * group;
     if (alpha <= 0 || Number.isNaN(alpha)) {
       return NONE['alpha'];

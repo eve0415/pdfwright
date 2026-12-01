@@ -233,6 +233,22 @@ describe('paints that leave no mark', () => {
     ]);
   });
 
+  it('reads an image and an image mask at alpha 0 as painted, since Ghostscript draws a downsampled one regardless, and at a group alpha of 0 as leaving no mark', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u0000\u0000') },
+      { number: 101, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/ImageMask true', '\u0000') },
+      { number: 102, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency>>/Resources<</XObject<</Im 100 0 R>>>>', '/Im Do') },
+    ];
+    const resources = '/ExtGState<</Clear<</ca 0>>>>/XObject<</Im 100 0 R/Mask 101 0 R/G 102 0 R>>';
+    const content = '/Clear gs 1 0 0 rg /Im Do /Mask Do BI /IM true /W 8 /H 1 ID \u0000 EI /G Do';
+    expect(described({ content, resources }, objects)).toStrictEqual([
+      'image unknown image-samples',
+      'image-mask DeviceRGB 1 0 0',
+      'image-mask DeviceRGB 1 0 0',
+      'image none alpha',
+    ]);
+  });
+
   it('reads hidden content as visible when optional content is ignored', () => {
     expect(described({ content: `/OC /Off BDC 1 0 0 rg ${FILL} EMC`, resources: PROPERTIES }, [], { optionalContent: 'ignore' })).toStrictEqual([
       'fill DeviceRGB 1 0 0',
