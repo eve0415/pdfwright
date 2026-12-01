@@ -179,6 +179,14 @@ describe('reading XMP packets', () => {
     expect(parseXmp(new TextEncoder().encode(text), 8192)).toStrictEqual({ ok: false, reason: 'too-many-tokens' });
   });
 
+  // XMP Part 1, 7.2: a property is named by its namespace URI and its local name, so urn:a with bc and urn:ab with c are two properties although their joined names agree.
+  it('does not report two properties whose namespace and local name join to the same text', () => {
+    const text = packet(`<rdf:Description xmlns:p="urn:a" xmlns:q="urn:ab"><p:bc>x</p:bc><q:c>y</q:c></rdf:Description>`);
+    expect([findings(text), findings(packet(`<rdf:Description xmlns:p="urn:a" xmlns:q="urn:a"><p:bc>x</p:bc><q:bc>y</q:bc></rdf:Description>`))]).toStrictEqual(
+      [[], ['duplicate-property']],
+    );
+  });
+
   it('reports one finding for repeated duplicates of the same property', () => {
     const text = packet(`<rdf:Description ${PDF}>${'<pdf:Producer>P</pdf:Producer>'.repeat(4)}</rdf:Description>`);
     expect(findings(text)).toStrictEqual(['duplicate-property']);
@@ -260,7 +268,7 @@ describe('reading XMP packets', () => {
     ).toStrictEqual([[...names, 'a0'].map(name => [true, name]), [{ code: 'duplicate-property', detail: `${uri}a0 occurs more than once` }]]);
   });
 
-  // 60 wrapping elements that each declare 256 namespaces, and 80,000 elements inside them that each declare one more: a reader that copies the declarations in scope for every element that declares one does not finish within the test timeout.
+  // 60 wrapping elements that each declare 256 namespaces, and 150,000 elements inside them that each declare one more: a reader that copies the declarations in scope for every element that declares one does not finish within the test timeout.
   it('reads many namespace declarations inside a wide scope', () => {
     let open = '';
     let close = '';
@@ -268,7 +276,7 @@ describe('reading XMP packets', () => {
       open += `<w${String(level)} ${Array.from({ length: 256 }, (_, index) => `xmlns:n${String(level)}_${String(index)}="urn:${String(level)}_${String(index)}"`).join(' ')}>`;
       close = `</w${String(level)}>${close}`;
     }
-    const leaves = '<z:q xmlns:z="urn:z"/>'.repeat(80_000);
+    const leaves = '<z:q xmlns:z="urn:z"/>'.repeat(150_000);
     const text = `${open}<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p" xmlns:n0_0="urn:inner"><p:v>${leaves}</p:v><n0_0:x/><n59_255:y/></rdf:Description></rdf:RDF>${close}`;
     expect(summary(text)).toStrictEqual([
       ['urn:pv', 'element', { kind: 'opaque' }],
