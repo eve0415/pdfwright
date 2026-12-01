@@ -802,11 +802,12 @@ describe('numbers outside the regular spelling', () => {
   });
 
   // Table 30: the Type of a page "shall be Page"; Ghostscript 10.05.1 finds no page in a leaf without it, and no renderer draws a page of a file whose trailer names no catalog. All three read a null Contents entry as an absent one.
-  it('marks the walk incomplete for a page object without a Type of Page and a trailer without a Root, and complete for a null Contents entry', () => {
+  it('marks the walk incomplete for a page object without a Type of Page or with a Type that is no name, and a trailer without a Root, and complete for a null Contents entry', () => {
     const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: `1 g ${FILL}` }] }));
     const files = [
       text,
       text.replace('/Type/Page/Parent', '/Tipe/Page/Parent'),
+      text.replace('/Type/Page/Parent', '/Type 1234/Parent'),
       text.replace('/Contents[4 0 R]', '/Contents null  '),
       text.replace('/Root 1 0 R', '/Rood 1 0 R'),
     ];
@@ -817,6 +818,7 @@ describe('numbers outside the regular spelling', () => {
       }),
     ).toStrictEqual([
       [text.length, true, 0],
+      [text.length, false, 1],
       [text.length, false, 1],
       [text.length, true, 0],
       [text.length, false, 1],
