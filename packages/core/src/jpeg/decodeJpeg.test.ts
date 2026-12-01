@@ -1517,7 +1517,9 @@ describe('jpeg eighth-scale decoding', () => {
       expect({
         width: decoded.width,
         height: decoded.height,
-        reduced: decoded.reduced,
+        frameWidth: decoded.frameWidth,
+        frameHeight: decoded.frameHeight,
+        scale: decoded.scale,
         progressive: decoded.progressive,
         scans: decoded.scans,
         colorSpace: decoded.colorSpace,
@@ -1528,7 +1530,9 @@ describe('jpeg eighth-scale decoding', () => {
       }).toStrictEqual({
         width: Math.ceil(image.width / 8),
         height: Math.ceil(image.height / 8),
-        reduced: true,
+        frameWidth: image.width,
+        frameHeight: image.height,
+        scale: 'eighth',
         progressive,
         scans: progressive ? count + 2 : 1,
         colorSpace: count === 1 ? 'gray' : count === 3 ? 'rgb' : 'cmyk',
@@ -1557,7 +1561,21 @@ describe('jpeg eighth-scale decoding', () => {
     const bytes = scaledFixture(detailedImage(17, 33, [0x22, 0x11, 0x11]), 'progressive', 1);
     const implicit = decodeJpeg(bytes);
     const explicit = decodeJpeg(bytes, { scale: 'full' });
-    expect([implicit.reduced, explicit.reduced]).toStrictEqual([false, false]);
+    for (const decoded of [implicit, explicit]) {
+      expect({
+        width: decoded.width,
+        height: decoded.height,
+        frameWidth: decoded.frameWidth,
+        frameHeight: decoded.frameHeight,
+        scale: decoded.scale,
+      }).toStrictEqual({
+        width: 17,
+        height: 33,
+        frameWidth: 17,
+        frameHeight: 33,
+        scale: 'full',
+      });
+    }
     expect([...explicit.rows()]).toStrictEqual([...implicit.rows()]);
   });
 
@@ -1598,7 +1616,7 @@ describe('jpeg eighth-scale decoding', () => {
     const entropy = scanDataLengths(bytes).reduce((sum, length) => sum + length, 0);
     // Two tables of each kind, one SOF and a DRI and SOS for each of the five scans.
     const header = headerSteps({ segments: 15, quantizationTables: 2, huffmanValues: [12, AC_SYMBOLS.length], entropy });
-    expect(decodeJpeg(bytes, { ...EIGHTH, maxDecodeSteps: header }).reduced).toBe(true);
+    expect(decodeJpeg(bytes, { ...EIGHTH, maxDecodeSteps: header }).scale).toBe('eighth');
     const pastHeader = () => decodeJpeg(bytes, { ...EIGHTH, maxDecodeSteps: header - 1 });
     expect(pastHeader).toThrow(ResourceLimitError);
     expect(pastHeader).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));

@@ -23,12 +23,16 @@ import { byte, EntropyReader, invalid, segment, word, ZIGZAG } from './jpegSynta
 
 /** A JPEG whose headers have been read; its samples are decoded when `rows` is iterated. */
 export interface DecodedJpeg {
-  /** Samples per row at the requested scale. */
+  /** Width in pixels at the requested scale. */
   readonly width: number;
-  /** Rows at the requested scale. */
+  /** Height in pixels at the requested scale. */
   readonly height: number;
-  /** True when each 8 × 8 block of a component is decoded to one sample. */
-  readonly reduced: boolean;
+  /** Encoded frame width in pixels at every scale. */
+  readonly frameWidth: number;
+  /** Encoded frame height in pixels at every scale. */
+  readonly frameHeight: number;
+  /** The effective output scale. */
+  readonly scale: JpegScale;
   /** Samples per pixel in each row `rows` yields: 1 for grey, 3 for RGB, 4 for CMYK. */
   readonly components: 1 | 3 | 4;
   /** The colour space of the samples `rows` yields: under a nonzero colour transform, three-component YCbCr is converted to RGB and four-component YCCK to CMYK. */
@@ -56,8 +60,12 @@ export interface DecodedJpeg {
 
 /** Output scale, limits and the PDF colour transform default for `decodeJpeg`. */
 export interface DecodeJpegOptions {
-  /** Output scale, `'full'` by default. `'eighth'` returns ⌈width / 8⌉ × ⌈height / 8⌉ samples per component using only the DC terms. */
-  readonly scale?: 'full' | 'eighth';
+  /**
+   * Output scale, `'full'` by default. `'eighth'` returns ⌈frameWidth / 8⌉ × ⌈frameHeight / 8⌉ samples per component using only the DC terms.
+   * A successful eighth-scale decode does not show that the JPEG is valid. A file that decodes at eighth scale may be refused at full scale.
+   * In progressive AC scans, only full scale checks Huffman codes and magnitude bits, run lengths and bands, refinement sizes and coefficient ranges, EOB runs crossing a restart or scan boundary, missing or misplaced restarts, padding before restarts or at scan end, and entropy data that ends too early or has bytes after the final block.
+   */
+  readonly scale?: JpegScale;
   /** Largest output width × height × components accepted, 16 MiB by default; a larger image throws ResourceLimitError before any sample is decoded. It also bounds the ICC profile reassembled from APP2 segments, on its own, which throws ResourceLimitError before it is allocated. */
   readonly maxDecodedBytes?: number;
   /** Maximum storage for one MCU row, 4 MiB by default; a wider image throws ResourceLimitError before any sample is decoded. */
@@ -77,6 +85,7 @@ export interface DecodeJpegOptions {
 }
 
 type Conversion = 'none' | 'ycbcr' | 'ycck';
+type JpegScale = 'full' | 'eighth';
 type BlockSize = 1 | 8;
 
 const coefficientsPerBlock = (blockSize: BlockSize): 1 | 64 => (blockSize === 1 ? 1 : 64);
@@ -531,7 +540,7 @@ const scanEnd = (data: Uint8Array, start: number, frameHeight: number, steps: Wo
     const marker = byte(data, markerPosition);
     if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
       if (maxSkippedRestarts !== undefined && invalidSkippedOffset === undefined) {
-        // ITU-T T.81 (1992), E.2.4: restart markers are numbered modulo eight beginning with RST0.
+        // ITU-T T.81 (1992), B.2.1: restart markers are numbered modulo eight beginning with RST0.
         const invalidMarker = marker === 0 ? markerPosition !== position + 1 : restarts >= maxSkippedRestarts || marker !== 0xd0 + (restarts % 8);
         if (invalidMarker) {
           invalidSkippedOffset = position;
@@ -570,7 +579,7 @@ const BASIS = Float64Array.from({ length: 64 }, (_, index) => cosine(Math.floor(
 
 const clamp = (value: number): number => Math.max(0, Math.min(255, Math.round(value)));
 
-// ITU-T T.81 (1992), A.3.3 and F.2.1.2 to F.2.1.5: dequantize the DC term, whose IDCT weight is 1/8 everywhere, then level-shift and clamp the result.
+// ITU-T T.81 (1992), A.3.3, F.2.1.4 and F.2.1.5: dequantize the DC term, whose IDCT weight is 1/8 everywhere, then level-shift and clamp the result.
 const dcSample = (dc: number, quantization: Uint16Array): number => clamp(128 + (dc * (quantization[0] ?? 0)) / 8);
 
 /** Working storage `inverseDctInto` needs: eight rows of the first pass, then the sums of the second. */
@@ -996,9 +1005,10 @@ const finishImage = (input: {
   readonly data: Uint8Array;
   readonly position: number;
   readonly limits: Limits;
+  readonly scale: JpegScale;
   readonly colorTransform: 0 | 1 | undefined;
 }): DecodedJpeg => {
-  const { state, data, position, limits, colorTransform } = input;
+  const { state, data, position, limits, scale, colorTransform } = input;
   const { frame, adobeColorTransform, scans } = state;
   const [first] = scans;
   if (frame === undefined || first === undefined) {
@@ -1026,7 +1036,9 @@ const finishImage = (input: {
   const image = { frame, conversion, scans, quantization: state.latched, blockSize, maxRowBytes: limits.maxRowBytes, maxDecodeSteps };
   const header = {
     ...outputDimensions(frame, blockSize),
-    reduced: blockSize === 1,
+    frameWidth: frame.width,
+    frameHeight: frame.height,
+    scale,
     ...color,
     adobeColorTransform,
     invertedCmyk: count === 4 && adobeColorTransform !== undefined,
@@ -1076,10 +1088,11 @@ export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): D
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {
     return invalid(0, 'missing start of image');
   }
-  const scale: unknown = options.scale;
-  if (scale !== undefined && scale !== 'full' && scale !== 'eighth') {
+  const requestedScale: unknown = options.scale;
+  if (requestedScale !== undefined && requestedScale !== 'full' && requestedScale !== 'eighth') {
     throw new InvalidArgumentError('JPEG scale must be full or eighth');
   }
+  const scale = requestedScale ?? 'full';
   const limits: Limits = {
     blockSize: scale === 'eighth' ? 1 : 8,
     maxRowBytes: positiveInteger(options.maxRowBytes, 4 * 1024 * 1024, 'maxRowBytes'),
@@ -1119,7 +1132,7 @@ export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): D
     const current = markerAt(data, position, state);
     position = current.next;
     if (current.marker === 0xd9) {
-      return finishImage({ state, data, position, limits, colorTransform: options.colorTransform });
+      return finishImage({ state, data, position, limits, scale, colorTransform: options.colorTransform });
     }
     if (current.marker >= 0xd0 && current.marker <= 0xd7) {
       return invalid(position, 'restart marker outside scan');
