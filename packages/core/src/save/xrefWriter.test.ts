@@ -202,6 +202,18 @@ describe('predicted cross-reference streams', () => {
     expect([predictedParts(entries, 2), readPredicted(entries, 2)]).toStrictEqual([[head, rows], filled(entries, 2).map(entry => asRead(entry))]);
   });
 
+  it('gives an entry at size no row and no width, as the unpredicted writer does', () => {
+    const entries = new Map([
+      [0, entryOf(0, 0, 0, 65_535)],
+      [1, entryOf(1, 1, 15, 0)],
+      [2, entryOf(2, 1, 65_536, 0)],
+    ]);
+    expect(predictedParts(entries, 2)).toStrictEqual([
+      '<</W[1 1 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 4>>>>',
+      ['02 00 00 ff ff', '02 01 0f 01 01'],
+    ]);
+  });
+
   it.each([
     [65_535, '<</W[1 1 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 4>>>>'],
     [65_536, '<</W[1 1 3]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 5>>>>'],

@@ -145,7 +145,8 @@ const PNG_UP = 2;
  * The type field is one byte, the second field as wide as the largest second field needs, and the third at least two bytes, which an unused entry's generation of 65,535 needs; rows are generated and compressed in pieces as `coveringStreamData` does.
  */
 export const predictedCoveringStream = (entries: ReadonlyMap<number, Entry>, size: number): PredictedXrefStream => {
-  const widths = fieldWidths([...entries.values(), { objectNumber: 0, ...UNUSED }]);
+  // An entry at or above size gets no row, as in writeCoveringTable and coveringStreamData, so it does not widen the fields either.
+  const widths = fieldWidths([...[...entries.values()].filter(entry => entry.objectNumber < size), { objectNumber: 0, ...UNUSED }]);
   const rowBytes = 1 + widths[0] + widths[1];
   // 7.4.4.4: "The postprediction data for each PNG-predicted row shall begin with an explicit algorithm tag"; the row above the first is all zeros.
   const tagged = rowBytes + 1;
