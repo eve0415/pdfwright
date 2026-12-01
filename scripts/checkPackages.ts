@@ -1,5 +1,5 @@
-// Checks what a consumer installs: packs every published package from a fresh build, installs the tarballs together into a project outside the repository, and imports each package there under Node, Bun and Deno.
-// Each runtime must see the same export names as the package's source entry, and must run one call into each package.
+// Checks what a consumer installs: packs every published package from a fresh build, installs the tarballs together into a project outside the repository, and imports every entry of each package there under Node, Bun and Deno.
+// The entries are the subpaths the manifests' exports maps name, which must be the same in `exports` and `publishConfig.exports`; each runtime must see the same export names as each entry's source module, and must run one call into each package.
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -8,21 +8,16 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { workspacePackages } from './packageEntries.ts';
+
 const REPO = path.dirname(import.meta.dirname);
 const BIN = path.join(REPO, 'node_modules', '.bin');
 
 const run = promisify(execFile);
 
-interface PublishedPackage {
-  readonly directory: string;
-  readonly name: string;
-}
-
-const readManifest = async (file: string): Promise<{ name: string; private: boolean; exportTargets: Array<string> }> => {
+// The targets of an installed manifest's exports map, in whatever form npm left it.
+const exportTargets = async (file: string): Promise<Array<string>> => {
   const manifest: unknown = JSON.parse(await readFile(file, 'utf8'));
-  if (typeof manifest !== 'object' || manifest === null || !('name' in manifest) || typeof manifest.name !== 'string') {
-    throw new Error(`${file} has no package name`);
-  }
   const targets: Array<string> = [];
   const collect = (value: unknown): void => {
     if (typeof value === 'string') {
@@ -33,32 +28,16 @@ const readManifest = async (file: string): Promise<{ name: string; private: bool
       }
     }
   };
-  collect('exports' in manifest ? manifest.exports : undefined);
-  return { name: manifest.name, private: 'private' in manifest && manifest.private === true, exportTargets: targets };
-};
-
-const publishedPackages = async (): Promise<Array<PublishedPackage>> => {
-  const entries = await readdir(path.join(REPO, 'packages'), { withFileTypes: true });
-  const found: Array<PublishedPackage> = [];
-  for (const entry of entries.filter(candidate => candidate.isDirectory()).toSorted((a, b) => a.name.localeCompare(b.name))) {
-    const directory = path.join(REPO, 'packages', entry.name);
-    const file = path.join(directory, 'package.json');
-    if (existsSync(file)) {
-      const manifest = await readManifest(file);
-      if (!manifest.private) {
-        found.push({ directory, name: manifest.name });
-      }
-    }
-  }
-  return found;
+  collect(typeof manifest === 'object' && manifest !== null && 'exports' in manifest ? manifest.exports : undefined);
+  return targets;
 };
 
 // Runs in the consumer project with no type stripping, so it is plain JavaScript; it prints the runtime it ran in, each entry's export names, and the page count of an Illustrator PDF read back with the core package.
-const consumerScript = (names: ReadonlyArray<string>): string => `
+const consumerScript = (specifiers: ReadonlyArray<string>): string => `
 const runtime = 'Bun' in globalThis ? 'bun' : 'Deno' in globalThis ? 'deno' : 'node';
 const exports = {};
-for (const name of ${JSON.stringify(names)}) {
-  exports[name] = Object.keys(await import(name)).sort();
+for (const specifier of ${JSON.stringify(specifiers)}) {
+  exports[specifier] = Object.keys(await import(specifier)).sort();
 }
 const { loadDocument, pdfDate } = await import('@pdfwright/core');
 const { writeIllustratorPdf } = await import('@pdfwright/illustrator');
@@ -68,7 +47,8 @@ console.log(JSON.stringify({ runtime, exports, pageCount }));
 `;
 
 const main = async (): Promise<void> => {
-  const packages = await publishedPackages();
+  // Read before the build, so that exports maps naming different subpaths fail in seconds.
+  const packages = (await workspacePackages(REPO)).filter(candidate => !candidate.private);
   if (packages.length === 0) {
     throw new Error('no published package found under packages/');
   }
@@ -104,21 +84,23 @@ const main = async (): Promise<void> => {
 
   const failures: Array<string> = [];
   const expected: Record<string, Array<string>> = {};
-  for (const { directory, name } of packages) {
+  for (const { directory, name, entries } of packages) {
     const installed = path.join(consumer, 'node_modules', ...name.split('/'));
-    for (const target of (await readManifest(path.join(installed, 'package.json'))).exportTargets) {
+    for (const target of await exportTargets(path.join(installed, 'package.json'))) {
       if (!existsSync(path.join(installed, target))) {
         failures.push(`${name}: the exports map names ${target}, which the tarball does not contain`);
       }
     }
-    const source: unknown = await import(path.join(directory, 'src', 'index.ts'));
-    if (typeof source !== 'object' || source === null) {
-      throw new Error(`${name}'s source entry did not load as a module`);
+    for (const { specifier, source } of entries) {
+      const module: unknown = await import(path.join(directory, source));
+      if (typeof module !== 'object' || module === null) {
+        throw new Error(`${specifier}'s source entry did not load as a module`);
+      }
+      expected[specifier] = Object.keys(module).toSorted();
     }
-    expected[name] = Object.keys(source).toSorted();
   }
 
-  await writeFile(path.join(consumer, 'consumer.mjs'), consumerScript(packages.map(({ name }) => name)));
+  await writeFile(path.join(consumer, 'consumer.mjs'), consumerScript(Object.keys(expected)));
   const runtimes = [
     ['node', process.execPath, []],
     ['bun', path.join(BIN, 'bun'), []],

@@ -3,7 +3,9 @@ import type { Runtime } from './providedContext.ts';
 import { readConfigureGlobal } from 'fast-check';
 import { describe, expect, inject, it } from 'vitest';
 
-// Vite expands both globs when it transforms this file, so a package added later is loaded here too.
+import { readManifest } from '../scripts/packageManifest.ts';
+
+// Vite expands the globs when it transforms this file, so a package added later is loaded here too; an entry outside them fails the comparison with the exports maps.
 const manifests = import.meta.glob('../packages/*/package.json', { eager: true });
 const entries = import.meta.glob('../packages/*/src/index.ts', { eager: true });
 
@@ -39,8 +41,11 @@ describe('runtime', () => {
     expect([typeof seed, typeof numRuns]).toStrictEqual(['number', 'number']);
   });
 
-  it('loads the entry of every package, each with exports', () => {
-    const loaded = Object.fromEntries(Object.entries(entries).map(([file, entry]) => [packageDirectory(file), Object.keys(entry).length > 0]));
-    expect(loaded).toStrictEqual(Object.fromEntries(Object.keys(manifests).map(file => [packageDirectory(file), true])));
+  it('loads every entry the exports maps name, each with exports', () => {
+    const loaded = Object.fromEntries(Object.entries(entries).map(([file, entry]) => [file, Object.keys(entry).length > 0]));
+    const named = Object.entries(manifests).flatMap(([file, module]) =>
+      readManifest(file, 'default' in module ? module.default : undefined).entries.map(({ source }) => [`${packageDirectory(file)}/${source}`, true] as const),
+    );
+    expect(loaded).toStrictEqual(Object.fromEntries(named));
   });
 });

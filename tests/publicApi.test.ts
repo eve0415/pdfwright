@@ -21,22 +21,19 @@ import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { syntheticTrueType } from '../packages/core/src/testing/syntheticTrueType.ts';
+import { readManifest } from '../scripts/packageManifest.ts';
 
-// Each package is imported by its name, so its exports map is resolved as a dependent workspace package resolves it.
+// Each entry is imported by its specifier, so its exports map is resolved as a dependent workspace package resolves it.
 const entries = { '@pdfwright/core': await import('@pdfwright/core'), '@pdfwright/illustrator': await import('@pdfwright/illustrator') };
 
-const manifests = import.meta.glob('../packages/*/package.json', { eager: true });
-
-const packageName = (manifest: ModuleNamespace): string => {
-  if (!('name' in manifest) || typeof manifest.name !== 'string') {
-    throw new TypeError('a package manifest has no name');
-  }
-  return manifest.name;
-};
+// Reading a manifest throws when its exports and publishConfig.exports name different subpaths.
+const manifests = Object.entries(import.meta.glob('../packages/*/package.json', { eager: true })).map(([file, module]) =>
+  readManifest(file, 'default' in module ? module.default : undefined),
+);
 
 describe('public API', () => {
-  it('imports every workspace package by name', () => {
-    expect(Object.values(manifests).map(packageName).toSorted()).toStrictEqual(Object.keys(entries));
+  it('imports every entry of every workspace package by its specifier', () => {
+    expect(manifests.flatMap(({ entries: list }) => list.map(({ specifier }) => specifier)).toSorted()).toStrictEqual(Object.keys(entries));
   });
 
   it('exports exactly these values from each package entry', () => {
