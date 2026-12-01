@@ -321,6 +321,23 @@ describe('native grammar refusals', () => {
     expect(error).toMatchObject({ offset: offsetOf(text, at) });
   });
 
+  it.each([
+    {
+      where: 'after the last layer',
+      needle: '%AI5_EndLayer--\r%%PageTrailer',
+      replacement: '%AI5_EndLayer--\r0 0 0 1 k\r0 0 m\r10 0 L\r10 10 L\rf\r%%PageTrailer',
+      at: '0 0 0 1 k\r0 0 m',
+    },
+    { where: 'before the first layer', needle: '%%EndSetup\r', replacement: '%%EndSetup\rf\r', at: 'f\r%AI5_BeginLayer' },
+    { where: 'between two layers', needle: '%AI5_EndLayer--\r%AI5_BeginLayer', replacement: '%AI5_EndLayer--\rf\r%AI5_BeginLayer', at: 'f\r%AI5_BeginLayer' },
+  ])('refuses a line outside every layer $where', ({ needle, replacement, at }) => {
+    const bytes = edited(nativeBytes, needle, replacement);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
+  });
+
   it('refuses native data without %AI3_Cropmarks', () => {
     const text = edited(nativeBytes, '%AI3_Cropmarks: 0 0 100 70\r', '');
     expect(() => readNative(text, date)).toThrow(UnsupportedFeatureError);
@@ -590,6 +607,11 @@ const clipped = (inside: string, after: ReadonlyArray<string>): Array<string> =>
   ...after,
   ...savedPath(third, ['f']),
 ];
+// A path filled and stroked with the given paint lines, after every other value they use, and the item it reads as.
+const fillAndStroke = (fill: string, stroke: string): Array<string> => [...blackFill, '0 R', defaultStyle, fill, stroke, ...savedPath(first, ['b'])];
+// A spot colour with an RGB alternate, which the model cannot hold.
+const rgbSpotLine = '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1 Xx';
+const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false } });
 const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => [
   '0 R',
   '0 0 0 1 K',
@@ -880,15 +902,208 @@ describe('grammar of files saved by Illustrator', () => {
     });
   });
 
+  describe('paints', () => {
+    // A gray level of 0.25 is black 0.75, which reading the level itself as black would not give.
+    it('reads gray g and G as process black of one minus the level', () => {
+      expect(read(fillAndStroke('0.25 g', '0 G'))).toStrictEqual([
+        [painted({ kind: 'process', cmyk: [0, 0, 0, 0.75] }, { kind: 'process', cmyk: [0, 0, 0, 1] })],
+      ]);
+      expect(read(fillAndStroke('1 g', '0.75 G'))).toStrictEqual([
+        [painted({ kind: 'process', cmyk: [0, 0, 0, 0] }, { kind: 'process', cmyk: [0, 0, 0, 0.25] })],
+      ]);
+    });
+
+    // 1 − 0.7 in binary floating point is 0.30000000000000004, which writes as 0.3 and would not read back equal.
+    it('reads a gray level as the black a native number would carry', () => {
+      expect(read(fillAndStroke('0.7 g', '0.9 G'))).toStrictEqual([
+        [painted({ kind: 'process', cmyk: [0, 0, 0, 0.3] }, { kind: 'process', cmyk: [0, 0, 0, 0.1] })],
+      ]);
+    });
+
+    it('reads a named process colour with tint and flag 0 as its CMYK components', () => {
+      expect(read(fillAndStroke('0.1 0.2 0.3 0.4 (placeholder) 0 0 Xk', '0.4 0.3 0.2 0.1 (other) 0 0 XK'))).toStrictEqual([
+        [painted({ kind: 'process', cmyk: [0.1, 0.2, 0.3, 0.4] }, { kind: 'process', cmyk: [0.4, 0.3, 0.2, 0.1] })],
+      ]);
+    });
+
+    // The two fills are one paint, so the compound path is read rather than refused as painted differently.
+    it('reads compound path members filled with a gray and with the equal process black', () => {
+      const body = [...blackFill, '0 Ae', '*u', '0.25 g', ...savedPath(first, ['f']), '0 0 0 0.75 k', ...savedPath(second, ['f']), '*U'];
+      expect(read(body)).toStrictEqual([
+        [
+          {
+            kind: 'path',
+            locked: false,
+            geometry: { subpaths: [subpathOf(first), subpathOf(second)], fillRule: 'nonzero' },
+            fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 0.75] }, overprint: false },
+          },
+        ],
+      ]);
+    });
+
+    const rgbSpot = rgbSpotLine;
+
+    it('leaves out a path filled with a spot colour whose alternate is RGB, and reads a stroked path after it', () => {
+      const body = [...blackFill, '0 R', '0 0 0 1 K', defaultStyle, rgbSpot, ...savedPath(first, ['f']), ...savedPath(second, ['s'])];
+      const { bytes, items, skipped } = readBody(body);
+      expect(items).toStrictEqual([
+        { kind: 'path', locked: false, geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' }, stroke: { paint: black, width: 1, overprint: false } },
+      ]);
+      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '1 10 m') }]);
+      const error = refusal(bytes);
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: 'native-paint' });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '1 10 m'))));
+    });
+
+    it('leaves out a path stroked with a spot colour whose alternate is RGB', () => {
+      const { bytes, items, skipped } = readBody(fillAndStroke('0 0 0 1 k', rgbSpot.replace(' Xx', ' XX')));
+      expect(items).toStrictEqual([]);
+      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '1 10 m') }]);
+    });
+
+    it('leaves out a compound path whose members are filled with a spot colour whose alternate is RGB, counted once', () => {
+      const body = [
+        ...blackFill,
+        '0 Ae',
+        '*u',
+        rgbSpot,
+        ...savedPath(first, ['f']),
+        ...savedPath(second, ['f']),
+        '*U',
+        '0 0 0 1 k',
+        ...savedPath(third, ['f']),
+      ];
+      const { bytes, items, skipped } = readBody(body);
+      expect(items).toStrictEqual([filled([third], black)]);
+      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '0 Ae\r*u') }]);
+    });
+
+    // The second line writes the first one's value with other digits.
+    it('leaves out a compound path whose members are filled with one spot colour whose alternate is RGB written two ways, counted once', () => {
+      const body = [
+        ...blackFill,
+        '0 Ae',
+        '*u',
+        rgbSpot,
+        ...savedPath(first, ['f']),
+        rgbSpot.replace('0.1 0.2', '0.10 0.20'),
+        ...savedPath(second, ['f']),
+        '*U',
+      ];
+      const { bytes, items, skipped } = readBody(body);
+      expect(items).toStrictEqual([]);
+      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '0 Ae\r*u') }]);
+    });
+
+    it('refuses compound path members painted differently when one paint is a spot colour whose alternate is RGB', () => {
+      const body = [...blackFill, '0 Ae', '*u', ...savedPath(first, ['f']), rgbSpot, ...savedPath(second, ['f']), '*U'];
+      const bytes = savedNative([body], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(/drawn differently/u));
+    });
+
+    // The stroke style is a refusal, which comes before the path is left out for its paint.
+    it('refuses the stroke style of a path stroked with a spot colour whose alternate is RGB', () => {
+      const bytes = savedNative(
+        [fillAndStroke('0 0 0 1 k', rgbSpot.replace(' Xx', ' XX')).map(line => (line === defaultStyle ? '1 J 0 j 1 w 10 M []0 d' : line))],
+        date,
+      );
+      expect(thrown(() => readNative(bytes, date))).toMatchObject({ reason: 'native-stroke-style' });
+    });
+
+    it('reads a stroked path while the fill is a spot colour whose alternate is RGB', () => {
+      const { items, skipped } = readBody(['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, rgbSpot, ...savedPath(first, ['s'])]);
+      expect(items).toStrictEqual([
+        { kind: 'path', locked: false, geometry: { subpaths: [subpathOf(first)], fillRule: 'nonzero' }, stroke: { paint: black, width: 1, overprint: false } },
+      ]);
+      expect(skipped).toStrictEqual([]);
+    });
+
+    it.each([
+      { case: 'a named process colour with a tint', line: '0.1 0.2 0.3 0.4 (placeholder) 0.5 0 Xk' },
+      { case: 'a named process colour with a flag', line: '0.1 0.2 0.3 0.4 (placeholder) 0 1 XK' },
+      { case: 'a spot colour with RGB components and flag 0', line: '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 0 Xx' },
+      { case: 'an RGB paint', line: '1 0 0.5 Xa' },
+      { case: 'a spot colour in the four-number form with a flag', line: '0.1 0.2 0.3 0.4 (placeholder) 0 0 XX' },
+      { case: 'two named process colours on one line', line: '0 0 0 1 (placeholder) 0 0 Xk 0 1 0 0 (other) 0 0 Xk' },
+      { case: 'two spot colours on one line', line: '0 0 0 1 (placeholder) 0 x 0 1 0 0 (other) 0 x' },
+      { case: 'a named process colour with a tint below the smallest double', line: '0 0 0 1 (placeholder) 1e-400 0 Xk' },
+      { case: 'a spot colour with RGB components and a flag just above 1', line: '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1.00000000000000001 Xx' },
+    ])('refuses $case at its line, without a reason', ({ line }) => {
+      const bytes = savedNative([[...blackFill, ...savedPath(fourth, ['f']), line, ...savedPath(first, ['f'])]], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, line))));
+    });
+
+    // 0 and 1 are read by the tests above; a level just outside either end is no gray level.
+    // A level that binary floating point would round onto 0 or 1 is still outside.
+    it.each(['1.0000000001 g', '-0.0000000001 G', '1e300 g', '1.00000000000000001 g', '-1e-400 G'])(
+      'refuses the gray level outside 0 to 1 in %s as malformed',
+      line => {
+        const bytes = savedNative([[...blackFill, line]], date);
+        const error = thrown(() => readNative(bytes, date));
+        expect(error).toBeInstanceOf(ParseError);
+        expect(error).toMatchObject({ offset: startOf(bytes, line) });
+      },
+    );
+
+    // The exact complements are 5e-11 and 1.5e-10, ties that round to even at ten digits as the writer rounds, where the binary complements round up.
+    it('rounds the black of a gray level from its decimal digits', () => {
+      expect(read(fillAndStroke('0.99999999995 g', '0.99999999985 G'))).toStrictEqual([
+        [painted({ kind: 'process', cmyk: [0, 0, 0, 0] }, { kind: 'process', cmyk: [0, 0, 0, 0.0000000002] })],
+      ]);
+    });
+
+    it('reads a spot colour whose name holds parentheses, escaped and balanced', () => {
+      const name = String.raw`(Spot \( (inner) x)`;
+      expect(read(fillAndStroke(`0.1 0.2 0.3 0.4 ${name} 0 x`, '0 G'))).toStrictEqual([
+        [painted({ kind: 'spot', spot: { name: 'Spot ( (inner) x', alternate: [0.1, 0.2, 0.3, 0.4] }, tint: 1 }, { kind: 'process', cmyk: [0, 0, 0, 1] })],
+      ]);
+    });
+
+    // The stroke set inside the path left out stays in effect for the path after it, which sets no state.
+    it('keeps the stroke set by a path left out for its paint in effect after it', () => {
+      const body = [
+        ...blackFill,
+        '0 R',
+        defaultStyle,
+        '0 0 0 1 K',
+        '3 As',
+        '0 0.5 0 0 K',
+        rgbSpotLine,
+        ...savedPath(first, ['b']),
+        ...savedPath(second, ['s']),
+      ];
+      const { bytes, items, skipped } = readBody(body);
+      expect(items).toStrictEqual([
+        {
+          kind: 'path',
+          locked: false,
+          geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' },
+          stroke: { paint: { kind: 'process', cmyk: [0, 0.5, 0, 0] }, width: 1, overprint: false },
+        },
+      ]);
+      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '3 As') }]);
+    });
+
+    it.each(['0x1 g', '0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk', '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) O 1 XX'])('refuses %s as malformed', line => {
+      const bytes = savedNative([[...blackFill, line]], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ offset: startOf(bytes, line) });
+    });
+  });
+
   // Every row starts with a path written without an anchor count, so the refusal is reached only by reading that path first.
   const lead = [...blackFill, ...savedPath(fourth, ['f'])];
   const refusalRows = [
     { name: 'an open stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['S'])], at: 'S\rLB' },
     { name: 'an open filled and stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['B'])], at: 'B\rLB' },
-    { name: 'a gray fill', body: ['0.5 g', ...savedPath(first, ['f'])], at: '0.5 g' },
-    { name: 'a gray stroke', body: ['0.5 G'], at: '0.5 G' },
-    { name: 'a named process fill', body: ['0 0 0 1 (placeholder) 0 0 Xk'], at: '0 0 0 1 (placeholder) 0 0 Xk' },
-    { name: 'a custom paint', body: ['0 0 0 1 0 0 0 (placeholder) 0 1 XX'], at: '0 0 0 1 0 0 0 (placeholder) 0 1 XX' },
     { name: 'a group opened with 1 Ae', body: ['1 Ae', 'u', ...savedPath(first, ['f']), 'U'], at: '1 Ae' },
     {
       name: 'a clipping path inside a group',
@@ -985,6 +1200,12 @@ describe('skipped content', () => {
       kind: 'object-transparency',
       lines: ['0 0.5 0 0 0 Xy', ...savedPath(outline(8), ['f']), '0 1 0 0 0 Xy'],
       start: '8 10 m',
+    },
+    {
+      name: 'a path filled with a spot colour whose alternate is RGB',
+      kind: 'paint',
+      lines: ['0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1 Xx', ...savedPath(outline(13), ['f']), '0 0 0 1 k'],
+      start: '13 10 m',
     },
     {
       name: 'a path with a named appearance',
@@ -1465,6 +1686,72 @@ describe('skipped content', () => {
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
       expect(error).toHaveProperty('message', expect.stringMatching(/unsupported native spot raster/u));
+    });
+
+    // The page draws a spot raster with overprint where the fill overprint before it is 1 O; the path after the raster still reads its own overprint line.
+    // Mirrored too, it counts once, by its overprint, which its lines give first.
+    it('leaves out a spot raster drawn with overprint once, mirrored or not', () => {
+      const overprinted = edited(nativeBytes, '0 O\r0.2 0 0 0 (White) 0 x\r', '1 O\r0.2 0 0 0 (White) 0 x\r');
+      for (const bytes of [overprinted, edited(overprinted, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ -7 0 0 8 12 14 ] 1 1 3 Xh')]) {
+        const read = readNative(bytes, date);
+        expect(read.document).toStrictEqual(withoutDesignItem(2));
+        expect(read.skipped).toStrictEqual([{ kind: 'raster-overprint', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
+        const error = refusal(bytes);
+        expect(error).toBeInstanceOf(UnsupportedFeatureError);
+        expect(error).toMatchObject({ reason: 'native-raster-overprint' });
+        expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_File:'))));
+      }
+    });
+
+    // The overprint set before the raster left out stays in effect for the group's path, which sets none.
+    it('keeps the fill overprint set before a spot raster left out in effect after it', () => {
+      const bytes = edited(
+        edited(nativeBytes, '0 O\r0.2 0 0 0 (White) 0 x\r', '1 O\r0.2 0 0 0 (White) 0 x\r'),
+        'u\r4 As\r0 O\r0 0.5 0 0 k\r',
+        'u\r4 As\r0 0.5 0 0 k\r',
+      );
+      const overprintedGroup = {
+        kind: 'group',
+        opacity: 0.5,
+        items: [{ kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0, 0.5, 0, 0] }, overprint: true } }],
+      } as const;
+      const expected = normalizeModel({
+        ...document,
+        layers: document.layers.map(layer =>
+          layer.name === 'Design'
+            ? { ...layer, items: layer.items.flatMap((item, at): Array<Item> => (at === 2 ? [] : at === 3 ? [overprintedGroup] : [item])) }
+            : layer,
+        ),
+      });
+      const read = readNative(bytes, date);
+      expect(read.document).toStrictEqual(expected);
+      expect(read.skipped).toStrictEqual([{ kind: 'raster-overprint', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
+    });
+
+    // This package writes no overprint line before a CMYK raster, so the fill overprint a path sets before it must not reach it.
+    it('reads a CMYK raster written after a path that fills with overprint', () => {
+      const overprinted: IllustratorDocument = {
+        ...document,
+        layers: [
+          {
+            name: 'Design',
+            items: [
+              { kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0, 0.5, 0, 0] }, overprint: true } },
+              {
+                kind: 'raster',
+                width: 1,
+                height: 1,
+                bounds: { x: 1, y: 2, width: 3, height: 4 },
+                color: { space: 'cmyk', samples: new Uint8Array([1, 2, 3, 4]) },
+                alpha: new Uint8Array([128]),
+              },
+            ],
+          },
+        ],
+      };
+      const read = readNative(writeNative(overprinted).bytes, date);
+      expect(read.document).toStrictEqual(normalizeModel(overprinted));
+      expect(read.skipped).toStrictEqual([]);
     });
 
     // The raster is in a process colour and mirrored, and counts once, by its colour, which its lines give first.
