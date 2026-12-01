@@ -5,6 +5,7 @@ import type { StreamSection } from './xrefStream.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { ByteSource } from '../parse/byteSource.ts';
@@ -12,7 +13,7 @@ import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { fieldWidths, indexRuns, streamData } from '../save/xrefWriter.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
-import { inOperationOf } from '../testing/inOperation.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 
 import { readXrefStream as readXrefStreamRaw } from './xrefStream.ts';
 
@@ -104,6 +105,31 @@ describe('cross-reference streams', () => {
     ]);
     expect([section.kind, section.offset, section.objectNumber]).toStrictEqual(['stream', 5, 9]);
     expect(text.slice(section.trailerStart, section.trailerEnd)).toBe('<</Type/XRef/Size 4/W[1 2 1]/Root 1 0 R/Length 16>>');
+  });
+
+  it('reads a split payload with only the view and decode-copy charges above the contiguous read', () => {
+    const prefix = '/Type/XRef/Size 4097/W[1 0 0]/Index[0 4097]';
+    const data = new Uint8Array(4097);
+    data.fill(1, 3000);
+    const { text } = read(prefix, data);
+    const bytes = encode(text);
+    const start = text.indexOf('stream\n') + 'stream\n'.length;
+    const readSource = (input: Uint8Array | ReadonlyArray<Uint8Array>) =>
+      inOperation(() => {
+        const meter = currentMeter();
+        const section = readXrefStreamRaw(new ByteSource(input), 0, {
+          warn: () => undefined,
+          maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          names: new Map(),
+          maxNesting: 256,
+          maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+          maxDecodedBytes: data.byteLength,
+        });
+        return { section, charged: meter.used };
+      });
+    const contiguous = readSource(bytes);
+    const split = readSource([bytes.subarray(0, start + 2), bytes.subarray(start + 2, start + 4000), bytes.subarray(start + 4000)]);
+    expect(split).toStrictEqual({ section: contiguous.section, charged: contiguous.charged + 128 + 3 * 256 + data.byteLength });
   });
 
   it('defaults an absent type field to 1 and an absent generation to 0', () => {
