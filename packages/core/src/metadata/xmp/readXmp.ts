@@ -164,7 +164,13 @@ interface Namespace {
 const XML: Namespace = { uri: XML_NAMESPACE };
 const XMLNS: Namespace = { uri: XMLNS_NAMESPACE };
 
-type Scope = ReadonlyMap<string, Namespace>;
+/** The namespaces an element declares, and the scope of its parent, so that an element shares its ancestors' declarations instead of copying them; the tokenizer bounds the chain at the element depth. */
+interface Scope {
+  readonly declared: ReadonlyMap<string, Namespace>;
+  readonly parent: Scope | undefined;
+}
+
+const EMPTY_SCOPE: Scope = { declared: new Map(), parent: undefined };
 
 const intern = (namespaces: Map<string, Namespace>, uri: string): Namespace => {
   const known = namespaces.get(uri);
@@ -182,7 +188,7 @@ const declarations = (attributes: ReadonlyArray<XmlAttribute>, scope: Scope, nam
   if (declared.length === 0) {
     return scope;
   }
-  const next = new Map(scope);
+  const next = new Map<string, Namespace>();
   for (const attribute of declared) {
     const prefix = attribute.name === 'xmlns' ? '' : attribute.name.slice(6);
     if (
@@ -199,7 +205,17 @@ const declarations = (attributes: ReadonlyArray<XmlAttribute>, scope: Scope, nam
     }
     next.set(prefix, intern(namespaces, attribute.value));
   }
-  return next;
+  return { declared: next, parent: scope };
+};
+
+const lookup = (prefix: string, scope: Scope): Namespace | undefined => {
+  for (let current: Scope | undefined = scope; current !== undefined; current = current.parent) {
+    const namespace = current.declared.get(prefix);
+    if (namespace !== undefined) {
+      return namespace;
+    }
+  }
+  return undefined;
 };
 
 const resolve = (prefix: string, scope: Scope, isAttribute: boolean): Namespace | undefined => {
@@ -213,7 +229,7 @@ const resolve = (prefix: string, scope: Scope, isAttribute: boolean): Namespace 
   if (prefix === '' && isAttribute) {
     return undefined;
   }
-  const namespace = scope.get(prefix);
+  const namespace = lookup(prefix, scope);
   if (namespace === undefined && prefix !== '') {
     throw new UnreadableError('unbound-prefix');
   }
@@ -239,7 +255,7 @@ const requireUniqueNames = (names: ReadonlyArray<{ readonly namespace: Namespace
 };
 
 const openElement = (token: Extract<XmlToken, { kind: 'start' }>, parent: OpenElement | undefined, namespaces: Map<string, Namespace>): OpenElement => {
-  const scope = declarations(token.attributes, parent?.scope ?? new Map<string, Namespace>(), namespaces);
+  const scope = declarations(token.attributes, parent?.scope ?? EMPTY_SCOPE, namespaces);
   const [prefix, localName] = splitName(token.name);
   const names = token.attributes.map(attribute => {
     const [attributePrefix, attributeLocal] = splitName(attribute.name);
@@ -474,15 +490,16 @@ const findingsOf = (encoding: XmlEncoding, subjects: Subjects, properties: Reado
   if (distinct.size > 1) {
     findings.push({ code: 'rdf-about-mismatch', detail: `the rdf:Description elements name ${String(distinct.size)} different subjects` });
   }
-  const seen = new Set<string>();
-  const reported = new Set<string>();
-  for (const property of properties) {
-    const name = `${property.namespace}${property.localName}`;
-    if (seen.has(name) && !reported.has(name)) {
-      findings.push({ code: 'duplicate-property', detail: `${name} occurs more than once` });
-      reported.add(name);
+  // Keyed by the namespace and then the local name, so that a long namespace name is hashed once per namespace rather than once per property.
+  const counts = new Map<string, Map<string, number>>();
+  for (const { namespace, localName } of properties) {
+    const byName = counts.get(namespace) ?? new Map<string, number>();
+    counts.set(namespace, byName);
+    const count = (byName.get(localName) ?? 0) + 1;
+    byName.set(localName, count);
+    if (count === 2) {
+      findings.push({ code: 'duplicate-property', detail: `${namespace}${localName} occurs more than once` });
     }
-    seen.add(name);
   }
   return findings;
 };

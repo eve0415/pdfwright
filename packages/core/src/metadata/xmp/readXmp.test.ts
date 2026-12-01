@@ -248,6 +248,34 @@ describe('reading XMP packets', () => {
     ]);
   });
 
+  // 5,000 properties, each with its own local name, in one namespace whose name is 100,000 characters long: a check whose work grows with the properties times the length of their namespace name does not finish within the test timeout.
+  it('checks many properties in one long namespace for duplicates', () => {
+    const uri = `urn:${'u'.repeat(100_000)}`;
+    const names = Array.from({ length: 5000 }, (_, index) => `a${String(index)}`);
+    const text = packet(`<rdf:Description xmlns:p="${uri}">${names.map(name => `<p:${name}/>`).join('')}<p:a0/></rdf:Description>`);
+    const result = read(text);
+    expect(
+      result.ok ? [result.packet.properties.map(property => `${property.namespace}${property.localName}`), result.packet.findings] : result.reason,
+    ).toStrictEqual([[...names, 'a0'].map(name => `${uri}${name}`), [{ code: 'duplicate-property', detail: `${uri}a0 occurs more than once` }]]);
+  });
+
+  // 60 wrapping elements that each declare 256 namespaces, and 80,000 elements inside them that each declare one more: a reader that copies the declarations in scope for every element that declares one does not finish within the test timeout.
+  it('reads many namespace declarations inside a wide scope', () => {
+    let open = '';
+    let close = '';
+    for (let level = 0; level < 60; level++) {
+      open += `<w${String(level)} ${Array.from({ length: 256 }, (_, index) => `xmlns:n${String(level)}_${String(index)}="urn:${String(level)}_${String(index)}"`).join(' ')}>`;
+      close = `</w${String(level)}>${close}`;
+    }
+    const leaves = '<z:q xmlns:z="urn:z"/>'.repeat(80_000);
+    const text = `${open}<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p" xmlns:n0_0="urn:inner"><p:v>${leaves}</p:v><n0_0:x/><n59_255:y/></rdf:Description></rdf:RDF>${close}`;
+    expect(summary(text)).toStrictEqual([
+      ['urn:pv', 'element', { kind: 'opaque' }],
+      ['urn:innerx', 'element', { kind: 'text', text: '', language: undefined }],
+      ['urn:59_255y', 'element', { kind: 'text', text: '', language: undefined }],
+    ]);
+  });
+
   it.each([
     ['UTF-16BE', [0xfe, 0xff], utf16be],
     ['UTF-32BE', [0x00, 0x00, 0xfe, 0xff], utf32be],
