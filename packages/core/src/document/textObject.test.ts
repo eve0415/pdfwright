@@ -561,14 +561,72 @@ describe('content.text', () => {
     [16_383, [16_383]],
     [16_384, [16_383, 1]],
     [32_767, [16_383, 16_383, 1]],
-  ])('shows %i codes in strings of at most 16,383 codes (Annex C)', (count, strings) => {
+  ])('shows %i codes in strings of at most 16,383 codes (Annex C), each string carrying on where the last stopped', (count, strings) => {
+    // A, B and space cycle, so a string that restarted or skipped a code would show another sequence.
+    const shown = Array.from({ length: count }, (_, index) => 'AB '[index % 3] ?? '').join('');
     const content = drawn((page, font) => {
       page.text(text => {
         text.font(font, 9);
-        text.show('A'.repeat(count));
+        text.show(shown);
       });
     });
-    expect([...content.matchAll(/<([0-9A-F]*)> Tj/gu)].map(match => (match[1] ?? '').length / 4)).toStrictEqual(strings);
+    const chunks = [...content.matchAll(/<([0-9A-F]*)> Tj/gu)].map(match => match[1] ?? '');
+    expect(chunks.map(chunk => chunk.length / 4)).toStrictEqual(strings);
+    const codes =
+      chunks
+        .join('')
+        .match(/.{4}/gu)
+        ?.map(code => Number.parseInt(code, 16)) ?? [];
+    expect(codes).toStrictEqual(Array.from({ length: count }, (_, index) => (index % 3) + 1));
+  });
+
+  it('keeps character spacing, horizontal scaling and rise from one text object to the next', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(font, 10);
+        text.characterSpacing(1);
+        text.horizontalScaling(50);
+        text.rise(2);
+        text.matrix(1, 0, 0, 1, 10, 100);
+        text.show('A');
+      });
+      content.text(text => {
+        text.font(font, 10);
+        text.matrix(1, 0, 0, 1, 10, 50);
+        text.show('BA');
+      });
+    });
+    const loaded = loadDocument(document.save().toBytes());
+    expect(pageContent(loaded, 0)).toBe(
+      [
+        'q',
+        'BT',
+        '/F1 10 Tf',
+        '1 Tc',
+        '50 Tz',
+        '2 Ts',
+        '1 0 0 1 10 100 Tm',
+        '<0001> Tj',
+        'ET',
+        'BT',
+        '/F1 10 Tf',
+        '1 0 0 1 10 50 Tm',
+        '<00020001> Tj',
+        'ET',
+        'Q',
+        '',
+      ].join('\n'),
+    );
+    // B advances by (1100 / 2048 × 10 + 1) × 0.5, and the rise of 2 lifts both glyphs.
+    const origins = extractText(loaded, 0)
+      .glyphs.slice(1)
+      .map(glyph => glyph.origin);
+    expect(origins).toStrictEqual([
+      [10, expect.closeTo(52, 5)],
+      [expect.closeTo(10 + ((1100 / 2048) * 10 + 1) * 0.5, 5), expect.closeTo(52, 5)],
+    ]);
   });
 
   describe('text state the content inherits', () => {
