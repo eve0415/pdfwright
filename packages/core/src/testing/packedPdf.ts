@@ -26,7 +26,7 @@ const OPTIONS = { fractionDigits: 6 } as const;
 export const packedPdf = (objects: ReadonlyMap<number, PdfObject>, trailer: ReadonlyArray<readonly [string, PdfDirectObject]>): PackedPdf => {
   const trailerEntries = new PdfDictionaryEntries(trailer.map(([key, value]) => [pdfName(key).bytes, value]));
   const candidates = [...objects].map(([objectNumber, value]) => ({ objectNumber, generation: 0, value }));
-  const firstNumber = Math.max(0, ...objects.keys()) + 1;
+  const firstNumber = [...objects.keys()].reduce((highest, objectNumber) => Math.max(highest, objectNumber), 0) + 1;
   const packed = packObjects(candidates, { firstNumber, trailer: trailerEntries, serialize: candidate => serializeObject(candidate.value, OPTIONS) });
   const writer = new ByteWriter();
   writer.writeAscii('%PDF-1.7\n%');

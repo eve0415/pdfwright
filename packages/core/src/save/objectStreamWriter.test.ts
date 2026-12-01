@@ -133,6 +133,13 @@ describe('packObjects', () => {
     ['the catalog', [candidate(3, dictionary([['Type', pdfName('Catalog')]]))], [['Root', pdfReference(3, 0)]], [3]],
     ['the Info dictionary', [candidate(3, dictionary([['Title', pdfString(latin1Bytes('T'))]]))], [['Info', pdfReference(3, 0)]], [3]],
     ["a content stream's indirect Length", [candidate(3, pdfInteger(4)), candidate(4, stream([['Length', pdfReference(3, 0)]], 'q Q\n'))], [], [3, 4]],
+    // House rule: a reader that parses an object stream as a whole loses every member to one it cannot parse.
+    [
+      'a value holding a token that is not valid PDF',
+      [candidate(3, pdfArray([pdfInteger(1), { kind: 'invalid', bytes: latin1Bytes('1.2.3'), reason: 'malformed-number' }]))],
+      [],
+      [3],
+    ],
   ])('keeps %s top-level', (_, objects, trailer, topLevel) => {
     const packed = pack([...objects, CONTROL], trailer);
     expect([numbers(packed.topLevel), packed.entries]).toStrictEqual([topLevel, [compressed(9, 500, 0)]]);
@@ -177,6 +184,30 @@ describe('packObjects', () => {
       streams,
       Array.from({ length: count }, (_, index) => compressed(index + 1, 500 + Math.floor(index / 100), index % 100)),
     ]);
+  });
+
+  // A dictionary holding nested arrays, so both kinds count towards the depth.
+  it.each([
+    [100, [[500, 1]], [compressed(1, 500, 0)], []],
+    [101, [], [], [1]],
+  ])('packs a value nesting %i arrays and dictionaries as %j', (depth, streams, entries, topLevel) => {
+    const inner = Array.from({ length: depth - 1 }).reduce<PdfDirectObject>(nested => pdfArray([nested]), pdfName('Deepest'));
+    const packed = pack([candidate(1, dictionary([['Nested', inner]]))]);
+    expect([shape(packed), packed.entries, numbers(packed.topLevel)]).toStrictEqual([streams, entries, topLevel]);
+  });
+
+  it.each([
+    ['0', [candidate(0, NULL)], 1],
+    ['a negative number', [candidate(-1, NULL)], 500],
+    ['a fraction', [candidate(1.5, NULL)], 500],
+    ['the first new number', [candidate(500, NULL)], 500],
+    ['a number twice', [candidate(4, NULL), candidate(4, pdfInteger(1))], 500],
+  ])('refuses a candidate numbered %s', (_, candidates, firstNumber) => {
+    expect(() => pack(candidates, [], firstNumber)).toThrow(InvalidArgumentError);
+  });
+
+  it('accepts a candidate numbered one below the first new number', () => {
+    expect(pack([candidate(499, NULL)]).entries).toStrictEqual([compressed(499, 500, 0)]);
   });
 
   it('numbers a stream at the largest object number, and refuses one past it', () => {

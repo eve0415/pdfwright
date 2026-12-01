@@ -2,6 +2,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { Entry } from './xrefWriter.ts';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
@@ -43,6 +44,8 @@ export interface PackedObjects {
 export const MAX_MEMBERS = 100;
 /** The most bytes an object stream's members take, with the line feeds between them; a value longer than this stays top-level. */
 export const MAX_MEMBER_BYTES = 65_536;
+/** The most arrays and dictionaries a packed value nests, itself included; a value nested deeper stays top-level. */
+export const MAX_MEMBER_NESTING = 100;
 
 const LENGTH = pdfName('Length').bytes;
 const ROOT = pdfName('Root').bytes;
@@ -66,6 +69,27 @@ const keptNumbers = (candidates: ReadonlyArray<PackCandidate>, trailer: PdfDicti
     }
   }
   return kept;
+};
+
+// House rule: MuPDF parses an object stream as a whole and fails on a token that is not valid PDF or on a value nested about 250 levels deep, losing every member with it.
+const parsesWhole = (value: PdfObject): boolean => {
+  const pending: Array<readonly [PdfObject, number]> = [[value, 1]];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const [item, depth] = next;
+    if (item.kind === 'invalid') {
+      return false;
+    }
+    if (item.kind === 'array' || item.kind === 'dictionary') {
+      if (depth > MAX_MEMBER_NESTING) {
+        return false;
+      }
+      const children = item.kind === 'array' ? item.items : [...item.entries.entries()].map(([, child]) => child);
+      for (const child of children) {
+        pending.push([child, depth + 1]);
+      }
+    }
+  }
+  return true;
 };
 
 interface Member {
@@ -111,6 +135,8 @@ const objectStream = (members: ReadonlyArray<Member>): Extract<PdfObject, { kind
  * Packs every candidate that may be stored in an object stream into new object streams, in ascending object number, each holding at most `MAX_MEMBERS` members of at most `MAX_MEMBER_BYTES` bytes.
  * ISO 32000-1:2008, 7.5.7 rules out streams, objects whose generation is not zero, the encryption dictionary and an object stream's Length, and requires that a member not consist solely of an object reference.
  * The catalog, the Info dictionary, every stream's indirect Length and any value longer than `MAX_MEMBER_BYTES` are also kept top-level, so a reader can find the root and the extent of every stream without decoding an object stream.
+ * So is a value holding a token that is not valid PDF or nested deeper than `MAX_MEMBER_NESTING`, since a reader that parses an object stream as a whole loses every member when it cannot parse one.
+ * Candidates are numbered from 1 and below `firstNumber`, each once, and include every stream the save writes, so that each indirect Length is found; InvalidArgumentError refuses a number out of range or repeated.
  */
 export const packObjects = (candidates: ReadonlyArray<PackCandidate>, options: PackOptions): PackedObjects => {
   const kept = keptNumbers(candidates, options.trailer);
@@ -118,7 +144,11 @@ export const packObjects = (candidates: ReadonlyArray<PackCandidate>, options: P
   const members: Array<Member> = [];
   for (const candidate of candidates) {
     const { objectNumber, generation, value } = candidate;
-    if (value.kind === 'stream' || value.kind === 'reference' || generation !== 0 || kept.has(objectNumber)) {
+    // 7.5.7: the object streams take "new object numbers", so every candidate's number lies below the first of them.
+    if (!Number.isSafeInteger(objectNumber) || objectNumber < 1 || objectNumber >= options.firstNumber) {
+      throw new InvalidArgumentError(`object ${String(objectNumber)} is not a number below the first new object stream, ${String(options.firstNumber)}`);
+    }
+    if (value.kind === 'stream' || value.kind === 'reference' || generation !== 0 || kept.has(objectNumber) || !parsesWhole(value)) {
       topLevel.push(candidate);
       continue;
     }
@@ -130,6 +160,11 @@ export const packObjects = (candidates: ReadonlyArray<PackCandidate>, options: P
     members.push({ objectNumber, bytes });
   }
   const ordered = members.toSorted((left, right) => left.objectNumber - right.objectNumber);
+  for (let index = 1; index < ordered.length; index++) {
+    if (ordered[index]?.objectNumber === ordered[index - 1]?.objectNumber) {
+      throw new InvalidArgumentError(`object ${String(ordered[index]?.objectNumber)} is offered twice`);
+    }
+  }
   const streams: Array<PackedObjectStream> = [];
   const entries: Array<Entry> = [];
   let start = 0;
