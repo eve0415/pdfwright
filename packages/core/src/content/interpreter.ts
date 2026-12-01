@@ -162,7 +162,10 @@ export interface GraphicsState {
   /** The current blend mode, a name from 11.3.5, Tables 136 and 137; Compatible reads as Normal. */
   readonly blendMode: string;
   readonly softMask: SoftMask | undefined;
-  /** The transfer function TR2, or else TR, last set (ISO 32000-1:2008, 8.4.5, Table 58; 10.4), as written: a function, an array of four, or a name other than Identity and Default; undefined for the identity and for the function in effect at the start of the page, which is none. */
+  /**
+   * The transfer function TR2, or else TR, last set (ISO 32000-1:2008, 8.4.5, Table 58; 10.4), as written: a function, an array of four, or a name other than Identity and Default; undefined for the identity and for the function in effect at the start of the page, which is none.
+   * In a tiling cell it starts as that of the cell's parent stream (8.7.3.1), and `group.transfer` holds the paint's; for a paint in a shading pattern whose ExtGState sets one, it is that one (8.7.4.1, Table 76).
+   */
   readonly transfer: PdfDirectObject | undefined;
   /** How the transparency groups enclosing the content are composited, a tiling pattern's cell counting as one composited with the transparency of the paint that draws it (ISO 32000-1:2008, 11.6.7): the product of their alpha constants, the first blend mode other than Normal, and whether any of them is soft-masked. Content is seen at `fillAlpha` × `group.alpha`. */
   readonly group: GroupCompositing;
@@ -173,6 +176,11 @@ export interface GroupCompositing {
   readonly alpha: number;
   readonly blendMode: string;
   readonly softMasked: boolean;
+  /**
+   * The transfer function of the paint that draws the tiling cell the content is in, which 11.7.5.2 applies, "in effect at the time of painting the last (topmost) elementary graphics object", where the cell's own state comes from the start of its parent stream (8.7.3.1); the innermost paint's that has one, undefined outside a cell and where none has.
+   * Ghostscript 10.05.1 applies the cell's own and Poppler 25.03 the paint's.
+   */
+  readonly transfer: PdfDirectObject | undefined;
 }
 
 /** A marked-content sequence open where an event happened (ISO 32000-1:2008, 14.6). */
@@ -415,7 +423,7 @@ const INITIAL_STATE: GraphicsState = {
   blendMode: 'Normal',
   softMask: undefined,
   transfer: undefined,
-  group: { alpha: 1, blendMode: 'Normal', softMasked: false },
+  group: { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined },
 };
 
 // 11.3.5, Tables 136 and 137: the standard blend modes.
@@ -514,6 +522,8 @@ const enterGroup = (state: GraphicsState): GraphicsState => ({
     alpha: state.group.alpha * state.fillAlpha,
     blendMode: state.group.blendMode === 'Normal' ? state.blendMode : state.group.blendMode,
     softMasked: state.group.softMasked || state.softMask !== undefined,
+    // 11.7.5.2: "the rendering parameters associated with a group object are ignored".
+    transfer: state.group.transfer,
   },
   fillAlpha: 1,
   strokeAlpha: 1,
@@ -834,9 +844,10 @@ class Interpreter {
     kind: PaintKind,
     { colorSpaces, spaceOf, hidden, marking = spaceOf }: Pick<PaintEvent, 'colorSpaces' | 'spaceOf' | 'hidden'> & { marking?: ReadonlyArray<number> },
     scope: Scope,
+    state: GraphicsState = this.state,
   ): void {
     if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
-      const seen = !hidden && marking.some(owner => paintAlpha({ kind, state: this.state }, owner) > 0);
+      const seen = !hidden && marking.some(owner => paintAlpha({ kind, state }, owner) > 0);
       for (const counter of this.counters) {
         counter.paints++;
         if (!hidden) {
@@ -853,7 +864,7 @@ class Interpreter {
         colorSpaces,
         resources: scope.resources,
         spaceOf,
-        state: this.state,
+        state,
         context: scope.context,
         markedContent: this.markedContent,
         sequence: this.sequence++,
@@ -868,11 +879,10 @@ class Interpreter {
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<(paint: number) => void> = [];
     const marking: Array<number> = [];
+    const transfers: Array<PdfDirectObject> = [];
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
-      const painted = isPatternSpace(use)
-        ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), transfer: this.state.transfer, hidden, space: index })
-        : undefined;
+      const painted = isPatternSpace(use) ? this.pattern(step, { use, cells, transfers, group: this.cellGroup(kind, index), hidden, space: index }) : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
         spaceOf.push(index);
@@ -883,7 +893,9 @@ class Interpreter {
       }
     }
     const paint = this.sequence;
-    this.emitSpaces(kind, { colorSpaces: spaces, spaceOf, hidden, marking }, step.scope);
+    const [transfer] = transfers;
+    const state = transfer === undefined ? this.state : { ...this.state, transfer };
+    this.emitSpaces(kind, { colorSpaces: spaces, spaceOf, hidden, marking }, step.scope, state);
     for (const cell of cells) {
       cell(paint);
     }
@@ -891,29 +903,30 @@ class Interpreter {
 
   // 11.6.7: a tiling pattern's cell is "implicitly enclosed in a non-isolated transparency group", whose result the paint composites "subject to the values of the graphics state parameters in effect at the time": the alpha constant of the paint's fill or stroke, its blend mode and its soft mask.
   private cellGroup(kind: PaintKind, index: number): GroupCompositing {
-    const { blendMode, softMask, group } = this.state;
+    const { blendMode, softMask, group, transfer } = this.state;
     return {
       alpha: paintAlpha({ kind, state: this.state }, index),
       blendMode: group.blendMode === 'Normal' ? blendMode : group.blendMode,
       softMasked: group.softMasked || softMask !== undefined,
+      transfer: transfer ?? group.transfer,
     };
   }
 
-  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group` under the paint's transfer function.
+  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group`, and a transfer function a shading pattern sets is added to `transfers`.
   private pattern(
     step: Step,
     {
       use,
       cells,
+      transfers,
       group,
-      transfer,
       hidden,
       space,
     }: {
       use: ColorSpaceUse;
       cells: Array<(paint: number) => void>;
+      transfers: Array<PdfDirectObject>;
       group: GroupCompositing;
-      transfer: PdfDirectObject | undefined;
       hidden: boolean;
       space: number;
     },
@@ -921,8 +934,13 @@ class Interpreter {
     const value = use.pattern?.value;
     const dictionary = dictionaryOf(value);
     const type = numberOf(this.deref(dictionary?.get(PATTERN_TYPE)));
-    // 8.7.4.1: a shading pattern (type 2) paints its shading, in the shading's ColorSpace.
+    // 8.7.4.1: a shading pattern (type 2) paints its shading, in the shading's ColorSpace; Table 76: its ExtGState holds "graphics state parameters to be put into effect temporarily while the shading pattern is painted". A transfer function it resets keeps the paint's, which a reader that ignores the entry applies.
     if (type === 2) {
+      const parameters = dictionaryOf(this.deref(dictionary?.get(EXT_G_STATE)));
+      const transfer = parameters === undefined ? 'absent' : this.transferOf(parameters);
+      if (transfer !== 'absent' && transfer !== undefined) {
+        transfers.push(transfer);
+      }
       const shading = dictionaryOf(this.deref(dictionary?.get(SHADING)));
       return shading === undefined ? undefined : this.imageUse(shading.get(COLOR_SPACE));
     }
@@ -937,7 +955,7 @@ class Interpreter {
     if (parent !== undefined) {
       cells.push(paint => {
         this.counted({ paint, space }, () => {
-          this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group, transfer, hidden });
+          this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group, hidden });
         });
       });
     }
@@ -945,7 +963,7 @@ class Interpreter {
   }
 
   // 8.7.3.1: the cell is painted after the reader "Installs the graphics state that was in effect at the beginning of the pattern’s parent content stream, with the current transformation matrix altered by the pattern matrix"; 11.6.7: "those parameters related to transparency (blend mode, soft mask, and alpha constant) shall be initialized to their standard default values".
-  // 11.7.5.2: the transfer function at a point is that "in effect at the time of painting the last (topmost) elementary graphics object", here the paint whose colour the pattern is, as Poppler 25.03 applies it; 8.7.3.1 installs the parent stream's initial state instead, whose transfer function Ghostscript 10.05.1 applies and the paint's not. The cell keeps the paint's, else the parent's, so that it carries one wherever either renderer applies one.
+  // The cell keeps the parent stream's transfer function as 8.7.3.1 installs it, and `group` carries the paint's (11.7.5.2).
   private tilingCell(
     step: Step,
     {
@@ -954,27 +972,10 @@ class Interpreter {
       base,
       parent,
       group,
-      transfer,
       hidden,
-    }: {
-      value: PdfObject;
-      stream: PdfStream;
-      base: ColorSpaceUse | undefined;
-      parent: PatternUse;
-      group: GroupCompositing;
-      transfer: PdfDirectObject | undefined;
-      hidden: boolean;
-    },
+    }: { value: PdfObject; stream: PdfStream; base: ColorSpaceUse | undefined; parent: PatternUse; group: GroupCompositing; hidden: boolean },
   ): void {
-    const initial: GraphicsState = {
-      ...parent.parentState,
-      fillAlpha: 1,
-      strokeAlpha: 1,
-      blendMode: 'Normal',
-      softMask: undefined,
-      transfer: transfer ?? parent.parentState.transfer,
-      group,
-    };
+    const initial: GraphicsState = { ...parent.parentState, fillAlpha: 1, strokeAlpha: 1, blendMode: 'Normal', softMask: undefined, group };
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, initial.ctm);
     const state: GraphicsState = base === undefined ? { ...initial, ctm } : { ...initial, ctm, fill: base, stroke: base };
     const reference = value.kind === 'reference' ? value : undefined;
@@ -1317,16 +1318,30 @@ class Interpreter {
   }
 
   // 8.4.5, Table 58: TR2 is "Same as TR except that the value may also be the name Default, denoting the transfer function that was in effect at the start of the page. If both TR and TR2 are present in the same graphics state parameter dictionary, TR2 shall take precedence"; for TR, "The name Identity may be used to represent the identity function".
-  // 7.3.10 treats a reference to an object that does not exist as null, which 7.3.7 reads as an absent entry; a value that cannot be read is kept as a transfer function.
-  private transferFunction(parameters: PdfDictionaryEntries): void {
+  // 7.3.10 treats a reference to an object that does not exist as null, which 7.3.7 reads as an absent entry. A value that cannot be read is kept as a transfer function and not reported, since only the check for the names Identity and Default reads it, which no other inspection result depends on.
+  private transferOf(parameters: PdfDictionaryEntries): PdfDirectObject | 'absent' | undefined {
     for (const key of [TRANSFER_2, TRANSFER]) {
       const value = parameters.get(key);
-      const resolved = this.deref(value);
+      let resolved: PdfObject | undefined;
+      try {
+        resolved = this.document.objects.deref(value);
+      } catch (error: unknown) {
+        if (!unreadable(error)) {
+          throw error;
+        }
+      }
       if (value !== undefined && resolved?.kind !== 'null') {
         const name = resolved?.kind === 'name' ? latin1(resolved.bytes) : undefined;
-        this.state = { ...this.state, transfer: name === 'Identity' || name === 'Default' ? undefined : value };
-        return;
+        return name === 'Identity' || name === 'Default' ? undefined : value;
       }
+    }
+    return 'absent';
+  }
+
+  private transferFunction(parameters: PdfDictionaryEntries): void {
+    const transfer = this.transferOf(parameters);
+    if (transfer !== 'absent') {
+      this.state = { ...this.state, transfer };
     }
   }
 
@@ -1813,7 +1828,11 @@ class Interpreter {
       }
       // 8.11.3.3: an annotation with an OC entry is visible "only if the flags have the appropriate settings and the group or membership dictionary indicates it shall be visible"; 8.11.3.1 lets a reader skip one that is hidden.
       const hidden = this.optionalContent !== undefined && this.visibility(annotation.get(OPTIONAL_CONTENT)) === 'hidden';
+      const where = `the appearance of annotation ${String(index)}`;
+      let decoded: Uint8Array | undefined;
       if (missingAppearance !== undefined) {
+        // A stream that cannot be decoded draws nothing, and is reported as a missing one.
+        decoded = stream?.kind === 'stream' && rectangle !== undefined ? this.decoded(stream, where) : undefined;
         const subtype = this.deref(annotation.get(SUBTYPE));
         const widget = subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget';
         if (widget) {
@@ -1823,16 +1842,15 @@ class Interpreter {
         if (constructed || decoded === undefined) {
           stopAt(missingAppearance({ index, printable, hidden, reason: constructed ? 'need-appearances' : 'no-normal-appearance', sequence: this.sequence++ }));
         }
+        if (decoded === undefined) {
+          continue;
+        }
       }
       if (stream?.kind !== 'stream' || rectangle === undefined) {
         continue;
       }
       const drawing: FormDrawing = {
-      const where = `the appearance of annotation ${String(index)}`;
-      let decoded: Uint8Array | undefined;
         source: { kind: 'annotation', index, printable },
-        // A stream that cannot be decoded draws nothing, and is reported as a missing one.
-        decoded = stream?.kind === 'stream' && rectangle !== undefined ? this.decoded(stream, where) : undefined;
         base: { ...INITIAL_STATE, ctm: this.appearanceMatrix(stream, rectangle) },
         parent: [],
         colour: 'used',
@@ -1842,9 +1860,6 @@ class Interpreter {
       };
       this.drawForm(where, { value, stream, parentScope: pageScope, drawing, decoded });
     }
-        if (decoded === undefined) {
-          continue;
-        }
   }
 
   // 12.5.5, Algorithm: the BBox transformed by Matrix, "the smallest upright rectangle that encompasses this quadrilateral", is mapped onto Rect by A; Do then applies Matrix, making AA = Matrix × A. An empty box along an axis is not scaled along it.

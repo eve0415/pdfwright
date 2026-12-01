@@ -1,4 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
 import type {
@@ -641,7 +642,7 @@ describe('transparency', () => {
       form(121, '/BBox[0 0 100 100]/Group<</S/Transparency>>', '0 0 1 1 re f'),
     ]);
     expect(paints.map(paint => [paint.state.fillAlpha, paint.state.blendMode, paint.state.group])).toStrictEqual([
-      [1, 'Normal', { alpha: 0.25, blendMode: 'Multiply', softMasked: false }],
+      [1, 'Normal', { alpha: 0.25, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
     ]);
   });
 
@@ -703,9 +704,9 @@ describe('transparency', () => {
     );
     // ISO 32000-1:2008, 8.4.1, Table 52: the blend mode, soft mask and alpha constants are reset "at the beginning of execution of a transparency group XObject", and the group as a whole is composited with the values outside it.
     expect(paints.map(paint => [paint.state.fillAlpha, paint.state.blendMode, paint.state.group])).toStrictEqual([
-      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false }],
-      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false }],
-      [0.5, 'Multiply', { alpha: 1, blendMode: 'Normal', softMasked: false }],
+      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
+      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
+      [0.5, 'Multiply', { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }],
     ]);
     expect(covers).toStrictEqual([]);
   });
@@ -756,13 +757,21 @@ describe('transparency', () => {
   });
 });
 
-// A transfer function as the object number of the function, `array` for an array of four, or `none`.
-const transferOf = ({ state: { transfer } }: PaintEvent): string => {
+// A transfer function as the object number of the function, the object numbers of an array of four, or `none`.
+const transferName = (transfer: PdfDirectObject | undefined): string => {
   if (transfer === undefined) {
     return 'none';
   }
+  if (transfer.kind === 'array') {
+    return transfer.items.map(item => transferName(item)).join(' ');
+  }
   return transfer.kind === 'reference' ? String(transfer.objectNumber) : transfer.kind;
 };
+
+const transferOf = ({ state }: PaintEvent): string => transferName(state.transfer);
+
+// The transfer function of the state, and after a slash that of the paint that draws the tiling cell the paint is in.
+const transfersOf = ({ state }: PaintEvent): string => `${transferName(state.transfer)}/${transferName(state.group.transfer)}`;
 
 describe('transfer functions', () => {
   // Function 140 inverts and 141 halves; neither is the identity.
@@ -794,7 +803,24 @@ describe('transfer functions', () => {
       FILL,
     ].join(' ');
     const { paints } = run({ content, resources: STATES }, FUNCTIONS);
-    expect(paints.map(paint => transferOf(paint))).toStrictEqual(['none', '140', 'none', '140', 'none', '141', 'array', 'array']);
+    expect(paints.map(paint => transferOf(paint))).toStrictEqual(['none', '140', 'none', '140', 'none', '141', '140 141 140 141', '140 141 140 141']);
+  });
+
+  it('keeps a transfer function that cannot be read, without reporting it', () => {
+    // Object 150 does not parse; reading it to check for Identity is not a read of the page's content, which stays complete.
+    const states = '/ExtGState<</Broken<</TR 150 0 R>>>>';
+    const { paints, result } = run({ content: `/Broken gs ${FILL}`, resources: states }, [...FUNCTIONS, { number: 150, body: '<zz>' }]);
+    expect([paints.map(paint => transferOf(paint)), result.complete, result.warnings]).toStrictEqual([['150'], true, []]);
+  });
+
+  it('paints a shading pattern under the transfer function of its own ExtGState', () => {
+    // ISO 32000-1:2008, 8.7.4.1, Table 76: a shading pattern's ExtGState holds "graphics state parameters to be put into effect temporarily while the shading pattern is painted".
+    const shading = '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>>>';
+    const patterns = `/Pattern<</Plain<</PatternType 2/Shading ${shading}>>/Inverted<</PatternType 2/Shading ${shading}/ExtGState<</TR 140 0 R>>>>/Reset<</PatternType 2/Shading ${shading}/ExtGState<</TR/Identity>>>>>>`;
+    const content = `/Pattern cs /Plain scn ${FILL} /Inverted scn ${FILL} /Inverting gs /Plain scn ${FILL} /Reset scn ${FILL}`;
+    const { paints } = run({ content, resources: `${STATES}${patterns}` }, FUNCTIONS);
+    // A pattern that resets the transfer function keeps the paint's, which a renderer that does not apply the pattern's ExtGState applies.
+    expect(paints.map(paint => transferOf(paint))).toStrictEqual(['none', '140', '140', '140']);
   });
 
   it('reads a TR or TR2 that refers to no object as absent', () => {
@@ -809,26 +835,19 @@ describe('transfer functions', () => {
     body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '1 g 0 0 5 5 re f'),
   };
 
-  it("draws a tiling cell under the transfer function of the paint, which its parent stream's initial state does not have", () => {
-    // ISO 32000-1:2008, 11.7.5.2: the transfer function at a point is that "in effect at the time of painting the last (topmost) elementary graphics object", which for a tiling pattern is the paint whose colour it is; Poppler 25.03 inverts a white cell so, Ghostscript 10.05.1 does not.
-    const { paints } = run({ content: `/Inverting gs /Pattern cs /P scn ${FILL}`, resources: `${STATES}/Pattern<</P 142 0 R>>` }, [...FUNCTIONS, PATTERN]);
-    expect(paints.map(paint => [paint.context.sources.at(-1)?.kind, transferOf(paint)])).toStrictEqual([
-      ['page', '140'],
-      ['tiling-pattern', '140'],
-    ]);
-  });
-
-  it("draws a tiling cell under the transfer function its parent stream began with, where the paint's is the identity", () => {
-    // 8.7.3.1 installs "the graphics state that was in effect at the beginning of the pattern's parent content stream" for the cell, as Ghostscript 10.05.1 does with its transfer function.
+  it("draws a tiling cell under its parent stream's initial transfer function, and records the paint's apart", () => {
+    // ISO 32000-1:2008, 8.7.3.1 installs "the graphics state that was in effect at the beginning of the pattern's parent content stream" for the cell, as Ghostscript 10.05.1 applies its transfer function; 11.7.5.2 takes the transfer function "in effect at the time of painting the last (topmost) elementary graphics object", the paint whose colour the cell is, as Poppler 25.03 applies it.
+    const page = run({ content: `/Inverting gs /Pattern cs /P scn ${FILL}`, resources: `${STATES}/Pattern<</P 142 0 R>>` }, [...FUNCTIONS, PATTERN]);
+    // The form begins under 140 and paints the pattern under 141.
     const objects = [
       ...FUNCTIONS,
       PATTERN,
-      form(143, `/BBox[0 0 10 10]/Resources<<${STATES}/Pattern<</P 142 0 R>>>>`, `/Identity gs /Pattern cs /P scn ${FILL}`),
+      form(143, `/BBox[0 0 10 10]/Resources<<${STATES}/Pattern<</P 142 0 R>>>>`, `/Second gs /Pattern cs /P scn ${FILL}`),
     ];
-    const { paints } = run({ content: '/Inverting gs /Fm Do', resources: `${STATES}/XObject<</Fm 143 0 R>>` }, objects);
-    expect(paints.map(paint => [paint.context.sources.at(-1)?.kind, transferOf(paint)])).toStrictEqual([
-      ['form', 'none'],
-      ['tiling-pattern', '140'],
+    const formed = run({ content: '/Inverting gs /Fm Do', resources: `${STATES}/XObject<</Fm 143 0 R>>` }, objects);
+    expect([page.paints.map(paint => transfersOf(paint)), formed.paints.map(paint => transfersOf(paint))]).toStrictEqual([
+      ['140/none', 'none/140'],
+      ['141/none', '140/141'],
     ]);
   });
 
@@ -1084,23 +1103,23 @@ describe('patterns', () => {
     // ISO 32000-1:2008, 11.6.7: in the cell "those parameters related to transparency (blend mode, soft mask, and alpha constant) shall be initialized to their standard default values", and the result is painted "subject to the values of the graphics state parameters in effect at the time".
     it('composites the cell at the alpha of the paint, not of the stream that chose the pattern', () => {
       // The form starts at ca 0 and paints the pattern after setting ca 1.
-      expect(cells('/Clear gs /Fm Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false }]]);
+      expect(cells('/Clear gs /Fm Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }]]);
     });
 
     it('composites the cell of a paint in a transparency group drawn at alpha 0 at alpha 0', () => {
-      expect(cells('/Clear gs /G Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false }]]);
+      expect(cells('/Clear gs /G Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined }]]);
     });
 
     it('composites the cells of a fill and stroke at the fill alpha and the stroke alpha', () => {
       expect(cells('/NoStroke gs /Pattern cs /P scn /Pattern CS /Q SCN 0 0 10 10 re B')).toStrictEqual([
-        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false }],
-        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false }],
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }],
+        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined }],
       ]);
     });
 
     it('composites the cell with the blend mode and soft mask of the paint, and resets them inside it', () => {
       expect(cells('/Pattern cs /P scn /Mask gs 0 0 10 10 re f')).toStrictEqual([
-        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Multiply', softMasked: true }],
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Multiply', softMasked: true, transfer: undefined }],
       ]);
     });
   });
