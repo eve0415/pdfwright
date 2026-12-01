@@ -205,6 +205,19 @@ const CASES: ReadonlyArray<Case> = [
       { number: 30, body: streamBody('/Type/XObject/Subtype/Image/Width 100/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8', '\u0000'.repeat(10_000)) },
     ],
   },
+  {
+    name: 'red at alpha 0 from the page in a form without Resources, drawn from a form whose own alpha is 1',
+    page: { content: '/F Do', resources: '/XObject<</F 30 0 R>>/ExtGState<</Z<</ca 0>>>>' },
+    objects: [
+      { number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</XObject<</G 31 0 R>>/ExtGState<</Z<</ca 1>>>>>>', '/G Do') },
+      { number: 31, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', `/Z gs 1 0 0 rg ${AREA} f`) },
+    ],
+  },
+  { name: 'red at alpha 0 beside an OP of 1', page: { content: `/Z gs 1 0 0 rg ${AREA} f`, resources: '/ExtGState<</Z<</OP 1/ca 0>>>>' } },
+  {
+    name: 'an Indexed index of -2 into a white entry',
+    page: { content: `/I cs -2 sc ${AREA} f`, resources: '/ColorSpace<</I[/Indexed/DeviceGray 1<FF00>]>>' },
+  },
 ];
 
 type Renderer = 'gs' | 'mupdf' | 'poppler';
@@ -292,6 +305,12 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['a red appearance of a printable annotation its OC entry hides', false, true, false, false],
   // Ghostscript draws an image it downsamples whatever its alpha.
   ['a black image downsampled at alpha 0', false, true, false, false],
+  // 7.8.3 gives a form without Resources the page's; all three renderers give it those of the form drawing it, and the walk is incomplete.
+  ['red at alpha 0 from the page in a form without Resources, drawn from a form whose own alpha is 1', false, true, true, true],
+  // Ghostscript drops a graphics state with an entry it refuses; the walk is incomplete.
+  ['red at alpha 0 beside an OP of 1', false, true, false, false],
+  // Poppler paints black from index -1.5 down; the walk leaves the colour unresolved.
+  ['an Indexed index of -2 into a white entry', false, false, false, true],
 ];
 
 describe('the paint check against Ghostscript, MuPDF and Poppler', () => {
