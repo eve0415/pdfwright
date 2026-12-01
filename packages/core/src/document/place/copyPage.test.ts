@@ -579,6 +579,27 @@ describe('stream data', () => {
     ]).toStrictEqual([[data.slice(0, 5), data.slice(5)], [true, true], [data], false]);
   });
 
+  it('copies stream data anew for a call that copies it, rather than reusing a copy that views the source, and reuses that copy afterwards', () => {
+    const source = load('/Contents 4 0 R', [{ number: 4, body: CONTENT }]);
+    const target = createDocument();
+    const counts = (['view', 'copy', 'copy', 'view'] as const).map(streamData => {
+      const { copied } = copyPage(target, source, 0, { streamData });
+      return [copied.objects, copied.reused];
+    });
+    const chunks = placementHostOf(target)?.copies.map(copy =>
+      copy.kind === 'stream' ? copy.chunks.map(chunk => internalsOf(source)?.objects.store.source.holds(chunk)) : [],
+    );
+    expect([counts, chunks]).toStrictEqual([
+      [
+        [1, 0],
+        [1, 0],
+        [0, 1],
+        [0, 1],
+      ],
+      [[true], [false]],
+    ]);
+  });
+
   it('copies an edited stream with its own data', () => {
     const source = load('/Contents 4 0 R', [{ number: 4, body: CONTENT }]);
     const replaced = Uint8Array.from([0x71, 0x20, 0x51]);

@@ -297,6 +297,8 @@ interface WalkContext {
   readonly edited: EditedObjects;
   readonly structure: ReadonlySet<number>;
   readonly earlier: ReadonlyMap<string, SourceCopy> | undefined;
+  // Whether the copy with this id keeps stream data as views of the source, which a call that copies stream data does not reuse.
+  readonly viewsSource: (id: number) => boolean;
   readonly copyData: boolean;
   readonly maxObjects: number;
   readonly maxBytes: number;
@@ -329,7 +331,7 @@ const isResourceless = (value: PdfObject): boolean => {
  * It counts objects to copy anew and their bytes as it goes, and throws at the first object past either cap, before resolving any more.
  */
 const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>): Walk => {
-  const { edited, structure, earlier, copyData, maxObjects, maxBytes } = context;
+  const { edited, structure, earlier, viewsSource, copyData, maxObjects, maxBytes } = context;
   const meter = currentMeter();
   const closure: Closure = { numbers: [], generations: [], values: [], changes: [], data: [], bytes: [], targets: [], prior: [], anew: [], index: new Map() };
   let anewObjects = 0;
@@ -434,7 +436,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
       }
     }
     const earlierCopy = earlier?.get(`${String(objectNumber)} ${String(generation)}`);
-    const prior = earlierCopy?.change === change ? earlierCopy : undefined;
+    const prior = earlierCopy !== undefined && earlierCopy.change === change && !(copyData && viewsSource(earlierCopy.id)) ? earlierCopy : undefined;
     if (prior === undefined) {
       anewObjects++;
       if (anewObjects > maxObjects) {
@@ -688,6 +690,10 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
         edited,
         structure: structureNumbers(edited, internals.pages, edited.trailer(internals.structure.trailer)),
         earlier: existing?.sources.get(edited),
+        viewsSource: id => {
+          const copy = existing?.copies[id];
+          return copy?.kind === 'stream' && copy.chunks.some(chunk => edited.store.source.holds(chunk));
+        },
         copyData: streamData === 'copy',
         maxObjects,
         maxBytes,
