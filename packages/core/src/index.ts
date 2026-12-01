@@ -72,6 +72,9 @@ export {
 export type { InvalidObjectReason, PdfDirectObject, PdfObject, PdfReference } from './object/pdfObject.ts';
 export { serializeObject } from './serialize/serializeObject.ts';
 export { createDocument } from './document/pdfDocument.ts';
+export { placePage } from './document/place/placePage.ts';
+export type { PlacePageOptions } from './document/place/placePage.ts';
+export type { PdfForm, PlacementReport } from './document/formRecord.ts';
 export { loadDocument } from './document/loadDocument.ts';
 export type { LoadOptions, LoadedDocument, SaveOptions } from './document/loadDocument.ts';
 export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './document/loadedStreams.ts';

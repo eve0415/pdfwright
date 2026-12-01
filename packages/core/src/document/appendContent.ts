@@ -123,6 +123,20 @@ const place = (context: ContentContext, record: ResourceRecord): void => {
     const parent = objects.add(imageObject(image, mask)).objectNumber;
     placed.imageNumbers.set(image, mask === undefined ? { parent } : { parent, mask });
   }
+  for (const form of record.forms.keys()) {
+    // ISO 32000-1:2008, Table 58: the reset state uses PDF 1.4 transparency parameters.
+    context.features.transparency = true;
+    if (!placed.formNumbers.has(form)) {
+      const number = form.build({
+        copies: placed.copiedNumbers,
+        reserve: () => objects.add({ kind: 'null' }).objectNumber,
+        write: (id, value) => {
+          objects.set(pdfReference(id, 0), value);
+        },
+      });
+      placed.formNumbers.set(form, number);
+    }
+  }
   for (const group of record.groups.keys()) {
     if (placed.groupNumbers.has(group)) {
       continue;
@@ -239,6 +253,8 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
     number = context.placed.imageNumbers.get(resource.record)?.parent;
   } else if (resource.kind === 'group') {
     number = context.placed.groupNumbers.get(resource.record);
+  } else if (resource.kind === 'form') {
+    number = context.placed.formNumbers.get(resource.record);
   } else if (resource.kind === 'font') {
     number = context.placed.fontNumbers.get(resource.record)?.[0];
   }

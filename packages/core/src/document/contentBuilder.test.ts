@@ -23,6 +23,7 @@ const DRAWING_OPERATIONS = [
   'fill',
   'fillAndStroke',
   'fillColor',
+  'form',
   'graphicsState',
   'group',
   'image',

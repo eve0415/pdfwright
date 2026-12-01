@@ -6,7 +6,8 @@ import type { ObjectStore } from './objectStore.ts';
 
 import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
+import { cloneDictionary, cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
+import { streamFromViews, streamViews } from '../object/streamViews.ts';
 import { withTrailerChanges } from '../save/trailerCopy.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 
@@ -42,6 +43,12 @@ const WRITER_KEYS = new Set(['Size', 'Prev', 'XRefStm', 'ID']);
 
 // A copy of a value an edit gives, keeping a stream's data unless its memory is shared or resizable.
 const keptObject = (value: PdfObject): PdfObject => {
+  if (value.kind === 'stream') {
+    const views = streamViews(value);
+    if (views !== undefined) {
+      return streamFromViews(cloneDictionary(value.dictionary), views.chunks);
+    }
+  }
   const copy = cloneObject(value);
   return copy.kind === 'stream' ? { ...copy, data: fixedBytes(copy.data) } : copy;
 };
@@ -54,6 +61,7 @@ export class EditedObjects implements ObjectResolver {
   readonly changes: Map<number, ObjectChange> = new Map<number, ObjectChange>();
   readonly producedStreams: Map<number, StreamProducer> = new Map<number, StreamProducer>();
   private next: number;
+  private revision = 0;
 
   private objectStreams: ReadonlySet<number> | undefined = undefined;
   private readonly trailerEdits = new Map<string, TrailerChange>();
@@ -86,6 +94,11 @@ export class EditedObjects implements ObjectResolver {
   /** One above the highest object number in use or ever assigned. */
   get size(): number {
     return this.next;
+  }
+
+  /** Changes whenever an edit can change how indirect objects resolve. */
+  get objectRevision(): number {
+    return this.revision;
   }
 
   /** Whether `objectNumber` was assigned by `add` rather than read from the source file. */
@@ -194,12 +207,14 @@ export class EditedObjects implements ObjectResolver {
     this.current(reference);
     this.producedStreams.delete(reference.objectNumber);
     this.changes.set(reference.objectNumber, { generation: reference.generation, value: keptObject(value) });
+    this.revision++;
   }
 
   delete(reference: PdfReference): void {
     this.current(reference);
     this.producedStreams.delete(reference.objectNumber);
     this.changes.set(reference.objectNumber, { generation: reference.generation, deleted: true });
+    this.revision++;
   }
 
   /**
@@ -278,11 +293,13 @@ export class EditedObjects implements ObjectResolver {
     this.rewriteReason = other.rewriteReason;
     this.incrementalRequired = other.incrementalRequired;
     this.hook = other.hook;
+    this.revision++;
   }
 
   add(value: PdfObject): PdfReference {
     const objectNumber = this.next++;
     this.changes.set(objectNumber, { generation: 0, value: keptObject(value) });
+    this.revision++;
     return { kind: 'reference', objectNumber, generation: 0 };
   }
 }

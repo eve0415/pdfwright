@@ -1,19 +1,25 @@
 import type { Length } from '../length/length.ts';
+import type { Rational } from '../number/decimal.ts';
 import type { DeviceColor } from './color.ts';
 import type { PdfFont } from './fontRecord.ts';
+import type { PdfForm } from './formRecord.ts';
 import type { PdfGroup } from './group.ts';
 import type { PdfImage } from './image.ts';
 import type { Separation } from './separation.ts';
 import type { TextBuilder, TextStateKnowledge } from './textObject.ts';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
+import { decimalRational, formatRational } from '../number/decimal.ts';
 import { formatNumber } from '../number/formatNumber.ts';
 
 import { writeTextObject } from './textObject.ts';
 
 /** A PDF content operand expressed as a JavaScript number or exact `Length`; ISO 32000-1:2008, 8.3 defines the current user-space units. */
 export type ContentNumber = number | Length;
+
+const toRational = (value: ContentNumber): Rational => (typeof value === 'number' ? decimalRational(value) : value);
 
 /** Optional graphics-state changes for opacity, blend mode, overprint, and soft mask; omitted entries keep their current values, alpha is bounded to 0–1, and ISO 32000-1:2008, 8.4.5 and 11.6 define their effects. */
 export interface GraphicsStateOptions {
@@ -76,6 +82,7 @@ export interface ContentHooks {
   imageMask?: (image: PdfImage) => boolean;
   groupSummary?: (group: PdfGroup) => ContentSummary;
   registerGroup?: (group: PdfGroup) => string;
+  registerForm?: (form: PdfForm) => { readonly name: string; readonly reset: string };
   registerFont?: (font: PdfFont) => string;
   encodeText?: (font: PdfFont, text: string) => Uint8Array;
   // The blending colour space paint is composited in; DeviceCMYK when omitted.
@@ -117,6 +124,13 @@ export interface ContentBuilder {
   graphicsState: (options: GraphicsStateOptions) => void;
   /** Paints an image XObject into the unit square under `matrix`; a stencil paints with the current nonstroking colour (ISO 32000-1:2008, 8.9.5.1, Table 89), so it takes `PaintOptions` as a fill does, and an image with its own colour space ignores them. */
   image: (image: PdfImage, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
+  /**
+   * Draws a placed page under `matrix` and the current clip and transform. Match the target page's blending colour space to the source page group's explicit blending space.
+   * Resets fill and stroke colour spaces and values, line width, caps, joins, miter limit and dashes, rendering intent, overprint and its mode, blend mode, soft mask, stroking and nonstroking alpha, alpha-is-shape, and text knockout, character spacing, word spacing, horizontal scaling, leading, rise and rendering mode.
+   * Stroke adjustment, smoothness, flatness, halftone, transfer, black generation and undercolour removal keep the inherited device settings. The caller's graphics state is restored after the draw.
+   * Throws ValidationError with reason `text-object` inside an open path or text object and `foreign-form` for a form from another document. A non-finite or singular matrix, including one that becomes singular when rounded, throws InvalidArgumentError with reason `invalid-form-matrix`.
+   */
+  form: (form: PdfForm, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber]) => void;
   group: (group: PdfGroup, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
   /**
    * Writes a text object, BT and ET around what `draw` writes (ISO 32000-1:2008, 9.4).
@@ -277,6 +291,13 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       throw new ValidationError('inside a text object only text operations, fillColor, strokeColor and graphicsState may be used', 'text-object');
     }
   };
+  // ISO 32000-1:2008, 8.2, Figure 9 places external objects between path objects.
+  const outsidePath = (): void => {
+    outsideText();
+    if (pathOpen) {
+      throw new ValidationError('an XObject cannot be drawn while a path is being constructed; paint or clip it first', 'text-object');
+    }
+  };
   const blendingSpace = hooks.blendingSpace ?? 'DeviceCMYK';
   const whiteRequirements = new Map<string, WhiteRequirement>();
   const stack: Array<CurrentGraphicsState> = [];
@@ -286,6 +307,11 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   const localGroups = new Map<PdfGroup, string>();
   const localFonts = new Map<PdfFont, string>();
   const number = (value: ContentNumber): string => (typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
+  // The determinant is exact at the precision of the emitted matrix.
+  const scaled = (value: string): bigint => {
+    const [whole = '', fraction = ''] = value.split('.');
+    return BigInt(whole + fraction.padEnd(fractionDigits, '0'));
+  };
   const emit = (operator: string, operands: Array<ContentNumber> = []): void => {
     push(`${operands.map(value => number(value)).join(' ')}${operands.length === 0 ? '' : ' '}${operator}\n`);
   };
@@ -524,7 +550,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`/${name} gs\n`);
     },
     image: (image, matrix, options): void => {
-      outsideText();
+      outsidePath();
       if (hooks.imageMask?.(image) === true) {
         checkWhiteOverprint(false, options);
       }
@@ -540,8 +566,36 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`/${name} Do\n`);
       emit('Q');
     },
+    form: (form, matrix): void => {
+      outsidePath();
+      if (matrix.some(value => (typeof value === 'number' ? !Number.isFinite(value) : value.denominator <= 0n))) {
+        throw new InvalidArgumentError('form matrix must consist of finite numbers', 'invalid-form-matrix');
+      }
+      const [a, b, c, d, e, f] = matrix;
+      const [ax, ay, bx, by] = [toRational(a), toRational(b), toRational(c), toRational(d)] as const;
+      if (ax.numerator * by.numerator * ay.denominator * bx.denominator === ay.numerator * bx.numerator * ax.denominator * by.denominator) {
+        throw new InvalidArgumentError('form matrix must be invertible', 'invalid-form-matrix');
+      }
+      const [writtenA, writtenB, writtenC, writtenD] = [
+        formatRational(ax, fractionDigits),
+        formatRational(ay, fractionDigits),
+        formatRational(bx, fractionDigits),
+        formatRational(by, fractionDigits),
+      ] as const;
+      if (scaled(writtenA) * scaled(writtenD) === scaled(writtenB) * scaled(writtenC)) {
+        throw new InvalidArgumentError('form matrix must be invertible at the written precision', 'invalid-form-matrix');
+      }
+      const transform = [writtenA, writtenB, writtenC, writtenD, number(e), number(f)].join(' ');
+      reach(depth + 2);
+      const resource = hooks.registerForm?.(form);
+      if (resource === undefined) {
+        throw new ValidationError('a placed form needs a target document', 'foreign-form');
+      }
+      // ISO 32000-1:2008, 8.4.2 and 8.5.2: the path is outside the saved graphics state. End it before Q restores the caller's clip.
+      push(`q\n${transform} cm\n/${resource.reset} gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/${resource.name} Do\nn\nQ\n`);
+    },
     group: (group, matrix, options): void => {
-      outsideText();
+      outsidePath();
       const summary = hooks.groupSummary?.(group) ?? EMPTY_SUMMARY;
       // The placement's own q, then Do, which ISO 32000-1:2008, 8.10.1 says "Saves the current graphics state", then the form's own nesting.
       reach(depth + 2 + summary.depth);

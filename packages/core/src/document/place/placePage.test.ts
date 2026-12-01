@@ -1,0 +1,511 @@
+import type { Length, PdfForm, PlacePageOptions } from '../../index.ts';
+import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { LoadedDocument } from '../loadDocument.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { dictionaryOf, nameOf } from '../../font/fontValues.ts';
+import {
+  InvalidArgumentError,
+  ParseError,
+  PdfDictionaryEntries,
+  ResourceLimitError,
+  UnsupportedFeatureError,
+  ValidationError,
+  createDocument,
+  inflateZlib,
+  loadDocument,
+  pdfDictionary,
+  pdfName,
+  pdfReference,
+  placePage,
+  pt,
+  rect,
+  rgb,
+} from '../../index.ts';
+import { serializeObject } from '../../serialize/serializeObject.ts';
+import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
+import { currentMeter } from '../operation.ts';
+
+const makePdf = (page = '', objects: ReadonlyArray<TestObject> = [], catalog = '', tree = ''): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
+        { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]${tree}>>` },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R${page}>>` },
+        ...objects,
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+const pageBox = rect(pt(0), pt(0), pt(140), pt(100));
+const identity = [1, 0, 0, 1, 0, 0] as const;
+const contents = '12 17 21 8 re f';
+const source = (): LoadedDocument => loadDocument(makePdf('/Contents 4 0 R', [{ number: 4, body: streamBody('', contents) }]));
+const key = (name: string): Uint8Array => pdfName(name).bytes;
+const get = (document: LoadedDocument, object: PdfDirectObject | undefined): PdfObject | undefined =>
+  object?.kind === 'reference' ? document.get(object) : object;
+
+const forms = (document: LoadedDocument): Array<PdfObject | undefined> =>
+  [...(dictionaryOf(get(document, document.page(0).resources().get(key('XObject'))))?.entries() ?? [])].map(([, value]) => get(document, value));
+
+const formEntry = (document: LoadedDocument, name: string): PdfDirectObject | undefined => dictionaryOf(forms(document)[0])?.get(key(name));
+const drawn = (input: LoadedDocument, options?: PlacePageOptions): LoadedDocument => {
+  const target = createDocument();
+  const form = placePage(target, input, 0, options);
+  target.addPage({ mediaBox: pageBox }).draw(content => {
+    content.form(form, [...identity]);
+  });
+  return loadDocument(target.save().chunks);
+};
+const numbers = (value: PdfDirectObject | undefined): Array<number | Length | undefined> | undefined =>
+  value?.kind === 'array' ? value.items.map(item => (item.kind === 'real' || item.kind === 'integer' ? item.value : undefined)) : undefined;
+const formBody = (document: LoadedDocument): string | undefined => {
+  const form = forms(document)[0];
+  if (form?.kind !== 'stream') {
+    return undefined;
+  }
+  return latin1Text(nameOf(form.dictionary.get(key('Filter'))) === 'FlateDecode' ? inflateZlib(form.data).data : form.data);
+};
+
+const chargeForPlacingPages = (count: number): number => {
+  const kids = Array.from({ length: count }, (_, index) => pdfReference(100 + index, 0));
+  const input = loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          {
+            number: 2,
+            body: `<</Type/Pages/Kids[${kids.map(kid => `${String(kid.objectNumber)} 0 R`).join(' ')}]/Count ${String(count)}/MediaBox[0 0 140 100]>>`,
+          },
+          ...kids.flatMap(({ objectNumber }, index) => [
+            { number: objectNumber, body: `<</Type/Page/Parent 2 0 R/Resources ${String(300 + index)} 0 R>>` },
+            { number: 300 + index, body: '<<>>' },
+          ]),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+  const target = createDocument();
+  const charge = withDocumentOperation(input, () => {
+    const reports = kids.map((_, index) => placePage(target, input, index).placement.resources);
+    expect(reports).toStrictEqual(kids.map(() => 'own'));
+    return currentMeter().used;
+  });
+  const second = input.page(1).reference;
+  const entries = dictionaryOf(input.get(second));
+  if (entries === undefined) {
+    throw new Error('expected a page dictionary');
+  }
+  entries.set(key('Resources'), pdfReference(300, 0));
+  input.set(second, pdfDictionary(entries));
+  expect([placePage(target, input, 0).placement.resources, placePage(target, input, 1).placement.resources]).toStrictEqual(['shared', 'shared']);
+  return charge;
+};
+
+describe('placePage', () => {
+  it.each([
+    [0, 0, [2.5, 0, 0, 2.5, -25, -42.5], [200, 105]],
+    [90, 90, [0, -2.5, 2.5, 0, -42.5, 225], [105, 200]],
+    [180, 180, [-2.5, 0, 0, -2.5, 225, 147.5], [200, 105]],
+    [270, 270, [0, 2.5, -2.5, 0, 147.5, -25], [105, 200]],
+    [-90, 270, [0, 2.5, -2.5, 0, 147.5, -25], [105, 200]],
+    [450, 90, [0, -2.5, 2.5, 0, -42.5, 225], [105, 200]],
+  ] as const)('maps an offset crop box, unit and rotation %s into the form', (rotate, normalized, matrix, size) => {
+    const input = loadDocument(makePdf('/UserUnit 2.5', [], '', `/CropBox[10 17 90 59]/Rotate ${String(rotate)}`));
+    const form = placePage(createDocument(), input, 0);
+    const saved = drawn(input);
+    expect([form.width, form.height, form.placement.rotate, form.placement.userUnit]).toStrictEqual([...size, normalized, 2.5]);
+    expect([numbers(formEntry(saved, 'Matrix')), numbers(formEntry(saved, 'BBox'))]).toStrictEqual([matrix, [10, 17, 90, 59]]);
+  });
+
+  it.each([
+    ['MediaBox', [0, 0, 140, 100]],
+    ['CropBox', [0, 9, 100, 88]],
+    ['BleedBox', [3, 7, 109, 90]],
+    ['TrimBox', [10, 15, 91, 76]],
+    ['ArtBox', [11, 19, 81, 69]],
+  ] as const)('uses the effective %s clipped to the media box', (box, bbox) => {
+    const input = loadDocument(makePdf('/CropBox[-5 9 100 88]/BleedBox[3 7 109 90]/TrimBox[10 15 91 76]/ArtBox[11 19 81 69]'));
+    const form = placePage(createDocument(), input, 0, { box });
+    expect([form.placement.box, form.placement.bbox, numbers(formEntry(drawn(input, { box }), 'BBox'))]).toStrictEqual([box, bbox, bbox]);
+  });
+
+  it('refuses a disjoint box and a non-quarter-turn rotation', () => {
+    const target = createDocument();
+    const disjoint = (): PdfForm => placePage(target, loadDocument(makePdf('/CropBox[150 1 200 90]')), 0);
+    const rotated = (): PdfForm => placePage(target, loadDocument(makePdf('/Rotate 46')), 0);
+    expect(disjoint).toThrow(ValidationError);
+    expect(disjoint).toThrow(expect.objectContaining({ reason: 'page-box-empty' }));
+    expect(rotated).toThrow(ParseError);
+    expect(rotated).toThrow(expect.objectContaining({ offset: 0 }));
+  });
+
+  it.each(['4 0 R', '[null 4 0 R]'])('retains the filter, its parameters and the encoded bytes of Contents %s', contentsEntry => {
+    const data = '61'.repeat(18_000) + '>';
+    const input = makePdf(`/Contents ${contentsEntry}`, [{ number: 4, body: streamBody('/Filter/ASCIIHexDecode/DecodeParms<<>>', data) }]);
+    const start = latin1Text(input.subarray(0, 1024)).indexOf('stream\n') + 'stream\n'.length;
+    const split = start + 18_000;
+    const target = createDocument();
+    const form = placePage(target, loadDocument([input.subarray(0, split), input.subarray(split)]), 0);
+    target.addPage({ mediaBox: pageBox }).draw(content => {
+      content.form(form, [...identity]);
+    });
+    const saved = target.save();
+    const parsed = loadDocument(saved.chunks);
+    const stream = forms(parsed)[0];
+    expect(saved.chunks.filter(chunk => chunk.buffer === input.buffer).map(chunk => [chunk.byteOffset - input.byteOffset, chunk.length])).toStrictEqual([
+      [start, split - start],
+      [split, data.length - (split - start)],
+    ]);
+    expect([nameOf(formEntry(parsed, 'Filter')), formEntry(parsed, 'DecodeParms'), stream?.kind === 'stream' && latin1Text(stream.data)]).toStrictEqual([
+      'ASCIIHexDecode',
+      pdfDictionary(),
+      data,
+    ]);
+  });
+
+  it('saves a placed form with generated object streams without joining its stream views', () => {
+    const data = '0 0 1 rg 12 17 21 8 re f\n'.repeat(1600);
+    const input = makePdf('/Contents 4 0 R', [{ number: 4, body: streamBody('', data) }]);
+    const start = latin1Text(input.subarray(0, 1024)).indexOf('stream\n') + 'stream\n'.length;
+    const split = start + 18_000;
+    const target = createDocument();
+    const form = placePage(target, loadDocument([input.subarray(0, split), input.subarray(split)]), 0);
+    target.addPage({ mediaBox: pageBox }).draw(content => {
+      content.form(form, [...identity]);
+    });
+    const saved = target.save({ objectStreams: 'generate' });
+    const parsed = loadDocument(saved.chunks);
+    expect(latin1Text(saved.toBytes())).toContain('/Type/ObjStm');
+    expect(formBody(parsed)).toBe(data);
+    expect(saved.chunks.filter(chunk => chunk.buffer === input.buffer).map(chunk => [chunk.byteOffset - input.byteOffset, chunk.length])).toStrictEqual([
+      [start, split - start],
+      [split, data.length - (split - start)],
+    ]);
+  });
+
+  it('charges linear work for indirect resources and refreshes sharing after page edits', () => {
+    const forty = chargeForPlacingPages(40);
+    const eighty = chargeForPlacingPages(80);
+    expect(eighty).toBeLessThanOrEqual(2 * forty);
+  });
+
+  it('reports copied colorant name bytes and the source document structure tree', () => {
+    const input = loadDocument(
+      makePdf(
+        '/Resources<</ColorSpace<</A[/Separation /#c3#a9 /DeviceGray null]/B[/DeviceN [/Z /#80 /#c3#a9] /DeviceGray null]>>>>',
+        [{ number: 4, body: '<</Type/StructTreeRoot/K[]>>' }],
+        '/StructTreeRoot 4 0 R',
+      ),
+    );
+    const report = placePage(createDocument(), input, 0).placement;
+    expect(report.colorants).toStrictEqual([Uint8Array.of(0x5a), Uint8Array.of(0x80), Uint8Array.of(0xc3, 0xa9)]);
+    expect(report.leftBehind).toStrictEqual({
+      printableAnnotations: 0,
+      sourceHasStructureTree: true,
+      severedReferences: 0,
+      droppedEntries: 0,
+      resourceless: 0,
+    });
+    expect(report).not.toHaveProperty('optionalContent');
+  });
+
+  it('joins an array with whitespace so graphics state and operands cross stream boundaries', () => {
+    const input = loadDocument(
+      makePdf('/Contents[4 0 R null 4 1 R 5 0 R]', [
+        { number: 4, body: streamBody('', 'q 1 0 0 rg 12 17') },
+        { number: 5, body: streamBody('/Filter/ASCIIHexDecode', '3231203820726520662051>') },
+      ]),
+    );
+    const result = drawn(input);
+    expect([nameOf(formEntry(result, 'Filter')), formBody(result)]).toStrictEqual(['FlateDecode', 'q 1 0 0 rg 12 17\n21 8 re f Q']);
+  });
+
+  it('refuses an undecodable array member and bounds total decoded bytes', () => {
+    const target = createDocument();
+    const page = '/Contents[4 0 R 5 0 R]';
+    const members = [
+      { number: 4, body: streamBody('', '1 0 0 rg') },
+      { number: 5, body: streamBody('', contents) },
+    ];
+    const data = makePdf(page, members);
+    const size = '1 0 0 rg'.length + contents.length;
+    expect(formBody(drawn(loadDocument(data, { maxDecodedBytes: size })))).toBe(`1 0 0 rg\n${contents}`);
+    const short = (): PdfForm => placePage(target, loadDocument(data, { maxDecodedBytes: size - 1 }), 0);
+    expect(short).toThrow(ResourceLimitError);
+    expect(short).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    const broken = (): PdfForm =>
+      placePage(target, loadDocument(makePdf(page, [...members.slice(0, 1), { number: 5, body: streamBody('/Filter/Unknown', contents) }])), 0);
+    expect(broken).toThrow(ParseError);
+    expect(broken).toThrow(expect.objectContaining({ offset: 0 }));
+  });
+
+  it.each([
+    ['/OC 8 0 R', '<</Type/OCG/Name(Layer)>>', '/OCProperties<</OCGs[8 0 R]/D<</OFF[8 0 R]>>>>'],
+    ['/Resources<</Properties<</Layer 8 0 R>>>>', '<</Type/OCMD/OCGs[9 0 R]/P/AllOff>>', ''],
+    ['', 'null', '/OCProperties/Unreadable'],
+  ])('refuses optional content in %s or its configuration', (page, properties, catalog) => {
+    const input = loadDocument(makePdf(page, [{ number: 8, body: properties }], catalog));
+    const place = (): PdfForm => placePage(createDocument(), input, 0);
+    expect(place).toThrow(UnsupportedFeatureError);
+    expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+  });
+
+  it('refuses a stream backed by an external file', () => {
+    const input = loadDocument(makePdf('/Contents 4 0 R', [{ number: 4, body: streamBody('/F(other.pdf)', '') }]));
+    const place = (): PdfForm => placePage(createDocument(), input, 0);
+    expect(place).toThrow(UnsupportedFeatureError);
+    expect(place).toThrow(expect.objectContaining({ reason: 'external-stream' }));
+  });
+
+  it('refuses a stream whose data is generated on save', () => {
+    const input = source();
+    withDocumentOperation(input, () =>
+      internalsOf(input)?.objects.setProduced(pdfReference(4, 0), new PdfDictionaryEntries(), function* () {
+        yield new TextEncoder().encode(contents);
+      }),
+    );
+    const place = (): PdfForm => placePage(createDocument(), input, 0);
+    expect(place).toThrow(UnsupportedFeatureError);
+    expect(place).toThrow(expect.objectContaining({ reason: 'produced-stream' }));
+  });
+
+  it.each([
+    ['', '', 'isolated', undefined],
+    ['/Group<</S/Transparency/I false/K true/CS/DeviceRGB>>', '', 'isolated', { isolated: true, knockout: true, colorSpace: 'DeviceRGB', added: false }],
+    ['/Group 5 0 R', '', 'as-page', { isolated: false, knockout: true, colorSpace: 'DeviceGray', added: false }],
+    ['', '/BM/Difference', 'isolated', { isolated: true, knockout: false, colorSpace: undefined, added: true }],
+    ['', '/ca .3', 'isolated', { isolated: true, knockout: false, colorSpace: undefined, added: true }],
+    ['', '/CA .6', 'isolated', { isolated: true, knockout: false, colorSpace: undefined, added: true }],
+    ['', '/SMask<</S/Alpha>>', 'isolated', { isolated: true, knockout: false, colorSpace: undefined, added: true }],
+    ['', '/BM/Difference', 'as-page', undefined],
+  ] as const)('writes the page group %s with graphics state %s and policy %s', (group, state, policy, expected) => {
+    const input = loadDocument(
+      makePdf(`${group}/Resources<</ExtGState<</GS<</Type/ExtGState${state}>>>>>>`, [{ number: 5, body: '<</S/Transparency/I false/K true/CS/DeviceGray>>' }]),
+    );
+    const form = placePage(createDocument(), input, 0, { group: policy });
+    const result = drawn(input, { group: policy });
+    const dictionary = dictionaryOf(get(result, formEntry(result, 'Group')));
+    expect(form.placement.group).toStrictEqual(expected);
+    expect(
+      dictionary === undefined
+        ? undefined
+        : [nameOf(dictionary.get(key('S'))), dictionary.get(key('I')), dictionary.get(key('K')), nameOf(dictionary.get(key('CS')))],
+    ).toStrictEqual(
+      expected === undefined
+        ? undefined
+        : [
+            'Transparency',
+            { kind: 'boolean', value: expected.isolated },
+            expected.knockout ? { kind: 'boolean', value: true } : undefined,
+            expected.colorSpace,
+          ],
+    );
+  });
+
+  it('enforces both copy caps at the limit and one past it', () => {
+    const input = loadDocument(
+      makePdf('/Contents 4 0 R/Resources 5 0 R', [
+        { number: 4, body: streamBody('', contents) },
+        { number: 5, body: '<<>>' },
+      ]),
+    );
+    const { copied } = placePage(createDocument(), input, 0).placement;
+    expect(copied.objects).toBe(2);
+    expect(placePage(createDocument(), input, 0, { maxCopiedObjects: 2, maxCopiedBytes: copied.bytes }).placement.copied).toStrictEqual(copied);
+    for (const [options, reason] of [
+      [{ maxCopiedObjects: 1 }, 'max-copied-objects'],
+      [{ maxCopiedBytes: copied.bytes - 1 }, 'max-copied-bytes'],
+    ] as const) {
+      const place = (): PdfForm => placePage(createDocument(), input, 0, options);
+      expect(place).toThrow(ResourceLimitError);
+      expect(place).toThrow(expect.objectContaining({ reason }));
+    }
+  });
+
+  it('reuses indirect resources and reports inherited resources and dropped image entries', () => {
+    const input = loadDocument(
+      makePdf(
+        '/Contents 4 0 R',
+        [
+          { number: 4, body: streamBody('', '/Im Do') },
+          { number: 5, body: '<</XObject<</Im 6 0 R>>>>' },
+          {
+            number: 6,
+            body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Metadata 7 0 R/PieceInfo<<>>', 'A'),
+          },
+          { number: 7, body: streamBody('', 'xmp') },
+        ],
+        '',
+        '/Resources 5 0 R',
+      ),
+    );
+    const target = createDocument();
+    const first = placePage(target, input, 0);
+    const second = placePage(target, input, 0);
+    target.addPage({ mediaBox: pageBox }).draw(content => {
+      content.form(first, [...identity]);
+      content.form(second, [1, 0, 0, 1, 23, 37]);
+    });
+    const saved = loadDocument(target.save().chunks);
+    expect([first.placement.resources, first.placement.leftBehind.droppedEntries, first.placement.copied.objects, second.placement.copied]).toStrictEqual([
+      'inherited',
+      2,
+      3,
+      { objects: 0, bytes: 0, reused: 3 },
+    ]);
+    const [a, b] = forms(saved);
+    const resource = dictionaryOf(a)?.get(key('Resources'));
+    expect([forms(saved).length, resource?.kind, dictionaryOf(b)?.get(key('Resources'))]).toStrictEqual([2, 'reference', resource]);
+    const image = get(saved, dictionaryOf(get(saved, dictionaryOf(get(saved, resource))?.get(key('XObject'))))?.get(key('Im')));
+    expect([
+      image?.kind === 'stream' && latin1Text(image.data),
+      dictionaryOf(image)?.has(key('Metadata')),
+      dictionaryOf(image)?.has(key('PieceInfo')),
+    ]).toStrictEqual(['A', false, false]);
+  });
+
+  it.each(['auto', 'full', 'incremental', 'streamed'] as const)('places a page into itself and reloads a %s save', async mode => {
+    const document = source();
+    const form = placePage(document, document, 0);
+    document.page(0).appendContent(content => {
+      content.form(form, [...identity]);
+    });
+    const data =
+      mode === 'streamed' ? new Uint8Array(await new Response(document.save({ mode: 'full' }).toStream()).arrayBuffer()) : document.save({ mode }).chunks;
+    const saved = loadDocument(data);
+    expect([formBody(saved), forms(saved).length]).toStrictEqual([contents, 1]);
+  });
+
+  it.each(['50 10 20 20 re', '0 0 5 5 re W'])('ends a pending %s inside the placement graphics state', pending => {
+    const input = loadDocument(makePdf('/Contents 4 0 R', [{ number: 4, body: streamBody('', `${contents} ${pending}`) }]));
+    const target = createDocument();
+    const form = placePage(target, input, 0);
+    target.addPage({ mediaBox: pageBox }).draw(content => {
+      content.form(form, [...identity]);
+      content.path(p => p.rect(80, 40, 30, 30));
+      content.fill('nonzero');
+    });
+    const document = loadDocument(target.save().chunks);
+    const stream = get(document, dictionaryOf(document.get(document.page(0).reference))?.get(key('Contents')));
+    expect(formBody(document)).toBe(`${contents} ${pending}`);
+    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(stream.data).data)).toBe(
+      'q\nq\n1 0 0 1 0 0 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\n80 40 30 30 re\nf\nQ\n',
+    );
+  });
+
+  it.each(['form', 'image', 'group'] as const)('refuses to draw an XObject of kind %s inside an open path', kind => {
+    const target = createDocument();
+    const form = placePage(target, source(), 0);
+    const image = target.image({ width: 1, height: 1, colorSpace: 'DeviceGray', bitsPerComponent: 8, samples: Uint8Array.of(189) });
+    const group = target.group({ bbox: pageBox }, content => {
+      content.path(p => p.rect(8, 9, 11, 13));
+      content.fill('nonzero');
+    });
+    const page = target.addPage({ mediaBox: pageBox });
+    const before = target.save().toBytes();
+    const draw = (): void => {
+      page.draw(content => {
+        content.path(p => p.rect(10, 11, 20, 30));
+        if (kind === 'form') {
+          content.form(form, [...identity]);
+        } else if (kind === 'image') {
+          content.image(image, [...identity]);
+        } else {
+          content.group(group, [...identity]);
+        }
+        content.fill('nonzero');
+      });
+    };
+    expect(draw).toThrow(ValidationError);
+    expect(draw).toThrow(expect.objectContaining({ reason: 'text-object' }));
+    expect(target.save().toBytes()).toStrictEqual(before);
+  });
+
+  it.each([
+    [0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 4, 0, 0],
+    [0.1, 0.3, 0.3, 0.9, 0, 0],
+    [0.123456, 0.246912, 0.246912, 0.493824, 0, 0],
+    [pt(0.000004), 0, 0, 1, 0, 0],
+    [1, 0, 0, 1, 0, Infinity],
+    [Number.NaN, 0, 0, 1, 0, 0],
+  ] as const)('refuses an invalid form matrix [%s, %s, %s, %s, %s, %s]', (...matrix) => {
+    const target = createDocument();
+    const form = placePage(target, source(), 0);
+    const page = target.addPage({ mediaBox: pageBox });
+    const draw = (): void => {
+      page.draw(content => {
+        content.form(form, matrix);
+      });
+    };
+    expect(draw).toThrow(InvalidArgumentError);
+    expect(draw).toThrow(expect.objectContaining({ reason: 'invalid-form-matrix' }));
+  });
+
+  it('scopes the page-initial graphics state to the form invocation', () => {
+    const target = createDocument();
+    const form = placePage(target, source(), 0);
+    target.addPage({ mediaBox: pageBox }).draw(content => {
+      content.path(p => p.rect(3, 6, 130, 82));
+      content.clip('nonzero');
+      content.transform(1, 0, 0, 1, 12, 7);
+      content.lineWidth(9);
+      content.fillColor(rgb(0, 1, 0));
+      content.text(text => {
+        text.characterSpacing(4);
+      });
+      content.form(form, [2, 0, 0, 0.5, 17, 21]);
+      content.form(form, [...identity]);
+      content.path(p => p.moveTo(2, 4).lineTo(7, 11));
+      content.stroke();
+    });
+    const document = loadDocument(target.save().chunks);
+    const page = dictionaryOf(document.get(document.page(0).reference));
+    const stream = get(document, page?.get(key('Contents')));
+    const state = dictionaryOf(get(document, document.page(0).resources().get(key('ExtGState'))));
+    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(stream.data).data)).toBe(
+      'q\n3 6 130 82 re\nW\nn\n1 0 0 1 12 7 cm\n9 w\n0 1 0 rg\nBT\n4 Tc\nET\nq\n2 0 0 0.5 17 21 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\nq\n1 0 0 1 0 0 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\n2 4 m\n7 11 l\nS\nQ\n',
+    );
+    const reset = state?.get(key('GS1'));
+    expect(reset === undefined ? undefined : latin1Text(serializeObject(reset, { fractionDigits: 5 }))).toBe(
+      '<</LW 1/LC 0/LJ 0/ML 10/D[[] 0]/RI/RelativeColorimetric/OP false/op false/OPM 0/BM/Normal/SMask/None/CA 1/ca 1/AIS false/TK true>>',
+    );
+  });
+
+  it('refuses a handle in a different target and saves no objects for an unused handle', () => {
+    const target = createDocument();
+    const saved = target.save().toBytes();
+    const form = placePage(target, source(), 0);
+    expect(target.save().toBytes()).toStrictEqual(saved);
+    const targetPage = target.addPage({ mediaBox: pageBox });
+    const withoutDraw = target.save().toBytes();
+    const rejected = new ValidationError('abort drawing', 'text-object');
+    const abort = (): void => {
+      targetPage.draw(content => {
+        content.form(form, [...identity]);
+        throw rejected;
+      });
+    };
+    expect(abort).toThrow(ValidationError);
+    expect(abort).toThrow(expect.objectContaining({ reason: 'text-object' }));
+    expect(target.save().toBytes()).toStrictEqual(withoutDraw);
+    const page = createDocument().addPage({ mediaBox: pageBox });
+    const draw = (): void => {
+      page.draw(content => {
+        content.form(form, [...identity]);
+      });
+    };
+    expect(draw).toThrow(ValidationError);
+    expect(draw).toThrow(expect.objectContaining({ reason: 'foreign-form' }));
+  });
+});

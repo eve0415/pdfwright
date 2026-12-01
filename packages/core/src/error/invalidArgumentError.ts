@@ -4,12 +4,14 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * Why an argument was refused, for the refusals callers are expected to handle by reason.
  * `not-a-stream` is a stream read whose reference resolves to a different kind of object or is absent.
  * `stream-options` is a decoded stream read with invalid options.
+ * `invalid-form-matrix` is a placed form's non-finite or singular matrix.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'
   | 'signed-document'
   | 'color-conversion'
   | 'invalid-save-options'
+  | 'invalid-form-matrix'
   | 'invalid-object-stream-mode'
   | 'object-number-limit'
   | 'invalid-object-number'

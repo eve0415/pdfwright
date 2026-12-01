@@ -464,6 +464,7 @@ describe('every public entry point that takes a document', () => {
     // The first embedding in a loaded document lists the file's fonts.
     embedFont: document => core.embedFont(document, font),
     listColorants: document => core.listColorants(document),
+    placePage: document => core.placePage(core.createDocument(), document, 0),
     extractText: document => core.extractText(document, 0),
     walkPaints: document => core.walkPaints(document, 0, () => undefined),
     readMetadata: document => core.readMetadata(document),
