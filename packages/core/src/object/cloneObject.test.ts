@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { cloneDirect, cloneObject, copyObject } from './cloneObject.ts';
 import { deepEqual } from './deepEqual.ts';
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from './pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from './pdfObject.ts';
 
 // Every array, byte array and entry collection reachable from a value; a stream's data is left out, because cloneObject shares it by design.
 const containers = (value: PdfObject): Array<object> => {
@@ -65,6 +65,29 @@ const scribble = (value: PdfObject): void => {
 };
 
 describe('object copies', () => {
+  it('copies the rational length of an exact real', () => {
+    const original = pdfReal({ numerator: 127n, denominator: 360n });
+    const copy = cloneDirect(original);
+    if (copy.kind !== 'real' || typeof copy.value === 'number') {
+      throw new Error('expected an exact real');
+    }
+    Object.assign(copy.value, { numerator: 7n, denominator: 2n });
+    expect(original).toStrictEqual(pdfReal({ numerator: 127n, denominator: 360n }));
+  });
+
+  it('copies exact reals whose lengths use getters', () => {
+    class RationalLength {
+      get numerator(): bigint {
+        return 127n;
+      }
+
+      get denominator(): bigint {
+        return 360n;
+      }
+    }
+    expect(cloneDirect(pdfReal(new RationalLength()))).toStrictEqual(pdfReal({ numerator: 127n, denominator: 360n }));
+  });
+
   it('clones a direct value equal to it and sharing nothing with it', () => {
     const original = nested();
     const clone = cloneDirect(original);

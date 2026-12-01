@@ -8,7 +8,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { mm } from '../length/length.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { buildPdf } from '../testing/pdfBuilder.ts';
+import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { objectText } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -33,6 +33,61 @@ const load = (extra: string, objects: ReadonlyArray<TestObject> = []): LoadedDoc
   );
 
 describe('page rectangles', () => {
+  it('returns independent box objects, rectangles and ancestor references', () => {
+    const names = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'] as const;
+    for (const own of [false, true]) {
+      for (const crop of ['', '/CropBox[2 3 80 90]']) {
+        const boxes = `/MediaBox[1 2 100 120]${crop}/Rotate 90${own && crop !== '' ? '/BleedBox[3 4 70 80]/TrimBox[4 5 60 70]/ArtBox[5 6 50 60]' : ''}`;
+        const document = loadDocument(
+          buildPdf([
+            {
+              xref: 'classic',
+              objects: [
+                { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+                { number: 2, body: `<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2${own ? '' : boxes}>>` },
+                ...[3, 4].map(number => ({ number, body: `<</Type/Page/Parent 2 0 R${own ? boxes : ''}/UserUnit 2>>` })),
+              ],
+              trailer: '/Root 1 0 R',
+            },
+          ]).bytes,
+        );
+        const page = document.page(0);
+        const sibling = document.page(1);
+        const expected = structuredClone(page.boxes());
+        const result = page.boxes();
+        for (const name of names) {
+          const box = result[name];
+          for (let index = 0; index < 4; index++) {
+            Reflect.set(box.rect, index, -100 - index);
+          }
+          for (const other of names.filter(candidate => candidate !== name)) {
+            expect(result[other]).toStrictEqual(expected[other]);
+          }
+          if (box.inheritedFrom !== undefined) {
+            Object.assign(box.inheritedFrom, { kind: 'null', objectNumber: 999, generation: 7 });
+          }
+          Object.assign(box, { rect: [9, 8, 7, 6], explicit: false, inheritedFrom: undefined });
+          expect(page.boxes()).toStrictEqual(expected);
+          expect(sibling.boxes()).toStrictEqual(expected);
+          Reflect.set(result, name, expected[name]);
+          const single = page.box(name);
+          for (let index = 0; index < 4; index++) {
+            Reflect.set(single.rect, index, -200 - index);
+          }
+          if (single.inheritedFrom !== undefined) {
+            Object.assign(single.inheritedFrom, { kind: 'null', objectNumber: 998, generation: 8 });
+          }
+          Object.assign(single, { rect: [6, 7, 8, 9], explicit: false, inheritedFrom: undefined });
+          expect(page.box(name)).toStrictEqual(expected[name]);
+          expect(sibling.boxes()).toStrictEqual(expected);
+        }
+        Object.assign(result, { rotate: 180, userUnit: 10, MediaBox: undefined });
+        expect(page.boxes()).toStrictEqual(expected);
+        expect(sibling.boxes()).toStrictEqual(expected);
+      }
+    }
+  });
+
   // ISO 32000-1:2008, 7.9.5: a rectangle is an array of four numbers.
   it.each([
     ['three numbers', '/MediaBox[0 0 10]'],
@@ -281,6 +336,22 @@ describe('page resources', () => {
 });
 
 describe('copies of page entries', () => {
+  it('keeps the page tree reference independent of a returned reference', () => {
+    const document = load('/MediaBox[1 2 10 20]', [{ number: 9, body: '<</Type/Page/MediaBox[3 4 30 40]>>' }]);
+    const page = document.page(0);
+    page.reference.objectNumber = 9;
+    expect(page.boxes()).toStrictEqual({
+      MediaBox: { rect: [1, 2, 10, 20], explicit: true },
+      CropBox: { rect: [1, 2, 10, 20], explicit: false },
+      BleedBox: { rect: [1, 2, 10, 20], explicit: false },
+      TrimBox: { rect: [1, 2, 10, 20], explicit: false },
+      ArtBox: { rect: [1, 2, 10, 20], explicit: false },
+      rotate: 0,
+      userUnit: 1,
+    });
+    expect(document.page(0).reference).toStrictEqual({ kind: 'reference', objectNumber: 3, generation: 0 });
+  });
+
   it('returns a fresh copy of the LastModified date and the PieceInfo on every call', () => {
     const page = load('/MediaBox[0 0 10 10]/LastModified(D:20260101000000Z)/PieceInfo<</Example<</Private 1>>>>').page(0);
     const date = page.lastModified();
@@ -295,5 +366,23 @@ describe('copies of page entries', () => {
       '(D:20260101000000Z)',
       '<</Example<</Private 1>>>>',
     ]);
+  });
+
+  it.each([
+    ['LastModified', 'lastModified', 'date'],
+    ['PieceInfo', 'pieceInfo', 'piece'],
+  ] as const)('copies the bytes when %s refers to a stream', (key, accessor, data) => {
+    const page = load(`/MediaBox[0 0 10 10]/${key} 9 0 R`, [{ number: 9, body: streamBody('/Name/Example', data) }]).page(0);
+    const stream = page[accessor]();
+    if (stream?.kind !== 'stream') {
+      throw new Error('expected a stream');
+    }
+    stream.data.fill(0x58);
+    stream.dictionary.delete(pdfName('Name').bytes);
+    const reread = page[accessor]();
+    if (reread?.kind !== 'stream') {
+      throw new Error('expected a stream');
+    }
+    expect([objectText(reread), reread.data]).toStrictEqual([`<</Name/Example/Length ${String(data.length)}>>`, new TextEncoder().encode(data)]);
   });
 });

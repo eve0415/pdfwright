@@ -1,5 +1,7 @@
 import { ParseError, UnsupportedFeatureError } from '@pdfwright/core';
 
+import { isUtf8 } from '../native/nativeString.ts';
+
 /** One text line ended by CR or CR LF, which runs on past a line end that continues a literal string outside a comment and drops that continuation from its text, or the binary colour and alpha planes of a raster, with the byte offset where it starts in the native data; `alpha` is `undefined` for a raster without an alpha plane. */
 export type NativeRecord =
   | { readonly kind: 'line'; readonly text: string; readonly offset: number }
@@ -19,7 +21,7 @@ interface Line {
 }
 
 // PostScript Language Reference, 3.2.2: inside a literal string, a backslash before an end-of-line marker (CR, LF or CR LF) is dropped with it, so a string may run on past the CR that would end a native line.
-// Bytes above 127 next to each other inside a string may be one UTF-8 character written partly raw and partly as escapes, which the line cannot decode, so such a run is written wholly as octal escapes for the literal parser to join; a run that is all raw or all octal stays as written.
+// Inside a string, keep UTF-8 runs and octal runs as written. Express mixed runs and invalid raw UTF-8 as octal so the literal parser can recover their bytes.
 const continuedLine = (bytes: Uint8Array, start: number): Line => {
   const kept: Array<number> = [];
   const run: Array<number> = [];
@@ -27,7 +29,10 @@ const continuedLine = (bytes: Uint8Array, start: number): Line => {
   let raw = 0;
   let octal = 0;
   const flush = (): void => {
-    if (raw === run.length || octal === run.length) {
+    if (run.length === 0) {
+      return;
+    }
+    if (octal === run.length || (raw === run.length && isUtf8(Uint8Array.from(run)))) {
       for (const value of raw === run.length ? run : written) {
         kept.push(value);
       }
@@ -139,7 +144,8 @@ export const tokenizeNative = (bytes: Uint8Array): Array<NativeRecord> => {
       throw new ParseError('native line is missing its closing CR', start);
     }
     const plain = bytes.subarray(start, cr);
-    const { text: line, end: lineEnd } = plain.includes(92) ? continuedLine(bytes, start) : { text: decoder.decode(plain), end: cr };
+    const text = plain.includes(92) ? undefined : decoder.decode(plain);
+    const { text: line, end: lineEnd } = text === undefined || text.includes('\uFFFD') ? continuedLine(bytes, start) : { text, end: cr };
     records.push({ kind: 'line', text: line, offset: start });
     // Files saved by Illustrator on Windows end most lines with CR LF and some with CR alone.
     const afterCr = lineEnd + 1;
@@ -191,14 +197,14 @@ const appendUtf8 = (bytes: Array<number>, text: string): void => {
   }
 };
 
-/** Unescapes one PostScript literal string used for a name in native data; `offset` locates the line holding it for a `ParseError`. */
-export const parseNativeLiteral = (literal: string, offset: number): string => {
+/** Unescapes a PostScript literal string into its bytes; `offset` locates the line holding it for a `ParseError`. */
+export const parseNativeLiteralBytes = (literal: string, offset: number): Uint8Array => {
   if (!literal.startsWith('(') || !literal.endsWith(')')) {
     throw new ParseError('expected a PostScript literal string', offset);
   }
   const end = literal.length - 1;
   if (!literal.includes('\\')) {
-    return literal.slice(1, end);
+    return encoder.encode(literal.slice(1, end));
   }
   // An octal escape codes one byte of the name rather than a character, so the name is rebuilt as bytes.
   const bytes: Array<number> = [];
@@ -237,5 +243,8 @@ export const parseNativeLiteral = (literal: string, offset: number): string => {
     run = letter !== undefined || escaped === '\n' ? index + 1 : index;
   }
   appendUtf8(bytes, literal.slice(run, end));
-  return nameDecoder.decode(Uint8Array.from(bytes));
+  return Uint8Array.from(bytes);
 };
+
+/** Decodes a UTF-8 name from a PostScript literal string. */
+export const parseNativeLiteral = (literal: string, offset: number): string => nameDecoder.decode(parseNativeLiteralBytes(literal, offset));

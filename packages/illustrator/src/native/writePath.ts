@@ -3,6 +3,7 @@ import type { NativeWriter } from './nativeWriter.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
+import { spotNameBytes } from '../model/spotName.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 
@@ -98,7 +99,7 @@ const writePaint = (writer: NativeWriter, paint: Paint, channel: 'fill' | 'strok
   } else {
     writer.line(
       ...paint.spot.alternate.map(component => formatNativeNumber(component)),
-      { utf8: paint.spot.name },
+      { literalBytes: spotNameBytes(paint.spot) },
       formatNativeNumber(1 - (paint.tint ?? 1)),
       channel === 'fill' ? 'x' : 'X',
     );

@@ -9,6 +9,7 @@ import { artBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { writtenArtboard } from '../model/firstArtboard.ts';
+import { spotNameBytes, spotNameKey } from '../model/spotName.ts';
 import { refuseUnwrittenFeatures } from '../model/unwrittenFeatures.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
@@ -28,8 +29,6 @@ const bleedSides = (document: IllustratorDocument) => {
   const bleed = document.bleed ?? 0;
   return typeof bleed === 'number' || 'numerator' in bleed ? { top: bleed, right: bleed, bottom: bleed, left: bleed } : bleed;
 };
-
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 // ISO 32000-1:2008, 8.5.2.1: each m begins a new subpath of the one current path, and h closes the subpath it ends.
 const drawGeometry = (content: ContentBuilder, geometry: PathGeometry): void => {
@@ -196,8 +195,8 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
   const page = document.addPage(options);
   const spots = new Map<string, Separation>();
   const separation = (spot: SpotColor): Separation => {
-    const name = spot.nameBytes ?? new TextEncoder().encode(spot.name);
-    const key = hex(name);
+    const name = spotNameBytes(spot);
+    const key = spotNameKey(name);
     let value = spots.get(key);
     if (value === undefined) {
       value = document.separation({ name, alternate: cmyk(...spot.alternate) });

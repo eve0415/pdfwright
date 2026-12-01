@@ -14,7 +14,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 
-import { UnsupportedFeatureError, ValidationError, mm, pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, md5, mm, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -22,6 +22,7 @@ import { validateDocument } from '../model/validateDocument.ts';
 import { writeNative } from '../native/writeNative.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
+import { readIllustratorPdf } from '../testing/readIllustratorPdf.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { readNative } from './readNative.ts';
@@ -64,6 +65,7 @@ const model: IllustratorDocument = {
 describe('native layer round trips', () => {
   it('writes the same native bytes after reading its own output', () => {
     const first = writeNative(model);
+    expect(md5(first.bytes).toHex()).toBe('9aff2ab672b728088ac75179c0a9a139');
     const read = readNative(first.bytes, date);
     const second = writeNative(read.document);
     expect(second.bytes).toStrictEqual(first.bytes);
@@ -268,6 +270,77 @@ const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
   artboards: [{ width: 100, height: 100 }],
   layers: [{ name: 'Art', items: [...items] }],
   lastModified: date,
+});
+
+const encodeName = (name: string): Uint8Array => new TextEncoder().encode(name);
+const colorantBytes = (spot: SpotColor): Uint8Array => spot.nameBytes ?? encodeName(spot.name);
+const spotAlternate = [0, 1, 0, 0] as const;
+const namedSpot = (name: string): SpotColor => ({ name, alternate: spotAlternate });
+const byteNamedSpot = (name: string, nameBytes: Uint8Array): SpotColor => ({ name, nameBytes, alternate: spotAlternate });
+const spotArtwork = (spot: SpotColor): ReadonlyArray<Item> => {
+  const paint = { kind: 'spot', spot } as const;
+  return [
+    { ...die, fill: { paint }, stroke: { width: 1, paint } },
+    {
+      kind: 'raster',
+      width: 1,
+      height: 1,
+      bounds: { x: 4, y: 5, width: 6, height: 7 },
+      color: { space: 'spot', spot, samples: Uint8Array.of(128) },
+      alpha: Uint8Array.of(255),
+    },
+  ];
+};
+const pageNames = (pdf: Uint8Array): ReadonlyArray<Uint8Array> =>
+  listColorants(loadDocument(pdf)).flatMap(page => page.colorants.map(colorant => colorant.name));
+
+describe('spot colour names', () => {
+  it('preserves the bytes in path fills, strokes, raster colorants and PDF Separations', () => {
+    // Split the high byte range so both names fit into the PDF name limit.
+    const high = Uint8Array.from({ length: 128 }, (_, index) => index + 0x80);
+    const punctuation = String.raw`Plate #28/(A)\ B`;
+    const unicode = 'Étiquette 表💡';
+    const limit = '#'.repeat(127);
+    const utf8Limit = namedSpot(`A${'é'.repeat(63)}`);
+    const cases = [
+      { input: namedSpot(punctuation), expected: namedSpot(punctuation) },
+      { input: namedSpot(unicode), expected: namedSpot(unicode) },
+      { input: byteNamedSpot(punctuation, encodeName(punctuation)), expected: namedSpot(punctuation) },
+      { input: byteNamedSpot(unicode, encodeName(unicode)), expected: namedSpot(unicode) },
+      ...[
+        byteNamedSpot('�'.repeat(64), high.slice(0, 64)),
+        byteNamedSpot('�'.repeat(64), high.slice(64)),
+        byteNamedSpot('������A', Uint8Array.of(1, 9, 10, 13, 31, 127, 65)),
+      ].map(spot => ({ input: spot, expected: spot })),
+      { input: byteNamedSpot(limit, encodeName(limit)), expected: namedSpot(limit) },
+      { input: utf8Limit, expected: utf8Limit },
+    ];
+    const written = cases.map(({ input }) => writeIllustratorPdf(board(spotArtwork(input))));
+    expect(written.map(pageNames)).toStrictEqual(cases.map(({ input }) => [colorantBytes(input)]));
+    const reads = written.map(pdf => readIllustratorPdf(pdf));
+    expect(reads.map(read => read.skipped)).toStrictEqual(cases.map(() => []));
+    expect(reads.map(read => read.document)).toStrictEqual(cases.map(({ expected }) => normalizeModel(board(spotArtwork(expected)))));
+    expect(reads.map(read => writeNative(read.document).bytes)).toStrictEqual(reads.map(read => read.native));
+  });
+
+  it('round trips a leading byte order mark and U+FFFD as UTF-8 spot names without nameBytes', () => {
+    const names = ['\uFEFFAll', '\uFFFD'];
+    const model = board(names.flatMap(name => spotArtwork(namedSpot(name))));
+    const pdf = writeIllustratorPdf(model);
+    const { document } = readIllustratorPdf(pdf);
+    expect(document).toStrictEqual(normalizeModel(model));
+    expect(pageNames(pdf)).toStrictEqual(names.map(encodeName));
+  });
+
+  it('keeps distinct bytes even when two native names decode to the same label', () => {
+    const bytes = [Uint8Array.of(0x80), Uint8Array.of(0xff)];
+    const model = board(bytes.flatMap(nameBytes => spotArtwork(byteNamedSpot('�', nameBytes))));
+    const pdf = writeIllustratorPdf(model);
+    const { document } = readIllustratorPdf(pdf);
+    expect(document).toStrictEqual(normalizeModel(model));
+    expect(pageNames(pdf)).toStrictEqual(bytes);
+    expect(pageNames(writeIllustratorPdf(document))).toStrictEqual(bytes);
+  });
 });
 const placed = (width: number, height: number, bounds: RasterItem['bounds']): Item => ({
   kind: 'raster',
@@ -647,6 +720,35 @@ const withNonDefault = (document: IllustratorDocument, value: NonDefault, slot: 
 };
 
 describe('properties', () => {
+  it('round trips distinct colorant bytes into a model that validates', () => {
+    const bytes = fc.array(fc.integer({ min: 1, max: 255 }), { minLength: 1, maxLength: 127 }).map(values => Uint8Array.from(values));
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    const spotNames = fc.oneof(
+      bytes.filter(name => !['All', 'None'].includes(decoder.decode(name))),
+      fc
+        .string({ unit: titleCharacter, minLength: 1, maxLength: 127 })
+        .filter(name => name !== 'All' && name !== 'None')
+        .map(encodeName)
+        .filter(name => name.length <= 127),
+    );
+    fc.assert(
+      fc.property(fc.uniqueArray(spotNames, { minLength: 2, maxLength: 2, selector: name => name.toHex() }), names => {
+        const spots = names.map(nameBytes => {
+          const name = Array.from(decoder.decode(nameBytes), character => (character < ' ' || character === '\u007f' ? '�' : character)).join('');
+          return encodeName(name).toHex() === nameBytes.toHex() ? namedSpot(name) : byteNamedSpot(name, nameBytes);
+        });
+        const model = board(spots.flatMap(spotArtwork));
+        const pdf = writeIllustratorPdf(model);
+        const { document } = readIllustratorPdf(pdf);
+        expect(document).toStrictEqual(normalizeModel(model));
+        expect(() => {
+          validateDocument(document);
+        }).not.toThrow();
+        expect(pageNames(pdf).map(name => name.toHex())).toStrictEqual(names.map(name => name.toHex()).toSorted());
+      }),
+    );
+  });
+
   // The fields this package reads but does not write leave its output as it was when they hold their defaults, and every place one can hold another value is refused.
   it('writes the same bytes whether the closing and stroke style fields are absent or hold their defaults', () => {
     fc.assert(

@@ -260,13 +260,6 @@ describe('illustrator document validation', () => {
     expect(outcomeOf(withItems([path, second]))).toBe('spot-identity');
   });
 
-  it('rejects one spot name with different page bytes and one set of page bytes under two names', () => {
-    const different: SpotColor = { name: 'White', nameBytes: Uint8Array.of(0x57, 0x68, 0x69, 0x74, 0x65, 0x32), alternate: [0, 0, 0, 0] };
-    expect(outcomeOf(withItems([path, spotPath(different)]))).toBe('spot-identity');
-    const renamed: SpotColor = { name: 'Blanc', nameBytes: new TextEncoder().encode('White'), alternate: [0, 0, 0, 0] };
-    expect(outcomeOf(withItems([path, spotPath(renamed)]))).toBe('spot-identity');
-  });
-
   it('rejects unsupported artwork fields with a typed feature error', () => {
     const rgbDocument = { ...document, colorSpace: 'RGB' };
     const openPath = { ...path, open: true };
@@ -429,11 +422,65 @@ describe('illustrator document validation', () => {
   });
 
   describe('spot colours', () => {
+    it('requires spot.name to match the decoding of spot.nameBytes', () => {
+      const nameBytes = new TextEncoder().encode('Red');
+      expect(outcomeOf(withItems([spotPath({ ...spot, name: 'Red', nameBytes })]))).toBe('accepted');
+      const validate = validates(withItems([spotPath({ ...spot, name: 'Blue', nameBytes })]));
+      expect(validate).toThrow(ValidationError);
+      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(validate).toThrow(/^spot\.name /u);
+    });
+
+    it('identifies colorants by their bytes when distinct colorants have the same decoded name', () => {
+      const nameBytes = Uint8Array.of(0x80);
+      const first: SpotColor = { ...spot, name: '�', nameBytes };
+      const second: SpotColor = { ...spot, name: '�', nameBytes: Uint8Array.of(0xff), alternate: [0, 1, 0, 0] };
+      expect(outcomeOf(withItems([spotPath(first), spotPath(second)]))).toBe('accepted');
+      const conflicting = validates(withItems([spotPath(first), spotPath({ ...second, nameBytes })]));
+      expect(conflicting).toThrow(ValidationError);
+      expect(conflicting).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
+    });
+
+    it.each([
+      { name: 'All', field: 'name', color: { ...spot, name: 'All' } },
+      { name: 'None', field: 'nameBytes', color: { ...spot, name: 'None', nameBytes: new TextEncoder().encode('None') } },
+    ])('refuses the reserved colorant $name with a typed reason', ({ field, color }) => {
+      const validate = validates(withItems([spotPath(color)]));
+      expect(validate).toThrow(ValidationError);
+      expect(validate).toThrow(expect.objectContaining({ reason: 'reserved-colorant' }));
+      expect(validate).toThrow(new RegExp(String.raw`^spot\.${field} `, 'u'));
+    });
+
+    it.each([
+      { value: 'an empty text name', field: 'name', color: { ...spot, name: '' } },
+      { value: 'an empty byte name', field: 'nameBytes', color: { ...spot, nameBytes: new Uint8Array(0) } },
+      { value: 'a NUL byte', field: 'nameBytes', color: { ...spot, nameBytes: Uint8Array.of(65, 0, 66) } },
+      { value: '128 raw bytes', field: 'nameBytes', color: { ...spot, nameBytes: new Uint8Array(128).fill(0x23) } },
+      { value: '128 UTF-8 bytes', field: 'name', color: { ...spot, name: 'é'.repeat(64) } },
+      { value: 'U+007F', field: 'name', color: { ...spot, name: 'A\u007FB' } },
+      { value: 'a C0 control', field: 'name', color: { ...spot, name: 'A\nB' } },
+      { value: 'a lone surrogate', field: 'name', color: { ...spot, name: 'A\uD800B' } },
+    ])('names the field when refusing $value', ({ field, color }) => {
+      const validate = validates(withItems([spotPath(color)]));
+      expect(validate).toThrow(ValidationError);
+      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(validate).toThrow(new RegExp(String.raw`^spot\.${field} `, 'u'));
+    });
+
+    it('rejects an array passed as spot.nameBytes', () => {
+      const color = { ...spot };
+      Object.defineProperty(color, 'nameBytes', { value: [65], enumerable: true });
+      const validate = validates(withItems([spotPath(color)]));
+      expect(validate).toThrow(ValidationError);
+      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      expect(validate).toThrow(/^spot\.nameBytes /u);
+    });
+
     it.each([
       { case: 'an empty name', color: { name: '', alternate: [0, 0, 0, 0] }, outcome: 'model' },
       { case: 'a name with a line feed', color: { name: 'Var\nnish', alternate: [0, 0, 0, 0] }, outcome: 'model' },
       { case: 'empty name bytes', color: { name: 'Varnish', nameBytes: new Uint8Array(0), alternate: [0, 0, 0, 0] }, outcome: 'model' },
-      { case: '127 name bytes', color: { name: 'Varnish', nameBytes: new Uint8Array(127).fill(65), alternate: [0, 0, 0, 0] }, outcome: 'accepted' },
+      { case: '127 name bytes', color: { name: 'A'.repeat(127), nameBytes: new Uint8Array(127).fill(65), alternate: [0, 0, 0, 0] }, outcome: 'accepted' },
       { case: 'an alternate component of 1', color: { name: 'Varnish', alternate: [0, 0, 0, 1] }, outcome: 'accepted' },
       { case: 'an alternate component below 0', color: { name: 'Varnish', alternate: [-0.1, 0, 0, 0] }, outcome: 'model' },
       { case: 'a NaN alternate component', color: { name: 'Varnish', alternate: [0, Number.NaN, 0, 0] }, outcome: 'model' },

@@ -44,10 +44,13 @@ const subpath = (value: Subpath): Subpath => {
 
 const geometry = (value: PathGeometry): PathGeometry => ({ subpaths: value.subpaths.map(subpath), fillRule: value.fillRule ?? 'nonzero' });
 
-const spot = (value: SpotColor): SpotColor => ({
-  name: value.name,
-  alternate: [number(value.alternate[0]), number(value.alternate[1]), number(value.alternate[2]), number(value.alternate[3])],
-});
+const spot = (value: SpotColor): SpotColor => {
+  const normalized: SpotColor = {
+    name: value.name,
+    alternate: [number(value.alternate[0]), number(value.alternate[1]), number(value.alternate[2]), number(value.alternate[3])],
+  };
+  return value.nameBytes === undefined ? normalized : { ...normalized, nameBytes: value.nameBytes };
+};
 
 const paint = (value: Paint): Paint => {
   if (value.kind === 'process') {
