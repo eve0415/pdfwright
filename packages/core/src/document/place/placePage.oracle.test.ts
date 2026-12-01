@@ -142,3 +142,59 @@ it.each([
     extractText(original, 0).glyphs.map(glyph => glyph.text),
   );
 });
+
+const statePage = (body: string): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Count 1/Kids[3 0 R]>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 120 80]/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', body) },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+it.each([
+  ['open path', '1 0 0 rg 10 10 20 20 re f 50 10 20 20 re'],
+  ['pending clip', '1 0 0 rg 10 10 20 20 re f 0 0 5 5 re W'],
+  ['stroke adjustment', '10 10 m 100 10 l S'],
+] as const)('renders a placed page with %s like the source page in all three renderers', async (_, artwork) => {
+  const blue = '0 0 1 rg 80 40 30 30 re f';
+  const target = createDocument();
+  const form = placePage(target, loadDocument(statePage(artwork)), 0);
+  target.addPage({ mediaBox: rect(pt(0), pt(0), pt(120), pt(80)) }).draw(content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+    content.fillColor(rgb(0, 0, 1));
+    content.path(p => p.rect(80, 40, 30, 30));
+    content.fill('nonzero');
+  });
+
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-state-'));
+  const input = path.join(dir.path, 'source.pdf');
+  const output = path.join(dir.path, 'placed.pdf');
+  const caller = path.join(dir.path, 'caller.pdf');
+  await writeFile(input, statePage(artwork));
+  await writeFile(caller, statePage(blue));
+  await writeFile(output, target.save().toBytes());
+  const differences = [];
+  for (const renderer of ['ghostscript', 'mupdf', 'poppler'] as const) {
+    const sourcePage = await render(renderer, input, '144');
+    const callerPage = await render(renderer, caller, '144');
+    const actual = await render(renderer, output, '144');
+    // The caller's rectangle is disjoint from the source artwork.
+    const changed = actual.data.reduce((count, byte, index) => {
+      const mark = callerPage.data[index];
+      const expected = mark === 255 ? sourcePage.data[index] : mark;
+      return count + Number(byte !== expected);
+    }, 0);
+    differences.push([renderer, actual.width, actual.height, changed]);
+  }
+  expect(differences).toStrictEqual([
+    ['ghostscript', 240, 160, 0],
+    ['mupdf', 240, 160, 0],
+    ['poppler', 240, 160, 0],
+  ]);
+});

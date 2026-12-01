@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { dictionaryOf, nameOf } from '../../font/fontValues.ts';
 import {
+  InvalidArgumentError,
   ParseError,
   PdfDictionaryEntries,
   ResourceLimitError,
@@ -365,6 +366,72 @@ describe('placePage', () => {
     expect([formBody(saved), forms(saved).length]).toStrictEqual([contents, 1]);
   });
 
+  it.each(['50 10 20 20 re', '0 0 5 5 re W'])('ends a pending %s inside the placement graphics state', pending => {
+    const input = loadDocument(makePdf('/Contents 4 0 R', [{ number: 4, body: streamBody('', `${contents} ${pending}`) }]));
+    const target = createDocument();
+    const form = placePage(target, input, 0);
+    target.addPage({ mediaBox: pageBox }).draw(content => {
+      content.form(form, [...identity]);
+      content.path(p => p.rect(80, 40, 30, 30));
+      content.fill('nonzero');
+    });
+    const document = loadDocument(target.save().chunks);
+    const stream = get(document, dictionaryOf(document.get(document.page(0).reference))?.get(key('Contents')));
+    expect(formBody(document)).toBe(`${contents} ${pending}`);
+    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(stream.data).data)).toBe(
+      'q\nq\n1 0 0 1 0 0 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\n80 40 30 30 re\nf\nQ\n',
+    );
+  });
+
+  it.each(['form', 'image', 'group'] as const)('refuses to draw an XObject of kind %s inside an open path', kind => {
+    const target = createDocument();
+    const form = placePage(target, source(), 0);
+    const image = target.image({ width: 1, height: 1, colorSpace: 'DeviceGray', bitsPerComponent: 8, samples: Uint8Array.of(189) });
+    const group = target.group({ bbox: pageBox }, content => {
+      content.path(p => p.rect(8, 9, 11, 13));
+      content.fill('nonzero');
+    });
+    const page = target.addPage({ mediaBox: pageBox });
+    const before = target.save().toBytes();
+    const draw = (): void => {
+      page.draw(content => {
+        content.path(p => p.rect(10, 11, 20, 30));
+        if (kind === 'form') {
+          content.form(form, [...identity]);
+        } else if (kind === 'image') {
+          content.image(image, [...identity]);
+        } else {
+          content.group(group, [...identity]);
+        }
+        content.fill('nonzero');
+      });
+    };
+    expect(draw).toThrow(ValidationError);
+    expect(draw).toThrow(expect.objectContaining({ reason: 'text-object' }));
+    expect(target.save().toBytes()).toStrictEqual(before);
+  });
+
+  it.each([
+    [0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 4, 0, 0],
+    [0.1, 0.3, 0.3, 0.9, 0, 0],
+    [0.123456, 0.246912, 0.246912, 0.493824, 0, 0],
+    [pt(0.000004), 0, 0, 1, 0, 0],
+    [1, 0, 0, 1, 0, Infinity],
+    [Number.NaN, 0, 0, 1, 0, 0],
+  ] as const)('refuses an invalid form matrix [%s, %s, %s, %s, %s, %s]', (...matrix) => {
+    const target = createDocument();
+    const form = placePage(target, source(), 0);
+    const page = target.addPage({ mediaBox: pageBox });
+    const draw = (): void => {
+      page.draw(content => {
+        content.form(form, matrix);
+      });
+    };
+    expect(draw).toThrow(InvalidArgumentError);
+    expect(draw).toThrow(expect.objectContaining({ reason: 'invalid-form-matrix' }));
+  });
+
   it('scopes the page-initial graphics state to the form invocation', () => {
     const target = createDocument();
     const form = placePage(target, source(), 0);
@@ -387,11 +454,11 @@ describe('placePage', () => {
     const stream = get(document, page?.get(key('Contents')));
     const state = dictionaryOf(get(document, document.page(0).resources().get(key('ExtGState'))));
     expect(stream?.kind === 'stream' && latin1Text(inflateZlib(stream.data).data)).toBe(
-      'q\n3 6 130 82 re\nW\nn\n1 0 0 1 12 7 cm\n9 w\n0 1 0 rg\nBT\n4 Tc\nET\nq\n2 0 0 0.5 17 21 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nQ\nq\n1 0 0 1 0 0 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nQ\n2 4 m\n7 11 l\nS\nQ\n',
+      'q\n3 6 130 82 re\nW\nn\n1 0 0 1 12 7 cm\n9 w\n0 1 0 rg\nBT\n4 Tc\nET\nq\n2 0 0 0.5 17 21 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\nq\n1 0 0 1 0 0 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\n2 4 m\n7 11 l\nS\nQ\n',
     );
     const reset = state?.get(key('GS1'));
     expect(reset === undefined ? undefined : latin1Text(serializeObject(reset, { fractionDigits: 5 }))).toBe(
-      '<</LW 1/LC 0/LJ 0/ML 10/D[[] 0]/RI/RelativeColorimetric/OP false/op false/OPM 0/FL 1/SA false/BM/Normal/SMask/None/CA 1/ca 1/AIS false/TK true/TR2/Default/BG2/Default/UCR2/Default/HT/Default>>',
+      '<</LW 1/LC 0/LJ 0/ML 10/D[[] 0]/RI/RelativeColorimetric/OP false/op false/OPM 0/BM/Normal/SMask/None/CA 1/ca 1/AIS false/TK true>>',
     );
   });
 

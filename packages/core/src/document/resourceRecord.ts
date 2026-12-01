@@ -241,11 +241,10 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
   };
 };
 
-// ISO 32000-1:2008, Tables 52, 53 and 58: the ExtGState parameters with page-initial values, including the default transfer, black generation, undercolour removal and halftone functions.
+// ISO 32000-1:2008, Tables 52, 53 and 58: reset the paint parameters with common page-initial values and let the renderer supply its device settings.
 const pageInitialState = (): PdfDirectObject => {
   const no = { kind: 'boolean', value: false } as const;
   const yes = { kind: 'boolean', value: true } as const;
-  const defaultFunction = pdfName('Default');
   const values: ReadonlyArray<readonly [string, PdfDirectObject]> = [
     ['LW', pdfInteger(1)],
     ['LC', pdfInteger(0)],
@@ -256,18 +255,12 @@ const pageInitialState = (): PdfDirectObject => {
     ['OP', no],
     ['op', no],
     ['OPM', pdfInteger(0)],
-    ['FL', pdfInteger(1)],
-    ['SA', no],
     ['BM', pdfName('Normal')],
     ['SMask', pdfName('None')],
     ['CA', pdfInteger(1)],
     ['ca', pdfInteger(1)],
     ['AIS', no],
     ['TK', yes],
-    ['TR2', defaultFunction],
-    ['BG2', defaultFunction],
-    ['UCR2', defaultFunction],
-    ['HT', defaultFunction],
   ];
   return pdfDictionary(new PdfDictionaryEntries(values.map(([name, value]) => [pdfName(name).bytes, value] as const)));
 };
