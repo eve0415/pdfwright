@@ -151,6 +151,24 @@ const unlisted = (): Uint8Array => {
   return latin1Bytes(moved);
 };
 
+// Red at an alpha that object 30, the integer 0, holds, written without endobj before object 31; the spaces keep every offset as it was.
+const integerWithoutEndobj = (): Uint8Array => {
+  const text = new TextDecoder('latin1').decode(
+    textPdfBytes({
+      pages: [{ content: `/A gs 1 0 0 rg ${AREA} f`, resources: '/ExtGState<</A<</ca 30 0 R>>>>' }],
+      objects: [
+        { number: 30, body: '0' },
+        { number: 31, body: '<</Unused true>>' },
+      ],
+    }),
+  );
+  const written = '30 0 obj\n0\nendobj\n31 0 obj';
+  if (!text.includes(written)) {
+    throw new Error('object 30 is not written directly before object 31');
+  }
+  return latin1Bytes(text.replace(written, '30 0 obj\n0\n      \n31 0 obj'));
+};
+
 interface Case {
   readonly name: string;
   readonly page?: TestPage;
@@ -423,6 +441,7 @@ const CASES: ReadonlyArray<Case> = [
   },
   { name: 'a white image mask whose ASCII85Decode data decodes to more samples than it needs', page: { content: `1 g BI ${MASK32} /F /A85 ID zzzzzz~>\nEI` } },
   { name: 'white, then a content stream of black that the cross-reference data has no entry for', bytes: () => unlisted() },
+  { name: 'red at an alpha of an integer object 0 without endobj', bytes: () => integerWithoutEndobj() },
   // Parameters renderers read differently: they end the data in other places.
   {
     name: 'a white image mask of width 8.5 whose data holds EI and operators that fill black after 8 columns',
@@ -617,6 +636,8 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['a white image mask whose ASCII85Decode data decodes to more samples than it needs', true, false, false, false],
   // Ghostscript looks for object 9 in the body of the file and draws it, where MuPDF, Poppler and this read null; the walk is incomplete.
   ['white, then a content stream of black that the cross-reference data has no entry for', false, true, false, false],
+  // MuPDF reads the integer on into object 31 as the start of a reference, fails, and draws the red opaque; the walk is incomplete.
+  ['red at an alpha of an integer object 0 without endobj', false, false, true, false],
   // MuPDF rounds a width of 8.5 up, and the others cut it; Poppler ends the data at the first EI without BitsPerComponent or ColorSpace, MuPDF reads it by a length where the others end it there for 0 bits, a Pattern space, an ImageMask of 1 or a filter none implements. The walk is incomplete for each.
   ['a white image mask of width 8.5 whose data holds EI and operators that fill black after 8 columns', false, true, false, true],
   ['an image off the page without BitsPerComponent whose data holds EI and operators that fill black', false, false, false, true],
