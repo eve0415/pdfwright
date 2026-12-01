@@ -13,7 +13,6 @@ import { spotNameBytes, spotNameKey } from '../model/spotName.ts';
 import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
 import { escapeNativeString } from './nativeString.ts';
-import { formatSpotComponent } from './writeSpotPaint.ts';
 
 export interface HeaderOptions {
   readonly creator?: string;
@@ -100,9 +99,7 @@ const writeSpotComments = (writer: NativeWriter, spots: ReadonlyArray<SpotColor>
     for (const spot of spots) {
       const { alternate } = spot;
       if (alternate.space === space) {
-        const components =
-          alternate.space === 'rgb' ? alternate.components.map(formatSpotComponent) : alternate.components.map(component => formatNativeNumber(component));
-        writer.line(prefix, ...components, { literalBytes: spotNameBytes(spot) });
+        writer.line(prefix, ...alternate.components.map(formatNativeNumber), { literalBytes: spotNameBytes(spot) });
         prefix = '%%+';
       }
     }

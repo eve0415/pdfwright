@@ -435,12 +435,14 @@ describe('illustrator document validation', () => {
       { field: 'components', value: [0, 1, 0.67, 0.42] },
       { field: 'components', value: [-0.0000000001, 1, 0.67] },
       { field: 'components', value: [0, 1.0000000001, 0.67] },
+      { field: 'components', value: [0, Number.NaN, 0.67] },
       { field: 'components', value: [0, 1, '0.67'] },
       { field: 'nativeCmyk', value: undefined },
       { field: 'nativeCmyk', value: [1, 0, 0.24] },
       { field: 'nativeCmyk', value: [1, 0, 0.24, 0.81, 0.57] },
       { field: 'nativeCmyk', value: [1.0000000001, 0, 0.24, 0.81] },
       { field: 'nativeCmyk', value: [1, -0.0000000001, 0.24, 0.81] },
+      { field: 'nativeCmyk', value: [1, 0, Number.NaN, 0.81] },
     ])('refuses invalid spot $field with value $value', ({ field, value }) => {
       const alternate = field === 'alternate' ? value : { ...glaze.alternate, [field]: value };
       const candidate = withUntypedItems([{ ...path, fill: { paint: { kind: 'spot', spot: { ...glaze, alternate } } } }]);

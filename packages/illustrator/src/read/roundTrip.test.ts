@@ -340,13 +340,13 @@ it('round trips RGB spot fills and strokes with their native CMYK components and
   expect(result.skipped).toStrictEqual([]);
   const native = new TextDecoder().decode(result.native);
   expect(native.match(/(?:^|\r)[^\r]* X[xX](?=\r)/gu)?.map(line => line.trim())).toStrictEqual([
-    '0.061234567891234 0.192 0.0000000317 0.473 0.582 0.746 0.953 (Apricot Glaze) 0 1 Xx',
-    '0.035 0.168 0.291 0.452 0.639 0.78123456789123 0.867 (Iris Ink) 0 1 Xx',
-    '0.061234567891234 0.192 0.0000000317 0.473 0.582 0.746 0.953 (Apricot Glaze) 0.375 1 Xx',
-    '0.035 0.168 0.291 0.452 0.639 0.78123456789123 0.867 (Iris Ink) 0.8125 1 XX',
+    '0.0612345679 0.192 0.0000000317 0.473 0.582 0.746 0.953 (Apricot Glaze) 0 1 Xx',
+    '0.035 0.168 0.291 0.452 0.639 0.7812345679 0.867 (Iris Ink) 0 1 Xx',
+    '0.0612345679 0.192 0.0000000317 0.473 0.582 0.746 0.953 (Apricot Glaze) 0.375 1 Xx',
+    '0.035 0.168 0.291 0.452 0.639 0.7812345679 0.867 (Iris Ink) 0.8125 1 XX',
   ]);
   expect(native).toContain(
-    '%%DocumentCustomColors: (Apricot Glaze)\r%%+ (Iris Ink)\r%%RGBCustomColor: 0.582 0.746 0.953 (Apricot Glaze)\r%%+ 0.639 0.78123456789123 0.867 (Iris Ink)\r',
+    '%%DocumentCustomColors: (Apricot Glaze)\r%%+ (Iris Ink)\r%%RGBCustomColor: 0.582 0.746 0.953 (Apricot Glaze)\r%%+ 0.639 0.7812345679 0.867 (Iris Ink)\r',
   );
   expect(writeNative(result.document).bytes).toStrictEqual(result.native);
 });

@@ -44,28 +44,32 @@ const subpath = (value: Subpath): Subpath => {
 
 const geometry = (value: PathGeometry): PathGeometry => ({ subpaths: value.subpaths.map(subpath), fillRule: value.fillRule ?? 'nonzero' });
 
+const cmyk = ([c, m, y, k]: readonly [number, number, number, number]): readonly [number, number, number, number] => [
+  number(c),
+  number(m),
+  number(y),
+  number(k),
+];
+
 const spot = (value: SpotColor): SpotColor => {
+  const { alternate } = value;
   const normalized: SpotColor = {
     name: value.name,
     alternate:
-      value.alternate.space === 'rgb'
-        ? value.alternate
-        : {
-            space: 'cmyk',
-            components: [
-              number(value.alternate.components[0]),
-              number(value.alternate.components[1]),
-              number(value.alternate.components[2]),
-              number(value.alternate.components[3]),
-            ],
-          },
+      alternate.space === 'rgb'
+        ? {
+            space: 'rgb',
+            components: [number(alternate.components[0]), number(alternate.components[1]), number(alternate.components[2])],
+            nativeCmyk: cmyk(alternate.nativeCmyk),
+          }
+        : { space: 'cmyk', components: cmyk(alternate.components) },
   };
   return value.nameBytes === undefined ? normalized : { ...normalized, nameBytes: value.nameBytes };
 };
 
 const paint = (value: Paint): Paint => {
   if (value.kind === 'process') {
-    return { kind: 'process', cmyk: [number(value.cmyk[0]), number(value.cmyk[1]), number(value.cmyk[2]), number(value.cmyk[3])] };
+    return { kind: 'process', cmyk: cmyk(value.cmyk) };
   }
   const nativeTint = number(1 - (value.tint ?? 1));
   return { kind: 'spot', spot: spot(value.spot), tint: 1 - nativeTint };
