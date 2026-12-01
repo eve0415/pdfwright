@@ -52,6 +52,9 @@ const chargedBy = (text: string): number =>
     return currentMeter().used;
   });
 
+// Two top-level copies of object 1, a string of 1000 a's and then `later`.
+const copies = (later: string): string => `%PDF-1.4\n1 0 obj (${'a'.repeat(1000)}) endobj\n1 0 obj (${later}) endobj\n`;
+
 // Object stream `number`, holding object 11 with the value `data`.
 const oneMemberStream = (number: number, data: string): string =>
   `${String(number)} 0 obj\n${streamBody('/Type/ObjStm/N 1/First 5', `11 0 ${data}`)}\nendobj\n`;
@@ -292,7 +295,6 @@ describe('cross-reference reconstruction', () => {
   });
 
   it('charges the bytes it compares between two copies up to the first byte that differs', () => {
-    const copies = (later: string): string => `%PDF-1.4\n1 0 obj (${'a'.repeat(1000)}) endobj\n1 0 obj (${later}) endobj\n`;
     // Copies differing in their last string byte compare 1001 bytes; copies differing in the first compare 2. Everything else they cost is the same.
     expect(chargedBy(copies(`${'a'.repeat(999)}b`)) - chargedBy(copies(`b${'a'.repeat(999)}`))).toBe(999);
   });
