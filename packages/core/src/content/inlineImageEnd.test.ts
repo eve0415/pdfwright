@@ -2,6 +2,7 @@ import type { InlineImageSpace } from './inlineImageEnd.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
@@ -71,6 +72,16 @@ const MASK = '/IM true /W 32 /H 4';
 // The bytes of Latin-1 text written as hexadecimal digits.
 const hex = (value: string): string => Array.from(latin1Bytes(value), byte => byte.toString(16).padStart(2, '0')).join('');
 
+// LZWDecode data of 16 zero bytes without EOD, and RunLengthDecode data of 16 zero bytes without the EOD byte 128.
+const LZW_OPEN = ((): string => {
+  const bits = [256, ...Array.from({ length: 16 }, () => 0)].map(code => code.toString(2).padStart(9, '0')).join('');
+  return packBits(bits);
+})();
+const RL_OPEN = 'ñ\u0000';
+// Group 4 data then EOFB whose ASCII85 text, s8VEI and what follows, holds an E followed by I.
+const G4_EI_TEXT = text(encodeAscii85(latin1Bytes(`ÿÿëæÿ${EOFB}`)));
+const A85_CCF = '/IM true /W 8 /H 40 /F [/A85 /CCF] /DP [null <</K -1 /Columns 8 /Rows 40>>]';
+
 describe('the end every renderer gives inline image data', () => {
   // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the data by the length of the samples; Ghostscript runs as operators what follows that length before EI, and MuPDF and Poppler skip to the next EI.
   it.each([
@@ -127,6 +138,20 @@ describe('the end every renderer gives inline image data', () => {
     ['LZWDecode data with operators after EOD', `BI ${MASK} /F /LZW ID ${lzw(Array.from({ length: 16 }, () => 0))}${OPERATORS}\nEI`, false],
     ['a chain of ASCIIHexDecode and FlateDecode that ends at >', `BI ${MASK} /F [/AHx /Fl] ID ${hex(zlib)}>\nEI`, true],
     ['a chain whose ASCIIHexDecode output holds a byte after the zlib stream', `BI ${MASK} /F [/AHx /Fl] ID ${hex(zlib)}41>\nEI`, false],
+    // An outermost ASCII layer ends at its own EOD marker, and a filter inside it without an end-of-data marker of its own ends there too.
+    ['LZWDecode data without EOD', `BI ${MASK} /F /LZW ID ${LZW_OPEN}\nEI`, false],
+    ['the same LZWDecode data inside ASCIIHexDecode that ends at >', `BI ${MASK} /F [/AHx /LZW] ID ${hex(LZW_OPEN)}>\nEI`, true],
+    ['RunLengthDecode data without 128', `BI ${MASK} /F /RL ID ${RL_OPEN}\nEI`, false],
+    [
+      'the same RunLengthDecode data inside ASCII85Decode that ends at ~>',
+      `BI ${MASK} /F [/A85 /RL] ID ${text(encodeAscii85(latin1Bytes(RL_OPEN)))}\nEI`,
+      true,
+    ],
+    [
+      'LZWDecode data with a byte after EOD inside ASCIIHexDecode',
+      `BI ${MASK} /F [/AHx /LZW] ID ${hex(lzw(Array.from({ length: 16 }, () => 0)))}41>\nEI`,
+      false,
+    ],
     ['a filter none of the renderers implements', `BI ${MASK} /F /Foo ID zzzz\nEI`, false],
     ['JPXDecode, which inline images do not use', `BI ${MASK} /F /JPX ID zzzz\nEI`, false],
     ['DCTDecode data that ends at EOI', `BI /W 1 /H 1 /BPC 8 /CS /G /F /DCT ID ${jpeg('c', 'A')}\nEI`, true],
@@ -136,6 +161,8 @@ describe('the end every renderer gives inline image data', () => {
     // Without EOFB all three decode the rows and skip to EI.
     ['group 4 CCITTFaxDecode data without EOFB, with operators after its rows', `BI ${CCF} ID ${G4}${OPERATORS}\nEI`, true],
     ['group 4 CCITTFaxDecode data with an EI in it', `BI ${CCF} ID ${G4}EI${EOFB}\nEI`, false],
+    ['group 4 CCITTFaxDecode data whose ASCII85Decode text holds EI', `BI ${A85_CCF} ID ${G4_EI_TEXT}\nEI`, true],
+    ['the same text with operators after ~>', `BI ${A85_CCF} ID ${G4_EI_TEXT}${OPERATORS}\nEI`, false],
     // Without EndOfBlock, Ghostscript runs what follows the rows.
     [
       'group 4 CCITTFaxDecode data without EndOfBlock',

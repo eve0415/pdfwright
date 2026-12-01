@@ -197,6 +197,7 @@ const endsAtMarker = (step: FilterOutput & { readonly input: Uint8Array }): bool
  * Whether Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 all end the data of an inline image where this does: `length` bytes from `start` in its stream, which white space and EI follow.
  * 8.9.7 does not say how the end is found. All three read unfiltered data by the length the parameters give, and decode filtered data, where Ghostscript then runs what follows each filter's end-of-data marker as operators up to EI, and MuPDF and Poppler, which stop decoding once they have the samples the image needs, skip to the next EI.
  * So unfiltered data has that length; filtered data decodes, through filters this implements, to each filter's end-of-data marker with only white space after it, and to no more samples than the image needs; data whose first filter is DCTDecode ends at its EOI marker; and CCITTFaxDecode data, which this does not decode, has no E followed by I in it and ends at its EOFB or RTC marker, or is group 4 data without EOFB, which all three read to EI.
+ * Inside an outermost ASCIIHexDecode or ASCII85Decode layer, which ends at its own EOD marker, a filter without an end-of-data marker of its own ends with the layer, and an E followed by I in the layer's text does not end CCITTFaxDecode data.
  * For parameters all three refuse, all three end the data at the first EI, which this reads alike where no E followed by I lies in it; for parameters they read differently, and for filters this does not implement, no data ends alike.
  * For an image that optional content hides in some reading, `hidden`, no E followed by I lies in the data either.
  * The data's length and what decoding it costs are charged to `context`, and an operation budget running out is thrown.
@@ -245,6 +246,9 @@ export const endsWhereRenderersEnd = (
   if (parms !== undefined) {
     dictionary.set(pdfName('DecodeParms').bytes, parms);
   }
+  // ISO 32000-1:2008, 7.4.2 and 7.4.3: the text of an outermost ASCIIHexDecode or ASCII85Decode layer ends at its own EOD marker, and so does what the filters inside it read.
+  const outerName = names[0] === undefined ? '' : latin1(names[0].bytes);
+  const inText = outerName === 'ASCIIHexDecode' || outerName === 'ASCII85Decode';
   let steps: ReturnType<typeof decodeWithEnds>;
   try {
     steps = decodeWithEnds({ kind: 'stream', dictionary, data }, context, found.length);
@@ -258,7 +262,8 @@ export const endsWhereRenderersEnd = (
     }
     throw error;
   }
-  if (!steps.steps.every(endsAtMarker)) {
+  // A filter inside such a layer that has no end-of-data marker of its own ends where the layer does.
+  if (!steps.steps.every((step, index) => endsAtMarker(step) || (inText && index > 0 && step.end === undefined))) {
     return false;
   }
   const [image, ...after] = steps.remainingFilters;
@@ -273,7 +278,8 @@ export const endsWhereRenderersEnd = (
     const end = jpegEnd(input);
     return end !== undefined && onlyWhitespace(input, end);
   }
-  if (image.name !== 'CCITTFaxDecode' || hasEi(data)) {
+  // An E followed by I in CCITTFaxDecode data written in the content stream as it is can end it early; in the text of an ASCII layer the layer's EOD marker ends it.
+  if (image.name !== 'CCITTFaxDecode' || (!inText && hasEi(data))) {
     return false;
   }
   // ISO 32000-1:2008, 7.4.6, Table 11: K defaults to 0 and EndOfBlock to true. Without EndOfBlock the data ends after Rows rows, which this does not decode, and Ghostscript runs what follows them as operators.
