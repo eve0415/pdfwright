@@ -683,7 +683,7 @@ const extent = (values: ReadonlyArray<number>): readonly [number, number] => {
   return [low, high];
 };
 
-// Units in reading order: a span is taken whole where its first compared glyph is read, when its compared glyphs are read together, and otherwise its glyphs are compared one by one; a span with no compared glyph lies between compared glyphs when compared glyphs come before and after it in content order.
+// Units in reading order: a span is taken whole where its first compared glyph is read, when its compared glyphs are read together, and otherwise its glyphs are compared one by one; a span with no compared glyph lies between compared glyphs when compared glyphs come before and after it in content order, unless optional content hides every glyph of it, since then nothing of it is drawn.
 const unitsOf = (page: PageText, selected: ReadonlyArray<PageGlyph>, actualText: 'checked' | 'ignore'): Array<Unit> => {
   if (actualText === 'ignore') {
     return selected.map(glyph => ({ kind: 'glyph', glyph }));
@@ -710,6 +710,9 @@ const unitsOf = (page: PageText, selected: ReadonlyArray<PageGlyph>, actualText:
   const unseen = page.actualText
     .flatMap((span, index) => {
       if (span.glyphs.some(glyph => positions.has(glyph)) || span.glyphs.length === 0) {
+        return [];
+      }
+      if (span.glyphs.every(glyph => page.glyphs[glyph]?.invisibleBecause === 'optional-content')) {
         return [];
       }
       const [start, end] = extent(span.glyphs);
@@ -829,7 +832,7 @@ const statusOf = (differences: ReadonlyArray<TextDifference>): TextMatch['status
  * - A Type 3 glyph procedure counts as painting when it contains a painting operator, even one that paints a zero-area or clipped-away path.
  * - A painting glyph whose text is white space is ignored with `whitespace: 'ignore'`, whatever it shows, unless its font's embedded cmap maps that character to another glyph.
  * - A glyph whose ToUnicode claims another character than the one it shows may pass when the embedded cmap lists neither the claimed character nor any character for that glyph index; vertical alternates and subsets can have this shape.
- * - Optional content is not evaluated: text and covering fills in an optional content group count as printed whether the group is on or off.
+ * - Text and covering fills that optional content hides under the document's default configuration count as not printed, as ISO 32000-1:2008, 8.11.4.5 has a printing application read them; a renderer or RIP that draws hidden content, or a viewer that applies its own layer states, prints what is not compared. A caller expecting such output extracts with `optionalContent: 'ignore'`.
  * - Annotations drawn over the text count only when the page was extracted with `annotations: 'printable'`, which a caller checking a print proof passes to `extractText`; with the default `'none'` they are not read.
  * - Alpha is tested only for 0: text at an alpha near zero counts as visible. `PageGlyph.fillAlpha` and `strokeAlpha` give the alpha of each glyph for a caller to set its own bound.
  * - A fill with a tiling pattern whose cells paint nothing over the text is not detected, and neither is any other fill that is not an opaque rectangle.
