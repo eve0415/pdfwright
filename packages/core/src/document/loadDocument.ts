@@ -232,6 +232,7 @@ class LoadedPdf implements LoadedDocument {
       materializeFonts: () => {
         this.materializeFonts();
       },
+      builtFontTags: () => [...this.fontBuilds.values()].flatMap(build => (build.tag === undefined ? [] : [build.tag])),
     });
   }
 

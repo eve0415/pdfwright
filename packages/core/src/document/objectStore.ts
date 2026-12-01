@@ -44,13 +44,18 @@ export interface StoredObject {
 // Heap bytes per source byte of a parsed dictionary, rounded up from the 10-entry page dictionary measured at 5,619 bytes of heap for about 150 source bytes.
 const HEAP_PER_SOURCE_BYTE = 40;
 
+/** The heap bytes a parsed value is estimated to take, from the length of its syntax: the value's span, or a stream's dictionary alone. */
+export const heapEstimate = (syntaxLength: number): number => HEAP_PER_SOURCE_BYTE * syntaxLength + 128;
+
+/** The length of an object's syntax in its source, without a stream's data. */
+export const syntaxLength = (span: IndirectSource): number =>
+  (span.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : span.valueEnd) - span.valueStart;
+
 // Stream data is free while it is a view of the source; data copied because it spans segments counts in full.
 const objectCost = (object: StoredObject, source: ByteSource): number => {
-  const span = object.source;
-  const end = span.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : span.valueEnd;
   const { value } = object;
   const data = value.kind === 'stream' && !source.holds(value.data) ? value.data.byteLength : 0;
-  return HEAP_PER_SOURCE_BYTE * (end - span.valueStart) + 128 + data;
+  return heapEstimate(syntaxLength(object.source)) + data;
 };
 
 // Heap bytes per member of a decoded object stream, for its member table; 56 were measured.
@@ -293,8 +298,8 @@ export class ObjectStore {
     return this.duplicateKeys.has(objectNumber);
   }
 
-  /** Parses an object from its span, bypassing the cache; undefined for free and absent object numbers. */
-  parse(objectNumber: number): StoredObject | undefined {
+  /** Parses an object from its span, bypassing the cache; undefined for free and absent object numbers. With `data` 'skip', a stream's data is left empty. */
+  parse(objectNumber: number, data: 'read' | 'skip' = 'read'): StoredObject | undefined {
     const entry = this.index.get(objectNumber);
     if (entry.type === COMPRESSED) {
       return this.parseCompressed(objectNumber, entry.location, entry.generation);
@@ -324,6 +329,7 @@ export class ObjectStore {
             resolveLength: (number, generation) => this.resolveLength(number, generation),
             lastEndstream: () => this.endstreamHint(),
             source: this.source,
+            data,
           },
           meter,
         ),
@@ -336,6 +342,25 @@ export class ObjectStore {
       this.resolving.delete(objectNumber);
       this.depth--;
     }
+  }
+
+  /**
+   * The parsed object from the cache when present, and otherwise parsed without a stream's data, a stream then not cached: its data is then empty, and its source says where the data is, so that no data that spans segments is copied.
+   * A stream whose Length does not hold is read as load reads it, its end found through windows that may copy data, with the same span.
+   */
+  loadWithoutData(objectNumber: number): StoredObject | undefined {
+    const hit = this.cache.get(objectNumber);
+    if (hit !== undefined) {
+      this.cache.delete(objectNumber);
+      this.cache.set(objectNumber, hit);
+      return hit.object;
+    }
+    const object = this.parse(objectNumber, 'skip');
+    // Only a stream lacks anything a later read needs, so any other object is cached as load caches it.
+    if (object !== undefined && object.value.kind !== 'stream') {
+      this.remember(object);
+    }
+    return object;
   }
 
   /** The parsed object, from the cache when present. */

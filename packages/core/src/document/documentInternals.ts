@@ -26,6 +26,8 @@ export interface DocumentInternals {
   readonly restorePdfX4VersionState: (state: readonly [boolean, boolean]) => void;
   /** Builds the objects of the embedded fonts whose units changed since appended content last showed them; every operation that may read the document calls it first. */
   readonly materializeFonts: () => void;
+  /** The subset tags of the embedded fonts whose objects have been built, which other fonts placed in the document must not take (ISO 32000-1:2008, 9.6.4). */
+  readonly builtFontTags: () => ReadonlyArray<string>;
 }
 
 const internals = new WeakMap<LoadedDocument, DocumentInternals>();

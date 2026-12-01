@@ -1,0 +1,1290 @@
+import type { WorkBudget } from '../../error/workBudget.ts';
+import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
+import type { LoadedDocument } from '../loadDocument.ts';
+import type { EffectiveBox, EffectiveBoxes } from '../loadedPage.ts';
+import type { PageEntry } from '../pageTree.ts';
+import type { PdfDocument } from '../pdfDocument.ts';
+import type { CopiedObject, PlacementHost, SourceCopy } from './placementHost.ts';
+
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { nextTag } from '../../font/embed/fontNames.ts';
+import { listFonts } from '../../inspect/fonts/listFonts.ts';
+import { formatLength } from '../../length/length.ts';
+import { DEFAULT_FRACTION_DIGITS } from '../../number/formatNumber.ts';
+import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
+import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
+import { fontHostOf } from '../fontRecord.ts';
+import { effectiveBoxes, inherited } from '../loadedPage.ts';
+import { heapEstimate, syntaxLength } from '../objectStore.ts';
+import { currentMeter } from '../operation.ts';
+
+import { placementHostFor, placementHostOf } from './placementHost.ts';
+
+/** How `copyPage` copies a page's objects. */
+export interface CopyPageOptions {
+  /** 'view' (default) keeps the data of a stream read unchanged from the source file as views of the source's bytes, which keeps them alive; 'copy' copies every stream's data into one new array. */
+  readonly streamData?: 'view' | 'copy';
+  /** The most objects one call copies anew; past it ResourceLimitError with reason `max-copied-objects` is thrown before anything is copied. Default 1,000,000. */
+  readonly maxCopiedObjects?: number;
+  /** The most heap bytes the objects one call copies anew, with a direct Resources and Group, are estimated to take; past it ResourceLimitError with reason `max-copied-bytes` is thrown before anything is copied. Default 1 GiB or the source's length, whichever is larger. */
+  readonly maxCopiedBytes?: number;
+}
+
+/** A page's objects as copied into a target's placement host; every reference in it names a copy by copy id. */
+export interface CopiedPage {
+  /** The page's effective Resources, its own or inherited: a reference to a copy, a direct dictionary, or null when it named an object that is not copied; undefined when the page has none. */
+  readonly resources: PdfDirectObject | undefined;
+  /** The page's Group entry, mapped as `resources` is. */
+  readonly group: PdfDirectObject | undefined;
+  /** The copy ids of the page's content streams, in order. */
+  readonly contents: ReadonlyArray<number>;
+  readonly boxes: EffectiveBoxes;
+  /** Objects copied anew, the heap bytes they and a direct Resources and Group, which every call copies, are estimated to take, and objects found already copied and reused. */
+  readonly copied: { readonly objects: number; readonly bytes: number; readonly reused: number };
+  /** What the copy leaves out, counted over every object the page reaches, reused ones included: references copied as null because they name document structure, entries left out of form and image XObjects, and forms, tiling patterns and Type 3 fonts without Resources of their own, which look their names up in the resources of whatever paints them. */
+  readonly leftBehind: { readonly severedReferences: number; readonly droppedEntries: number; readonly resourceless: number };
+}
+
+const GIBIBYTE = 1024 * 1024 * 1024;
+// Heap bytes of the typed array a copy holds for each name, string, invalid token and dictionary key: a name value holding a two-byte Uint8Array was measured at about 274 heap bytes against about 50 for an integer value, so about 224 for the typed array, rounded up.
+const TYPED_ARRAY_BYTES = 256;
+// Heap bytes of a copied dictionary and array beyond those of an integer value, measured at about 272 for a dictionary value with empty entries and 80 for an empty array value, against 48 for an integer value.
+const DICTIONARY_BYTES = 224;
+const ARRAY_BYTES = 32;
+const STREAM_DATA = new Set<string>(['view', 'copy']);
+const DEFAULT_MAX_OBJECTS = 1_000_000;
+
+const ROOT = pdfName('Root').bytes;
+const RESOURCES = pdfName('Resources').bytes;
+const GROUP = pdfName('Group').bytes;
+const CONTENTS = pdfName('Contents').bytes;
+const TYPE = pdfName('Type').bytes;
+const SUBTYPE = pdfName('Subtype').bytes;
+const PATTERN_TYPE = pdfName('PatternType').bytes;
+const EXTERNAL_FILE = pdfName('F').bytes;
+const S = pdfName('S').bytes;
+const P = pdfName('P').bytes;
+const TITLE = pdfName('Title').bytes;
+const PARENT = pdfName('Parent').bytes;
+const RECT = pdfName('Rect').bytes;
+const FT = pdfName('FT').bytes;
+const T = pdfName('T').bytes;
+const KIDS = pdfName('Kids').bytes;
+// ISO 32000-1:2008, Table 153: the entries that link an outline item to its parent and siblings and to its children.
+const OUTLINE_LINKS = [pdfName('Parent').bytes, pdfName('Prev').bytes, pdfName('Next').bytes, pdfName('First').bytes, pdfName('Last').bytes];
+const BASE_FONT = pdfName('BaseFont').bytes;
+const FONT_NAME = pdfName('FontName').bytes;
+const FLAGS = pdfName('Flags').bytes;
+const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
+const DESCENDANT_FONTS = pdfName('DescendantFonts').bytes;
+
+// ISO 32000-1:2008, 7.3.8.2: writers set Length from the data they write, and an indirect Length must not pull its integer object into the copy.
+const LENGTH = 'Length';
+
+// Entries of form XObjects (ISO 32000-1:2008, Table 95) and image XObjects (Table 89) that tie the XObject to its source document: its metadata, page-piece data, structure, OPI proxy, reference XObject target and associated files (ISO 32000-2:2020, Table 95, AF).
+const DROPPED = new Set(['Metadata', 'PieceInfo', 'LastModified', 'StructParent', 'StructParents', 'OPI', 'Ref', 'AF']);
+
+// Dictionaries that are document structure by their Type: the catalog (Table 28), page tree nodes and pages (Tables 29 and 30), the structure tree root and its elements (Tables 322 and 323), annotations (Table 164), the outline dictionary (Table 152) and actions (Table 193).
+const STRUCTURE_TYPES = new Set(['Catalog', 'Pages', 'Page', 'StructTreeRoot', 'StructElem', 'Annot', 'Outlines', 'Action']);
+
+// ISO 32000-1:2008, Table 194, action types, with RichMediaExecute and GoToDp that ISO 32000-2:2020, Table 201 adds.
+const ACTION_TYPES = new Set([
+  'GoTo',
+  'GoToR',
+  'GoToE',
+  'Launch',
+  'Thread',
+  'URI',
+  'Sound',
+  'Movie',
+  'Hide',
+  'Named',
+  'SubmitForm',
+  'ResetForm',
+  'ImportData',
+  'JavaScript',
+  'SetOCGState',
+  'Rendition',
+  'Trans',
+  'GoTo3DView',
+  'RichMediaExecute',
+  'GoToDp',
+]);
+
+// The target of a reference copied as null.
+const NO_COPY = -1;
+// The closure index of an object whose references are copied as null because it is document structure.
+const SEVERED = -1;
+
+const latin1 = (bytes: Uint8Array): string => {
+  let text = '';
+  for (const byte of bytes) {
+    text += String.fromCodePoint(byte);
+  }
+  return text;
+};
+
+const nameText = (value: PdfDirectObject | undefined): string | undefined => (value?.kind === 'name' ? latin1(value.bytes) : undefined);
+
+// ISO 32000-1:2008, 7.3.10: a reference to a free or missing object, or one naming another generation, is a reference to the null object.
+const current = (edited: EditedObjects, reference: Extract<PdfDirectObject, { kind: 'reference' }>): boolean =>
+  edited.generationOf(reference.objectNumber) === reference.generation;
+
+// The text of a name, read through one reference when the value is indirect, as a Type, Subtype or S may be; undefined for anything else.
+const nameThrough = (edited: EditedObjects, value: PdfDirectObject | undefined): string | undefined => {
+  if (value?.kind !== 'reference') {
+    return nameText(value);
+  }
+  if (!current(edited, value)) {
+    return undefined;
+  }
+  const target = edited.resolve(value.objectNumber, value.generation);
+  return target.kind === 'name' ? latin1(target.bytes) : undefined;
+};
+
+/**
+ * Whether a dictionary is document structure by its content, with Type, Subtype and S read through one reference:
+ * - its Type names structure (see STRUCTURE_TYPES);
+ * - its Parent or P names document structure, as for a page outside the page tree, whose Parent is a page tree node (ISO 32000-1:2008, Table 30), an annotation, whose P is its page (Table 164), or a structure element, whose P is its parent (Table 323);
+ * - it has S and P, as every structure element must (Table 323);
+ * - it has Title and one of Parent, Prev, Next, First and Last, as an outline item has (Table 153);
+ * - it has Rect and a Subtype, as every annotation has (Table 164), whatever its type, those of Table 169 or another;
+ * - it has an S naming an action type of Table 194 and no P, as an action has (12.6.2, Table 193), with or without Type;
+ * - it has FT, or T with Kids or Parent, as an interactive form field has (12.7.3.1, Table 220).
+ */
+const isStructure = (edited: EditedObjects, entries: PdfDictionaryEntries, structure: NumberSet): boolean => {
+  const type = nameThrough(edited, entries.get(TYPE));
+  if (type !== undefined && STRUCTURE_TYPES.has(type)) {
+    return true;
+  }
+  for (const key of [PARENT, P]) {
+    const value = entries.get(key);
+    if (value?.kind === 'reference' && structure.has(value.objectNumber)) {
+      return true;
+    }
+  }
+  if (entries.get(P)?.kind === 'reference' && nameThrough(edited, entries.get(S)) !== undefined) {
+    return true;
+  }
+  if (entries.has(TITLE) && OUTLINE_LINKS.some(key => entries.has(key))) {
+    return true;
+  }
+  if (entries.has(RECT) && nameThrough(edited, entries.get(SUBTYPE)) !== undefined) {
+    return true;
+  }
+  if (!entries.has(P) && ACTION_TYPES.has(nameThrough(edited, entries.get(S)) ?? '')) {
+    return true;
+  }
+  return entries.has(FT) || (entries.has(T) && (entries.has(KIDS) || entries.has(PARENT)));
+};
+
+/** A set of object numbers as the walk reads it. */
+interface NumberSet {
+  readonly has: (objectNumber: number) => boolean;
+}
+
+// Adds the object each entry references, directly or as an item of an array the entry holds, charging a value for each entry and item read.
+const addReferences = (numbers: Set<number>, entries: PdfDictionaryEntries, meter: WorkBudget): void => {
+  for (const [, value] of entries.entries()) {
+    meter.charge(VALUE_WEIGHT);
+    if (value.kind === 'reference') {
+      numbers.add(value.objectNumber);
+    } else if (value.kind === 'array') {
+      for (const item of value.items) {
+        meter.charge(VALUE_WEIGHT);
+        if (item.kind === 'reference') {
+          numbers.add(item.objectNumber);
+        }
+      }
+    }
+  }
+};
+
+// The object numbers of every page and page tree node of a source, by its page list, which a loaded document never changes.
+const pageTrees = new WeakMap<ReadonlyArray<PageEntry>, ReadonlySet<number>>();
+
+// The object numbers of every page and page tree node, read once per source and charged a value for each number it adds; each node is added once, so the work is linear in the pages and nodes.
+const pageTreeNumbers = (pages: ReadonlyArray<PageEntry>, meter: WorkBudget): ReadonlySet<number> => {
+  const known = pageTrees.get(pages);
+  if (known !== undefined) {
+    return known;
+  }
+  const numbers = new Set<number>();
+  for (const page of pages) {
+    meter.charge(VALUE_WEIGHT);
+    numbers.add(page.reference.objectNumber);
+    for (let node = page.parent; node !== undefined && !numbers.has(node.reference.objectNumber); node = node.parent) {
+      meter.charge(VALUE_WEIGHT);
+      numbers.add(node.reference.objectNumber);
+    }
+  }
+  pageTrees.set(pages, numbers);
+  return numbers;
+};
+
+/**
+ * The object numbers of the source's document structure: every page and page tree node, and every object the trailer or the catalog references through one of its entries, directly or in an array the entry holds.
+ * Those are the document's own: the catalog and the document information and encryption dictionaries (ISO 32000-1:2008, Table 15), and the page tree, name dictionary and destinations, outlines, structure tree, interactive form, optional content properties, output intents, metadata, page labels and actions the catalog names (Table 28).
+ * The page tree part is read once per source; the trailer and the catalog, which edits change, are read on every call, at a value for each entry and array item.
+ */
+const structureNumbers = (edited: EditedObjects, pages: ReadonlyArray<PageEntry>, trailer: PdfDictionaryEntries): NumberSet => {
+  const meter = currentMeter();
+  const tree = pageTreeNumbers(pages, meter);
+  const numbers = new Set<number>();
+  addReferences(numbers, trailer, meter);
+  const root = trailer.get(ROOT);
+  if (root?.kind === 'reference' && current(edited, root)) {
+    const catalog = edited.resolve(root.objectNumber, root.generation);
+    if (catalog.kind === 'dictionary') {
+      addReferences(numbers, catalog.entries, meter);
+    }
+  }
+  return { has: objectNumber => tree.has(objectNumber) || numbers.has(objectNumber) };
+};
+
+// The length of a value written as PDF syntax, without a stream's data, counted with a work list so that no nesting can exhaust the stack. Names, strings and invalid tokens count their bytes as stored, without escapes.
+const serializedLength = (value: PdfObject): number => {
+  const work: Array<PdfDirectObject> = [value.kind === 'stream' ? { kind: 'dictionary', entries: value.dictionary } : value];
+  let length = 0;
+  for (let item = work.pop(); item !== undefined; item = work.pop()) {
+    switch (item.kind) {
+      case 'array': {
+        length += 2 + Math.max(item.items.length - 1, 0);
+        for (const child of item.items) {
+          work.push(child);
+        }
+        break;
+      }
+      case 'dictionary': {
+        length += 4;
+        for (const [key, child] of item.entries.entries()) {
+          length += 2 + key.length;
+          work.push(child);
+        }
+        break;
+      }
+      case 'name': {
+        length += 1 + item.bytes.length;
+        break;
+      }
+      case 'string': {
+        length += 2 + (item.encoding === 'hex' ? 2 * item.bytes.length : item.bytes.length);
+        break;
+      }
+      case 'invalid': {
+        length += item.bytes.length;
+        break;
+      }
+      case 'real': {
+        length += typeof item.value === 'number' ? String(item.value).length : formatLength(item.value, DEFAULT_FRACTION_DIGITS).length;
+        break;
+      }
+      case 'integer': {
+        length += String(item.value).length;
+        break;
+      }
+      case 'reference': {
+        length += String(item.objectNumber).length + String(item.generation).length + 3;
+        break;
+      }
+      case 'boolean': {
+        length += item.value ? 4 : 5;
+        break;
+      }
+      case 'null': {
+        length += 4;
+        break;
+      }
+    }
+  }
+  return length;
+};
+
+// The subset tag of a font name, "a tag followed by a plus sign" of "exactly six uppercase letters" (ISO 32000-1:2008, 9.6.4), or undefined.
+const subsetTagOf = (name: PdfDirectObject | undefined): string | undefined => {
+  if (name?.kind !== 'name' || name.bytes.length < 7 || name.bytes[6] !== 0x2b) {
+    return undefined;
+  }
+  for (let index = 0; index < 6; index++) {
+    const byte = name.bytes[index] ?? 0;
+    if (byte < 0x41 || byte > 0x5a) {
+      return undefined;
+    }
+  }
+  return latin1(name.bytes.subarray(0, 6));
+};
+
+// A box that shares nothing with the one read from the source: its rectangle and the reference to the node it is inherited from are new.
+const ownBox = (box: EffectiveBox): EffectiveBox => {
+  const rect: EffectiveBox['rect'] = [box.rect[0], box.rect[1], box.rect[2], box.rect[3]];
+  const from = box.inheritedFrom;
+  return from === undefined
+    ? { rect, explicit: box.explicit }
+    : { rect, explicit: box.explicit, inheritedFrom: { kind: 'reference', objectNumber: from.objectNumber, generation: from.generation } };
+};
+
+// The effective boxes with nothing shared with the source's page tree or between boxes, which the source reads share.
+const ownBoxes = (boxes: EffectiveBoxes): EffectiveBoxes => ({
+  MediaBox: ownBox(boxes.MediaBox),
+  CropBox: ownBox(boxes.CropBox),
+  BleedBox: ownBox(boxes.BleedBox),
+  TrimBox: ownBox(boxes.TrimBox),
+  ArtBox: ownBox(boxes.ArtBox),
+  rotate: boxes.rotate,
+  userUnit: boxes.userUnit,
+});
+
+const positiveCount = (value: number | undefined, fallback: number, name: string): number => {
+  const result = value ?? fallback;
+  if (!Number.isSafeInteger(result) || result <= 0) {
+    throw new InvalidArgumentError(`copyPage: ${name} ${String(result)} is not a positive safe integer`);
+  }
+  return result;
+};
+
+// How a stream's data is copied: from its span in the source, or from the edit's data when it has none, and whether into one array of the copy's own rather than as views.
+interface StreamData {
+  readonly span: { readonly start: number; readonly end: number } | undefined;
+  readonly join: boolean;
+}
+
+// What the walk keeps for each object the page reaches, by closure index.
+interface Closure {
+  readonly numbers: Array<number>;
+  readonly generations: Array<number>;
+  readonly values: Array<PdfObject>;
+  readonly changes: Array<ObjectChange | undefined>;
+  // The span of the data of a stream read unchanged from the file, as offsets in the source.
+  // How each stream's data is copied.
+  readonly data: Array<StreamData | undefined>;
+  readonly bytes: Array<number>;
+  // The closure index of each reference in the object, in walk order, or NO_COPY.
+  readonly targets: Array<Array<number>>;
+  // The earlier copy of the object into this target, when its change is the same; such an object is reused unless it is copied anew.
+  readonly prior: Array<SourceCopy | undefined>;
+  readonly anew: Array<boolean>;
+  // The closure index of each object number reached, or SEVERED.
+  readonly index: Map<number, number>;
+}
+
+interface Walk {
+  readonly closure: Closure;
+  readonly anewObjects: number;
+  readonly anewBytes: number;
+  // The bytes of the roots that are direct values, which every call copies.
+  readonly rootBytes: number;
+  readonly severedReferences: number;
+  readonly droppedEntries: number;
+  readonly resourceless: number;
+  // The direct dictionaries inside copied values that are document structure, copied as null.
+  readonly severedValues: ReadonlySet<PdfDirectObject>;
+  // The font dictionaries and descriptors found as direct values inside copied values.
+  readonly fonts: ReadonlyArray<FontNode>;
+}
+
+interface WalkContext {
+  readonly edited: EditedObjects;
+  readonly structure: NumberSet;
+  readonly earlier: ReadonlyMap<string, SourceCopy> | undefined;
+  // Whether the copy with this id keeps stream data as views of the source's bytes or of an edit's data, which a call that copies stream data does not reuse.
+  readonly views: (id: number) => boolean;
+  readonly copyData: boolean;
+  readonly maxObjects: number;
+  readonly maxBytes: number;
+}
+
+// The bytes a root copies: a direct value is copied whole on every call, as an object read from the file would be; a reference copies nothing itself.
+const rootBytesOf = (roots: ReadonlyArray<PdfDirectObject>): number => {
+  let bytes = 0;
+  for (const root of roots) {
+    if (root.kind !== 'reference') {
+      bytes += heapEstimate(serializedLength(root));
+    }
+  }
+  return bytes;
+};
+
+const objectsLimit = (limit: number): ResourceLimitError =>
+  new ResourceLimitError('max-copied-objects', `the page reaches more than maxCopiedObjects (${String(limit)}) objects to copy`);
+
+const bytesLimit = (limit: number): ResourceLimitError =>
+  new ResourceLimitError('max-copied-bytes', `the objects the page reaches would take more than maxCopiedBytes (${String(limit)} bytes) to copy`);
+
+// Whether a value is copied with a typed array of its own: a name, a string or an invalid token.
+const typed = (value: PdfObject): boolean => value.kind === 'name' || value.kind === 'string' || value.kind === 'invalid';
+
+// Whether a stream is a form or image XObject, whose DROPPED entries are left out; a Subtype held in an object of its own is read through.
+const isXObject = (edited: EditedObjects, dictionary: PdfDictionaryEntries): boolean => {
+  const subtype = nameThrough(edited, dictionary.get(SUBTYPE));
+  return subtype === 'Form' || subtype === 'Image';
+};
+
+// Whether an object paints content that looks its names up in Resources and has none of its own: a form XObject (ISO 32000-1:2008, 7.8.3), a tiling pattern (Table 75) or a Type 3 font (Table 112).
+const isResourceless = (edited: EditedObjects, value: PdfObject): boolean => {
+  if (value.kind === 'stream') {
+    const pattern = value.dictionary.get(PATTERN_TYPE);
+    const paints = nameThrough(edited, value.dictionary.get(SUBTYPE)) === 'Form' || (pattern?.kind === 'integer' && pattern.value === 1);
+    return paints && !value.dictionary.has(RESOURCES);
+  }
+  return value.kind === 'dictionary' && nameThrough(edited, value.entries.get(SUBTYPE)) === 'Type3' && !value.entries.has(RESOURCES);
+};
+
+/**
+ * Walks every object the roots reach through references, with a work list and no recursion, so that its work is linear in the objects and values reached and no nesting can exhaust the stack.
+ * It counts objects to copy anew and their bytes as it goes, and throws at the first object past either cap, before resolving any more.
+ */
+const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>): Walk => {
+  const { edited, structure, earlier, views, copyData, maxObjects, maxBytes } = context;
+  const meter = currentMeter();
+  const closure: Closure = { numbers: [], generations: [], values: [], changes: [], data: [], bytes: [], targets: [], prior: [], anew: [], index: new Map() };
+  let rootBytes = rootBytesOf(roots);
+  let anewObjects = 0;
+  let anewBytes = rootBytes;
+  if (anewBytes > maxBytes) {
+    throw bytesLimit(maxBytes);
+  }
+  let severedReferences = 0;
+  const severedValues = new Set<PdfDirectObject>();
+  const fonts: Array<FontNode> = [];
+  let droppedEntries = 0;
+  let resourceless = 0;
+  // The values to visit and the closure index of the object each belongs to, or -1 for a root.
+  const values: Array<PdfDirectObject> = [];
+  const owners: Array<number> = [];
+  const push = (value: PdfDirectObject, owner: number): void => {
+    values.push(value);
+    owners.push(owner);
+  };
+  // Adds bytes a copy of the owner's value takes, to the bytes copied anew when the owner is a direct root or an object copied anew, checking the cap as they grow.
+  const grow = (owner: number, amount: number): void => {
+    if (owner < 0) {
+      rootBytes += amount;
+    } else {
+      closure.bytes[owner] = (closure.bytes[owner] ?? 0) + amount;
+      if (closure.anew[owner] !== true) {
+        return;
+      }
+    }
+    anewBytes += amount;
+    if (anewBytes > maxBytes) {
+      throw bytesLimit(maxBytes);
+    }
+  };
+  // Pushed one by one: spreading a large array into push can exceed the engine's argument limit.
+  const pushChildren = (value: PdfObject, owner: number): void => {
+    if (value.kind === 'array') {
+      grow(owner, ARRAY_BYTES);
+      for (const item of value.items) {
+        push(item, owner);
+      }
+    } else if (value.kind === 'dictionary') {
+      // Each key is copied with a typed array of its own, as entries() yields.
+      grow(owner, DICTIONARY_BYTES + TYPED_ARRAY_BYTES * value.entries.size);
+      for (const [, item] of value.entries.entries()) {
+        push(item, owner);
+      }
+    } else if (value.kind === 'stream') {
+      // A stream's data is bytes, not objects (ISO 32000-1:2008, 7.3.8.1); only its dictionary references other objects.
+      grow(owner, DICTIONARY_BYTES);
+      const xobject = isXObject(edited, value.dictionary);
+      for (const [key, item] of value.dictionary.entries()) {
+        const name = latin1(key);
+        if (name === LENGTH) {
+          continue;
+        }
+        if (xobject && DROPPED.has(name)) {
+          droppedEntries++;
+          continue;
+        }
+        grow(owner, TYPED_ARRAY_BYTES);
+        push(item, owner);
+      }
+    }
+  };
+
+  // The closure index of the object a reference names, after walking into it the first time, or NO_COPY.
+  const reach = (reference: Extract<PdfDirectObject, { kind: 'reference' }>): number => {
+    const { objectNumber, generation } = reference;
+    if (!current(edited, reference)) {
+      return NO_COPY;
+    }
+    const known = closure.index.get(objectNumber);
+    if (known !== undefined) {
+      if (known === SEVERED) {
+        severedReferences++;
+        return NO_COPY;
+      }
+      return known;
+    }
+    if (structure.has(objectNumber)) {
+      closure.index.set(objectNumber, SEVERED);
+      severedReferences++;
+      return NO_COPY;
+    }
+    if (edited.producedStreams.has(objectNumber)) {
+      throw new UnsupportedFeatureError(
+        `object ${String(objectNumber)} ${String(generation)} R is a stream generated when the document is saved; save and load the document before copying it`,
+        'produced-stream',
+      );
+    }
+    const change = edited.changes.get(objectNumber);
+    let value: PdfObject;
+    let bytes: number;
+    let span: { readonly start: number; readonly end: number } | undefined;
+    if (change === undefined) {
+      const stored = edited.store.loadWithoutData(objectNumber);
+      if (stored === undefined) {
+        return NO_COPY;
+      }
+      ({ value } = stored);
+      bytes = heapEstimate(syntaxLength(stored.source));
+      const stream = stored.source.kind === 'file' ? stored.source.stream : undefined;
+      if (value.kind === 'stream' && stream !== undefined) {
+        span = { start: stream.dataStart, end: stream.dataEnd };
+      }
+    } else {
+      value = 'value' in change ? change.value : { kind: 'null' };
+      bytes = heapEstimate(serializedLength(value));
+    }
+    meter.charge(VALUE_WEIGHT);
+    if (value.kind === 'dictionary' && isStructure(edited, value.entries, structure)) {
+      closure.index.set(objectNumber, SEVERED);
+      severedReferences++;
+      return NO_COPY;
+    }
+    if (value.kind === 'stream') {
+      // ISO 32000-1:2008, 7.3.8.2, Table 5, F: "The file containing the stream data"; the bytes in the file are then ignored.
+      if (value.dictionary.has(EXTERNAL_FILE)) {
+        throw new UnsupportedFeatureError(
+          `object ${String(objectNumber)} ${String(generation)} R is a stream whose data is in an external file`,
+          'external-stream',
+        );
+      }
+    }
+    let data: StreamData | undefined;
+    if (value.kind === 'stream') {
+      // Copied data takes its length and one typed array. Data kept as views takes a typed array for each segment it spans, and is joined into one array when that would take more than the data; an edit's data is shared, not copied.
+      const length = span === undefined ? value.data.length : span.end - span.start;
+      const views = span === undefined ? 0 : edited.store.source.segmentsSpanned(span.start, span.end) * TYPED_ARRAY_BYTES;
+      const join = copyData || views > length;
+      bytes += join ? length + TYPED_ARRAY_BYTES : views;
+      data = { span, join };
+    }
+    const earlierCopy = earlier?.get(`${String(objectNumber)} ${String(generation)}`);
+    const prior = earlierCopy !== undefined && earlierCopy.change === change && !(copyData && views(earlierCopy.id)) ? earlierCopy : undefined;
+    if (prior === undefined) {
+      anewObjects++;
+      if (anewObjects > maxObjects) {
+        throw objectsLimit(maxObjects);
+      }
+      anewBytes += bytes;
+      if (anewBytes > maxBytes) {
+        throw bytesLimit(maxBytes);
+      }
+    }
+    const index = closure.numbers.length;
+    closure.numbers.push(objectNumber);
+    closure.generations.push(generation);
+    closure.values.push(value);
+    closure.changes.push(change);
+    closure.data.push(data);
+    closure.bytes.push(bytes);
+    closure.targets.push([]);
+    closure.prior.push(prior);
+    closure.anew.push(prior === undefined);
+    closure.index.set(objectNumber, index);
+    if (isResourceless(edited, value)) {
+      resourceless++;
+    }
+    if (typed(value)) {
+      grow(index, TYPED_ARRAY_BYTES);
+    }
+    pushChildren(value, index);
+    return index;
+  };
+
+  for (let index = roots.length - 1; index >= 0; index--) {
+    const root = roots[index];
+    if (root !== undefined) {
+      push(root, -1);
+    }
+  }
+  for (let value = values.pop(), owner = owners.pop() ?? -1; value !== undefined; value = values.pop(), owner = owners.pop() ?? -1) {
+    meter.charge(VALUE_WEIGHT);
+    if (value.kind !== 'reference') {
+      // A direct dictionary that is document structure is copied as null, as a reference to it would be.
+      if (value.kind === 'dictionary' && isStructure(edited, value.entries, structure)) {
+        severedValues.add(value);
+        severedReferences++;
+        continue;
+      }
+      const key = tagKeyOf(edited, value);
+      if (key !== undefined && value.kind === 'dictionary') {
+        fonts.push({ entries: value.entries, key, index: undefined, owner });
+      }
+      if (typed(value)) {
+        grow(owner, TYPED_ARRAY_BYTES);
+      }
+      pushChildren(value, owner);
+      continue;
+    }
+    const target = reach(value);
+    if (owner >= 0) {
+      closure.targets[owner]?.push(target);
+    }
+  }
+  return { closure, anewObjects, anewBytes, rootBytes, severedReferences, droppedEntries, resourceless, severedValues, fonts };
+};
+
+/**
+ * Decides which reached objects are copied anew: those never copied into the target or changed since, and every object whose references would no longer name what its earlier copy names.
+ * That is an earlier copy whose references were mapped to other copies or to null than they map to now, and, propagated backwards over the references with a work list, every object that reaches an object copied anew. The work is linear in the objects and references reached.
+ */
+const markAnew = (closure: Closure): void => {
+  const { targets, prior, anew } = closure;
+  const parents: Array<Array<number>> = targets.map(() => []);
+  const work: Array<number> = [];
+  for (const [index, list] of targets.entries()) {
+    const earlier = prior[index];
+    if (earlier !== undefined && earlier.targets.length !== list.length) {
+      anew[index] = true;
+    }
+    for (const [position, target] of list.entries()) {
+      if (target === NO_COPY) {
+        if (earlier !== undefined && earlier.targets[position] !== NO_COPY) {
+          anew[index] = true;
+        }
+        continue;
+      }
+      parents[target]?.push(index);
+      const copy = prior[target];
+      if (earlier !== undefined && copy !== undefined && earlier.targets[position] !== copy.id) {
+        anew[index] = true;
+      }
+    }
+  }
+  for (const [index, isAnew] of anew.entries()) {
+    if (isAnew) {
+      work.push(index);
+    }
+  }
+  for (let index = work.pop(); index !== undefined; index = work.pop()) {
+    for (const parent of parents[index] ?? []) {
+      if (anew[parent] === false) {
+        anew[parent] = true;
+        work.push(parent);
+      }
+    }
+  }
+};
+
+type DictionaryValue = Extract<PdfDirectObject, { kind: 'dictionary' }>;
+
+type Pending =
+  | { readonly kind: 'array'; readonly from: ReadonlyArray<PdfDirectObject>; readonly to: Array<PdfDirectObject> }
+  | { readonly kind: 'dictionary'; readonly from: PdfDictionaryEntries; readonly to: DictionaryValue };
+
+/** Copies values with every reference mapped, sharing nothing mutable with the source; containers are filled from a work list, so no nesting can exhaust the stack. */
+class ValueCopier {
+  private readonly work: Array<Pending> = [];
+  private readonly map: (reference: Extract<PdfDirectObject, { kind: 'reference' }>) => PdfDirectObject;
+  private readonly severed: ReadonlySet<PdfDirectObject>;
+  private readonly copied: (from: PdfDictionaryEntries, to: PdfDictionaryEntries) => void;
+
+  // `severed` holds the direct dictionaries that are copied as null, and `copied` sees each dictionary once its copy is filled.
+  constructor(
+    map: (reference: Extract<PdfDirectObject, { kind: 'reference' }>) => PdfDirectObject,
+    severed: ReadonlySet<PdfDirectObject>,
+    copied: (from: PdfDictionaryEntries, to: PdfDictionaryEntries) => void,
+  ) {
+    this.map = map;
+    this.severed = severed;
+    this.copied = copied;
+  }
+
+  private shallow(value: PdfDirectObject): PdfDirectObject {
+    switch (value.kind) {
+      case 'reference': {
+        return this.map(value);
+      }
+      case 'array': {
+        const to: Array<PdfDirectObject> = [];
+        this.work.push({ kind: 'array', from: value.items, to });
+        return { kind: 'array', items: to };
+      }
+      case 'dictionary': {
+        if (this.severed.has(value)) {
+          return { kind: 'null' };
+        }
+        const to: DictionaryValue = { kind: 'dictionary', entries: new PdfDictionaryEntries() };
+        this.work.push({ kind: 'dictionary', from: value.entries, to });
+        return to;
+      }
+      case 'name':
+      case 'string':
+      case 'invalid': {
+        return { ...value, bytes: Uint8Array.from(value.bytes) };
+      }
+      default: {
+        return { ...value };
+      }
+    }
+  }
+
+  private drain(): void {
+    for (let pending = this.work.pop(); pending !== undefined; pending = this.work.pop()) {
+      if (pending.kind === 'array') {
+        for (const item of pending.from) {
+          pending.to.push(this.shallow(item));
+        }
+      } else {
+        pending.to.entries = this.entries(pending.from, () => true);
+        this.copied(pending.from, pending.to.entries);
+      }
+    }
+  }
+
+  // The keys entries() yields are fresh copies, so the parsed-key constructor keeps them as they are, without the checks that keys from callers get.
+  private entries(from: PdfDictionaryEntries, keep: (key: Uint8Array) => boolean): PdfDictionaryEntries {
+    const list: Array<readonly [Uint8Array, PdfDirectObject]> = [];
+    for (const [key, item] of from.entries()) {
+      if (keep(key)) {
+        list.push([key, this.shallow(item)]);
+      }
+    }
+    return parsedDictionaryEntries(list);
+  }
+
+  value(value: PdfDirectObject): PdfDirectObject {
+    const copy = this.shallow(value);
+    this.drain();
+    return copy;
+  }
+
+  dictionary(from: PdfDictionaryEntries, keep: (key: Uint8Array) => boolean): PdfDictionaryEntries {
+    const copy = this.entries(from, keep);
+    this.drain();
+    return copy;
+  }
+}
+
+/**
+ * Copies the objects a page of `source` reaches into the placement host of `target`, without changing either document's objects.
+ * The roots are the page's effective Resources (ISO 32000-1:2008, 7.7.3.4 and Table 30), its Group and its content streams; the page dictionary itself is not copied, so none of its other entries is followed.
+ * References to free objects and to other generations are copied as null (7.3.10). An object copied into the target before is reused while neither it nor anything it reaches has changed.
+ * Document structure is copied as null wherever it is reached, as an indirect object or as a direct dictionary inside a copied value, and counted in `severedReferences`. It is:
+ * - every page and page tree node of the source, and every object a trailer or catalog entry references, directly or in an array the entry holds (Tables 15 and 28);
+ * - every dictionary that isStructure classifies: by Type, by a Parent or P naming one of those objects, or by the entries of a structure element, an outline item, an annotation, an action or an interactive form field.
+ * Objects such structure alone reaches are not copied. Anything else is copied, whatever document data it holds.
+ * An object found to be document structure is resolved, and charged to the operation, but copies nothing, so it does not count against maxCopiedObjects; the walk stays linear in what it resolves.
+ * The bytes counted against maxCopiedBytes estimate the heap a copy takes: 40 bytes for each byte of an object's syntax and 128, with more for each dictionary, array and typed array the copy holds, each view of stream data and data copied. On Node, the heap copies were measured to retain was between 0.43 and 0.93 of the estimate, for arrays of dictionaries, arrays, integers, names and strings, many small objects, and stream data split across segments.
+ * A copied font whose subset tag a font of the target holds is given another tag. A loaded target's own fonts are listed once per target, on the first copy that needs them, as embedFont lists them, so a font added to the target after that is not seen.
+ * Throws InvalidArgumentError for a document this library did not load or create, a page index out of range or an invalid option; UnsupportedFeatureError for a stream generated on save or held in an external file; ResourceLimitError past either cap; ParseError for an object that does not parse. A call that throws copies nothing.
+ */
+export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: CopyPageOptions = {}): CopiedPage => {
+  const internals = internalsOf(source);
+  if (internals === undefined) {
+    throw new InvalidArgumentError('copyPage: the source was not read by loadDocument');
+  }
+  const fontHost = fontHostOf(target);
+  if (fontHost === undefined) {
+    throw new InvalidArgumentError('copyPage: the target was not made by createDocument or loadDocument');
+  }
+  const entry = internals.pages[pageIndex];
+  if (!Number.isSafeInteger(pageIndex) || entry === undefined) {
+    throw new InvalidArgumentError(`copyPage: page index ${String(pageIndex)} is outside 0 to ${String(internals.pages.length - 1)}`);
+  }
+  const streamData = options.streamData ?? 'view';
+  // A caller without type checking can pass any value.
+  if (!STREAM_DATA.has(streamData)) {
+    throw new InvalidArgumentError(`copyPage: streamData ${JSON.stringify(streamData)} is neither 'view' nor 'copy'`);
+  }
+  const edited = internals.objects;
+  const maxObjects = positiveCount(options.maxCopiedObjects, DEFAULT_MAX_OBJECTS, 'maxCopiedObjects');
+  const maxBytes = positiveCount(options.maxCopiedBytes, Math.max(GIBIBYTE, edited.store.source.length), 'maxCopiedBytes');
+  const existing = placementHostOf(target);
+
+  const staged = withDocumentOperation(source, () => {
+    const boxes = ownBoxes(effectiveBoxes(edited, entry));
+    const page = edited.resolve(entry.reference.objectNumber, entry.reference.generation);
+    if (page.kind !== 'dictionary') {
+      throw new ParseError(`page ${String(entry.reference.objectNumber)} ${String(entry.reference.generation)} R is not a dictionary`, 0);
+    }
+    const resources = inherited(edited, entry, { key: RESOURCES })?.value;
+    const group = page.entries.get(GROUP);
+    const contents = contentStreams(edited, page.entries.get(CONTENTS));
+    const roots: Array<PdfDirectObject> = [];
+    for (const root of [resources, group, ...contents]) {
+      if (root !== undefined) {
+        roots.push(root);
+      }
+    }
+    const walk = walkClosure(
+      {
+        edited,
+        structure: structureNumbers(edited, internals.pages, edited.trailer(internals.structure.trailer)),
+        earlier: existing?.sources.get(edited),
+        views: id => {
+          const copy = existing?.copies[id];
+          return copy?.kind === 'stream' && copy.views;
+        },
+        copyData: streamData === 'copy',
+        maxObjects,
+        maxBytes,
+      },
+      roots,
+    );
+    const { closure } = walk;
+    markAnew(closure);
+    let objects = 0;
+    let bytes = walk.rootBytes;
+    for (const [index, isAnew] of closure.anew.entries()) {
+      if (isAnew) {
+        objects++;
+        bytes += closure.bytes[index] ?? 0;
+      }
+    }
+    if (objects > maxObjects) {
+      throw objectsLimit(maxObjects);
+    }
+    if (bytes > maxBytes) {
+      throw bytesLimit(maxBytes);
+    }
+
+    // Copy ids: objects copied anew follow every copy the target holds, in walk order; reused ones keep theirs.
+    const base = existing?.copies.length ?? 0;
+    const ids: Array<number> = [];
+    let next = base;
+    for (const [index, isAnew] of closure.anew.entries()) {
+      ids.push(isAnew ? next++ : (closure.prior[index]?.id ?? NO_COPY));
+    }
+
+    const tags = subsetTags({ target, edited, closure, direct: walk.fonts, existing, taken: takenTags(fontHost.existingTags) });
+
+    const copier = new ValueCopier(
+      reference => {
+        const index = current(edited, reference) ? closure.index.get(reference.objectNumber) : undefined;
+        const id = index === undefined || index === SEVERED ? NO_COPY : (ids[index] ?? NO_COPY);
+        return id === NO_COPY ? { kind: 'null' } : { kind: 'reference', objectNumber: id, generation: 0 };
+      },
+      walk.severedValues,
+      (from, to) => {
+        retagEntries(tags, from, to);
+      },
+    );
+    const copies: Array<CopiedObject> = [];
+    for (const [index, isAnew] of closure.anew.entries()) {
+      const value = closure.values[index];
+      if (!isAnew || value === undefined) {
+        continue;
+      }
+      copies.push(copyObject({ copier, value, data: closure.data[index], source: edited, tag: tags.names.get(index) }));
+    }
+    const result: CopiedPage = {
+      resources: resources === undefined ? undefined : copier.value(resources),
+      group: group === undefined ? undefined : copier.value(group),
+      contents: contentIds(contents, closure, ids, edited),
+      boxes,
+      copied: { objects, bytes, reused: closure.numbers.length - objects },
+      leftBehind: { severedReferences: walk.severedReferences, droppedEntries: walk.droppedEntries, resourceless: walk.resourceless },
+    };
+    return { result, closure, ids, copies, tags };
+  });
+
+  // Nothing above changed the host; everything below cannot fail.
+  const host = placementHostFor(target);
+  for (const copy of staged.copies) {
+    host.copies.push(copy);
+  }
+  let copied = host.sources.get(edited);
+  if (copied === undefined) {
+    copied = new Map();
+    host.sources.set(edited, copied);
+  }
+  const { closure, ids } = staged;
+  for (const [index, isAnew] of closure.anew.entries()) {
+    if (!isAnew) {
+      continue;
+    }
+    copied.set(`${String(closure.numbers[index])} ${String(closure.generations[index])}`, {
+      id: ids[index] ?? NO_COPY,
+      change: closure.changes[index],
+      targets: (closure.targets[index] ?? []).map(target => (target === NO_COPY ? NO_COPY : (ids[target] ?? NO_COPY))),
+    });
+  }
+  if (staged.tags.listed !== undefined) {
+    host.fontsListed = true;
+    for (const tag of staged.tags.listed) {
+      fontHost.existingTags.add(tag);
+    }
+  }
+  for (const { tag } of staged.tags.entries.values()) {
+    fontHost.existingTags.add(tag);
+  }
+  for (const tag of staged.tags.names.values()) {
+    fontHost.existingTags.add(tag);
+  }
+  return staged.result;
+};
+
+// ISO 32000-1:2008, Table 30, Contents: "a single stream or an array of streams". An indirect array is read through, as appending content reads it; its members are the roots, not the array object.
+const contentStreams = (edited: EditedObjects, contents: PdfDirectObject | undefined): ReadonlyArray<PdfDirectObject> => {
+  if (contents === undefined) {
+    return [];
+  }
+  if (contents.kind === 'reference') {
+    if (!current(edited, contents)) {
+      return [];
+    }
+    // Read without a stream's data, which the walk takes as views later, so that a content stream split across segments is not copied to tell it from an array.
+    const change = edited.changes.get(contents.objectNumber);
+    const value = change === undefined ? edited.store.loadWithoutData(contents.objectNumber)?.value : 'value' in change ? change.value : undefined;
+    return value?.kind === 'array' ? value.items : [contents];
+  }
+  if (contents.kind === 'array') {
+    return contents.items;
+  }
+  throw new ParseError('the Contents of the page is neither a stream nor an array', 0);
+};
+
+// The copy ids of the content streams, in order; a member that is no reference to a copied stream is skipped (ISO 32000-1:2008, 7.3.10 reads a reference to a free object as null).
+const contentIds = (contents: ReadonlyArray<PdfDirectObject>, closure: Closure, ids: ReadonlyArray<number>, edited: EditedObjects): ReadonlyArray<number> => {
+  const list: Array<number> = [];
+  for (const member of contents) {
+    if (member.kind !== 'reference' || !current(edited, member)) {
+      continue;
+    }
+    const index = closure.index.get(member.objectNumber);
+    if (index === undefined || index === SEVERED || closure.values[index]?.kind !== 'stream') {
+      continue;
+    }
+    list.push(ids[index] ?? NO_COPY);
+  }
+  return list;
+};
+
+const copyObject = (input: {
+  readonly copier: ValueCopier;
+  readonly value: PdfObject;
+  readonly data: StreamData | undefined;
+  readonly source: EditedObjects;
+  // The tag a name object is given.
+  readonly tag: string | undefined;
+}): CopiedObject => {
+  const { copier, value, data, source, tag } = input;
+  if (value.kind !== 'stream') {
+    const copy = copier.value(value);
+    return { kind: 'value', value: copy.kind === 'name' && tag !== undefined ? retagged(copy, tag) : copy };
+  }
+  const xobject = isXObject(source, value.dictionary);
+  const dictionary = copier.dictionary(value.dictionary, key => {
+    const name = latin1(key);
+    return name !== LENGTH && !(xobject && DROPPED.has(name));
+  });
+  // Data read unchanged from the file, the only data with a span, is taken from the source's segments as views; ByteSource holds fixed buffers only. An edit's data is kept as the edit holds it.
+  const span = data?.span;
+  const chunks = span === undefined ? [value.data] : source.store.source.views(span.start, span.end);
+  if (data?.join !== true) {
+    return { kind: 'stream', dictionary, chunks, views: true };
+  }
+  const joined = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
+  currentMeter().charge(joined.length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return { kind: 'stream', dictionary, chunks: [joined], views: false };
+};
+
+// ISO 32000-1:2008, Table 110: the font types, whose dictionaries name the font in BaseFont (Tables 111, 112, 117 and 121).
+const FONT_SUBTYPES = new Set(['Type0', 'Type1', 'MMType1', 'Type3', 'TrueType', 'CIDFontType0', 'CIDFontType2']);
+
+/** The subset tags a font copied in one call must not take: those the target's FontHost holds, read in place, and those this call adds. */
+interface TakenTags {
+  readonly has: (tag: string) => boolean;
+  readonly add: (tag: string) => void;
+}
+
+const takenTags = (held: ReadonlySet<string>): TakenTags => {
+  const added = new Set<string>();
+  return {
+    has: tag => held.has(tag) || added.has(tag),
+    add: tag => {
+      added.add(tag);
+    },
+  };
+};
+
+// A font dictionary or font descriptor the page reaches, held as an object of its own or as a direct value inside a copied value.
+interface FontNode {
+  readonly entries: PdfDictionaryEntries;
+  // The entry that holds the font's name: BaseFont or FontName.
+  readonly key: Uint8Array;
+  // The closure index of the object whose value it is, or undefined for a direct value.
+  readonly index: number | undefined;
+  // The closure index of the object that holds it, itself for an object, or -1 for a value inside a direct root.
+  readonly owner: number;
+}
+
+/** Where a subset tag a copy carries is: in the name entry of a font dictionary or font descriptor, or in a name object such an entry references. */
+type TagHolder =
+  | { readonly kind: 'entry'; readonly node: FontNode; readonly tag: string }
+  | { readonly kind: 'name'; readonly index: number; readonly tag: string };
+
+interface Tags {
+  // The tag each font dictionary or descriptor copied anew is given, by the source dictionary its copy is made from, with the entry that holds it.
+  readonly entries: ReadonlyMap<PdfDictionaryEntries, { readonly key: Uint8Array; readonly tag: string }>;
+  // The tag each name object copied anew is given, by closure index.
+  readonly names: ReadonlyMap<number, string>;
+  // The subset tags of a loaded target's own fonts, when this call listed them.
+  readonly listed: ReadonlyArray<string> | undefined;
+}
+
+// The entry of a font dictionary or font descriptor that holds its name, with or without Type: BaseFont of a font of a type of Table 110, and FontName of a descriptor, which has Flags (Table 122).
+const tagKeyOf = (edited: EditedObjects, value: PdfObject): Uint8Array | undefined => {
+  if (value.kind !== 'dictionary') {
+    return undefined;
+  }
+  const { entries } = value;
+  if (!entries.has(BASE_FONT) && !entries.has(FONT_NAME)) {
+    return undefined;
+  }
+  const type = nameThrough(edited, entries.get(TYPE));
+  if (entries.has(BASE_FONT) && (type === 'Font' || FONT_SUBTYPES.has(nameThrough(edited, entries.get(SUBTYPE)) ?? ''))) {
+    return BASE_FONT;
+  }
+  return entries.has(FONT_NAME) && (type === 'FontDescriptor' || entries.has(FLAGS)) ? FONT_NAME : undefined;
+};
+
+// The tag the earlier copy of an object holder carries.
+const tagOfCopy = (copy: CopiedObject | undefined, key: Uint8Array | undefined): string | undefined => {
+  if (copy?.kind !== 'value') {
+    return undefined;
+  }
+  if (key === undefined) {
+    return subsetTagOf(copy.value);
+  }
+  return copy.value.kind === 'dictionary' ? subsetTagOf(copy.value.entries.get(key)) : undefined;
+};
+
+// A name with its subset tag replaced by `tag`.
+const retagged = (name: Extract<PdfDirectObject, { kind: 'name' }>, tag: string): PdfDirectObject => {
+  const bytes = Uint8Array.from(name.bytes);
+  for (let index = 0; index < 6; index++) {
+    bytes[index] = tag.codePointAt(index) ?? 0x41;
+  }
+  return { kind: 'name', bytes };
+};
+
+/**
+ * The tag holders grouped by font: a font with its descendant fonts, their descriptors and the name objects they hold their names in, joined through FontDescriptor, DescendantFonts, BaseFont and FontName (ISO 32000-1:2008, Tables 117 and 121) whether each is an object of its own or a direct value, with a union of sets.
+ * `direct` lists the font dictionaries and descriptors the walk found as direct values. The groups and their holders are in walk order; each font node is charged once, and the work is linear in the nodes.
+ */
+const fontGroups = (edited: EditedObjects, closure: Closure, direct: ReadonlyArray<FontNode>): Array<Array<TagHolder>> => {
+  const nodes: Array<FontNode> = [];
+  for (const [index, value] of closure.values.entries()) {
+    const key = tagKeyOf(edited, value);
+    if (key !== undefined && value.kind === 'dictionary') {
+      nodes.push({ entries: value.entries, key, index, owner: index });
+    }
+  }
+  for (const node of direct) {
+    nodes.push(node);
+  }
+  // Node ids: the font nodes in order, then the name objects they hold their names in.
+  const ids = new Map<PdfDictionaryEntries, number>(nodes.map((node, id) => [node.entries, id] as const));
+  const nameIds = new Map<number, number>();
+  const parent: Array<number> = nodes.map((_, id) => id);
+  const find = (id: number): number => {
+    let root = id;
+    while ((parent[root] ?? root) !== root) {
+      root = parent[root] ?? root;
+    }
+    for (let node = id; node !== root;) {
+      const next = parent[node] ?? root;
+      parent[node] = root;
+      node = next;
+    }
+    return root;
+  };
+  const join = (left: number, right: number | undefined): void => {
+    if (right !== undefined) {
+      parent[find(right)] = find(left);
+    }
+  };
+  const indexOf = (value: PdfDirectObject | undefined): number | undefined => {
+    if (value?.kind !== 'reference' || !current(edited, value)) {
+      return undefined;
+    }
+    const index = closure.index.get(value.objectNumber);
+    return index === undefined || index === SEVERED ? undefined : index;
+  };
+  // The node of a member a font names, an object or a direct value.
+  const member = (value: PdfDirectObject | undefined): number | undefined => {
+    const target = value?.kind === 'dictionary' ? value : closure.values[indexOf(value) ?? -1];
+    return target?.kind === 'dictionary' ? ids.get(target.entries) : undefined;
+  };
+  const holders: Array<{ readonly holder: TagHolder; readonly id: number }> = [];
+  const meter = currentMeter();
+  for (const [id, node] of nodes.entries()) {
+    meter.charge(VALUE_WEIGHT);
+    const name = node.entries.get(node.key);
+    const held = indexOf(name);
+    const nameObject = held === undefined ? undefined : closure.values[held];
+    if (held !== undefined && nameObject?.kind === 'name') {
+      let nameId = nameIds.get(held);
+      if (nameId === undefined) {
+        nameId = parent.length;
+        parent.push(nameId);
+        nameIds.set(held, nameId);
+      }
+      join(id, nameId);
+      const tag = subsetTagOf(nameObject);
+      if (tag !== undefined) {
+        holders.push({ holder: { kind: 'name', index: held, tag }, id: nameId });
+      }
+    } else {
+      const tag = subsetTagOf(name);
+      if (tag !== undefined) {
+        holders.push({ holder: { kind: 'entry', node, tag }, id });
+      }
+    }
+    join(id, member(node.entries.get(FONT_DESCRIPTOR)));
+    const descendants = node.entries.get(DESCENDANT_FONTS);
+    const array = descendants?.kind === 'array' ? descendants : closure.values[indexOf(descendants) ?? -1];
+    if (array?.kind === 'array') {
+      for (const item of array.items) {
+        join(id, member(item));
+      }
+    }
+  }
+  // A name object several fonts hold their names in is one holder.
+  const groups = new Map<number, Array<TagHolder>>();
+  const named = new Set<number>();
+  for (const { holder, id } of holders) {
+    if (holder.kind === 'name') {
+      if (named.has(holder.index)) {
+        continue;
+      }
+      named.add(holder.index);
+    }
+    const root = find(id);
+    const group = groups.get(root) ?? [];
+    group.push(holder);
+    groups.set(root, group);
+  }
+  return [...groups.values()];
+};
+
+// Whether a holder is copied in this call: an object copied anew, or a direct value inside one or inside a direct root.
+const holderAnew = (closure: Closure, holder: TagHolder): boolean => {
+  const owner = holder.kind === 'name' ? holder.index : holder.node.owner;
+  return owner < 0 || closure.anew[owner] === true;
+};
+
+/**
+ * Chooses one subset tag for each font a copy holds anew, so that "Different subsets in the same PDF file shall have different tags" (ISO 32000-1:2008, 9.6.4):
+ * the tag a reused member of the font carries, else the font's own tag when the target holds no font with it, else the next tag by nextTag that neither the target nor another copied font holds.
+ * Only a member that is an object of its own is read for a reused tag: a direct member of a reused object is reused with it, and the object reaches the rest of the font, so the font has a reused member of its own whenever one of its direct members is reused and another member is copied anew.
+ * The taken tags are the target's FontHost tags, which hold the tags copied into it before, the tags of the fonts a loaded target holds, listed once per target, so that a font added to the target later is not seen, and those of the fonts it built.
+ * The tags that are kept are settled first, so that a moved tag never lands on a tag another copied font keeps; moved fonts are taken in the order of their tags, with one cursor that only advances, so the steps are linear in the taken and moved tags, and each step is charged.
+ */
+const subsetTags = (input: {
+  readonly target: PdfDocument | LoadedDocument;
+  readonly edited: EditedObjects;
+  readonly closure: Closure;
+  readonly direct: ReadonlyArray<FontNode>;
+  readonly existing: PlacementHost | undefined;
+  readonly taken: TakenTags;
+}): Tags => {
+  const { target, edited, closure, direct, existing, taken } = input;
+  const decided: Array<{ readonly holders: ReadonlyArray<TagHolder>; readonly tag: string }> = [];
+  const undecided: Array<{ readonly holders: ReadonlyArray<TagHolder>; readonly tag: string }> = [];
+  for (const holders of fontGroups(edited, closure, direct)) {
+    if (!holders.some(holder => holderAnew(closure, holder))) {
+      continue;
+    }
+    let reused: string | undefined;
+    for (const holder of holders) {
+      const index = holder.kind === 'name' ? holder.index : holder.node.index;
+      const prior = index === undefined ? undefined : closure.prior[index];
+      if (index !== undefined && closure.anew[index] === false && prior !== undefined) {
+        reused ??= tagOfCopy(existing?.copies[prior.id], holder.kind === 'name' ? undefined : holder.node.key);
+      }
+    }
+    const [first] = holders;
+    if (reused !== undefined) {
+      decided.push({ holders, tag: reused });
+    } else if (first !== undefined) {
+      undecided.push({ holders, tag: first.tag });
+    }
+  }
+  let listed: Array<string> | undefined;
+  if (undecided.length > 0 && 'page' in target) {
+    if (existing?.fontsListed !== true) {
+      listed = [];
+      for (const font of listFonts(target, { shownOn: false }).fonts) {
+        if (font.subset.state !== 'not-subset' && font.subset.tag !== undefined) {
+          listed.push(font.subset.tag);
+          taken.add(font.subset.tag);
+        }
+      }
+    }
+    for (const tag of internalsOf(target)?.builtFontTags() ?? []) {
+      taken.add(tag);
+    }
+  }
+  const moved: Array<{ readonly holders: ReadonlyArray<TagHolder>; readonly tag: string }> = [];
+  for (const group of undecided) {
+    if (taken.has(group.tag)) {
+      moved.push(group);
+    } else {
+      taken.add(group.tag);
+      decided.push(group);
+    }
+  }
+  const meter = currentMeter();
+  let cursor: string | undefined;
+  for (const group of moved.toSorted((left, right) => (left.tag < right.tag ? -1 : left.tag > right.tag ? 1 : 0))) {
+    // Every tag from the group's own to the cursor is taken, so the first free tag after the cursor is the first after the group's own.
+    let chosen = cursor !== undefined && cursor > group.tag ? cursor : group.tag;
+    while (taken.has(chosen)) {
+      meter.charge(VALUE_WEIGHT);
+      chosen = nextTag(chosen);
+    }
+    taken.add(chosen);
+    cursor = chosen;
+    decided.push({ holders: group.holders, tag: chosen });
+  }
+  const entries = new Map<PdfDictionaryEntries, { readonly key: Uint8Array; readonly tag: string }>();
+  const names = new Map<number, string>();
+  for (const { holders, tag } of decided) {
+    for (const holder of holders) {
+      if (!holderAnew(closure, holder)) {
+        continue;
+      }
+      if (holder.kind === 'name') {
+        names.set(holder.index, tag);
+      } else {
+        entries.set(holder.node.entries, { key: holder.node.key, tag });
+      }
+    }
+  }
+  return { entries, names, listed };
+};
+
+// Gives the copy of a font dictionary or descriptor the tag chosen for it.
+const retagEntries = (tags: Tags, from: PdfDictionaryEntries, to: PdfDictionaryEntries): void => {
+  const chosen = tags.entries.get(from);
+  const name = chosen === undefined ? undefined : to.get(chosen.key);
+  if (chosen !== undefined && name?.kind === 'name') {
+    to.set(chosen.key, retagged(name, chosen.tag));
+  }
+};

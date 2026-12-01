@@ -401,8 +401,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         const resources = resourceDictionary(record, resourceNumbers) ?? pdfDictionary();
         objects.push({ objectNumber: number, generation: 0, value: groupObject(record.attributes, record.content, resources, record.pieceInfo) });
       }
-      // Each font's subset tag is chosen apart from the tags of the fonts written before it, so the order fonts were embedded in decides any collision.
-      const taken = new Set<string>();
+      // Each font's subset tag is chosen apart from the tags of the fonts written before it, so the order fonts were embedded in decides any collision, and apart from the tags the document already holds, such as those of fonts copied into it.
+      const taken = new Set<string>(handles.fontHost.existingTags);
       for (const [font, numbers] of fontNumbers) {
         const built = font.build(numbers, taken, fractionDigits);
         if (built.tag !== undefined) {

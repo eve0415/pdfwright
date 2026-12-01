@@ -5,8 +5,12 @@ import path from 'node:path';
 import { rolldown } from 'rolldown';
 import { describe, expect, it } from 'vitest';
 
-const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
+import { workspacePackages } from './packageEntries.ts';
+
+const ROOT = path.dirname(import.meta.dirname);
+const SOURCE = path.join(ROOT, 'packages', 'core', 'src');
 const EMBED = `${path.join(SOURCE, 'font', 'embed')}${path.sep}`;
+const PLACE = `${path.join(SOURCE, 'document', 'place')}${path.sep}`;
 
 // The calls a caller makes without embedding a font: loading, creating, reading text and fonts, and reading a font file.
 const ROOTS = {
@@ -27,10 +31,13 @@ interface Bundled {
 }
 
 // A consumer's bundle of one export, or of every export when the name is `*`, and the module graph the bundler built for it.
-const bundled = async (name: string, module: string): Promise<Bundled> => {
+const bundled = async (name: string, module: string): Promise<Bundled> => bundledFile(name, path.join(SOURCE, module));
+
+// As bundled, for a module named by its absolute path.
+const bundledFile = async (name: string, file: string): Promise<Bundled> => {
   await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-reachability-'));
   const entry = path.join(directory.path, 'entry.ts');
-  await writeFile(entry, `export ${name === '*' ? '*' : `{ ${name} }`} from ${JSON.stringify(path.join(SOURCE, module))};\n`);
+  await writeFile(entry, `export ${name === '*' ? '*' : `{ ${name} }`} from ${JSON.stringify(file)};\n`);
   const modules: Array<string> = [];
   const bundle = await rolldown({
     input: entry,
@@ -51,12 +58,33 @@ const bundled = async (name: string, module: string): Promise<Bundled> => {
 };
 
 describe('font writer reachability', () => {
-  it.each(Object.entries(ROOTS))('keeps font/embed out of the module graph and the bundle of %s', async (name, module) => {
-    const { modules, code } = await bundled(name, module);
-    // The graph is the one the bundler walked: every root reaches the error classes.
-    expect(modules).toContain(path.join(SOURCE, 'error', 'pdfwrightError.ts'));
-    expect(modules.filter(file => file.startsWith(EMBED))).toStrictEqual([]);
-    expect(code.includes(MARKER)).toBe(false);
+  it.each(Object.entries(ROOTS))(
+    'keeps font/embed and the page copier in document/place out of the module graph and the bundle of %s',
+    async (name, module) => {
+      const { modules, code } = await bundled(name, module);
+      // The graph is the one the bundler walked: every root reaches the error classes.
+      expect(modules).toContain(path.join(SOURCE, 'error', 'pdfwrightError.ts'));
+      expect(modules.filter(file => file.startsWith(EMBED))).toStrictEqual([]);
+      expect(modules.filter(file => file.startsWith(PLACE))).toStrictEqual([]);
+      expect(code.includes(MARKER)).toBe(false);
+    },
+  );
+
+  it('keeps the page copier in document/place out of the module graph of every export of every package entry', async () => {
+    const entries = (await workspacePackages(ROOT)).flatMap(workspace =>
+      workspace.entries.map(entry => [entry.specifier, path.join(workspace.directory, entry.source)] as const),
+    );
+    const reached = [];
+    for (const [specifier, file] of entries) {
+      const { modules } = await bundledFile('*', file);
+      reached.push([specifier, modules.includes(file), modules.filter(module => module.startsWith(PLACE))]);
+    }
+    expect(reached).toStrictEqual(entries.map(([specifier]) => [specifier, true, []]));
+  });
+
+  it('finds document/place in the module graph of copyPage', async () => {
+    const { modules } = await bundled('copyPage', 'document/place/copyPage.ts');
+    expect(modules).toContain(path.join(PLACE, 'placementHost.ts'));
   });
 
   it('keeps readContentOperations to the lexer and parser and the content reader, without the interpreter or a document', async () => {
