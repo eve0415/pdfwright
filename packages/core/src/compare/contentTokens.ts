@@ -2,7 +2,7 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LexContext, Token } from '../parse/lexer.ts';
 
-import { inlineImageData } from '../content/inlineImageData.ts';
+import { InlineImageEnds, inlineImageData } from '../content/inlineImageData.ts';
 import { ParseError } from '../error/parseError.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
@@ -79,6 +79,7 @@ export const contentOperations = (bytes: Uint8Array, maxNesting: number, meter: 
 
 const operationsFrom = (lexer: Lexer, maxNesting: number): Array<string> => {
   const { bytes } = lexer;
+  const imageEnds = new InlineImageEnds(bytes);
   const operations: Array<string> = [];
   let operands: Array<string> = [];
   let imageParameters: Array<PdfDirectObject> = [];
@@ -87,7 +88,7 @@ const operationsFrom = (lexer: Lexer, maxNesting: number): Array<string> => {
       lexer.next();
       const operator = operatorText(lexer, token);
       if (operator === 'ID') {
-        operands.push(`ID${hex(inlineImageData(lexer, imageParameters))}`);
+        operands.push(`ID${hex(inlineImageData(lexer, imageParameters, imageEnds))}`);
       }
       operations.push(`${operands.join(' ')} ${operator}`);
       operands = [];

@@ -1,3 +1,5 @@
+import type { PdfObject } from '@pdfwright/core';
+
 import {
   InvalidArgumentError,
   MissingGlyphError,
@@ -9,12 +11,15 @@ import {
   deflateZlib,
   embedFont,
   extractText,
+  inflateZlib,
   listColorants,
   loadDocument,
   parseTrueTypeFont,
   pdfDate,
+  pdfName,
   pdfReference,
   pt,
+  readContentOperations,
   splitByFont,
   rect,
   walkPaints,
@@ -115,6 +120,7 @@ describe('public API', () => {
         'pngToRgba8',
         'preparePdfX4Pages',
         'pt',
+        'readContentOperations',
         'readMetadata',
         'readXmp',
         'rect',
@@ -135,6 +141,8 @@ describe('public API', () => {
     });
   });
 });
+
+const integers = (...values: ReadonlyArray<number>) => values.map(value => ({ kind: 'integer', value }));
 
 const syntheticFont = (fsType: number) =>
   parseTrueTypeFont(syntheticTrueType({ name: 'PublicApi', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]], os2: { fsType } }));
@@ -224,6 +232,35 @@ describe('@pdfwright/core', () => {
     expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.origin])).toStrictEqual([
       ['A', [10, 50]],
       ['A', [16, 50]],
+    ]);
+  });
+
+  it('reads back the content operations of a page it drew', () => {
+    const document = createDocument();
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+      content.fillColor(cmyk(0, 0, 0, 1));
+      content.path(path => path.rect(10, 20, 30, 40));
+      content.fill('nonzero');
+    });
+    const loaded = loadDocument(document.save().toBytes());
+    const follow = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? loaded.get(value) : value);
+    const pages = follow(loaded.catalog().get(pdfName('Pages').bytes));
+    const kids = pages?.kind === 'dictionary' ? follow(pages.entries.get(pdfName('Kids').bytes)) : undefined;
+    const page = kids?.kind === 'array' ? follow(kids.items[0]) : undefined;
+    const contents = page?.kind === 'dictionary' ? follow(page.entries.get(pdfName('Contents').bytes)) : undefined;
+    if (contents?.kind !== 'stream') {
+      throw new Error('the saved page has no content stream');
+    }
+    const data = contents.dictionary.has(pdfName('Filter').bytes) ? inflateZlib(contents.data).data : contents.data;
+    const text = new TextDecoder('latin1').decode(data);
+    // Where the operator is, as the first token that is written as it.
+    const at = (operator: string): number => [...text.matchAll(/\S+/gu)].find(([token]) => token === operator)?.index ?? -1;
+    expect([...readContentOperations(data)]).toStrictEqual([
+      { operator: 'q', operands: [], stream: 0, offset: at('q') },
+      { operator: 'k', operands: integers(0, 0, 0, 1), stream: 0, offset: at('k') },
+      { operator: 're', operands: integers(10, 20, 30, 40), stream: 0, offset: at('re') },
+      { operator: 'f', operands: [], stream: 0, offset: at('f') },
+      { operator: 'Q', operands: [], stream: 0, offset: at('Q') },
     ]);
   });
 

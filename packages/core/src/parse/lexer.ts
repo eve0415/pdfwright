@@ -42,8 +42,8 @@ export const isTokenLimit = (error: unknown): boolean => error instanceof Resour
 export interface LexContext {
   readonly maxTokenBytes: number;
   readonly warn: (warning: LoadWarning) => void;
-  /** Decoded name bytes by their latin1 spelling, so that equal names share one array. */
-  readonly names: Map<string, Uint8Array>;
+  /** Decoded name bytes by their latin1 spelling, so that equal names share one array; absent, every name is an array of its own. */
+  readonly names?: Map<string, Uint8Array> | undefined;
 }
 
 const KEYWORDS: ReadonlyMap<string, Keyword> = new Map(
@@ -349,11 +349,15 @@ export class Lexer {
       this.warn({ code: 'name-too-long', detail: `a name has ${String(decoded.length)} bytes` }, start);
     }
     const candidate = Uint8Array.from(decoded);
+    const { names } = this.context;
+    if (names === undefined) {
+      return { kind: 'name', bytes: candidate, start, end };
+    }
     const key = latin1(candidate, 0, candidate.length);
-    let interned = this.context.names.get(key);
+    let interned = names.get(key);
     if (interned === undefined) {
       interned = candidate;
-      this.context.names.set(key, interned);
+      names.set(key, interned);
     }
     return { kind: 'name', bytes: interned, start, end };
   }
