@@ -488,6 +488,7 @@ describe('every public entry point that takes a document', () => {
     'adler32',
     'cmyk',
     'compare',
+    'contiguousStreamBytes',
     'createColorTransform',
     'createDeflateStream',
     'createDocument',

@@ -69,6 +69,8 @@ export {
   pdfReference,
   pdfString,
 } from './object/pdfObject.ts';
+export { contiguousStreamBytes } from './object/streamBytes.ts';
+export type { SegmentedStreamBytes, StreamBytes } from './object/streamBytes.ts';
 export type { InvalidObjectReason, PdfDirectObject, PdfObject, PdfReference } from './object/pdfObject.ts';
 export { serializeObject } from './serialize/serializeObject.ts';
 export { createDocument } from './document/pdfDocument.ts';

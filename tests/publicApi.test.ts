@@ -73,6 +73,7 @@ describe('public API', () => {
         'cmyk',
         'compare',
         'compareDocuments',
+        'contiguousStreamBytes',
         'convertToCmyk',
         'createColorTransform',
         'createDeflateStream',
