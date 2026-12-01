@@ -806,6 +806,20 @@ describe('transfer functions', () => {
     expect(paints.map(paint => transferOf(paint))).toStrictEqual(['none', '140', 'none', '140', 'none', '141', '140 141 140 141', '140 141 140 141']);
   });
 
+  it('reads no more objects than before for a caller that does not ask what renderers draw differently', () => {
+    // Object 150 does not parse. Checking a family name against the ColorSpace resources, or a resource of a form without Resources against the form drawing it, reads it only for an ambiguous handler, which hears of the form's resource it cannot compare.
+    const objects = [
+      { number: 150, body: '<zz>' },
+      { number: 151, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</B 152 0 R>>/ExtGState 150 0 R>>', '/B Do') },
+      { number: 152, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', `/S gs ${FILL}`) },
+    ];
+    const page = { content: `/DeviceGray cs ${FILL} /A Do`, resources: '/ColorSpace<</DeviceGray 150 0 R>>/XObject<</A 151 0 R>>/ExtGState<</S<</ca 1>>>>' };
+    const { result } = run(page, objects);
+    const differ: Array<string> = [];
+    const asked = run(page, objects, { ambiguous: detail => void differ.push(detail) });
+    expect([result.complete, result.warnings, asked.result.complete, differ.length]).toStrictEqual([true, [], true, 1]);
+  });
+
   it('keeps a transfer function that cannot be read, without reporting it', () => {
     // Object 150 does not parse; reading it to check for Identity is not a read of the page's content, which stays complete.
     const states = '/ExtGState<</Broken<</TR 150 0 R>>>>';

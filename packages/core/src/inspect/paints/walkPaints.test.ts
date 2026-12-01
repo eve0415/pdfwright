@@ -480,6 +480,7 @@ describe('content renderers draw differently', () => {
     ['SMask /Foo', '<</SMask/Foo/ca 0>>', false],
     ['BM /Foo', '<</BM/Foo/ca 0>>', false],
     ['ca past 2^31', '<</ca -3000000000.0>>', false],
+    ['ca written twice, of which Ghostscript reads the first', '<</ca 1/ca 0>>', false],
     ['only BM /Foo, which changes nothing', '<</BM/Foo>>', true],
     [
       'entries Ghostscript accepts',
@@ -491,11 +492,12 @@ describe('content renderers draw differently', () => {
     expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
   });
 
-  // MuPDF 1.25.1 reads a stream's dictionary where a dictionary is required, and Ghostscript 10.05.1 or Poppler 25.03 ignore it; Poppler looks a family name up in the resources of every stream drawing the content.
+  // MuPDF 1.25.1 reads a stream's dictionary where a dictionary is required, and Ghostscript 10.05.1 or Poppler 25.03 ignore it; Poppler looks a family name up in the resources of every stream drawing the content; Ghostscript reads the first of a repeated key, the others the last.
   it.each([
     ['an ExtGState that is a stream', { content: `/S gs 1 0 0 rg ${FILL}`, resources: '/ExtGState<</S 104 0 R>>' }],
     ['a resource category that is a stream', { content: `/S gs 1 0 0 rg ${FILL}`, resources: '/ExtGState 105 0 R' }],
     ['a transparency Group that is a stream', { content: '/G Do', resources: '/XObject<</G 106 0 R>>' }],
+    ['a resource name written twice', { content: `/S gs 1 0 0 rg ${FILL}`, resources: '/ExtGState<</S<</ca 1>>/S<</ca 0>>>>' }],
     [
       'a family name a stream drawing the content defines as a ColorSpace resource',
       { content: '/E Do', resources: '/XObject<</E 107 0 R>>/ColorSpace<</DeviceGray/DeviceRGB>>' },
@@ -656,6 +658,23 @@ describe('options and limits', () => {
     expect(() => walkPaints(twoFills(), 0, none, { maxOperations: 3 })).toThrow(
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-operations' }),
     );
+  });
+
+  it('evaluates the tint transform of a colour once for every glyph of a d1 font that paints in it', () => {
+    // 1,000 glyphs, each a stream of its own, paint in the text's spot colour; evaluating its 40,000-byte program for each would pass maxProcessedBytes.
+    const program = `{ ${'dup pop '.repeat(4999)}}`;
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `/S cs 0.5 sc BT /T3 10 Tf (${'a'.repeat(1000)}) Tj ET`, resources: `${spotSpaces('S', 'G')}/Font<</T3 101 0 R>>` }],
+        objects: [
+          { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) },
+          { ...TYPE3('/a 102 0 R'), number: 101 },
+          { number: 102, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) },
+        ],
+      }),
+      { maxProcessedBytes: program.length * 5 },
+    );
+    expect(walkPaints(document, 0, none).paints).toBe(1000);
   });
 
   it('allows maxContentBytes bytes of content and refuses one fewer', () => {

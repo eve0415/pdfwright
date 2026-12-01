@@ -17,7 +17,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodedData, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
-import { nullEntriesOf } from '../object/pdfDictionaryEntries.ts';
+import { nullEntriesOf, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
@@ -777,6 +777,11 @@ class Interpreter {
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new Set<InspectWarning>();
   private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
+  // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by.
+  private readonly chains = new WeakMap<
+    ReadonlyArray<PdfDictionaryEntries | undefined>,
+    Map<PdfDictionaryEntries | undefined, ReadonlyArray<PdfDictionaryEntries | undefined>>
+  >();
   // The open text object, numbered in order of BT, and the count of those begun.
   private textObject: number | undefined = undefined;
   private textObjects = 0;
@@ -861,9 +866,15 @@ class Interpreter {
     const entries = dictionaryOf(categoryObject);
     const value = entries?.get(name);
     const resolved = this.deref(value);
-    // 7.8.3 reads a form or Type 3 font without Resources in the page's; renderers read it in the stream that draws it.
-    if (scope.inherited !== scope.resources && this.deref(dictionaryOf(this.deref(scope.inherited?.get(category)))?.get(name)) !== resolved) {
-      this.ambiguity(`${where}: the ${latin1(category)} resource ${latin1(name)} differs in the stream drawing this one, whose resources renderers use`);
+    if (this.handlers.ambiguous !== undefined) {
+      // 7.8.3 reads a form or Type 3 font without Resources in the page's; renderers read it in the stream that draws it.
+      if (scope.inherited !== scope.resources && this.quietly(dictionaryOf(this.quietly(scope.inherited?.get(category)))?.get(name)) !== resolved) {
+        this.ambiguity(`${where}: the ${latin1(category)} resource ${latin1(name)} differs in the stream drawing this one, whose resources renderers use`);
+      }
+      // Ghostscript 10.05.1 reads the first of repeated keys, MuPDF 1.25.1 and Poppler 25.03 the last.
+      if ((scope.resources !== undefined && repeatsKeys(scope.resources)) || (entries !== undefined && repeatsKeys(entries))) {
+        this.ambiguity(`${where}: the resources repeat a key, which renderers read differently`);
+      }
     }
     // A value that cannot be parsed has been reported by deref; one that is absent or null is not defined.
     if (value !== undefined && resolved === undefined) {
@@ -961,6 +972,35 @@ class Interpreter {
     stopAt(this.handlers.ambiguous?.(detail));
   }
 
+  private chained(
+    parent: ReadonlyArray<PdfDictionaryEntries | undefined>,
+    resources: PdfDictionaryEntries | undefined,
+  ): ReadonlyArray<PdfDictionaryEntries | undefined> {
+    let extended = this.chains.get(parent);
+    if (extended === undefined) {
+      extended = new Map();
+      this.chains.set(parent, extended);
+    }
+    let chain = extended.get(resources);
+    if (chain === undefined) {
+      chain = [...parent, resources];
+      extended.set(resources, chain);
+    }
+    return chain;
+  }
+
+  // An object read only to compare readings for a handler that asks: one that cannot be read is undefined here and reported where content uses it.
+  private quietly(value: PdfDirectObject | undefined): PdfObject | undefined {
+    try {
+      return this.document.objects.deref(value);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+
   // A stream where a dictionary is required: this reads its dictionary, as MuPDF 1.25.1 does, where Ghostscript 10.05.1 or Poppler 25.03 ignore it.
   dictionaryExpected(value: PdfObject | undefined, where: string, what: string): void {
     if (value?.kind === 'stream') {
@@ -975,18 +1015,9 @@ class Interpreter {
     }
     let refused = this.refusedParameters.get(parameters);
     if (refused === undefined) {
-      const read = (value: PdfDirectObject | undefined): PdfObject | undefined => {
-        try {
-          return this.document.objects.deref(value);
-        } catch (error: unknown) {
-          if (!unreadable(error)) {
-            throw error;
-          }
-          return undefined;
-        }
-      };
-      // 7.3.7 reads a null value as an absent entry; Ghostscript refuses it, as it refuses a reference to an object that does not exist.
-      let bad = nullEntriesOf(parameters) > 0;
+      const read = (value: PdfDirectObject | undefined): PdfObject | undefined => this.quietly(value);
+      // 7.3.7 reads a null value as an absent entry; Ghostscript refuses it, as it refuses a reference to an object that does not exist, and it reads the first of repeated keys, where this reads the last.
+      let bad = nullEntriesOf(parameters) > 0 || repeatsKeys(parameters);
       let applied = false;
       for (const [key, value] of parameters.entries()) {
         const name = latin1(key);
@@ -1267,7 +1298,7 @@ class Interpreter {
     const current = own ?? this.page.resources;
     return {
       resources: current,
-      resourceChain: [...parent.resourceChain, current],
+      resourceChain: this.chained(parent.resourceChain, current),
       inherited: own ?? (source.kind === 'tiling-pattern' ? undefined : parent.inherited),
       owner,
       context: { sources: [...parent.context.sources, source], colour },
@@ -1819,12 +1850,13 @@ class Interpreter {
   private colorSpace(step: Step, name: Uint8Array): ColorSpaceUse {
     const family = latin1(name);
     if (FAMILIES.has(family)) {
-      // Table 74: a family name is the space itself; Poppler 25.03 looks it up in the ColorSpace resources first.
-      // Poppler 25.03 looks it up in the resources of every stream drawing the content too.
-      const shadowed = [...step.scope.resourceChain, step.scope.inherited].some(resources => {
-        const value = this.deref(dictionaryOf(this.deref(resources?.get(COLOR_SPACE)))?.get(name));
-        return value !== undefined && value.kind !== 'null' && !(value.kind === 'name' && latin1(value.bytes) === family);
-      });
+      // Table 74: a family name is the space itself; Poppler 25.03 looks it up in the ColorSpace resources of the content and of every stream drawing it first.
+      const shadowed =
+        this.handlers.ambiguous !== undefined &&
+        [...step.scope.resourceChain, step.scope.inherited].some(resources => {
+          const value = this.quietly(dictionaryOf(this.quietly(resources?.get(COLOR_SPACE)))?.get(name));
+          return value !== undefined && value.kind !== 'null' && !(value.kind === 'name' && latin1(value.bytes) === family);
+        });
       if (shadowed) {
         this.ambiguity(`${step.where}: a ColorSpace resource is named ${family}`);
       }
