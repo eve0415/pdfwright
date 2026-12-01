@@ -503,11 +503,23 @@ describe('tiling pattern cells against Ghostscript, MuPDF and Poppler', () => {
 
 // Group On (object 150) is on and Off (151) off; the spot OC, in magenta, is what every case paints or selects.
 const OC_CATALOG = '/OCProperties<</OCGs[150 0 R 151 0 R 152 0 R]/D<</OFF[151 0 R]>>>>';
-const OC_RESOURCES = `/ColorSpace<</CSoc ${separation('OC')}>>/Properties<</On 150 0 R/Off 151 0 R/Unprinted 152 0 R>>/XObject<</Fm 160 0 R/Im 161 0 R>>/Shading<</Sh 162 0 R>>/Pattern<</P 163 0 R/SP 166 0 R>>/Font<</T3 164 0 R>>`;
+const OC_RESOURCES = `/ColorSpace<</CSoc ${separation('OC')}/CSup[/Pattern ${separation('OC')}]>>/Properties<</On 150 0 R/Off 151 0 R/Unprinted 152 0 R>>/XObject<</Fm 160 0 R/Im 161 0 R>>/Shading<</Sh 162 0 R>>/Pattern<</P 163 0 R/SP 166 0 R/UP 167 0 R>>/Font<</T3 164 0 R/D1 168 0 R>>`;
 const ocObjects = (formEntry: string, imageEntry: string): ReadonlyArray<TestObject> => [
   { number: 150, body: '<</Type/OCG/Name(On)>>' },
   { number: 151, body: '<</Type/OCG/Name(Off)>>' },
   { number: 152, body: '<</Type/OCG/Name(Unprinted)/Usage<</Print<</PrintState/OFF>>>>>>' },
+  {
+    number: 167,
+    body: streamBody(
+      '/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 200 200]/XStep 200/YStep 200/Resources<</Properties<</Off 151 0 R>>>>',
+      '/OC /Off BDC 0 0 200 200 re f EMC',
+    ),
+  },
+  {
+    number: 168,
+    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 169 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Properties<</Off 151 0 R>>>>>>',
+  },
+  { number: 169, body: streamBody('', '1000 0 0 0 1000 1000 d1 /OC /Off BDC 0 0 1000 1000 re f EMC') },
   {
     number: 166,
     body: `<</Type/Pattern/PatternType 2/Shading<</ShadingType 2/ColorSpace ${separation('OC')}/Coords[0 0 100 0]/Function<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>>>>>`,
@@ -543,7 +555,7 @@ interface OptionalContentCase {
   readonly annotation?: string;
   /** The spot's painted, selected and declared lists, as `p=… s=… d=…`. */
   readonly reported: string;
-  /** Whether Ghostscript's tiffsep makes the spot's plate: for the specification, when the spot is painted or selected. */
+  /** Whether Ghostscript's tiffsep makes the spot's plate, and no other spot plate: for the specification, when the spot is painted or selected. */
   readonly plate: boolean;
   /** Whether each renderer inks the page: for the specification, when the spot is painted. */
   readonly ink: { readonly gs: boolean; readonly mupdf: boolean; readonly poppler: boolean };
@@ -602,6 +614,21 @@ const OPTIONAL_CONTENT_CASES: ReadonlyArray<OptionalContentCase> = [
     plate: false,
     ink: NO_INK,
   },
+  // 8.7.3.3 and Table 113: an uncoloured cell and a d1 glyph procedure give the shape the colour paints, so one that paints only hidden content leaves no mark.
+  {
+    name: 'an uncoloured tiling pattern whose cell paints only in hidden content',
+    content: '/CSup cs 1 /UP scn 10 10 50 50 re f',
+    reported: SELECTED_HIDDEN,
+    plate: true,
+    ink: NO_INK,
+  },
+  {
+    name: 'a d1 glyph whose procedure paints only in hidden content',
+    content: '/CSoc cs 1 scn BT /D1 50 Tf 10 10 Td (a) Tj ET',
+    reported: SELECTED_HIDDEN,
+    plate: true,
+    ink: NO_INK,
+  },
   // Ghostscript makes a plate for the shading a shading pattern paints in once scn chooses the pattern, painting or not, which pdfwright does not report as a selection, hidden or not.
   {
     name: 'a fill with a shading pattern in hidden marked content',
@@ -654,10 +681,13 @@ describe('optional content against Ghostscript separations, MuPDF and Poppler', 
         }
         const mupdf = await runChecked('mutool', ['draw', '-q', '-r', '72', '-c', 'rgb', '-F', 'pam', '-o', '-', file, '1']);
         const poppler = await runChecked('pdftoppm', ['-r', '72', '-f', '1', '-l', '1', file]);
-        return { plate: made, ink: { gs: inked, mupdf: inkedPamPixels(mupdf.stdout) > 0, poppler: inkedPpmPixels(poppler.stdout) > 0 } };
+        return {
+          plates: plates.map(file => latin1Text(file.name)).toSorted(),
+          ink: { gs: inked, mupdf: inkedPamPixels(mupdf.stdout) > 0, poppler: inkedPpmPixels(poppler.stdout) > 0 },
+        };
       });
       const summary = spot === undefined ? undefined : `p=${spot.painted.join(',')} s=${spot.selected.join(',')} d=${spot.declared.join(',')}`;
-      expect([summary, rendered]).toStrictEqual([reported, { plate, ink }]);
+      expect([summary, rendered]).toStrictEqual([reported, { plates: plate ? ['OC'] : [], ink }]);
     },
   );
 });
