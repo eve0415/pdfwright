@@ -382,6 +382,8 @@ interface LayerState {
   readonly ambiguous: Set<GraphicKey>;
   /** The identity given to each paint and transparency line text. */
   readonly identities: Map<string, number>;
+  /** The transparency line other than the neutral one that set the transparency in effect when no object has used it yet. */
+  unusedTransparency: LineRecord | undefined;
 }
 
 const initialLayerState = (lock: boolean): LayerState => ({
@@ -405,6 +407,7 @@ const initialLayerState = (lock: boolean): LayerState => ({
   saved: [],
   ambiguous: new Set(),
   identities: new Map(),
+  unusedTransparency: undefined,
 });
 
 const tagged = <T>(state: LayerState, text: string, value: T): Tagged<T> => {
@@ -443,6 +446,9 @@ const closeClipState = (state: LayerState): void => {
 // The value a painting operator uses, refused when it is unset or ambiguous.
 const used = <K extends GraphicKey>(state: LayerState, key: K, offset: number): NonNullable<GraphicState[K]> => {
   const value = state.graphic[key];
+  if (key === 'transparency') {
+    state.unusedTransparency = undefined;
+  }
   if (state.ambiguous.has(key)) {
     throw unsupported(`native ${key} state was last set inside a clipping group that has ended`, offset);
   }
@@ -620,8 +626,16 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   }
   if (TRANSPARENCY_LINE.test(line)) {
     numbers(line.split(' ').slice(1, 5), offset);
-    const transparency = transparencyOf(cursor.takeRecord());
-    setGraphic(state, 'transparency', tagged(state, transparency.kind === 'neutral' ? 'neutral' : line.split(' ').map(Number).join(' '), transparency));
+    const record = cursor.takeRecord();
+    const transparency = transparencyOf(record);
+    const value = tagged(state, transparency.kind === 'neutral' ? 'neutral' : line.split(' ').map(Number).join(' '), transparency);
+    // A transparency line that no object uses before another replaces it would be lost, whether it was meant for the object before it or for the layer.
+    const unused = state.unusedTransparency;
+    if (unused !== undefined && state.graphic.transparency?.id !== value.id) {
+      throw unsupported(`native transparency line ${unused.text} is used by no object`, unused.offset);
+    }
+    setGraphic(state, 'transparency', value);
+    state.unusedTransparency = transparency.kind === 'neutral' ? undefined : record;
     return true;
   }
   const record = cursor.peek();
@@ -737,6 +751,8 @@ const POINT_PATH: Unholdable = { skip: 'point-path', description: 'native path w
 
 const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state: LayerState): Drawing | Unholdable => {
   const { lock } = state;
+  // The transparency in effect applies to every path object, even one it changes nothing for.
+  state.unusedTransparency = undefined;
   if (ending === 'guide') {
     return { skip: 'guide', description: 'native guide' };
   }
@@ -1085,6 +1101,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   }
   const before = state.graphic.transparency;
   const beforeAmbiguous = state.ambiguous.has('transparency');
+  const beforeUnused = state.unusedTransparency;
   let transparency: LineRecord | undefined;
   // The writer's layer opacity lines end the layer, not the group.
   while (!isWriterLayerTrailer(cursor)) {
@@ -1099,6 +1116,10 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     state.loose ||= line !== '%_/ArtDictionary :';
   }
   if (peekLine(cursor) !== '0 0 Xd') {
+    // Without 0 0 Xd, a transparency line here may be the object's or the next object's, so only the neutral one is read, as state for the objects after it.
+    if (transparency !== undefined && transparency.text !== '0 1 0 0 0 Xy') {
+      throw unsupported(`native transparency line ${transparency.text} after an object's end has no 0 0 Xd`, transparency.offset);
+    }
     return neutral;
   }
   state.loose = false;
@@ -1110,6 +1131,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   }
   // The transparency line belongs to the group, so the objects after it keep the transparency state in effect before it.
   setGraphic(state, 'transparency', before);
+  state.unusedTransparency = beforeUnused;
   if (beforeAmbiguous) {
     state.ambiguous.add('transparency');
   }
@@ -1441,7 +1463,11 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   if (!hidden || peekLine(cursor) !== 'LB') {
     expectLine(cursor, '0 Xw');
   }
-  const { items } = parseItems(cursor, { ending: 'layer', depth: 0 }, initialLayerState(itemLock), log);
+  const state = initialLayerState(itemLock);
+  const { items } = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
+  if (state.unusedTransparency !== undefined) {
+    throw unsupported(`native transparency line ${state.unusedTransparency.text} is used by no object`, state.unusedTransparency.offset);
+  }
   let opacity = 1;
   if (isWriterLayerTrailer(cursor)) {
     const trailer = cursor.takeRecord();

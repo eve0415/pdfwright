@@ -2184,6 +2184,34 @@ describe('skipped content', () => {
     expect(layerOpacity.skipped).toStrictEqual([]);
   });
 
+  // A transparency line that no object uses may be the opacity of the object before it or of the layer, so it is refused rather than read as neutral or lost.
+  it.each([
+    {
+      name: 'after a clipping group with no 0 0 Xd before LB',
+      body: [...savedPath(first, ['f']), '1 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q', '0 0.3 0 2 0 Xy'],
+    },
+    {
+      name: 'after a group with no 0 0 Xd before another object',
+      body: ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 0.3 0 0 0 Xy', ...savedPath(first, ['f'])],
+    },
+    { name: 'after a path before LB', body: [...savedPath(first, ['f']), '0 0.3 0 2 0 Xy'] },
+    { name: 'replaced by another before any object uses it', body: ['0 0.3 0 2 0 Xy', '0 1 0 0 0 Xy', ...savedPath(first, ['f'])] },
+  ])('refuses a transparency line $name', ({ body }) => {
+    const bytes = savedNative([[...blackFill, ...body]], date);
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0'))));
+    }
+  });
+
+  it('reads a group and a path after it with the neutral transparency line between them', () => {
+    expect(read([...blackFill, '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 1 0 0 0 Xy', ...savedPath(first, ['f'])])).toStrictEqual([
+      [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([second], black)] }, kept],
+    ]);
+  });
+
   // The path is left out as hidden first, so its named appearance adds no second count.
   it('counts a hidden object with a named appearance once, as hidden', () => {
     const { bytes, items, skipped } = readBody([
