@@ -1,4 +1,4 @@
-import type { FillRule, IllustratorDocument, Item, Paint, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
+import type { ClipGroup, FillRule, IllustratorDocument, Item, Paint, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 import type { SkippedNativeKind } from './skippedNativeContent.ts';
 
@@ -2416,12 +2416,18 @@ describe('skipped content', () => {
     expect(refusal(bytes)).toMatchObject({ reason: 'native-text' });
   });
 
+  const clipItem: ClipGroup = {
+    kind: 'clipGroup',
+    locked: false,
+    clip: { subpaths: [subpathOf(fourth)], fillRule: 'nonzero' },
+    items: [filled([second], black)],
+  };
   const clipWithOpacity = (opacity: number): Item => ({
     kind: 'group',
     locked: false,
     opacity,
     isolated: false,
-    items: [{ kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(fourth)], fillRule: 'nonzero' }, items: [filled([second], black)] }],
+    items: [clipItem],
   });
   const clipBody = ['0 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q'];
   const clipOpacityTrailer = ['0 0.42 0 2 0 Xy', '0 0 Xd', '6 () XW'];
@@ -2458,12 +2464,21 @@ describe('skipped content', () => {
     expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: lastLine(bytes, '0 Ae\rq\r') }]);
   });
 
-  it.each(['0x1', '-0.1', '1.00000000000000001'])('checks the clipping group opacity operand %s', operand => {
+  it.each([
+    { opacity: 0, expected: clipWithOpacity(0) },
+    { opacity: 1, expected: clipItem },
+  ])('reads the clipping group opacity boundary $opacity', ({ opacity, expected }) => {
+    const { items, skipped } = readBody([...blackFill, ...clipBody, `0 ${String(opacity)} 0 2 0 Xy`, ...clipOpacityTrailer.slice(1)]);
+    expect(items).toStrictEqual([expected]);
+    expect(skipped).toStrictEqual([]);
+  });
+
+  it.each(['0x1', '-0.000000000000000012', '1.00000000000000001'])('checks the clipping group opacity operand %s', operand => {
     const xy = `0 ${operand} 0 2 0 Xy`;
     const bytes = savedNative([[...blackFill, ...clipBody, xy, ...clipOpacityTrailer.slice(1)]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(ParseError);
-    expect(error).toMatchObject({ offset: startOf(bytes, xy) });
+    expect(error).toMatchObject({ reason: undefined, offset: startOf(bytes, xy) });
   });
 
   it('requires a complete opacity trailer immediately after a clipping group', () => {
