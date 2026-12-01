@@ -1,0 +1,102 @@
+import type { WorkBudget } from '../error/workBudget.ts';
+import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
+import type { PdfObject } from './pdfObject.ts';
+
+// 32-bit FNV-1a.
+const OFFSET_BASIS = 0x81_1c_9d_c5;
+const PRIME = 0x01_00_01_93;
+
+const TAG = {
+  null: 0,
+  boolean: 1,
+  integer: 2,
+  real: 3,
+  name: 4,
+  invalid: 5,
+  string: 6,
+  reference: 7,
+  array: 8,
+  dictionary: 9,
+  stream: 10,
+} as const satisfies Record<PdfObject['kind'], number>;
+
+const mixByte = (hash: number, byte: number): number => Math.imul(hash ^ byte, PRIME) >>> 0;
+
+const mixWord = (hash: number, word: number): number =>
+  mixByte(mixByte(mixByte(mixByte(hash, word & 0xff), (word >>> 8) & 0xff), (word >>> 16) & 0xff), (word >>> 24) & 0xff);
+
+const doubles = new Float64Array(1);
+const words = new Uint32Array(doubles.buffer);
+
+// A number by the bits of its double, with -0 folded into 0, since the two compare equal.
+const mixNumber = (hash: number, value: number): number => {
+  doubles[0] = value === 0 ? 0 : value;
+  return mixWord(mixWord(hash, words[0] ?? 0), words[1] ?? 0);
+};
+
+const mixBytes = (hash: number, bytes: Uint8Array): number => {
+  let result = mixNumber(hash, bytes.length);
+  for (let index = 0; index < bytes.length; index++) {
+    result = mixByte(result, bytes[index] ?? 0);
+  }
+  return result;
+};
+
+class Digest {
+  private readonly meter: WorkBudget;
+
+  constructor(meter: WorkBudget) {
+    this.meter = meter;
+  }
+
+  of(value: PdfObject): number {
+    const hash = mixByte(OFFSET_BASIS, TAG[value.kind]);
+    switch (value.kind) {
+      case 'null':
+        return hash;
+      case 'boolean':
+        return mixByte(hash, value.value ? 1 : 0);
+      case 'integer':
+        return mixNumber(hash, value.value);
+      case 'real':
+        // An exact length counts as the double nearest to it, as equality compares it.
+        return mixNumber(hash, typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator));
+      case 'name':
+      case 'invalid':
+        return mixBytes(hash, value.bytes);
+      case 'string':
+        return mixBytes(mixByte(hash, value.encoding === 'hex' ? 1 : 0), value.bytes);
+      case 'reference':
+        return mixNumber(mixNumber(hash, value.objectNumber), value.generation);
+      case 'array': {
+        let result = mixNumber(hash, value.items.length);
+        for (const item of value.items) {
+          result = mixWord(result, this.of(item));
+        }
+        return result;
+      }
+      case 'dictionary':
+        return this.entries(hash, value.entries);
+      case 'stream':
+        // A parse does not lex stream data, so its bytes are charged here.
+        this.meter.charge(value.data.length);
+        return mixBytes(this.entries(hash, value.dictionary), value.data);
+    }
+  }
+
+  // The entries as a set: each entry's key and value digest are hashed together, and the entries are summed, so that their order cannot change the digest.
+  private entries(hash: number, entries: PdfDictionaryEntries): number {
+    let sum = 0;
+    for (const [key, value] of entries.entries()) {
+      sum = (sum + mixWord(mixBytes(OFFSET_BASIS, key), this.of(value))) >>> 0;
+    }
+    return mixWord(mixNumber(hash, entries.size), sum);
+  }
+}
+
+/**
+ * A 32-bit FNV-1a digest of a value, such that values `deepEqual` finds equal in `strict` mode have equal digests: dictionaries digest as their sets of entries other than null ones, a real as its double with -0 folded into 0, and an invalid token without its reason.
+ * Values with equal digests can differ, so equal digests never prove equality.
+ * The meter is charged the bytes of stream data only: everything else a digest walks, each value once and at most the bytes of each key, name, invalid token and string, a parse of the value already charged at 128 per value plus each byte it lexed.
+ */
+export const valueDigest = (value: PdfObject, meter: WorkBudget): number => new Digest(meter).of(value);
