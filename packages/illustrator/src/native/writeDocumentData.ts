@@ -3,7 +3,7 @@ import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
-import { firstArtboard } from '../model/firstArtboard.ts';
+import { writtenArtboard } from '../model/firstArtboard.ts';
 
 import { createSerializedDictionaryWriter } from './serializedDictionary.ts';
 
@@ -23,7 +23,7 @@ const bleedSides = (
 
 /** Writes the minimal document-data dictionary with one artboard and optional bleed keys. */
 export const writeDocumentData = (writer: NativeWriter, document: IllustratorDocument, options: DocumentDataOptions): void => {
-  const artboard = firstArtboard(document);
+  const artboard = writtenArtboard(document);
   const width = number(artboard.width);
   const height = number(artboard.height);
   const topLeft = options.nativeOrigin === 'artboard-top-left';

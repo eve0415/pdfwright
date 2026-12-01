@@ -7,6 +7,8 @@ import { writeNative } from '../native/writeNative.ts';
 import { drawPage } from '../page/drawPage.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
+import { prepareDocument } from './prepareDocument.ts';
+
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
 const outline = {
   start: [10, 10],
@@ -73,6 +75,14 @@ describe('fields the writer reads but does not write', () => {
     expect(() => write(twoBoards)).toThrow(UnsupportedFeatureError);
     expect(() => write(twoBoards)).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
     expect(() => write({ ...twoBoards, artboards: twoBoards.artboards.slice(0, 1) })).not.toThrow();
+  });
+
+  // A document prepared from one artboard does not let the native writer or the page drawer write a document of two.
+  it.each([
+    { entry: 'writeNative', write: () => writeNative(twoBoards, {}, prepareDocument({ ...twoBoards, artboards: twoBoards.artboards.slice(0, 1) })) },
+    { entry: 'drawPage', write: () => drawPage(createDocument(), twoBoards, prepareDocument({ ...twoBoards, artboards: twoBoards.artboards.slice(0, 1) })) },
+  ])('refuses two artboards through $entry given a document prepared from the first', ({ write }) => {
+    expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
   });
 
   // The writer draws a solid line with phase 0, so any other phase is a value it does not write, even on an empty array.

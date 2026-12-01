@@ -8,7 +8,7 @@ import { UnsupportedFeatureError, add, cmyk, negate, pt, rect } from '@pdfwright
 import { artBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
-import { firstArtboard } from '../model/firstArtboard.ts';
+import { writtenArtboard } from '../model/firstArtboard.ts';
 import { refuseUnwrittenFeatures } from '../model/unwrittenFeatures.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
@@ -172,7 +172,7 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
     refuseUnwrittenFeatures(model);
   }
   const { left, right, top, bottom } = bleedSides(model);
-  const artboard = firstArtboard(model);
+  const artboard = writtenArtboard(model);
   const width = length(artboard.width);
   const height = length(artboard.height);
   const mediaWidth = add(add(length(left), width), length(right));

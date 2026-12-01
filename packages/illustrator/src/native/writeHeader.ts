@@ -7,7 +7,7 @@ import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from
 
 import { integerBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
-import { firstArtboard } from '../model/firstArtboard.ts';
+import { writtenArtboard } from '../model/firstArtboard.ts';
 
 import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
@@ -142,7 +142,7 @@ const edge = (value: number, toward: 'down' | 'up'): string => formatNativeNumbe
 /** Writes the native header through `%%EndComments` and returns its byte length for `/AIMetaData`. */
 export const writeHeader = (writer: NativeWriter, document: IllustratorDocument, options: HeaderOptions = {}): number => {
   const colors = options.prepared?.colors ?? documentColors(document);
-  const artboard = firstArtboard(document);
+  const artboard = writtenArtboard(document);
   const width = number(artboard.width);
   const height = number(artboard.height);
   const creator = options.creator ?? '@pdfwright/illustrator';
