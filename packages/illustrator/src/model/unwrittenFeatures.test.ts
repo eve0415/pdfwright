@@ -1,9 +1,13 @@
 import type { IllustratorDocument, Item, PathGeometry, Stroke } from './illustratorDocument.ts';
 
-import { UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, createDocument, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
+import { writeNative } from '../native/writeNative.ts';
+import { drawPage } from '../page/drawPage.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
+
+import { prepareDocument } from './prepareDocument.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
 const outline = {
@@ -18,7 +22,7 @@ const outline = {
 const square = (closed?: boolean): PathGeometry => ({ subpaths: [closed === undefined ? outline : { ...outline, closed }] });
 const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
 const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
-  artboard: { width: 100, height: 70 },
+  artboards: [{ width: 100, height: 70 }],
   layers: [{ name: 'Art', items }],
   lastModified: date,
 });
@@ -53,6 +57,32 @@ describe('fields the writer reads but does not write', () => {
     };
     expect(write).toThrow(UnsupportedFeatureError);
     expect(write).toThrow(expect.objectContaining({ reason }));
+  });
+
+  // A second artboard that validates on its own, so only the count is refused.
+  const twoBoards: IllustratorDocument = {
+    ...board([stroked({})]),
+    artboards: [
+      { width: 100, height: 70 },
+      { x: 150, y: -20, width: 60, height: 40, name: 'Second' },
+    ],
+  };
+  it.each([
+    { entry: 'writeIllustratorPdf', write: (document: IllustratorDocument) => writeIllustratorPdf(document) },
+    { entry: 'writeNative', write: (document: IllustratorDocument) => writeNative(document) },
+    { entry: 'drawPage', write: (document: IllustratorDocument) => drawPage(createDocument(), document) },
+  ])('refuses two artboards through $entry, and writes the first of them alone', ({ write }) => {
+    expect(() => write(twoBoards)).toThrow(UnsupportedFeatureError);
+    expect(() => write(twoBoards)).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
+    expect(() => write({ ...twoBoards, artboards: twoBoards.artboards.slice(0, 1) })).not.toThrow();
+  });
+
+  // A document prepared from one artboard does not let the native writer or the page drawer write a document of two.
+  it.each([
+    { entry: 'writeNative', write: () => writeNative(twoBoards, {}, prepareDocument({ ...twoBoards, artboards: twoBoards.artboards.slice(0, 1) })) },
+    { entry: 'drawPage', write: () => drawPage(createDocument(), twoBoards, prepareDocument({ ...twoBoards, artboards: twoBoards.artboards.slice(0, 1) })) },
+  ])('refuses two artboards through $entry given a document prepared from the first', ({ write }) => {
+    expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
   });
 
   // The writer draws a solid line with phase 0, so any other phase is a value it does not write, even on an empty array.

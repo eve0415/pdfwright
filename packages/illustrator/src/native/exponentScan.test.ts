@@ -29,7 +29,7 @@ describe('native exponent scanner', () => {
   it('finds no exponents or provenance paths in synthesized native data', () => {
     const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
     const model: IllustratorDocument = {
-      artboard: { width: 100, height: 70 },
+      artboards: [{ width: 100, height: 70 }],
       layers: [
         {
           name: 'Tiny',

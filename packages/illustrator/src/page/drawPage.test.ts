@@ -1,4 +1,4 @@
-import type { Fill, IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type { Artboard, Bleed, Fill, IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { LoadedDocument, PdfDictionaryEntries, PdfObject } from '@pdfwright/core';
 
 import { ValidationError, createDocument, inflateZlib, loadDocument, pdfDate } from '@pdfwright/core';
@@ -83,11 +83,12 @@ const spotRaster = (spot: SpotColor, samples?: Uint8Array): Item => ({
   alpha: Uint8Array.of(255, 128, 0),
 });
 
-const model = (layers: IllustratorDocument['layers'], artboard: IllustratorDocument['artboard'] = { width: 100, height: 70 }): IllustratorDocument => ({
-  artboard,
-  layers,
-  lastModified: date,
-});
+// The artboard with the document's bleed beside it, as one value.
+const model = (
+  layers: IllustratorDocument['layers'],
+  { bleed, ...artboard }: Artboard & { readonly bleed?: Bleed } = { width: 100, height: 70 },
+): IllustratorDocument =>
+  bleed === undefined ? { artboards: [artboard], layers, lastModified: date } : { artboards: [artboard], bleed, layers, lastModified: date };
 
 describe('visible Illustrator page', () => {
   it('places paths and clips in a bleed-offset CMYK page and leaves hidden layers out', () => {

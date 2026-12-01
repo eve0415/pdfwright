@@ -26,7 +26,8 @@ const rectangle: PathItem = {
   fill: { paint: { kind: 'spot', spot } },
 };
 const document: IllustratorDocument = {
-  artboard: { width: mm(100), height: mm(70), bleed: mm(3) },
+  artboards: [{ width: mm(100), height: mm(70) }],
+  bleed: mm(3),
   layers: [
     { name: 'Hidden', visible: false, items: [{ ...rectangle, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } }] },
     { name: 'Spot', items: [rectangle] },
@@ -94,7 +95,7 @@ describe('native header comments', () => {
     ['an empty title when none is given', undefined, '%%Title: ()\r'],
     ['an escaped title', 'A(b)', String.raw`%%Title: (A\(b\))` + '\r'],
   ] as const)('writes %s', (_name, title, expected) => {
-    const untitled: IllustratorDocument = { artboard: document.artboard, layers: document.layers, lastModified: date };
+    const untitled: IllustratorDocument = { artboards: document.artboards, bleed: mm(3), layers: document.layers, lastModified: date };
     const writer = createNativeWriter();
     writeHeader(writer, title === undefined ? untitled : { ...untitled, title });
     expect(new TextDecoder().decode(writer.finish())).toContain(`\r${expected}`);
@@ -147,7 +148,7 @@ describe('native header comments', () => {
     ['artboard-top-left', '-904 474 1'],
   ] as const)('rounds the OpenToView centre of a 1-point-high artboard for the %s origin', (nativeOrigin, prefix) => {
     const writer = createNativeWriter();
-    writeHeader(writer, { ...document, artboard: { width: 100, height: 1 } }, { nativeOrigin });
+    writeHeader(writer, { ...document, artboards: [{ width: 100, height: 1 }] }, { nativeOrigin });
     const text = new TextDecoder().decode(writer.finish());
     expect(text).toContain(`\r%AI10_OpenToVie: ${prefix} 0 0 0 1908`);
     expect(text).toContain(`\r%AI9_OpenToView: ${prefix} 1908`);

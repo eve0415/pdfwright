@@ -25,7 +25,9 @@ export type ValidationReason =
   | 'glyph-missing'
   | 'text-object'
   | 'illustrator-spot-identity'
-  | 'illustrator-model';
+  | 'illustrator-model'
+  | 'illustrator-page-count'
+  | 'illustrator-page-size';
 
 /** An input or document state violates a requirement of the requested operation. */
 export class ValidationError extends PdfwrightError {

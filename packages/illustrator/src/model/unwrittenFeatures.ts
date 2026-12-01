@@ -3,6 +3,7 @@ import type { IllustratorDocument, Item, PathGeometry, Stroke } from './illustra
 import { UnsupportedFeatureError } from '@pdfwright/core';
 
 import { coordinateNumber } from './coordinateNumber.ts';
+import { writtenArtboard } from './firstArtboard.ts';
 
 const refuseOpen = (geometry: PathGeometry): void => {
   if (geometry.subpaths.some(subpath => subpath.closed === false)) {
@@ -41,9 +42,10 @@ const refuseItems = (items: ReadonlyArray<Item>): void => {
 };
 
 /**
- * Refuses a validated document that uses a value the writer does not write: an open subpath, or a stroke whose cap, join, miter limit or dash is not the default the writer draws. Their native form has not been confirmed in Illustrator, so the writer writes neither the native copy nor the page for them.
+ * Refuses a validated document that uses a value the writer does not write: more than one artboard, an open subpath, or a stroke whose cap, join, miter limit or dash is not the default the writer draws. Their native form has not been confirmed in Illustrator, so the writer writes neither the native copy nor the page for them.
  */
 export const refuseUnwrittenFeatures = (document: IllustratorDocument): void => {
+  writtenArtboard(document);
   for (const layer of document.layers) {
     refuseItems(layer.items);
   }

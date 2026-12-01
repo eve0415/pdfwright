@@ -56,7 +56,9 @@ describe('Illustrator container reader', () => {
       illustratorShapedPdf({ streams: [metaStream, block], privateEntries: '/ContainerVersion 9 /NumBlock 1' }),
       decompress,
     );
-    expect(facts).toStrictEqual({
+    const { pageTrimSize, ...data } = facts;
+    expect(pageTrimSize(0)).toStrictEqual([pt(200), pt(200)]);
+    expect(data).toStrictEqual({
       privateKeys: ['AIMetaData', 'AIPDFPrivateData1', 'ContainerVersion', 'NumBlock'],
       containerVersion: 9,
       creatorVersion: undefined,
@@ -72,6 +74,7 @@ describe('Illustrator container reader', () => {
       applicationDate: encoder.encode(SHAPED_DATE),
       metaData,
       native,
+      pageCount: 1,
     });
   });
 

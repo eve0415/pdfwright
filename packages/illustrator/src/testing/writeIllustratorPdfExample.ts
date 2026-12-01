@@ -34,7 +34,8 @@ export const writeIllustratorPdfExample = (): Uint8Array => {
     alpha,
   };
   const document: IllustratorDocument = {
-    artboard: { width: mm(50), height: mm(40), bleed: mm(3) },
+    artboards: [{ width: mm(50), height: mm(40) }],
+    bleed: mm(3),
     layers: [
       { name: 'Design', items: [{ kind: 'clipGroup', clip: die, items: [artwork] }] },
       { name: 'Primer', items: [{ kind: 'clipGroup', clip: die, items: [{ kind: 'group', opacity: 0.3, isolated: true, items: [primerImage] }] }] },

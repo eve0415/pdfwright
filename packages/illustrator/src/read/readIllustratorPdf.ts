@@ -1,11 +1,11 @@
-import type { IllustratorDocument } from '../model/illustratorDocument.ts';
+import type { Coordinate, IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
 import type { ContainerFacts, NativePayloadCompression, ZstandardDecompressor } from './readContainer.ts';
 import type { NativeReadResult } from './readNative.ts';
 import type { SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
-import type { PdfDate } from '@pdfwright/core';
+import type { Length, PdfDate } from '@pdfwright/core';
 
-import { InvalidArgumentError, ParseError, parsePdfDate } from '@pdfwright/core';
+import { InvalidArgumentError, ParseError, ValidationError, compare, negate, parsePdfDate, pt, subtract } from '@pdfwright/core';
 
 import { readIllustratorContainer } from './readContainer.ts';
 import { readNative } from './readNative.ts';
@@ -22,11 +22,11 @@ export interface ReadIllustratorPdfOptions {
 
 /** What `readIllustratorPdf` recovers from the first page's Illustrator page-piece data. */
 export interface IllustratorPdfContents {
-  /** The layer artwork in model coordinates, measured from the artboard's lower-left corner wherever the native copy puts it, with every optional field materialized and every number at the native copy's precision. */
+  /** The layer artwork in model coordinates, measured from the first artboard's lower-left corner wherever the native copy puts it, with every artboard in page order, with every optional field materialized and every number at the native copy's precision. */
   readonly document: IllustratorDocument;
   /** The native content left out of `document` because the model cannot hold it, one entry per kind, ordered by first offset; empty when nothing was left out, as for this package's output. */
   readonly skipped: ReadonlyArray<SkippedNativeContent>;
-  /** The origin the native copy's `%AI3_Cropmarks` declares, or `undefined` when the artboard has neither its lower-left nor its upper-left corner at the native origin. */
+  /** Where the native copy puts the first artboard: `'artboard-bottom-left'` or `'artboard-top-left'` when that corner is at the native origin, `undefined` when neither is. */
   readonly nativeOrigin: NativeOrigin | undefined;
   /** The native header comments through `%%EndComments`, keyed by the text before the first colon, with values as written, so bounding boxes stay in native coordinates. */
   readonly header: ReadonlyMap<string, string>;
@@ -60,6 +60,30 @@ const pageDate = (bytes: Uint8Array): PdfDate => {
   return parsed.date;
 };
 
+// A page is its artboard's size when each side differs by at most half of 0.01 point, the limit included, so a page size written with two fractional digits still matches; the difference is exact.
+const PAGE_SIZE_TOLERANCE = pt(0.005);
+
+const withinTolerance = (page: Length, model: Coordinate): boolean => {
+  const difference = subtract(page, typeof model === 'number' ? pt(model) : model);
+  return compare(difference, PAGE_SIZE_TOLERANCE) <= 0 && compare(negate(difference), PAGE_SIZE_TOLERANCE) <= 0;
+};
+
+// Artboard i is page i, so native data with several artboards needs one page for each, each the size of its artboard; native data with one artboard is read whatever the pages are.
+const checkPages = (facts: ContainerFacts, artboards: IllustratorDocument['artboards']): void => {
+  if (artboards.length < 2) {
+    return;
+  }
+  if (facts.pageCount !== artboards.length) {
+    throw new ValidationError(`the PDF has ${String(facts.pageCount)} pages for ${String(artboards.length)} artboards`, 'illustrator-page-count');
+  }
+  for (const [index, artboard] of artboards.entries()) {
+    const [width, height] = facts.pageTrimSize(index);
+    if (!withinTolerance(width, artboard.width) || !withinTolerance(height, artboard.height)) {
+      throw new ValidationError(`page ${String(index + 1)} is not the size of artboard ${String(index + 1)}`, 'illustrator-page-size');
+    }
+  }
+};
+
 /** Reads the container and its native data; every public refusal comes from here. */
 export const readIllustratorPdfParts = (
   pdf: Uint8Array,
@@ -68,13 +92,15 @@ export const readIllustratorPdfParts = (
   unsupportedContent?: UnsupportedNativeContent,
 ): IllustratorPdfRead => {
   const facts = readIllustratorContainer(pdf, zstandard, maxNativeBytes);
-  return { facts, read: readNative(facts.native, pageDate(facts.pageDate), unsupportedContent) };
+  const read = readNative(facts.native, pageDate(facts.pageDate), unsupportedContent);
+  checkPages(facts, read.document.artboards);
+  return { facts, read };
 };
 
 /**
  * Reads the Illustrator-native layer copy of a PDF's first page back into an `IllustratorDocument`, with the native header and the container facts a test asserts on.
  *
- * A PDF without Illustrator page-piece data raises `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, a block filter other than FlateDecode and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, or an `options.unsupportedContent` other than `'skip'` and `'refuse'` raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.
+ * A PDF without Illustrator page-piece data, and native data with several artboards whose PDF has another number of pages or a page whose TrimBox is not its artboard's size, raise `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, a block filter other than FlateDecode and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels and more than 1000 artboards in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, or an `options.unsupportedContent` other than `'skip'` and `'refuse'` raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.
  */
 export const readIllustratorPdf = (pdf: Uint8Array, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {
   const supplied: unknown = options;

@@ -1,6 +1,6 @@
 import type { IllustratorDocument, SpotColor } from '../model/illustratorDocument.ts';
 
-import { pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { createNativeWriter } from './nativeWriter.ts';
@@ -16,7 +16,7 @@ const cut = spot('Cut', 0.5);
 const cutter = spot('Cutter', 0.6);
 
 const documentWith = (spots: ReadonlyArray<SpotColor>): IllustratorDocument => ({
-  artboard: { width: 100, height: 70 },
+  artboards: [{ width: 100, height: 70 }],
   layers: [
     {
       name: 'Spots',
@@ -62,5 +62,25 @@ describe('native setup', () => {
 
   it('writes the spots it is given in place of the document’s', () => {
     expect(render(documentWith([white, cut]), [cutter])).toBe(palette([cutter]));
+  });
+});
+
+describe('palette of several artboards', () => {
+  it('writes nothing for a document with two artboards', () => {
+    const writer = createNativeWriter();
+    const two = {
+      ...documentWith([white]),
+      artboards: [
+        { width: 100, height: 70 },
+        { x: 150, y: 0, width: 50, height: 40 },
+      ],
+    };
+    expect(() => {
+      writePalette(writer, two);
+    }).toThrow(expect.objectContaining({ reason: 'illustrator-artboards' }));
+    expect(() => {
+      writePalette(writer, two);
+    }).toThrow(UnsupportedFeatureError);
+    expect(writer.finish()).toStrictEqual(new Uint8Array());
   });
 });

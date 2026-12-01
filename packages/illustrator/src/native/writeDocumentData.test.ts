@@ -1,4 +1,4 @@
-import type { Artboard, IllustratorDocument } from '../model/illustratorDocument.ts';
+import type { Artboard, Bleed, IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 
 import { mm, pdfDate } from '@pdfwright/core';
@@ -10,8 +10,10 @@ import { writeDocumentData } from './writeDocumentData.ts';
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 0, minute: 0, second: 0, offset: 'Z' });
 const uuid = 'd1407a68-df67-3fd7-9ab1-e274337d49bd';
 
-const render = (artboard: Artboard, nativeOrigin?: NativeOrigin): string => {
-  const document: IllustratorDocument = { artboard, layers: [], lastModified: date };
+// The artboard with the document's bleed beside it, as one value.
+const render = ({ bleed, ...artboard }: Artboard & { readonly bleed?: Bleed }, nativeOrigin?: NativeOrigin): string => {
+  const document: IllustratorDocument =
+    bleed === undefined ? { artboards: [artboard], layers: [], lastModified: date } : { artboards: [artboard], bleed, layers: [], lastModified: date };
   const writer = createNativeWriter();
   writeDocumentData(writer, document, nativeOrigin === undefined ? { artboardUuid: uuid } : { artboardUuid: uuid, nativeOrigin });
   return new TextDecoder().decode(writer.finish());

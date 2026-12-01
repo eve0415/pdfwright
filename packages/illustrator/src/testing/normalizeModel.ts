@@ -1,5 +1,6 @@
 import type {
   Artboard,
+  Bleed,
   Coordinate,
   DashPattern,
   Fill,
@@ -148,18 +149,19 @@ const layer = (value: Layer, index: number): Layer => {
 };
 
 const artboard = (value: Artboard): Artboard => {
-  const bleed = value.bleed ?? 0;
-  const sides =
-    typeof bleed === 'number' || 'numerator' in bleed
-      ? { top: number(bleed), right: number(bleed), bottom: number(bleed), left: number(bleed) }
-      : { top: number(bleed.top), right: number(bleed.right), bottom: number(bleed.bottom), left: number(bleed.left) };
-  const base: Artboard = { width: number(value.width), height: number(value.height), bleed: sides };
+  const base: Artboard = { x: number(value.x ?? 0), y: number(value.y ?? 0), width: number(value.width), height: number(value.height) };
   return value.name === undefined ? base : { ...base, name: value.name };
 };
 
+const bleedSides = (bleed: Bleed): Bleed =>
+  typeof bleed === 'number' || 'numerator' in bleed
+    ? { top: number(bleed), right: number(bleed), bottom: number(bleed), left: number(bleed) }
+    : { top: number(bleed.top), right: number(bleed.right), bottom: number(bleed.bottom), left: number(bleed.left) };
+
 /** Materializes defaults and the native writer's decimal rounding for comparison with its reader. */
 export const normalizeModel = (document: IllustratorDocument): IllustratorDocument => ({
-  artboard: artboard(document.artboard),
+  artboards: document.artboards.map(artboard),
+  bleed: bleedSides(document.bleed ?? 0),
   layers: document.layers.map(layer),
   lastModified: document.lastModified,
   title: document.title ?? '',

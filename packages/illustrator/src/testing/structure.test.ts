@@ -10,7 +10,8 @@ import { readIllustratorContainer } from './readIllustratorPdf.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
 const model: IllustratorDocument = {
-  artboard: { width: mm(100), height: mm(70), bleed: mm(3) },
+  artboards: [{ width: mm(100), height: mm(70) }],
+  bleed: mm(3),
   layers: [
     {
       name: 'Cut',

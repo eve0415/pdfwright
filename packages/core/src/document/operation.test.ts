@@ -413,6 +413,8 @@ describe('every public entry point that takes a document', () => {
     index: { exempt: 'a number fixed when the handle is made' },
     reference: { exempt: 'a reference fixed when the handle is made' },
     boxes: { exhausts: page => page.boxes() },
+    box: { exhausts: page => page.box('TrimBox') },
+    userUnit: { exempt: 'reads only the page, which loading read' },
     resources: {
       exempt: 'reads the page and its Resources, which loading read',
       rereads: { read: page => page.resources(), gives: '<</Font 15 0 R/ColorSpace 16 0 R>>' },

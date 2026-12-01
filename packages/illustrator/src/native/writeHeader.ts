@@ -7,6 +7,7 @@ import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from
 
 import { integerBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { writtenArtboard } from '../model/firstArtboard.ts';
 
 import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
@@ -141,8 +142,9 @@ const edge = (value: number, toward: 'down' | 'up'): string => formatNativeNumbe
 /** Writes the native header through `%%EndComments` and returns its byte length for `/AIMetaData`. */
 export const writeHeader = (writer: NativeWriter, document: IllustratorDocument, options: HeaderOptions = {}): number => {
   const colors = options.prepared?.colors ?? documentColors(document);
-  const width = number(document.artboard.width);
-  const height = number(document.artboard.height);
+  const artboard = writtenArtboard(document);
+  const width = number(artboard.width);
+  const height = number(artboard.height);
   const creator = options.creator ?? '@pdfwright/illustrator';
   for (const character of creator) {
     const code = character.codePointAt(0);
@@ -198,8 +200,8 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line(
     `%AI3_TemplateBox: ${formatNativeNumber(templateX)} ${formatNativeNumber(templateY)} ${formatNativeNumber(templateX)} ${formatNativeNumber(templateY)}`,
   );
-  const roundedWidth = pt(Number(formatNativeNumber(document.artboard.width)));
-  const roundedHeight = pt(Number(formatNativeNumber(document.artboard.height)));
+  const roundedWidth = pt(Number(formatNativeNumber(artboard.width)));
+  const roundedHeight = pt(Number(formatNativeNumber(artboard.height)));
   const halfWidth = multiply(roundedWidth, 0.5);
   const halfHeight = multiply(roundedHeight, 0.5);
   const tileBottom = subtract(halfHeight, pt(279.5));

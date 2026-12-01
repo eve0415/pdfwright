@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 import { createDocument, loadDocument, pdfDate, pdfName } from '../packages/core/src/index.ts';
 import { attachPrivateData } from '../packages/illustrator/src/container/privateData.ts';
+import { firstArtboard } from '../packages/illustrator/src/model/firstArtboard.ts';
 import { formatNativeNumber } from '../packages/illustrator/src/native/formatNativeNumber.ts';
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
@@ -215,8 +216,9 @@ export const writeDiagnosticLadder = async (directory: string, relativeExport: s
   const registrationComment = blockThrough(source, ['%%CMYKProcessColor:', '\r']);
   add(insertAfter(insertBefore(current, '%AI3_Cropmarks:', registrationComment), '0 0 Pb\r', registration));
   const textDocument = blockThrough(source, ['%AI11_BeginTextDocument\r', '%AI11_EndTextDocument\r']);
-  const rulerX = Math.floor(8191.5 - coordinate(model.artboard.width) / 2);
-  const height = coordinate(model.artboard.height);
+  const artboard = firstArtboard(model);
+  const rulerX = Math.floor(8191.5 - coordinate(artboard.width) / 2);
+  const height = coordinate(artboard.height);
   const rulerY = Math.floor(8191.5 - height / 2) + height;
   const textDocumentString = textDocument.toString('utf8');
   if (!Buffer.from(textDocumentString).equals(textDocument)) {

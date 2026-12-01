@@ -1,5 +1,6 @@
 import type {
   Artboard,
+  Bleed,
   DashPattern,
   Fill,
   FillRule,
@@ -23,7 +24,7 @@ import type { NativeRecord } from './nativeTokenizer.ts';
 import type { RefusedNativeKind, SkipLog, SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
 import type { PdfDate } from '@pdfwright/core';
 
-import { ParseError, ResourceLimitError, UnsupportedFeatureError } from '@pdfwright/core';
+import { ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
@@ -53,9 +54,9 @@ interface Cursor {
   done: () => boolean;
   /** Byte offset of the next record, or of the last record once every record is taken. */
   at: () => number;
-  /** Converts a native x coordinate to the model's, undoing the artboard's shift from the native origin. */
+  /** Converts a native x coordinate to the model's, undoing the first artboard's shift from the native origin. */
   modelX: (nativeX: number, offset: number) => number;
-  /** Converts a native y coordinate to the model's, undoing the artboard's shift from the native origin. */
+  /** Converts a native y coordinate to the model's, undoing the first artboard's shift from the native origin. */
   modelY: (nativeY: number, offset: number) => number;
 }
 
@@ -1544,12 +1545,6 @@ const parseHeader = (records: ReadonlyArray<NativeRecord>): Map<string, LineReco
   return header;
 };
 
-interface NativeFrame extends ModelAxes {
-  readonly width: number;
-  readonly height: number;
-  readonly origin: NativeOrigin | undefined;
-}
-
 // Native numbers keep at most 15 significant digits; see formatNativeNumber.
 const NATIVE_LIMIT = 1e15;
 
@@ -1564,7 +1559,7 @@ const nativePrecision = (value: number): number => {
   return !text.includes('e') && fraction <= nativeFractionDigits(value) ? value : Number(formatNativeNumber(value));
 };
 
-// A native coordinate becomes a model one by subtracting the artboard corner. The writer's top-left origin moves every y down by the artboard height and rounds the result to native precision, so the read rounds the restored value the same way, and rounds on every axis, because Illustrator writes more fractional digits than the writer keeps and a value read must write back as itself.
+// A native coordinate becomes a model one by subtracting the first artboard's corner. The writer's top-left origin moves every y down by the artboard height and rounds the result to native precision, so the read rounds the restored value the same way, and rounds on every axis, because Illustrator writes more fractional digits than the writer keeps and a value read must write back as itself.
 const shiftedAxis =
   (corner: number): Cursor['modelX'] =>
   (value, offset) => {
@@ -1575,8 +1570,18 @@ const shiftedAxis =
     return nativePrecision(shifted);
   };
 
-// %AI3_Cropmarks gives the artboard as left, bottom, right, top in native coordinates, with y increasing upward; the writer's two origins put its lower-left or upper-left corner at 0 0, and Illustrator puts it anywhere.
-const nativeFrame = (header: ReadonlyMap<string, LineRecord>): NativeFrame => {
+/** An artboard's edges in native coordinates, y up, as its position points or the cropmarks give them. */
+interface NativeBox {
+  readonly left: number;
+  readonly bottom: number;
+  readonly right: number;
+  readonly top: number;
+  readonly name: string | undefined;
+  readonly offset: number;
+}
+
+// %AI3_Cropmarks gives an artboard as left, bottom, right, top in native coordinates, with y increasing upward; the writer's two origins put its lower-left or upper-left corner at 0 0, and other native data may put it anywhere.
+const cropmarksOf = (header: ReadonlyMap<string, LineRecord>): NativeBox & { readonly text: string } => {
   const crop = header.get('%AI3_Cropmarks');
   if (crop === undefined) {
     throw new UnsupportedFeatureError('native header has no %AI3_Cropmarks');
@@ -1585,47 +1590,233 @@ const nativeFrame = (header: ReadonlyMap<string, LineRecord>): NativeFrame => {
   if (left === undefined || bottom === undefined || right === undefined || top === undefined || rest.length > 0 || right <= left || top <= bottom) {
     throw unsupported(`unsupported artboard cropmarks ${crop.text}`, crop.offset);
   }
-  const width = shiftedAxis(left)(right, crop.offset);
-  const height = shiftedAxis(bottom)(top, crop.offset);
-  if (width <= 0 || height <= 0) {
-    throw unsupported(`artboard cropmarks ${crop.text} have no area at native precision`, crop.offset);
-  }
-  const origin = left !== 0 ? undefined : bottom === 0 ? 'artboard-bottom-left' : top === 0 ? 'artboard-top-left' : undefined;
-  return {
-    width,
-    height,
-    origin,
-    modelX: shiftedAxis(left),
-    modelY: shiftedAxis(bottom),
-  };
+  return { left, bottom, right, top, name: undefined, offset: crop.offset, text: crop.text };
 };
 
-const parseArtboard = (records: ReadonlyArray<NativeRecord>, frame: NativeFrame): Artboard => {
-  const lines = records.flatMap(record => (record.kind === 'line' ? [record] : []));
-  // Each artboard's dictionary in the document data has one PositionPoint1 and one ArtboardUUID entry, and the model has one artboard; text elsewhere, such as a header comment, names no artboard.
-  const dataStart = lines.findIndex(line => line.text === '%AI9_BeginDocumentData');
-  const dataEnd = lines.findIndex(line => line.text === '%AI9_EndDocumentData');
-  const documentData = dataStart === -1 || dataEnd < dataStart ? [] : lines.slice(dataStart, dataEnd);
-  for (const isEntry of [
-    (text: string): boolean => text === '%_ (PositionPoint1) ,',
-    (text: string): boolean => /^%_\(.*\) \/String \(ArtboardUUID\) ,$/u.test(text),
-  ]) {
-    const second = documentData.filter(line => isEntry(line.text))[1];
-    if (second !== undefined) {
-      throw new UnsupportedFeatureError(`native data has more than one artboard; the second is near native byte ${String(second.offset)}`, 'native-artboards');
+/** The most artboards the reader accepts. */
+export const ARTBOARD_LIMIT = 1000;
+
+const ARTBOARD_ARRAY_END = '%_; (ArtboardArray) ,';
+const ENTRY_POINT = /^%_(\S+) (\S+) \/RealPointRelToROrigin$/u;
+const ENTRY_POINT_KEY = /^%_ \((PositionPoint[12])\) ,$/u;
+const ENTRY_NAME = /^%_(\(.*\)) \/UnicodeString \(Name\) ,$/u;
+const ENTRY_DEFAULT_NAME = /^%_([01]) \/Bool \(IsArtboardDefaultName\) ,$/u;
+// The lines of the document data that open a structure, a dictionary, an array or binary data among them, and the lines that close one.
+const STRUCTURE_OPEN = /^%_\/(Document|Dictionary|XMLNode|Array|Binary) :(?: .*)?$/u;
+const STRUCTURE_CLOSE = /^%_;(?: .*)?$/u;
+// A line that names ArtboardArray, a position point or a bleed side as its key, its last word, however it is spaced; a name that merely spells one is no such line.
+const ARRAY_KEY = /\(ArtboardArray\)\s*,\s*$/u;
+const POINT_KEY = /\(PositionPoint[12]\)\s*,\s*$/u;
+const ENTRY_KEY = /\((?:PositionPoint[12]|Name|IsArtboardDefaultName)\)\s*,\s*$|RealPointRelToROrigin\s*$/u;
+
+// Reads one artboard's dictionary, its lines in any order. PositionPoint1 is its top-left corner and PositionPoint2 its bottom-right one, IsArtboardDefaultName says whether its name is a default one, and Name is its name, needed unless that flag is 1; each is there exactly once, written exactly, and a line that names one of them in any other way is refused rather than passed over.
+const artboardOf = (lines: ReadonlyArray<LineRecord>, at: number): NativeBox => {
+  const points = new Map<string, readonly [number, number]>();
+  let name: string | undefined;
+  let defaultName: boolean | undefined;
+  for (let index = 0; index < lines.length; index++) {
+    const { text, offset } = lines[index] ?? { text: '', offset: at };
+    const point = ENTRY_POINT.exec(text);
+    const key = ENTRY_POINT_KEY.exec(lines[index + 1]?.text ?? '')?.[1];
+    if (point !== null && key !== undefined) {
+      if (points.has(key)) {
+        throw unsupported(`native artboard has a second ${key}`, offset);
+      }
+      points.set(key, [real(point[1], offset), real(point[2], offset)]);
+      index++;
+      continue;
+    }
+    const named = ENTRY_NAME.exec(text);
+    const flag = ENTRY_DEFAULT_NAME.exec(text)?.[1];
+    if (named !== null && name === undefined) {
+      name = parseNativeLiteral(named[1] ?? '', offset);
+    } else if (flag !== undefined && defaultName === undefined) {
+      defaultName = flag === '1';
+    } else if (ENTRY_KEY.test(text)) {
+      throw unsupported(`unsupported native artboard line ${text}`, offset);
     }
   }
+  const topLeft = points.get('PositionPoint1');
+  const bottomRight = points.get('PositionPoint2');
+  if (topLeft === undefined || bottomRight === undefined || defaultName === undefined || (!defaultName && name === undefined)) {
+    throw unsupported('native artboard lacks a position point, its default-name flag or its name', at);
+  }
+  const [left, top] = topLeft;
+  const [right, bottom] = bottomRight;
+  if (right <= left || top <= bottom) {
+    throw unsupported('native artboard has no area', at);
+  }
+  return { left, bottom, right, top, name: defaultName ? undefined : name, offset: at };
+};
+
+// The artboard array is the array directly in the document data's root dictionary whose closing line is exactly `%_; (ArtboardArray) ,`. The document data's structures are followed in one pass; any other line that names ArtboardArray, a second such array, or a structure left open or closed twice is refused.
+const artboardArrayOf = (lines: ReadonlyArray<LineRecord>): { readonly open: number; readonly close: number } => {
+  const stack: Array<{ readonly kind: string; readonly index: number }> = [];
+  let found: { readonly open: number; readonly close: number } | undefined;
+  for (const [index, { text, offset }] of lines.entries()) {
+    const opened = STRUCTURE_OPEN.exec(text)?.[1];
+    if (opened !== undefined) {
+      stack.push({ kind: opened, index });
+      continue;
+    }
+    if (STRUCTURE_CLOSE.test(text)) {
+      const closed = stack.pop();
+      if (closed === undefined) {
+        throw unsupported('native document data closes a structure it never opened', offset);
+      }
+      if (ARRAY_KEY.test(text)) {
+        const [document, root, ...deeper] = stack;
+        const atRoot = document?.kind === 'Document' && root?.kind === 'Dictionary' && deeper.length === 0;
+        if (text !== ARTBOARD_ARRAY_END || closed.kind !== 'Array' || !atRoot || found !== undefined) {
+          throw unsupported(`unsupported native artboard array end ${text}`, offset);
+        }
+        found = { open: closed.index, close: index };
+      }
+      continue;
+    }
+    if (ARRAY_KEY.test(text)) {
+      throw unsupported(`unsupported native artboard array line ${text}`, offset);
+    }
+  }
+  const [open] = stack;
+  if (open !== undefined) {
+    throw unsupported('native document data leaves a structure open', lines[open.index]?.offset ?? 0);
+  }
+  if (found === undefined) {
+    throw unsupported('native document data has no artboard array', lines[0]?.offset ?? 0);
+  }
+  const { open: start, close: end } = found;
+  // A position point outside the artboard array would place an artboard the array leaves out.
+  const stray = lines.find((line, index) => (index < start || index > end) && POINT_KEY.test(line.text));
+  if (stray !== undefined) {
+    throw unsupported('native artboard entry outside the artboard array', stray.offset);
+  }
+  return found;
+};
+
+// Every artboard is a dictionary directly in the artboard array, opened by exactly `%_/Dictionary :` and closed by exactly `%_; ,`. The dictionaries are counted before any is read, so the 1001st is refused for the count whatever it holds; then any other line in the array, and a structure inside a dictionary, are refused. Both passes read each line once.
+const artboardEntries = (lines: ReadonlyArray<LineRecord>, { open, close }: { readonly open: number; readonly close: number }): Array<NativeBox> => {
+  let depth = 0;
+  let count = 0;
+  for (let index = open + 1; index < close; index++) {
+    const text = lines[index]?.text ?? '';
+    if (STRUCTURE_OPEN.test(text)) {
+      count += depth === 0 ? 1 : 0;
+      if (count > ARTBOARD_LIMIT) {
+        throw new ResourceLimitError('native-artboard-count', `native data has more than ${String(ARTBOARD_LIMIT)} artboards`);
+      }
+      depth++;
+    } else if (STRUCTURE_CLOSE.test(text)) {
+      depth--;
+    }
+  }
+  if (count === 0) {
+    throw unsupported('native artboard array holds no artboard', lines[open]?.offset ?? 0);
+  }
+  const entries: Array<NativeBox> = [];
+  let start: number | undefined;
+  for (let index = open + 1; index < close; index++) {
+    const { text, offset } = lines[index] ?? { text: '', offset: 0 };
+    if (start === undefined) {
+      if (text !== '%_/Dictionary :') {
+        throw unsupported(`native artboard array holds the line ${text}`, offset);
+      }
+      start = index;
+    } else if (text === '%_; ,') {
+      entries.push(artboardOf(lines.slice(start + 1, index), lines[start]?.offset ?? 0));
+      start = undefined;
+    } else if (STRUCTURE_OPEN.test(text) || STRUCTURE_CLOSE.test(text)) {
+      throw unsupported('native artboard dictionary holds a structure of its own', offset);
+    }
+  }
+  return entries;
+};
+
+// Edges are compared at native precision, as the reader keeps every coordinate.
+const sameEdges = (one: NativeBox, other: NativeBox): boolean =>
+  (['left', 'bottom', 'right', 'top'] as const).every(edge => nativePrecision(one[edge]) === nativePrecision(other[edge]));
+
+/** The artboards and the bleed the native data defines, with the axes that measure from the first artboard's lower-left corner. */
+interface ArtboardsRead extends ModelAxes {
+  readonly artboards: ReadonlyArray<Artboard>;
+  readonly bleed: Bleed;
+  readonly origin: NativeOrigin | undefined;
+}
+
+// The bleed on one side: its line written exactly, at most once, or none for 0; a line that names it in any other way is refused rather than passed over.
+const bleedOf = (lines: ReadonlyArray<LineRecord>, side: string): number => {
+  const key = `Bleed${side}Value`;
+  const exact = new RegExp(String.raw`^%_(\S+) /Real \(${key}\) ,$`, 'u');
+  const named = new RegExp(String.raw`\(${key}\)\s*,\s*$`, 'u');
+  let value: number | undefined;
+  for (const { text, offset } of lines) {
+    if (!named.test(text)) {
+      continue;
+    }
+    const match = exact.exec(text);
+    if (match === null || value !== undefined) {
+      throw unsupported(`unsupported native bleed line ${text}`, offset);
+    }
+    value = real(match[1], offset);
+  }
+  return value ?? 0;
+};
+
+// The difference of two native numbers from their exact decimals, rounded to native precision, so that an artboard far from the origin keeps its size to native precision.
+const exactDifference = (high: number, low: number, offset: number): number => {
+  const value = Number(formatNativeNumber(subtract(pt(high), pt(low))));
+  if (Math.abs(value) >= NATIVE_LIMIT) {
+    throw new ParseError('native coordinate is out of range', offset);
+  }
+  return value;
+};
+
+const parseArtboards = (records: ReadonlyArray<NativeRecord>, header: ReadonlyMap<string, LineRecord>): ArtboardsRead => {
+  const crop = cropmarksOf(header);
+  const lines = records.flatMap(record => (record.kind === 'line' ? [record] : []));
+  let boxes: Array<NativeBox> = [];
+  // Native data that names no artboard array and no position point anywhere has one artboard, its cropmarks; otherwise the document data must hold exactly one artboard array, between exactly one begin line and the end line after it.
+  const artboardLine = lines.find(line => ARRAY_KEY.test(line.text) || POINT_KEY.test(line.text));
+  if (artboardLine !== undefined) {
+    if (!lines.some(line => ARRAY_KEY.test(line.text))) {
+      throw unsupported('native artboard entry outside an artboard array', artboardLine.offset);
+    }
+    const begins = lines.flatMap((line, index) => (line.text === '%AI9_BeginDocumentData' ? [index] : []));
+    const [begin, secondBegin] = begins;
+    const end = begin === undefined ? -1 : lines.findIndex((line, index) => index > begin && line.text.startsWith('%AI9_EndDocumentData'));
+    if (begin === undefined || secondBegin !== undefined || end === -1 || lines[end]?.text !== '%AI9_EndDocumentData') {
+      throw unsupported('native data has an artboard array outside document data it can read', lines[end]?.offset ?? lines[begin ?? 0]?.offset ?? 0);
+    }
+    const data = lines.slice(begin + 1, end);
+    boxes = artboardEntries(data, artboardArrayOf(data));
+  }
+  // With one artboard the cropmarks place it and name the native origin, and its name is the first Name entry's unless an entry marks it a default one, as when the model held a single artboard; with several, each entry places and names its own, and the cropmarks must be one of them.
   const nameLine = lines.find(line => line.text.endsWith('/UnicodeString (Name) ,'));
-  const nameMatch = /^%_(\(.*\)) \/UnicodeString \(Name\) ,$/u.exec(nameLine?.text ?? '');
-  const defaultName = lines.some(line => line.text === '%_1 /Bool (IsArtboardDefaultName) ,');
-  const name = nameMatch === null || defaultName ? undefined : parseNativeLiteral(nameMatch[1] ?? '', nameLine?.offset ?? 0);
-  const bleed = ['Left', 'Right', 'Top', 'Bottom'].map(side => {
-    const line = lines.find(value => value.text.endsWith(`/Real (Bleed${side}Value) ,`));
-    return line === undefined ? 0 : real(line.text.split(' ')[0]?.slice(2), line.offset);
+  const nameMatch = ENTRY_NAME.exec(nameLine?.text ?? '');
+  const unnamed = lines.some(line => line.text === '%_1 /Bool (IsArtboardDefaultName) ,');
+  const cropName = nameMatch === null || unnamed ? undefined : parseNativeLiteral(nameMatch[1] ?? '', nameLine?.offset ?? 0);
+  if (boxes.length < 2) {
+    boxes = [{ ...crop, name: cropName }];
+  } else if (!boxes.some(box => sameEdges(box, crop))) {
+    throw unsupported(`artboard cropmarks ${crop.text} are no artboard`, crop.offset);
+  }
+  const [first = crop] = boxes;
+  const modelX = shiftedAxis(first.left);
+  const modelY = shiftedAxis(first.bottom);
+  // One artboard is measured as items are; several from the exact decimals of their edges.
+  const measure = boxes.length > 1 ? exactDifference : (high: number, low: number, offset: number): number => shiftedAxis(low)(high, offset);
+  const artboards = boxes.map(({ left, bottom, right, top, name, offset }): Artboard => {
+    const width = measure(right, left, offset);
+    const height = measure(top, bottom, offset);
+    if (width <= 0 || height <= 0) {
+      throw unsupported('artboard has no area at native precision', offset);
+    }
+    const artboard: Artboard = { x: measure(left, first.left, offset), y: measure(bottom, first.bottom, offset), width, height };
+    return name === undefined ? artboard : { ...artboard, name };
   });
-  const [left = 0, right = 0, top = 0, bottom = 0] = bleed;
-  const artboard: Artboard = { width: frame.width, height: frame.height, bleed: { left, right, top, bottom } };
-  return name === undefined ? artboard : { ...artboard, name };
+  const [left, right, top, bottom] = ['Left', 'Right', 'Top', 'Bottom'].map(side => bleedOf(lines, side));
+  const origin = first.left !== 0 ? undefined : first.bottom === 0 ? 'artboard-bottom-left' : first.top === 0 ? 'artboard-top-left' : undefined;
+  return { artboards, bleed: { left: left ?? 0, right: right ?? 0, top: top ?? 0, bottom: bottom ?? 0 }, origin, modelX, modelY };
 };
 
 const unknownSetupBlocks = (records: ReadonlyArray<NativeRecord>): Array<string> => {
@@ -1705,22 +1896,23 @@ const refuseOutsideLayers = (records: ReadonlyArray<NativeRecord>, spans: Readon
 };
 
 /**
- * Reads the supported native layer grammar into model coordinates, measured from the artboard's lower-left corner wherever the cropmarks put it; the full PDF page date supplies the seconds and zone the native header drops.
+ * Reads the supported native layer grammar into model coordinates, measured from the first artboard's lower-left corner wherever the native data puts it; the full PDF page date supplies the seconds and zone the native header drops.
  *
- * Content the model cannot hold is left out and counted in `skipped` by kind, or raises `UnsupportedFeatureError` with the reason that names its kind when `unsupportedContent` is `'refuse'`. Malformed bytes, numbers and strings raise `ParseError` with their offset in the native data, other grammar outside what the reader supports raises `UnsupportedFeatureError`, and groups and clipping groups nested deeper than the writer allows raise `ResourceLimitError`.
+ * Content the model cannot hold is left out and counted in `skipped` by kind, or raises `UnsupportedFeatureError` with the reason that names its kind when `unsupportedContent` is `'refuse'`. Malformed bytes, numbers and strings raise `ParseError` with their offset in the native data, other grammar outside what the reader supports raises `UnsupportedFeatureError`, groups and clipping groups nested deeper than the writer allows and more than `ARTBOARD_LIMIT` artboards raise `ResourceLimitError`.
  */
 export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupportedContent: UnsupportedNativeContent = 'skip'): NativeReadResult => {
   const records = tokenizeNative(native);
   const header = parseHeader(records);
-  const frame = nativeFrame(header);
-  const artboard = parseArtboard(records, frame);
+  const frame = parseArtboards(records, header);
+  const { artboards, bleed } = frame;
   const log = skipLog(unsupportedContent);
   const spans = layerSpans(records);
   refuseOutsideLayers(records, spans);
   const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log));
   const title = header.get('%%Title');
   const document: IllustratorDocument = {
-    artboard,
+    artboards,
+    bleed,
     layers,
     lastModified,
     title: parseNativeLiteral(title?.text ?? '()', title?.offset ?? 0),

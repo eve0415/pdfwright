@@ -12,11 +12,55 @@ const EMPTY_BODY = '0 Xw\rLB\r';
  */
 export const savedNative = (bodies: ReadonlyArray<ReadonlyArray<string>>, lastModified: PdfDate): Uint8Array => {
   const layers = bodies.map((_, index) => ({ name: `Layer ${String(index + 1)}`, items: [] }));
-  const parts = decoder.decode(writeNative({ artboard: { width: 100, height: 70 }, layers, lastModified }).bytes).split(EMPTY_BODY);
+  const parts = decoder.decode(writeNative({ artboards: [{ width: 100, height: 70 }], layers, lastModified }).bytes).split(EMPTY_BODY);
   if (parts.length !== bodies.length + 1) {
     throw new Error('the written layers do not each end with 0 Xw and LB');
   }
   return encoder.encode(parts.reduce((text, part, index) => `${text}0 Xw\r${(bodies[index - 1] ?? []).map(line => `${line}\r`).join('')}LB\r${part}`));
+};
+
+/** An artboard as native data places it: its edges in native coordinates, y up, an optional name, and whether it is the selected one. */
+export interface NativeArtboard {
+  readonly left: number;
+  readonly bottom: number;
+  readonly right: number;
+  readonly top: number;
+  readonly name?: string;
+  readonly selected?: boolean;
+}
+
+/** The lines of one artboard's dictionary in the artboard array: its position points, then its name and flags. */
+export const artboardEntry = ({ left, bottom, right, top, name, selected = false }: NativeArtboard): Array<string> => [
+  '%_/Dictionary :',
+  `%_${String(selected ? 1 : 0)} /Bool (IsArtboardSelected) ,`,
+  `%_${String(left)} ${String(top)} /RealPointRelToROrigin`,
+  '%_ (PositionPoint1) ,',
+  `%_${String(right)} ${String(bottom)} /RealPointRelToROrigin`,
+  '%_ (PositionPoint2) ,',
+  `%_(${name ?? 'Artboard'}) /UnicodeString (Name) ,`,
+  `%_${String(name === undefined ? 1 : 0)} /Bool (IsArtboardDefaultName) ,`,
+  '%_; ,',
+];
+
+/**
+ * Native data written by `savedNative` or `writeNative` whose artboard array holds the given entries, each a list of lines such as `artboardEntry` gives, and whose cropmarks are the given edges, left, bottom, right and top.
+ * The data must hold no raster, since it is edited as text.
+ */
+export const withArtboards = (
+  native: Uint8Array,
+  entries: ReadonlyArray<ReadonlyArray<string>>,
+  cropmarks: readonly [number, number, number, number],
+): Uint8Array => {
+  const text = decoder.decode(native);
+  const start = text.indexOf('%_/Array :\r%_/Dictionary :\r%_1 /Bool (IsArtboardSelected) ,\r');
+  const end = text.indexOf('%_; (ArtboardArray) ,\r');
+  const crop = /%AI3_Cropmarks: [^\r]*\r/u.exec(text);
+  if (start === -1 || end === -1 || crop === null) {
+    throw new Error('the native data has no artboard array or cropmarks to replace');
+  }
+  const array = ['%_/Array :', ...entries.flat()].map(line => `${line}\r`).join('');
+  const edited = `${text.slice(0, start)}${array}${text.slice(end)}`;
+  return encoder.encode(edited.replace(crop[0], `%AI3_Cropmarks: ${cropmarks.map(String).join(' ')}\r`));
 };
 
 /** A path object as those saves write it: no anchor count, the first point with `m`, a line to each further point, then the ending lines. */

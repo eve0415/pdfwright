@@ -24,7 +24,7 @@ import { describe, expect, it } from 'vitest';
 import { writeNative } from '../native/writeNative.ts';
 import { illustratorShapedPdf, privateDataBlocks, privateDataTextHeader, splitBlocks, zlibWrapped, zstandardWrapped } from '../testing/illustratorShapedPdf.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
-import { savedNative, savedPath } from '../testing/nativeBuilder.ts';
+import { artboardEntry, savedNative, savedPath, withArtboards } from '../testing/nativeBuilder.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 import { rawZstandardFrame } from '../testing/rawZstandardFrame.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
@@ -53,7 +53,8 @@ const die: PathItem = {
   stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: [0, 1, 0, 0] } }, width: 0 },
 };
 const model: IllustratorDocument = {
-  artboard: { width: mm(100), height: mm(70), bleed: mm(3), name: 'Sheet' },
+  artboards: [{ width: mm(100), height: mm(70), name: 'Sheet' }],
+  bleed: mm(3),
   layers: [
     { name: 'Hidden', visible: false, locked: true, items: [die] },
     {
@@ -395,5 +396,94 @@ describe('refusals', () => {
     });
     expect(error).toBeInstanceOf(ParseError);
     expect(error).toMatchObject({ offset: truncated.lastIndexOf(13) + 1 });
+  });
+});
+
+describe('pages of several artboards', () => {
+  // Artboard 1 is 100 × 70 and artboard 2 is 60 × 40, so pages in the wrong order differ in size.
+  const native = withArtboards(
+    savedNative([[]], date),
+    [artboardEntry({ left: 0, bottom: 0, right: 100, top: 70 }), artboardEntry({ left: 150, bottom: 30, right: 210, top: 70, name: 'Back' })],
+    [0, 0, 100, 70],
+  );
+  const read = (pageBoxes: ReadonlyArray<string>): (() => IllustratorDocument['artboards']) => {
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(native) }], pageBoxes });
+    return () => readIllustratorPdf(pdf, { zstandard: decompress }).document.artboards;
+  };
+
+  // The limit is inclusive: a page exactly 0.005 point wider than its artboard matches, also far from the origin, where subtracting the two edges in binary floating point would lose the difference.
+  it.each([
+    { case: 'with the trim boxes of their artboards', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 66 46]/TrimBox[3 3 63 43]'] },
+    { case: 'a page 0.005 point wider than its artboard', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60.005 40]'] },
+    { case: 'a page 0.005 point narrower than its artboard', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 59.995 40]'] },
+    { case: 'a page 0.005 point wider far from the origin', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[1000000000000 0 1000000000060.005 40]'] },
+    { case: 'a page 0.005 point wider at user unit 2', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 30.0025 20]/UserUnit 2'] },
+    { case: 'a page with a malformed ArtBox', pages: ['/MediaBox[0 0 100 70]/ArtBox[0 0 x]', '/MediaBox[0 0 60 40]/BleedBox 5'] },
+  ])('reads one page for each artboard $case', ({ pages }) => {
+    expect(read(pages)()).toStrictEqual([
+      { x: 0, y: 0, width: 100, height: 70 },
+      { x: 150, y: 30, width: 60, height: 40, name: 'Back' },
+    ]);
+  });
+
+  it.each([
+    { case: 'one page for two artboards', pages: ['/MediaBox[0 0 100 70]'], reason: 'illustrator-page-count' },
+    {
+      case: 'three pages for two artboards',
+      pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60 40]', '/MediaBox[0 0 60 40]'],
+      reason: 'illustrator-page-count',
+    },
+    { case: 'pages in the other order', pages: ['/MediaBox[0 0 60 40]', '/MediaBox[0 0 100 70]'], reason: 'illustrator-page-size' },
+    {
+      case: 'a page 0.0050000005 point wider than its artboard',
+      pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60.0050000005 40]'],
+      reason: 'illustrator-page-size',
+    },
+    {
+      case: 'a page 0.006 point wider far from the origin',
+      pages: ['/MediaBox[0 0 100 70]', '/MediaBox[1000000000000 0 1000000000060.006 40]'],
+      reason: 'illustrator-page-size',
+    },
+    {
+      case: 'a page whose media box is its artboard and whose trim box is smaller',
+      pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60 40]/TrimBox[1 1 59 39]'],
+      reason: 'illustrator-page-size',
+    },
+  ])('refuses $case with ValidationError', ({ pages, reason }) => {
+    expect(read(pages)).toThrow(ValidationError);
+    expect(read(pages)).toThrow(expect.objectContaining({ reason }));
+  });
+
+  // Far from the origin the artboard's own width is exact too: 60.73981378 and 60.065291121 wide.
+  it.each([
+    { right: 868_491.237654185, left: 868_430.497840405, page: 60.73481378, reads: true },
+    { right: 664_471.462824703, left: 664_411.397533582, page: 60.0602911209, reads: false },
+  ])('compares a page of width $page with an artboard from $left to $right exactly', ({ left, right, page, reads }) => {
+    const far = withArtboards(
+      savedNative([[]], date),
+      [artboardEntry({ left: 0, bottom: 0, right: 100, top: 70 }), artboardEntry({ left, bottom: 30, right, top: 70 })],
+      [0, 0, 100, 70],
+    );
+    const pdf = illustratorShapedPdf({
+      streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(far) }],
+      pageBoxes: ['/MediaBox[0 0 100 70]', `/MediaBox[0 0 ${String(page)} 40]`],
+    });
+    const outcome = thrown(() => readIllustratorPdf(pdf, { zstandard: decompress }));
+    expect(outcome === undefined).toBe(reads);
+  });
+
+  it.each([
+    { case: 'pages of other sizes', pages: ['/MediaBox[0 0 10 10]', '/MediaBox[0 0 20 20]'] },
+    { case: 'a page with a malformed TrimBox', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 100 70]/TrimBox[0 0 x]'] },
+    { case: 'a page with no MediaBox', pages: [''] },
+    { case: 'a page with a malformed UserUnit', pages: ['/MediaBox[0 0 100 70]/UserUnit(x)'] },
+  ])('reads one artboard whatever the pages are, with $case', ({ pages }) => {
+    const single = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(savedNative([[]], date)) }], pageBoxes: pages });
+    expect(readIllustratorPdf(single, { zstandard: decompress }).document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
+  });
+
+  // ISO 32000-1:2008, 14.11.2: a TrimBox beyond the MediaBox is reduced to their intersection, here 50 × 30.
+  it('refuses a page whose TrimBox is its artboard but reaches beyond its MediaBox', () => {
+    expect(read(['/MediaBox[0 0 100 70]', '/MediaBox[0 0 50 30]/TrimBox[0 0 60 40]'])).toThrow(expect.objectContaining({ reason: 'illustrator-page-size' }));
   });
 });

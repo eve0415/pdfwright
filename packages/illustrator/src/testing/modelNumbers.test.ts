@@ -11,7 +11,7 @@ const path = (x: number, y: number): PathItem => ({
   fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } },
 });
 const model = (items: ReadonlyArray<PathItem>): IllustratorDocument => ({
-  artboard: { width: 100, height: 70 },
+  artboards: [{ width: 100, height: 70 }],
   layers: [{ name: 'Art', items }],
   lastModified: pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' }),
 });

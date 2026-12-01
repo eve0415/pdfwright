@@ -17,30 +17,32 @@ import { UnsupportedFeatureError, ValidationError } from '@pdfwright/core';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
 import { coordinateNumber } from './coordinateNumber.ts';
+import { firstArtboard } from './firstArtboard.ts';
 
 /** The deepest group and clipping-group nesting a document may have, counted from a layer's own items; the reader holds native data to the same limit. */
 export const GROUP_NESTING_LIMIT = 128;
 
-const coordinate = (value: unknown): number => {
+// A number or exact length that is finite; `name` names the field in the error.
+const coordinate = (value: unknown, name = 'coordinate'): number => {
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) {
-      throw new ValidationError('coordinate must be finite', 'illustrator-model');
+      throw new ValidationError(`${name} must be finite`, 'illustrator-model');
     }
     return value;
   }
   if (typeof value !== 'object' || value === null || !('numerator' in value) || !('denominator' in value)) {
-    throw new ValidationError('coordinate must be a number or rational length', 'illustrator-model');
+    throw new ValidationError(`${name} must be a number or rational length`, 'illustrator-model');
   }
   const { numerator, denominator } = value;
   if (typeof numerator !== 'bigint' || typeof denominator !== 'bigint') {
-    throw new ValidationError('coordinate must be a number or rational length', 'illustrator-model');
+    throw new ValidationError(`${name} must be a number or rational length`, 'illustrator-model');
   }
   if (denominator <= 0n) {
-    throw new ValidationError('length denominator must be positive', 'illustrator-model');
+    throw new ValidationError(`${name} must have a positive denominator`, 'illustrator-model');
   }
   const number = coordinateNumber({ numerator, denominator });
   if (!Number.isFinite(number)) {
-    throw new ValidationError('coordinate must be finite', 'illustrator-model');
+    throw new ValidationError(`${name} must be finite`, 'illustrator-model');
   }
   return number;
 };
@@ -57,7 +59,10 @@ const unitInterval = (value: number, name: string): void => {
   }
 };
 
-const nativeName = (value: string, name: string): void => {
+const nativeName = (value: unknown, name: string): void => {
+  if (typeof value !== 'string') {
+    throw new ValidationError(`${name} must be a string`, 'illustrator-model');
+  }
   if (value.length === 0) {
     throw new ValidationError(`${name} cannot be empty`, 'illustrator-model');
   }
@@ -123,10 +128,35 @@ const validateBleed = (bleed: unknown, width: number, height: number): void => {
   }
 };
 
-const validateHeader = (document: IllustratorDocument, width: number, height: number): void => {
-  knownFields(document.artboard, ['width', 'height', 'bleed', 'name'], 'artboard');
-  if (document.artboard.name !== undefined) {
-    nativeName(document.artboard.name, 'artboard name');
+// Each artboard has a size within the page limit, a name the native copy can hold, and a corner that is a coordinate; the first is the model's origin, so its corner is 0 0. Every artboard's page, with the bleed, stays within the page limit.
+const validateArtboards = (document: IllustratorDocument): void => {
+  const artboards: unknown = document.artboards;
+  if (!Array.isArray(artboards) || artboards.length === 0) {
+    throw new ValidationError('artboards must be a non-empty array', 'illustrator-model');
+  }
+  for (const [index, artboard] of document.artboards.entries()) {
+    knownFields(artboard, ['x', 'y', 'width', 'height', 'name'], 'artboard');
+    const width = coordinate(artboard.width, 'artboard width');
+    const height = coordinate(artboard.height, 'artboard height');
+    if (width <= 0 || height <= 0 || width > 14_400 || height > 14_400) {
+      throw new ValidationError('artboard dimensions must be in (0, 14400] points', 'illustrator-model');
+    }
+    const x = artboard.x === undefined ? 0 : coordinate(artboard.x, 'artboard x');
+    const y = artboard.y === undefined ? 0 : coordinate(artboard.y, 'artboard y');
+    if (index === 0 && (x !== 0 || y !== 0)) {
+      throw new ValidationError('the first artboard must have its lower-left corner at 0 0', 'illustrator-model');
+    }
+    if (artboard.name !== undefined) {
+      nativeName(artboard.name, 'artboard name');
+    }
+    validateBleed(document.bleed, width, height);
+  }
+};
+
+const validateHeader = (document: IllustratorDocument): void => {
+  const title: unknown = document.title;
+  if (title !== undefined && typeof title !== 'string') {
+    throw new ValidationError('title must be a string', 'illustrator-model');
   }
   if (document.title !== undefined) {
     for (const character of document.title) {
@@ -136,18 +166,19 @@ const validateHeader = (document: IllustratorDocument, width: number, height: nu
       }
     }
   }
-  validateBleed(document.artboard.bleed, width, height);
+  validateArtboards(document);
 };
 
 /** Validates every model value before any output is emitted. */
 export const validateDocument = (document: IllustratorDocument): void => {
-  knownFields(document, ['artboard', 'layers', 'lastModified', 'title'], 'document');
-  const width = coordinate(document.artboard.width);
-  const height = coordinate(document.artboard.height);
-  if (width <= 0 || height <= 0 || width > 14_400 || height > 14_400) {
-    throw new ValidationError('artboard dimensions must be in (0, 14400] points', 'illustrator-model');
+  knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title'], 'document');
+  const lastModified: unknown = document.lastModified;
+  if (typeof lastModified !== 'object' || lastModified === null) {
+    throw new ValidationError('lastModified must be a PDF date', 'illustrator-model');
   }
-  validateHeader(document, width, height);
+  validateHeader(document);
+  const width = coordinate(firstArtboard(document).width);
+  const height = coordinate(firstArtboard(document).height);
 
   const rulerX = Math.floor(8191.5 - width / 2);
   const rulerY = Math.floor(8191.5 - height / 2);
@@ -336,7 +367,15 @@ export const validateDocument = (document: IllustratorDocument): void => {
     if (depth > GROUP_NESTING_LIMIT) {
       throw new ValidationError(`group nesting cannot exceed ${String(GROUP_NESTING_LIMIT)} levels`, 'illustrator-model');
     }
+    const list: unknown = values;
+    if (!Array.isArray(list)) {
+      throw new ValidationError('items must be an array', 'illustrator-model');
+    }
     for (const item of values) {
+      const value: unknown = item;
+      if (typeof value !== 'object' || value === null) {
+        throw new ValidationError('item must be an object', 'illustrator-model');
+      }
       switch (item.kind) {
         case 'path': {
           checkPath(item);
@@ -377,6 +416,10 @@ export const validateDocument = (document: IllustratorDocument): void => {
   };
 
   const layerNames = new Set<string>();
+  const layers: unknown = document.layers;
+  if (!Array.isArray(layers)) {
+    throw new ValidationError('layers must be an array', 'illustrator-model');
+  }
   for (const layer of document.layers) {
     knownFields(layer, ['name', 'visible', 'locked', 'opacity', 'color', 'items'], 'layer');
     optionalBoolean(layer.visible, 'layer visible');

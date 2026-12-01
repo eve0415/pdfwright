@@ -39,7 +39,8 @@ const cut: Stroke = { paint: { kind: 'spot', spot: { name: 'ＣＵＴ', alternat
 const die: PathItem = { kind: 'path', geometry: { subpaths: [outline] }, stroke: cut };
 const moves = (native: Uint8Array): Array<string> => [...new TextDecoder().decode(native).matchAll(/(?<=\r)\S+ \S+(?= m\r)/gu)].map(match => match[0]);
 const model: IllustratorDocument = {
-  artboard: { width: mm(100), height: mm(70), bleed: mm(3) },
+  artboards: [{ width: mm(100), height: mm(70) }],
+  bleed: mm(3),
   layers: [
     { name: '非表示', visible: false, items: [die] },
     {
@@ -77,7 +78,7 @@ describe('native layer round trips', () => {
   // Each model differs from `model` in one field that every other round trip leaves at its default or symmetric value.
   const fill: PathItem = { kind: 'path', geometry: { subpaths: [outline] }, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } };
   const variants = [
-    { name: 'a bleed that differs on every side', variant: { ...model, artboard: { ...model.artboard, bleed: { top: 1, right: 2, bottom: 3, left: 4 } } } },
+    { name: 'a bleed that differs on every side', variant: { ...model, bleed: { top: 1, right: 2, bottom: 3, left: 4 } } },
     {
       name: 'overprinting fills and strokes',
       variant: {
@@ -264,7 +265,7 @@ describe('native origin on read', () => {
 
 const black: Paint = { kind: 'process', cmyk: [0, 0, 0, 1] };
 const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
-  artboard: { width: 100, height: 100 },
+  artboards: [{ width: 100, height: 100 }],
   layers: [{ name: 'Art', items: [...items] }],
   lastModified: date,
 });
@@ -383,7 +384,7 @@ describe('native header bounds from stored numbers', () => {
     {
       // With no art the boxes are the artboard as the header stores it: 100 mm is 283.46456692913… pt, stored as 283.4645669291, and 70.00000000004 is stored as 70.
       case: 'an artboard with no art',
-      model: { artboard: { width: mm(100), height: 70.00000000004 }, layers: [{ name: 'Art', items: [] }], lastModified: date },
+      model: { artboards: [{ width: mm(100), height: 70.00000000004 }], layers: [{ name: 'Art', items: [] }], lastModified: date },
       bottomLeft: ['%%BoundingBox: 0 0 284 70', '%%HiResBoundingBox: 0 0 283.4645669291 70'],
       topLeft: ['%%BoundingBox: 0 -70 284 0', '%%HiResBoundingBox: 0 -70 283.4645669291 0'],
     },
@@ -545,21 +546,21 @@ const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbi
     {
       width: derived(100, 1000),
       height: derived(100, 1000),
-      bleed: fc.oneof(derived(0, 20), fc.record({ top: derived(0, 20), right: derived(0, 20), bottom: derived(0, 20), left: derived(0, 20) })),
       name: fc.constantFrom('Board', 'Sheet (front)'),
     },
     { requiredKeys: ['width', 'height'] },
   );
   return fc.record(
     {
-      artboard: artboardArbitrary,
+      artboards: artboardArbitrary.map(artboard => [artboard]),
+      bleed: fc.oneof(derived(0, 20), fc.record({ top: derived(0, 20), right: derived(0, 20), bottom: derived(0, 20), left: derived(0, 20) })),
       layers: fc
         .array(layerArbitrary, { minLength: 1, maxLength: 3 })
         .map(layers => layers.map((layer, index) => ({ ...layer, name: `Layer ${String(index)}` }))),
       lastModified: fc.constant(date),
       title: fc.constantFrom('Die sheet', 'Proof (2)'),
     },
-    { requiredKeys: ['artboard', 'layers', 'lastModified'] },
+    { requiredKeys: ['artboards', 'layers', 'lastModified'] },
   );
 };
 

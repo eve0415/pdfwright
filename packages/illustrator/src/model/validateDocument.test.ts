@@ -27,8 +27,9 @@ const raster: RasterItem = {
   alpha: new Uint8Array([255, 0]),
 };
 const layer: Layer = { name: 'Artwork', items: [path, raster] };
+const board: Artboard = { width: mm(100), height: mm(70) };
 const document: IllustratorDocument = {
-  artboard: { width: mm(100), height: mm(70) },
+  artboards: [board],
   layers: [layer],
   lastModified: date,
 };
@@ -47,9 +48,9 @@ const corrupt = (source: IllustratorDocument, key: keyof IllustratorDocument, va
 // A String object, which a JavaScript caller can pass where a string is expected.
 const boxed = (value: string): object => Reflect.construct(String, [value]);
 
-const withItems = (items: ReadonlyArray<Item>, artboard: Artboard = document.artboard): IllustratorDocument => ({
+const withItems = (items: ReadonlyArray<Item>, artboard: Artboard = board): IllustratorDocument => ({
   ...document,
-  artboard,
+  artboards: [artboard],
   layers: [{ name: 'A', items }],
 });
 const withUntypedItems = (items: ReadonlyArray<unknown>): IllustratorDocument => corrupt(document, 'layers', [{ name: 'A', items }]);
@@ -57,11 +58,11 @@ const fillPath = (fill: Fill): PathItem => ({ kind: 'path', geometry: { subpaths
 const spotPath = (color: SpotColor, tint?: number): PathItem =>
   fillPath({ paint: tint === undefined ? { kind: 'spot', spot: color } : { kind: 'spot', spot: color, tint } });
 // A path whose one segment runs from the start back to the origin, so the start is the only coordinate that can be wrong.
-const withStart = (x: unknown, y: unknown, artboard: Artboard = document.artboard): IllustratorDocument =>
-  corrupt({ ...document, artboard }, 'layers', [
+const withStart = (x: unknown, y: unknown, artboard: Artboard = board): IllustratorDocument =>
+  corrupt({ ...document, artboards: [artboard] }, 'layers', [
     { name: 'A', items: [{ ...path, geometry: { subpaths: [{ start: [x, y], segments: [{ kind: 'line', to: [0, 0] }] }] } }] },
   ]);
-const bled = (width: number, height: number, bleed: unknown): IllustratorDocument => corrupt(document, 'artboard', { width, height, bleed });
+const bled = (width: number, height: number, bleed: unknown): IllustratorDocument => corrupt({ ...document, artboards: [{ width, height }] }, 'bleed', bleed);
 const placed = (width: number, height: number): RasterItem => ({ ...raster, bounds: { x: 8232, y: 8282, width, height } });
 
 // The validator reports model errors as ValidationError with a typed reason and unsupported fields or kinds as UnsupportedFeatureError; anything else names the error it threw.
@@ -102,7 +103,7 @@ describe('illustrator document validation', () => {
     expect(
       validates({
         ...document,
-        artboard: { width: ten, height: ten },
+        artboards: [{ width: ten, height: ten }],
         layers: [{ name: 'Artwork', items: [{ ...path, geometry: { subpaths: [{ ...square, start: [ten, 0] }] } }] }],
       }),
     ).not.toThrow();
@@ -151,7 +152,7 @@ describe('illustrator document validation', () => {
   });
 
   it.each([
-    { case: 'an artboard wider than the canvas', candidate: { ...document, artboard: { width: 16_384, height: 10 } } },
+    { case: 'an artboard wider than the canvas', candidate: { ...document, artboards: [{ width: 16_384, height: 10 }] } },
     { case: 'a layer opacity above 1', candidate: { ...document, layers: [{ name: 'A', opacity: 1.1, items: [path] }] } },
     { case: 'an infinite coordinate', candidate: withItems([{ ...path, geometry: { subpaths: [{ ...square, start: [Infinity, 0] }] } }]) },
     { case: 'a short raster alpha plane', candidate: withItems([{ ...raster, alpha: new Uint8Array(1) }]) },
@@ -178,7 +179,7 @@ describe('illustrator document validation', () => {
   });
 
   it('rejects oversized bleed, strokes and PDF colorant names before writing', () => {
-    expect(validates({ ...document, artboard: { width: 100, height: 100, bleed: 1e9 } })).toThrow(ValidationError);
+    expect(validates({ ...document, artboards: [{ width: 100, height: 100 }], bleed: 1e9 })).toThrow(ValidationError);
     expect(
       validates({ ...document, layers: [{ name: 'A', items: [{ ...path, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 1e14 } }] }] }),
     ).toThrow(ValidationError);
@@ -237,7 +238,7 @@ describe('illustrator document validation', () => {
 
   it('reports malformed bleed and non-boolean flags as validation errors', () => {
     const malformed: Array<IllustratorDocument> = [
-      corrupt(document, 'artboard', { width: 100, height: 100, bleed: { top: 1 } }),
+      bled(100, 100, { top: 1 }),
       corrupt(document, 'layers', [{ ...layer, visible: 'false' }]),
       corrupt(document, 'layers', [{ ...layer, locked: 'true' }]),
       corrupt(document, 'layers', [{ ...layer, items: [{ ...path, fill: { ...path.fill, overprint: 'true' } }] }]),
@@ -276,7 +277,8 @@ describe('illustrator document validation', () => {
   });
 
   describe('artboard', () => {
-    const sized = (width: number, height: number): IllustratorDocument => ({ ...document, artboard: { width, height } });
+    const sized = (width: number, height: number): IllustratorDocument => ({ ...document, artboards: [{ width, height }] });
+    const second = (artboard: unknown): IllustratorDocument => corrupt(document, 'artboards', [board, artboard]);
     it.each([
       { case: 'width 0', candidate: sized(0, 100), outcome: 'model' },
       { case: 'width -1', candidate: sized(-1, 100), outcome: 'model' },
@@ -286,10 +288,20 @@ describe('illustrator document validation', () => {
       { case: 'height -1', candidate: sized(100, -1), outcome: 'model' },
       { case: 'height 14400', candidate: sized(100, 14_400), outcome: 'accepted' },
       { case: 'height 14400.001', candidate: sized(100, 14_400.001), outcome: 'model' },
-      { case: 'the name Board 1', candidate: { ...document, artboard: { ...document.artboard, name: 'Board 1' } }, outcome: 'accepted' },
-      { case: 'an empty name', candidate: { ...document, artboard: { ...document.artboard, name: '' } }, outcome: 'model' },
-      { case: 'a name with a line feed', candidate: { ...document, artboard: { ...document.artboard, name: 'Board\n1' } }, outcome: 'model' },
-      { case: 'an unknown field', candidate: corrupt(document, 'artboard', { ...document.artboard, orientation: 'portrait' }), outcome: 'unsupported' },
+      { case: 'the name Board 1', candidate: { ...document, artboards: [{ ...board, name: 'Board 1' }] }, outcome: 'accepted' },
+      { case: 'an empty name', candidate: { ...document, artboards: [{ ...board, name: '' }] }, outcome: 'model' },
+      { case: 'a name with a line feed', candidate: { ...document, artboards: [{ ...board, name: 'Board\n1' }] }, outcome: 'model' },
+      { case: 'an unknown field', candidate: corrupt(document, 'artboards', [{ ...board, orientation: 'portrait' }]), outcome: 'unsupported' },
+      { case: 'no artboard', candidate: corrupt(document, 'artboards', []), outcome: 'model' },
+      { case: 'artboards that are no array', candidate: corrupt(document, 'artboards', board), outcome: 'model' },
+      { case: 'a first artboard at 0 0', candidate: { ...document, artboards: [{ ...board, x: 0, y: 0 }] }, outcome: 'accepted' },
+      { case: 'a first artboard at 1 0', candidate: { ...document, artboards: [{ ...board, x: 1 }] }, outcome: 'model' },
+      { case: 'a first artboard at 0 -1', candidate: { ...document, artboards: [{ ...board, y: -1 }] }, outcome: 'model' },
+      { case: 'a second artboard away from 0 0', candidate: second({ x: -300, y: 25, width: 50, height: 40, name: 'Second' }), outcome: 'accepted' },
+      { case: 'a second artboard of width 0', candidate: second({ x: 200, y: 0, width: 0, height: 40 }), outcome: 'model' },
+      { case: 'a second artboard with a corner that is no coordinate', candidate: second({ x: '200', y: 0, width: 50, height: 40 }), outcome: 'model' },
+      { case: 'a second artboard with an empty name', candidate: second({ width: 50, height: 40, name: '' }), outcome: 'model' },
+      { case: 'a second artboard with an unknown field', candidate: second({ width: 50, height: 40, bleed: 3 }), outcome: 'unsupported' },
     ] as const)('gives $case the outcome $outcome', ({ candidate, outcome }) => {
       expect(outcomeOf(candidate)).toBe(outcome);
     });
@@ -313,6 +325,26 @@ describe('illustrator document validation', () => {
     ] as const)('gives $case the outcome $outcome', ({ candidate, outcome }) => {
       expect(outcomeOf(candidate)).toBe(outcome);
     });
+  });
+
+  // A field of the wrong type is a ValidationError that names the field, never a TypeError from code that assumed its type.
+  it.each([
+    { case: 'an artboard x of null', candidate: corrupt(document, 'artboards', [{ ...board, x: null }]), field: 'artboard x' },
+    { case: 'an artboard y that is a string', candidate: corrupt(document, 'artboards', [{ ...board, y: '0' }]), field: 'artboard y' },
+    { case: 'an artboard width of null', candidate: corrupt(document, 'artboards', [{ ...board, width: null }]), field: 'artboard width' },
+    { case: 'an artboard name that is a number', candidate: corrupt(document, 'artboards', [{ ...board, name: 3 }]), field: 'artboard name' },
+    { case: 'an artboard that is a number', candidate: corrupt(document, 'artboards', [3]), field: 'artboard' },
+    { case: 'a layer name that is a number', candidate: corrupt(document, 'layers', [{ ...layer, name: 3 }]), field: 'layer name' },
+    { case: 'a title that is a number', candidate: corrupt(document, 'title', 3), field: 'title' },
+    { case: 'no layers', candidate: corrupt(document, 'layers', undefined), field: 'layers' },
+    { case: 'layers that are a string', candidate: corrupt(document, 'layers', 'x'), field: 'layers' },
+    { case: 'a layer without items', candidate: corrupt(document, 'layers', [{ name: 'A' }]), field: 'items' },
+    { case: 'layer items that are a string', candidate: corrupt(document, 'layers', [{ name: 'A', items: 'x' }]), field: 'items' },
+    { case: 'a layer item that is a number', candidate: corrupt(document, 'layers', [{ name: 'A', items: [3] }]), field: 'item' },
+    { case: 'no lastModified', candidate: corrupt(document, 'lastModified', undefined), field: 'lastModified' },
+  ])('refuses $case with ValidationError naming the field', ({ candidate, field }) => {
+    expect(outcomeOf(candidate)).toBe('model');
+    expect(validates(candidate)).toThrow(new RegExp(`^${field} `, 'u'));
   });
 
   describe('title', () => {

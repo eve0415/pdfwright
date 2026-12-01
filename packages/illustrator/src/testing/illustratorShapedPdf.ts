@@ -26,10 +26,13 @@ export interface ShapedPdfInput {
   readonly pageInObjectStream?: boolean;
   /** An incremental update appended to the file. */
   readonly update?: ReadonlyArray<TestObject>;
+  /** The box entries of each page, `/MediaBox[0 0 200 200]` for one page by default; every page shares the first page's page-piece data. */
+  readonly pageBoxes?: ReadonlyArray<string>;
 }
 
 export const SHAPED_DATE = "D:20260927204901+09'00'";
 const STREAM_BASE = 10;
+const PAGE_BASE = 1000;
 
 /** The `%AI12_CompressedData` wrapper around zlib data, which the reader inflates without a Zstandard decoder. */
 export const zlibWrapped = (native: Uint8Array): Uint8Array => {
@@ -87,14 +90,20 @@ export const privateDataTextHeader = (extraLines: ReadonlyArray<string> = []): U
     ].join('\r'),
   );
 
-/** Writes a one-page PDF shaped like an Illustrator export, with each object written as text so a test can make any entry malformed. */
+/** Writes a PDF of one page, or of the pages `pageBoxes` gives, shaped like an Illustrator export, with each object written as text so a test can make any entry malformed. */
 export const illustratorShapedPdf = (input: ShapedPdfInput): Uint8Array => {
   const pageDate = input.pageDate ?? SHAPED_DATE;
-  const page = `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>/Contents 4 0 R/PieceInfo ${input.pieceInfo ?? '<< /Illustrator 5 0 R >>'}/LastModified(${pageDate})>>`;
+  const [firstBoxes = '/MediaBox[0 0 200 200]', ...otherBoxes] = input.pageBoxes ?? [];
+  const pageWith = (boxes: string): string =>
+    `<</Type/Page/Parent 2 0 R${boxes}/Resources<<>>/Contents 4 0 R/PieceInfo ${input.pieceInfo ?? '<< /Illustrator 5 0 R >>'}/LastModified(${pageDate})>>`;
+  const page = pageWith(firstBoxes);
+  const others = otherBoxes.map((boxes, index) => ({ number: PAGE_BASE + index, body: pageWith(boxes) }));
+  const kids = ['3 0 R', ...others.map(({ number }) => `${String(number)} 0 R`)].join(' ');
   const references = input.streams.map((stream, index) => `/${stream.key} ${String(STREAM_BASE + index)} 0 R`).join(' ');
   const objects: Array<TestObject> = [
     { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-    { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+    { number: 2, body: `<</Type/Pages/Kids[${kids}]/Count ${String(others.length + 1)}>>` },
+    ...others,
     ...(input.pageInObjectStream === true ? [] : [{ number: 3, body: page }]),
     { number: 4, body: streamBody('', 'q 0 0 0 1 k 20 20 30 30 re f Q') },
     { number: 5, body: `<<${input.applicationEntries ?? `/LastModified(${SHAPED_DATE})/Private 6 0 R`}>>` },

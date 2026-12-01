@@ -34,7 +34,7 @@ const triangle: ReadonlyArray<Subpath> = [
   },
 ];
 const strokedDocument = (subpaths: ReadonlyArray<Subpath>, width: number): IllustratorDocument => ({
-  artboard: { width: 120, height: 100 },
+  artboards: [{ width: 120, height: 100 }],
   lastModified: date,
   layers: [{ name: 'Stroked', items: [{ kind: 'path', geometry: { subpaths }, stroke: { paint: black, width } }] }],
 });
@@ -95,7 +95,7 @@ const sampledRange = (coordinates: readonly [number, number, number, number]): r
 describe('native art bounds', () => {
   it('includes the miter tip of a stroked triangle', () => {
     const document: IllustratorDocument = {
-      artboard: { width: 120, height: 100 },
+      artboards: [{ width: 120, height: 100 }],
       lastModified: date,
       layers: [
         {
@@ -127,7 +127,7 @@ describe('native art bounds', () => {
 
   it('bevels a miter above the default limit of 10', () => {
     const document: IllustratorDocument = {
-      artboard: { width: 120, height: 100 },
+      artboards: [{ width: 120, height: 100 }],
       lastModified: date,
       layers: [
         {
@@ -180,7 +180,7 @@ describe('native art bounds', () => {
 
   it('unions the children of nested groups', () => {
     const document: IllustratorDocument = {
-      artboard: { width: 100, height: 100 },
+      artboards: [{ width: 100, height: 100 }],
       lastModified: date,
       layers: [{ name: 'Grouped', items: [{ kind: 'group', items: [filledSquare(0), { kind: 'group', items: [filledSquare(50)] }] }] }],
     };
@@ -189,7 +189,7 @@ describe('native art bounds', () => {
 
   it('falls back to the artboard when the only layer is hidden', () => {
     const document: IllustratorDocument = {
-      artboard: { width: 100, height: 50 },
+      artboards: [{ width: 100, height: 50 }],
       lastModified: date,
       layers: [{ name: 'Hidden', visible: false, items: [{ kind: 'path', geometry: rectangle, fill: { paint: black } }] }],
     };
@@ -358,7 +358,7 @@ describe('native art bounds', () => {
 
   it('uses exact cubic extrema and expands stroked paths by half their width', () => {
     const document: IllustratorDocument = {
-      artboard: { width: 100, height: 100 },
+      artboards: [{ width: 100, height: 100 }],
       lastModified: date,
       layers: [
         {
@@ -384,7 +384,7 @@ describe('native art bounds', () => {
     { start: [1_000_000, 0.8], control: [1_500_000, 3_000_000.1], end: [2_000_000.5, 0.3] },
   ] as const)('finds the extrema of the quadratic from $start through $control to $end', ({ start, control, end }) => {
     const document: IllustratorDocument = {
-      artboard: { width: 3_000_000, height: 3_000_000 },
+      artboards: [{ width: 3_000_000, height: 3_000_000 }],
       lastModified: date,
       layers: [
         {
@@ -411,7 +411,7 @@ describe('native art bounds', () => {
   it('finds the extrema of a cubic segment far from the origin', () => {
     const offset = 1e6;
     const document: IllustratorDocument = {
-      artboard: { width: 2 * offset, height: 2 * offset },
+      artboards: [{ width: 2 * offset, height: 2 * offset }],
       lastModified: date,
       layers: [
         {
@@ -455,7 +455,7 @@ describe('native art bounds', () => {
     const bounds = pathBounds({ subpaths: [flat] });
     expect([bounds.minY, bounds.maxY]).toStrictEqual([-100, -80]);
     const document: IllustratorDocument = {
-      artboard: { width: 100, height: 100 },
+      artboards: [{ width: 100, height: 100 }],
       lastModified: date,
       layers: [
         {
@@ -494,7 +494,7 @@ describe('native art bounds', () => {
     };
     expect(pathBounds({ subpaths: [subpath] }).maxX).toBe(500);
     const document: IllustratorDocument = {
-      artboard: { width: 1000, height: 100 },
+      artboards: [{ width: 1000, height: 100 }],
       lastModified: date,
       layers: [{ name: 'Curve', items: [{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: black } }] }],
     };
@@ -511,7 +511,7 @@ describe('native art bounds', () => {
       ],
     };
     const document: IllustratorDocument = {
-      artboard: { width: 100, height: 100 },
+      artboards: [{ width: 100, height: 100 }],
       lastModified: date,
       layers: [{ name: 'Curve', items: [{ kind: 'path', geometry: { subpaths: [subpath] }, fill: { paint: black } }] }],
     };
@@ -524,7 +524,7 @@ describe('native art bounds', () => {
 
   it('uses the clipping path bounds and ignores hidden layers', () => {
     const document: IllustratorDocument = {
-      artboard: { width: 100, height: 100 },
+      artboards: [{ width: 100, height: 100 }],
       lastModified: date,
       layers: [
         { name: 'Hidden', visible: false, items: [{ kind: 'path', geometry: rectangle, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } }] },
@@ -556,7 +556,7 @@ describe('native art bounds', () => {
 
   it('uses raster placement and the artboard when no visible art exists', () => {
     const document: IllustratorDocument = {
-      artboard: { width: mm(100), height: 50 },
+      artboards: [{ width: mm(100), height: 50 }],
       lastModified: date,
       layers: [
         {

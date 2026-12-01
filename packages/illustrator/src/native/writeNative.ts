@@ -4,6 +4,7 @@ import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { writtenArtboard } from '../model/firstArtboard.ts';
 import { prepareDocument } from '../model/prepareDocument.ts';
 
 import { nameBasedUuid } from './nameBasedUuid.ts';
@@ -28,7 +29,7 @@ export const writeNative = (
   prepared: PreparedDocument = prepareDocument(document),
 ): NativeData => {
   const layerWriter = createNativeWriter();
-  const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(document.artboard.height) : 0;
+  const yOffset = options.nativeOrigin === 'artboard-top-left' ? -number(writtenArtboard(document).height) : 0;
   const xmlIdentifiers = layerXmlIdentifiers(document.layers.map(layer => layer.name));
   for (const [index, layer] of document.layers.entries()) {
     writeLayer(layerWriter, layer, { index, xmlIdentifier: xmlIdentifiers[index] ?? '', yOffset });

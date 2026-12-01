@@ -42,6 +42,10 @@ export interface LoadedPage {
   readonly reference: PdfReference;
   /** The five page boxes with inheritance and defaults applied (ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.7.3.4). */
   boxes: () => EffectiveBoxes;
+  /** One page box with inheritance and defaults applied, read with only the boxes it defaults to: the MediaBox, and the CropBox for any other box (ISO 32000-1:2008, 7.7.3.3, Table 30), so a malformed box it does not need is never read. */
+  box: (name: BoxName) => EffectiveBox;
+  /** The page's UserUnit, 1 by default (ISO 32000-1:2008, 7.7.3.4, Table 30). */
+  userUnit: () => number;
   /** The effective resource dictionary, own or inherited, as a fresh copy; a Resources that does not parse or is not a dictionary throws ParseError. */
   resources: () => PdfDictionaryEntries;
   /**
@@ -247,25 +251,58 @@ const effectiveBox = (resolver: ObjectResolver, found: Found, where: string): Ef
   return found.from === undefined ? { rect: corners, explicit: true } : { rect: corners, explicit: true, inheritedFrom: found.from };
 };
 
-export const effectiveBoxes = (resolver: ObjectResolver, entry: PageEntry, cache?: InheritedCache): EffectiveBoxes => {
+const mediaBoxOf = (resolver: ObjectResolver, entry: PageEntry, cache?: InheritedCache): EffectiveBox => {
   const page = label(entry.reference);
   const media = inherited(resolver, entry, { key: MEDIA_BOX, cache });
   // Table 30, MediaBox: "(Required; inheritable)".
   if (media === undefined) {
     throw new ParseError(`page ${page} has no MediaBox, on itself or on an ancestor`, 0);
   }
-  const mediaBox = effectiveBox(resolver, media, `the MediaBox of page ${page}`);
+  return effectiveBox(resolver, media, `the MediaBox of page ${page}`);
+};
+
+// Table 30, CropBox: "Default value: the value of MediaBox".
+const cropBoxOf = (resolver: ObjectResolver, entry: PageEntry, mediaBox: EffectiveBox, cache?: InheritedCache): EffectiveBox => {
   const crop = inherited(resolver, entry, { key: CROP_BOX, cache });
-  // Table 30, CropBox: "Default value: the value of MediaBox"; BleedBox, TrimBox and ArtBox: "Default value: the value of CropBox". Those three are not inheritable.
-  const cropBox = crop === undefined ? { rect: mediaBox.rect, explicit: false } : effectiveBox(resolver, crop, `the CropBox of page ${page}`);
-  const own = dictionaryOf(resolver, entry.reference);
-  const production = (name: 'BleedBox' | 'TrimBox' | 'ArtBox'): EffectiveBox => {
-    const value = own.get(pdfName(name).bytes);
-    return present(resolver, value) ? effectiveBox(resolver, { value }, `the ${name} of page ${page}`) : { rect: cropBox.rect, explicit: false };
-  };
+  return crop === undefined ? { rect: mediaBox.rect, explicit: false } : effectiveBox(resolver, crop, `the CropBox of page ${label(entry.reference)}`);
+};
+
+// Table 30, BleedBox, TrimBox and ArtBox: "Default value: the value of CropBox". Those three are not inheritable.
+const productionBoxOf = (resolver: ObjectResolver, entry: PageEntry, name: 'BleedBox' | 'TrimBox' | 'ArtBox', cropBox: EffectiveBox): EffectiveBox => {
+  const value = dictionaryOf(resolver, entry.reference).get(pdfName(name).bytes);
+  return present(resolver, value)
+    ? effectiveBox(resolver, { value }, `the ${name} of page ${label(entry.reference)}`)
+    : { rect: cropBox.rect, explicit: false };
+};
+
+const userUnitOf = (resolver: ObjectResolver, entry: PageEntry): number => {
+  const unit = dictionaryOf(resolver, entry.reference).get(USER_UNIT);
+  // Table 30, UserUnit: "(Optional; PDF 1.6) ... Default value: 1.0".
+  return present(resolver, unit) ? numberValue(resolver.deref(unit), `the UserUnit of page ${label(entry.reference)}`) : 1;
+};
+
+export const effectivePageBox = (resolver: ObjectResolver, entry: PageEntry, name: BoxName): EffectiveBox => {
+  // A BleedBox, TrimBox or ArtBox of the page's own needs neither the CropBox nor the MediaBox.
+  if (name !== 'MediaBox' && name !== 'CropBox') {
+    const value = dictionaryOf(resolver, entry.reference).get(pdfName(name).bytes);
+    if (present(resolver, value)) {
+      return effectiveBox(resolver, { value }, `the ${name} of page ${label(entry.reference)}`);
+    }
+  }
+  const mediaBox = mediaBoxOf(resolver, entry);
+  if (name === 'MediaBox') {
+    return mediaBox;
+  }
+  const cropBox = cropBoxOf(resolver, entry, mediaBox);
+  return name === 'CropBox' ? cropBox : productionBoxOf(resolver, entry, name, cropBox);
+};
+
+export const effectiveBoxes = (resolver: ObjectResolver, entry: PageEntry, cache?: InheritedCache): EffectiveBoxes => {
+  const page = label(entry.reference);
+  const mediaBox = mediaBoxOf(resolver, entry, cache);
+  const cropBox = cropBoxOf(resolver, entry, mediaBox, cache);
+  const production = (name: 'BleedBox' | 'TrimBox' | 'ArtBox'): EffectiveBox => productionBoxOf(resolver, entry, name, cropBox);
   const rotate = inherited(resolver, entry, { key: ROTATE, cache });
-  const unit = own.get(USER_UNIT);
-  const userUnit = present(resolver, unit) ? unit : undefined;
   return {
     MediaBox: mediaBox,
     CropBox: cropBox,
@@ -274,7 +311,7 @@ export const effectiveBoxes = (resolver: ObjectResolver, entry: PageEntry, cache
     ArtBox: production('ArtBox'),
     // Table 30, Rotate: "(Optional; inheritable) ... Default value: 0"; UserUnit: "(Optional; PDF 1.6) ... Default value: 1.0".
     rotate: rotate === undefined ? 0 : numberValue(resolver.deref(rotate.value), `the Rotate of page ${page}`),
-    userUnit: userUnit === undefined ? 1 : numberValue(resolver.deref(userUnit), `the UserUnit of page ${page}`),
+    userUnit: userUnitOf(resolver, entry),
   };
 };
 
@@ -347,6 +384,8 @@ export const createLoadedPage = (context: ContentContext, entry: PageEntry, inde
     index,
     reference: entry.reference,
     boxes: () => effectiveBoxes(resolver, entry),
+    box: name => effectivePageBox(resolver, entry, name),
+    userUnit: () => userUnitOf(resolver, entry),
     resources: () => {
       const resources = effectiveResources(resolver, entry);
       return parsedDictionaryEntries(resources === undefined ? [] : [...resources.entries()].map(([key, value]) => [key, cloneDirect(value)] as const));

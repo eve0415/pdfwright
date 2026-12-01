@@ -208,7 +208,7 @@ describe('@pdfwright/illustrator', () => {
   it('reads back the layers and artboard it wrote', () => {
     const lastModified = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
     const bytes = writeIllustratorPdf({
-      artboard: { width: 100, height: 70 },
+      artboards: [{ width: 100, height: 70 }],
       layers: [
         { name: 'Die', items: [] },
         { name: 'Cut', visible: false, items: [] },
@@ -222,7 +222,7 @@ describe('@pdfwright/illustrator', () => {
       { name: 'Die', visible: true },
       { name: 'Cut', visible: false },
     ]);
-    expect([read.document.artboard.width, read.document.artboard.height, read.document.lastModified]).toStrictEqual([100, 70, lastModified]);
+    expect([read.document.artboards, read.document.lastModified]).toStrictEqual([[{ x: 0, y: 0, width: 100, height: 70 }], lastModified]);
     expect(loadDocument(bytes).page(0).boxes().MediaBox.rect).toStrictEqual([0, 0, 100, 70]);
   });
 });

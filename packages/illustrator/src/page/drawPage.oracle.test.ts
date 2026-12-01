@@ -34,7 +34,7 @@ const rectangle = (left: number, bottom: number, paint: Fill): PathItem => ({
 });
 
 const model: IllustratorDocument = {
-  artboard: { width: 20, height: 20 },
+  artboards: [{ width: 20, height: 20 }],
   lastModified: date,
   layers: [
     { name: 'White', items: [rectangle(2, 2, { paint: { kind: 'spot', spot: white } })] },
@@ -88,7 +88,7 @@ describe('visible-page render oracle', () => {
     try {
       const file = path.join(directory, 'raster.pdf');
       const raster: IllustratorDocument = {
-        artboard: { width: 30, height: 10 },
+        artboards: [{ width: 30, height: 10 }],
         lastModified: date,
         layers: [
           {
@@ -122,7 +122,7 @@ describe('visible-page render oracle', () => {
     try {
       const file = path.join(directory, 'full-tint.pdf');
       const raster: IllustratorDocument = {
-        artboard: { width: 30, height: 10 },
+        artboards: [{ width: 30, height: 10 }],
         lastModified: date,
         layers: [
           {
@@ -173,7 +173,7 @@ describe('visible-page render oracle', () => {
     try {
       const file = path.join(directory, 'triangle.pdf');
       const triangle: IllustratorDocument = {
-        artboard: { width: 120, height: 100 },
+        artboards: [{ width: 120, height: 100 }],
         lastModified: date,
         layers: [
           {
@@ -206,7 +206,7 @@ describe('visible-page render oracle', () => {
     try {
       const file = path.join(directory, 'compound.pdf');
       const compound: IllustratorDocument = {
-        artboard: { width: 60, height: 20 },
+        artboards: [{ width: 60, height: 20 }],
         lastModified: date,
         layers: [
           { name: 'White', items: [{ kind: 'path', geometry: { ...ring(0), fillRule: 'evenodd' }, fill: { paint: { kind: 'spot', spot: white } } }] },
