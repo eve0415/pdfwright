@@ -298,8 +298,8 @@ export class ObjectStore {
     return this.duplicateKeys.has(objectNumber);
   }
 
-  /** Parses an object from its span, bypassing the cache; undefined for free and absent object numbers. */
-  parse(objectNumber: number): StoredObject | undefined {
+  /** Parses an object from its span, bypassing the cache; undefined for free and absent object numbers. With `data` 'skip', a stream's data is left empty. */
+  parse(objectNumber: number, data: 'read' | 'skip' = 'read'): StoredObject | undefined {
     const entry = this.index.get(objectNumber);
     if (entry.type === COMPRESSED) {
       return this.parseCompressed(objectNumber, entry.location, entry.generation);
@@ -329,6 +329,7 @@ export class ObjectStore {
             resolveLength: (number, generation) => this.resolveLength(number, generation),
             lastEndstream: () => this.endstreamHint(),
             source: this.source,
+            data,
           },
           meter,
         ),
@@ -341,6 +342,20 @@ export class ObjectStore {
       this.resolving.delete(objectNumber);
       this.depth--;
     }
+  }
+
+  /** The parsed object from the cache when present, and otherwise parsed without a stream's data, a stream then not cached: its data is then empty, and its source says where the data is, so that no data that spans segments is copied. */
+  loadWithoutData(objectNumber: number): StoredObject | undefined {
+    const hit = this.cache.get(objectNumber);
+    if (hit !== undefined) {
+      return hit.object;
+    }
+    const object = this.parse(objectNumber, 'skip');
+    // Only a stream lacks anything a later read needs, so any other object is cached as load caches it.
+    if (object !== undefined && object.value.kind !== 'stream') {
+      this.remember(object);
+    }
+    return object;
   }
 
   /** The parsed object, from the cache when present. */

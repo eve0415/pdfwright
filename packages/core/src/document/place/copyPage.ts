@@ -403,7 +403,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
     let bytes: number;
     let data: { readonly start: number; readonly end: number } | undefined;
     if (change === undefined) {
-      const stored = edited.store.load(objectNumber);
+      const stored = edited.store.loadWithoutData(objectNumber);
       if (stored === undefined) {
         return NO_COPY;
       }

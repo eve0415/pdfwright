@@ -43,6 +43,8 @@ export interface IndirectObjectContext extends LexContext, FileParseLimits {
    * With a Length that holds, the bytes after the data are read from the source at their own offset, each once however the segments split them, so that no window has to hold the data or the white space after it.
    */
   readonly source?: ByteSource;
+  /** 'skip' leaves a stream's data empty, for a reader that needs only the dictionary and where the data is; 'read', the default, reads it. */
+  readonly data?: 'read' | 'skip';
 }
 
 const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
@@ -373,13 +375,15 @@ const parseFrom = (
       } as const;
       return {
         ...header,
-        value: { kind: 'stream', dictionary: direct.entries, data: whole.range(read.dataStart, dataEnd) },
+        value: { kind: 'stream', dictionary: direct.entries, data: context.data === 'skip' ? new Uint8Array() : whole.range(read.dataStart, dataEnd) },
         source: { ...span, stream: read, clean: state.clean },
       };
     }
     const extent = streamExtent(lexer, { dataStart, length }, context);
     let data: Uint8Array;
-    if (whole !== undefined) {
+    if (context.data === 'skip') {
+      data = new Uint8Array();
+    } else if (whole !== undefined) {
       data = whole.range(base + extent.dataStart, base + extent.dataEnd);
     } else {
       // Data from a copied window is copied out, so that keeping the object does not keep the whole window alive.

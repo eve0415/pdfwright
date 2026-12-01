@@ -191,6 +191,29 @@ const ignore = (): void => {
 };
 
 describe('object store', () => {
+  it('loads a stream without its data and without caching it, and any other object as load does', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: streamBody('/Kind 1', 'split across two segments') },
+          { number: 2, body: '<</Kind 2>>' },
+        ],
+      },
+    ]);
+    const at = pdf.text.indexOf('split') + 5;
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { source: new ByteSource([pdf.bytes.subarray(0, at), pdf.bytes.subarray(at)]) });
+    const without = store.loadWithoutData(1);
+    const dictionary = store.loadWithoutData(2);
+    const loaded = store.load(1);
+    expect([
+      without?.value.kind === 'stream' && without.value.data.length,
+      without?.source,
+      data(loaded?.value ?? { kind: 'null' }),
+      store.loadWithoutData(2) === dictionary,
+    ]).toStrictEqual([0, loaded?.source, 'split across two segments', true]);
+  });
+
   it('resolves an indirect Length that follows the stream', () => {
     const { store, warnings } = storeOf([
       { number: 1, body: '<</Length 2 0 R>>\nstream\nhello world\nendstream' },

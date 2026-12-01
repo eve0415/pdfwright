@@ -6,7 +6,7 @@ import type { CopiedPage } from './copyPage.ts';
 import type { CopiedObject } from './placementHost.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
@@ -614,6 +614,18 @@ describe('stream data', () => {
   });
 });
 
+// What a copy that stops at the limit charges, for a chain of `length` objects; a walk that went on before throwing would charge more for the longer chain.
+const chargedAtTenObjects = (length: number): number => {
+  const chain = Array.from({ length }, (_, index) => ({ number: 5 + index, body: `<</Next ${String(6 + index)} 0 R>>` }));
+  const source = load('/Resources<</Properties<</P 5 0 R>>>>', chain);
+  return withOperation([source], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    expect(() => copyPage(createDocument(), source, 0, { maxCopiedObjects: 10 })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-copied-objects' }),
+    );
+    return currentMeter().used;
+  });
+};
+
 describe('the limits of one copy', () => {
   const objects = [
     { number: 4, body: CONTENT },
@@ -676,13 +688,7 @@ describe('the limits of one copy', () => {
   });
 
   it('stops walking a long chain at the first object past the limit', () => {
-    const chain = Array.from({ length: 1000 }, (_, index) => ({ number: 5 + index, body: `<</Next ${String(6 + index)} 0 R>>` }));
-    const source = load('/Resources<</Properties<</P 5 0 R>>>>', chain);
-    const loads = vi.spyOn(editedOf(source).store, 'load');
-    expect(() => copyPage(createDocument(), source, 0, { maxCopiedObjects: 10 })).toThrow(
-      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-copied-objects' }),
-    );
-    expect(loads.mock.calls.map(([number]) => number).filter(number => number >= 5)).toStrictEqual(Array.from({ length: 11 }, (_, index) => 5 + index));
+    expect(chargedAtTenObjects(1000)).toBe(chargedAtTenObjects(11));
   });
 
   it('refuses a foreign document, a page index out of range and invalid options', () => {
