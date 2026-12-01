@@ -64,7 +64,7 @@ export interface DocumentMetadata {
   /** One entry per row of XMP Part 3 Table 20. */
   readonly properties: ReadonlyArray<MappedProperty>;
   readonly authority: 'xmp' | 'info' | 'indeterminate';
-  /** The component and orphaned packets and the byte scan, or `'not-read'` when the read's scope is `'catalog'`, a value no empty result can take. */
+  /** The component and orphaned packets and the byte scan, or `'not-read'` when the read's scope is `'catalog'`; a type-checked caller cannot read `orphans`, even through `?.`, until it has ruled the string out, and untyped JavaScript reads `undefined` from it. */
   readonly packets: MetadataPackets | 'not-read';
   readonly findings: ReadonlyArray<MetadataFinding>;
 }
@@ -313,7 +313,8 @@ const walkPackets = (internals: DocumentInternals, { reader, catalog, xmp }: Met
 
 /**
  * Reads the document's metadata: the document information dictionary, the catalog's XMP packet, their agreement row by row of XMP Part 3 Table 20 and the authority ISO 32000-1:2008, 14.3.2 gives, and, with the default scope `'all'`, the component and orphaned metadata streams and the packet headers a byte scan finds.
- * With scope `'catalog'` it resolves only the trailer's Info and Root entries, the objects Info's values name, the catalog's Version and Metadata entries, what decoding the metadata stream needs, such as an indirect Length, and the object streams that hold any of these; `packets` is then `'not-read'`.
+ * With scope `'catalog'` it resolves only the trailer's Info and Root entries; the objects Info's values name, with what parsing them needs, such as a stream value's indirect Length; the catalog's Version and Metadata entries; the metadata stream's Length, Filter and DecodeParms and the objects they name; and each object stream that holds one of these, with its own Filter and DecodeParms and the objects they name; `packets` is then `'not-read'`.
+ * A stream among these whose Length is wrong is recovered by searching the file for its endstream keyword, forward from its data and, once per loaded document, backward from the end of the file for the last endstream; as in every read, that search is not counted against `maxProcessedBytes`.
  * It never throws for damaged metadata; what cannot be read is reported as a finding.
  * With scope `'all'`, the reachability walk parses every object reachable from the trailer once, the orphan check every object in use, and the byte scan reads the whole source.
  */

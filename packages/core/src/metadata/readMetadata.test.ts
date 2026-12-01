@@ -497,6 +497,14 @@ describe('reading only the catalog metadata', () => {
     },
   );
 
+  // A type-checked caller cannot read the packets until it has ruled out 'not-read'; untyped JavaScript reads undefined from the string.
+  it('makes a type-checked caller rule out not-read before reading the packets', () => {
+    const metadata = readMetadata(loadDocument(fixture(true, 'classic')), { scope: 'catalog' });
+    // @ts-expect-error 'not-read' has no orphans, so optional chaining does not compile either.
+    const orphans: unknown = metadata.packets?.orphans;
+    expect([metadata.packets, orphans]).toStrictEqual(['not-read', undefined]);
+  });
+
   it('reads every packet with scope all, as without a scope', () => {
     const bytes = fixture(true, 'classic');
     expect(readMetadata(loadDocument(bytes), { scope: 'all' })).toStrictEqual(readMetadata(loadDocument(bytes)));
