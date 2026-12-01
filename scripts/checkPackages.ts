@@ -33,7 +33,7 @@ const exportTargets = async (file: string): Promise<Array<string>> => {
   return targets;
 };
 
-// Runs in the consumer project with no type stripping, so it is plain JavaScript; it prints the runtime it ran in, each entry's export names, and the page count of an Illustrator PDF read back with the core package.
+// Runs in the consumer project with no type stripping, so it is plain JavaScript; it prints the runtime it ran in, each entry's export names, the page count of an Illustrator PDF and of a fixture PDF read back with the core package, and whether a fixture builder refusal is the main entry's error class.
 const consumerScript = (specifiers: ReadonlyArray<string>): string => `
 const runtime = 'Bun' in globalThis ? 'bun' : 'Deno' in globalThis ? 'deno' : 'node';
 const exports = {};
@@ -44,7 +44,26 @@ const { loadDocument, pdfDate } = await import('@pdfwright/core');
 const { writeIllustratorPdf } = await import('@pdfwright/illustrator');
 const lastModified = pdfDate({ year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5, offset: 'Z' });
 const pageCount = loadDocument(writeIllustratorPdf({ artboards: [{ width: 100, height: 70 }], layers: [{ name: 'Layer', items: [] }], lastModified })).pageCount;
-console.log(JSON.stringify({ runtime, exports, pageCount }));
+const { InvalidArgumentError } = await import('@pdfwright/core');
+const { buildPdf } = await import('@pdfwright/core/testing');
+const fixture = buildPdf([{
+  xref: 'stream',
+  objects: [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+    { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+    { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+  ],
+  trailer: '/Root 1 0 R',
+  xrefStreamEncoding: 'flate-up',
+}]);
+const fixturePageCount = loadDocument(fixture.bytes).pageCount;
+let sharedErrorClass = false;
+try {
+  buildPdf([{ xref: 'classic', objects: [], objectStreams: [{ number: 1, members: [] }] }]);
+} catch (error) {
+  sharedErrorClass = error instanceof InvalidArgumentError && error.reason === 'classic-object-streams';
+}
+console.log(JSON.stringify({ runtime, exports, pageCount, fixturePageCount, sharedErrorClass }));
 `;
 
 // One module per entry that imports, as types, every name the entry's source module exports, so that a `types` target that is missing, or that holds another entry's declarations, fails to type-check.
@@ -147,7 +166,7 @@ const main = async (): Promise<void> => {
     ['deno', path.join(BIN, 'deno'), ['run', '--allow-read']],
   ] as const;
   for (const [runtime, command, args] of runtimes) {
-    const want = JSON.stringify({ runtime, exports: expected, pageCount: 1 });
+    const want = JSON.stringify({ runtime, exports: expected, pageCount: 1, fixturePageCount: 1, sharedErrorClass: true });
     try {
       const { stdout } = await run(command, [...args, 'consumer.mjs'], { cwd: consumer });
       if (stdout.trim() !== want) {
