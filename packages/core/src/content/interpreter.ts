@@ -24,7 +24,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
-import { readContent, readTransientContent } from './contentOperations.ts';
+import { MAX_OPERATIONS, readContent, readTransientContent } from './contentOperations.ts';
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
@@ -70,9 +70,6 @@ const TRANSFER_2 = pdfName('TR2').bytes;
 const ROOT = pdfName('Root').bytes;
 const ACRO_FORM = pdfName('AcroForm').bytes;
 const NEED_APPEARANCES = pdfName('NeedAppearances').bytes;
-
-/** The default for `InterpretOptions.maxOperations`. */
-export const MAX_OPERATIONS = 10_000_000;
 
 /** The default for `InterpretOptions.maxContentBytes`: 256 MiB. */
 export const MAX_CONTENT_BYTES = 268_435_456;
