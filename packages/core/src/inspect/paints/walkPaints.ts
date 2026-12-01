@@ -12,6 +12,8 @@ import type {
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
+import type { IrregularToken } from '../../parse/lexer.ts';
+import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { FILLING_MODES, interpretPage, interpreterLimits, paintAlpha, STROKING_MODES } from '../../content/interpreter.ts';
@@ -24,6 +26,7 @@ import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { REGULAR_NUMBER_LENGTH } from '../../parse/numberSpelling.ts';
 
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
@@ -276,6 +279,7 @@ const freezeSource = (source: ContentSource): PaintSource => {
 /** Walks one page's paints for one call, keeping frozen snapshots of what paints share. */
 class PaintWalker {
   private readonly read: ObjectReader;
+  private readonly objects: NonNullable<ReturnType<typeof internalsOf>>['objects'];
   private readonly defaults: DefaultColorSpaces;
   private readonly palettes: IndexedPalettes;
   private readonly tints: TintTransforms;
@@ -290,6 +294,7 @@ class PaintWalker {
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
   private pending: PaintEvent | undefined = undefined;
   readonly warnings: Array<InspectWarning> = [];
+  private irregularContent: string | undefined = undefined;
   complete = true;
   count = 0;
   stopped = false;
@@ -307,6 +312,7 @@ class PaintWalker {
         return undefined;
       }
     };
+    this.objects = parts.objects;
     this.defaults = new DefaultColorSpaces(this.read);
     this.palettes = new IndexedPalettes(parts, this.read);
     this.tints = new TintTransforms(parts, this.read);
@@ -720,6 +726,35 @@ class PaintWalker {
       this.flush();
     }
   }
+
+  // Ghostscript 10.05.1 and MuPDF 1.25.1 read a number into 256 characters and cut a longer one, and renderers decode some names differently; only the first such token of the content is kept, as its offset.
+  irregularToken(offset: number, kind: IrregularToken): void {
+    // A string of content gives no colour: an inline image, whose colour space can hold a lookup string, is a paint of unknown colour.
+    if (kind !== 'string') {
+      this.irregularContent ??= `a ${kind} at offset ${String(offset)} of its content stream`;
+    }
+  }
+
+  // What the walk read that renderers have been seen to read differently: content, and the objects the walk read, as `ObjectStore.spelling` describes them, where Ghostscript 10.05.1 fails to read an object with a number of 256 characters or more and paints black where the object is a colour space or a function.
+  written(objects: ReadonlySet<number>): void {
+    if (this.irregularContent !== undefined) {
+      this.ambiguous(`${this.irregularContent} is a number of more than ${String(REGULAR_NUMBER_LENGTH)} characters or a name that renderers read differently`);
+    }
+    const decoded = new Map<number, DecodedObjectStream>();
+    const numbers = [...objects].toSorted((left, right) => left - right);
+    const spellings = numbers.map(objectNumber => this.objects.spelling(objectNumber, decoded));
+    const irregular = numbers.filter((_, index) => spellings[index]?.regular === false);
+    if (irregular.length > 0) {
+      const listed = irregular.slice(0, 8).join(', ');
+      this.ambiguous(
+        `${irregular.length === 1 ? 'object' : 'objects'} ${listed}${irregular.length > 8 ? ' and others' : ''} are not regularly written: a number of more than ${String(REGULAR_NUMBER_LENGTH)} characters, a name renderers read differently, a stream that does not end where its Length says, or an object stream whose header or Length renderers read differently`,
+      );
+    }
+    // 7.3.4.2 reads a carriage return in a literal string as a line feed, alone or with one; MuPDF 1.25.1 and Poppler 25.03 keep both bytes, and Ghostscript reads a line feed before it otherwise, which changes the colours of an Indexed lookup written as a string.
+    if (this.palettes.readString && spellings.some(spelling => spelling.carriageReturn)) {
+      this.ambiguous('an object holds a literal string with a carriage return where an Indexed lookup is a string, which renderers read differently');
+    }
+  }
 }
 
 /**
@@ -751,18 +786,32 @@ export const walkPaints = (
       throw new InvalidArgumentError(`walkPaints: optionalContent ${JSON.stringify(mode)} is not one of default, ignore`);
     }
     const walker = new PaintWalker(parts, visit);
-    const result = interpretPage(parts, pageIndex, {
-      fonts: new FontCache(parts, options.cmapProvider),
-      ...limits,
-      maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
-      annotations: options.annotations ?? 'none',
-      optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts),
-      paint: event => walker.paint(event),
-      drawn: event => walker.drawn(event),
-      missingAppearance: event => walker.missingAppearance(event),
-      ambiguous: detail => walker.ambiguous(detail),
-    });
-    walker.finish();
+    // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.
+    const read = new Set<number>();
+    const result = parts.objects.store.watch(
+      objectNumber => read.add(objectNumber),
+      () => {
+        const interpreted = interpretPage(parts, pageIndex, {
+          fonts: new FontCache(parts, options.cmapProvider),
+          ...limits,
+          maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
+          annotations: options.annotations ?? 'none',
+          optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts),
+          paint: event => walker.paint(event),
+          drawn: event => walker.drawn(event),
+          missingAppearance: event => walker.missingAppearance(event),
+          ambiguous: detail => walker.ambiguous(detail),
+          irregularToken: (offset, kind) => {
+            walker.irregularToken(offset, kind);
+          },
+        });
+        walker.finish();
+        return interpreted;
+      },
+    );
+    if (!walker.stopped) {
+      walker.written(read);
+    }
     return {
       page: pageIndex,
       complete: result.complete && walker.complete,

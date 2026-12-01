@@ -6,6 +6,7 @@ import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
 import type { ContentOperand, ContentOperation, InlineImage } from './contentOperations.ts';
 import type { InspectWarning, InspectWarningCode } from './inspectWarning.ts';
@@ -26,6 +27,7 @@ import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 import { Clip, rectanglePath } from './clip.ts';
 import { MAX_OPERATIONS, readContent, readTransientContent } from './contentOperations.ts';
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
+import { endsAtFirstEi } from './inlineImageData.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
@@ -347,6 +349,8 @@ export interface InterpretHandlers {
    * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 92), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
+  /** Given to the reader of every content stream as `LexContext.irregularToken`, with offsets in the token's stream. */
+  readonly irregularToken?: (offset: number, kind: IrregularToken) => void;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
   readonly fontKey?: (key: string) => InterpretControl;
 }
@@ -722,6 +726,14 @@ const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) 
   ],
 ]);
 
+// Whether the data of an inline image, a view of one of the streams, ends where every renderer ends it (`endsAtFirstEi`).
+const endsPlainly = (streams: ReadonlyArray<Uint8Array>, data: Uint8Array): boolean => {
+  const stream = streams.find(
+    candidate => candidate.buffer === data.buffer && data.byteOffset >= candidate.byteOffset && data.byteOffset <= candidate.byteOffset + candidate.length,
+  );
+  return stream !== undefined && endsAtFirstEi(stream, data.byteOffset - stream.byteOffset, data.length);
+};
+
 const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
 
 const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
@@ -798,6 +810,8 @@ interface PaintCount {
 class Step {
   readonly scope: Scope;
   operation: ContentOperation = { operator: '', operands: [], stream: 0, offset: 0 };
+  /** The streams the operation is read from. */
+  streams: ReadonlyArray<Uint8Array> = [];
 
   constructor(scope: Scope) {
     this.scope = scope;
@@ -992,7 +1006,8 @@ class Interpreter {
     try {
       const step = new Step(scope);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-      for (const operation of readTransientContent(streams, this.document.maxNesting)) {
+      step.streams = streams;
+      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }
@@ -2515,6 +2530,9 @@ class Interpreter {
 
   private inlineImage(step: Step, image: InlineImage): void {
     const { scope } = step;
+    if (this.handlers.ambiguous !== undefined && !endsPlainly(step.streams, image.data)) {
+      this.ambiguity(`${step.where}: the data of the inline image does not end at the first EI between white space, where renderers end it differently`);
+    }
     const parameter = (keys: ReadonlyArray<string>): ContentOperand | undefined => {
       for (let index = 0; index + 1 < image.parameters.length; index += 2) {
         const key = image.parameters[index];

@@ -1,7 +1,7 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 
 import { runChecked } from '../../../../../scripts/readerOracle.ts';
 import { cmyk } from '../../document/color.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
 import { embedFont } from '../../font/embed/embedFont.ts';
@@ -19,6 +20,7 @@ import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { paintsOnlyWhite } from './paintsOnlyWhiteExample.ts';
+import { walkPaints } from './walkPaints.ts';
 
 // Pages of 100 by 100 points, each painting one case over the middle of the page. The README's check says whether a page paints only white; each renderer, whether it leaves every pixel white.
 
@@ -239,6 +241,63 @@ const CASES: ReadonlyArray<Case> = [
     name: 'an Indexed index of 0.49999999 into a white entry',
     page: { content: `/I cs 0.49999999 sc ${AREA} f`, resources: '/ColorSpace<</I[/Indexed/DeviceGray 1<FF00>]>>' },
   },
+  { name: 'white written in 256 characters with leading zeros', page: { content: `${'0'.repeat(255)}1 g ${AREA} f` } },
+  { name: 'white written in 32 characters', page: { content: `1.${'0'.repeat(30)} g ${AREA} f` } },
+  { name: 'white written with a plus sign and zeros before its digit', page: { content: `+001 g ${AREA} f` } },
+  {
+    name: 'white, then an inline image mask whose data no white space parts from EI, then black',
+    page: { content: `1 g q 8 0 0 1 0 0 cm BI /IM true /W 8 /H 1 ID AEI 0 g ${AREA} f Q` },
+  },
+
+  {
+    name: 'white in a colour space whose name ends in a null byte and another, beside a black spot of the name before the byte',
+    page: { content: `/A#00B cs 1 sc ${AREA} f`, resources: `/ColorSpace<</A#00B/DeviceGray/A[/Separation/Spot/DeviceGray ${INVERT}]>>` },
+  },
+  {
+    name: 'an Indexed entry of white after a carriage return and a line feed in its lookup string',
+    page: { content: `/I cs 1 sc ${AREA} f`, resources: '/ColorSpace<</I[/Indexed/DeviceGray 1(\r\n\\377)]>>' },
+  },
+  {
+    name: 'an Indexed entry of white in a lookup shorter than its hival',
+    page: { content: `/I cs 0 sc ${AREA} f`, resources: '/ColorSpace<</I[/Indexed/DeviceGray 1<FF>]>>' },
+  },
+  {
+    name: 'a spot at tint 0 whose colour space object writes white in 256 characters',
+    page: { content: `/S cs 0 sc ${AREA} f`, resources: '/ColorSpace<</S 30 0 R>>' },
+    objects: [{ number: 30, body: `[/Separation/Spot/DeviceGray ${TINT(`1.${'0'.repeat(254)}`, '0')}]` }],
+  },
+  ...[
+    ['a spot at tint 0 whose calculator transform writes white in 17 characters', '{ pop 00000000000000001 }'],
+    ['a spot at tint 0 whose calculator transform writes white in 16 characters', '{ pop 1.00000000000000 }'],
+    ['a spot at tint 0 whose calculator transform separates words by a form feed', '{ pop\f1 }'],
+  ].map(([name = '', program = '']): Case => ({
+    name,
+    page: { content: `/S cs 0 sc ${AREA} f`, resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 30 0 R]>>' },
+    objects: [{ number: 30, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) }],
+  })),
+  {
+    name: 'a spot at tint 0 whose sampled transform writes its Size as a real',
+    page: { content: `/S cs 0 sc ${AREA} f`, resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 30 0 R]>>' },
+    objects: [{ number: 30, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[2.0]/BitsPerSample 8', '\u00ff\u0000') }],
+  },
+  {
+    name: 'a spot at tint 0 whose sampled transform writes its BitsPerSample as a real',
+    page: { content: `/S cs 0 sc ${AREA} f`, resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 30 0 R]>>' },
+    objects: [{ number: 30, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[2]/BitsPerSample 8.0', '\u00ff\u0000') }],
+  },
+  ...[
+    ['a spot at tint 0 through a stitching function whose other subfunction gives two outputs', TINT('1 1', '0 0')],
+    ['a spot at tint 0 through a stitching function whose other subfunction takes two inputs', '30 0 R'],
+    ['a spot at tint 0 through a stitching function whose other subfunction has the Domain [0.6 1]', '<</FunctionType 2/Domain[0.6 1]/C0[1]/C1[0]/N 1>>'],
+    ['a spot at tint 0 through a stitching function whose other subfunction has the Domain [0.5 1]', '<</FunctionType 2/Domain[0.5 1]/C0[1]/C1[0]/N 1>>'],
+  ].map(([name = '', second = '']): Case => ({
+    name,
+    page: {
+      content: `/S cs 0 sc ${AREA} f`,
+      resources: `/ColorSpace<</S[/Separation/Spot/DeviceGray<</FunctionType 3/Domain[0 1]/Bounds[0.5]/Encode[0 0.5 0.5 1]/Functions[${INVERT} ${second}]>>]>>`,
+    },
+    objects: [{ number: 30, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ pop pop 1 }') }],
+  })),
 ];
 
 type Renderer = 'gs' | 'mupdf' | 'poppler';
@@ -339,7 +398,172 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['a spot at tint 0 through a stitching function that scales its Domain [-49 0]', false, false, false, true],
   // Ghostscript and MuPDF read 0.49999999 as 0.5 and select entry 1; the walk is incomplete.
   ['an Indexed index of 0.49999999 into a white entry', false, true, true, false],
+  // Ghostscript and MuPDF read a number into 256 characters and cut a longer one; the walk is incomplete for a number of more than 32.
+  ['white written in 256 characters with leading zeros', false, true, true, false],
+  ['white written in 32 characters', true, false, false, false],
+  ['white written with a plus sign and zeros before its digit', true, false, false, false],
+  // 8.9.7 does not say how the end of inline image data is found; all three renderers end it at an EI no white space precedes, and paint the black the walk reads as image data.
+  ['white, then an inline image mask whose data no white space parts from EI, then black', false, true, true, true],
+  // Ghostscript and Poppler end a name at a null byte; the walk is incomplete.
+  ['white in a colour space whose name ends in a null byte and another, beside a black spot of the name before the byte', false, true, false, true],
+  // 7.3.4.2 reads a carriage return and line feed in a literal string as one byte; MuPDF and Poppler read two, and the walk is incomplete.
+  ['an Indexed entry of white after a carriage return and a line feed in its lookup string', false, false, true, true],
+  // 8.6.6.3: the lookup holds an entry for each index to hival; Poppler refuses a shorter one, and the walk leaves the colour unresolved.
+  ['an Indexed entry of white in a lookup shorter than its hival', false, false, false, true],
+  // Ghostscript fails to read an object with a number of 256 characters, and paints the spot black; the walk is incomplete.
+  ['a spot at tint 0 whose colour space object writes white in 256 characters', false, true, false, false],
+  // Ghostscript fails to read a calculator program with an integer of 17 characters, or with a form feed between words; the walk leaves the colour unresolved.
+  ['a spot at tint 0 whose calculator transform writes white in 17 characters', false, true, false, false],
+  ['a spot at tint 0 whose calculator transform writes white in 16 characters', true, false, false, false],
+  ['a spot at tint 0 whose calculator transform separates words by a form feed', false, true, false, false],
+  // Table 39 makes Size and BitsPerSample integers; Ghostscript and Poppler refuse a real Size, and Poppler a real BitsPerSample.
+  ['a spot at tint 0 whose sampled transform writes its Size as a real', false, true, false, true],
+  ['a spot at tint 0 whose sampled transform writes its BitsPerSample as a real', false, false, false, true],
+  // 7.10.4: Ghostscript and Poppler refuse a stitching function for a subfunction of other counts, and Ghostscript for one whose Domain does not hold its subdomain, whichever subfunction the tint selects.
+  ['a spot at tint 0 through a stitching function whose other subfunction gives two outputs', false, true, false, true],
+  ['a spot at tint 0 through a stitching function whose other subfunction takes two inputs', false, true, false, true],
+  ['a spot at tint 0 through a stitching function whose other subfunction has the Domain [0.6 1]', false, true, false, false],
+  ['a spot at tint 0 through a stitching function whose other subfunction has the Domain [0.5 1]', true, false, false, false],
 ];
+
+// The gray a binary PPM image of 8-bit samples has at its centre.
+const centreGray = (bytes: Uint8Array): number => {
+  const header = /^P6\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+255\s/u.exec(new TextDecoder('latin1').decode(bytes.subarray(0, 256)));
+  if (header === null) {
+    throw new Error('invalid PPM output');
+  }
+  const width = Number(header[1]);
+  const height = Number(header[2]);
+  return bytes[header[0].length + (Math.floor(height / 2) * width + Math.floor(width / 2)) * 3] ?? -1;
+};
+
+// Multiplications by powers of ten of at most 10^7 that scale a number by 10^places.
+const scaled = (places: number): string => {
+  const factors: Array<string> = [];
+  for (let left = places; left > 0; left -= 7) {
+    factors.push(`1${'0'.repeat(Math.min(left, 7))} mul`);
+  }
+  return factors.join(' ');
+};
+
+// Type 4 programs that push one number written in 1 to 40 characters and scale it to the gray 0.5: an integer 1 after zeros, the real 1. after zeros, and a real with one digit, at the last of its places.
+const NUMBER_FORMS: ReadonlyArray<readonly [string, (characters: number) => string | undefined]> = [
+  ['integer', characters => `{ pop ${'0'.repeat(characters - 1)}1 0.5 mul }`],
+  ['real', characters => (characters < 2 ? undefined : `{ pop ${'0'.repeat(characters - 2)}1. 0.5 mul }`)],
+  ['tiny real', characters => (characters < 3 ? undefined : `{ pop 0.${'0'.repeat(characters - 3)}1 ${scaled(characters - 2)} 0.5 mul }`)],
+];
+
+// A spot at tint 1 over the whole page, whose alternate gray the program gives.
+const programPage = (program: string): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: '/S cs 1 sc 0 0 600 800 re f', resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 30 0 R]>>' }],
+    objects: [{ number: 30, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) }],
+  });
+
+// Whether the walk gives the alternate colour of the one paint of a page.
+const alternateKnown = (bytes: Uint8Array): boolean => {
+  let known = false;
+  walkPaints(loadDocument(bytes), 0, paint => {
+    known = paint.mark === 'colour' && paint.colour.alternate !== undefined;
+    return undefined;
+  });
+  return known;
+};
+
+// Whether the walk of the first page of a file is complete.
+const walkComplete = (file: Uint8Array): boolean => walkPaints(loadDocument(file), 0, () => undefined).complete;
+
+// The numbers from `from` to `to`.
+const range = (from: number, to: number): Array<number> => Array.from({ length: to - from + 1 }, (_, index) => from + index);
+
+// Pages for Ghostscript's pdfwrite to write again: white, white text, an image, and a spot at tint 0 whose alternate is white.
+const SOURCES: ReadonlyArray<readonly [string, Uint8Array]> = [
+  ['white', textPdfBytes({ pages: [{ content: `1 g ${AREA} f` }] })],
+  [
+    'white text',
+    textPdfBytes({
+      pages: [{ content: '1 g BT /F1 20 Tf 20 40 Td (AB) Tj ET', resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' }],
+    }),
+  ],
+  [
+    'an image',
+    textPdfBytes({
+      pages: [{ content: 'q 60 0 0 60 20 20 cm /Im Do Q', resources: '/XObject<</Im 30 0 R>>' }],
+      objects: [{ number: 30, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'ÿ') }],
+    }),
+  ],
+  [
+    'a spot',
+    textPdfBytes({
+      pages: [{ content: `/S cs 0 sc ${AREA} f`, resources: `/ColorSpace<</S[/Separation/Spot/DeviceCMYK ${TINT('0 0 0 0', '1 0 0 0')}]>>` }],
+    }),
+  ],
+];
+
+describe('the numbers of a type 4 program against Ghostscript, MuPDF and Poppler', () => {
+  it('gives a colour through a number of 1 to 40 characters only where every renderer reads the number as its value', { timeout: 600_000 }, async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-numbers-'));
+    try {
+      const rows: Array<readonly [string, number, boolean, ReadonlyArray<boolean>]> = [];
+      for (const [form, program] of NUMBER_FORMS) {
+        for (const characters of range(1, 40)) {
+          const written = program(characters);
+          if (written === undefined) {
+            continue;
+          }
+          const bytes = programPage(written);
+          const file = path.join(directory, `${form.replace(' ', '-')}-${String(characters)}.pdf`);
+          await writeFile(file, bytes);
+          const grays: Array<boolean> = [];
+          for (const renderer of RENDERERS) {
+            // The gray 0.5 is 127 or 128 of 255.
+            grays.push(Math.abs(centreGray(await render(renderer, file)) - 127.5) <= 2);
+          }
+          rows.push([form, characters, alternateKnown(bytes), grays]);
+        }
+      }
+      const charactersWhere = (form: string, test: (row: (typeof rows)[number]) => boolean): Array<number> =>
+        rows.flatMap(row => (row[0] === form && test(row) ? [row[1]] : []));
+      // Ghostscript 10.05.1 reads the first 16 characters of a number: it fails on an integer of 17, on a real whose period is its eighteenth character, and reads a digit past the sixteenth character as absent. MuPDF 1.25.1 and Poppler 25.03 read every one of these numbers as its value.
+      expect(NUMBER_FORMS.map(([form]) => [form, charactersWhere(form, row => row[3][0] === true), charactersWhere(form, row => row[2])])).toStrictEqual([
+        ['integer', range(1, 16), range(1, 16)],
+        ['real', range(2, 17), range(2, 17)],
+        ['tiny real', range(3, 16), range(3, 16)],
+      ]);
+      expect(rows.filter(row => row[3][1] !== true || row[3][2] !== true)).toStrictEqual([]);
+      // The claim itself: no number gives a colour that a renderer reads otherwise.
+      expect(rows.filter(row => row[2] && row[3].includes(false))).toStrictEqual([]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the walk of pages that Ghostscript writes', () => {
+  // pdfwrite holds the Length of every stream in an object stream, which 7.5.7 forbids only for the Length of an object stream.
+  it('is complete for a page pdfwrite wrote, as for the page it was written from', { timeout: 300_000 }, async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-pdfwrite-'));
+    try {
+      const table: Array<readonly [string, boolean, boolean, boolean]> = [];
+      for (const [name, bytes] of SOURCES) {
+        const source = path.join(directory, 'source.pdf');
+        const written = path.join(directory, 'written.pdf');
+        await writeFile(source, bytes);
+        await runChecked('gs', ['-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=pdfwrite', `-sOutputFile=${written}`, source]);
+        const output = new Uint8Array(await readFile(written));
+        table.push([name, walkComplete(bytes), walkComplete(output), new TextDecoder('latin1').decode(output).includes('/ObjStm')]);
+      }
+      expect(table).toStrictEqual([
+        ['white', true, true, true],
+        ['white text', true, true, true],
+        ['an image', true, true, true],
+        ['a spot', true, true, true],
+      ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('the paint check against Ghostscript, MuPDF and Poppler', () => {
   it('accepts no page a renderer inks, apart from the recorded differences of each renderer', { timeout: 300_000 }, async () => {
