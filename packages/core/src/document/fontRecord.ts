@@ -34,6 +34,25 @@ export interface FontHost {
   readonly existingTags: Set<string>;
 }
 
+/**
+ * Runs `run`, and when it throws, forgets the units every font recorded while it ran, so that content which failed leaves nothing on the fonts it showed.
+ * Units stay when a group was made while it ran, since the group outlives the failure and may show them; `groupCount` counts the document's groups.
+ */
+export const undoUnitsOnFailure = <T>(host: FontHost, groupCount: () => number, run: () => T): T => {
+  const units = host.fonts.map(font => font.unitCount());
+  const groups = groupCount();
+  try {
+    return run();
+  } catch (error: unknown) {
+    if (groupCount() === groups) {
+      for (const [index, font] of host.fonts.entries()) {
+        font.restore(units[index] ?? 0);
+      }
+    }
+    throw error;
+  }
+};
+
 export const createFontHost = (): FontHost => ({ records: new WeakMap(), fonts: [], handles: new WeakMap(), existingTags: new Set() });
 
 // Keyed by the document objects createDocument and loadDocument return, as registerInternals keys loaded documents.

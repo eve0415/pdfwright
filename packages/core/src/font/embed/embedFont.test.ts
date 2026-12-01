@@ -23,7 +23,6 @@ import { pt } from '../../length/length.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf } from '../../testing/pdfBuilder.ts';
-import { showText } from '../../testing/showText.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 import { findTable } from '../trueType/sfnt.ts';
@@ -110,7 +109,11 @@ const drawn = (text: string, font: TrueTypeFont = FONT): LoadedDocument => {
   const document = createDocument();
   const handle = embedFont(document, font);
   document.addPage({ mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) }).draw(content => {
-    showText(content, handle, 12, [72, 200], text);
+    content.text(writer => {
+      writer.font(handle, 12);
+      writer.matrix(1, 0, 0, 1, 72, 200);
+      writer.show(text);
+    });
   });
   return loadDocument(document.save().toBytes());
 };
@@ -171,7 +174,11 @@ const savedVersion = (header: string) => {
   const document = loadDocument(sourcePdf(header));
   const handle = embedFont(document, FONT);
   document.page(0).appendContent(content => {
-    showText(content, handle, 10, [10, 10], 'A');
+    content.text(writer => {
+      writer.font(handle, 10);
+      writer.matrix(1, 0, 0, 1, 10, 10);
+      writer.show('A');
+    });
   });
   const result = document.save();
   const version = loadDocument(result.toBytes()).catalog().get(pdfName('Version').bytes);
@@ -196,7 +203,11 @@ const twoPages = (): Uint8Array =>
 
 const appendText = (document: LoadedDocument, font: PdfFont, text: string): void => {
   document.page(0).appendContent(content => {
-    showText(content, font, 10, [10, 10], text);
+    content.text(writer => {
+      writer.font(font, 10);
+      writer.matrix(1, 0, 0, 1, 10, 10);
+      writer.show(text);
+    });
   });
 };
 
@@ -343,7 +354,11 @@ describe('embedFont', () => {
       const page = createDocument().addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) });
       expect(() => {
         page.draw(content => {
-          showText(content, other, 12, [0, 0], 'A');
+          content.text(writer => {
+            writer.font(other, 12);
+            writer.matrix(1, 0, 0, 1, 0, 0);
+            writer.show('A');
+          });
         });
       }).toThrow(ValidationError);
     });
@@ -356,16 +371,28 @@ describe('embedFont', () => {
       const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) });
       expect(() => {
         page.draw(content => {
-          showText(content, handle, 12, [0, 0], 'BZ');
+          content.text(writer => {
+            writer.font(handle, 12);
+            writer.matrix(1, 0, 0, 1, 0, 0);
+            writer.show('BZ');
+          });
         });
       }).toThrow(ValidationError);
       expect(() => {
         page.draw(content => {
-          showText(content, handle, 12, [0, 0], '\u{D800}');
+          content.text(writer => {
+            writer.font(handle, 12);
+            writer.matrix(1, 0, 0, 1, 0, 0);
+            writer.show('\u{D800}');
+          });
         });
       }).toThrow(ValidationError);
       page.draw(content => {
-        showText(content, handle, 12, [0, 0], 'A');
+        content.text(writer => {
+          writer.font(handle, 12);
+          writer.matrix(1, 0, 0, 1, 0, 0);
+          writer.show('A');
+        });
       });
       const [, , , , , map] = objectsOf(loadDocument(document.save().toBytes()));
       expect(u16s(streamData(map ?? { kind: 'null' }))).toStrictEqual([0, 1]);
@@ -387,26 +414,34 @@ describe('embedFont', () => {
       const handle = embedFont(document, font);
       const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) });
       page.draw(content => {
-        showText(
-          content,
-          handle,
-          1,
-          [0, 0],
-          bases
-            .slice(0, 255)
-            .map(base => unitsOf(base))
-            .join(''),
-        );
+        content.text(writer => {
+          writer.font(handle, 1);
+          writer.matrix(1, 0, 0, 1, 0, 0);
+          writer.show(
+            bases
+              .slice(0, 255)
+              .map(base => unitsOf(base))
+              .join(''),
+          );
+        });
       });
       const last = String.fromCodePoint(bases[255] ?? 0);
       expect(() => {
         page.draw(content => {
-          showText(content, handle, 1, [0, 0], `\u{4E00}${last}`);
+          content.text(writer => {
+            writer.font(handle, 1);
+            writer.matrix(1, 0, 0, 1, 0, 0);
+            writer.show(`\u{4E00}${last}`);
+          });
         });
       }).toThrow(ResourceLimitError);
       expect(() => {
         page.draw(content => {
-          showText(content, handle, 1, [0, 0], last);
+          content.text(writer => {
+            writer.font(handle, 1);
+            writer.matrix(1, 0, 0, 1, 0, 0);
+            writer.show(last);
+          });
         });
       }).toThrow(expect.objectContaining({ reason: 'font-character-codes' }));
       const [, , , , , map] = objectsOf(loadDocument(document.save().toBytes()));
@@ -435,12 +470,24 @@ describe('embedFont', () => {
       embedFont(document, fontOf({ name: 'Unused' }));
       const third = embedFont(document, fontOf({ name: 'Third' }));
       const group = document.group({ bbox: rect(pt(0), pt(0), pt(100), pt(100)) }, content => {
-        showText(content, third, 10, [0, 0], 'B');
+        content.text(writer => {
+          writer.font(third, 10);
+          writer.matrix(1, 0, 0, 1, 0, 0);
+          writer.show('B');
+        });
       });
       document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
-        showText(content, third, 10, [0, 0], 'A');
+        content.text(writer => {
+          writer.font(third, 10);
+          writer.matrix(1, 0, 0, 1, 0, 0);
+          writer.show('A');
+        });
         content.group(group, [1, 0, 0, 1, 0, 0]);
-        showText(content, first, 10, [0, 0], 'A');
+        content.text(writer => {
+          writer.font(first, 10);
+          writer.matrix(1, 0, 0, 1, 0, 0);
+          writer.show('A');
+        });
       });
       const loaded = loadDocument(document.save().toBytes());
       // Catalog, pages, page, content, group (5); the first font embedded is written first.
@@ -455,7 +502,11 @@ describe('embedFont', () => {
       const fonts = [embedFont(document, FONT), embedFont(document, fontOf())];
       document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
         for (const font of fonts) {
-          showText(content, font, 10, [0, 0], 'A');
+          content.text(writer => {
+            writer.font(font, 10);
+            writer.matrix(1, 0, 0, 1, 0, 0);
+            writer.show('A');
+          });
         }
       });
       const loaded = loadDocument(document.save().toBytes());
@@ -468,7 +519,11 @@ describe('embedFont', () => {
       const document = createDocument();
       const handle = embedFont(document, FONT);
       document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
-        showText(content, handle, 10, [0, 0], 'AB\u{845B}');
+        content.text(writer => {
+          writer.font(handle, 10);
+          writer.matrix(1, 0, 0, 1, 0, 0);
+          writer.show('AB\u{845B}');
+        });
       });
       expect(document.save().toBytes()).toStrictEqual(document.save().toBytes());
     });
@@ -479,7 +534,11 @@ describe('embedFont', () => {
       const document = loadDocument(sourcePdf());
       const handle = embedFont(document, FONT);
       document.page(0).appendContent(content => {
-        showText(content, handle, 10, [10, 10], 'AB');
+        content.text(writer => {
+          writer.font(handle, 10);
+          writer.matrix(1, 0, 0, 1, 10, 10);
+          writer.show('AB');
+        });
       });
       const reference = fontReference(document, 'F2');
       expect(written(document.get(reference))).toMatch(/^<<\/Type\/Font\/Subtype\/Type0\/BaseFont\/[A-Z]{6}\+EmbedTest-Regular\/Encoding\/Identity-H/u);
@@ -490,13 +549,25 @@ describe('embedFont', () => {
       const document = loadDocument(sourcePdf());
       const handle = embedFont(document, FONT);
       document.page(0).appendContent(content => {
-        showText(content, handle, 10, [10, 10], 'B');
+        content.text(writer => {
+          writer.font(handle, 10);
+          writer.matrix(1, 0, 0, 1, 10, 10);
+          writer.show('B');
+        });
       });
       const group = document.group({ bbox: rect(pt(0), pt(0), pt(100), pt(100)) }, content => {
-        showText(content, handle, 10, [10, 50], '\u{845B}');
+        content.text(writer => {
+          writer.font(handle, 10);
+          writer.matrix(1, 0, 0, 1, 10, 50);
+          writer.show('\u{845B}');
+        });
       });
       document.page(0).appendContent(content => {
-        showText(content, handle, 10, [10, 30], 'AB');
+        content.text(writer => {
+          writer.font(handle, 10);
+          writer.matrix(1, 0, 0, 1, 10, 30);
+          writer.show('AB');
+        });
         content.group(group, [1, 0, 0, 1, 0, 0]);
       });
       const expected = ['B', 'A', 'B', '\u{845B}'];
@@ -518,11 +589,19 @@ describe('embedFont', () => {
       const handle = embedFont(document, FONT);
       expect(() => {
         document.page(0).appendContent(content => {
-          showText(content, handle, 10, [10, 10], 'A');
+          content.text(writer => {
+            writer.font(handle, 10);
+            writer.matrix(1, 0, 0, 1, 10, 10);
+            writer.show('A');
+          });
         });
       }).toThrow(ParseError);
       document.page(1).appendContent(content => {
-        showText(content, handle, 10, [10, 10], 'B');
+        content.text(writer => {
+          writer.font(handle, 10);
+          writer.matrix(1, 0, 0, 1, 10, 10);
+          writer.show('B');
+        });
       });
       // The failed append recorded A, and that is undone with it: B takes CID 1.
       expect(extractText(document, 1).glyphs.map(glyph => [glyph.text, glyph.cid, glyph.gid])).toStrictEqual([['B', 1, 2]]);
@@ -536,13 +615,21 @@ describe('embedFont', () => {
       expect(() => {
         document.page(0).appendContent(content => {
           group = document.group({ bbox: rect(pt(0), pt(0), pt(100), pt(100)) }, inner => {
-            showText(inner, handle, 10, [10, 10], 'A');
+            inner.text(writer => {
+              writer.font(handle, 10);
+              writer.matrix(1, 0, 0, 1, 10, 10);
+              writer.show('A');
+            });
           });
           content.group(group, [1, 0, 0, 1, 0, 0]);
         });
       }).toThrow(ParseError);
       document.page(1).appendContent(content => {
-        showText(content, handle, 10, [10, 10], 'B');
+        content.text(writer => {
+          writer.font(handle, 10);
+          writer.matrix(1, 0, 0, 1, 10, 10);
+          writer.show('B');
+        });
         if (group !== undefined) {
           content.group(group, [1, 0, 0, 1, 0, 20]);
         }
@@ -567,11 +654,19 @@ describe('embedFont', () => {
       const handle = embedFont(document, font);
       expect(() => {
         document.page(0).appendContent(content => {
-          showText(content, handle, 10, [10, 10], 'AB');
+          content.text(writer => {
+            writer.font(handle, 10);
+            writer.matrix(1, 0, 0, 1, 10, 10);
+            writer.show('AB');
+          });
         });
       }).toThrow(ParseError);
       document.page(0).appendContent(content => {
-        showText(content, handle, 10, [10, 10], 'A');
+        content.text(writer => {
+          writer.font(handle, 10);
+          writer.matrix(1, 0, 0, 1, 10, 10);
+          writer.show('A');
+        });
       });
       const saved = loadDocument(document.save().toBytes());
       expect(extractText(saved, 0).glyphs.map(glyph => [glyph.text, glyph.cid, glyph.gid])).toStrictEqual([['A', 1, 1]]);
@@ -581,14 +676,22 @@ describe('embedFont', () => {
       const created = createDocument();
       const first = embedFont(created, FONT);
       created.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
-        showText(content, first, 10, [10, 10], 'AB');
+        content.text(writer => {
+          writer.font(first, 10);
+          writer.matrix(1, 0, 0, 1, 10, 10);
+          writer.show('AB');
+        });
       });
       const document = loadDocument(created.save().toBytes());
       // Another release of the font: the same PostScript name and glyph IDs, with another advance for A.
       const release = fontOf({ glyphs: OPTIONS.glyphs.map((glyph, index) => (index === 1 ? { ...glyph, advance: 1300 } : glyph)) });
       const second = embedFont(document, release);
       document.page(0).appendContent(content => {
-        showText(content, second, 10, [10, 50], 'AB');
+        content.text(writer => {
+          writer.font(second, 10);
+          writer.matrix(1, 0, 0, 1, 10, 50);
+          writer.show('AB');
+        });
       });
       const fonts = listFonts(loadDocument(document.save().toBytes())).fonts;
       expect(fonts.map(font => font.problems)).toStrictEqual([[], []]);
@@ -600,7 +703,11 @@ describe('embedFont', () => {
       const handle = embedFont(document, FONT);
       for (const text of ['A', 'B']) {
         document.page(0).appendContent(content => {
-          showText(content, handle, 10, [10, 10], text);
+          content.text(writer => {
+            writer.font(handle, 10);
+            writer.matrix(1, 0, 0, 1, 10, 10);
+            writer.show(text);
+          });
         });
       }
       const resources = entry(document.get(pdfReference(3, 0)), 'Resources');

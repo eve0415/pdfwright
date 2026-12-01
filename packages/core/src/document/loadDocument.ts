@@ -36,7 +36,7 @@ import { materializeFonts } from './appendContent.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
-import { registerFontHost } from './fontRecord.ts';
+import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
@@ -287,11 +287,9 @@ class LoadedPdf implements LoadedDocument {
     const groups = new Map(this.placed.groupNumbers);
     const fonts = new Map(this.placed.fontNumbers);
     const fontBuilds = new Map(this.fontBuilds);
-    const units = this.handles.fontHost.fonts.map(font => font.unitCount());
-    const groupCount = this.handles.groups.length;
     const { transparency } = this.features;
     try {
-      run();
+      undoUnitsOnFailure(this.handles.fontHost, () => this.handles.groups.length, run);
     } catch (error: unknown) {
       this.objects.adopt(previous);
       for (const group of this.placed.groupNumbers.keys()) {
@@ -301,13 +299,8 @@ class LoadedPdf implements LoadedDocument {
       }
       this.placed.imageNumbers = images;
       this.placed.groupNumbers = groups;
-      // The fonts' objects go with the objects undone, and so do the units the failed content recorded, unless a group made during the append, which outlives it, may show them.
+      // The fonts' objects go with the objects undone, as the units the failed content recorded went.
       this.placed.fontNumbers = fonts;
-      if (this.handles.groups.length === groupCount) {
-        for (const [index, font] of this.handles.fontHost.fonts.entries()) {
-          font.restore(units[index] ?? 0);
-        }
-      }
       this.fontBuilds.clear();
       for (const [font, build] of fontBuilds) {
         this.fontBuilds.set(font, build);

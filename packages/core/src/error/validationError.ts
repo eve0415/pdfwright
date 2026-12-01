@@ -22,6 +22,8 @@ export type ValidationReason =
   | 'invisible-overprint'
   | 'raw-content-unchecked'
   | 'font-embedding-restricted'
+  | 'glyph-missing'
+  | 'text-object'
   | 'illustrator-spot-identity'
   | 'illustrator-model';
 
@@ -34,5 +36,20 @@ export class ValidationError extends PdfwrightError {
     super(message, 'validation');
     this.name = 'ValidationError';
     this.reason = reason;
+  }
+}
+
+/** Text shows a code point its font maps to no glyph, an unpaired surrogate included; reason `glyph-missing`. */
+export class MissingGlyphError extends ValidationError {
+  /** The code point, or the surrogate code unit, the font does not map. */
+  readonly codePoint: number;
+  /** Its UTF-16 offset in the string shown. */
+  readonly index: number;
+
+  constructor(message: string, codePoint: number, index: number) {
+    super(message, 'glyph-missing');
+    this.name = 'MissingGlyphError';
+    this.codePoint = codePoint;
+    this.index = index;
   }
 }

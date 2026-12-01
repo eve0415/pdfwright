@@ -35,6 +35,7 @@ const DRAWING_OPERATIONS = [
   'save',
   'stroke',
   'strokeColor',
+  'text',
   'transform',
 ];
 

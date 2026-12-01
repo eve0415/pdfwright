@@ -203,11 +203,11 @@ const font = embedFont(document, parseTrueTypeFont(bytes));
 
 `embedFont(document: PdfDocument | LoadedDocument, font: TrueTypeFont, options?: EmbedFontOptions): PdfFont` embeds a font read by `parseTrueTypeFont` as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7). The handle is opaque and belongs to that document; embedding the same font in the same document again returns the same handle. The font's objects are written once content shows text with it, and a font no content shows is not written.
 
-Each distinct character, or character followed by a variation selector, gets the next CID from 1 in the order content first shows it, and content shows it as a two-byte code that Identity-H maps to the equal CID. Its glyph is the one `textWidth` measures: the format 14 `cmap` variant when the font maps the sequence, else the character's own glyph. Because every CID has its own character, the ToUnicode CMap gives the exact text even where two characters share a glyph, such as U+0020 and U+00A0. A character the font does not map, including an unpaired surrogate, is refused before anything of the string is recorded.
+Each distinct character, or character followed by a variation selector, gets the next CID from 1 in the order content first shows it, and content shows it as a two-byte code that Identity-H maps to the equal CID. Its glyph is the one `textWidth` measures: the format 14 `cmap` variant when the font maps the sequence, else the character's own glyph. Because every CID has its own character, the ToUnicode CMap gives the exact text even where two characters share a glyph, such as U+0020 and U+00A0. A character the font does not map, including an unpaired surrogate, is refused with `MissingGlyphError` before anything of the string is recorded.
 
 Six objects are written per font: the Type 0 font, the CIDFont with `CIDSystemInfo` Adobe-Identity-0, `DW` and `W`, the font descriptor, the font program as `FontFile2`, the ToUnicode CMap named Adobe-Identity-UCS, and a `CIDToGIDMap` stream. Metrics are in glyph space, 1000 units to the em: `W` lists every CID whose width differs from `DW`, the most frequent width rounded, at the save's fraction digits. The descriptor's `Flags` are Symbolic, plus FixedPitch and Italic from `post`; `CapHeight` is `OS/2` sCapHeight, else the top of the glyph of H, else the ascent; `StemV`, which TrueType does not store, is estimated from usWeightClass, or 80 without `OS/2`.
 
-The program is a subset that keeps the glyphs shown and every glyph their composite descriptions place, under their original glyph IDs, with a six-letter subset tag before the name (9.6.4). It keeps `head`, `hhea`, `loca`, `maxp`, `glyf`, `hmtx` and, when the font has them, `cvt `, `fpgm`, `prep` and `OS/2`, the tables 9.9 requires plus the embedding permissions; it drops `cmap`, which 9.9 forbids for a CIDFont, and every other table, so a variable font is drawn at its default instance. With no `cmap` in the program, `matchText` reports such text as `unverified` with `glyph-unchecked`.
+The program is a subset that keeps the glyphs shown and every glyph their composite descriptions place, under their original glyph IDs, with a six-letter subset tag before the name (9.6.4). It keeps `head`, `hhea`, `loca`, `maxp`, `glyf`, `hmtx` and, when the font has them, `cvt `, `fpgm`, `prep` and `OS/2`, the tables 9.9 requires plus the embedding permissions; it drops `cmap`, which 9.9 forbids for a CIDFont, and every other table, so a variable font is drawn at its default instance. Text in these fonts is extracted through the ToUnicode CMap. With no `cmap` in the program, `matchText` has no font data to cross-check a glyph's text against, so it reports such text as `unverified`, with a `glyph-unchecked` difference for each font, even when the text agrees.
 
 | `OS/2` fsType                                   | Default (`embeddingRights: 'from-font'`)         | `embeddingRights: 'granted'` |
 | ----------------------------------------------- | ------------------------------------------------ | ---------------------------- |
@@ -227,6 +227,50 @@ A created document numbers each font's six objects after its groups, in the orde
 | A document or font this library did not make, or another `embeddingRights`                                 | `InvalidArgumentError` |                               |
 
 Each build is linear in the font's `loca`, `hmtx` and kept glyph data plus the characters shown, and `maxFontBytes` already bounds the font. A glyph's composite description is checked when text first shows it, so a malformed glyph refuses that text and a build never fails on it. An append that fails undoes the objects it reserved for a font and the characters it recorded, so the handle stays usable, unless a group made during the append, which outlives it, shows them. The descriptor's `Ascent` and `Descent` are the font's line metrics, as most writers give them, rather than the glyph extremes Table 122 describes, which `FontBBox` gives; without `post`, `ItalicAngle` is 0.
+
+## Drawing text
+
+```ts
+import { createDocument, embedFont, parseTrueTypeFont, splitByFont } from '@pdfwright/core';
+
+const document = createDocument();
+const fonts = slices.map(bytes => parseTrueTypeFont(bytes));
+const handles = fonts.map(font => embedFont(document, font));
+const runs = splitByFont('校正 Proof', fonts);
+document.addPage({ mediaBox }).draw(content => {
+  content.text(text => {
+    text.matrix(1, 0, 0, 1, 72, 700);
+    for (const run of runs) {
+      if (run.font !== undefined) {
+        text.font(handles[run.font], 9);
+        text.show(run.text);
+      }
+    }
+  });
+});
+```
+
+`content.text(draw)` writes a text object, `BT` and `ET` around what `draw` writes (ISO 32000-1:2008, 9.4). Its `TextBuilder` writes one operator per line:
+
+| Method                       | Operator | Notes                                                                                                 |
+| ---------------------------- | -------- | ----------------------------------------------------------------------------------------------------- |
+| `font(font, size)`           | `Tf`     | A `PdfFont` this document embedded; needed in every text object before its first `show`.              |
+| `matrix(a, b, c, d, e, f)`   | `Tm`     | Sets the text matrix and the text line matrix.                                                        |
+| `move(tx, ty)`               | `Td`     | Moves to the next line, offset from the start of the current one.                                     |
+| `show(text, options?)`       | `Tj`     | Two-byte codes as hexadecimal strings of at most 16,383 codes each, the 32,767-byte limit of Annex C. |
+| `characterSpacing(spacing)`  | `Tc`     |                                                                                                       |
+| `horizontalScaling(percent)` | `Tz`     |                                                                                                       |
+| `rise(rise)`                 | `Ts`     |                                                                                                       |
+
+Text is filled with the current nonstroking colour in rendering mode 0, so `show` runs the same `invisible-overprint` check `fill` does. It is not kerned: each glyph advances by its width as `textWidth` measures it, plus the character spacing, times the horizontal scaling, so a line's width is the sum of `textWidth` over its runs with those applied. Word spacing (`Tw`) applies only to the single-byte code 32 (9.3.3), which these fonts never show, and is not offered.
+
+Inside a text object only text methods, `fillColor`, `strokeColor` and `graphicsState` may be called, as Figure 9 of 8.2 allows; any other operation, a nested `text`, and a `TextBuilder` used after its callback returns throw `ValidationError` reason `text-object`, as does `show` before `font`. A group's content, and content appended to a loaded page with `isolate: false`, inherit a text state they cannot see, so the first `show` there writes `0 Tc`, `100 Tz`, `0 Ts` and `0 Tr` for each of them the content has not set.
+
+`show` segments text as `textWidth` does: a character and the variation selector after it are one character with the variant glyph when the font maps the sequence, and a variation selector with nothing before it is dropped. Default-ignorable characters such as U+200B or U+00AD are drawn with the font's glyph when it maps them and refused when it does not. A code point the font does not map, or an unpaired surrogate, throws `MissingGlyphError`, a `ValidationError` with reason `glyph-missing`, `codePoint` and `index`, the UTF-16 offset in the string, before anything is written or recorded; content whose draw callback throws records nothing on the fonts it showed.
+
+`splitByFont(text, fonts)` splits text into runs by the font that shows each character: a character stays in the font of the one before it when that font maps it, variation sequence included, and otherwise takes the first font that maps it. Where no font maps a variation sequence, the character's own glyph is used, as `show` would draw it, and a character no font maps is in a run whose `font` is `undefined`, so a caller can report it before drawing. The runs' texts join back to the text.
+
+Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text operators are checked as before: with isolation they start from the initial graphics state and are accepted, and without it `Tj`, `TJ`, `'` and `"` are refused with `raw-content-unchecked`, like every other paint operator, because the state they inherit is unknown.
 
 ## Resource limit errors
 

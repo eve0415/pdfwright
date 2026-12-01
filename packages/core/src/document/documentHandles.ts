@@ -9,7 +9,7 @@ import type { Separation, SeparationOptions } from './separation.ts';
 import { ValidationError } from '../error/validationError.ts';
 
 import { createContentBuilder } from './contentBuilder.ts';
-import { createFontHost } from './fontRecord.ts';
+import { createFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { groupAttributes } from './group.ts';
 import { createImageRecord } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
@@ -65,7 +65,13 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       hooks.maxDepth = 25;
       hooks.inheritsState = true;
       const session = createContentBuilder(fractionDigits, hooks);
-      render(session.content);
+      undoUnitsOnFailure(
+        fontHost,
+        () => groups.length,
+        () => {
+          render(session.content);
+        },
+      );
       const { data, summary } = session.finish();
       const record: GroupRecord = { attributes, content: data, summary, ...resources };
       records.groups.set(handle, record);

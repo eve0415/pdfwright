@@ -1,15 +1,18 @@
 import {
+  MissingGlyphError,
   PdfwrightError,
   ParseError,
   ValidationError,
   cmyk,
   createDocument,
   embedFont,
+  extractText,
   listColorants,
   loadDocument,
   parseTrueTypeFont,
   pdfDate,
   pt,
+  splitByFont,
   rect,
 } from '@pdfwright/core';
 import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
@@ -44,6 +47,7 @@ describe('public API', () => {
         'EncryptedDocumentError',
         'InvalidArgumentError',
         'InvalidProfileError',
+        'MissingGlyphError',
         'ParseError',
         'PdfDictionaryEntries',
         'PdfwrightError',
@@ -111,6 +115,7 @@ describe('public API', () => {
         'rgb',
         'serializeObject',
         'setMetadata',
+        'splitByFont',
         'srgbColorSource',
         'srgbProfileBytes',
         'subtract',
@@ -164,6 +169,31 @@ describe('@pdfwright/core', () => {
     expect(embedFont(document, installable)).not.toBe(embedFont(createDocument(), installable));
     expect(() => embedFont(document, syntheticFont(2))).toThrow(ValidationError);
     expect(embedFont(document, syntheticFont(2), { embeddingRights: 'granted' })).toStrictEqual({ kind: 'PdfFont' });
+  });
+
+  it('draws text split by font, reads it back, and refuses a character no font maps', () => {
+    const document = createDocument();
+    const font = syntheticFont(0);
+    const handle = embedFont(document, font);
+    const runs = splitByFont('AAZ', [font, syntheticFont(0)]);
+    expect(runs).toStrictEqual([
+      { font: 0, text: 'AA' },
+      { font: undefined, text: 'Z' },
+    ]);
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+      content.text(text => {
+        text.font(handle, 10);
+        text.matrix(1, 0, 0, 1, 10, 50);
+        text.show(runs[0]?.text ?? '');
+        expect(() => {
+          text.show('Z');
+        }).toThrow(MissingGlyphError);
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.origin])).toStrictEqual([
+      ['A', [10, 50]],
+      ['A', [16, 50]],
+    ]);
   });
 
   it('refuses bytes that are not a PDF with the exported error classes', () => {

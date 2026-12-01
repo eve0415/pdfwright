@@ -26,7 +26,7 @@ import { writeDocument } from '../write/writeDocument.ts';
 
 import { createContentBuilder } from './contentBuilder.ts';
 import { createDocumentHandles } from './documentHandles.ts';
-import { registerFontHost } from './fontRecord.ts';
+import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
@@ -318,7 +318,13 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           const hooks = createContentHooks(record, records, { blendingSpace: normalized.group?.colorSpace ?? 'DeviceCMYK' });
           hooks.maxDepth = 27;
           const session = createContentBuilder(fractionDigits, hooks);
-          render(session.content);
+          undoUnitsOnFailure(
+            handles.fontHost,
+            () => groups.length,
+            () => {
+              render(session.content);
+            },
+          );
           record.contents.push(isolateContent(session.finish().data));
         },
         pieceInfo: (input): void => {

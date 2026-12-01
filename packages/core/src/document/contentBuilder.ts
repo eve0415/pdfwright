@@ -4,10 +4,13 @@ import type { PdfFont } from './fontRecord.ts';
 import type { PdfGroup } from './group.ts';
 import type { PdfImage } from './image.ts';
 import type { Separation } from './separation.ts';
+import type { TextBuilder, TextStateKnowledge } from './textObject.ts';
 
 import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
 import { formatNumber } from '../number/formatNumber.ts';
+
+import { writeTextObject } from './textObject.ts';
 
 /** A PDF content operand expressed as a JavaScript number or exact `Length`; ISO 32000-1:2008, 8.3 defines the current user-space units. */
 export type ContentNumber = number | Length;
@@ -30,8 +33,8 @@ export interface GraphicsStateOptions {
   softMask?: 'None';
 }
 
-// A form starts from the graphics state of the content that invokes it (ISO 32000-1:2008, 8.10.1), so until it sets a parameter itself the value is 'inherited'.
-export interface CurrentGraphicsState {
+// A form starts from the graphics state of the content that invokes it (ISO 32000-1:2008, 8.10.1), so until it sets a parameter itself the value is 'inherited'; the text state parameters are part of the graphics state (9.3.1).
+export interface CurrentGraphicsState extends TextStateKnowledge {
   fillColor: DeviceColor | Separation | 'inherited';
   strokeColor: DeviceColor | Separation | 'inherited';
   overprintFill: boolean | 'inherited';
@@ -79,6 +82,8 @@ export interface ContentHooks {
   blendingSpace?: BlendingSpace;
   // True for a form, which starts from the graphics state of whatever content invokes it (ISO 32000-1:2008, 8.10.1).
   inheritsState?: boolean;
+  // True for content appended after a page's content without isolating it, which continues with whatever text state that content left.
+  inheritsTextState?: boolean;
   maxDepth?: number;
 }
 
@@ -113,6 +118,12 @@ export interface ContentBuilder {
   /** Paints an image XObject into the unit square under `matrix`; a stencil paints with the current nonstroking colour (ISO 32000-1:2008, 8.9.5.1, Table 89), so it takes `PaintOptions` as a fill does, and an image with its own colour space ignores them. */
   image: (image: PdfImage, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
   group: (group: PdfGroup, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
+  /**
+   * Writes a text object, BT and ET around what `draw` writes (ISO 32000-1:2008, 9.4).
+   * Inside it only text operations, `fillColor`, `strokeColor` and `graphicsState` may be used, as Figure 9 of 8.2 allows; any other operation, a nested `text` included, throws ValidationError reason `text-object`.
+   * Where the content inherits its text state, in a group or in content appended without isolation, the first `show` writes the initial character spacing, horizontal scaling, rise and rendering mode for those the content has not set.
+   */
+  text: (draw: (text: TextBuilder) => void) => void;
 }
 
 export interface FinishedContent {
@@ -126,26 +137,12 @@ export interface ContentSession {
   readonly finish: () => FinishedContent;
 }
 
-/** Shows a string with an embedded font at a position as one text object (ISO 32000-1:2008, 9.4): BT, Tf, Tm, then Tj with the string's two-byte codes, ET. */
-export type TextAccess = (font: PdfFont, size: ContentNumber, position: readonly [ContentNumber, ContentNumber], text: string) => void;
-
-// ISO 32000-1:2008, Annex C, Table C.1 limits a string to 32,767 bytes, which holds 16,383 two-byte codes.
-const MAX_STRING_CODES = 16_383;
-
-const hexBytes = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += byte.toString(16).toUpperCase().padStart(2, '0');
-  }
-  return text;
-};
-
-const textAccess = new WeakMap<ContentBuilder, TextAccess>();
-
-/** The text access of a builder createContentBuilder made, or undefined for any other value. */
-export const textAccessOf = (content: ContentBuilder): TextAccess | undefined => textAccess.get(content);
-
 const EMPTY_SUMMARY: ContentSummary = { whiteRequirements: [], depth: 0 };
+
+const INHERITED_TEXT: TextStateKnowledge = { characterSpacing: 'inherited', horizontalScaling: 'inherited', rise: 'inherited', renderMode: 'inherited' };
+
+// ISO 32000-1:2008, 9.3.1, Table 104: character spacing 0, horizontal scaling 100, rise 0 and rendering mode 0 at the start of a page.
+const INITIAL_TEXT: TextStateKnowledge = { characterSpacing: 'known', horizontalScaling: 'known', rise: 'known', renderMode: 'known' };
 
 const INHERITED_STATE: CurrentGraphicsState = {
   fillColor: 'inherited',
@@ -153,6 +150,7 @@ const INHERITED_STATE: CurrentGraphicsState = {
   overprintFill: 'inherited',
   overprintStroke: 'inherited',
   overprintMode: 'inherited',
+  ...INHERITED_TEXT,
 };
 
 // ISO 32000-1:2008, 8.4.1, Tables 52 and 53: the initial colour is black in DeviceGray, both overprint flags are false and the overprint mode is 0.
@@ -162,6 +160,7 @@ const INITIAL_STATE: CurrentGraphicsState = {
   overprintFill: false,
   overprintStroke: false,
   overprintMode: 0,
+  ...INITIAL_TEXT,
 };
 
 const validAlpha = (value: number | undefined): boolean => value === undefined || (Number.isFinite(value) && value >= 0 && value <= 1);
@@ -248,6 +247,17 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     deepest = Math.max(deepest, level);
   };
   let state: CurrentGraphicsState = { ...(hooks.inheritsState === true ? INHERITED_STATE : INITIAL_STATE) };
+  if (hooks.inheritsTextState === true) {
+    state = { ...state, ...INHERITED_TEXT };
+  }
+  let inText = false;
+  // ISO 32000-1:2008, 8.2, Figure 9: a text object holds text operators and the general graphics state and colour operators, and nothing else.
+  const outsideText = (): void => {
+    ensureOpen();
+    if (inText) {
+      throw new ValidationError('inside a text object only text operations, fillColor, strokeColor and graphicsState may be used', 'text-object');
+    }
+  };
   const blendingSpace = hooks.blendingSpace ?? 'DeviceCMYK';
   const whiteRequirements = new Map<string, WhiteRequirement>();
   const stack: Array<CurrentGraphicsState> = [];
@@ -367,14 +377,14 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   };
   const content: ContentBuilder = {
     save: (): void => {
-      ensureOpen();
+      outsideText();
       reach(depth + 1);
       depth++;
       stack.push({ ...state });
       emit('q');
     },
     restore: (): void => {
-      ensureOpen();
+      outsideText();
       if (depth === 0) {
         throw new ValidationError('graphics state restore has no matching save');
       }
@@ -387,53 +397,53 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     // ISO 32000-1:2008, 8.4.4, Table 57 writes cm with six separate numeric operands.
     transform: (...matrix): void => {
-      ensureOpen();
+      outsideText();
       emit('cm', matrix);
     },
     path: (draw): void => {
-      ensureOpen();
+      outsideText();
       draw(pathBuilder);
     },
     // ISO 32000-1:2008, 8.5.3.1, Table 60 defines f, f*, S, B, and B* as path-painting operators.
     fill: (rule, options): void => {
-      ensureOpen();
+      outsideText();
       checkWhiteOverprint(false, options);
       emit(rule === 'evenodd' ? 'f*' : 'f');
     },
     stroke: (options): void => {
-      ensureOpen();
+      outsideText();
       checkWhiteOverprint(true, options);
       emit('S');
     },
     fillAndStroke: (rule, options): void => {
-      ensureOpen();
+      outsideText();
       checkWhiteOverprint(false, options);
       checkWhiteOverprint(true, options);
       emit(rule === 'evenodd' ? 'B*' : 'B');
     },
     clip: (rule): void => {
-      ensureOpen();
+      outsideText();
       // ISO 32000-1:2008, 8.5.4 applies W or W* before the path-ending n operator.
       emit(rule === 'evenodd' ? 'W*' : 'W');
       emit('n');
     },
     lineWidth: (width): void => {
-      ensureOpen();
+      outsideText();
       // ISO 32000-1:2008, 8.4.3.2 allows width 0 for the thinnest device line but says device-dependent hairlines should not be used.
       nonnegative(width, 'line width');
       emit('w', [width]);
     },
     // ISO 32000-1:2008, 8.4.4, Table 57 defines j, J, M, and d as graphics state operators.
     lineJoin: (join): void => {
-      ensureOpen();
+      outsideText();
       emit('j', [{ miter: 0, round: 1, bevel: 2 }[join]]);
     },
     lineCap: (cap): void => {
-      ensureOpen();
+      outsideText();
       emit('J', [{ butt: 0, round: 1, square: 2 }[cap]]);
     },
     miterLimit: (limit): void => {
-      ensureOpen();
+      outsideText();
       // ISO 32000-1:2008, 8.4.3.5: "The miter limit shall impose a maximum on the ratio of the miter length to the line width"; that ratio is 1 / sin(φ / 2), never below 1.
       if (Number(number(limit)) < 1) {
         throw new ValidationError('miter limit must be at least 1');
@@ -441,7 +451,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       emit('M', [limit]);
     },
     dash: (array, phase): void => {
-      ensureOpen();
+      outsideText();
       // ISO 32000-1:2008, 8.4.3.6 permits an empty array for a solid line, but a nonempty dash array shall not be all zero.
       for (const value of array) {
         nonnegative(value, 'dash length');
@@ -482,7 +492,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`/${name} gs\n`);
     },
     image: (image, matrix, options): void => {
-      ensureOpen();
+      outsideText();
       if (hooks.imageMask?.(image) === true) {
         checkWhiteOverprint(false, options);
       }
@@ -499,7 +509,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       emit('Q');
     },
     group: (group, matrix, options): void => {
-      ensureOpen();
+      outsideText();
       const summary = hooks.groupSummary?.(group) ?? EMPTY_SUMMARY;
       // The placement's own q, then Do, which ISO 32000-1:2008, 8.10.1 says "Saves the current graphics state", then the form's own nesting.
       reach(depth + 2 + summary.depth);
@@ -514,25 +524,42 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`/${name} Do\n`);
       emit('Q');
     },
+    text: (draw): void => {
+      outsideText();
+      inText = true;
+      try {
+        writeTextObject(
+          {
+            push,
+            number,
+            state: () => state,
+            registerFont: font => {
+              let name = localFonts.get(font);
+              if (name === undefined) {
+                name = hooks.registerFont?.(font) ?? `F${String(localFonts.size + 1)}`;
+                localFonts.set(font, name);
+              }
+              return name;
+            },
+            encode: (font, text) => {
+              if (hooks.encodeText === undefined) {
+                throw new ValidationError('this content has no document to encode text with');
+              }
+              return hooks.encodeText(font, text);
+            },
+            checkFill: options => {
+              checkWhiteOverprint(false, options);
+            },
+          },
+          draw,
+        );
+      } finally {
+        inText = false;
+      }
+    },
   };
+
   Object.freeze(content);
-  textAccess.set(content, (font, size, position, text): void => {
-    ensureOpen();
-    if (hooks.encodeText === undefined) {
-      throw new ValidationError('this content has no document to encode text with');
-    }
-    const codes = hooks.encodeText(font, text);
-    let name = localFonts.get(font);
-    if (name === undefined) {
-      name = hooks.registerFont?.(font) ?? `F${String(localFonts.size + 1)}`;
-      localFonts.set(font, name);
-    }
-    const shows: Array<string> = [];
-    for (let start = 0; start < codes.length; start += 2 * MAX_STRING_CODES) {
-      shows.push(`<${hexBytes(codes.subarray(start, start + 2 * MAX_STRING_CODES))}> Tj\n`);
-    }
-    push(`BT\n/${name} ${number(size)} Tf\n1 0 0 1 ${number(position[0])} ${number(position[1])} Tm\n${shows.join('')}ET\n`);
-  });
   return {
     content,
     finish: (): FinishedContent => {
