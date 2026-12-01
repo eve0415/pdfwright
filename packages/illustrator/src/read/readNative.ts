@@ -1446,6 +1446,26 @@ export const layerSpans = (records: ArrayLike<NativeRecord>): Array<LayerSpan> =
   return spans;
 };
 
+const isLine = (record: NativeRecord | undefined, text: string): boolean => record?.kind === 'line' && record.text === text;
+
+// The page's artwork lies between %%EndSetup and %%PageTrailer, all of it in top-level layers, as in this package's output and as observed in files saved by Illustrator 28 to 31; a record there other than a comment would be artwork no layer holds, so it is refused rather than left out unreported.
+const refuseOutsideLayers = (records: ReadonlyArray<NativeRecord>, spans: ReadonlyArray<LayerSpan>): void => {
+  const setupEnd = records.findIndex(record => isLine(record, '%%EndSetup'));
+  let index = setupEnd === -1 ? (spans[0]?.start ?? records.length) : setupEnd + 1;
+  for (const span of [...spans, { start: records.length, end: records.length }]) {
+    for (; index < span.start; index++) {
+      const record = records[index];
+      if (record === undefined || isLine(record, '%%PageTrailer')) {
+        return;
+      }
+      if (record.kind !== 'line' || !record.text.startsWith('%')) {
+        throw unsupported('native content outside a layer', record.offset);
+      }
+    }
+    index = span.end + 1;
+  }
+};
+
 /**
  * Reads the supported native layer grammar into model coordinates, measured from the artboard's lower-left corner wherever the cropmarks put it; the full PDF page date supplies the seconds and zone the native header drops.
  *
@@ -1457,7 +1477,9 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   const frame = nativeFrame(header);
   const artboard = parseArtboard(records, frame);
   const log = skipLog(unsupportedContent);
-  const layers = layerSpans(records).map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log));
+  const spans = layerSpans(records);
+  refuseOutsideLayers(records, spans);
+  const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log));
   const title = header.get('%%Title');
   const document: IllustratorDocument = {
     artboard,

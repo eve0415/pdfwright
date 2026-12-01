@@ -321,6 +321,23 @@ describe('native grammar refusals', () => {
     expect(error).toMatchObject({ offset: offsetOf(text, at) });
   });
 
+  it.each([
+    {
+      where: 'after the last layer',
+      needle: '%AI5_EndLayer--\r%%PageTrailer',
+      replacement: '%AI5_EndLayer--\r0 0 0 1 k\r0 0 m\r10 0 L\r10 10 L\rf\r%%PageTrailer',
+      at: '0 0 0 1 k\r0 0 m',
+    },
+    { where: 'before the first layer', needle: '%%EndSetup\r', replacement: '%%EndSetup\rf\r', at: 'f\r%AI5_BeginLayer' },
+    { where: 'between two layers', needle: '%AI5_EndLayer--\r%AI5_BeginLayer', replacement: '%AI5_EndLayer--\rf\r%AI5_BeginLayer', at: 'f\r%AI5_BeginLayer' },
+  ])('refuses a line outside every layer $where', ({ needle, replacement, at }) => {
+    const bytes = edited(nativeBytes, needle, replacement);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
+  });
+
   it('refuses native data without %AI3_Cropmarks', () => {
     const text = edited(nativeBytes, '%AI3_Cropmarks: 0 0 100 70\r', '');
     expect(() => readNative(text, date)).toThrow(UnsupportedFeatureError);
