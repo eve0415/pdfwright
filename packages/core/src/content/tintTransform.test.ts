@@ -118,7 +118,8 @@ describe('tint transforms', () => {
       }
       return used.slice(1).map((value, index) => value - (used[index] ?? 0));
     });
-    expect(charges).toStrictEqual([LONG_PROGRAM.length, LONG_PROGRAM.length]);
+    // And one byte for the function evaluated on bounds.
+    expect(charges).toStrictEqual([LONG_PROGRAM.length + 1, LONG_PROGRAM.length + 1]);
     // Under a budget of 100 programs, which reading the document also spends, 100 evaluations are refused rather than run.
     expect(() => {
       withOperation([], { maxProcessedBytes: LONG_PROGRAM.length * 100, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
@@ -205,6 +206,33 @@ describe('tint transforms', () => {
       evaluateFunction(program, [0]),
       evaluateFunction(streamBody('/FunctionType 4/Domain[0.5 1]/Range[0 1]', '{ 0.5 gt { 0 } { 1 } ifelse }'), [0]),
     ]).toStrictEqual(['undefined', 'DeviceGray 1']);
+  });
+
+  it('evaluates one path through nested stitching functions on bounds, one function each, counting each against the processed bytes', () => {
+    // 15 stitching functions, each whose two subfunctions are the next, end in a type 2 function; Encode maps the bound 0.5 and 0.25 to themselves. Inside a subdomain the walk evaluates the 16 functions once; on the bound, which renderers place differently, it stops at the first.
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '[/Separation/Spot/DeviceGray 120 0 R]' },
+      ...Array.from({ length: 15 }, (_, level) => ({
+        number: 120 + level,
+        body: `<</FunctionType 3/Domain[0 1]/Functions[${String(121 + level)} 0 R ${String(121 + level)} 0 R]/Bounds[0.5]/Encode[0 0.5 0.5 1]>>`,
+      })),
+      { number: 135, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+    ];
+    const counted = (tint: number): readonly [string, number] =>
+      inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        const space = read(pdfReference(100, 0));
+        transforms.alternate(space, [tint]);
+        const before = currentMeter().used;
+        const result = transforms.alternate(space, [tint]);
+        return [result === undefined ? 'undefined' : String(result.components[0]), currentMeter().used - before] as const;
+      });
+    expect([counted(0.25), counted(0.5)]).toStrictEqual([
+      ['0.75', 16],
+      ['undefined', 1],
+    ]);
   });
 
   it('lets a function past its limits throw', () => {

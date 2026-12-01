@@ -3,6 +3,7 @@ import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CalculatorWord } from './calculatorFunction.ts';
 import type { EntryReader, FunctionResolver } from './pdfFunction.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 
 import { calculatorNumber, readCalculatorProgram } from './calculatorFunction.ts';
@@ -69,12 +70,6 @@ const asReal = (value: Bounded): Bounded | undefined => {
 };
 
 const integer = (value: number): Bounded | undefined => (value >= INTEGER_MINIMUM && value <= INTEGER_MAXIMUM ? point(value, true) : undefined);
-
-const hull = (left: Bounded, right: Bounded): Bounded => ({
-  low: Math.min(left.low, right.low),
-  high: Math.max(left.high, right.high),
-  integer: left.integer && right.integer,
-});
 
 const add = (left: Bounded, right: Bounded, sign = 1): Bounded | undefined => {
   if (left.integer && right.integer && isPoint(left) && isPoint(right)) {
@@ -599,7 +594,7 @@ const exponential = (entry: EntryReader, resolve: FunctionResolver, domain: Read
   };
 };
 
-// A type 3 function on bounds (7.10.4). Its Bounds must follow 7.10.4, the last allowed at Domain1; at an input on a bound, the subdomain to its left, where Ghostscript 10.05.1 places it, and the one to its right, where 7.10.4 and the other renderers place it, are both possible.
+// A type 3 function on bounds (7.10.4). Its Bounds must follow 7.10.4, the last allowed at Domain1, and an input on a bound is undefined: Ghostscript 10.05.1 places it in the subdomain to its left, 7.10.4 and the other renderers in the one to its right.
 const stitching = (
   entry: EntryReader,
   resolve: FunctionResolver,
@@ -632,26 +627,19 @@ const stitching = (
       return undefined;
     }
     const x = clip(given, start, end);
-    const segments = [segment(x.low, false), segment(x.low, true), segment(x.high, false), segment(x.high, true)];
-    const first = Math.min(...segments);
-    const final = Math.max(...segments);
-    let result: Array<Bounded> | undefined;
-    for (let index = first; index <= final; index++) {
-      const from = boundedAll([index === 0 ? start : (bounds[index - 1] ?? 0), index === last ? end : (bounds[index] ?? 0)]);
-      const to = [encode[index * 2], encode[index * 2 + 1]] as const;
-      const [left, right] = from ?? [];
-      if (left === undefined || right === undefined || to[0] === undefined || to[1] === undefined) {
-        return undefined;
-      }
-      const mapped = interpolate(clip(x, left.low, right.high), [left, right], [to[0], to[1]]);
-      const outputs = mapped === undefined ? undefined : subfunctions[index]?.([mapped]);
-      if (outputs === undefined || (result !== undefined && outputs.length !== result.length)) {
-        return undefined;
-      }
-      // Either subfunction may give the value, so the bounds hold both; the caller tells a rounding difference from a wider one.
-      result = result === undefined ? [...outputs] : result.map((value, output) => hull(value, outputs[output] ?? value));
+    const index = segment(x.low, false);
+    // An input renderers may place in another subdomain, on a bound or with bounds that take in one, is not read alike; one subfunction is evaluated at most, so an evaluation is one path through the function graph.
+    if (segment(x.low, true) !== index || segment(x.high, false) !== index || segment(x.high, true) !== index) {
+      return undefined;
     }
-    return result;
+    const from = boundedAll([index === 0 ? start : (bounds[index - 1] ?? 0), index === last ? end : (bounds[index] ?? 0)]);
+    const to = [encode[index * 2], encode[index * 2 + 1]] as const;
+    const [left, right] = from ?? [];
+    if (left === undefined || right === undefined || to[0] === undefined || to[1] === undefined) {
+      return undefined;
+    }
+    const mapped = interpolate(clip(x, left.low, right.high), [left, right], [to[0], to[1]]);
+    return mapped === undefined ? undefined : subfunctions[index]?.([mapped]);
   };
 };
 
@@ -781,6 +769,8 @@ export const createBoundedFunctionReader = (resolve: FunctionResolver): ((value:
       evaluate = type === 4 ? calculator(object.data) : type === 0 ? sampled(entry, resolve, object.data, domain, range) : NEVER;
     }
     return input => {
+      // Each function evaluated on bounds counts one byte against the operation's processed bytes.
+      currentMeter().charge(1);
       const clipped = input.map((value, index) => clip(value, domain[index * 2] ?? 0, domain[index * 2 + 1] ?? 0));
       const output = evaluate(clipped);
       if (output === undefined || range === undefined) {
