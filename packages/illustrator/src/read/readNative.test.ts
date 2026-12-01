@@ -2947,3 +2947,62 @@ describe('one artboard', () => {
     expect(read.nativeOrigin).toBeUndefined();
   });
 });
+
+// Native data with one artboard named A.
+const singleArtboard = (): Uint8Array =>
+  withArtboards(savedNative([[]], date), [artboardEntry({ left: 0, bottom: 0, right: 100, top: 70, name: 'A' })], [0, 0, 100, 70]);
+
+// Artboard data in the document data but outside its artboard array would be an artboard left out, so it is refused.
+describe('artboard data outside the artboard array', () => {
+  const stray = artboardEntry({ left: 200, bottom: 0, right: 300, top: 70, name: 'B' })
+    .map(line => `${line}\r`)
+    .join('');
+  it.each([
+    { case: 'a dictionary after the array', needle: '%_; (ArtboardArray) ,\r', replacement: `%_; (ArtboardArray) ,\r${stray}` },
+    { case: 'a dictionary before the array', needle: '%_/Array :\r%_/Dictionary :\r%_0 /Bool', replacement: `${stray}%_/Array :\r%_/Dictionary :\r%_0 /Bool` },
+    {
+      case: 'a position point after the array',
+      needle: '%_; (ArtboardArray) ,\r',
+      replacement: '%_; (ArtboardArray) ,\r%_400 70 /RealPointRelToROrigin\r%_ (PositionPoint1) ,\r',
+    },
+  ])('refuses $case', ({ needle, replacement }) => {
+    const bytes = edited(singleArtboard(), needle, replacement);
+    expect(thrown(() => readNative(bytes, date))).toBeInstanceOf(UnsupportedFeatureError);
+  });
+});
+
+// A name that spells a key the artboard section uses is text, not that key, so the writer's output reads back.
+describe('names that spell artboard keys', () => {
+  const named = (changes: Partial<IllustratorDocument>, layerName = 'Art'): IllustratorDocument => ({
+    artboards: [{ width: 100, height: 70, name: 'Board' }],
+    bleed: 3,
+    layers: [{ name: layerName, items: [{ kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: { name: 'Spot', alternate: [0, 0, 0, 1] } } } }] }],
+    lastModified: date,
+    ...changes,
+  });
+  it.each([
+    { case: 'an artboard named BleedLeftValue', model: named({ artboards: [{ width: 100, height: 70, name: 'BleedLeftValue' }] }) },
+    { case: 'an artboard named ArtboardArray', model: named({ artboards: [{ width: 100, height: 70, name: 'ArtboardArray' }] }) },
+    { case: 'a layer named BleedLeftValue', model: named({}, 'BleedLeftValue') },
+    { case: 'a layer named PositionPoint1', model: named({}, 'PositionPoint1') },
+    { case: 'a title BleedTopValue', model: named({ title: 'BleedTopValue' }) },
+    {
+      case: 'a spot named BleedRightValue',
+      model: named({
+        layers: [
+          { name: 'Art', items: [{ kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: { name: 'BleedRightValue', alternate: [0, 0, 0, 1] } } } }] },
+        ],
+      }),
+    },
+  ])('reads back the writer output for $case', ({ model }) => {
+    expect(readNative(writeNative(model).bytes, date).document).toStrictEqual(normalizeModel(model));
+  });
+
+  it('reads a layer named PositionPoint1 in native data without document data', () => {
+    const text = new TextDecoder().decode(writeNative(named({}, 'PositionPoint1')).bytes);
+    const start = text.indexOf('%AI9_BeginDocumentData\r');
+    const end = text.indexOf('%AI9_EndDocumentData\r') + '%AI9_EndDocumentData\r'.length;
+    const bytes = encoder.encode(`${text.slice(0, start)}${text.slice(end)}`);
+    expect(readNative(bytes, date).document.layers.map(layer => layer.name)).toStrictEqual(['PositionPoint1']);
+  });
+});

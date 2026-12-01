@@ -454,6 +454,24 @@ describe('pages of several artboards', () => {
     expect(read(pages)).toThrow(expect.objectContaining({ reason }));
   });
 
+  // Far from the origin the artboard's own width is exact too: 60.73981378 and 60.065291121 wide.
+  it.each([
+    { right: 868_491.237654185, left: 868_430.497840405, page: 60.73481378, reads: true },
+    { right: 664_471.462824703, left: 664_411.397533582, page: 60.0602911209, reads: false },
+  ])('compares a page of width $page with an artboard from $left to $right exactly', ({ left, right, page, reads }) => {
+    const far = withArtboards(
+      savedNative([[]], date),
+      [artboardEntry({ left: 0, bottom: 0, right: 100, top: 70 }), artboardEntry({ left, bottom: 30, right, top: 70 })],
+      [0, 0, 100, 70],
+    );
+    const pdf = illustratorShapedPdf({
+      streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(far) }],
+      pageBoxes: ['/MediaBox[0 0 100 70]', `/MediaBox[0 0 ${String(page)} 40]`],
+    });
+    const outcome = thrown(() => readIllustratorPdf(pdf, { zstandard: decompress }));
+    expect(outcome === undefined).toBe(reads);
+  });
+
   it.each([
     { case: 'pages of other sizes', pages: ['/MediaBox[0 0 10 10]', '/MediaBox[0 0 20 20]'] },
     { case: 'a page with a malformed TrimBox', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 100 70]/TrimBox[0 0 x]'] },
