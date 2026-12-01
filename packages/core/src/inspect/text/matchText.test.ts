@@ -631,9 +631,9 @@ describe('text matching', () => {
       it('compares the text optional content hides when the page is extracted ignoring it', () => {
         const content = `BT /T 10 Tf 100 700 Td ${show(1)} /OC /Off BDC ${show(2)} EMC ${show(3)} ET`;
         const proof = { ...HIDDEN, texts: ['山', '中', '田'], content };
-        expect([summary(matchText(page(proof), '山田')), summary(matchText(page(proof, { optionalContent: 'ignore' }), '山田')).slice(0, 2)]).toStrictEqual([
+        expect([summary(matchText(page(proof), '山田')), summary(matchText(page(proof, { optionalContent: 'ignore' }), '山田'))]).toStrictEqual([
           ['match', '山田', []],
-          ['mismatch', '山中田'],
+          ['mismatch', '山中田', [{ kind: 'extra', found: '中', glyphs: [1] }]],
         ]);
       });
     });

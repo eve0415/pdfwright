@@ -1344,8 +1344,8 @@ describe('text extraction', () => {
   });
 });
 
-// Whether each glyph is visible, why not, and whether it is covered.
-const flags = (page: PageText): Array<unknown> => page.glyphs.map(glyph => [glyph.visible, glyph.invisibleBecause, glyph.covered]);
+// Whether each glyph is visible, why not, whether it is covered and how much of its core box is hidden.
+const flags = (page: PageText): Array<unknown> => page.glyphs.map(glyph => [glyph.visible, glyph.invisibleBecause, glyph.covered, glyph.coreHidden]);
 
 describe('optional content', () => {
   // Group On (object 120) is on and group Off (object 121) off in the default configuration.
@@ -1364,16 +1364,16 @@ describe('optional content', () => {
     const content = 'BT /F1 10 Tf (A) Tj /OC /Off BDC (B) Tj 3 Tr (A) Tj 0 Tr EMC /OC /On BDC (B) Tj EMC ET';
     expect([flags(read(content)), flags(read(content, [], { optionalContent: 'ignore' }))]).toStrictEqual([
       [
-        [true, undefined, false],
-        [false, 'optional-content', false],
-        [false, 'optional-content', false],
-        [true, undefined, false],
+        [true, undefined, false, 'none'],
+        [false, 'optional-content', false, 'none'],
+        [false, 'optional-content', false, 'none'],
+        [true, undefined, false, 'none'],
       ],
       [
-        [true, undefined, false],
-        [true, undefined, false],
-        [false, 'render-mode', false],
-        [true, undefined, false],
+        [true, undefined, false, 'none'],
+        [true, undefined, false, 'none'],
+        [false, 'render-mode', false, 'none'],
+        [true, undefined, false, 'none'],
       ],
     ]);
   });
@@ -1382,12 +1382,12 @@ describe('optional content', () => {
     const content = 'BT /F1 10 Tf 100 100 Td (A) Tj (B) Tj ET /OC /Off BDC 0 0 600 800 re f EMC';
     expect([flags(read(content)), flags(read(content, [], { optionalContent: 'ignore' }))]).toStrictEqual([
       [
-        [true, undefined, false],
-        [true, undefined, false],
+        [true, undefined, false, 'none'],
+        [true, undefined, false, 'none'],
       ],
       [
-        [true, undefined, true],
-        [true, undefined, true],
+        [true, undefined, true, 'entirely'],
+        [true, undefined, true, 'entirely'],
       ],
     ]);
   });
@@ -1443,6 +1443,25 @@ describe('optional content', () => {
     ];
     const page = read('BT /T 10 Tf (a) Tj ET', font, {}, `${RESOURCES}/Font<</T 105 0 R>>`);
     expect(page.glyphs.map(glyph => [glyph.visible, glyph.invisibleBecause])).toStrictEqual([expected]);
+  });
+
+  it('bounds the reading of a configuration of many groups by the entries it reads, 1,000,000 a page', () => {
+    // A Print usage application naming 998 groups with 999 categories charges each group's categories: OCGs 998, ON k, AS 1, Category 999, the application's OCGs 998, and 998 × 999 for the groups' categories, 999,998 + k in all.
+    const groups = Array.from({ length: 998 }, () => '120 0 R').join(' ');
+    const categories = Array.from({ length: 999 }, (_, index) => `/C${String(index)}`).join('');
+    const reading = (on: number): PageText =>
+      extractText(
+        loadDocument(
+          textPdfBytes({
+            pages: [{ content: '/OC /On BDC BT /F1 10 Tf (A) Tj ET EMC', resources: RESOURCES }],
+            objects: [...FONTS, ...GROUPS],
+            catalog: `/OCProperties<</OCGs[${groups}]/D<</ON[${Array.from({ length: on }, () => '120 0 R').join(' ')}]/AS[<</Event/Print/Category[${categories}]/OCGs[${groups}]>>]>>>>`,
+          }),
+        ),
+        0,
+      );
+    expect(flags(reading(2))).toStrictEqual([[true, undefined, false, 'none']]);
+    expect(() => reading(3)).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
   });
 
   it('refuses an optionalContent mode outside its type', () => {
