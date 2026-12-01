@@ -541,13 +541,20 @@ describe('readXmp', () => {
     ['a token past the limit, before an unbound prefix', '<a><z:b/></a>', 1, 'max-xmp-tokens'],
     ['a token past the limit that is itself malformed', '<a><b x="&bad;"/></a>', 1, 'max-xmp-tokens'],
     ['character data past the limit with an undefined entity', '<a>&bad;</a>', 1, 'max-xmp-tokens'],
+    ['an invalid character where the token past the limit starts', '<a>\u0001</a>', 1, 'max-xmp-tokens'],
     ['a 65th level whose prefix is unbound', nestedAround(62, '<z:a></z:a>'), undefined, 'xmp-depth'],
     ['a 65th level holding an undefined entity', nestedAround(62, '<p:a>&bad;</p:a>'), undefined, 'xmp-depth'],
+    ['a 65th level whose start tag holds an undefined entity', nestedAround(62, '<p:a x="&bad;"></p:a>'), undefined, 'xmp-depth'],
     ['a 257th attribute with an undefined entity', attributesThen('p:b="&bad;"', ''), undefined, 'xmp-attributes'],
     ['a 257th attribute without a value', attributesThen('p:b', ''), undefined, 'xmp-attributes'],
     ['a 257th attribute before an unbound prefix', attributesThen('p:b="1"', '<z:c/>'), undefined, 'xmp-attributes'],
   ] as const)('throws ResourceLimitError for %s', (_name, text, maxXmpTokens, reason) => {
     expect(limitReason(text, maxXmpTokens === undefined ? {} : { maxXmpTokens })).toBe(reason);
+  });
+
+  // An empty-element tag opens no level, so one at the 65th level is read, and its own error is the one reported.
+  it('reports the error of an empty-element tag at the 65th level rather than the depth limit', () => {
+    expect(limitReason(nestedAround(62, '<p:a x="&bad;"/>'))).toStrictEqual({ ok: false, reason: 'undefined-entity' });
   });
 
   it('reads a packet of exactly maxXmpBytes bytes and throws ResourceLimitError one byte past it, before decoding', () => {

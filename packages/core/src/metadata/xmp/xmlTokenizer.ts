@@ -178,10 +178,32 @@ class Tokenizer {
     return { name, value, span: { start, end: this.position } };
   }
 
+  // Whether the start tag at `start` ends with "/>", found by skipping quoted attribute values, so that the depth limit can be checked before the tag is read; undefined when it has no end.
+  private endsEmpty(start: number): boolean | undefined {
+    const { text } = this;
+    for (let position = start + 1; position < text.length; position++) {
+      const character = text[position];
+      if (character === '"' || character === "'") {
+        const close = text.indexOf(character, position + 1);
+        if (close === -1) {
+          return undefined;
+        }
+        position = close;
+      } else if (character === '>') {
+        return text[position - 1] === '/';
+      }
+    }
+    return undefined;
+  }
+
   private startTag(): void {
     const start = this.position;
     if (this.rootClosed) {
       throw new RefusalError('not-well-formed', start);
+    }
+    // An element with content past the depth limit is refused before its start tag is read; an empty-element tag opens no level.
+    if (this.open.length >= this.limits.maxDepth && this.endsEmpty(start) === false) {
+      throw new RefusalError('too-deep', start);
     }
     this.position++;
     const name = this.name();
@@ -207,7 +229,7 @@ class Tokenizer {
     }
     const selfClosing = this.text.startsWith('/>', this.position);
     this.position += selfClosing ? 2 : 1;
-    // An element with content past the depth limit is refused before its start tag is delivered; an empty-element tag opens no level.
+    // A start tag whose end the scan above could not find, but the lexer did, is checked here.
     if (!selfClosing && this.open.length >= this.limits.maxDepth) {
       throw new RefusalError('too-deep', start);
     }
@@ -303,10 +325,13 @@ class Tokenizer {
   // What follows the packet trailer, such as padding with NUL bytes, is not read; an invalid character before it is refused.
   run(): void {
     const invalid = INVALID_CHARACTER.exec(this.text)?.index ?? this.text.length;
-    while (!this.trailerSeen && this.position < invalid) {
-      // Markup always makes a token, and so does character data inside the root element; the token past the limit is refused before it is read.
+    while (!this.trailerSeen && this.position < this.text.length) {
+      // Markup always makes a token, and so does character data inside the root element, an invalid character included; the token past the limit is refused before it is read.
       if (this.tokenCount >= this.limits.maxTokens && (this.text[this.position] === '<' || this.open.length > 0)) {
         throw new RefusalError('too-many-tokens', this.position);
+      }
+      if (this.position >= invalid) {
+        break;
       }
       try {
         if (this.text[this.position] === '<') {
