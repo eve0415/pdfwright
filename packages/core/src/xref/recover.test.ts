@@ -8,7 +8,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfDictionary, pdfName, pdfString } from '../object/pdfObject.ts';
@@ -604,8 +603,7 @@ const objectStreamText = (number: number, members: ReadonlyArray<readonly [numbe
 
 describe('copies compared by digest', () => {
   it('reports copies whose digests collide as differing', () => {
-    const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
-    const [left, right] = COLLIDING.map(text => valueDigest(pdfString(latin1Bytes(text.slice(1, -1))), meter));
+    const [left, right] = COLLIDING.map(text => valueDigest(pdfString(latin1Bytes(text.slice(1, -1)))));
     expect(left).toBe(right);
     const topLevel = `%PDF-1.4\n11 0 obj ${COLLIDING[0]} endobj\n11 0 obj ${COLLIDING[1]} endobj\n`;
     const members = `%PDF-1.5\n${objectStreamText(3, [[11, COLLIDING[0]]])}${objectStreamText(4, [[11, COLLIDING[1]]])}`;
@@ -703,6 +701,17 @@ describe('copies compared by digest', () => {
       [],
     ];
     expect(results).toStrictEqual([expected, expected]);
+  });
+
+  it('charges nothing for the data of a stream with one copy', () => {
+    // The files differ only in the length of one stream's data, and their Length entries have as many digits.
+    const file = (length: number): string => `%PDF-1.4\n1 0 obj\n${streamBody('', 'x'.repeat(length))}\nendobj\n`;
+    expect(chargedBy(file(2_000_000)) - chargedBy(file(1_000_000))).toBe(0);
+  });
+
+  it('compares copies of a stream whose data differs only in its bytes by that data', () => {
+    const file = (later: string): string => `%PDF-1.4\n1 0 obj\n${streamBody('', 'abcd')}\nendobj\n1 0 obj\n${streamBody('', later)}\nendobj\n`;
+    expect([file('abcd'), file('abce'), file('abc')].map(text => reconstruct(text).reconstruction.ambiguous)).toStrictEqual([[], [1], [1]]);
   });
 
   it('compares copies of a stream whose Length is indirect by the data the scan found before endstream', () => {

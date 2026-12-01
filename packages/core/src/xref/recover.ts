@@ -573,7 +573,7 @@ class Scanner {
       carrier: TOP_LEVEL,
       start: source.valueStart,
       end: source.valueEnd,
-      digest: valueDigest(value, currentMeter()),
+      digest: valueDigest(value),
     };
     if (type === 'XRef' && value.kind === 'stream') {
       this.trailers.push(value.dictionary);
@@ -649,7 +649,7 @@ class Scanner {
       return { digest: undefined, warnings, charged: meter.used - before };
     }
     const charged = meter.used - before;
-    return { digest: valueDigest(value, meter), warnings, charged };
+    return { digest: valueDigest(value), warnings, charged };
   }
 
   // Reports a shared span's warnings again for another member. Each repeat is charged the smaller of what it allocates, 128 per warning plus the bytes of each key it copies, and what the parse charged.

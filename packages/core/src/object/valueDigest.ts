@@ -1,4 +1,3 @@
-import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfObject } from './pdfObject.ts';
 
@@ -43,12 +42,6 @@ const mixBytes = (hash: number, bytes: Uint8Array): number => {
 };
 
 class Digest {
-  private readonly meter: WorkBudget;
-
-  constructor(meter: WorkBudget) {
-    this.meter = meter;
-  }
-
   of(value: PdfObject): number {
     const hash = mixByte(OFFSET_BASIS, TAG[value.kind]);
     switch (value.kind) {
@@ -78,9 +71,8 @@ class Digest {
       case 'dictionary':
         return this.entries(hash, value.entries);
       case 'stream':
-        // A parse does not lex stream data, so its bytes are charged here.
-        this.meter.charge(value.data.length);
-        return mixBytes(this.entries(hash, value.dictionary), value.data);
+        // The data counts by its length only, so that a digest never walks stream data; copies of a stream are in the file, where their data can be compared.
+        return mixNumber(this.entries(hash, value.dictionary), value.data.length);
     }
   }
 
@@ -95,8 +87,8 @@ class Digest {
 }
 
 /**
- * A 32-bit FNV-1a digest of a value, such that values `deepEqual` finds equal in `strict` mode have equal digests: dictionaries digest as their sets of entries other than null ones, a real as its double with -0 folded into 0, and an invalid token without its reason.
+ * A 32-bit FNV-1a digest of a value, such that values `deepEqual` finds equal in `strict` mode have equal digests: dictionaries digest as their sets of entries other than null ones, a real as its double with -0 folded into 0, an invalid token without its reason, and a stream as its dictionary and the length of its data.
  * Values with equal digests can differ, so equal digests never prove equality.
- * The meter is charged the bytes of stream data only: everything else a digest walks, each value once and at most the bytes of each key, name, invalid token and string, a parse of the value already charged at 128 per value plus each byte it lexed.
+ * A digest walks each value once and at most the bytes of each key, name, invalid token and string, which a parse of the value already charged at 128 per value plus each byte it lexed, so it charges nothing itself.
  */
-export const valueDigest = (value: PdfObject, meter: WorkBudget): number => new Digest(meter).of(value);
+export const valueDigest = (value: PdfObject): number => new Digest().of(value);

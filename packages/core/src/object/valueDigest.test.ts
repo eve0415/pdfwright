@@ -3,7 +3,6 @@ import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { processedBytesBudget } from '../error/workBudget.ts';
 import { mm } from '../length/length.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseObject } from '../parse/parseObject.ts';
@@ -13,7 +12,7 @@ import { deepEqual } from './deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from './pdfObject.ts';
 import { valueDigest } from './valueDigest.ts';
 
-const digest = (value: PdfObject): number => valueDigest(value, processedBytesBudget(Number.MAX_SAFE_INTEGER));
+const digest = (value: PdfObject): number => valueDigest(value);
 
 const parse = (text: string): PdfDirectObject =>
   parseObject(
@@ -27,9 +26,10 @@ const parse = (text: string): PdfDirectObject =>
     256,
   );
 
+// A stream whose dictionary is the same whatever its data.
 const stream = (data: string): PdfObject => ({
   kind: 'stream',
-  dictionary: new PdfDictionaryEntries([[pdfName('Length').bytes, pdfInteger(data.length)]]),
+  dictionary: new PdfDictionaryEntries([[pdfName('Filter').bytes, pdfName('FlateDecode')]]),
   data: latin1Bytes(data),
 });
 
@@ -63,17 +63,13 @@ describe('value digests', () => {
     ['arrays in another order', parse('[1 2]'), parse('[2 1]')],
     ['an array and a dictionary', pdfArray([]), pdfDictionary()],
     ['strings of other lengths', pdfString(Uint8Array.of(0)), pdfString(Uint8Array.of(0, 0))],
-    ['streams with other data', stream('ab'), stream('ba')],
+    ['streams with data of other lengths', stream('ab'), stream('abc')],
   ])('gives %s different digests', (_, left, right) => {
     expect([deepEqual(left, right, 'strict'), digest(left) === digest(right)]).toStrictEqual([false, false]);
   });
 
-  it('charges the meter the bytes of stream data and nothing else', () => {
-    const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
-    valueDigest(parse('<</A (string) /B [/Name 1 2.5]>>'), meter);
-    const afterDirect = meter.used;
-    valueDigest(stream('0123456789'), meter);
-    expect([afterDirect, meter.used]).toStrictEqual([0, 10]);
+  it('gives streams whose data differs only in its bytes equal digests, leaving their data to be compared', () => {
+    expect([deepEqual(stream('ab'), stream('ba'), 'strict'), digest(stream('ab')) === digest(stream('ba'))]).toStrictEqual([false, true]);
   });
 });
 
