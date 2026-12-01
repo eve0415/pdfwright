@@ -4,8 +4,8 @@ import type { NativeWriter } from './nativeWriter.ts';
 import { writtenArtboard } from '../model/firstArtboard.ts';
 import { spotNameBytes } from '../model/spotName.ts';
 
-import { formatNativeNumber } from './formatNativeNumber.ts';
 import { documentColors } from './writeHeader.ts';
+import { writeSpotPaint } from './writeSpotPaint.ts';
 
 /** Writes the observed spot palette without a locale-specific registration swatch. */
 export const writePalette = (writer: NativeWriter, document: IllustratorDocument, spots: ReadonlyArray<SpotColor> = documentColors(document).spots): void => {
@@ -14,7 +14,7 @@ export const writePalette = (writer: NativeWriter, document: IllustratorDocument
   writer.line('0 0 Pb');
   for (const spot of spots) {
     const name = { literalBytes: spotNameBytes(spot) };
-    writer.line(...spot.alternate.map(component => formatNativeNumber(component)), name, '0 x');
+    writeSpotPaint(writer, spot, 1, 'fill');
     writer.line(name);
     writer.line('Pc');
   }

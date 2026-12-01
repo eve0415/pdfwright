@@ -76,13 +76,20 @@ export type Segment =
 /** Whether the anchor a segment ends on is a corner or a smooth point in the native copy; `'corner'` by default. */
 export type Anchor = 'corner' | 'smooth';
 
-/** A named spot colorant with its CMYK alternate, components from 0 to 1. */
+/** A named spot colorant with its alternate colour. */
 export interface SpotColor {
   /** Colorant bytes decoded as UTF-8, with a leading U+FEFF kept and invalid sequences, C0 controls and U+007F replaced by U+FFFD. Must be non-empty and contain no lone surrogates. */
   readonly name: string;
   /** Exact colorant bytes in the native artwork and visible PDF, from 1 to 127 bytes with no NUL. The reader returns these bytes exactly when `name` does not encode back to them as UTF-8. */
   readonly nameBytes?: Uint8Array;
-  readonly alternate: readonly [c: number, m: number, y: number, k: number];
+  /** The full-tint alternate on the PDF page, with components from 0 to 1. An RGB alternate also keeps the native paint's CMYK components. */
+  readonly alternate:
+    | { readonly space: 'cmyk'; readonly components: readonly [c: number, m: number, y: number, k: number] }
+    | {
+        readonly space: 'rgb';
+        readonly components: readonly [r: number, g: number, b: number];
+        readonly nativeCmyk: readonly [c: number, m: number, y: number, k: number];
+      };
 }
 
 /** A process CMYK colour with components from 0 to 1, or a spot colour at a tint from 0 to 1, 1 by default. */

@@ -47,7 +47,18 @@ const geometry = (value: PathGeometry): PathGeometry => ({ subpaths: value.subpa
 const spot = (value: SpotColor): SpotColor => {
   const normalized: SpotColor = {
     name: value.name,
-    alternate: [number(value.alternate[0]), number(value.alternate[1]), number(value.alternate[2]), number(value.alternate[3])],
+    alternate:
+      value.alternate.space === 'rgb'
+        ? value.alternate
+        : {
+            space: 'cmyk',
+            components: [
+              number(value.alternate.components[0]),
+              number(value.alternate.components[1]),
+              number(value.alternate.components[2]),
+              number(value.alternate.components[3]),
+            ],
+          },
   };
   return value.nameBytes === undefined ? normalized : { ...normalized, nameBytes: value.nameBytes };
 };

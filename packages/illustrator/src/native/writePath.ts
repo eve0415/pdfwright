@@ -3,9 +3,9 @@ import type { NativeWriter } from './nativeWriter.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
-import { spotNameBytes } from '../model/spotName.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
+import { writeSpotPaint } from './writeSpotPaint.ts';
 
 /** The fill rule selected by the last `XR` operator written in one layer, which later path objects inherit until another `XR` changes it. */
 export interface FillRuleState {
@@ -97,12 +97,7 @@ const writePaint = (writer: NativeWriter, paint: Paint, channel: 'fill' | 'strok
   if (paint.kind === 'process') {
     writer.line(...paint.cmyk.map(component => formatNativeNumber(component)), channel === 'fill' ? 'k' : 'K');
   } else {
-    writer.line(
-      ...paint.spot.alternate.map(component => formatNativeNumber(component)),
-      { literalBytes: spotNameBytes(paint.spot) },
-      formatNativeNumber(1 - (paint.tint ?? 1)),
-      channel === 'fill' ? 'x' : 'X',
-    );
+    writeSpotPaint(writer, paint.spot, paint.tint ?? 1, channel);
   }
 };
 

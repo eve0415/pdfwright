@@ -21,7 +21,7 @@ export interface WriteIllustratorPdfOptions {
   readonly nativeOrigin?: NativeOrigin;
   /** Values for the PDF's document information dictionary, written with an agreeing XMP packet; `modificationDate` defaults to the model's `lastModified`. Without `info` the PDF has neither. */
   readonly info?: DocumentInfo;
-  /** Fractional digits, 0 to 10, for the reals written on the visible page, such as coordinates and spot alternate components; 5 by default. The native copy keeps its own fixed precision. */
+  /** Fractional digits, 0 to 10, for the reals written on the visible page, such as coordinates and spot alternate components; 5 by default. The native copy uses its own number formatting. */
   readonly fractionDigits?: number;
 }
 

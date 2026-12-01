@@ -171,8 +171,8 @@ describe('native data assembly', () => {
 
 describe('properties', () => {
   const spots: ReadonlyArray<SpotColor> = [
-    { name: 'White', alternate: [0.2, 0, 0, 0] },
-    { name: 'Cut', alternate: [0, 1, 0, 0] },
+    { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } },
+    { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } },
   ];
   const coordinate = fc.integer({ min: 0, max: 60 });
   const paint = fc.oneof(

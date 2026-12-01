@@ -11,11 +11,12 @@ import { loadDocument, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { readPlate, renderPlates } from '../../../../scripts/plateOracle.ts';
+import { readerReports } from '../../../../scripts/readerOracle.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
-const white: SpotColor = { name: 'White', alternate: [0, 0, 0, 0.1] };
-const primer: SpotColor = { name: 'Primer', alternate: [0, 0, 0, 0.2] };
+const white: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } };
+const primer: SpotColor = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
 const rectangle = (left: number, bottom: number, paint: Fill): PathItem => ({
   kind: 'path',
   geometry: {
@@ -83,6 +84,40 @@ const renderedInk = (plate: Plate, [minX, minY, maxX, maxY]: readonly [number, n
 };
 
 describe('visible-page render oracle', () => {
+  it('opens RGB alternate spots and renders their fill and stroke tints on separate plates', async () => {
+    const fillSpot: SpotColor = {
+      name: 'Saffron Glaze',
+      alternate: { space: 'rgb', nativeCmyk: [0.06, 0.18, 0.33, 0.47], components: [0.57, 0.71, 0.94] },
+    };
+    const strokeSpot: SpotColor = {
+      name: 'Spruce Ink',
+      alternate: { space: 'rgb', nativeCmyk: [0.08, 0.13, 0.29, 0.41], components: [0.61, 0.79, 0.93] },
+    };
+    const filled = rectangle(4, 4, { paint: { kind: 'spot', spot: fillSpot, tint: 0.625 } });
+    const stroked: PathItem = { ...filled, stroke: { paint: { kind: 'spot', spot: strokeSpot, tint: 0.1875 }, width: 2 } };
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-spot-'));
+    try {
+      const file = path.join(directory, 'spot.pdf');
+      await writeFile(file, writeIllustratorPdf({ ...model, layers: [{ name: 'Glaze', items: [stroked] }] }));
+      const readers = await readerReports(file);
+      expect(readers.map(({ tool, code, notices }) => [tool, code, notices])).toStrictEqual([
+        ['qpdf', 0, []],
+        ['mutool', 0, []],
+        ['gs', 0, []],
+        ['poppler', 0, []],
+      ]);
+      const files = await renderPlates(file, path.join(directory, 'plates'), true);
+      const samples = async (name: string): Promise<ReadonlyArray<number>> => {
+        const plate = await readPlate(files, new TextEncoder().encode(name));
+        return [plate.inkAt(7, 13), plate.inkAt(7, 9), plate.inkAt(1, 1)];
+      };
+      expect(await samples(fillSpot.name)).toStrictEqual([159, 0, 0]);
+      expect(await samples(strokeSpot.name)).toStrictEqual([0, 48, 0]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('renders spot coverage as tint times alpha', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-raster-'));
     try {

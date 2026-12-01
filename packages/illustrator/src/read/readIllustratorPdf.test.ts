@@ -50,7 +50,7 @@ const hole: Subpath = {
 const die: PathItem = {
   kind: 'path',
   geometry: { subpaths: [outline] },
-  stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: [0, 1, 0, 0] } }, width: 0 },
+  stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } } }, width: 0 },
 };
 const model: IllustratorDocument = {
   artboards: [{ width: mm(100), height: mm(70), name: 'Sheet' }],

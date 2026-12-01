@@ -30,7 +30,7 @@ const model: IllustratorDocument = {
               },
             ],
           },
-          stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: [0, 1, 0, 0] } }, width: 0.25 },
+          stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } } }, width: 0.25 },
         },
       ],
     },

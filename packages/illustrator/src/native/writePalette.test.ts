@@ -7,7 +7,7 @@ import { createNativeWriter } from './nativeWriter.ts';
 import { writePalette } from './writePalette.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 0, minute: 0, second: 0, offset: 'Z' });
-const spot = (name: string, cyan: number): SpotColor => ({ name, alternate: [cyan, 0, 0, 0] });
+const spot = (name: string, cyan: number): SpotColor => ({ name, alternate: { space: 'cmyk', components: [cyan, 0, 0, 0] } });
 const white = spot('White', 0.1);
 const lowerCut = spot('cut', 0.2);
 const fullwidth = spot('Ａ', 0.3);
@@ -41,7 +41,7 @@ const documentWith = (spots: ReadonlyArray<SpotColor>): IllustratorDocument => (
   lastModified: date,
 });
 
-const swatch = (color: SpotColor): string => `${String(color.alternate[0])} 0 0 0 (${color.name}) 0 x\r(${color.name})\rPc\r`;
+const swatch = (color: SpotColor): string => `${String(color.alternate.components[0])} 0 0 0 (${color.name}) 0 x\r(${color.name})\rPc\r`;
 const palette = (spots: ReadonlyArray<SpotColor>): string => `%AI5_BeginPalette\r0 0 Pb\r${spots.map(swatch).join('')}PB\r%AI5_EndPalette\r`;
 
 const render = (document: IllustratorDocument, spots?: ReadonlyArray<SpotColor>): string => {

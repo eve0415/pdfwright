@@ -8,7 +8,7 @@ import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 import { validateDocument } from './validateDocument.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
-const spot: SpotColor = { name: 'White', alternate: [0, 0, 0, 0] };
+const spot: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0] } };
 const square: Subpath = {
   start: [0, 0],
   segments: [
@@ -159,7 +159,7 @@ describe('illustrator document validation', () => {
     { case: 'a path with neither fill nor stroke', candidate: withItems([{ kind: 'path', geometry: path.geometry }]) },
     { case: 'a CMYK component above 1', candidate: withItems([fillPath({ paint: { kind: 'process', cmyk: [1.1, 0, 0, 0] } })]) },
     { case: 'a CMYK component below 0', candidate: withItems([fillPath({ paint: { kind: 'process', cmyk: [0, 0, 0, -0.1] } })]) },
-    { case: 'a spot alternate above 1', candidate: withItems([spotPath({ name: 'Varnish', alternate: [0, 0, 1.1, 0] })]) },
+    { case: 'a spot alternate above 1', candidate: withItems([spotPath({ name: 'Varnish', alternate: { space: 'cmyk', components: [0, 0, 1.1, 0] } })]) },
     { case: 'a spot tint above 1', candidate: withItems([spotPath(spot, 1.1)]) },
   ])('rejects $case as an invalid model', ({ candidate }) => {
     expect(outcomeOf(candidate)).toBe('model');
@@ -255,7 +255,7 @@ describe('illustrator document validation', () => {
   });
 
   it('rejects conflicting spot definitions using the same colorant bytes', () => {
-    const different: SpotColor = { name: 'White', alternate: [0, 0, 0, 0.5] };
+    const different: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.5] } };
     const second: PathItem = { ...path, fill: { paint: { kind: 'spot', spot: different } } };
     expect(outcomeOf(withItems([path, second]))).toBe('spot-identity');
   });
@@ -422,6 +422,50 @@ describe('illustrator document validation', () => {
   });
 
   describe('spot colours', () => {
+    const glaze: SpotColor = { name: 'Amber Glaze', alternate: { space: 'rgb', components: [0, 1, 0.67], nativeCmyk: [1, 0, 0.24, 0.81] } };
+
+    it('accepts RGB spot components at both endpoints with consistent definitions', () => {
+      expect(validates(withItems([spotPath(glaze, 0), spotPath({ ...glaze }, 1)]))).not.toThrow();
+    });
+
+    it.each([
+      { field: 'alternate', value: undefined },
+      { field: 'space', value: 'lab' },
+      { field: 'components', value: [0, 1] },
+      { field: 'components', value: [0, 1, 0.67, 0.42] },
+      { field: 'components', value: [-0.0000000001, 1, 0.67] },
+      { field: 'components', value: [0, 1.0000000001, 0.67] },
+      { field: 'components', value: [0, 1, '0.67'] },
+      { field: 'nativeCmyk', value: undefined },
+      { field: 'nativeCmyk', value: [1, 0, 0.24] },
+      { field: 'nativeCmyk', value: [1, 0, 0.24, 0.81, 0.57] },
+      { field: 'nativeCmyk', value: [1.0000000001, 0, 0.24, 0.81] },
+      { field: 'nativeCmyk', value: [1, -0.0000000001, 0.24, 0.81] },
+    ])('refuses invalid spot $field with value $value', ({ field, value }) => {
+      const alternate = field === 'alternate' ? value : { ...glaze.alternate, [field]: value };
+      const candidate = withUntypedItems([{ ...path, fill: { paint: { kind: 'spot', spot: { ...glaze, alternate } } } }]);
+      const validate = validates(candidate);
+      expect(validate).toThrow(ValidationError);
+      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    });
+
+    it.each([
+      { definition: 'alternate space', alternate: { space: 'cmyk', components: [1, 0, 0.24, 0.81] } },
+      { definition: 'RGB components', alternate: { space: 'rgb', components: [0, 1, 0.68], nativeCmyk: [1, 0, 0.24, 0.81] } },
+      { definition: 'native CMYK components', alternate: { space: 'rgb', components: [0, 1, 0.67], nativeCmyk: [1, 0, 0.24, 0.82] } },
+    ] as const)('refuses one colorant with conflicting $definition', ({ alternate }) => {
+      const write = () => writeIllustratorPdf(withItems([spotPath(glaze), spotPath({ ...glaze, alternate })]));
+      expect(write).toThrow(ValidationError);
+      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
+    });
+
+    it('refuses a spot raster with an RGB alternate', () => {
+      const candidate = withItems([{ ...raster, color: { space: 'spot', spot: glaze } }]);
+      const write = () => writeIllustratorPdf(candidate);
+      expect(write).toThrow(UnsupportedFeatureError);
+      expect(write).toThrow(expect.objectContaining({ reason: 'illustrator-raster-spot-alternate' }));
+    });
+
     it('requires spot.name to match the decoding of spot.nameBytes', () => {
       const nameBytes = new TextEncoder().encode('Red');
       expect(outcomeOf(withItems([spotPath({ ...spot, name: 'Red', nameBytes })]))).toBe('accepted');
@@ -434,7 +478,7 @@ describe('illustrator document validation', () => {
     it('identifies colorants by their bytes when distinct colorants have the same decoded name', () => {
       const nameBytes = Uint8Array.of(0x80);
       const first: SpotColor = { ...spot, name: '�', nameBytes };
-      const second: SpotColor = { ...spot, name: '�', nameBytes: Uint8Array.of(0xff), alternate: [0, 1, 0, 0] };
+      const second: SpotColor = { ...spot, name: '�', nameBytes: Uint8Array.of(0xff), alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
       expect(outcomeOf(withItems([spotPath(first), spotPath(second)]))).toBe('accepted');
       const conflicting = validates(withItems([spotPath(first), spotPath({ ...second, nameBytes })]));
       expect(conflicting).toThrow(ValidationError);
@@ -477,13 +521,21 @@ describe('illustrator document validation', () => {
     });
 
     it.each([
-      { case: 'an empty name', color: { name: '', alternate: [0, 0, 0, 0] }, outcome: 'model' },
-      { case: 'a name with a line feed', color: { name: 'Var\nnish', alternate: [0, 0, 0, 0] }, outcome: 'model' },
-      { case: 'empty name bytes', color: { name: 'Varnish', nameBytes: new Uint8Array(0), alternate: [0, 0, 0, 0] }, outcome: 'model' },
-      { case: '127 name bytes', color: { name: 'A'.repeat(127), nameBytes: new Uint8Array(127).fill(65), alternate: [0, 0, 0, 0] }, outcome: 'accepted' },
-      { case: 'an alternate component of 1', color: { name: 'Varnish', alternate: [0, 0, 0, 1] }, outcome: 'accepted' },
-      { case: 'an alternate component below 0', color: { name: 'Varnish', alternate: [-0.1, 0, 0, 0] }, outcome: 'model' },
-      { case: 'a NaN alternate component', color: { name: 'Varnish', alternate: [0, Number.NaN, 0, 0] }, outcome: 'model' },
+      { case: 'an empty name', color: { name: '', alternate: { space: 'cmyk', components: [0, 0, 0, 0] } }, outcome: 'model' },
+      { case: 'a name with a line feed', color: { name: 'Var\nnish', alternate: { space: 'cmyk', components: [0, 0, 0, 0] } }, outcome: 'model' },
+      {
+        case: 'empty name bytes',
+        color: { name: 'Varnish', nameBytes: new Uint8Array(0), alternate: { space: 'cmyk', components: [0, 0, 0, 0] } },
+        outcome: 'model',
+      },
+      {
+        case: '127 name bytes',
+        color: { name: 'A'.repeat(127), nameBytes: new Uint8Array(127).fill(65), alternate: { space: 'cmyk', components: [0, 0, 0, 0] } },
+        outcome: 'accepted',
+      },
+      { case: 'an alternate component of 1', color: { name: 'Varnish', alternate: { space: 'cmyk', components: [0, 0, 0, 1] } }, outcome: 'accepted' },
+      { case: 'an alternate component below 0', color: { name: 'Varnish', alternate: { space: 'cmyk', components: [-0.1, 0, 0, 0] } }, outcome: 'model' },
+      { case: 'a NaN alternate component', color: { name: 'Varnish', alternate: { space: 'cmyk', components: [0, Number.NaN, 0, 0] } }, outcome: 'model' },
     ] as const)('gives a spot with $case the outcome $outcome', ({ color, outcome }) => {
       expect(outcomeOf(withItems([spotPath(color)]))).toBe(outcome);
     });
@@ -498,7 +550,7 @@ describe('illustrator document validation', () => {
     });
 
     it('accepts one spot written as two separate but equal objects', () => {
-      expect(outcomeOf(withItems([path, spotPath({ name: 'White', alternate: [0, 0, 0, 0] })]))).toBe('accepted');
+      expect(outcomeOf(withItems([path, spotPath({ name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0] } })]))).toBe('accepted');
     });
   });
 
@@ -525,7 +577,7 @@ describe('illustrator document validation', () => {
       const pixels = Math.max(0, Math.round(width * height));
       return { ...raster, width, height, color: { space: 'cmyk', samples: new Uint8Array(pixels * 4) }, alpha: new Uint8Array(pixels) };
     };
-    const varnish: SpotColor = { name: 'Varnish', alternate: [0, 0, 0, 0.2] };
+    const varnish: SpotColor = { name: 'Varnish', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
     it.each([
       { case: 'zero pixels wide', candidate: withItems([sized(0, 1)]), outcome: 'model' },
       // −1 × −1 and 1.5 × 2 multiply to whole pixel counts, so only the dimension check rejects them.

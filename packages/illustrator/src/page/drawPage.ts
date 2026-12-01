@@ -3,7 +3,7 @@ import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { ImageRegistry } from './imageRegistry.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfPage, PdfRect, Separation } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, add, cmyk, negate, pt, rect } from '@pdfwright/core';
+import { UnsupportedFeatureError, add, cmyk, negate, pt, rect, rgb } from '@pdfwright/core';
 
 import { artBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
@@ -199,7 +199,8 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
     const key = spotNameKey(name);
     let value = spots.get(key);
     if (value === undefined) {
-      value = document.separation({ name, alternate: cmyk(...spot.alternate) });
+      const { alternate } = spot;
+      value = document.separation({ name, alternate: alternate.space === 'rgb' ? rgb(...alternate.components) : cmyk(...alternate.components) });
       spots.set(key, value);
     }
     return value;

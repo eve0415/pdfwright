@@ -247,7 +247,9 @@ const spotModel: IllustratorDocument = {
   layers: model.layers.map(layer => ({
     ...layer,
     items: layer.items.map(item =>
-      item.kind === 'path' ? { ...item, stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: [0.960571, 0, 0, 0] } }, width: 0 } } : item,
+      item.kind === 'path'
+        ? { ...item, stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: { space: 'cmyk', components: [0.960571, 0, 0, 0] } } }, width: 0 } }
+        : item,
     ),
   })),
 };
