@@ -553,16 +553,25 @@ export class ObjectStore {
     return this.reread(objectNumber, 'skip', () => undefined);
   }
 
-  // An object of the file that holds a Length, read once however many streams name it: its value where it is a length, and whether it is regular and no stream with a Length of its own. Kept only once the read has finished; one that cannot be read is no length and not regular.
-  private lengthHolder(objectNumber: number): LengthHolder {
+  // An object that holds a Length, of the file or a member of an object stream, read once however many streams name it: its value where it is a length, and whether it is regular and no stream with a Length of its own. A member is read only where its object stream can hold regular members, through `decoded`. Kept only once the read has finished; one that cannot be read is no length and not regular.
+  private lengthHolder(objectNumber: number, decoded: Map<number, DecodedObjectStream> = new Map<number, DecodedObjectStream>()): LengthHolder {
     const known = this.lengthHolders.get(objectNumber);
     if (known !== undefined) {
       return known;
     }
     let holder: LengthHolder = { length: undefined, regular: false };
     try {
-      const { value, spelling, lengths } = this.leaf(objectNumber);
-      holder = { length: value.kind === 'integer' && value.value >= 0 ? value.value : undefined, regular: spelling.regular && lengths.length === 0 };
+      const entry = this.index.get(objectNumber);
+      let read: Reread | undefined;
+      if (entry.type === IN_FILE) {
+        read = this.leaf(objectNumber);
+      } else if (entry.type === COMPRESSED && this.container(entry.location, decoded)) {
+        read = this.member(objectNumber, entry, decoded);
+      }
+      if (read !== undefined) {
+        const { value, spelling, lengths } = read;
+        holder = { length: value.kind === 'integer' && value.value >= 0 ? value.value : undefined, regular: spelling.regular && lengths.length === 0 };
+      }
     } catch (error: unknown) {
       if (isExhausted(error)) {
         throw error;
@@ -584,23 +593,9 @@ export class ObjectStore {
 
   // An object of the file, whose stream's Length an object of the file or a member of an object stream holds.
   private inFile(objectNumber: number, decoded: Map<number, DecodedObjectStream>): Spelling {
-    const lengthOf = (length: number): number | undefined => {
-      const entry = this.index.get(length);
-      if (entry.type !== COMPRESSED) {
-        return this.lengthInFile(length);
-      }
-      const value = this.container(entry.location, decoded) ? this.member(length, entry, decoded).value : undefined;
-      return value?.kind === 'integer' && value.value >= 0 ? value.value : undefined;
-    };
+    const lengthOf = (length: number): number | undefined => this.lengthHolder(length, decoded).length;
     const { spelling, lengths } = this.scanned(objectNumber, lengthOf) ?? this.reread(objectNumber, 'skip', lengthOf);
-    const regular =
-      spelling.regular &&
-      lengths.every(length => {
-        const entry = this.index.get(length);
-        return entry.type === COMPRESSED
-          ? this.container(entry.location, decoded) && this.member(length, entry, decoded).spelling.regular
-          : this.regularLength(length);
-      });
+    const regular = spelling.regular && lengths.every(length => this.lengthHolder(length, decoded).regular);
     return { regular, carriageReturn: spelling.carriageReturn };
   }
 

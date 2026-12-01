@@ -1071,13 +1071,27 @@ const lengthReadNext = (ask: boolean): readonly [boolean, number] =>
     return [regular, currentMeter().used - before];
   });
 
-// The bytes the spellings of `streams` streams are charged, streams 10 onwards that each take their Length from object 2, which follows a comment of 10,000 bytes.
-const sharedLengthCharge = (streams: number): number => {
-  const objects: Array<TestObject> = [
-    { number: 2, body: `%${'x'.repeat(10_000)}\n3` },
-    ...Array.from({ length: streams }, (_, index) => ({ number: 10 + index, body: '<</Length 2 0 R>>\nstream\nabc\nendstream' })),
-  ];
-  const { store } = storeOf(objects);
+// The bytes the spellings of `streams` streams are charged, streams 10 onwards that each take their Length from object 2, which follows a comment of 10,000 bytes in the file, or which is a member of object stream 4 beside a string of 10,000 bytes.
+const sharedLengthCharge = (streams: number, holder: 'file' | 'object stream' = 'file'): number => {
+  const objects: Array<TestObject> = Array.from({ length: streams }, (_, index) => ({ number: 10 + index, body: '<</Length 2 0 R>>\nstream\nabc\nendstream' }));
+  const pdf = buildPdf([
+    holder === 'file'
+      ? { xref: 'classic', objects: [{ number: 2, body: `%${'x'.repeat(10_000)}\n3` }, ...objects] }
+      : {
+          xref: 'stream',
+          objects,
+          objectStreams: [
+            {
+              number: 4,
+              members: [
+                { number: 3, body: `(${'x'.repeat(10_000)})` },
+                { number: 2, body: '3' },
+              ],
+            },
+          ],
+        },
+  ]);
+  const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections));
   return used(() => {
     for (let index = 0; index < streams; index++) {
       expect(ObjectStoreOutsideOperation.prototype.spelling.call(store, 10 + index).regular).toBe(true);
@@ -1292,8 +1306,11 @@ describe('how the source writes an object', () => {
     expect(asked).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
-  it('reads a Length that many streams share once, however many streams name it', () => {
-    const [ten, twenty, thirty] = [sharedLengthCharge(10), sharedLengthCharge(20), sharedLengthCharge(30)];
+  it.each([
+    ['an object of the file', 'file'],
+    ['a member of an object stream', 'object stream'],
+  ] as const)('reads a Length that many streams share once, however many streams name it, held in %s', (_name, holder) => {
+    const [ten = 0, twenty = 0, thirty = 0] = [10, 20, 30].map(streams => sharedLengthCharge(streams, holder));
     expect([twenty - ten === thirty - twenty, twenty - ten < 10_000]).toStrictEqual([true, true]);
   });
 
