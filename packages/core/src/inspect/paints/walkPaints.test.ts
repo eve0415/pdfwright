@@ -226,11 +226,9 @@ describe('paints that leave no mark', () => {
       { number: 101, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<${PROPERTIES}>>`, `1 0 0 rg ${FILL} /OC /Off BDC ${FILL} EMC`) },
       { number: 102, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 10 0 R>>' },
     ];
-    expect(walk({ ...page, entries: '/Annots[100 0 R 102 0 R]' }, objects, { annotations: 'printable' }).paints.map(paint => describePaint(paint))).toStrictEqual([
-      'fill unknown optional-content [DeviceRGB 1 0 0]',
-      'fill none optional-content',
-      'annotation unknown optional-content',
-    ]);
+    expect(
+      walk({ ...page, entries: '/Annots[100 0 R 102 0 R]' }, objects, { annotations: 'printable' }).paints.map(paint => describePaint(paint)),
+    ).toStrictEqual(['fill unknown optional-content [DeviceRGB 1 0 0]', 'fill none optional-content', 'annotation unknown optional-content']);
   });
 
   it('reads an image and an image mask at alpha 0 as painted, since Ghostscript draws a downsampled one regardless, and at a group alpha of 0 as leaving no mark', () => {
@@ -323,7 +321,6 @@ describe('paints whose colour is unknown', () => {
     ]);
   });
 });
-
 
 describe('patterns and Type 3 glyphs', () => {
   it("paints an uncoloured tiling pattern's cell in the colour scn gave, whatever colour its cell sets", () => {

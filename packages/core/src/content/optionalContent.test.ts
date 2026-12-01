@@ -233,7 +233,16 @@ describe('optional content membership dictionaries', () => {
       `<</Type/OCMD/VE[/Not ${A}]>>`,
     ]);
     const content = reader(CATALOG, objects);
-    expect(each(objects).map(number => content.membership(pdfReference(number, 0)).contested)).toStrictEqual([false, false, false, true, true, true, true, true]);
+    expect(each(objects).map(number => content.membership(pdfReference(number, 0)).contested)).toStrictEqual([
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
     expect(content.membership(pdfReference(11, 0)).contested).toBe(false);
   });
 
