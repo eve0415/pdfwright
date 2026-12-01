@@ -1,9 +1,10 @@
 import type { WriteIllustratorPdfOptions } from './index.ts';
 import type { IllustratorDocument, Layer } from './model/illustratorDocument.ts';
 
-import { InvalidArgumentError, ValidationError, compareDocuments, loadDocument, pdfDate, pdfDateString } from '@pdfwright/core';
+import { InvalidArgumentError, ValidationError, compareDocuments, loadDocument, md5, pdfDate, pdfDateString } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
+import { writeNative } from './native/writeNative.ts';
 import { normalizeModel } from './testing/normalizeModel.ts';
 import { rawZstandardFrame } from './testing/rawZstandardFrame.ts';
 import { readIllustratorContainer, readIllustratorPdf } from './testing/readIllustratorPdf.ts';
@@ -39,6 +40,33 @@ const model: IllustratorDocument = {
   ],
   lastModified: date,
 };
+
+// The MD5 of every byte the writer gave for each single-artboard document below, recorded so that a change to the writer's output shows here.
+const hex = (bytes: Uint8Array): string => [...md5(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+const pinned: IllustratorDocument = {
+  ...model,
+  artboard: { width: 100.5, height: 70 / 3 + 50, bleed: { top: 1, right: 2, bottom: 3, left: 4 }, name: 'Board' },
+};
+
+describe('single-artboard output', () => {
+  it.each([
+    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: '6b8aa57d05b7b5ebd671cce0b9024684' },
+    { name: 'a named artboard with bleed sides', bytes: () => writeIllustratorPdf(pinned), digest: 'f164c9f2501371761782d916f7c0f03f' },
+    {
+      name: 'a named artboard with bleed sides from the top-left origin',
+      bytes: () => writeIllustratorPdf(pinned, { nativeOrigin: 'artboard-top-left' }),
+      digest: '79b93a5ba386baaa871e7bff2d7f288e',
+    },
+    { name: 'the native copy of a named artboard with bleed sides', bytes: () => writeNative(pinned).bytes, digest: '0fe6903fcc9a1fa70b8084660aef2299' },
+    {
+      name: 'the native copy of a named artboard with bleed sides from the top-left origin',
+      bytes: () => writeNative(pinned, { nativeOrigin: 'artboard-top-left' }).bytes,
+      digest: '52e259270b431b5e2bc1276337b23e83',
+    },
+  ])('is the same for $name', ({ bytes, digest }) => {
+    expect(hex(bytes())).toBe(digest);
+  });
+});
 
 describe('illustrator PDF writer', () => {
   it('writes a deterministic one-page PDF with page-piece data', () => {
