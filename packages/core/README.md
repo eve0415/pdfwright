@@ -6,6 +6,10 @@ Install with `pnpm add @pdfwright/core`.
 
 See the [repository README](https://github.com/eve0415/pdfwright#readme) for usage and API details.
 
+## Page boxes
+
+`LoadedPage.boxes()` and `LoadedPage.box(name)` return fresh box objects, rectangle arrays and ancestor references. Changing a returned value does not change another returned box or the document; use `setBox` to edit a page boundary.
+
 ## Decoding images
 
 `decodeJpeg` and `decodePng` decode image files with web-standard APIs only, so the same bytes decode to the same samples in browsers, Workers, Node, Deno and Bun. Neither converts colour: each returns the file's samples together with the colour information the file carries, for the caller to apply.
