@@ -1099,8 +1099,8 @@ describe('how the source writes an object', () => {
     ]);
   });
 
-  // An object without endobj makes Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 rebuild the cross-reference data and read the last copy of each object in the file.
-  it('reads an object without endobj as not regular, kept parsed or not', () => {
+  // Where the cross-reference data names an object's offset, Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the object there without endobj, and a later copy of it in the file is not read.
+  it('reads an object without endobj as regular, kept parsed or not', () => {
     const answers = [0, 1_048_576].map(parsedObjectCacheBytes => {
       const pdf = buildPdf([
         {
@@ -1108,48 +1108,24 @@ describe('how the source writes an object', () => {
           objects: [
             { number: 1, body: '<</K 1>>' },
             { number: 2, body: '<</K 2>>' },
-            { number: 3, body: '<</K 3>>' },
+            { number: 3, body: '<</Length 3>>\nstream\nabc\nendstream' },
           ],
         },
       ]);
-      const bytes = latin1Bytes(pdf.text.replace('<</K 2>>\nendobj', '<</K 2>>\n      '));
+      const bytes = latin1Bytes(pdf.text.replace('<</K 2>>\nendobj', '<</K 2>>\n      ').replace('endstream\nendobj', 'endstream\n      '));
       const { store, warnings } = storeFrom(bytes, lastSection(pdf.sections), { parsedObjectCacheBytes });
       const values = [1, 2, 3].map(number => store.resolve(number, 0).kind);
-      return [values, [1, 2, 3].map(number => store.spelling(number).regular), warnings.map(warning => warning.code)];
+      return [values, [1, 2, 3].map(number => store.spelling(number).regular), warnings.map(warning => [warning.code, warning.objectNumber])];
     });
-    expect(answers).toStrictEqual([
-      [['dictionary', 'dictionary', 'dictionary'], [true, false, true], ['missing-endobj']],
-      [['dictionary', 'dictionary', 'dictionary'], [true, false, true], ['missing-endobj']],
-    ]);
-  });
-
-  it('tells a missing endobj from what the parse found, not from the last bytes of the object', () => {
-    const pdf = buildPdf([
-      {
-        xref: 'classic',
-        objects: [
-          { number: 1, body: '/xendobj' },
-          { number: 2, body: '(endobj)' },
-          { number: 3, body: '<</Length 3>>\nstream\nabc\nendstream' },
-          { number: 4, body: '<</Length 3>>\nstream\nabc\nendstream' },
-          { number: 5, body: '/xendobj' },
-        ],
-      },
-    ]);
-    // Objects 1 and 3 lose their endobj keyword: the name of object 1 then ends in its letters, and the stream of object 3 ends at endstream.
-    const text = pdf.text.replace('/xendobj\nendobj', '/xendobj\n      ').replace('endstream\nendobj', 'endstream\n      ');
-    const { store, warnings } = storeFrom(latin1Bytes(text), lastSection(pdf.sections));
-    const kinds = [1, 2, 3, 4, 5].map(number => store.resolve(number, 0).kind);
-    expect([kinds, [1, 2, 3, 4, 5].map(number => store.spelling(number).regular), warnings.map(warning => [warning.code, warning.objectNumber])]).toStrictEqual(
+    const expected = [
+      ['dictionary', 'dictionary', 'stream'],
+      [true, true, true],
       [
-        ['name', 'string', 'stream', 'stream', 'name'],
-        [false, true, false, true, true],
-        [
-          ['missing-endobj', 1],
-          ['missing-endobj', 3],
-        ],
+        ['missing-endobj', 2],
+        ['missing-endobj', 3],
       ],
-    );
+    ];
+    expect(answers).toStrictEqual([expected, expected]);
   });
 
   // Ghostscript 10.05.1 and Poppler 25.03 read a stream to its Length, where the store reads to endstream.

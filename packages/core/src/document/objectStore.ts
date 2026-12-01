@@ -413,7 +413,7 @@ export class ObjectStore {
 
   /**
    * How the source writes object `objectNumber`, read again from its bytes: whether it is regular, and whether a literal string in it holds a CARRIAGE RETURN.
-   * An object is regular where no number or name in it is one `LexContext.irregularToken` reports, it ends with endobj, its stream ends where its Length says, and the object that holds an indirect Length is regular and no stream; a member of an object stream, where the stream's own object is regular so, with a Length that is direct or held in an object of the file (ISO 32000-1:2008, 7.5.7), and the header of the stream gives one pair of numbers a member, with no object number twice and offsets that increase.
+   * An object is regular where no number or name in it is one `LexContext.irregularToken` reports, its stream ends where its Length says, and the object that holds an indirect Length is regular and no stream; a member of an object stream, where the stream's own object is regular so, with a Length that is direct or held in an object of the file (ISO 32000-1:2008, 7.5.7), and the header of the stream gives one pair of numbers a member, with no object number twice and offsets that increase.
    * Nothing further is followed, so no chain or cycle of Length objects or object streams is walked. An object number not in use is regular, and an object that cannot be read again is not.
    * The read charges the operation as a parse does, once for each object of a document, and leaves the parsed objects kept, the decoded object streams kept and their order, the warnings and the repeated keys as they are. `decoded` keeps the object streams decoded for the calls that share it, where the store does not hold them.
    * Only the exhaustion of an operation's budget is thrown.
@@ -450,9 +450,9 @@ export class ObjectStore {
     const lengths: Array<number> = [];
     const context: StoreContext = {
       ...this.context,
-      // The warnings were reported when the object was first read. A stream that does not end where its Length says is read otherwise by Ghostscript 10.05.1 and Poppler 25.03, which read to the Length; an object without endobj makes all three renderers rebuild the cross-reference data, and read the last copy of each object in the file.
+      // The warnings were reported when the object was first read. A stream that does not end where its Length says is read otherwise by Ghostscript 10.05.1 and Poppler 25.03, which read to the Length; all three renderers read an object without endobj at the offset the cross-reference data gives, as this does.
       warn: warning => {
-        regular &&= warning.code !== 'stream-length-recovered' && warning.code !== 'missing-endobj';
+        regular &&= warning.code !== 'stream-length-recovered';
       },
       irregularToken: (_offset, kind) => {
         if (kind === 'string') {
@@ -520,19 +520,6 @@ export class ObjectStore {
         chargeLexer(meter, lexer);
       }
     });
-    // What the parse recorded says whether it found endobj: without the keyword, the object ends where its value does, or its stream's endstream keyword.
-    const closed =
-      source.stream === undefined
-        ? source.valueEnd
-        : this.source.parseAt(source.stream.dataEnd, context, (window, local, lexContext) => {
-            const lexer = new Lexer(window, local, lexContext);
-            try {
-              return window.base + lexer.next().end;
-            } finally {
-              chargeLexer(meter, lexer);
-            }
-          });
-    regular &&= source.objectEnd > closed;
     // A stream ends where its Length says when the Length is the length of the data it was read with.
     const lengths: Array<number> = [];
     if (value.kind === 'stream' && source.stream !== undefined) {
