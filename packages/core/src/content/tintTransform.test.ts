@@ -68,6 +68,18 @@ describe('tint transforms', () => {
     expect(inOperation(() => new TintTransforms(textPdf({ pages: [{ content: '' }] }), () => undefined).alternate(pdfName('DeviceGray'), [0]))).toBeUndefined();
   });
 
+  it('builds a function that cannot be read once, however often its space is evaluated', () => {
+    // The function reader counts 65,536 function objects at most; a function built again on every call would pass that limit.
+    const results = inOperation(() => {
+      const document = textPdf({ pages: [{ content: '' }], objects: OBJECTS });
+      const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+      const transforms = new TintTransforms(document, read);
+      const space = read(pdfReference(103, 0));
+      return new Set(Array.from({ length: 65_537 }, () => transforms.alternate(space, [0.5])));
+    });
+    expect(results).toStrictEqual(new Set([undefined]));
+  });
+
   it('lets a function past its limits throw', () => {
     expect(() => evaluate(106, [0.5])).toThrow(ResourceLimitError);
   });
