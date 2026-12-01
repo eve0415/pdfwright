@@ -8,7 +8,7 @@ import path from 'node:path';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { magick, runQpdf } from '../../../../scripts/readerOracle.ts';
+import { magick, runChecked, runQpdf } from '../../../../scripts/readerOracle.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { pdfDate } from '../date/pdfDate.ts';
@@ -46,6 +46,17 @@ const pixels = Uint8Array.of(0, 0, 0, 255, 128, 64);
 
 const jpegFixture = async (): Promise<Uint8Array> =>
   magick(['ppm:-', '-sampling-factor', '1x1,1x1,1x1', '-quality', '90', 'jpeg:-'], Uint8Array.of(...new TextEncoder().encode('P6\n2 1\n255\n'), ...pixels));
+const progressiveJpegFixture = async (): Promise<Uint8Array> =>
+  magick(
+    ['ppm:-', '-sampling-factor', '1x1,1x1,1x1', '-interlace', 'JPEG', '-quality', '90', 'jpeg:-'],
+    Uint8Array.of(...new TextEncoder().encode('P6\n2 1\n255\n'), ...pixels),
+  );
+// jpegtran rewrites a progressive file as a sequential one with the same coefficients, so decoding it gives the samples libjpeg's transcode defines.
+const sequentialTranscode = async (jpeg: Uint8Array): Promise<Uint8Array> => {
+  const { stdout, stderr } = await runChecked('jpegtran', [], jpeg);
+  expect(stderr).toBe('');
+  return stdout;
+};
 const grayJpegFixture = async (): Promise<Uint8Array> =>
   magick(['pgm:-', '-quality', '90', 'jpeg:-'], Uint8Array.of(...new TextEncoder().encode('P5\n2 1\n255\n'), 0, 200));
 const cmykJpegFixture = async (): Promise<Uint8Array> =>
@@ -548,8 +559,13 @@ describe('image colour conversion', () => {
     }).toThrow(expect.objectContaining({ constructor: UnsupportedFeatureError, reason: 'compressed-rgb-image' }));
   });
 
-  it('transcodes a generated DCT RGB image to streamed Flate CMYK with PDF/X metadata', async () => {
-    const jpeg = await jpegFixture();
+  it.each([
+    { name: 'a generated DCT RGB image', fixture: jpegFixture, progressive: false },
+    { name: 'a generated progressive DCT RGB image', fixture: progressiveJpegFixture, progressive: true },
+  ])('transcodes $name to streamed Flate CMYK with PDF/X metadata', async ({ fixture: makeJpeg, progressive }) => {
+    const jpeg = await makeJpeg();
+    const sequential = progressive ? await sequentialTranscode(jpeg) : jpeg;
+    expect([decodeJpeg(jpeg).progressive, decodeJpeg(sequential).progressive]).toStrictEqual([progressive, false]);
     const document = loadDocument(imagePdf('DCTDecode', jpeg));
     const report = convertToCmyk(document, {
       sourceRgbProfile: source.bytes,
@@ -573,7 +589,7 @@ describe('image colour conversion', () => {
     const image = imageStream(reloaded.get(pdfReference(5, 0)));
     expect(image.dictionary.get(pdfName('Filter').bytes)).toStrictEqual(pdfName('FlateDecode'));
     expect(image.dictionary.get(pdfName('ColorSpace').bytes)).toStrictEqual(pdfName('DeviceCMYK'));
-    const rgb = joined([...decodeJpeg(jpeg).rows()]);
+    const rgb = joined([...decodeJpeg(sequential).rows()]);
     const transform = createColorTransform({ kind: 'icc', profile: source }, destination, { intent: 'relativeColorimetric', blackPointCompensation: true });
     const expected = new Uint8Array(8);
     transform.convertRow8(rgb, expected, 2);
@@ -582,8 +598,13 @@ describe('image colour conversion', () => {
     expect(checkPdfX4(reloaded).summary).toBe('no-violation-found-by-these-rules');
   });
 
-  it('moves a transcoded inline JPEG into a streamed Flate image XObject', async () => {
-    const jpeg = await jpegFixture();
+  it.each([
+    { name: 'inline JPEG', fixture: jpegFixture, progressive: false },
+    { name: 'inline progressive JPEG', fixture: progressiveJpegFixture, progressive: true },
+  ])('moves a transcoded $name into a streamed Flate image XObject', async ({ fixture: makeJpeg, progressive }) => {
+    const jpeg = await makeJpeg();
+    const sequential = progressive ? await sequentialTranscode(jpeg) : jpeg;
+    expect([decodeJpeg(jpeg).progressive, decodeJpeg(sequential).progressive]).toStrictEqual([progressive, false]);
     const document = loadDocument(imagePdf('FlateDecode', deflateZlib(pixels)));
     const content = joined([new TextEncoder().encode('BI /W 2 /H 1 /BPC 8 /CS /RGB /F /DCT ID\n'), jpeg, new TextEncoder().encode('\nEI')]);
     document.replaceStreamData(pdfReference(4, 0), content, { filter: 'FlateDecode' });
@@ -605,7 +626,7 @@ describe('image colour conversion', () => {
     ]);
     const internals = internalsOf(reloaded);
     const data = internals === undefined ? 'no internals' : decodedData(internals, image);
-    expect(data).toStrictEqual(rgbRow([...joined([...decodeJpeg(jpeg).rows()])]));
+    expect(data).toStrictEqual(rgbRow([...joined([...decodeJpeg(sequential).rows()])]));
   });
 
   it('limits total decoded JPEG bytes in XObject and inline transcode', () => {
