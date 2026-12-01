@@ -667,6 +667,8 @@ class Interpreter {
   // The paints of the running glyph procedure of page text, counted for its GlyphDrawnEvent.
   // The paints of each running tiling cell and glyph procedure, innermost last, each counting the paints of those inside it too.
   private counters: Array<PaintCount> = [];
+  // The transfer function the ExtGState of a shading pattern the paint being made uses sets, the first when several do; patterns are read before the paint's event and run no content until after it.
+  private shadingTransfer: PdfDirectObject | undefined = undefined;
   private readonly optionalContent: OptionalContent | undefined;
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new Set<InspectWarning>();
@@ -879,10 +881,9 @@ class Interpreter {
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<(paint: number) => void> = [];
     const marking: Array<number> = [];
-    const transfers: Array<PdfDirectObject> = [];
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
-      const painted = isPatternSpace(use) ? this.pattern(step, { use, cells, transfers, group: this.cellGroup(kind, index), hidden, space: index }) : undefined;
+      const painted = isPatternSpace(use) ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), hidden, space: index }) : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
         spaceOf.push(index);
@@ -893,12 +894,18 @@ class Interpreter {
       }
     }
     const paint = this.sequence;
-    const [transfer] = transfers;
+    const transfer = this.takeShadingTransfer();
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
     this.emitSpaces(kind, { colorSpaces: spaces, spaceOf, hidden, marking }, step.scope, state);
     for (const cell of cells) {
       cell(paint);
     }
+  }
+
+  private takeShadingTransfer(): PdfDirectObject | undefined {
+    const transfer = this.shadingTransfer;
+    this.shadingTransfer = undefined;
+    return transfer;
   }
 
   // 11.6.7: a tiling pattern's cell is "implicitly enclosed in a non-isolated transparency group", whose result the paint composites "subject to the values of the graphics state parameters in effect at the time": the alpha constant of the paint's fill or stroke, its blend mode and its soft mask.
@@ -912,20 +919,18 @@ class Interpreter {
     };
   }
 
-  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group`, and a transfer function a shading pattern sets is added to `transfers`.
+  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group`, and a transfer function a shading pattern sets is kept for the paint in `shadingTransfer`.
   private pattern(
     step: Step,
     {
       use,
       cells,
-      transfers,
       group,
       hidden,
       space,
     }: {
       use: ColorSpaceUse;
       cells: Array<(paint: number) => void>;
-      transfers: Array<PdfDirectObject>;
       group: GroupCompositing;
       hidden: boolean;
       space: number;
@@ -939,7 +944,7 @@ class Interpreter {
       const parameters = dictionaryOf(this.deref(dictionary?.get(EXT_G_STATE)));
       const transfer = parameters === undefined ? 'absent' : this.transferOf(parameters);
       if (transfer !== 'absent' && transfer !== undefined) {
-        transfers.push(transfer);
+        this.shadingTransfer ??= transfer;
       }
       const shading = dictionaryOf(this.deref(dictionary?.get(SHADING)));
       return shading === undefined ? undefined : this.imageUse(shading.get(COLOR_SPACE));
