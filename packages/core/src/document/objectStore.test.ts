@@ -94,8 +94,8 @@ const literal = (text: string): PdfObject => ({ kind: 'string', bytes: new TextE
 
 // Object streams 10 to 14 whose DecodeParms is object 7, a null, so that every decode, and nothing else, resolves object 7 once.
 // Stream 10 + k holds objects 20 + 2k and 21 + 2k, four-byte strings such as `(a1)`; object 1 is an in-file string. With `encoding: 'flate'` the streams are compressed, so their decoded data is not a view of the file.
-// `padding` spaces after each member of stream 10 make its decoded data larger without changing its members' spans.
-const fiveStreams = (encoding: 'flate' | 'none', padding = 0) =>
+// `padding` spaces after each member of stream 10, or of every stream with `paddedStreams: 'all'`, make the decoded data larger without changing the members' spans.
+const fiveStreams = (encoding: 'flate' | 'none', padding = 0, paddedStreams: 'first' | 'all' = 'first') =>
   buildPdf([
     {
       xref: 'stream',
@@ -104,7 +104,7 @@ const fiveStreams = (encoding: 'flate' | 'none', padding = 0) =>
         { number: 7, body: 'null' },
       ],
       objectStreams: [10, 11, 12, 13, 14].map(number => {
-        const pad = number === 10 ? ' '.repeat(padding) : '';
+        const pad = number === 10 || paddedStreams === 'all' ? ' '.repeat(padding) : '';
         const stream = {
           number,
           members: [0, 1].map(index => ({ number: 2 * number + index, body: `(${String.fromCodePoint(0x61 + number - 10)}${String(index + 1)})${pad}` })),
@@ -123,8 +123,13 @@ interface CountingStore {
 }
 
 // A store over fiveStreams that counts the decodes of its object streams by the lookups of their DecodeParms.
-const countingStore = (parsedObjectCacheBytes: number, encoding: 'flate' | 'none' = 'none', padding = 0): CountingStore => {
-  const pdf = fiveStreams(encoding, padding);
+const countingStore = (
+  parsedObjectCacheBytes: number,
+  encoding: 'flate' | 'none' = 'none',
+  padding = 0,
+  paddedStreams: 'first' | 'all' = 'first',
+): CountingStore => {
+  const pdf = fiveStreams(encoding, padding, paddedStreams);
   let decodes = 0;
   class DecodeCountingStore extends ObjectStore {
     override resolve(objectNumber: number, generation: number): PdfObject {
@@ -372,15 +377,34 @@ describe('object store', () => {
     expect(store.resolve(1, 0)).toBe(first);
   });
 
+  it('drops a decoded stream that leaves the four read last rather than push out the parsed objects that fit the budget', () => {
+    // Every stream decodes to over 40,000 bytes, more than the 15,000-byte budget, which holds the five stream objects, object 7 and the five members read.
+    const { store, decodes } = countingStore(15_000, 'flate', 20_000, 'all');
+    const first = store.resolve(20, 0);
+    for (const number of [22, 24, 26, 28]) {
+      store.resolve(number, 0);
+    }
+    // Object 20 is still parsed, so reading it again decodes nothing more.
+    expect([store.resolve(20, 0), decodes()]).toStrictEqual([first, 5]);
+  });
+
   it.each([
-    // Unfiltered data is a view of the file and costs nothing: stream 10 costs 64 for each of its two members, and object 28, `(e1)`, costs 40 for each of its 4 bytes plus 128.
-    ['none' as const, 128 + 288],
+    // Unfiltered data is a view of the file and costs nothing, so stream 10 costs 64 for each of its two members.
+    ['none' as const, 128],
     // Decoded Flate data is a copy and costs its 21 bytes as well: a 10-byte header, a newline, and two 4-byte members each followed by a newline.
-    ['flate' as const, 21 + 128 + 288],
+    ['flate' as const, 21 + 128],
   ])(
-    'keeps a stream that left the four used last at a budget of its bytes and those of the member read after it, and decodes it again one byte under, with encoding %s',
-    (encoding, budget) => {
-      // Reading a member of each of the five streams moves stream 10 into the cache, which then holds only it and object 28, whose costs add up to the budget.
+    'keeps a stream that left the four read last while the budget holds it beside the parsed objects, and decodes it again one byte under, with encoding %s',
+    (encoding, decodedCost) => {
+      const { store } = countingStore(Number.MAX_SAFE_INTEGER, encoding);
+      // A parsed object costs 40 per byte of its span, up to the end of a stream's dictionary, plus 128.
+      const parsedCost = (objectNumber: number): number => {
+        const span = store.parse(objectNumber)?.source;
+        const end = span?.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : (span?.valueEnd ?? 0);
+        return 40 * (end - (span?.valueStart ?? 0)) + 128;
+      };
+      // Reading a member of each of the five streams parses the five stream objects, object 7 and five members, and moves stream 10 out of the four read last.
+      const budget = [10, 11, 12, 13, 14, 7, 20, 22, 24, 26, 28].reduce((sum, objectNumber) => sum + parsedCost(objectNumber), decodedCost);
       const sequence = [20, 22, 24, 26, 28, 21];
       expect([decodesFor(budget, sequence, encoding), decodesFor(budget - 1, sequence, encoding)]).toStrictEqual([5, 6]);
     },
