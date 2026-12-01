@@ -15,6 +15,7 @@ const WE_HAVE_A_SCALE = 0x00_08;
 const MORE_COMPONENTS = 0x00_20;
 const WE_HAVE_AN_X_AND_Y_SCALE = 0x00_40;
 const WE_HAVE_A_TWO_BY_TWO = 0x00_80;
+const WE_HAVE_INSTRUCTIONS = 0x01_00;
 
 /** The byte range of each glyph's data in `glyf`, from `loca`, which `parseTrueTypeFont` has checked to never decrease and to end within `glyf`. */
 export interface GlyphLocations {
@@ -49,19 +50,22 @@ const recordLength = (flags: number): number => {
   return 4 + ((flags & ARG_1_AND_2_ARE_WORDS) !== 0 ? 4 : 2) + transform;
 };
 
+/** The walk's marks: 0 for a glyph not reached, 1 while it is on the walk's stack, 2 once its components are all read; and the nesting of each finished glyph, 0 for a simple or empty glyph and one more than its deepest component for a composite. */
+interface Marks {
+  readonly state: Uint8Array;
+  readonly depth: Uint8Array;
+}
+
 /**
- * The glyphs a subset keeps: glyph 0, the roots, and every glyph their composite descriptions place, directly or through other composites, sorted.
- * The walk is depth first without recursion and expands each glyph once, so the work is linear in the glyph data it reads.
- * Component records are read by their flags within the glyph's own `loca` range. A record that runs past its glyph, a component glyph ID at or past numGlyphs, a composite that places itself, and a glyph shorter than its header throw ParseError reason `font-invalid` with the offset in `glyf`; nesting deeper than MAX_COMPONENT_DEPTH throws ResourceLimitError reason `glyph-component-depth`.
+ * Walks from the roots and glyph 0 through every glyph their composite descriptions place, marking each in `marks`, and records in `touched` every glyph it marks.
+ * The walk is depth first without recursion and expands each glyph once, so the work is linear in the glyph data it reads; a glyph already finished in `marks` is not read again.
+ * Component records are read by their flags within the glyph's own `loca` range. A record or the instructions after the last one running past its glyph, a component glyph ID at or past numGlyphs, a composite that places itself, and a glyph shorter than its header throw ParseError reason `font-invalid` with the offset in `glyf`; nesting deeper than MAX_COMPONENT_DEPTH throws ResourceLimitError reason `glyph-component-depth`.
  */
-export const glyphClosure = (internals: TrueTypeInternals, glyphCount: number, roots: Iterable<number>): Array<number> => {
+const walk = (internals: TrueTypeInternals, glyphCount: number, roots: Iterable<number>, marks: Marks, touched: Array<number>): void => {
   const glyf = internals.tables.get('glyf') ?? new Uint8Array();
   const view = new DataView(glyf.buffer, glyf.byteOffset, glyf.byteLength);
   const locations = glyphLocations(internals);
-  // 0 for a glyph not reached, 1 while it is on the walk's stack, 2 once its components are all read.
-  const state = new Uint8Array(glyphCount);
-  // The nesting of a finished glyph: 0 for a simple or empty glyph, one more than its deepest component for a composite.
-  const depth = new Uint8Array(glyphCount);
+  const { state, depth } = marks;
   const stack: Array<Frame> = [];
   // Marks a glyph reached, finishing it at once unless it is a composite, which goes on the stack.
   const enter = (glyph: number): void => {
@@ -71,6 +75,7 @@ export const glyphClosure = (internals: TrueTypeInternals, glyphCount: number, r
       throw invalid(`glyph ${String(glyph)} has ${String(end - start)} bytes, fewer than its 10-byte header`, start);
     }
     // OpenType glyf: "If the number of contours is greater than or equal to zero, this is a simple glyph. If negative, this is a composite glyph".
+    touched.push(glyph);
     if (end === start || view.getInt16(start) >= 0) {
       state[glyph] = 2;
       return;
@@ -107,8 +112,11 @@ export const glyphClosure = (internals: TrueTypeInternals, glyphCount: number, r
       const flags = view.getUint16(at);
       const component = view.getUint16(at + 2);
       frame.at = at + recordLength(flags);
-      // The last record lacks MORE_COMPONENTS; any instructions after it are copied with the glyph and not read.
       frame.read = (flags & MORE_COMPONENTS) === 0;
+      // After the last record, WE_HAVE_INSTRUCTIONS announces a uint16 numInstr and that many bytes of instructions, which are copied with the glyph and not read.
+      if (frame.read && (flags & WE_HAVE_INSTRUCTIONS) !== 0 && (frame.at + 2 > frame.end || frame.at + 2 + view.getUint16(frame.at) > frame.end)) {
+        throw invalid(`the instructions of glyph ${String(frame.glyph)} run past the glyph's data`, frame.at);
+      }
       if (component >= glyphCount) {
         throw invalid(`glyph ${String(frame.glyph)} places glyph ${String(component)}, at or past numGlyphs (${String(glyphCount)})`, at);
       }
@@ -124,11 +132,37 @@ export const glyphClosure = (internals: TrueTypeInternals, glyphCount: number, r
       }
     }
   }
+};
+
+/** The glyphs a subset keeps: glyph 0, the roots, and every glyph their composite descriptions place, directly or through other composites, sorted; `walk` describes the checks and their errors. */
+export const glyphClosure = (internals: TrueTypeInternals, glyphCount: number, roots: Iterable<number>): Array<number> => {
+  const marks = { state: new Uint8Array(glyphCount), depth: new Uint8Array(glyphCount) };
+  walk(internals, glyphCount, roots, marks, []);
   const kept: Array<number> = [];
   for (let glyph = 0; glyph < glyphCount; glyph++) {
-    if (state[glyph] === 2) {
+    if (marks.state[glyph] === 2) {
       kept.push(glyph);
     }
   }
   return kept;
+};
+
+/**
+ * Checks glyphs as `glyphClosure` would keep them, remembering across calls the glyphs already found sound, so that checking each glyph of a font as text first shows it reads every glyph once in all.
+ * A check that throws forgets what it marked, so the next check starts from the glyphs found sound before it.
+ */
+export const createGlyphCheck = (internals: TrueTypeInternals, glyphCount: number): ((roots: Iterable<number>) => void) => {
+  const marks = { state: new Uint8Array(glyphCount), depth: new Uint8Array(glyphCount) };
+  return roots => {
+    const touched: Array<number> = [];
+    try {
+      walk(internals, glyphCount, roots, marks, touched);
+    } catch (error) {
+      for (const glyph of touched) {
+        marks.state[glyph] = 0;
+        marks.depth[glyph] = 0;
+      }
+      throw error;
+    }
+  };
 };

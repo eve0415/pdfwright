@@ -23,6 +23,12 @@ const read = (glyphs: ReadonlyArray<SyntheticGlyph>) => {
   return { internals, glyphCount: font.glyphCount, offsets };
 };
 
+// A ParseError with reason font-invalid at an offset in glyf.
+const expectInvalid = (run: () => Array<number>, offset: number | undefined): void => {
+  expect(run).toThrow(ParseError);
+  expect(run).toThrow(expect.objectContaining({ reason: 'font-invalid', offset }));
+};
+
 const closure = (glyphs: ReadonlyArray<SyntheticGlyph>, roots: ReadonlyArray<number>): ReadonlyArray<number> => {
   const { internals, glyphCount } = read(glyphs);
   return glyphClosure(internals, glyphCount, roots);
@@ -85,17 +91,14 @@ describe('glyphClosure', () => {
 
   it('refuses a composite that places itself', () => {
     const { internals, glyphCount, offsets } = read([box(500), { advance: 600, components: [{ glyph: 1 }] }]);
-    expect(() => glyphClosure(internals, glyphCount, [1])).toThrow(
-      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: (offsets[1] ?? 0) + 10 }),
-    );
+    expect(() => glyphClosure(internals, glyphCount, [1])).toThrow(ParseError);
+    expect(() => glyphClosure(internals, glyphCount, [1])).toThrow(expect.objectContaining({ reason: 'font-invalid', offset: (offsets[1] ?? 0) + 10 }));
   });
 
   it('refuses a component glyph ID at numGlyphs and accepts the one below it', () => {
     expect(closure([box(500), box(510), { advance: 600, components: [{ glyph: 3 }] }, box(520)], [2])).toStrictEqual([0, 2, 3]);
     const { internals, glyphCount, offsets } = read([box(500), box(510), { advance: 600, components: [{ glyph: 4 }] }, box(520)]);
-    expect(() => glyphClosure(internals, glyphCount, [2])).toThrow(
-      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: (offsets[2] ?? 0) + 10 }),
-    );
+    expectInvalid(() => glyphClosure(internals, glyphCount, [2]), (offsets[2] ?? 0) + 10);
   });
 
   it(`accepts composites nested ${String(MAX_COMPONENT_DEPTH)} deep and refuses one more level`, () => {
@@ -111,7 +114,8 @@ describe('glyphClosure', () => {
     const glyphs = [...chain(32), { advance: 600, components: [{ glyph: 32 }] }, { advance: 600, components: [{ glyph: 32 }, { glyph: 33 }] }];
     expect(closure(glyphs, [33])).toHaveLength(34);
     const { internals, glyphCount } = read(glyphs);
-    expect(() => glyphClosure(internals, glyphCount, [34])).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'glyph-component-depth' }));
+    expect(() => glyphClosure(internals, glyphCount, [34])).toThrow(ResourceLimitError);
+    expect(() => glyphClosure(internals, glyphCount, [34])).toThrow(expect.objectContaining({ reason: 'glyph-component-depth' }));
   });
 
   it("reads records within the glyph's own loca range, not up to the end of glyf", () => {
@@ -122,14 +126,24 @@ describe('glyphClosure', () => {
     expect(closure([box(500), box(510), whole, box(520)], [2])).toStrictEqual([0, 1, 2]);
     const cut: SyntheticGlyph = { advance: 600, data: [...header, ...record.slice(0, 7)] };
     const { internals, glyphCount, offsets } = read([box(500), box(510), cut, box(520)]);
-    expect(() => glyphClosure(internals, glyphCount, [2])).toThrow(
-      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: (offsets[2] ?? 0) + 10 }),
-    );
+    expectInvalid(() => glyphClosure(internals, glyphCount, [2]), (offsets[2] ?? 0) + 10);
+  });
+
+  it('refuses a composite whose WE_HAVE_INSTRUCTIONS record is not followed by the instruction length and instructions within the glyph', () => {
+    // A header, then one record of WE_HAVE_INSTRUCTIONS and ARGS_ARE_XY_VALUES placing glyph 1 with byte offsets, then what follows it.
+    const record = [0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x02, 0x00, 0x01, 0x00, 0x00];
+    const glyphs = (tail: ReadonlyArray<number>): Array<SyntheticGlyph> => [box(500), box(510), { advance: 600, data: [...record, ...tail] }, box(520)];
+    expect(closure(glyphs([0, 2, 0xb0, 0x00]), [2])).toStrictEqual([0, 1, 2]);
+    expect(closure(glyphs([0, 0]), [2])).toStrictEqual([0, 1, 2]);
+    const cut = read(glyphs([0, 2, 0xb0]));
+    expectInvalid(() => glyphClosure(cut.internals, cut.glyphCount, [2]), (cut.offsets[2] ?? 0) + 16);
+    const missing = read(glyphs([0]));
+    expectInvalid(() => glyphClosure(missing.internals, missing.glyphCount, [2]), (missing.offsets[2] ?? 0) + 16);
   });
 
   it('refuses a glyph shorter than its 10-byte header and accepts an empty one', () => {
     expect(closure([box(500), { advance: 0 }], [1])).toStrictEqual([0, 1]);
     const { internals, glyphCount, offsets } = read([box(500), { advance: 600, data: [0, 1, 0, 0, 0, 0, 0, 0, 0] }]);
-    expect(() => glyphClosure(internals, glyphCount, [1])).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsets[1] }));
+    expectInvalid(() => glyphClosure(internals, glyphCount, [1]), offsets[1]);
   });
 });
