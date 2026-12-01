@@ -380,9 +380,8 @@ describe('decode parameters given by reference', () => {
     expect(decodeFollowing(input)).toStrictEqual(literals);
   });
 
-  // ISO 32000-1:2008, 7.3.9: "Specifying the null object as the value of a dictionary entry (7.3.7, "Dictionary Objects") shall be equivalent to omitting the entry entirely", and 7.3.10 reads a reference to no object as null; Columns then takes its default, 1.
+  // ISO 32000-1:2008, 7.3.9: "Specifying the null object as the value of a dictionary entry (7.3.7, "Dictionary Objects") shall be equivalent to omitting the entry entirely", and 7.3.10 reads a reference to no object as null; Columns then takes its default, 1. A direct null is not a case here: a dictionary reads it as absent before the decoder sees it.
   it.each([
-    ['null', NULL],
     ['a reference to the null object', pdfReference(11, 0)],
     ['a reference to no object', pdfReference(8, 0)],
   ])('reads a Columns of %s as the default', (_, columns) => {
