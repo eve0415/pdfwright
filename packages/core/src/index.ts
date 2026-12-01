@@ -74,6 +74,8 @@ export { serializeObject } from './serialize/serializeObject.ts';
 export { createDocument } from './document/pdfDocument.ts';
 export { loadDocument } from './document/loadDocument.ts';
 export type { LoadOptions, LoadedDocument, SaveOptions } from './document/loadDocument.ts';
+export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './document/loadedStreams.ts';
+export type { StreamFilter } from './filter/decodeStream.ts';
 export type { DocumentStructure, StructureStatus } from './document/readStructure.ts';
 export type { BoxName, EffectiveBox, EffectiveBoxes, LoadedPage } from './document/loadedPage.ts';
 export type { ResourceCategory } from './document/pageResources.ts';

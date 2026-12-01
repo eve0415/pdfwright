@@ -8,7 +8,9 @@ export type InvalidArgumentReason =
   | 'object-number-limit'
   | 'invalid-object-number'
   | 'object-number-in-use'
-  | 'duplicate-object-number';
+  | 'duplicate-object-number'
+  | 'not-a-stream'
+  | 'stream-options';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
 export class InvalidArgumentError extends PdfwrightError {

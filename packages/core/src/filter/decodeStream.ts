@@ -8,6 +8,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { InflateOutput, inflateZlibInto } from '../flate/inflate.ts';
+import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { decodeAscii85 } from './ascii85.ts';
@@ -78,20 +79,22 @@ const resolveFilterChain = (stream: PdfStream, deref: Deref): ReadonlyArray<Filt
   return filters.map((filter, index) => ({ filter, parameters: parameters[index] }));
 };
 
-interface FilterStep {
+/** A filter's full name and its decode parameters, paired in decoding order (ISO 32000-1:2008, 7.3.8.2, Table 5). */
+export interface StreamFilter {
   readonly name: string;
+  /** A copy of the parameter dictionary, or undefined for defaults. References inside the dictionary are kept as written. Filters that use the same dictionary can share one copy in a result. */
   readonly parameters: PdfDictionaryEntries | undefined;
 }
 
-// The filter at `index` of a chain, or the error that refuses it.
-const filterStep = ({ filter, parameters }: FilterLink, index: number): FilterStep | ParseError => {
+// The filter and its parameters, or the error that refuses them. Decoding also checks the filter's position.
+const filterStep = ({ filter, parameters }: FilterLink, index?: number): StreamFilter | ParseError => {
   if (filter?.kind !== 'name') {
     return new ParseError('a stream filter is not a name', 0, 'stream-filter');
   }
   const written = latin1(filter.bytes);
   const name = NAMES.get(written) ?? written;
   // ISO 32000-1:2008, 7.4.10: "The Crypt filter shall be the first filter in the Filter array entry."
-  if (name === 'Crypt' && index !== 0) {
+  if (name === 'Crypt' && index !== undefined && index !== 0) {
     return new ParseError('the Crypt filter is not the first filter', 0, 'stream-filter');
   }
   // ISO 32000-1:2008, 7.3.8.2, Table 5: DecodeParms is a parameter dictionary, or an array of them with null for a filter that takes the defaults.
@@ -112,9 +115,41 @@ const DECODER_KEYS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   ['Crypt', ['Name']],
 ]);
 
+// ISO 32000-1:2008, 7.4.1, Table 6: filters that encode a sampled image.
+const IMAGE_FILTERS: ReadonlySet<string> = new Set(['DCTDecode', 'JPXDecode', 'CCITTFaxDecode', 'JBIG2Decode']);
+
+const unsupportedFilter = (name: string): UnsupportedFeatureError =>
+  new UnsupportedFeatureError(`the ${name} filter is not supported for decoding`, 'stream-filter');
+
+const listedFilters = (chain: ReadonlyArray<FilterLink>, stopAt?: number): ReadonlyArray<StreamFilter> => {
+  const copies = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
+  return chain.slice(stopAt).map((link, index) => {
+    const step = filterStep(link, stopAt === undefined ? undefined : stopAt + index);
+    if (step instanceof ParseError) {
+      throw step;
+    }
+    if (stopAt !== undefined && !IMAGE_FILTERS.has(step.name) && !DECODER_KEYS.has(step.name)) {
+      throw unsupportedFilter(step.name);
+    }
+    const { parameters } = step;
+    if (parameters === undefined) {
+      return step;
+    }
+    let copy = copies.get(parameters);
+    if (copy === undefined) {
+      copy = cloneDictionary(parameters);
+      copies.set(parameters, copy);
+    }
+    return { name: step.name, parameters: copy };
+  });
+};
+
+/** Reads the stream's filter names and parameter dictionaries, without following values that a decoder would use. */
+export const readStreamFilters = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> => listedFilters(resolveFilterChain(stream, deref));
+
 type DecoderValues = ReadonlyMap<string, PdfObject | undefined>;
 
-interface DecoderStep extends FilterStep {
+interface DecoderStep extends StreamFilter {
   /** The decode parameters the filter reads, each followed one step; undefined for one the dictionary omits. */
   readonly values: DecoderValues;
 }
@@ -245,9 +280,23 @@ const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: D
       throw new UnsupportedFeatureError('the Crypt filter needs decryption, which pdfwright does not perform', 'crypt-filter');
     }
     default: {
-      throw new UnsupportedFeatureError(`the ${name} filter is not supported for decoding`, 'stream-filter');
+      throw unsupportedFilter(name);
     }
   }
+};
+
+const applyFilters = (input: Uint8Array, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): Uint8Array => {
+  let data = input;
+  for (const step of filters) {
+    if (step instanceof ParseError) {
+      throw step;
+    }
+    data = applyFilter(step, data, context);
+  }
+  if (data.length > context.maxDecodedBytes) {
+    throw new ResourceLimitError('max-decoded-bytes', `decoded stream exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
+  }
+  return data;
 };
 
 /**
@@ -259,17 +308,27 @@ const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: D
 export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Array => {
   context.meter.charge(stream.data.length);
   const deref = context.deref ?? direct;
-  let { data } = stream;
-  for (const step of resolveDecoderValues(resolveFilterChain(stream, deref), deref)) {
-    if (step instanceof ParseError) {
-      throw step;
-    }
-    data = applyFilter(step, data, context);
+  return applyFilters(stream.data, resolveDecoderValues(resolveFilterChain(stream, deref), deref), context);
+};
+
+interface FilteredData {
+  readonly data: Uint8Array;
+  readonly remainingFilters: ReadonlyArray<StreamFilter>;
+}
+
+/** Applies the filters before the first image filter and returns the filters still to apply. */
+export const decodeToImage = (stream: PdfStream, context: DecodeContext): FilteredData => {
+  context.meter.charge(stream.data.length);
+  const deref = context.deref ?? direct;
+  const chain = resolveFilterChain(stream, deref);
+  const steps = resolveDecoderValues(chain, deref);
+  const last = steps.at(-1);
+  // The resolver stops at the first filter the decoder cannot apply, including image filters.
+  if (last !== undefined && !(last instanceof ParseError) && IMAGE_FILTERS.has(last.name)) {
+    const data = applyFilters(stream.data, steps.slice(0, -1), context);
+    return { data, remainingFilters: listedFilters(chain, steps.length - 1) };
   }
-  if (data.length > context.maxDecodedBytes) {
-    throw new ResourceLimitError('max-decoded-bytes', `decoded stream exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
-  }
-  return data;
+  return { data: applyFilters(stream.data, steps, context), remainingFilters: [] };
 };
 
 /**

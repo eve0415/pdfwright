@@ -1,6 +1,11 @@
+import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 
 import { parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
+
+/** Copies a dictionary and all of its direct values. */
+export const cloneDictionary = (entries: PdfDictionaryEntries): PdfDictionaryEntries =>
+  parsedDictionaryEntries([...entries.entries()].map(([key, item]) => [key, cloneDirect(item)] as const));
 
 /** A copy of a direct object that shares nothing with it. */
 export const cloneDirect = (value: PdfDirectObject): PdfDirectObject => {
@@ -8,7 +13,7 @@ export const cloneDirect = (value: PdfDirectObject): PdfDirectObject => {
     return { kind: 'array', items: value.items.map(item => cloneDirect(item)) };
   }
   if (value.kind === 'dictionary') {
-    return { kind: 'dictionary', entries: parsedDictionaryEntries([...value.entries.entries()].map(([key, item]) => [key, cloneDirect(item)] as const)) };
+    return { kind: 'dictionary', entries: cloneDictionary(value.entries) };
   }
   if (value.kind === 'name' || value.kind === 'string' || value.kind === 'invalid') {
     return { ...value, bytes: Uint8Array.from(value.bytes) };
@@ -27,7 +32,7 @@ export const cloneObject = (value: PdfObject): PdfObject => {
   }
   return {
     kind: 'stream',
-    dictionary: parsedDictionaryEntries([...value.dictionary.entries()].map(([key, item]) => [key, cloneDirect(item)] as const)),
+    dictionary: cloneDictionary(value.dictionary),
     data: value.data,
   };
 };

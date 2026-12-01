@@ -392,6 +392,8 @@ describe('every public entry point that takes a document', () => {
     pageCount: { exempt: 'the number of pages loading enumerated' },
     page: { exempt: 'a handle on a page loading enumerated, which reads nothing until one of its methods is called' },
     get: { exhausts: document => document.get(pdfReference(18, 0)) },
+    decodeStream: { exhausts: document => document.decodeStream(pdfReference(10, 0)) },
+    encodedStream: { exhausts: document => document.encodedStream(pdfReference(19, 0)) },
     set: { exempt: 'checks the reference against the cross-reference index and keeps a copy of the value, parsing no object' },
     replaceStreamData: {
       exhausts: document => {
