@@ -52,14 +52,18 @@ const sigFlags = (deref: Dereference, acroForm: PdfDirectObject | undefined): nu
 };
 
 const populatedSignatureField = (deref: Dereference, acroForm: PdfDirectObject | undefined): boolean => {
-  // ISO 32000-1:2008, 12.7.3.1, Table 220: FT is inheritable; 12.7.4.5 gives a signature field FT Sig and its V the signature dictionary.
+  // ISO 32000-1:2008, 12.7.3.1, Table 220 makes FT and V inheritable. 12.7.4.5 gives a signature field FT Sig and its V the signature dictionary.
   try {
     const form = deref(acroForm);
     const fields = form?.kind === 'dictionary' ? deref(form.entries.get(FIELDS)) : undefined;
     if (fields?.kind !== 'array') {
       return false;
     }
-    const pending = fields.items.map(value => ({ value, signature: false }));
+    const pending: Array<{ value: PdfDirectObject; signature: boolean; inheritedValue: PdfObject | undefined }> = fields.items.map(value => ({
+      value,
+      signature: false,
+      inheritedValue: undefined,
+    }));
     const visited = new Set<number>();
     for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
       if (next.value.kind === 'reference') {
@@ -74,14 +78,14 @@ const populatedSignatureField = (deref: Dereference, acroForm: PdfDirectObject |
       }
       const type = deref(field.entries.get(FT));
       const signature = type?.kind === 'name' ? new TextDecoder('latin1').decode(type.bytes) === 'Sig' : next.signature;
-      const value = deref(field.entries.get(V));
+      const value = deref(field.entries.get(V)) ?? next.inheritedValue;
       if (signature && value !== undefined && value.kind !== 'null') {
         return true;
       }
       const kids = deref(field.entries.get(KIDS));
       if (kids?.kind === 'array') {
         for (const child of kids.items) {
-          pending.push({ value: child, signature });
+          pending.push({ value: child, signature, inheritedValue: value });
         }
       }
     }

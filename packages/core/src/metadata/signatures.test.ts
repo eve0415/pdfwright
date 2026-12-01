@@ -25,6 +25,13 @@ const protection = (catalog: string, objects: ReadonlyArray<TestObject> = []): s
   return internals === undefined ? 'no internals' : signatureProtection(internals);
 };
 
+const hierarchyProtection = (parent: string, child: string): string | undefined =>
+  protection('/AcroForm<</Fields[3 0 R]>>', [
+    { number: 3, body: `<<${parent}/Kids[4 0 R]>>` },
+    { number: 4, body: `<</Parent 3 0 R${child}>>` },
+    { number: 5, body: '<</Type/Sig/ByteRange[0 10 20 10]/Contents<00>>>' },
+  ]);
+
 describe('signature protection', () => {
   it('finds the SignaturesExist and AppendOnly flags of the interactive form and a permissions dictionary', () => {
     expect([
@@ -81,21 +88,22 @@ describe('signature protection', () => {
     expect(protection('/AcroForm<</Fields[3 0 R]>>', [field])).toBe('signatures-exist');
   });
 
-  // ISO 32000-1:2008, 12.7.3.1, Table 220: FT is inheritable; 12.7.4.5 makes V of a signature field its signature dictionary.
+  // ISO 32000-1:2008, 12.7.3.1, Table 220: FT and V are inheritable.
+  it('finds signatures when the field type and value come from different levels', () => {
+    expect([hierarchyProtection('/V 5 0 R', '/FT/Sig'), hierarchyProtection('/FT/Sig', '/V 5 0 R'), hierarchyProtection('/FT/Tx/V(text)', '')]).toStrictEqual([
+      'signatures-exist',
+      'signatures-exist',
+      undefined,
+    ]);
+  });
+
+  // ISO 32000-1:2008, 12.7.3.1, Table 220: FT is inheritable.
   it.each([
     ['an unsigned signature field', [{ number: 3, body: '<</FT/Sig>>' }], undefined],
     ['a signature field whose value is null', [{ number: 3, body: '<</FT/Sig/V null>>' }], undefined],
     // ISO 32000-1:2008, 7.3.10: a reference to an object that does not exist is the null object.
     ['a signature field whose value refers to a missing object', [{ number: 3, body: '<</FT/Sig/V 5 0 R>>' }], undefined],
     ['a text field with a value', [{ number: 3, body: '<</FT/Tx/V(signed)>>' }], undefined],
-    [
-      'a kid that inherits FT Sig from its parent',
-      [
-        { number: 3, body: '<</FT/Sig/Kids[4 0 R]>>' },
-        { number: 4, body: '<</V<</Type/Sig>>>>' },
-      ],
-      'signatures-exist',
-    ],
     [
       'a kid that overrides an inherited FT Sig',
       [
