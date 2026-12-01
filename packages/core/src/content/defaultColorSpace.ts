@@ -1,0 +1,197 @@
+import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+
+import { decodedData, dictionaryOf, latin1, numberOf } from '../font/fontValues.ts';
+import { pdfName } from '../object/pdfObject.ts';
+
+/** Reads a value, following a reference; undefined for a value that is absent or cannot be read, which the caller reports. */
+export type ObjectReader = (value: PdfObject | undefined) => PdfObject | undefined;
+
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
+const RANGE = pdfName('Range').bytes;
+const COMPONENT_COUNT = pdfName('N').bytes;
+
+// ISO 32000-1:2008, 8.6.5.6: DefaultGray, DefaultRGB and DefaultCMYK correspond to DeviceGray, DeviceRGB and DeviceCMYK.
+const DEFAULT_SPACES: ReadonlyMap<string, Uint8Array> = new Map([
+  ['DeviceGray', pdfName('DefaultGray').bytes],
+  ['DeviceRGB', pdfName('DefaultRGB').bytes],
+  ['DeviceCMYK', pdfName('DefaultCMYK').bytes],
+]);
+
+const UNIT_COMPONENTS: ReadonlyMap<string, number> = new Map([
+  ['DeviceGray', 1],
+  ['CalGray', 1],
+  ['DeviceRGB', 3],
+  ['CalRGB', 3],
+  ['DeviceCMYK', 4],
+  ['Separation', 1],
+]);
+
+// 8.6.5.4, Table 65: a Lab space's Range for a* and b* defaults to [-100 100 -100 100].
+const LAB_RANGE: ReadonlyArray<number> = [-100, 100, -100, 100];
+
+/** The family name of a colour space: the name itself, or the first element of an array; undefined for anything else. */
+export const colorSpaceFamily = (read: ObjectReader, space: PdfObject | undefined): string | undefined => {
+  const family = space?.kind === 'array' ? read(space.items[0]) : space;
+  return family?.kind === 'name' ? latin1(family.bytes) : undefined;
+};
+
+const parameter = (read: ObjectReader, space: PdfObject | undefined, index: number): PdfObject | undefined =>
+  space?.kind === 'array' ? read(space.items[index]) : undefined;
+
+const numbers = (read: ObjectReader, value: PdfObject | undefined): Array<number> | undefined => {
+  const array = read(value);
+  if (array?.kind !== 'array') {
+    return undefined;
+  }
+  const values = array.items.map(item => numberOf(read(item)));
+  return values.every(item => item !== undefined) ? values : undefined;
+};
+
+/**
+ * The minimum and maximum of each component of a colour space, flattened: 0 and 1 for device, CalGray, CalRGB, Separation and DeviceN components (ISO 32000-1:2008, 8.6.4); 0 to 100 for L* and the Range of a* and b* in a Lab space (Table 65); an ICCBased space's Range, 0 to 1 by default (Table 66); 0 to hival for an Indexed space (8.6.6.3).
+ * Undefined for a Pattern space, which has no components of its own, and for a space that cannot be read.
+ */
+export const componentRanges = (read: ObjectReader, space: PdfObject | undefined): ReadonlyArray<number> | undefined => {
+  const family = colorSpaceFamily(read, space);
+  if (family === undefined) {
+    return undefined;
+  }
+  const count = UNIT_COMPONENTS.get(family);
+  if (count !== undefined) {
+    return Array.from({ length: count * 2 }, (_, index) => index % 2);
+  }
+  if (family === 'DeviceN') {
+    const names = parameter(read, space, 1);
+    return names?.kind === 'array' && names.items.length > 0 ? names.items.flatMap(() => [0, 1]) : undefined;
+  }
+  if (family === 'Lab') {
+    const range = numbers(read, dictionaryOf(parameter(read, space, 1))?.get(RANGE));
+    return [0, 100, ...(range?.length === 4 ? range : LAB_RANGE)];
+  }
+  if (family === 'ICCBased') {
+    const stream = parameter(read, space, 1);
+    const dictionary = stream?.kind === 'stream' ? stream.dictionary : undefined;
+    const components = numberOf(read(dictionary?.get(COMPONENT_COUNT)));
+    if (components !== 1 && components !== 3 && components !== 4) {
+      return undefined;
+    }
+    const range = numbers(read, dictionary?.get(RANGE));
+    return range?.length === components * 2 ? range : Array.from({ length: components * 2 }, (_, index) => index % 2);
+  }
+  if (family === 'Indexed') {
+    const hival = numberOf(parameter(read, space, 2));
+    return hival !== undefined && Number.isInteger(hival) && hival >= 0 ? [0, hival] : undefined;
+  }
+  return undefined;
+};
+
+/**
+ * Default colour spaces (ISO 32000-1:2008, 8.6.5.6): "When a device colour space is selected, the ColorSpace subdictionary of the current resource dictionary … is checked for the presence of an entry designating a corresponding default colour space", whose value "shall be used as the colour space for the operation currently being performed".
+ * A space comes back as given when nothing replaces it, so a caller tells a substitution by comparing; a space made by replacing part of another is made once for each space and resource dictionary, so that callers keying by the space see one object.
+ */
+export class DefaultColorSpaces {
+  private readonly read: ObjectReader;
+  private readonly made = new WeakMap<PdfObject, Map<PdfDictionaryEntries | undefined, PdfObject>>();
+
+  constructor(read: ObjectReader) {
+    this.read = read;
+  }
+
+  // The value the resources give the Default space of a device family, as written there; undefined for another space or none given.
+  private defaultOf(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined): PdfDirectObject | undefined {
+    if (space?.kind !== 'name' || resources === undefined) {
+      return undefined;
+    }
+    const key = DEFAULT_SPACES.get(latin1(space.bytes));
+    if (key === undefined) {
+      return undefined;
+    }
+    const value = dictionaryOf(this.read(resources.get(COLOR_SPACE)))?.get(key);
+    const resolved = this.read(value);
+    return resolved === undefined || resolved.kind === 'null' ? undefined : value;
+  }
+
+  /** A device space replaced by its Default space; any other space unchanged. Used for a space selected on its own, such as the alternate of a Separation or DeviceN space where it is actually selected. */
+  device(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined): PdfObject | undefined {
+    const value = this.defaultOf(space, resources);
+    return value === undefined ? space : this.read(value);
+  }
+
+  /** The space a paint in `space` uses: a device space replaced by its Default space, and likewise "The underlying colour space of a Pattern colour space" and "The base colour space of an Indexed colour space"; a Separation's or DeviceN's alternate is left to `device`, since 8.6.5.6 replaces it "only if the alternate colour space is actually selected". */
+  painted(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined): PdfObject | undefined {
+    if (space?.kind !== 'array') {
+      return this.device(space, resources);
+    }
+    let byResources = this.made.get(space);
+    const known = byResources?.get(resources);
+    if (known !== undefined) {
+      return known;
+    }
+    // Both families keep the space they are based on second: [/Indexed base hival lookup] (8.6.6.3) and [/Pattern underlying] (8.6.6.2).
+    const family = colorSpaceFamily(this.read, space);
+    const value = family === 'Indexed' || family === 'Pattern' ? this.defaultOf(this.read(space.items[1]), resources) : undefined;
+    const substituted: PdfObject = value === undefined ? space : { kind: 'array', items: space.items.with(1, value) };
+    if (byResources === undefined) {
+      byResources = new Map();
+      this.made.set(space, byResources);
+    }
+    byResources.set(resources, substituted);
+    return substituted;
+  }
+}
+
+/** The colour tables of Indexed colour spaces, each read once. */
+export class IndexedPalettes {
+  private readonly document: DocumentInternals;
+  private readonly read: ObjectReader;
+  private readonly tables = new WeakMap<PdfObject, Uint8Array | undefined>();
+
+  constructor(document: DocumentInternals, read: ObjectReader) {
+    this.document = document;
+    this.read = read;
+  }
+
+  // 8.6.6.3: lookup "may be either a stream or (PDF 1.2) a byte string".
+  private table(space: PdfObject & { kind: 'array' }): Uint8Array | undefined {
+    if (this.tables.has(space)) {
+      return this.tables.get(space);
+    }
+    const lookup = this.read(space.items[3]);
+    let bytes: Uint8Array | undefined;
+    if (lookup?.kind === 'string') {
+      bytes = lookup.bytes;
+    } else if (lookup?.kind === 'stream') {
+      const data = decodedData(this.document, lookup);
+      bytes = typeof data === 'string' ? undefined : data;
+    }
+    this.tables.set(space, bytes);
+    return bytes;
+  }
+
+  /**
+   * The colour an index selects in an Indexed space, in its base space (ISO 32000-1:2008, 8.6.6.3): each byte of the entry "shall be scaled to the range of the corresponding colour component in the base colour space; that is, 0 corresponds to the minimum value in the range for that component, and 255 corresponds to the maximum".
+   * Undefined for another space, an index that is not an integer from 0 to hival, which 8.6.6.3 does not define, and a table too short for the entry or that cannot be read.
+   */
+  lookup(space: PdfObject | undefined, index: number): ReadonlyArray<number> | undefined {
+    if (space?.kind !== 'array' || colorSpaceFamily(this.read, space) !== 'Indexed') {
+      return undefined;
+    }
+    const [, hival] = componentRanges(this.read, space) ?? [];
+    const ranges = componentRanges(this.read, this.read(space.items[1]));
+    if (hival === undefined || ranges === undefined || !Number.isInteger(index) || index < 0 || index > hival) {
+      return undefined;
+    }
+    const table = this.table(space);
+    const width = ranges.length / 2;
+    if (table === undefined || table.length < (index + 1) * width) {
+      return undefined;
+    }
+    return Array.from({ length: width }, (_, component) => {
+      const minimum = ranges[component * 2] ?? 0;
+      const maximum = ranges[component * 2 + 1] ?? 1;
+      return minimum + ((table[index * width + component] ?? 0) / 255) * (maximum - minimum);
+    });
+  }
+}

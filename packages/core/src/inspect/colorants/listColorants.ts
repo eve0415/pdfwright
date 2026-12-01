@@ -7,6 +7,7 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
+import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
@@ -28,11 +29,6 @@ const PATTERN = pdfName('Pattern').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const SEPARATION_INFO = pdfName('SeparationInfo').bytes;
 const DEVICE_COLORANT = pdfName('DeviceColorant').bytes;
-const DEFAULT_SPACES: ReadonlyMap<string, Uint8Array> = new Map([
-  ['DeviceGray', pdfName('DefaultGray').bytes],
-  ['DeviceRGB', pdfName('DefaultRGB').bytes],
-  ['DeviceCMYK', pdfName('DefaultCMYK').bytes],
-]);
 
 /** How a painting operation reached a colorant: the operation, and whether it happened in a pattern, a Type 3 glyph procedure or a printable annotation appearance. */
 export type PaintedBy = 'fill' | 'stroke' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'shading' | 'pattern' | 'type3-glyph' | 'annotation';
@@ -216,6 +212,7 @@ class PageScan {
   /** The components of each colour space read, the colorants the operations in it mark. */
   private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
+  private readonly defaults = new DefaultColorSpaces(value => this.read(value));
   readonly warnings: Array<InspectWarning> = [];
   private readonly reported = new Set<string>();
   // The marks of paints whose colour an uncoloured tiling cell or a d1 glyph procedure shapes, by the paint's sequence and its own space, until the cell or procedure has run.
@@ -326,17 +323,9 @@ class PageScan {
     });
   }
 
-  // ISO 32000-1:2008, 8.6.5.6 substitutes a Default* colour space from the current resources when a device-colour operator paints.
+  // ISO 32000-1:2008, 8.6.5.6 substitutes a Default* colour space from the current resources for a device space a paint uses, also as an Indexed base or a Pattern's underlying space.
   private paintedSpace(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined): PdfObject | undefined {
-    if (space?.kind !== 'name') {
-      return space;
-    }
-    const key = DEFAULT_SPACES.get(latin1(space.bytes));
-    if (key === undefined) {
-      return space;
-    }
-    const spaces = dictionaryOf(this.read(resources?.get(COLOR_SPACE)));
-    return this.read(spaces?.get(key)) ?? space;
+    return this.defaults.painted(space, resources);
   }
 
   // ISO 32000-1:2008, 8.11.3.1: hidden content "shall not be drawn", whether marked content or the object's own OC entry hides it.
