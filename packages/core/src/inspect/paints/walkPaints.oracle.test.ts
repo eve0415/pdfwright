@@ -416,6 +416,12 @@ const CASES: ReadonlyArray<Case> = [
     name: 'a white image mask whose FlateDecode data holds EI and operators that fill black in a block past its samples',
     page: { content: `1 g BI ${MASK32} /F /Fl ID ${twoBlocks()}\nEI` },
   },
+  {
+    // The text after the operators, and the EI on its line, are a comment to a reader that runs them.
+    name: 'a white image mask whose ASCII85Decode text holds EI and operators that fill black past its samples',
+    page: { content: `1 g BI ${MASK32} /F /A85 ID zzzzEI${FILL_BLACK} %!!~> EI` },
+  },
+  { name: 'a white image mask whose ASCII85Decode data decodes to more samples than it needs', page: { content: `1 g BI ${MASK32} /F /A85 ID zzzzzz~>\nEI` } },
   // Ghostscript skips an image that optional content hides to the first E followed by I, whatever surrounds them.
   {
     name: 'a hidden image whose data of the length its parameters give holds EI and operators that fill black',
@@ -610,8 +616,11 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['a white image mask with operators that fill black between the EOFB of its CCITTFaxDecode data and EI', false, true, false, false],
   ['a white image mask with operators that fill black between the RTC of its group 3 CCITTFaxDecode data and EI', false, true, false, false],
   ['a white image mask with operators that fill black after the rows of its CCITTFaxDecode data without EndOfBlock', false, true, false, false],
-  // Poppler stops decoding once it has the samples the image needs; the walk is incomplete for data that decodes to more.
+  // MuPDF and Poppler stop decoding once they have the samples the image needs and skip to the next EI; the walk is incomplete for data that decodes to more and holds an E followed by I.
   ['a white image mask whose FlateDecode data holds EI and operators that fill black in a block past its samples', false, false, false, true],
+  ['a white image mask whose ASCII85Decode text holds EI and operators that fill black past its samples', false, false, true, true],
+  // Without an E followed by I in the data, all three draw more samples than the image needs alike.
+  ['a white image mask whose ASCII85Decode data decodes to more samples than it needs', true, false, false, false],
   // Ghostscript skips a hidden image to the first E and I, and runs the fill after them; the walk is incomplete.
   ['a hidden image whose data of the length its parameters give holds EI and operators that fill black', false, true, false, false],
   // The renderers look for object 9 in the body of the file and draw it, where this reads null; the walk is incomplete.

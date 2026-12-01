@@ -126,7 +126,16 @@ describe('the end every renderer gives inline image data', () => {
     ['ASCII85Decode data with operators after ~>', `BI ${MASK} /F /A85 ID zzzz~>${OPERATORS}\nEI`, false],
     ['ASCII85Decode data without ~>', `BI ${MASK} /F /A85 ID zzzz\nEI`, false],
     ['ASCII85Decode data that decodes to fewer samples than the image needs', `BI ${MASK} /F /A85 ID zzz~>\nEI`, true],
-    ['ASCII85Decode data that decodes to one sample byte more than the image needs', `BI ${MASK} /F /A85 ID zzzzzz~>\nEI`, false],
+    // MuPDF and Poppler skip from the samples the image needs to the next E followed by I; without one in the data, more samples end it where Ghostscript does.
+    ['ASCII85Decode data that decodes to more samples than the image needs', `BI ${MASK} /F /A85 ID zzzzzz~>\nEI`, true],
+    [
+      'ASCII85Decode data whose text holds EI and operators past the samples the image needs',
+      `BI ${MASK} /F /A85 ID zzzzEI Q 0 g 20 20 260 360 re f q~>\nEI`,
+      false,
+    ],
+    ['RunLengthDecode data that decodes to more samples than the image needs', `BI ${MASK} /F /RL ID ï\u0000\u0080\nEI`, true],
+    ['RunLengthDecode data with EI in a run past the samples the image needs', `BI ${MASK} /F /RL ID ñ\u0000\u0003xEIx\u0080\nEI`, false],
+    ['FlateDecode data that decodes to more samples than the image needs', `BI ${MASK} /F /Fl ID ${text(deflateZlib(new Uint8Array(32)))}\nEI`, true],
     ['ASCII85Decode data a character of which it refuses', `BI ${MASK} /F /A85 ID zz{z~>\nEI`, false],
     ['ASCIIHexDecode data with operators after >', `BI ${MASK} /F /AHx ID 00>${OPERATORS}\nEI`, false],
     ['ASCIIHexDecode data that ends at >', `BI ${MASK} /F /AHx ID 00>\nEI`, true],

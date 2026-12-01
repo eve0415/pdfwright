@@ -196,7 +196,7 @@ const endsAtMarker = (step: FilterOutput & { readonly input: Uint8Array }): bool
 /**
  * Whether Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 all end the data of an inline image where this does: `length` bytes from `start` in its stream, which white space and EI follow.
  * 8.9.7 does not say how the end is found. All three read unfiltered data by the length the parameters give, and decode filtered data, where Ghostscript then runs what follows each filter's end-of-data marker as operators up to EI, and MuPDF and Poppler, which stop decoding once they have the samples the image needs, skip to the next EI.
- * So unfiltered data has that length; filtered data decodes, through filters this implements, to each filter's end-of-data marker with only white space after it, and to no more samples than the image needs; data whose first filter is DCTDecode ends at its EOI marker; and CCITTFaxDecode data, which this does not decode, has no E followed by I in it and ends at its EOFB or RTC marker, or is group 4 data without EOFB, which all three read to EI.
+ * So unfiltered data has that length; filtered data decodes, through filters this implements, to each filter's end-of-data marker with only white space after it, and, where an E followed by I lies in it, to no more samples than the image needs; data whose first filter is DCTDecode ends at its EOI marker; and CCITTFaxDecode data, which this does not decode, has no E followed by I in it and ends at its EOFB or RTC marker, or is group 4 data without EOFB, which all three read to EI.
  * Inside an outermost ASCIIHexDecode or ASCII85Decode layer, which ends at its own EOD marker, a filter without an end-of-data marker of its own ends with the layer, and an E followed by I in the layer's text does not end CCITTFaxDecode data.
  * For parameters all three refuse, all three end the data at the first EI, which this reads alike where no E followed by I lies in it; for parameters they read differently, and for filters this does not implement, no data ends alike.
  * For an image that optional content hides in some reading, `hidden`, no E followed by I lies in the data either.
@@ -251,7 +251,8 @@ export const endsWhereRenderersEnd = (
   const inText = outerName === 'ASCIIHexDecode' || outerName === 'ASCII85Decode';
   let steps: ReturnType<typeof decodeWithEnds>;
   try {
-    steps = decodeWithEnds({ kind: 'stream', dictionary, data }, context, found.length);
+    // MuPDF and Poppler stop decoding once they have the samples the image needs and skip to the next E followed by I, which ends the data elsewhere than Ghostscript only where such a pair lies in it; so more samples than the image needs are refused only there.
+    steps = decodeWithEnds({ kind: 'stream', dictionary, data }, context, hasEi(data) ? found.length : undefined);
   } catch (error: unknown) {
     if (
       error instanceof ParseError ||
