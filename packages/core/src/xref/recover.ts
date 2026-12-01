@@ -312,12 +312,6 @@ interface SpanReading {
   readonly charged: number;
 }
 
-/** An object stream the scan found: its parse, kept so that its members can be read again, and its own copy, recorded once the stream decodes. */
-interface Carrier {
-  readonly object: ParsedIndirectObject;
-  readonly copy: Copy;
-}
-
 /** The cross-reference entry of each object's latest copy, in increasing order of object number, and the objects whose copies differ, in the same order. */
 interface Ranking {
   readonly ranked: Array<XrefEntry>;
@@ -330,6 +324,48 @@ interface ExtendsLink {
   readonly extends: number | undefined;
 }
 
+/** Object streams grouped into blocks for comparisons: the block of each stream, the range of its rows in the sorted sides, and the streams of each block. */
+interface SpanBlocks {
+  readonly of: ReadonlyMap<number, number>;
+  readonly ranges: ReadonlyMap<number, { readonly from: number; readonly to: number }>;
+  readonly members: ReadonlyArray<ReadonlyArray<number>>;
+}
+
+/** The spans of one object stream that comparisons read again, copied out of its decoded data so that the data can be dropped. */
+class KeptSpans {
+  private readonly starts: Float64Array;
+  private readonly offsets: Float64Array;
+  private readonly bytes: Uint8Array;
+
+  // `rows` are copies in this stream, sorted by start.
+  constructor(data: Uint8Array, copies: ReadonlyArray<Copy>) {
+    const distinct = copies.filter((copy, index) => index === 0 || copy.start !== copies[index - 1]?.start);
+    this.starts = Float64Array.from(distinct, copy => copy.start);
+    this.offsets = new Float64Array(distinct.length + 1);
+    for (const [index, copy] of distinct.entries()) {
+      this.offsets[index + 1] = (this.offsets[index] ?? 0) + copy.end - copy.start;
+    }
+    this.bytes = new Uint8Array(this.offsets[distinct.length] ?? 0);
+    for (const [index, copy] of distinct.entries()) {
+      this.bytes.set(data.subarray(copy.start, copy.end), this.offsets[index]);
+    }
+  }
+
+  get(start: number): Uint8Array {
+    let low = 0;
+    let high = this.starts.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if ((this.starts[middle] ?? 0) < start) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return this.bytes.subarray(this.offsets[low] ?? 0, this.offsets[low + 1] ?? 0);
+  }
+}
+
 /** A value read again for a comparison, and the span it was read from. */
 interface Replayed {
   readonly carrier: number;
@@ -337,8 +373,89 @@ interface Replayed {
   readonly value: PdfObject;
 }
 
-// How many decoded object streams a replay keeps: the two that a pair of copies needs.
-const REPLAY_STREAMS = 2;
+// How many blocks of kept spans a replay holds: the two that a pair of copies needs.
+const KEPT_BLOCKS = 2;
+
+/** Reads copies again to compare them: top-level copies from the file, members from the kept spans of their block. */
+class Replay {
+  private readonly scanner: Scanner;
+  private readonly blocks: SpanBlocks;
+  private readonly sides: Int32Array;
+  // Kept spans by block and stream, least recently used block first.
+  private readonly kept = new Map<number, Map<number, KeptSpans>>();
+  // The value read again last on each side of a comparison, and its span.
+  private copyValue: Replayed | undefined;
+  private latestValue: Replayed | undefined;
+
+  constructor(scanner: Scanner, blocks: SpanBlocks, sides: Int32Array) {
+    this.scanner = scanner;
+    this.blocks = blocks;
+    this.sides = sides;
+  }
+
+  // Whether two copies hold equal values: equal when their bytes are, and otherwise when their values are. `lower` is the lower of their blocks, kept first so that it stays kept for the pairs after.
+  equal(copy: Copy, newest: Copy, lower: number): boolean {
+    this.keep(lower);
+    this.keep(this.blockOf(copy) === lower ? this.blockOf(newest) : this.blockOf(copy));
+    const meter = currentMeter();
+    // Top-level copies had their bytes compared before their digests.
+    if ((copy.carrier !== TOP_LEVEL || newest.carrier !== TOP_LEVEL) && sameBytes(this.spanBytes(copy), this.spanBytes(newest), meter)) {
+      return true;
+    }
+    this.copyValue = this.value(copy, this.copyValue);
+    this.latestValue = this.value(newest, this.latestValue);
+    return deepEqual(this.copyValue.value, this.latestValue.value, 'strict', meter);
+  }
+
+  private blockOf(copy: Copy): number {
+    return copy.carrier === TOP_LEVEL ? TOP_LEVEL : (this.blocks.of.get(copy.carrier) ?? TOP_LEVEL);
+  }
+
+  private keep(block: number): void {
+    if (block === TOP_LEVEL) {
+      return;
+    }
+    const held = this.kept.get(block);
+    if (held !== undefined) {
+      this.kept.delete(block);
+      this.kept.set(block, held);
+      return;
+    }
+    for (const [oldest] of this.kept) {
+      if (this.kept.size < KEPT_BLOCKS) {
+        break;
+      }
+      this.kept.delete(oldest);
+    }
+    const streams = new Map<number, KeptSpans>();
+    for (const carrier of this.blocks.members[block] ?? []) {
+      const range = this.blocks.ranges.get(carrier);
+      const rows = range === undefined ? [] : Array.from(this.sides.subarray(range.from, range.to), row => this.scanner.copies.get(row));
+      streams.set(carrier, new KeptSpans(this.scanner.decodeAgain(carrier).data, rows));
+    }
+    this.kept.set(block, streams);
+  }
+
+  private spanBytes(copy: Copy): Uint8Array {
+    if (copy.carrier === TOP_LEVEL) {
+      return this.scanner.fileSpan(copy);
+    }
+    const kept = this.kept.get(this.blockOf(copy))?.get(copy.carrier);
+    if (kept === undefined) {
+      throw new ParseError(`the spans of object stream ${String(copy.location)} are not kept`, 0);
+    }
+    return kept.get(copy.start);
+  }
+
+  // The value of a copy read again, or `last` when that holds the value of the same span.
+  private value(copy: Copy, last: Replayed | undefined): Replayed {
+    if (last?.carrier === copy.carrier && last.start === copy.start) {
+      return last;
+    }
+    const value = copy.carrier === TOP_LEVEL ? this.scanner.parseAgain(copy) : this.scanner.parseSpan(this.spanBytes(copy));
+    return { carrier: copy.carrier, start: copy.start, value };
+  }
+}
 
 class Scanner {
   private readonly source: ByteSource;
@@ -347,18 +464,14 @@ class Scanner {
   readonly copies = new CopyTable();
   readonly trailers: Array<PdfDictionaryEntries> = [];
   readonly catalogs: Array<number> = [];
-  readonly objectStreams: Array<Carrier> = [];
+  /** The object streams found, as copies of their own objects, recorded once they decode; each is parsed again from the file when it is decoded. */
+  readonly objectStreams: Array<Copy> = [];
   /** Object numbers with copies that cannot be parsed or decoded, including object-stream members. */
   readonly unreadable = new Set<number>();
-  // Readable copies found so far, object streams counted when the scan finds them, before they are decoded.
+  // Readable copies found so far.
   private recovered = 0;
 
   private readonly endstreams: ReadonlyArray<IndexedEndstream>;
-
-  // Object streams decoded again for replays, least recently used first, and the value read again last on each side of a comparison.
-  private readonly replayStreams = new Map<number, DecodedObjectStream>();
-  private replayedCopy: Replayed | undefined;
-  private replayedLatest: Replayed | undefined;
 
   constructor(source: ByteSource, context: RecoveryContext) {
     // A reconstruction scans one contiguous buffer; a source held as several segments is joined for it.
@@ -448,7 +561,11 @@ class Scanner {
     if (objectNumber > MAX_OBJECT_NUMBER || generation > MAX_GENERATION) {
       return keyword + OBJ.length;
     }
-    this.count();
+    const type = typeName(value);
+    // An object stream counts once it decodes.
+    if (type !== 'ObjStm') {
+      this.count();
+    }
     const copy: Copy = {
       objectNumber,
       generation,
@@ -458,12 +575,11 @@ class Scanner {
       end: source.valueEnd,
       digest: valueDigest(value, currentMeter()),
     };
-    const type = typeName(value);
     if (type === 'XRef' && value.kind === 'stream') {
       this.trailers.push(value.dictionary);
     }
     if (type === 'ObjStm') {
-      this.objectStreams.push({ object, copy });
+      this.objectStreams.push(copy);
     } else {
       this.copies.add(copy);
     }
@@ -553,11 +669,13 @@ class Scanner {
   // Members of every object stream found rank at the stream's position. Members that share a span share the digest of one parse of it; the decoded stream is dropped once its members are recorded.
   members(): Array<ExtendsLink> {
     const links: Array<ExtendsLink> = [];
-    for (const [carrier, { object, copy }] of this.objectStreams.entries()) {
-      const stream = this.decode(object);
-      if (stream === undefined) {
+    for (const [carrier, copy] of this.objectStreams.entries()) {
+      const object = this.parseObjectAt(copy.location);
+      const stream = object === undefined ? undefined : this.decode(object);
+      if (object === undefined || stream === undefined) {
         continue;
       }
+      this.count();
       this.copies.add(copy);
       links.push({ objectNumber: stream.objectNumber, extends: stream.extends });
       // Spans are keyed by start, which decides the end, within this stream only.
@@ -596,7 +714,7 @@ class Scanner {
 
   // The file position that ranks a copy: later wins. Object-stream members rank at their stream's position.
   private position(copy: Copy): number {
-    return copy.carrier === TOP_LEVEL ? copy.location : (this.objectStreams[copy.carrier]?.copy.location ?? 0);
+    return copy.carrier === TOP_LEVEL ? copy.location : (this.objectStreams[copy.carrier]?.location ?? 0);
   }
 
   /**
@@ -673,106 +791,119 @@ class Scanner {
 
   /**
    * The objects with a pair of copies, `earlier[i]` and `latest[i]`, whose values differ although their digests are equal.
-   * Pairs are taken in order of the latest copy's object stream, then the earlier copy's, so that each stream is decoded again once for the streams paired with it while two stay decoded, and in order of their spans within those, so that a pair of spans recurring across objects is compared once.
+   * The spans of object-stream members that the pairs name are kept as bytes, in blocks of object streams whose spans total at most maxDecodedBytes, and each stream is decoded once for each block that needs it. When the spans fit in one block, every stream is decoded once more in all.
+   * Pairs are taken in order of their blocks, then of their streams and spans, so that each block stays kept for every pair that needs it, and a pair of spans recurring across objects is compared once.
    */
   private confirm(earlier: ReadonlyArray<number>, latest: ReadonlyArray<number>): Set<number> {
     const { copies } = this;
+    const sides = Int32Array.from({ length: earlier.length * 2 }, (_, index) => (index < earlier.length ? earlier[index] : latest[index - earlier.length]) ?? 0)
+      .filter(row => copies.carrier(row) !== TOP_LEVEL)
+      .sort((left, right) => copies.carrier(left) - copies.carrier(right) || copies.start(left) - copies.start(right));
+    const blocks = this.blocks(sides);
+    const blockOf = (row: number): number => (copies.carrier(row) === TOP_LEVEL ? TOP_LEVEL : (blocks.of.get(copies.carrier(row)) ?? TOP_LEVEL));
     const order = Array.from(earlier, (_, index) => index).toSorted((left, right) => {
       const [leftEarlier, leftLatest, rightEarlier, rightLatest] = [earlier[left] ?? 0, latest[left] ?? 0, earlier[right] ?? 0, latest[right] ?? 0];
       return (
+        Math.min(blockOf(leftEarlier), blockOf(leftLatest)) - Math.min(blockOf(rightEarlier), blockOf(rightLatest)) ||
+        Math.max(blockOf(leftEarlier), blockOf(leftLatest)) - Math.max(blockOf(rightEarlier), blockOf(rightLatest)) ||
         copies.carrier(leftLatest) - copies.carrier(rightLatest) ||
         copies.carrier(leftEarlier) - copies.carrier(rightEarlier) ||
         copies.start(leftLatest) - copies.start(rightLatest) ||
         copies.start(leftEarlier) - copies.start(rightEarlier)
       );
     });
+    const replay = new Replay(this, blocks, sides);
     const differing = new Set<number>();
     let previous: { earlier: Copy; latest: Copy; equal: boolean } | undefined;
-    try {
-      for (const index of order) {
-        const copy = copies.get(earlier[index] ?? 0);
-        const newest = copies.get(latest[index] ?? 0);
-        if (differing.has(copy.objectNumber)) {
-          continue;
-        }
-        const repeated =
-          previous !== undefined &&
-          previous.earlier.carrier === copy.carrier &&
-          previous.earlier.start === copy.start &&
-          previous.latest.carrier === newest.carrier &&
-          previous.latest.start === newest.start;
-        const equal = repeated ? previous?.equal === true : this.equal(copy, newest);
-        previous = { earlier: copy, latest: newest, equal };
-        if (!equal) {
-          differing.add(copy.objectNumber);
-        }
+    for (const index of order) {
+      const copy = copies.get(earlier[index] ?? 0);
+      const newest = copies.get(latest[index] ?? 0);
+      if (differing.has(copy.objectNumber)) {
+        continue;
       }
-    } finally {
-      this.replayStreams.clear();
-      this.replayedCopy = undefined;
-      this.replayedLatest = undefined;
+      const repeated =
+        previous !== undefined &&
+        previous.earlier.carrier === copy.carrier &&
+        previous.earlier.start === copy.start &&
+        previous.latest.carrier === newest.carrier &&
+        previous.latest.start === newest.start;
+      const equal = repeated ? previous?.equal === true : replay.equal(copy, newest, Math.min(blockOf(earlier[index] ?? 0), blockOf(latest[index] ?? 0)));
+      previous = { earlier: copy, latest: newest, equal };
+      if (!equal) {
+        differing.add(copy.objectNumber);
+      }
     }
     return differing;
   }
 
-  // Whether two copies hold equal values, read again as the scan read them: equal when their bytes are, and otherwise when their values are.
-  private equal(copy: Copy, newest: Copy): boolean {
-    const meter = currentMeter();
-    // Top-level copies had their bytes compared before their digests.
-    if ((copy.carrier !== TOP_LEVEL || newest.carrier !== TOP_LEVEL) && sameBytes(this.spanBytes(copy), this.spanBytes(newest), meter)) {
-      return true;
-    }
-    this.replayedCopy = this.replay(copy, this.replayedCopy);
-    this.replayedLatest = this.replay(newest, this.replayedLatest);
-    return deepEqual(this.replayedCopy.value, this.replayedLatest.value, 'strict', meter);
-  }
-
-  private spanBytes(copy: Copy): Uint8Array {
-    return (copy.carrier === TOP_LEVEL ? this.bytes : this.replayStream(copy.carrier).data).subarray(copy.start, copy.end);
-  }
-
-  // The value of a copy parsed again as the scan parsed it, or `last` when that holds the value of the same span.
-  private replay(copy: Copy, last: Replayed | undefined): Replayed {
-    if (last?.carrier === copy.carrier && last.start === copy.start) {
-      return last;
-    }
-    if (copy.carrier === TOP_LEVEL) {
-      const object = this.parseObjectAt(copy.location);
-      if (object === undefined) {
-        throw new ParseError(`object ${String(copy.objectNumber)} no longer parses`, copy.location);
+  // Groups the object streams that `sides`, rows sorted by stream and start, name into blocks in stream order, each holding spans of at most maxDecodedBytes in all unless one stream's spans alone are more.
+  private blocks(sides: Int32Array): SpanBlocks {
+    const of = new Map<number, number>();
+    const ranges = new Map<number, { readonly from: number; readonly to: number }>();
+    const members: Array<Array<number>> = [];
+    let size = 0;
+    for (let from = 0; from < sides.length;) {
+      const carrier = this.copies.carrier(sides[from] ?? 0);
+      let to = from;
+      let bytes = 0;
+      let lastStart = -1;
+      while (to < sides.length && this.copies.carrier(sides[to] ?? 0) === carrier) {
+        const copy = this.copies.get(sides[to] ?? 0);
+        if (copy.start !== lastStart) {
+          bytes += copy.end - copy.start;
+          lastStart = copy.start;
+        }
+        to++;
       }
-      return { carrier: copy.carrier, start: copy.start, value: object.value };
+      if (members.length === 0 || (size > 0 && size + bytes > this.context.maxDecodedBytes)) {
+        members.push([]);
+        size = 0;
+      }
+      members.at(-1)?.push(carrier);
+      of.set(carrier, members.length - 1);
+      ranges.set(carrier, { from, to });
+      size += bytes;
+      from = to;
     }
-    const stream = this.replayStream(copy.carrier);
-    const value = parseMember(stream, { objectNumber: copy.objectNumber, index: copy.generation }, this.quietContext(), currentMeter());
-    return { carrier: copy.carrier, start: copy.start, value };
+    return { of, ranges, members };
+  }
+
+  /** Object stream `carrier` parsed again from the file and decoded again as the scan decoded it, without the warnings the scan reported. */
+  decodeAgain(carrier: number): DecodedObjectStream {
+    const stream = this.objectStreams[carrier];
+    const object = stream === undefined ? undefined : this.parseObjectAt(stream.location);
+    if (object === undefined) {
+      throw new ParseError(`object stream ${String(carrier)} no longer parses`, stream?.location ?? 0);
+    }
+    return decodeObjectStream(object.objectNumber, object.value, this.quietContext(), currentMeter());
+  }
+
+  /** The value of a top-level copy, parsed again as the scan parsed it. */
+  parseAgain(copy: Copy): PdfObject {
+    const object = this.parseObjectAt(copy.location);
+    if (object === undefined) {
+      throw new ParseError(`object ${String(copy.objectNumber)} no longer parses`, copy.location);
+    }
+    return object.value;
+  }
+
+  /** The value of a member's span, parsed from its bytes alone as the scan parsed it. */
+  parseSpan(bytes: Uint8Array): PdfObject {
+    const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quiet(this.context.maxTokenBytes));
+    try {
+      return parseObject(lexer, this.context.maxNesting, fileValueLimit(this.context));
+    } finally {
+      chargeLexer(currentMeter(), lexer);
+    }
+  }
+
+  /** A copy's span in the file. */
+  fileSpan(copy: Copy): Uint8Array {
+    return this.bytes.subarray(copy.start, copy.end);
   }
 
   private quietContext(): RecoveryContext {
     return { ...this.context, ...quiet(this.context.maxTokenBytes) };
-  }
-
-  // Object stream `carrier` decoded again as the scan decoded it, without its warnings, which the scan reported.
-  private replayStream(carrier: number): DecodedObjectStream {
-    const kept = this.replayStreams.get(carrier);
-    if (kept !== undefined) {
-      this.replayStreams.delete(carrier);
-      this.replayStreams.set(carrier, kept);
-      return kept;
-    }
-    const object = this.objectStreams[carrier]?.object;
-    if (object === undefined) {
-      throw new ParseError(`no object stream ${String(carrier)} was found`, 0);
-    }
-    const stream = decodeObjectStream(object.objectNumber, object.value, this.quietContext(), currentMeter());
-    for (const [oldest] of this.replayStreams) {
-      if (this.replayStreams.size < REPLAY_STREAMS) {
-        break;
-      }
-      this.replayStreams.delete(oldest);
-    }
-    this.replayStreams.set(carrier, stream);
-    return stream;
   }
 }
 
@@ -835,7 +966,7 @@ const hasEntry = (entries: ReadonlyArray<XrefEntry>, objectNumber: number): bool
 /**
  * Rebuilds the cross-reference information by scanning the file for "n g obj" headers, trailers and object streams.
  * A later copy of an object outranks an earlier one; pdfwright reports differing copies as ambiguous and uses the latest only when recovery: 'latest' is selected.
- * Each copy is kept as the digest of its value and where its span is, so a reconstruction holds neither parsed values nor decoded object streams beyond the one it reads; copies with equal digests are read again to compare them.
+ * Each copy is kept as the digest of its value and where its span is, so a reconstruction holds neither parsed values nor decoded object streams beyond the one it reads; copies with equal digests are read again to compare them, keeping the bytes of their spans in object streams.
  */
 export const reconstructIndex = (input: ByteSource, context: RecoveryContext): Reconstruction => {
   const scanner = new Scanner(input, context);

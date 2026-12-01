@@ -641,6 +641,70 @@ describe('copies compared by digest', () => {
     expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([]);
   });
 
+  it.each([4, 8])('decodes two streams once more when each of %i later streams holds a copy of one object of each', count => {
+    const padding = 1_000_000;
+    // Streams 3 and 4 hold objects 11 onwards; each later stream holds the latest copies of one object of each, spelled differently, so every later stream pairs with both.
+    const numbers = Array.from({ length: count }, (_, index) => 11 + index * 2);
+    const text = [
+      '%PDF-1.5\n',
+      objectStreamText(
+        3,
+        numbers.map(number => [number, '/A'] as const),
+        { flate: true, padding },
+      ),
+      objectStreamText(
+        4,
+        numbers.map(number => [number + 1, '/A'] as const),
+        { flate: true, padding },
+      ),
+      ...numbers.map((number, index) =>
+        objectStreamText(100 + index, [
+          [number, '/#41'],
+          [number + 1, '/#41'],
+        ]),
+      ),
+    ].join('');
+    // Each decode of stream 3 or 4 charges more than `padding`, and everything else the reconstruction charges is far less: the scan decodes them once, and the comparisons once more.
+    expect(Math.floor(chargedBy(text) / padding)).toBe(4);
+    expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([]);
+  });
+
+  it.each([
+    ['equal', '<</L 2/K 1>>', []],
+    ['different', '<</L 2/K 3>>', [12]],
+  ])('compares copies across blocks of kept spans when the spans exceed maxDecodedBytes, with %s values', (_, second, ambiguous) => {
+    // Streams 3, 4 and 5 hold objects 11 to 13, each a span of 12 bytes; stream 6 holds their latest copies, spelled with the keys in the other order. At a maxDecodedBytes of 60, the 36 bytes of stream 6's spans do not fit with the 36 of the others, so the two groups of streams are kept in two blocks.
+    const text = [
+      '%PDF-1.5\n',
+      objectStreamText(3, [[11, '<</K 1/L 2>>']]),
+      objectStreamText(4, [[12, '<</K 1/L 2>>']]),
+      objectStreamText(5, [[13, '<</K 1/L 2>>']]),
+      objectStreamText(6, [
+        [11, '<</L 2/K 1>>'],
+        [12, second],
+        [13, '<</L 2/K 1>>'],
+      ]),
+    ].join('');
+    const results = [1_048_576, 60].map(maxDecodedBytes => {
+      const { reconstruction, warnings } = reconstruct(text, 100, maxDecodedBytes);
+      return [located(reconstruction), reconstruction.ambiguous, warnings];
+    });
+    const expected = [
+      [
+        [3, 'file', text.indexOf('3 0 obj')],
+        [4, 'file', text.indexOf('4 0 obj')],
+        [5, 'file', text.indexOf('5 0 obj')],
+        [6, 'file', text.indexOf('6 0 obj')],
+        [11, 'compressed', 6],
+        [12, 'compressed', 6],
+        [13, 'compressed', 6],
+      ],
+      ambiguous,
+      [],
+    ];
+    expect(results).toStrictEqual([expected, expected]);
+  });
+
   it('compares copies of a stream whose Length is indirect by the data the scan found before endstream', () => {
     // Read to endstream, both copies hold A; read at the Length that object 9 gives, they would hold A and a line feed, and A and a carriage return.
     const text = '%PDF-1.4\n9 0 obj 2 endobj\n1 0 obj <</Length 9 0 R>>stream\nA\nendstream endobj\n1 0 obj <</Length 9 0 R>>stream\nA\r\nendstream endobj\n';
@@ -655,11 +719,12 @@ describe('copies compared by digest', () => {
   });
 
   it('records as many readable copies as maxRecoveredObjects and refuses one more', () => {
-    // Object 1 twice, object 2, and object stream 3 holding object 11: five readable copies of four objects.
-    const text = `%PDF-1.5\n1 0 obj (a) endobj\n1 0 obj (b) endobj\n2 0 obj (c) endobj\n${objectStreamText(3, [[11, '(d)']])}`;
+    // Object 1 twice, object 2, and object stream 3 holding object 11: five readable copies of four objects. Object stream 7 does not decode, so it is not one.
+    const undecodable = `7 0 obj\n${streamBody('/Type/ObjStm/N 1/First 4/Filter/UnknownDecode', '9 0 null')}\nendobj\n`;
+    const text = `%PDF-1.5\n1 0 obj (a) endobj\n1 0 obj (b) endobj\n2 0 obj (c) endobj\n${objectStreamText(3, [[11, '(d)']])}${undecodable}`;
     const recovered = (maxRecoveredObjects: number): Reconstruction =>
       reconstructIndex(new ByteSource(latin1Bytes(text)), contextOf([], 100, 1_048_576, maxRecoveredObjects));
-    expect(recovered(5).ambiguous).toStrictEqual([1]);
+    expect([recovered(5).ambiguous, recovered(5).unreadable]).toStrictEqual([[1], [7]]);
     expect(() => recovered(4)).toThrow(ResourceLimitError);
     expect(() => recovered(4)).toThrow(expect.objectContaining({ reason: 'max-recovered-objects' }));
   });
@@ -755,13 +820,16 @@ describe('properties', () => {
         const ambiguous = numbers.filter((number, index) =>
           copies.some(copy => copy.number === number && !deepEqual(copy.value, latest[index]?.value ?? copy.value, 'strict')),
         );
-        const { reconstruction, warnings } = reconstruct(text);
-        expect([located(reconstruction), reconstruction.ambiguous, reconstruction.unreadable, warnings]).toStrictEqual([
-          latest.map(copy => copy.located),
-          ambiguous,
-          [],
-          [],
-        ]);
+        // Every generated stream decodes to fewer than 100 bytes, and a maxDecodedBytes of 100 splits the spans to compare into blocks of several streams.
+        for (const maxDecodedBytes of [1_048_576, 100]) {
+          const { reconstruction, warnings } = reconstruct(text, 100, maxDecodedBytes);
+          expect([located(reconstruction), reconstruction.ambiguous, reconstruction.unreadable, warnings]).toStrictEqual([
+            latest.map(copy => copy.located),
+            ambiguous,
+            [],
+            [],
+          ]);
+        }
       }),
     );
   });
