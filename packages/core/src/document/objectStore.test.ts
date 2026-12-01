@@ -100,20 +100,21 @@ const literal = (text: string): PdfObject => ({ kind: 'string', bytes: new TextE
 // Object streams 10 to 14 whose DecodeParms is object 7, a null, which every decode resolves once.
 // Stream 10 + k holds objects 20 + 2k and 21 + 2k, four-byte strings such as `(a1)`; object 1 is an in-file string. With `encoding: 'flate'` the streams are compressed, so their decoded data is not a view of the file.
 // `padding` spaces after each member of stream 10, or of every stream with `paddedStreams: 'all'`, make the decoded data larger without changing the members' spans.
-const fiveStreams = (encoding: 'flate' | 'none', padding = 0, paddedStreams: 'first' | 'all' = 'first') =>
+// With `parameters: 'columns'` object 7 is the integer 1 and the DecodeParms a dictionary whose Columns is object 7, which a decode of a filtered stream resolves once.
+const fiveStreams = (encoding: 'flate' | 'none', padding = 0, paddedStreams: 'first' | 'all' = 'first', parameters: 'reference' | 'columns' = 'reference') =>
   buildPdf([
     {
       xref: 'stream',
       objects: [
         { number: 1, body: '(x1)' },
-        { number: 7, body: 'null' },
+        { number: 7, body: parameters === 'columns' ? '1' : 'null' },
       ],
       objectStreams: [10, 11, 12, 13, 14].map(number => {
         const pad = number === 10 || paddedStreams === 'all' ? ' '.repeat(padding) : '';
         const stream = {
           number,
           members: [0, 1].map(index => ({ number: 2 * number + index, body: `(${String.fromCodePoint(0x61 + number - 10)}${String(index + 1)})${pad}` })),
-          dictionary: '/DecodeParms 7 0 R',
+          dictionary: parameters === 'columns' ? '/DecodeParms <</Columns 7 0 R>>' : '/DecodeParms 7 0 R',
         };
         return encoding === 'flate' ? { ...stream, encoding } : stream;
       }),
@@ -537,6 +538,16 @@ describe('object store', () => {
     expect([decodes(), lookups()]).toStrictEqual([5, 6]);
   });
 
+  it('reads a decode parameter given by reference when it takes a stream from the spare pool instead of decoding it, leaving what a fresh decode leaves', () => {
+    const pdf = fiveStreams('flate', 0, 'first', 'columns');
+    const { store, decodes, lookups } = countingStoreOf(pdf, 1_048_576);
+    const sequence = [20, 22, 24, 26, 28, 21];
+    const values = sequence.map(number => store.resolve(number, 0));
+    // Five decodes, and a sixth lookup of object 7, the Columns, for reading stream 10 from the spare pool.
+    expect([values, decodes(), lookups()]).toStrictEqual([['a1', 'b1', 'c1', 'd1', 'e1', 'a2'].map(text => literal(text)), 5, 6]);
+    expect(countingStoreOf(pdf, 1_048_576).store.resolve(21, 0)).toStrictEqual(values.at(-1));
+  });
+
   it('charges each decode that reading five streams in rotation costs to the operation, and stops at its budget', () => {
     const { used, decodes } = readInRotation(Number.MAX_SAFE_INTEGER);
     expect([decodes, readInRotation(used).used]).toStrictEqual([10, used]);
@@ -679,6 +690,16 @@ describe('object store', () => {
     expect([store.resolve(2, 0), warnings.map(warning => warning.code)]).toStrictEqual([{ kind: 'integer', value: 11 }, ['stream-length-recovered']]);
   });
 
+  it('reads an object stream whose Length is one of its own members as unresolvable when the stream is read before the member', () => {
+    const header = '%PDF-1.7\n';
+    const bytes = latin1Bytes(`${header}5 0 obj\n<</Type/ObjStm/N 1/First 5/Length 2 0 R>>\nstream\n2 0 \n11\n\nendstream\nendobj\n`);
+    const { store, warnings } = storeOfEntries(bytes, [
+      { objectNumber: 5, type: 'file', location: header.length, generation: 0 },
+      { objectNumber: 2, type: 'compressed', location: 5, generation: 0 },
+    ]);
+    expect([data(store.resolve(5, 0)), warnings.map(warning => warning.code)]).toStrictEqual(['2 0 \n11\n', ['stream-length-recovered']]);
+  });
+
   it('warns once per dangling reference, counting each generation separately', () => {
     const { store, warnings } = storeOf([{ number: 1, body: '5' }]);
     for (const generation of [0, 0, 1]) {
@@ -728,6 +749,137 @@ describe('object store', () => {
       [true, false, true, false],
       ['in file', 'in file', false, true],
     ]);
+  });
+});
+
+// Object streams 1 + 3k for k below n, each holding the string `(head k)` as object 2 + 3k and an empty dictionary as object 3 + 3k; every stream but the last takes the next stream's dictionary as its DecodeParms, so reading object 2 decodes all n streams, each inside the decode of the one before.
+const decodeParmsChain = (n: number): TestPdf =>
+  buildPdf([
+    {
+      xref: 'stream',
+      objects: [],
+      objectStreams: Array.from({ length: n }, (_, k) => ({
+        number: 1 + 3 * k,
+        members: [
+          { number: 2 + 3 * k, body: `(head ${String(k)})` },
+          { number: 3 + 3 * k, body: '<< >>' },
+        ],
+        dictionary: k < n - 1 ? `/DecodeParms ${String(6 + 3 * k)} 0 R` : '',
+      })),
+    },
+  ]);
+
+// In-file streams 1 to n: every stream but the last takes the next stream object as its Length, which is not an integer, so reading object 1 parses all n streams, each inside the parse of the one before, and recovers every Length but the last.
+const lengthChain = (n: number): ReadonlyArray<TestObject> =>
+  Array.from({ length: n }, (_, k) => ({
+    number: k + 1,
+    body: k < n - 1 ? `<</Length ${String(k + 2)} 0 R>>\nstream\nq ${String(k)}\nendstream` : '<</Length 3>>\nstream\nq Q\nendstream',
+  }));
+
+// In-file streams 1 + 3k for k below n, each taking its Length from object 3 + 3k, the integer 3 held by object stream 2 + 3k, whose DecodeParms is the next in-file stream; so each level parses a stream and decodes an object stream inside the parse of the level before.
+// With `tail`, the last object stream's DecodeParms is an in-file dictionary, which one more parse reads.
+const mixedChain = (n: number, tail: boolean): TestPdf =>
+  buildPdf([
+    {
+      xref: 'stream',
+      objects: [
+        ...Array.from({ length: n }, (_, k) => ({ number: 1 + 3 * k, body: `<</Length ${String(3 + 3 * k)} 0 R>>\nstream\nq ${String(k)}\nendstream` })),
+        { number: 3 * n + 1, body: '<< >>' },
+      ],
+      objectStreams: Array.from({ length: n }, (_, k) => ({
+        number: 2 + 3 * k,
+        members: [{ number: 3 + 3 * k, body: String(`q ${String(k)}`.length) }],
+        dictionary: k < n - 1 || tail ? `/DecodeParms ${String(4 + 3 * k)} 0 R` : '',
+      })),
+    },
+  ]);
+
+const depthExceeded: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'stream-resolution-depth' });
+
+describe('nested resolution', () => {
+  // The self-reference reads the stream object again before naming its own member, which at a cache budget of 0 parses it again inside its own decode.
+  it.each([0, 1_048_576])('refuses an object stream whose DecodeParms names the stream itself and then its own member, at a cache budget of %i', budget => {
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [{ number: 1, body: 'null' }],
+        objectStreams: [{ number: 10, members: [{ number: 20, body: '<< >>' }], dictionary: '/DecodeParms [1 0 R 10 0 R 20 0 R]' }],
+      },
+    ]);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: budget });
+    const error = { constructor: ParseError, message: 'cyclic dependency while decoding object stream 10', offset: pdf.offsets.get(10) };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(() => store.resolve(20, 0)).toThrow(expect.objectContaining(error));
+    }
+  });
+
+  it.each([0, 1_048_576])('reads a member behind 32 object streams, each decoded inside the decode of the one before, at a cache budget of %i', budget => {
+    const pdf = decodeParmsChain(32);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: budget });
+    expect(store.resolve(2, 0)).toStrictEqual(literal('head 0'));
+  });
+
+  it.each([
+    [33, 0],
+    [33, 1_048_576],
+    [2000, 0],
+    [2000, 1_048_576],
+  ])('refuses a member behind %i object streams, each decoded inside the decode of the one before, at a cache budget of %i', (n, budget) => {
+    const pdf = decodeParmsChain(n);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: budget });
+    expect(() => store.resolve(2, 0)).toThrow(ResourceLimitError);
+    expect(() => store.resolve(2, 0)).toThrow(depthExceeded);
+  });
+
+  it.each([0, 1_048_576])(
+    'reads a stream at the head of 32 streams, each parsed inside the parse of the one before for its Length, at a cache budget of %i',
+    budget => {
+      const { store, warnings } = storeOf(lengthChain(32), { parsedObjectCacheBytes: budget });
+      expect([data(store.resolve(1, 0)), warnings.map(warning => warning.code)]).toStrictEqual([
+        'q 0',
+        Array.from({ length: 31 }, () => 'stream-length-recovered'),
+      ]);
+    },
+  );
+
+  it.each([
+    [33, 0],
+    [33, 1_048_576],
+    [1000, 0],
+    [1000, 1_048_576],
+  ])('refuses a stream at the head of %i streams, each parsed inside the parse of the one before for its Length, at a cache budget of %i', (n, budget) => {
+    const { store } = storeOf(lengthChain(n), { parsedObjectCacheBytes: budget });
+    expect(() => store.resolve(1, 0)).toThrow(ResourceLimitError);
+    expect(() => store.resolve(1, 0)).toThrow(depthExceeded);
+  });
+
+  it('counts parses and decodes nested in each other against one limit', () => {
+    const at = mixedChain(16, false);
+    expect(data(storeFrom(at.bytes, lastSection(at.sections)).store.resolve(1, 0))).toBe('q 0');
+    const past = mixedChain(16, true);
+    expect(() => storeFrom(past.bytes, lastSection(past.sections)).store.resolve(1, 0)).toThrow(depthExceeded);
+  });
+
+  // The limit counts resolution in progress, not the length of a chain, so a read that finds the rest of the chain cached nests only as deep as what it parses.
+  it('reads the head of a 33-stream Length chain once the stream after it is cached, after a refused read of it', () => {
+    const { store } = storeOf(lengthChain(33));
+    expect(() => store.resolve(1, 0)).toThrow(depthExceeded);
+    expect(data(store.resolve(2, 0))).toBe('q 1');
+    expect(data(store.resolve(1, 0))).toBe('q 0');
+  });
+
+  // Each decode ends before the next begins, so none of them is nested in another, however many there are.
+  it('reads members of 40 object streams one after another', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [],
+        objectStreams: Array.from({ length: 40 }, (_, k) => ({ number: 1 + 2 * k, members: [{ number: 2 + 2 * k, body: `(member ${String(k)})` }] })),
+      },
+    ]);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections));
+    const numbers = Array.from({ length: 40 }, (_, k) => 2 + 2 * k);
+    expect(numbers.map(number => store.resolve(number, 0))).toStrictEqual(numbers.map((_, k) => literal(`member ${String(k)}`)));
   });
 });
 

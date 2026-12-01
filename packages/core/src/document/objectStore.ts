@@ -8,6 +8,7 @@ import type { DecodedObjectStream, ObjectStreamContext } from '../xref/objectStr
 
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { readDecodeInputs } from '../filter/decodeStream.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
@@ -61,6 +62,9 @@ const BYTES_PER_STREAM = 320;
 // Decoded object streams always kept, the most recently used, whatever their size and outside parsedObjectCacheBytes.
 const PINNED_STREAMS = 4;
 
+// House limit, not a PDF rule: parses of in-file objects and decodes of object streams nested in one another, as resolving a stream's Length, Filter or DecodeParms nests them, at most this many deep, so that a chain of such references cannot exhaust the call stack.
+const MAX_RESOLUTION_DEPTH = 32;
+
 // A parsed object or a spare decoded object stream, with the cost it was counted at.
 interface CachedObject {
   readonly object: StoredObject;
@@ -94,7 +98,12 @@ export class ObjectStore {
   private spareCost = 0;
   // The PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once.
   private readonly pinned = new Map<number, Decoded>();
+  // In-file objects being parsed.
   private readonly resolving = new Set<number>();
+  // Object streams being decoded, from the end of the stream object's parse until the decode returns; a parse nested in the decode does not clear it.
+  private readonly decoding = new Set<number>();
+  // Parses and decodes in progress, each nested in the one before; at most MAX_RESOLUTION_DEPTH.
+  private depth = 0;
   private readonly duplicateKeys = new Set<number>();
   private readonly dangling = new Set<string>();
   private lastEndstream: number | undefined;
@@ -140,11 +149,22 @@ export class ObjectStore {
     return BYTES_PER_STREAM + data + BYTES_PER_MEMBER * stream.members.length;
   }
 
+  // Counts one more parse or decode nested in those in progress, refusing it past MAX_RESOLUTION_DEPTH. Every caller decrements the count in a finally block entered right after.
+  private nest(): void {
+    if (this.depth >= MAX_RESOLUTION_DEPTH) {
+      throw new ResourceLimitError(
+        'stream-resolution-depth',
+        `resolving stream Length, Filter or DecodeParms entries nests more than ${String(MAX_RESOLUTION_DEPTH)} object parses and object-stream decodes`,
+      );
+    }
+    this.depth++;
+  }
+
   // ISO 32000-1:2008, 7.3.10, EXAMPLE 3: a stream's Length may be an indirect object, even one that follows the stream. A Length whose resolution is already in progress cannot be used.
   private resolveLength(objectNumber: number, generation: number): number | undefined {
     const entry = this.index.get(objectNumber);
     // ISO 32000-1:2008, 7.5.7 forbids storing "An object representing the value of the Length entry in an object stream dictionary" in an object stream; such a Length is read as unresolvable.
-    if (this.resolving.has(objectNumber) || (entry.type === COMPRESSED && this.resolving.has(entry.location))) {
+    if (this.inProgress(objectNumber) || (entry.type === COMPRESSED && this.inProgress(entry.location))) {
       return undefined;
     }
     if ((entry.type !== IN_FILE && entry.type !== COMPRESSED) || (entry.type === IN_FILE && entry.generation !== generation)) {
@@ -152,6 +172,11 @@ export class ObjectStore {
     }
     const value = this.load(objectNumber)?.value;
     return value?.kind === 'integer' && value.value >= 0 ? value.value : undefined;
+  }
+
+  // Whether object `objectNumber` is being parsed, or decoded as an object stream.
+  private inProgress(objectNumber: number): boolean {
+    return this.resolving.has(objectNumber) || this.decoding.has(objectNumber);
   }
 
   /**
@@ -208,13 +233,14 @@ export class ObjectStore {
     if (entry.type !== IN_FILE || entry.generation !== 0) {
       throw new ParseError(`object stream ${String(objectNumber)} has no in-file entry with generation 0`, 0);
     }
-    if (this.resolving.has(objectNumber)) {
+    if (this.inProgress(objectNumber)) {
       throw new ParseError(`cyclic dependency while decoding object stream ${String(objectNumber)}`, entry.location);
     }
+    const object = this.load(objectNumber);
+    // Keep resolution active through Filter and DecodeParms dereferencing (ISO 32000-1:2008, 7.3.8.2, Table 5), after load has finished parsing the stream.
+    this.nest();
+    this.decoding.add(objectNumber);
     try {
-      const object = this.load(objectNumber);
-      // Keep resolution active through Filter and DecodeParms dereferencing (ISO 32000-1:2008, 7.3.8.2, Table 5), after load has finished parsing the stream.
-      this.resolving.add(objectNumber);
       const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
       // A parse made while the resolution of the stream's Length was in progress ends elsewhere than one made after it.
       const span = object?.source.kind === 'file' ? object.source.stream : undefined;
@@ -225,7 +251,8 @@ export class ObjectStore {
       const stream = decodeObjectStream(objectNumber, object?.value ?? { kind: 'null' }, { ...this.context, deref }, currentMeter());
       return { stream, dataStart: span?.dataStart ?? -1, dataEnd: span?.dataEnd ?? -1 };
     } finally {
-      this.resolving.delete(objectNumber);
+      this.decoding.delete(objectNumber);
+      this.depth--;
     }
   }
 
@@ -275,6 +302,7 @@ export class ObjectStore {
     if (entry.type !== IN_FILE) {
       return undefined;
     }
+    this.nest();
     this.resolving.add(objectNumber);
     try {
       const meter = currentMeter();
@@ -306,6 +334,7 @@ export class ObjectStore {
       return parsed;
     } finally {
       this.resolving.delete(objectNumber);
+      this.depth--;
     }
   }
 

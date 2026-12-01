@@ -410,6 +410,48 @@ const noOrphans = (packets: DocumentMetadata['packets'] | undefined): boolean =>
   // @ts-expect-error 'not-read' has no orphans, so optional chaining does not compile either.
   packets?.orphans === undefined;
 
+// The catalog's packet, plus, with `chain`, 40 object streams that nothing reachable references: stream 10 + 2k holds the dictionary 11 + 2k and takes the next stream's dictionary as its DecodeParms, so resolving object 11 nests 40 decodes.
+const withChain = (chain: boolean): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'stream',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Metadata 3 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        { number: 3, body: streamBody('/Type/Metadata/Subtype/XML', PRODUCER) },
+      ],
+      objectStreams: chain
+        ? Array.from({ length: 40 }, (_, k) => ({
+            number: 10 + 2 * k,
+            members: [{ number: 11 + 2 * k, body: '<< >>' }],
+            dictionary: k < 39 ? `/DecodeParms ${String(13 + 2 * k)} 0 R` : '',
+          }))
+        : [],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+describe('objects nested past the stream resolution limit', () => {
+  // Walking every object in use resolves object 11, which nests past the limit; the walk reads it as an object it cannot read, as it does one that does not parse.
+  it('reads the catalog packet of a file that also holds a chain of object streams too deep to resolve', () => {
+    const metadata = readMetadata(loadDocument(withChain(true)));
+    const plain = readMetadata(loadDocument(withChain(false)));
+    expect([metadata.xmp, codes(metadata), metadata.packets === 'not-read' ? 'not-read' : metadata.packets.orphans]).toStrictEqual([
+      plain.xmp,
+      codes(plain),
+      [],
+    ]);
+  });
+
+  it('still refuses the read when the walk exhausts the processed-bytes budget', () => {
+    const bytes = withChain(true);
+    const used = charged(bytes, 'all');
+    expect(() => readMetadata(loadDocument(bytes, { parsedObjectCacheBytes: 0, maxProcessedBytes: used - 1 }))).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
+    );
+  });
+});
+
 describe('reading only the catalog metadata', () => {
   const FLATE_PACKET = latin1Text(
     deflateZlib(latin1Bytes(packet('<pdf:Producer>P</pdf:Producer><dc:title><rdf:Alt><rdf:li xml:lang="x-default">T</rdf:li></rdf:Alt></dc:title>'))),
