@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../../error/workBudget.ts';
 import type { XmlAttribute, XmlEncoding, XmlRefusal, XmlSpan, XmlToken } from './xmlTokenizer.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -198,7 +199,7 @@ const intern = (namespaces: Map<string, Namespace>, uri: string): Namespace => {
 };
 
 // Namespaces in XML 1.0, 3 and 6: xmlns and xmlns:p attributes declare namespaces for the element and its content; xml is bound to its fixed URI.
-const declarations = (attributes: ReadonlyArray<XmlAttribute>, scope: Scope, namespaces: Map<string, Namespace>): Scope => {
+const declarations = (attributes: ReadonlyArray<XmlAttribute>, scope: Scope, namespaces: Map<string, Namespace>, work: WorkBudget | undefined): Scope => {
   const declared = attributes.filter(attribute => attribute.name === 'xmlns' || attribute.name.startsWith('xmlns:'));
   if (declared.length === 0) {
     return scope;
@@ -220,6 +221,7 @@ const declarations = (attributes: ReadonlyArray<XmlAttribute>, scope: Scope, nam
     }
     next.set(prefix, intern(namespaces, attribute.value));
   }
+  work?.charge(next.size);
   return { declared: next, parent: scope };
 };
 
@@ -269,8 +271,13 @@ const requireUniqueNames = (names: ReadonlyArray<{ readonly namespace: Namespace
   }
 };
 
-const openElement = (token: Extract<XmlToken, { kind: 'start' }>, parent: OpenElement | undefined, namespaces: Map<string, Namespace>): OpenElement => {
-  const scope = declarations(token.attributes, parent?.scope ?? EMPTY_SCOPE, namespaces);
+const openElement = (
+  token: Extract<XmlToken, { kind: 'start' }>,
+  parent: OpenElement | undefined,
+  namespaces: Map<string, Namespace>,
+  work: WorkBudget | undefined,
+): OpenElement => {
+  const scope = declarations(token.attributes, parent?.scope ?? EMPTY_SCOPE, namespaces, work);
   const [prefix, localName] = splitName(token.name);
   const names = token.attributes.map(attribute => {
     const [attributePrefix, attributeLocal] = splitName(attribute.name);
@@ -326,7 +333,7 @@ interface BuiltTree {
 }
 
 // Builds the element tree as tokens arrive; the tokenizer has already bounded the depth.
-const createTreeBuilder = (): BuiltTree => {
+const createTreeBuilder = (work: WorkBudget | undefined): BuiltTree => {
   const rdfs: Array<XmlElement> = [];
   const instructions: Array<string> = [];
   let packetEnd: number | undefined;
@@ -338,7 +345,7 @@ const createTreeBuilder = (): BuiltTree => {
   const accept = (token: XmlToken): void => {
     const parent = stack.at(-1);
     if (token.kind === 'start') {
-      const open = openElement(token, parent, namespaces);
+      const open = openElement(token, parent, namespaces, work);
       if (open.element.namespace === RDF_NAMESPACE && open.element.localName === 'RDF') {
         rdfs.push(open.element);
       }
@@ -505,7 +512,7 @@ const shownName = (namespace: string, localName: string): string => {
   return `${last >= 0xd8_00 && last <= 0xdb_ff ? kept.slice(0, -1) : kept}…`;
 };
 
-const findingsOf = (encoding: XmlEncoding, subjects: Subjects, properties: ReadonlyArray<ReadProperty>): Array<XmpFinding> => {
+const findingsOf = (encoding: XmlEncoding, subjects: Subjects, properties: ReadonlyArray<ReadProperty>, work: WorkBudget | undefined): Array<XmpFinding> => {
   const findings: Array<XmpFinding> = [];
   // XMP Part 3 1.6.1: "The XMP must be encoded as UTF-8".
   if (encoding !== 'utf8') {
@@ -521,8 +528,14 @@ const findingsOf = (encoding: XmlEncoding, subjects: Subjects, properties: Reado
   // Keyed by the namespace and then the local name, so that a long namespace name is hashed once per namespace rather than once per property.
   const counts = new Map<string, Map<string, number>>();
   for (const { namespace, localName } of properties) {
-    const byName = counts.get(namespace) ?? new Map<string, number>();
-    counts.set(namespace, byName);
+    let byName = counts.get(namespace);
+    if (byName === undefined) {
+      // One namespace object per name makes every property in it carry the same string, whose hash the engine computes once.
+      work?.charge(namespace.length);
+      byName = new Map<string, number>();
+      counts.set(namespace, byName);
+    }
+    work?.charge(localName.length);
     const count = (byName.get(localName) ?? 0) + 1;
     byName.set(localName, count);
     if (count === 2) {
@@ -532,7 +545,7 @@ const findingsOf = (encoding: XmlEncoding, subjects: Subjects, properties: Reado
   return findings;
 };
 
-const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPacket => {
+const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree, work: WorkBudget | undefined): ReadPacket => {
   const { rdfs } = tree;
   // XMP Part 1 7.4: "A single XMP packet shall be serialized using a single rdf:RDF XML element"; 7.3.3: x:xmpmeta or other elements may surround it.
   const [rdf] = rdfs;
@@ -569,7 +582,7 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPac
     properties.push({ namespace, localName, form, textSpan, value, span: { start: offsets.get(textSpan.start) ?? 0, end: offsets.get(textSpan.end) ?? 0 } });
   }
   const packetEnd = tree.packetEnd();
-  const findings = findingsOf(encoding, subjects, properties);
+  const findings = findingsOf(encoding, subjects, properties, work);
   if (packetEnd !== undefined && text.slice(packetEnd).includes('<?xpacket begin=')) {
     findings.push({ code: 'extra-xmp-packet', detail: 'another XMP packet follows the document packet trailer' });
   }
@@ -591,14 +604,15 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPac
 /**
  * Reads an XMP packet (XMP Part 1 7): the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements with their spans.
  * Values that are not simple text or arrays of simple items are reported as opaque and never interpreted.
+ * `work`, when given, is charged one step for each namespace binding stored in a scope and one for each character of a key hashed to find duplicate properties.
  */
-export const parseXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMITS.maxTokens): ReadXmp => {
+export const parseXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMITS.maxTokens, work?: WorkBudget): ReadXmp => {
   const decoded = decodeXml(bytes);
   if (!decoded.ok) {
     return { ok: false, reason: decoded.reason };
   }
   try {
-    const tree = createTreeBuilder();
+    const tree = createTreeBuilder(work);
     const scanned = visitXml(
       decoded.text,
       token => {
@@ -609,7 +623,7 @@ export const parseXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMI
     if (!scanned.ok) {
       return { ok: false, reason: scanned.reason };
     }
-    return { ok: true, packet: readTree(decoded.text, decoded.encoding, tree) };
+    return { ok: true, packet: readTree(decoded.text, decoded.encoding, tree, work) };
   } catch (error: unknown) {
     if (error instanceof UnreadableError) {
       return { ok: false, reason: error.reason };

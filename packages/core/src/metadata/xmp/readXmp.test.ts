@@ -5,8 +5,10 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { WorkBudget } from '../../error/workBudget.ts';
 
 import { RDF_NAMESPACE, parseXmp, readXmp } from './readXmp.ts';
+import { DEFAULT_XML_LIMITS } from './xmlTokenizer.ts';
 
 const RDF = 'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"';
 const DC = 'xmlns:dc="http://purl.org/dc/elements/1.1/"';
@@ -276,33 +278,56 @@ describe('reading XMP packets', () => {
     ]);
   });
 
-  // 5,000 properties, each with its own local name, in one namespace whose name is 100,000 characters long: a check whose work grows with the properties times the length of their namespace name does not finish within the test timeout.
-  it('checks many properties in one long namespace for duplicates', () => {
-    const uri = `urn:${'u'.repeat(100_000)}`;
-    const names = Array.from({ length: 5000 }, (_, index) => `a${String(index)}`);
-    const text = packet(`<rdf:Description xmlns:p="${uri}">${names.map(name => `<p:${name}/>`).join('')}<p:a0/></rdf:Description>`);
-    const result = read(text);
-    // Each namespace is compared with the URI rather than joined to its local name, so that the assertion does not build 5,000 strings of 100,000 characters.
-    expect(
-      result.ok ? [result.packet.properties.map(property => [property.namespace === uri, property.localName]), result.packet.findings] : result.reason,
-    ).toStrictEqual([[...names, 'a0'].map(name => [true, name]), [{ code: 'duplicate-property', detail: `${uri.slice(0, 256)}… occurs more than once` }]]);
+  // The work parseXmp charges: one step per namespace binding it stores in a scope, and one per character of a key it hashes to find duplicate properties.
+  const work = (text: string): { readonly result: ReadXmp; readonly steps: number } => {
+    const budget = new WorkBudget(Number.MAX_SAFE_INTEGER, 'max-xmp-tokens', 'unbounded');
+    const result = parseXmp(encode(text), DEFAULT_XML_LIMITS.maxTokens, budget);
+    return { result, steps: budget.used };
+  };
+
+  // 1,000 properties, each with its own local name, in one namespace whose name is 10,004 characters long, then the first again: hashing the namespace with each local name would cost about 10,000,000 steps.
+  it('hashes a long namespace name once, not once per property', () => {
+    const uri = `urn:${'u'.repeat(10_000)}`;
+    const names = Array.from({ length: 1000 }, (_, index) => `a${String(index)}`);
+    const { result, steps } = work(packet(`<rdf:Description xmlns:p="${uri}">${names.map(name => `<p:${name}/>`).join('')}<p:a0/></rdf:Description>`));
+    const localCharacters = [...names, 'a0'].reduce((sum, name) => sum + name.length, 0);
+    expect({
+      // Each namespace is compared with the URI rather than joined to its local name, so that the assertion builds no long strings.
+      properties: result.ok ? result.packet.properties.map(property => [property.namespace === uri, property.localName]) : result.reason,
+      findings: result.ok ? result.packet.findings : [],
+      // x:xmpmeta, rdf:RDF and rdf:Description each bind one prefix; the namespace name is hashed once and every local name once.
+      steps,
+    }).toStrictEqual({
+      properties: [...names, 'a0'].map(name => [true, name]),
+      findings: [{ code: 'duplicate-property', detail: `${uri.slice(0, 256)}… occurs more than once` }],
+      steps: 3 + uri.length + localCharacters,
+    });
   });
 
-  // 60 wrapping elements that each declare 256 namespaces, and 150,000 elements inside them that each declare one more: a reader that copies the declarations in scope for every element that declares one does not finish within the test timeout.
-  it('reads many namespace declarations inside a wide scope', () => {
+  // 60 wrapping elements that each declare 256 namespaces, and 1,000 elements inside them that each declare one more: copying the bindings in scope for every element that declares one would cost about 15,000,000 steps.
+  it('stores each namespace binding once, however wide the scope around it', () => {
     let open = '';
     let close = '';
     for (let level = 0; level < 60; level++) {
       open += `<w${String(level)} ${Array.from({ length: 256 }, (_, index) => `xmlns:n${String(level)}_${String(index)}="urn:${String(level)}_${String(index)}"`).join(' ')}>`;
       close = `</w${String(level)}>${close}`;
     }
-    const leaves = '<z:q xmlns:z="urn:z"/>'.repeat(150_000);
-    const text = `${open}<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p" xmlns:n0_0="urn:inner"><p:v>${leaves}</p:v><n0_0:x/><n59_255:y/></rdf:Description></rdf:RDF>${close}`;
-    expect(summary(text)).toStrictEqual([
-      ['urn:pv', 'element', { kind: 'opaque' }],
-      ['urn:innerx', 'element', { kind: 'text', text: '', language: undefined }],
-      ['urn:59_255y', 'element', { kind: 'text', text: '', language: undefined }],
-    ]);
+    const leaves = '<z:q xmlns:z="urn:z"/>'.repeat(1000);
+    const { result, steps } = work(
+      `${open}<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p" xmlns:n0_0="urn:inner"><p:v>${leaves}</p:v><n0_0:x/><n59_255:y/></rdf:Description></rdf:RDF>${close}`,
+    );
+    expect({
+      properties: result.ok ? result.packet.properties.map(property => [`${property.namespace}${property.localName}`, property.value]) : result.reason,
+      // 60 × 256 wrapper bindings, rdf, p and the inner n0_0, and one per leaf; then the three namespace names and three local names hashed.
+      steps,
+    }).toStrictEqual({
+      properties: [
+        ['urn:pv', { kind: 'opaque' }],
+        ['urn:innerx', { kind: 'text', text: '', language: undefined }],
+        ['urn:59_255y', { kind: 'text', text: '', language: undefined }],
+      ],
+      steps: 60 * 256 + 3 + 1000 + 'urn:p'.length + 'urn:inner'.length + 'urn:59_255'.length + 3,
+    });
   });
 
   it.each([
@@ -411,18 +436,44 @@ describe('readXmp', () => {
   // Seven tokens: the rdf:RDF, rdf:Description and dc:format start tags, the text "a", and the three end tags.
   const sevenTokens = `<rdf:RDF ${RDF}><rdf:Description ${DC}><dc:format>a</dc:format></rdf:Description></rdf:RDF>`;
 
+  // The whole result of an unwrapped packet with these properties and findings.
+  const unwrapped = (
+    properties: ReadonlyArray<XmpProperty>,
+    findings: ReadonlyArray<{ readonly code: string; readonly detail: string }> = [],
+  ): XmpReadResult => ({
+    ok: true,
+    packet: { encoding: 'utf8', wrapper: { begin: false, end: undefined }, subject: '', properties, findings },
+  });
+  const sevenTokensRead = unwrapped([
+    {
+      namespace: 'http://purl.org/dc/elements/1.1/',
+      localName: 'format',
+      form: 'element',
+      span: { start: sevenTokens.indexOf('<dc:format>'), end: sevenTokens.indexOf('</rdf:Description>') },
+      value: { kind: 'text', text: 'a', language: undefined },
+    },
+  ]);
+
   it('reads a packet of exactly maxXmpTokens tokens and throws ResourceLimitError one token past it', () => {
-    expect([limitReason(sevenTokens, { maxXmpTokens: 7 }), limitReason(sevenTokens, { maxXmpTokens: 6 })]).toStrictEqual([
-      expect.objectContaining({ ok: true }),
-      'max-xmp-tokens',
-    ]);
+    expect([limitReason(sevenTokens, { maxXmpTokens: 7 }), limitReason(sevenTokens, { maxXmpTokens: 6 })]).toStrictEqual([sevenTokensRead, 'max-xmp-tokens']);
   });
 
   // Four tokens around the items: the rdf:RDF and rdf:Description start and end tags; each empty-element item is one token.
   const items = (count: number): string => `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p">${'<p:x/>'.repeat(count)}</rdf:Description></rdf:RDF>`;
 
   it('reads 160,000 tokens by default and throws ResourceLimitError at 160,001', () => {
-    expect([limitReason(items(159_996)), limitReason(items(159_997))]).toStrictEqual([expect.objectContaining({ ok: true }), 'max-xmp-tokens']);
+    const first = items(0).indexOf('</rdf:Description>');
+    const read = unwrapped(
+      Array.from({ length: 159_996 }, (_, index) => ({
+        namespace: 'urn:p',
+        localName: 'x',
+        form: 'element' as const,
+        span: { start: first + 6 * index, end: first + 6 * index + 6 },
+        value: { kind: 'text' as const, text: '', language: undefined },
+      })),
+      [{ code: 'duplicate-property', detail: 'urn:px occurs more than once' }],
+    );
+    expect([limitReason(items(159_996)), limitReason(items(159_997))]).toStrictEqual([read, 'max-xmp-tokens']);
   }, 60_000);
 
   // rdf:RDF and rdf:Description are the first two levels.
@@ -432,10 +483,22 @@ describe('readXmp', () => {
   // The limit counts elements with start and end tags, so an empty-element tag inside the 64th level reads.
   const emptyInside = `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p">${'<p:a>'.repeat(62)}<p:b/>${'</p:a>'.repeat(62)}</rdf:Description></rdf:RDF>`;
 
+  // The one property, p:a, holds the levels below it and so is opaque.
+  const outerLevel = (text: string): XmpReadResult =>
+    unwrapped([
+      {
+        namespace: 'urn:p',
+        localName: 'a',
+        form: 'element',
+        span: { start: text.indexOf('<p:a>'), end: text.indexOf('</rdf:Description>') },
+        value: { kind: 'opaque' },
+      },
+    ]);
+
   it('reads 64 nested elements and throws ResourceLimitError at 65', () => {
     expect([limitReason(nested(64)), limitReason(emptyInside), limitReason(nested(65))]).toStrictEqual([
-      expect.objectContaining({ ok: true }),
-      expect.objectContaining({ ok: true }),
+      outerLevel(nested(64)),
+      outerLevel(emptyInside),
       'xmp-depth',
     ]);
   });
@@ -445,7 +508,21 @@ describe('readXmp', () => {
     `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p" ${Array.from({ length: count - 1 }, (_, index) => `p:a${String(index)}="1"`).join(' ')}/></rdf:RDF>`;
 
   it('reads 256 attributes on one element and throws ResourceLimitError at 257', () => {
-    expect([limitReason(attributes(256)), limitReason(attributes(257))]).toStrictEqual([expect.objectContaining({ ok: true }), 'xmp-attributes']);
+    const text = attributes(256);
+    const read = unwrapped(
+      Array.from({ length: 255 }, (_, index) => {
+        const attribute = `p:a${String(index)}="1"`;
+        const start = text.indexOf(` ${attribute}`) + 1;
+        return {
+          namespace: 'urn:p',
+          localName: `a${String(index)}`,
+          form: 'attribute' as const,
+          span: { start, end: start + attribute.length },
+          value: { kind: 'text' as const, text: '1', language: undefined },
+        };
+      }),
+    );
+    expect([limitReason(text), limitReason(attributes(257))]).toStrictEqual([read, 'xmp-attributes']);
   });
 
   // Levels of p:a around one more element, which is the 65th level when `around` is 62.
@@ -477,7 +554,7 @@ describe('readXmp', () => {
       limitReason(sevenTokens, { maxXmpBytes: bytes.length }),
       limitReason(sevenTokens, { maxXmpBytes: bytes.length - 1 }),
       readXmp(undecodable, { maxXmpBytes: bytes.length + 1 }),
-    ]).toStrictEqual([readXmp(bytes), 'max-xmp-bytes', { ok: false, reason: 'undecodable' }]);
+    ]).toStrictEqual([sevenTokensRead, 'max-xmp-bytes', { ok: false, reason: 'undecodable' }]);
     expect(() => readXmp(undecodable, { maxXmpBytes: bytes.length })).toThrow(
       expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-xmp-bytes' }),
     );
@@ -487,7 +564,7 @@ describe('readXmp', () => {
   const padded = (length: number): string => `${sevenTokens}${' '.repeat(length - sevenTokens.length)}`;
 
   it('reads 16 MiB by default and throws ResourceLimitError at one byte more', () => {
-    expect([limitReason(padded(16 * 1024 * 1024)), limitReason(padded(16 * 1024 * 1024 + 1))]).toStrictEqual([readXmp(encode(sevenTokens)), 'max-xmp-bytes']);
+    expect([limitReason(padded(16 * 1024 * 1024)), limitReason(padded(16 * 1024 * 1024 + 1))]).toStrictEqual([sevenTokensRead, 'max-xmp-bytes']);
   }, 60_000);
 
   it.each([0, -1, 1.5, Number.NaN, 536_870_889])('refuses maxXmpBytes %d before reading', maxXmpBytes => {
@@ -502,7 +579,7 @@ describe('readXmp', () => {
   });
 
   it('accepts maxXmpBytes up to 536,870,888, the longest string every runtime holds', () => {
-    expect(readXmp(encode(sevenTokens), { maxXmpBytes: 536_870_888 })).toStrictEqual(readXmp(encode(sevenTokens)));
+    expect(readXmp(encode(sevenTokens), { maxXmpBytes: 536_870_888 })).toStrictEqual(sevenTokensRead);
   });
 
   it.each([0, -1, 1.5, Number.POSITIVE_INFINITY, Number.NaN])('refuses maxXmpTokens %d before reading', maxXmpTokens => {
