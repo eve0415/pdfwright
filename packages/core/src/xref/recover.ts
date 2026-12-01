@@ -1,7 +1,9 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { ParsedIndirectObject } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
+import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
 import type { XrefEntry } from './xrefSection.ts';
 
@@ -14,7 +16,7 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
-import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
+import { VALUE_WEIGHT, chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { refuseEncryption } from './encryption.ts';
 import { ObjectIndex } from './objectIndex.ts';
@@ -170,7 +172,28 @@ const headerStart = (bytes: Uint8Array, keyword: number): number | undefined => 
   return numberStart;
 };
 
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
+// Compares two copies' bytes, charging each byte compared to `meter`. Members that share a span share one view of it, which compares equal without a walk.
+const sameBytes = (left: Uint8Array, right: Uint8Array, meter: WorkBudget): boolean => {
+  if (left === right) {
+    return true;
+  }
+  if (left.length !== right.length) {
+    return false;
+  }
+  let index = 0;
+  while (index < left.length && left[index] === right[index]) {
+    index++;
+  }
+  meter.charge(Math.min(index + 1, left.length));
+  return index === left.length;
+};
+
+/** A member span of one object stream as recovery read it: its bytes, its value or undefined when it does not parse, and the warnings its parse gave. */
+interface SpanReading {
+  readonly bytes: Uint8Array;
+  readonly value: PdfObject | undefined;
+  readonly warnings: ReadonlyArray<LoadWarning>;
+}
 
 class Scanner {
   private readonly source: ByteSource;
@@ -329,7 +352,37 @@ class Scanner {
     }
   }
 
-  // Members of every object stream found rank at the stream's position.
+  // Parses the span of member `index`, reporting its warnings as parseMember does and keeping them for the other members that share the span.
+  private readSpan(stream: DecodedObjectStream, objectNumber: number, index: number): SpanReading {
+    const member = stream.members[index];
+    const bytes = stream.data.subarray(member?.start ?? 0, member?.end ?? 0);
+    const warnings: Array<LoadWarning> = [];
+    const context = {
+      ...this.context,
+      warn: (warning: LoadWarning): void => {
+        warnings.push(warning);
+        this.context.warn(warning);
+      },
+    };
+    try {
+      return { bytes, value: parseMember(stream, { objectNumber, index }, context, currentMeter()), warnings };
+    } catch (error: unknown) {
+      if (!(error instanceof ParseError)) {
+        throw error;
+      }
+      return { bytes, value: undefined, warnings };
+    }
+  }
+
+  // Reports a shared span's warnings again for another member, charging each as one parsed value, so that members sharing a span cannot repeat warnings without limit.
+  private repeatWarnings(reading: SpanReading, objectNumber: number): void {
+    currentMeter().charge(VALUE_WEIGHT * reading.warnings.length);
+    for (const warning of reading.warnings) {
+      this.context.warn({ ...warning, objectNumber });
+    }
+  }
+
+  // Members of every object stream found rank at the stream's position. Members that share a span hold the value of one parse of it.
   members(): Array<DecodedObjectStream> {
     const decoded: Array<DecodedObjectStream> = [];
     for (const { object, candidate } of this.objectStreams) {
@@ -339,20 +392,26 @@ class Scanner {
       }
       this.add(candidate);
       decoded.push(stream);
+      // Spans are keyed by start, which decides the end, within this stream only.
+      const spans = new Map<number, SpanReading>();
       for (const [index, member] of stream.members.entries()) {
         // A member numbered above what the object model accepts can never be referenced, so it is skipped before it is parsed, as a readable top-level object with such a number is.
         if (member.objectNumber > MAX_OBJECT_NUMBER) {
           continue;
         }
-        const entry: XrefEntry = { objectNumber: member.objectNumber, type: 'compressed', location: object.objectNumber, generation: index };
-        try {
-          const value = parseMember(stream, { objectNumber: member.objectNumber, index }, this.context, currentMeter());
-          this.add({ entry, position: candidate.position, bytes: stream.data.subarray(member.start, member.end), value: () => value });
-        } catch (error: unknown) {
-          if (!(error instanceof ParseError)) {
-            throw error;
-          }
+        let reading = spans.get(member.start);
+        if (reading === undefined) {
+          reading = this.readSpan(stream, member.objectNumber, index);
+          spans.set(member.start, reading);
+        } else {
+          this.repeatWarnings(reading, member.objectNumber);
+        }
+        const { value } = reading;
+        if (value === undefined) {
           this.unreadable.add(member.objectNumber);
+        } else {
+          const entry: XrefEntry = { objectNumber: member.objectNumber, type: 'compressed', location: object.objectNumber, generation: index };
+          this.add({ entry, position: candidate.position, bytes: reading.bytes, value: () => value });
         }
       }
     }
@@ -412,6 +471,7 @@ export const reconstructIndex = (input: ByteSource, context: ObjectStreamContext
   refuseEncryption(scanner.trailers);
   const streams = scanner.members();
   reportExtendsCycles(streams, context);
+  const meter = currentMeter();
   const ranked: Array<XrefEntry> = [];
   const ambiguous: Array<number> = [];
   for (const [objectNumber, list] of scanner.candidates) {
@@ -421,7 +481,7 @@ export const reconstructIndex = (input: ByteSource, context: ObjectStreamContext
       continue;
     }
     ranked.push(latest.entry);
-    const differs = ordered.some(candidate => !sameBytes(candidate.bytes, latest.bytes) && !deepEqual(candidate.value(), latest.value(), 'strict'));
+    const differs = ordered.some(candidate => !sameBytes(candidate.bytes, latest.bytes, meter) && !deepEqual(candidate.value(), latest.value(), 'strict'));
     if (differs || scanner.unreadable.has(objectNumber)) {
       ambiguous.push(objectNumber);
     }
