@@ -1,17 +1,10 @@
-import type { DecodeContext, FilterOutput } from '../filter/decodeStream.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Lexer } from '../parse/lexer.ts';
 
-import { ParseError } from '../error/parseError.ts';
-import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeWithEnds } from '../filter/decodeStream.ts';
-import { numberOf } from '../font/fontValues.ts';
-import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
-const inlineParameter = (values: ReadonlyArray<PdfDirectObject>, names: ReadonlyArray<string>): PdfDirectObject | undefined => {
+/** The value of the first key among `names` in the key and value operands of an inline image. */
+export const inlineParameter = (values: ReadonlyArray<PdfDirectObject>, names: ReadonlyArray<string>): PdfDirectObject | undefined => {
   for (let index = 0; index + 1 < values.length; index += 2) {
     const key = values[index];
     if (key?.kind === 'name' && names.includes(new TextDecoder('latin1').decode(key.bytes))) {
@@ -80,10 +73,10 @@ const firstFilterIsDct = (parameters: ReadonlyArray<PdfDirectObject>): boolean =
   return name === 'DCT' || name === 'DCTDecode';
 };
 
-const MARKER = 0xff;
+export const MARKER = 0xff;
 
 // ITU-T T.81 (1992), B.1.1.3: RSTm (0xD0 to 0xD7), SOI, EOI and TEM stand alone; every other marker begins a segment with a length.
-const isRestart = (code: number): boolean => code >= 0xd0 && code <= 0xd7;
+export const isRestart = (code: number): boolean => code >= 0xd0 && code <= 0xd7;
 
 // Bytes per entry of the tables of run ends.
 const BLOCK = 64;
@@ -142,7 +135,7 @@ class RunEnds {
 const whitespaceContinues = (bytes: Uint8Array, position: number): boolean => isWhitespace(bytes[position] ?? 0);
 
 // ITU-T T.81 (1992), B.1.1.5: entropy-coded data runs to the next marker that is not a stuffed 0xFF00 or an RSTm; the last byte of the stream cannot start a marker.
-const scanContinues = (bytes: Uint8Array, position: number): boolean =>
+export const scanContinues = (bytes: Uint8Array, position: number): boolean =>
   position + 1 < bytes.length && !(bytes[position] === MARKER && bytes[position + 1] !== 0 && !isRestart(bytes[position + 1] ?? 0));
 
 /**
@@ -246,276 +239,6 @@ export const endsAtFirstEi = (stream: Uint8Array, start: number, length: number)
   return (
     position > end && stream[position] === 0x45 && stream[position + 1] === 0x49 && (position + 2 >= stream.length || isWhitespace(stream[position + 2] ?? 0))
   );
-};
-
-const hasEi = (bytes: Uint8Array): boolean => {
-  for (let index = 0; index + 1 < bytes.length; index++) {
-    if (bytes[index] === 0x45 && bytes[index + 1] === 0x49) {
-      return true;
-    }
-  }
-  return false;
-};
-
-const onlyWhitespace = (bytes: Uint8Array, from: number): boolean => {
-  for (let index = from; index < bytes.length; index++) {
-    if (!isWhitespace(bytes[index] ?? 0)) {
-      return false;
-    }
-  }
-  return true;
-};
-
-/** What the colour space of an inline image that is not an image mask gives: its number of components, or why it gives none. */
-export type InlineImageSpace =
-  | { readonly kind: 'components'; readonly count: number }
-  | { readonly kind: 'absent' }
-  | { readonly kind: 'pattern' }
-  | { readonly kind: 'unnamed' }
-  | { readonly kind: 'unknown' };
-
-// How Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 find the end of an inline image's data from its parameters: all three by the length the parameters give, all three at the first EI as for parameters they all refuse, or not alike.
-type Reading = { readonly kind: 'length'; readonly length: number } | { readonly kind: 'first-ei' } | { readonly kind: 'differs' };
-
-const integral = (value: PdfDirectObject | undefined): number | undefined => {
-  const number = numberOf(value);
-  return number !== undefined && Number.isInteger(number) ? number : undefined;
-};
-
-// The readings each class was seen to give, a trap of operators placed inside the data or after its length telling them apart.
-const reading = (parameters: ReadonlyArray<PdfDirectObject>, space: InlineImageSpace): Reading => {
-  const mask = inlineParameter(parameters, ['IM', 'ImageMask']);
-  // Ghostscript and Poppler end the data of an image whose ImageMask is not a boolean at the first EI, and MuPDF reads it by a length or draws nothing.
-  if (mask !== undefined && mask.kind !== 'boolean') {
-    return { kind: 'differs' };
-  }
-  const width = inlineParameter(parameters, ['W', 'Width']);
-  const height = inlineParameter(parameters, ['H', 'Height']);
-  // All three refuse an image without a positive width and height, and end its data at the first EI.
-  const across = numberOf(width);
-  const down = numberOf(height);
-  if (across === undefined || down === undefined || across <= 0 || down <= 0) {
-    return { kind: 'first-ei' };
-  }
-  // MuPDF rounds a width of 8.5 up to 9 columns, and Ghostscript and Poppler cut it to 8; all three read 8.0 as 8.
-  const columns = integral(width);
-  const rows = integral(height);
-  if (columns === undefined || rows === undefined) {
-    return { kind: 'differs' };
-  }
-  const bits = inlineParameter(parameters, ['BPC', 'BitsPerComponent']);
-  let components = 1;
-  let perComponent = 1;
-  if (mask?.kind === 'boolean' && mask.value) {
-    // 8.9.6.2: an image mask has 1 bit a sample; for any other value Ghostscript and Poppler end the data at the first EI, and MuPDF reads it by its length.
-    if (bits !== undefined && integral(bits) !== 1) {
-      return { kind: 'differs' };
-    }
-  } else {
-    // Poppler ends the data at the first EI where BitsPerComponent is absent or written as a real, where the others read it by a length; all three do for 31 bits or more, and they differ for the counts 8.9.5.1 does not allow below that.
-    if (bits?.kind !== 'integer') {
-      return { kind: 'differs' };
-    }
-    if (bits.value >= 31) {
-      return { kind: 'first-ei' };
-    }
-    if (![1, 2, 4, 8, 16].includes(bits.value)) {
-      return { kind: 'differs' };
-    }
-    perComponent = bits.value;
-    // Without a colour space Poppler ends the data at the first EI and Ghostscript draws nothing; with a Pattern space Ghostscript and Poppler end it at the first EI and MuPDF reads it by its length. All three end it there for a name that is neither a family nor a resource.
-    if (space.kind === 'absent' || space.kind === 'pattern') {
-      return { kind: 'differs' };
-    }
-    if (space.kind !== 'components') {
-      return { kind: 'first-ei' };
-    }
-    components = space.count;
-  }
-  // ISO 32000-1:2008, 8.9.3 pads each sample row to a byte boundary.
-  const length = Math.ceil((columns * components * perComponent) / 8) * rows;
-  return Number.isSafeInteger(length) ? { kind: 'length', length } : { kind: 'differs' };
-};
-
-// ISO 32000-1:2008, 8.9.7, Table 94 abbreviates the filters an inline image may use.
-const INLINE_FILTERS: ReadonlyMap<string, string> = new Map([
-  ['AHx', 'ASCIIHexDecode'],
-  ['A85', 'ASCII85Decode'],
-  ['LZW', 'LZWDecode'],
-  ['Fl', 'FlateDecode'],
-  ['RL', 'RunLengthDecode'],
-  ['CCF', 'CCITTFaxDecode'],
-  ['DCT', 'DCTDecode'],
-  ['ASCIIHexDecode', 'ASCIIHexDecode'],
-  ['ASCII85Decode', 'ASCII85Decode'],
-  ['LZWDecode', 'LZWDecode'],
-  ['FlateDecode', 'FlateDecode'],
-  ['RunLengthDecode', 'RunLengthDecode'],
-  ['CCITTFaxDecode', 'CCITTFaxDecode'],
-  ['DCTDecode', 'DCTDecode'],
-]);
-
-const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
-
-/**
- * The offset after the EOI marker of the JPEG at the start of `bytes`, or undefined when the bytes are not a JPEG whose markers lead to one.
- * Marker segments are skipped by their length (ITU-T T.81 (1992), B.1.1.4) and entropy-coded data up to the next marker that is not a stuffed 0xFF00 or an RSTm (B.1.1.5), each byte read once.
- */
-export const jpegEnd = (bytes: Uint8Array): number | undefined => {
-  if (bytes[0] !== MARKER || bytes[1] !== 0xd8) {
-    return undefined;
-  }
-  let position = 2;
-  while (position + 1 < bytes.length && bytes[position] === MARKER) {
-    const code = bytes[position + 1] ?? 0;
-    if (code === 0xd9) {
-      return position + 2;
-    }
-    // B.1.1.2: "Any marker may optionally be preceded by any number of fill bytes".
-    if (code === MARKER) {
-      position++;
-      continue;
-    }
-    if (code === 0x01 || isRestart(code)) {
-      position += 2;
-      continue;
-    }
-    const length = (bytes[position + 2] ?? 0) * 256 + (bytes[position + 3] ?? 0);
-    if (position + 3 >= bytes.length || length < 2) {
-      return undefined;
-    }
-    position += 2 + length;
-    if (code === 0xda) {
-      while (position < bytes.length && scanContinues(bytes, position)) {
-        position++;
-      }
-    }
-  }
-  return undefined;
-};
-
-/**
- * The offset after the byte that holds the end of the marker that ends CCITT data encoded with `k` (ISO 32000-1:2008, 7.4.6, Table 11), or undefined where none comes: EOFB, two EOL codes, for group 4 (ITU-T T.6 (1988), 2.4.3), and RTC, six EOL codes each followed by a tag bit where `k` is positive, otherwise (ITU-T T.4 (2003), 4.1.4 and 4.2.4).
- * An EOL is eleven 0 bits and a 1, which fill bits may lengthen; no other code has more than seven 0 bits in a row, so the codes of the marker are the first EOLs that follow one another.
- * Each bit is read once.
- */
-export const ccittEnd = (bytes: Uint8Array, k: number): number | undefined => {
-  const count = k < 0 ? 2 : 6;
-  const tag = k > 0 ? 1 : 0;
-  const total = bytes.length * 8;
-  let zeros = 0;
-  let runStart = 0;
-  let lastEnd = -1;
-  let streak = 0;
-  for (let index = 0; index < total; index++) {
-    if ((((bytes[index >> 3] ?? 0) >> (7 - (index & 7))) & 1) === 0) {
-      zeros++;
-      continue;
-    }
-    if (zeros >= 11) {
-      streak = streak > 0 && runStart === lastEnd ? streak + 1 : 1;
-      index += tag;
-      lastEnd = index + 1;
-      if (streak === count) {
-        return lastEnd <= total ? Math.ceil(lastEnd / 8) : undefined;
-      }
-    }
-    zeros = 0;
-    runStart = index + 1;
-  }
-  return undefined;
-};
-
-// Whether one filter's input ends at its end-of-data marker, with only white space after it.
-const endsAtMarker = (step: FilterOutput & { readonly input: Uint8Array }): boolean => step.end !== undefined && onlyWhitespace(step.input, step.end);
-
-/**
- * Whether Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 all end the data of an inline image where this does: `length` bytes from `start` in its stream, which white space and EI follow.
- * 8.9.7 does not say how the end is found. All three read unfiltered data by the length the parameters give, and decode filtered data, where Ghostscript then runs what follows each filter's end-of-data marker as operators up to EI, and MuPDF and Poppler, which stop decoding once they have the samples the image needs, skip to the next EI.
- * So unfiltered data has that length; filtered data decodes, through filters this implements, to each filter's end-of-data marker with only white space after it, and to no more samples than the image needs; data whose first filter is DCTDecode ends at its EOI marker; and CCITTFaxDecode data, which this does not decode, has no E followed by I in it and ends at its EOFB or RTC marker, or is group 4 data without EOFB, which all three read to EI.
- * For parameters all three refuse, all three end the data at the first EI, which this reads alike where no E followed by I lies in it; for parameters they read differently, and for filters this does not implement, no data ends alike.
- * The data's length and what decoding it costs are charged to `context`, and an operation budget running out is thrown.
- */
-export const endsWhereRenderersEnd = (
-  stream: Uint8Array,
-  start: number,
-  length: number,
-  parameters: ReadonlyArray<PdfDirectObject>,
-  space: InlineImageSpace,
-  context: DecodeContext,
-): boolean => {
-  // The data is read a bounded number of times below, besides what decoding it charges.
-  context.meter.charge(length);
-  const data = stream.subarray(start, start + length);
-  const found = reading(parameters, space);
-  if (found.kind === 'differs') {
-    return false;
-  }
-  if (found.kind === 'first-ei') {
-    return endsAtFirstEi(stream, start, length);
-  }
-  if (!endsAtFirstEi(stream, start + length, 0)) {
-    return false;
-  }
-  const filter = inlineParameter(parameters, ['F', 'Filter']);
-  const filters = filter?.kind === 'array' ? filter.items : filter === undefined ? [] : [filter];
-  if (filters.length === 0) {
-    return length === found.length;
-  }
-  const names = filters.flatMap(item => {
-    const name = item.kind === 'name' ? INLINE_FILTERS.get(latin1(item.bytes)) : undefined;
-    return name === undefined ? [] : [pdfName(name)];
-  });
-  // Ghostscript and Poppler end the data of an image whose filter none of them implements at the first EI, and MuPDF reads past it.
-  if (names.length !== filters.length) {
-    return false;
-  }
-  const dictionary = new PdfDictionaryEntries([[pdfName('Filter').bytes, pdfArray(names)]]);
-  const parms = inlineParameter(parameters, ['DP', 'DecodeParms']);
-  if (parms !== undefined) {
-    dictionary.set(pdfName('DecodeParms').bytes, parms);
-  }
-  let steps: ReturnType<typeof decodeWithEnds>;
-  try {
-    steps = decodeWithEnds({ kind: 'stream', dictionary, data }, context, found.length);
-  } catch (error: unknown) {
-    if (
-      error instanceof ParseError ||
-      error instanceof UnsupportedFeatureError ||
-      (error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes')
-    ) {
-      return false;
-    }
-    throw error;
-  }
-  if (!steps.steps.every(endsAtMarker)) {
-    return false;
-  }
-  const [image, ...after] = steps.remainingFilters;
-  if (image === undefined) {
-    return true;
-  }
-  const input = steps.steps.at(-1)?.data ?? data;
-  if (after.length > 0) {
-    return false;
-  }
-  if (image.name === 'DCTDecode') {
-    const end = jpegEnd(input);
-    return end !== undefined && onlyWhitespace(input, end);
-  }
-  if (image.name !== 'CCITTFaxDecode' || hasEi(data)) {
-    return false;
-  }
-  // ISO 32000-1:2008, 7.4.6, Table 11: K defaults to 0 and EndOfBlock to true. Without EndOfBlock the data ends after Rows rows, which this does not decode, and Ghostscript runs what follows them as operators.
-  const k = image.parameters?.get(pdfName('K').bytes);
-  const endOfBlock = image.parameters?.get(pdfName('EndOfBlock').bytes);
-  if ((k !== undefined && k.kind !== 'integer') || (endOfBlock?.kind === 'boolean' && !endOfBlock.value)) {
-    return false;
-  }
-  const encoding = k?.kind === 'integer' ? k.value : 0;
-  const end = ccittEnd(input, encoding);
-  // Group 4 data without EOFB all three read to EI; Ghostscript runs what follows other data that has no RTC.
-  return end === undefined ? encoding < 0 : onlyWhitespace(input, end);
 };
 
 // ISO 32000-1:2008, 8.9.7: "Unless the image uses ASCIIHexDecode or ASCII85Decode as one of its filters, the ID operator shall be followed by a single white-space character, and the next character shall be interpreted as the first byte of image data."
