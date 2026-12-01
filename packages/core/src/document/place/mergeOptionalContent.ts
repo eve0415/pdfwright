@@ -17,6 +17,7 @@ import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { currentMeter } from '../operation.ts';
 import { versionNumber } from '../readStructure.ts';
 
+import { groupValue } from './groupValue.ts';
 import { placementHostOf } from './placementHost.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
@@ -38,6 +39,7 @@ const RADIO = key('RBGroups');
 const AS = key('AS');
 const EVENT = key('Event');
 const CATEGORY = key('Category');
+const USAGE = key('Usage');
 
 type Read = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 type Intent = OptionalContentConfiguration['intents'];
@@ -407,6 +409,34 @@ export const registerOptionalContent = (placement: PlacedOptionalContent, object
   batch.push({ placement, reference });
 };
 
+// Some readers compare the group dictionaries by value. Table 98 permits an indirect Usage dictionary, and every entry in Table 102 is optional.
+const separateGroup = (read: Read, ref: PdfReference, values: Set<string>, objects: FormObjects): void => {
+  const group = read(ref);
+  if (group?.kind !== 'dictionary') {
+    return targetFailure();
+  }
+  const key = groupValue(group);
+  if (!values.has(key)) {
+    values.add(key);
+    return;
+  }
+  const usage = read(group.entries.get(USAGE));
+  if (usage !== undefined && usage.kind !== 'dictionary') {
+    conflict('equal optional content groups have an unreadable usage dictionary');
+  }
+  const number = objects.reserve();
+  const entries = parsedDictionaryEntries([...group.entries.entries()]);
+  entries.set(USAGE, pdfReference(number, 0));
+  const next = pdfDictionary(entries);
+  const identity = groupValue(next);
+  if (values.has(identity)) {
+    conflict('equal optional content group dictionaries cannot be distinguished');
+  }
+  objects.write(number, usage ?? pdfDictionary());
+  objects.write(ref.objectNumber, next);
+  values.add(identity);
+};
+
 // ISO 32000-1:2008, Tables 100–103: register groups and project the source configuration onto their new references.
 const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog: PdfDictionaryEntries, resolver: OptionalContentObjects): boolean => {
   const { config, read, properties, defaults } = checkedTarget(
@@ -422,6 +452,13 @@ const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog
   const off: Array<PdfReference> = [];
   const locked: Array<PdfReference> = [];
   const states = new Map(config?.states);
+  const values = new Set<string>();
+  for (const ref of references(items(read, properties?.get(GROUPS), targetFailure))) {
+    const group = read(ref);
+    if (group?.kind === 'dictionary') {
+      values.add(groupValue(group));
+    }
+  }
   const existingLocked = new Set(references(items(read, defaults?.get(LOCKED), targetFailure)).map(referenceKey));
   const raw = [...items(read, defaults?.get(AS), targetFailure)];
   const knownApps = applications(read, raw, targetFailure);
@@ -443,6 +480,7 @@ const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog
       const prior = states.get(key);
       const after = newRules.get(key);
       if (prior === undefined) {
+        separateGroup(read, ref, values, objects);
         add.set(group.id, ref);
         all.push(ref);
         (group.state === 'on' ? on : off).push(ref);

@@ -528,3 +528,24 @@ it.each(['/Unknown', '21 1 R'])('refuses source state entries with %s before a l
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
 });
+
+it.each(['loaded target', 'two sources'])('keeps equal groups distinct when placing into %s', scenario => {
+  const first = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const second = pdf([basicPage], [{ number: 20, body: '<</Name<41>/Type/OCG>>' }, group(21, 'B')], config('/OFF[20 0 R]'));
+  const target = scenario === 'loaded target' ? first : pdf([{ content: '', resources: '' }], []);
+  if (scenario === 'two sources') {
+    append(target, placePage(target, first, 0));
+  }
+  append(target, placePage(target, second, 0));
+  const saved = loadDocument(target.save().chunks);
+  const result = saved.catalog().get(key('OCProperties'));
+  const refs = dictionaryOf(result)?.get(key('OCGs'));
+  const groupEntries = refs?.kind === 'array' ? refs.items.map(ref => (ref.kind === 'reference' ? dictionaryOf(saved.get(ref)) : undefined)) : [];
+  expect(visible(saved)).toBe('AB');
+  expect(groupEntries.map(entries => [...(entries?.entries() ?? [])].map(([name]) => latin1Text(name)).sort())).toStrictEqual([
+    ['Name', 'Type'],
+    ['Name', 'Type'],
+    ['Name', 'Type', 'Usage'],
+    ['Name', 'Type', 'Usage'],
+  ]);
+});

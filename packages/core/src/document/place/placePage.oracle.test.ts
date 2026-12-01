@@ -418,3 +418,19 @@ it('refuses source visibility that differs after an unknown source state entry',
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
 });
+
+it.each(['target', 'source'])('preserves opposite states for equal group dictionaries from another %s', async collision => {
+  const first = twoLayerSource('/OFF[21 0 R]');
+  const second = layeredPage(`${marks(64, 'A')} ${marks(80, 'B')}`, '/Properties<</A 20 0 R/B 21 0 R>>', layerCatalog('20 0 R 21 0 R', '/OFF[20 0 R]'), [
+    { number: 20, body: '<</Name<41>/Type/OCG>>' },
+    layer(21, 'B'),
+  ]);
+  const blank = layeredPage('', '', '', []);
+  const target = loadDocument(collision === 'target' ? first : blank);
+  const sources = collision === 'target' ? [second] : [first, second];
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-equal-layers-'));
+  const expected = combineLayerRasters(await renderLayerPage(dir.path, 'first', first), await renderLayerPage(dir.path, 'second', second));
+  const placed = addLayerPages(target, sources);
+  expect(await renderLayerPage(dir.path, 'placed', placed)).toStrictEqual(expected);
+  await runQpdf(['--check', path.join(dir.path, 'placed.pdf')]);
+});
