@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { comparison } from '../testing/byteComparison.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { largeFile } from '../testing/largePdf.ts';
 
@@ -49,10 +50,11 @@ describe('large files', () => {
     const rewritten = reloaded.save({ mode: 'full' });
     const viewed = rewritten.chunks.filter(chunk => chunk.buffer === data.buffer).map(chunk => [chunk.byteOffset, chunk.length]);
     expect([value?.kind === 'stream' && value.data.buffer === data.buffer, viewed]).toStrictEqual([true, [[0, data.length]]]);
-    expect(loadDocument(rewritten.chunks).get(reference)).toStrictEqual({
+    const stream = loadDocument(rewritten.chunks).get(reference);
+    expect(stream.kind === 'stream' ? { ...stream, data: comparison(stream.data, data) } : stream).toStrictEqual({
       kind: 'stream',
       dictionary: new PdfDictionaryEntries([[pdfName('Length').bytes, pdfInteger(data.length)]]),
-      data,
+      data: [data.byteLength, -1],
     });
   });
 

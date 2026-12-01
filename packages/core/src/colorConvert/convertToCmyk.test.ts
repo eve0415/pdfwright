@@ -24,6 +24,7 @@ import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { pdfArray, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
+import { comparison } from '../testing/byteComparison.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -383,7 +384,7 @@ describe('conversion options', () => {
     const document = loadDocument(documentBytes([unpainted], []));
     writeGtsPdfxOutputIntent(document, { outputProfile: syntheticCmykBytes, outputConditionIdentifier: 'Synthetic', info: 'Synthetic CMYK' });
     const { error, before, after } = refusal(loadDocument(document.save().toBytes()), cmykOptions);
-    expect([error, after]).toStrictEqual([expect.any(ValidationError), before]);
+    expect([error, comparison(after, before)]).toStrictEqual([expect.any(ValidationError), [before.byteLength, -1]]);
     expect(error).toMatchObject({ reason: 'output-intent-conflict' });
   });
 

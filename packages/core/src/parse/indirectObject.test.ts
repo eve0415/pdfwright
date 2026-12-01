@@ -11,6 +11,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { comparison } from '../testing/byteComparison.ts';
 
 import { ByteSource } from './byteSource.ts';
 import { parseIndirectObject } from './indirectObject.ts';
@@ -113,6 +114,15 @@ class CopyCountingSource extends ByteSource {
 }
 
 const dataOf = (object: ParsedIndirectObject): Uint8Array => (object.value.kind === 'stream' ? object.value.data : new Uint8Array());
+
+const splitStreamData = (result: Result) => {
+  const { object } = result;
+  if (object.value.kind !== 'stream') {
+    throw new Error('missing stream');
+  }
+  const { data, ...stream } = object.value;
+  return { data, rest: { ...result, object: { ...object, value: stream } } };
+};
 
 const lengthEntry = (result: Result): PdfDirectObject | undefined =>
   result.object.value.kind === 'stream' ? result.object.value.dictionary.get(pdfName('Length').bytes) : undefined;
@@ -413,7 +423,10 @@ describe('properties', () => {
       fc.property(object, fc.array(fc.nat(), { maxLength: 6 }), (whole, cuts) => {
         const points = [...new Set(cuts.map(cut => cut % (whole.length + 1)))].toSorted((left, right) => left - right);
         const segments = [0, ...points].map((start, index) => whole.subarray(start, points[index] ?? whole.length));
-        expect(parseCollecting(new ByteSource(segments))).toStrictEqual(parseCollecting(new ByteSource(whole)));
+        const actual = splitStreamData(parseCollecting(new ByteSource(segments)));
+        const expected = splitStreamData(parseCollecting(new ByteSource(whole)));
+        expect(actual.rest).toStrictEqual(expected.rest);
+        expect(comparison(actual.data, expected.data)).toStrictEqual([expected.data.byteLength, -1]);
       }),
     );
   });
@@ -423,7 +436,10 @@ describe('properties', () => {
       fc.property(object, fc.array(fc.nat(), { maxLength: 6 }), (whole, cuts) => {
         const points = [...new Set(cuts.map(cut => cut % (whole.length + 1)))].toSorted((left, right) => left - right);
         const segments = [0, ...points].map((start, index) => whole.subarray(start, points[index] ?? whole.length));
-        expect(parseCollecting(new ByteSource(segments), 'source')).toStrictEqual(parseCollecting(new ByteSource(whole)));
+        const actual = splitStreamData(parseCollecting(new ByteSource(segments), 'source'));
+        const expected = splitStreamData(parseCollecting(new ByteSource(whole)));
+        expect(actual.rest).toStrictEqual(expected.rest);
+        expect(comparison(actual.data, expected.data)).toStrictEqual([expected.data.byteLength, -1]);
       }),
     );
   });

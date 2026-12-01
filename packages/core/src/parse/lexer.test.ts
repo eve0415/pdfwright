@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { comparison } from '../testing/byteComparison.ts';
 
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
 import { WindowEndError } from './windowEndError.ts';
@@ -40,25 +41,30 @@ describe('token byte limit', () => {
     { prefix: '', body: 'a', token: { kind: 'keyword', keyword: 'other' } },
   ])('enforces the default for a token starting with "$prefix" and accepts long strings', ({ prefix, body, token }) => {
     const atLimit = prefix + body.repeat(65_536 - prefix.length);
-    expect(lexer(atLimit).next()).toStrictEqual({ ...token, start: 0, end: 65_536 });
+    const actual = lexer(atLimit).next();
+    const name = token.bytes;
+    const expected = { ...token, start: 0, end: 65_536 };
+    expect(actual.kind === 'name' && name !== undefined ? { ...actual, bytes: comparison(actual.bytes, name) } : actual).toStrictEqual(
+      name === undefined ? expected : { ...expected, bytes: [name.byteLength, -1] },
+    );
     const overLimit = (): Token => lexer(atLimit + body).next();
     expect(overLimit).toThrow(ResourceLimitError);
     expect(overLimit).toThrow(expect.objectContaining({ reason: 'max-token-bytes' }));
     const length = 65_537;
-    expect(lexer(`(${'a'.repeat(length)})`).next()).toStrictEqual({
-      kind: 'string',
-      bytes: new Uint8Array(length).fill(97),
-      encoding: 'literal',
-      start: 0,
-      end: length + 2,
-    });
-    expect(lexer(`<${'61'.repeat(length)}>`).next()).toStrictEqual({
-      kind: 'string',
-      bytes: new Uint8Array(length).fill(97),
-      encoding: 'hex',
-      start: 0,
-      end: length * 2 + 2,
-    });
+    const bytes = new Uint8Array(length).fill(97);
+    for (const { source, encoding } of [
+      { source: `(${'a'.repeat(length)})`, encoding: 'literal' },
+      { source: `<${'61'.repeat(length)}>`, encoding: 'hex' },
+    ]) {
+      const string = lexer(source).next();
+      expect(string.kind === 'string' ? { ...string, bytes: comparison(string.bytes, bytes) } : string).toStrictEqual({
+        kind: 'string',
+        bytes: [length, -1],
+        encoding,
+        start: 0,
+        end: source.length,
+      });
+    }
   });
 });
 

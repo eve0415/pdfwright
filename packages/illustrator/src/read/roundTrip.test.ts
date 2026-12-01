@@ -18,6 +18,7 @@ import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { comparison } from '../../../core/src/testing/byteComparison.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 import { writeNative } from '../native/writeNative.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
@@ -320,7 +321,9 @@ describe('spot colour names', () => {
     const reads = written.map(pdf => readIllustratorPdf(pdf));
     expect(reads.map(read => read.skipped)).toStrictEqual(cases.map(() => []));
     expect(reads.map(read => read.document)).toStrictEqual(cases.map(({ expected }) => normalizeModel(board(spotArtwork(expected)))));
-    expect(reads.map(read => writeNative(read.document).bytes)).toStrictEqual(reads.map(read => read.native));
+    expect(reads.map(({ document, native }) => comparison(writeNative(document).bytes, native))).toStrictEqual(
+      reads.map(({ native }) => [native.byteLength, -1]),
+    );
   });
 
   it('round trips a leading byte order mark and U+FFFD as UTF-8 spot names without nameBytes', () => {
@@ -470,7 +473,7 @@ describe('native header bounds from stored numbers', () => {
     ] as const) {
       const first = writeNative(model, { nativeOrigin }).bytes;
       expect(boundsLines(first)).toStrictEqual(expected);
-      expect(writeNative(readNative(first, date).document, { nativeOrigin }).bytes).toStrictEqual(first);
+      expect(comparison(writeNative(readNative(first, date).document, { nativeOrigin }).bytes, first)).toStrictEqual([first.byteLength, -1]);
     }
   });
 });
@@ -754,7 +757,8 @@ describe('properties', () => {
     fc.assert(
       fc.property(modelsFrom(nativeNumbers), generated => {
         const bare = { ...generated, layers: generated.layers.map(layer => ({ ...layer, items: withoutDefaultFields(layer.items) })) };
-        expect(writeIllustratorPdf(generated)).toStrictEqual(writeIllustratorPdf(bare));
+        const expected = writeIllustratorPdf(bare);
+        expect(comparison(writeIllustratorPdf(generated), expected)).toStrictEqual([expected.byteLength, -1]);
         expect(readNative(writeNative(bare).bytes, date).document).toStrictEqual(normalizeModel(generated));
       }),
     );
@@ -797,7 +801,7 @@ describe('properties', () => {
           const first = writeNative(generated, { nativeOrigin });
           const read = readNative(first.bytes, date);
           expect(read.nativeOrigin).toBe(nativeOrigin);
-          expect(writeNative(read.document, { nativeOrigin }).bytes).toStrictEqual(first.bytes);
+          expect(comparison(writeNative(read.document, { nativeOrigin }).bytes, first.bytes)).toStrictEqual([first.bytes.byteLength, -1]);
         }),
       );
     },
@@ -807,7 +811,10 @@ describe('properties', () => {
     fc.assert(
       fc.property(modelsFrom(anyArtworkNumbers), generated => {
         const first = writeNative(generated, { nativeOrigin });
-        expect(writeNative(readNative(first.bytes, date).document, { nativeOrigin }).bytes).toStrictEqual(first.bytes);
+        expect(comparison(writeNative(readNative(first.bytes, date).document, { nativeOrigin }).bytes, first.bytes)).toStrictEqual([
+          first.bytes.byteLength,
+          -1,
+        ]);
       }),
     );
   });

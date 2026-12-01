@@ -24,6 +24,7 @@ import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { comparison } from '../testing/byteComparison.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -813,7 +814,8 @@ describe('mesh shading conversion', () => {
       convertMeshShadings(document, { sourceRgbProfile: source, outputProfile: destination });
     }
     expect(mesh(joined).shadingType).toBe(4);
-    expect(mesh(joined).data).toStrictEqual(mesh(explicit).data);
+    const expected = mesh(explicit).data;
+    expect(comparison(mesh(joined).data, expected)).toStrictEqual([expected.byteLength, -1]);
     expect(mesh(joined).data.length).toBeGreaterThan(mesh(single).data.length);
   });
 
@@ -1026,7 +1028,8 @@ describe('mesh shading conversion', () => {
     for (const document of [joined, explicit, single]) {
       convertMeshShadings(document, { sourceRgbProfile: source, outputProfile: destination });
     }
-    expect(mesh(joined).data).toStrictEqual(mesh(explicit).data);
+    const expected = mesh(explicit).data;
+    expect(comparison(mesh(joined).data, expected)).toStrictEqual([expected.byteLength, -1]);
     expect(mesh(joined).data.length).toBeGreaterThan(mesh(single).data.length);
   });
 

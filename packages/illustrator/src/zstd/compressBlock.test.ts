@@ -4,6 +4,8 @@ import { InvalidArgumentError } from '@pdfwright/core';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
+import { comparison } from '../../../core/src/testing/byteComparison.ts';
+
 import { encodeCompressedBlock } from './compressBlock.ts';
 import { createMatchFinder } from './matchFinder.ts';
 
@@ -98,7 +100,7 @@ describe('predefined-table Zstandard blocks', () => {
     { name: 'match length 131071', lengths: [{ literalLength: 1, matchLength: 131_071 }] },
   ])('encodes long literal and match lengths: $name', ({ lengths }) => {
     const { parse, content } = parseOf(lengths);
-    expect(decompress(frameWithBlock(encodeCompressedBlock(parse)))).toStrictEqual(content);
+    expect(comparison(decompress(frameWithBlock(encodeCompressedBlock(parse))), content)).toStrictEqual([content.byteLength, -1]);
   });
 
   it('encodes a two-byte sequence count and a three-byte raw-literals header', () => {
@@ -153,7 +155,7 @@ describe('predefined-table Zstandard blocks', () => {
     // One header byte and four literals precede the count.
     expect(body.subarray(5, 5 + bytes.length)).toStrictEqual(new Uint8Array(bytes));
     expect(body[5 + bytes.length]).toBe(0);
-    expect(decompress(frameWithBlock(body))).toStrictEqual(expected);
+    expect(comparison(decompress(frameWithBlock(body)), expected)).toStrictEqual([expected.byteLength, -1]);
   });
 
   // RFC 8878, 3.1.1.3.2.1.1: the largest codes cover literal lengths up to 131,071 and match lengths up to 131,074.

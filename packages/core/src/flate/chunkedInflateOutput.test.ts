@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { comparison } from '../testing/byteComparison.ts';
 
 import { ChunkedInflateOutput } from './chunkedInflateOutput.ts';
 
@@ -31,7 +32,9 @@ describe('chunked inflate output', () => {
     for (let position = 0; position < 65_536; position++) {
       output.push(byteAt(position));
     }
-    expect(output.take()).toStrictEqual(Uint8Array.from({ length: 65_536 }, (_, position) => byteAt(position)));
+    const expected = Uint8Array.from({ length: 65_536 }, (_, position) => byteAt(position));
+    const actual = output.take();
+    expect(actual === undefined ? undefined : comparison(actual, expected)).toStrictEqual([expected.byteLength, -1]);
     expect(output.take()).toBeUndefined();
     output.push(66);
     expect(output.finish()).toStrictEqual(Uint8Array.of(66));

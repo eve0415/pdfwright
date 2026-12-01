@@ -15,6 +15,7 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
+import { comparison } from '../testing/byteComparison.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { readClassicSection as readClassicSectionRaw } from '../xref/classicSection.ts';
@@ -143,7 +144,8 @@ describe('cross-reference writing', () => {
       [size - 1, { objectNumber: size - 1, type: 2, field: 9, generation: 4 }],
     ] as const);
     const widths = [2, 2] as const;
-    expect(inflateZlib(coveringStreamData(entries, size, widths)).data).toStrictEqual(streamData(filled(entries, size), widths));
+    const expected = streamData(filled(entries, size), widths);
+    expect(comparison(inflateZlib(coveringStreamData(entries, size, widths)).data, expected)).toStrictEqual([expected.byteLength, -1]);
   });
 });
 
@@ -284,7 +286,8 @@ describe('properties', () => {
               .map(([objectNumber, type, field, generation]) => [objectNumber, entryOf(objectNumber, type, field, generation)]),
           );
           const widths = fieldWidths([...entries.values(), { objectNumber: 0, ...UNUSED }]);
-          expect(inflateZlib(coveringStreamData(entries, size, widths)).data).toStrictEqual(streamData(filled(entries, size), widths));
+          const expected = streamData(filled(entries, size), widths);
+          expect(comparison(inflateZlib(coveringStreamData(entries, size, widths)).data, expected)).toStrictEqual([expected.byteLength, -1]);
         },
       ),
     );

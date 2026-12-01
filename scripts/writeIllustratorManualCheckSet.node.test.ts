@@ -11,6 +11,7 @@ import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createDocument, loadDocument, pdfName } from '../packages/core/src/index.ts';
+import { comparison } from '../packages/core/src/testing/byteComparison.ts';
 import { attachPrivateData } from '../packages/illustrator/src/container/privateData.ts';
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
@@ -189,7 +190,9 @@ describe('content-size frame', () => {
     { case: 'no data', native: new Uint8Array(0) },
     { case: 'data longer than one block', native: Uint8Array.from({ length: 300_000 }, (_, index) => index % 251) },
   ])('declares the content size of $case and decodes to it', ({ native }) => {
-    expect(frameFacts(native)).toStrictEqual({ magic, descriptor: 0xa0, contentSize: native.length, decoded: native });
+    const { decoded, ...facts } = frameFacts(native);
+    expect(facts).toStrictEqual({ magic, descriptor: 0xa0, contentSize: native.length });
+    expect(comparison(decoded, native)).toStrictEqual([native.byteLength, -1]);
   });
 
   describe('properties', () => {

@@ -9,6 +9,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
+import { comparison } from '../testing/byteComparison.ts';
 
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 
@@ -164,10 +165,11 @@ describe('properties', () => {
           }
           const sampled = oneInput(evaluate, { minimumGrid, midpointTolerance: tolerance });
           const expected = single(grid);
-          expect([entries(sampled)['Size'], sampled.maxDeltaE2000, samples(sampled)]).toStrictEqual([
+          const expectedSamples = samples(expected);
+          expect([entries(sampled)['Size'], sampled.maxDeltaE2000, comparison(samples(sampled), expectedSamples)]).toStrictEqual([
             pdfArray([pdfInteger(grid)]),
             expected.maxDeltaE2000,
-            samples(expected),
+            [expectedSamples.byteLength, -1],
           ]);
           expect(samples(sampled)).toHaveLength(grid * 4 * 2);
         },

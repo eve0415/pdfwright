@@ -4,6 +4,7 @@ import { pdfDate } from '../date/pdfDate.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { comparison } from '../testing/byteComparison.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { readMetadata } from './readMetadata.ts';
@@ -40,7 +41,7 @@ describe('xmp token cap', () => {
     const document = loadDocument(source);
     expect(readMetadata(document, { maxXmpTokens: 8192 }).xmp).toMatchObject({ unreadable: 'too-many-tokens' });
     expect(() => setMetadata(document, input, { maxXmpTokens: 8192 })).toThrow(ValidationError);
-    expect(document.save().toBytes()).toStrictEqual(source);
+    expect(comparison(document.save().toBytes(), source)).toStrictEqual([source.byteLength, -1]);
   }, 60_000);
 
   it('rejects an invalid cap before reading or editing', () => {

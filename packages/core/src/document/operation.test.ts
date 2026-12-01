@@ -22,6 +22,7 @@ import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
+import { comparison } from '../testing/byteComparison.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
@@ -644,21 +645,23 @@ describe('streamed saves', () => {
   const options = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' }, pdfx: false } as const;
   // The CMYK samples of the converted image.
   const converted = new Uint8Array(side * side * 4).map((_, index) => CMYK_GREY[index % 4] ?? 0);
+  const compareSamples = (bytes: Uint8Array) => comparison(samplesOf(bytes), converted);
 
   it('generates the same converted image on every read of one save', async () => {
     const document = loadDocument(source);
     core.convertToCmyk(document, options);
     const saved = streamed(document.save());
+    const equalSamples = Array.from({ length: 3 }, () => [converted.byteLength, -1]);
     expect({
-      chunks: (await thrice(() => joined(saved.chunks))).map(samplesOf),
-      toBytes: (await thrice(() => saved.toBytes())).map(samplesOf),
-      toStream: (await thrice(() => streamRead(saved))).map(samplesOf),
+      chunks: (await thrice(() => joined(saved.chunks))).map(compareSamples),
+      toBytes: (await thrice(() => saved.toBytes())).map(compareSamples),
+      toStream: (await thrice(() => streamRead(saved))).map(compareSamples),
       byteLength: await thrice(() => saved.byteLength),
       measureByteLength: await thrice(() => saved.measureByteLength()),
     }).toStrictEqual({
-      chunks: [converted, converted, converted],
-      toBytes: [converted, converted, converted],
-      toStream: [converted, converted, converted],
+      chunks: equalSamples,
+      toBytes: equalSamples,
+      toStream: equalSamples,
       byteLength: [SAVED_LENGTH, SAVED_LENGTH, SAVED_LENGTH],
       measureByteLength: [SAVED_LENGTH, SAVED_LENGTH, SAVED_LENGTH],
     });

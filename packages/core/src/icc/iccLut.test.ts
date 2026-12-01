@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { comparison } from '../testing/byteComparison.ts';
 
 import { readLut } from './iccLut.ts';
 
@@ -177,7 +178,12 @@ describe('icc lut8 and lut16 tags', () => {
       output: Array.from({ length: 15 }, (_, channel) => [channel, channel + 1]),
     };
     const lut16 = lutTag('lut16', wide);
-    expect(readLut(lut16, 0, lut16.length)).toStrictEqual(expected('lut16', wide));
+    const { clut: actualClut, ...actual } = readLut(lut16, 0, lut16.length);
+    const { clut: expectedClut, ...reference } = expected('lut16', wide);
+    const { values: actualValues, ...actualLayout } = actualClut;
+    const { values: expectedValues, ...expectedLayout } = expectedClut;
+    expect({ ...actual, clut: actualLayout }).toStrictEqual({ ...reference, clut: expectedLayout });
+    expect(comparison(actualValues, expectedValues)).toStrictEqual([expectedValues.byteLength, -1]);
     const long = {
       grid: 2,
       matrix,

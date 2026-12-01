@@ -3,6 +3,8 @@ import fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
+import { comparison } from '../../../core/src/testing/byteComparison.ts';
+
 import { encodeRawFrame, encodeZstandardFrame, normalizeZstandardFrame } from './frame.ts';
 
 const samples = (length: number): Uint8Array => {
@@ -47,7 +49,7 @@ describe('raw Zstandard frames', () => {
   it('round-trips boundary and large inputs through an independent decoder', () => {
     for (const length of [0, 1, 127, 131_071, 131_072, 131_073, 270_000]) {
       const input = samples(length);
-      expect(decompress(encodeRawFrame(input))).toStrictEqual(input);
+      expect(comparison(decompress(encodeRawFrame(input)), input)).toStrictEqual([input.byteLength, -1]);
     }
   });
 
@@ -93,7 +95,7 @@ describe('raw Zstandard frames', () => {
     const repeated = new TextEncoder().encode('0 1 0 0 0 Xy\r'.repeat(5000));
     const compressed = encodeZstandardFrame(repeated);
     expect(compressed.length).toBeLessThan(repeated.length / 4);
-    expect(decompress(compressed)).toStrictEqual(repeated);
+    expect(comparison(decompress(compressed), repeated)).toStrictEqual([repeated.byteLength, -1]);
     expect(encodeZstandardFrame(repeated)).toStrictEqual(compressed);
     const random = samples(30_000);
     expect(decompress(encodeZstandardFrame(random))).toStrictEqual(random);
@@ -119,7 +121,7 @@ describe('raw Zstandard frames', () => {
 
   it('accepts a 131,072-byte block', () => {
     const frame = encodeRawFrame(samples(131_072));
-    expect(normalizeZstandardFrame(frame)).toStrictEqual(frame);
+    expect(comparison(normalizeZstandardFrame(frame), frame)).toStrictEqual([frame.byteLength, -1]);
   });
 
   // RFC 8878, 3.1.1.1.1: Frame_Content_Size_Flag selects a 0-, 2-, 4- or 8-byte field, and a single-segment frame with flag 0 has a 1-byte field.
@@ -167,8 +169,8 @@ describe('raw Zstandard frames', () => {
   it.each([131_072, 131_073, 262_145])('round-trips %d repetitive bytes through the compressed encoder, deterministically', length => {
     const input = seeded(length, 20_261_128, 4);
     const compressed = encodeZstandardFrame(input);
-    expect(decompress(compressed)).toStrictEqual(input);
-    expect(encodeZstandardFrame(input)).toStrictEqual(compressed);
+    expect(comparison(decompress(compressed), input)).toStrictEqual([input.byteLength, -1]);
+    expect(comparison(encodeZstandardFrame(input), compressed)).toStrictEqual([compressed.byteLength, -1]);
   });
 
   it('writes a raw block for incompressible input and a compressed block for repetitive input', () => {
@@ -183,7 +185,7 @@ describe('raw Zstandard frames', () => {
     expect(second).toMatchObject({ last: true, type: 2 });
     expect(second.size).toBeLessThan(131_072 / 4);
     expect(frame).toHaveLength(9 + first.size + 3 + second.size);
-    expect(decompress(frame)).toStrictEqual(input);
+    expect(comparison(decompress(frame), input)).toStrictEqual([input.byteLength, -1]);
   });
 });
 
@@ -197,9 +199,9 @@ describe('properties', () => {
     fc.assert(
       fc.property(content, input => {
         const compressed = encodeZstandardFrame(input);
-        expect(decompress(compressed)).toStrictEqual(input);
-        expect(encodeZstandardFrame(input)).toStrictEqual(compressed);
-        expect(decompress(encodeRawFrame(input))).toStrictEqual(input);
+        expect(comparison(decompress(compressed), input)).toStrictEqual([input.byteLength, -1]);
+        expect(comparison(encodeZstandardFrame(input), compressed)).toStrictEqual([compressed.byteLength, -1]);
+        expect(comparison(decompress(encodeRawFrame(input)), input)).toStrictEqual([input.byteLength, -1]);
       }),
     );
   });
@@ -240,9 +242,10 @@ describe('properties', () => {
           ...(checksum ? [5, 6, 7, 8] : []),
         ]);
         const normalized = normalizeZstandardFrame(frame);
-        expect(normalized).toStrictEqual(new Uint8Array([...MAGIC, 0, singleSegment ? 0x58 : Math.max(0x58, window), ...blocks]));
-        expect(decompress(normalized)).toStrictEqual(input);
-        expect(normalizeZstandardFrame(normalized)).toStrictEqual(normalized);
+        const expected = new Uint8Array([...MAGIC, 0, singleSegment ? 0x58 : Math.max(0x58, window), ...blocks]);
+        expect(comparison(normalized, expected)).toStrictEqual([expected.byteLength, -1]);
+        expect(comparison(decompress(normalized), input)).toStrictEqual([input.byteLength, -1]);
+        expect(comparison(normalizeZstandardFrame(normalized), normalized)).toStrictEqual([normalized.byteLength, -1]);
       }),
     );
   });
