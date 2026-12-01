@@ -47,6 +47,11 @@ const walk = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: 
   return { paints, walk: result };
 };
 
+const inspectRunLengthMask = (width: number, runLengthData: string): PaintWalk => {
+  const content = `BI /IM true /W ${String(width)} /H 1 /F /RL ID ${runLengthData}\nEI`;
+  return walkPaints(loadDocument(textPdfBytes({ pages: [{ content, resources: '' }] }), { maxDecodedBytes: 128 }), 0, () => undefined);
+};
+
 const round = (value: number): number => Math.round(value * 1e4) / 1e4;
 
 // A colour as its family, with its colorants, and its components, then its alternate after an arrow.
@@ -775,6 +780,28 @@ describe('numbers outside the regular spelling', () => {
   ])('reads an inline image with %s', (_name, content, operations, complete) => {
     const walked = walk({ content: `1 g ${content}` });
     expect([walked.paints.map(paint => paint.operation), ...reading(walked)]).toStrictEqual([operations, complete, complete ? 0 : 1]);
+  });
+
+  it('reports the decoded-byte limit separately from ambiguous inline image ends', () => {
+    const complete = { page: 0, complete: true, stopped: false, operations: 1, paints: 1, warnings: [] };
+    const ambiguous = {
+      ...complete,
+      complete: false,
+      warnings: [{ code: 'renderers-differ', detail: 'BI at offset 0 of content stream 0: renderers end the data of the inline image in other places' }],
+    };
+    const limited = {
+      ...complete,
+      complete: false,
+      warnings: [{ code: 'inline-image-decode-limit', detail: 'BI at offset 0 of content stream 0: the inline image exceeds maxDecodedBytes (128 bytes)' }],
+    };
+    // RunLengthDecode repeats 0 for 128 bytes before EOD (ISO 32000-1:2008, 7.4.5).
+    expect(inspectRunLengthMask(1024, '\u0081\u0000\u0080')).toStrictEqual(complete);
+    // These 129 bytes start with EI, so the end is ambiguous when the image's samples fit within the decode limit.
+    const withEi = '\u0001EI\u0082\u0000\u0080';
+    expect(inspectRunLengthMask(1016, withEi)).toStrictEqual(ambiguous);
+    expect(inspectRunLengthMask(1024, withEi)).toStrictEqual(ambiguous);
+    expect(inspectRunLengthMask(1032, withEi)).toStrictEqual(limited);
+    expect(inspectRunLengthMask(1024, '\u0081\u0000\u0000\u0000\u0080')).toStrictEqual(limited);
   });
 
   it('finds the stream of each inline image in steps linear in the streams and the images', () => {

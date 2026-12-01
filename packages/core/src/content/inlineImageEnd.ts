@@ -2,7 +2,6 @@ import type { DecodeContext, FilterOutput } from '../filter/decodeStream.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 
 import { ParseError } from '../error/parseError.ts';
-import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeWithEnds } from '../filter/decodeStream.ts';
 import { numberOf } from '../font/fontValues.ts';
@@ -199,7 +198,7 @@ const endsAtMarker = (step: FilterOutput & { readonly input: Uint8Array }): bool
  * So unfiltered data has that length; filtered data decodes, through filters this implements, to each filter's end-of-data marker with only white space after it, and, where an E followed by I lies in it, to no more samples than the image needs; data whose first filter is DCTDecode ends at its EOI marker; and CCITTFaxDecode data, which this does not decode, has no E followed by I in it and ends at its EOFB or RTC marker, or is group 4 data without EOFB, which all three read to EI.
  * Inside an outermost ASCIIHexDecode or ASCII85Decode layer, which ends at its own EOD marker, a filter without an end-of-data marker of its own ends with the layer, and an E followed by I in the layer's text does not end CCITTFaxDecode data.
  * For parameters all three refuse, all three end the data at the first EI, which this reads alike where no E followed by I lies in it; for parameters they read differently, and for filters this does not implement, no data ends alike.
- * The data's length and what decoding it costs are charged to `context`, and an operation budget running out is thrown.
+ * The data's length and what decoding it costs are charged to `context`. A decode that runs out of the operation's budget or exceeds maxDecodedBytes throws ResourceLimitError, except when the sample-count check already finds that renderers disagree.
  */
 export const endsWhereRenderersEnd = (
   stream: Uint8Array,
@@ -248,17 +247,13 @@ export const endsWhereRenderersEnd = (
     // MuPDF and Poppler stop decoding once they have the samples the image needs and skip to the next E followed by I, which ends the data elsewhere than Ghostscript only where such a pair lies in it; so more samples than the image needs are refused only there.
     steps = decodeWithEnds({ kind: 'stream', dictionary, data }, context, hasEi(data) ? found.length : undefined);
   } catch (error: unknown) {
-    if (
-      error instanceof ParseError ||
-      error instanceof UnsupportedFeatureError ||
-      (error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes')
-    ) {
+    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
       return false;
     }
     throw error;
   }
   // A filter inside such a layer that has no end-of-data marker of its own ends where the layer does.
-  if (!steps.steps.every((step, index) => endsAtMarker(step) || (inText && index > 0 && step.end === undefined))) {
+  if (steps === undefined || !steps.steps.every((step, index) => endsAtMarker(step) || (inText && index > 0 && step.end === undefined))) {
     return false;
   }
   const [image, ...after] = steps.remainingFilters;

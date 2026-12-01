@@ -175,6 +175,7 @@ interface Case {
   readonly objects?: ReadonlyArray<TestObject>;
   readonly catalog?: string;
   readonly bytes?: () => Uint8Array;
+  readonly recordMuPdfRefusal?: true | undefined;
 }
 
 const OFF = { catalog: '/OCProperties<</OCGs[10 0 R]/D<</OFF[10 0 R]>>>>', objects: [{ number: 10, body: '<</Type/OCG/Name(Off)>>' }] };
@@ -447,16 +448,21 @@ const CASES: ReadonlyArray<Case> = [
     name: 'a white image mask of width 8.5 whose data holds EI and operators that fill black after 8 columns',
     page: { content: `1 g BI /IM true /W 8.5 /H 40 ID ${'\u00ff'.repeat(40)}${padded(` EI${FILL_BLACK} `, 40)}\nEI` },
   },
-  ...[
-    ['without BitsPerComponent', '/W 8 /H 5 /CS /G'],
-    ['of 0 bits a sample', '/W 8 /H 5 /CS /G /BPC 0'],
-    ['without ColorSpace', '/W 8 /H 5 /BPC 8'],
-    ['in a Pattern space', '/W 8 /H 5 /CS /Pattern /BPC 8'],
-    ['whose ImageMask is 1', '/IM 1 /W 8 /H 5 /CS /G /BPC 8'],
-    ['with a filter no renderer implements', '/W 8 /H 5 /CS /G /BPC 8 /F /Foo'],
-  ].map(([name = '', parameters = '']): Case => ({
+  ...(
+    [
+      ['without BitsPerComponent', '/W 8 /H 5 /CS /G'],
+      ['of 0 bits a sample', '/W 8 /H 5 /CS /G /BPC 0'],
+      ['with BitsPerComponent written as 8.0', '/W 8 /H 5 /CS /G /BPC 8.0'],
+      ['of 3 bits a sample', '/W 8 /H 5 /CS /G /BPC 3', true],
+      ['without ColorSpace', '/W 8 /H 5 /BPC 8'],
+      ['in a Pattern space', '/W 8 /H 5 /CS /Pattern /BPC 8'],
+      ['whose ImageMask is 1', '/IM 1 /W 8 /H 5 /CS /G /BPC 8'],
+      ['with a filter no renderer implements', '/W 8 /H 5 /CS /G /BPC 8 /F /Foo'],
+    ] as const
+  ).map(([name, parameters, recordMuPdfRefusal]): Case => ({
     name: `an image off the page ${name} whose data holds EI and operators that fill black`,
     page: { content: `${OFF_PAGE} BI ${parameters} ID ${padded(` EI${ESCAPE} `, 40)}\nEI Q` },
+    recordMuPdfRefusal,
   })),
   { name: 'white on a page whose Resources entry is null', page: { content: `1 g ${AREA} f`, entries: '/Resources null' } },
 
@@ -538,9 +544,28 @@ const render = async (renderer: Renderer, file: string): Promise<Uint8Array> => 
   return (await runChecked('gs', ['-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-dPrinted', '-sDEVICE=ppmraw', '-r72', '-sOutputFile=-', file])).stdout;
 };
 
+type RendererResult = boolean | 'refused';
+
+const renderPaint = async (renderer: Renderer, file: string, { recordMuPdfRefusal }: Case): Promise<RendererResult> => {
+  try {
+    return inked(await render(renderer, file));
+  } catch (error: unknown) {
+    if (
+      recordMuPdfRefusal === true &&
+      renderer === 'mupdf' &&
+      error instanceof Error &&
+      error.message.startsWith('mutool exited 1:') &&
+      error.message.includes('argument error: Unsupported combination in fz_unpack_stream')
+    ) {
+      return 'refused';
+    }
+    throw error;
+  }
+};
+
 // Each case as the check reads it and as each renderer inks it, Ghostscript 10.05.1 printing, MuPDF 1.25.1 and Poppler 25.03.
 // The check accepts no page a renderer inks. It rejects some that every renderer leaves white, where the walk cannot know the colour, or where a later paint or nothing at all cancels the ink: these are the cost of its unknowns.
-const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boolean]> = [
+const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, RendererResult, boolean]> = [
   ['white in DeviceGray', true, false, false, false],
   ['red', false, true, true, true],
   ['red in hidden optional content', true, false, false, false],
@@ -642,6 +667,10 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['a white image mask of width 8.5 whose data holds EI and operators that fill black after 8 columns', false, true, false, true],
   ['an image off the page without BitsPerComponent whose data holds EI and operators that fill black', false, false, false, true],
   ['an image off the page of 0 bits a sample whose data holds EI and operators that fill black', false, true, false, true],
+  // ISO 32000-1:2008, 8.9.5.1 and Table 89 require an integer from the allowed sample depths.
+  // Poppler ends the data at the first EI for 8.0, Ghostscript does so for 3, and MuPDF refuses the page for 3.
+  ['an image off the page with BitsPerComponent written as 8.0 whose data holds EI and operators that fill black', false, false, false, true],
+  ['an image off the page of 3 bits a sample whose data holds EI and operators that fill black', false, true, 'refused', false],
   ['an image off the page without ColorSpace whose data holds EI and operators that fill black', false, false, false, true],
   ['an image off the page in a Pattern space whose data holds EI and operators that fill black', false, true, false, true],
   ['an image off the page whose ImageMask is 1 whose data holds EI and operators that fill black', false, true, false, true],
@@ -818,14 +847,14 @@ describe('the paint check against Ghostscript, MuPDF and Poppler', () => {
           const bytes = testCase.bytes?.() ?? textPdfBytes({ pages: [testCase.page ?? {}], objects: testCase.objects ?? [], catalog: testCase.catalog ?? '' });
           const file = path.join(directory, `${String(index)}.pdf`);
           await writeFile(file, bytes);
-          const rendered = await Promise.all(RENDERERS.map(async renderer => inked(await render(renderer, file))));
+          const rendered = await Promise.all(RENDERERS.map(renderer => renderPaint(renderer, file, testCase)));
           return [testCase.name, paintsOnlyWhite(bytes, 0), ...rendered] as const;
         }),
       );
       expect(table).toStrictEqual(EXPECTED);
-      // The claim itself: no page the check accepts is inked by a renderer, other than the annotation MuPDF and Poppler draw for display.
+      // A page the check accepts renders white except for the annotation MuPDF and Poppler draw for display.
       expect(
-        table.filter(([name, white, ...inks]) => white && inks.some(Boolean) && name !== 'a red appearance of an annotation that does not print'),
+        table.filter(([name, white, ...inks]) => white && inks.some(ink => ink !== false) && name !== 'a red appearance of an annotation that does not print'),
       ).toStrictEqual([]);
     } finally {
       await rm(directory, { recursive: true, force: true });

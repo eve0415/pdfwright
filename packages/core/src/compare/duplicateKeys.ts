@@ -3,7 +3,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { SourceNode } from '../parse/parseObject.ts';
 import type { PdfDifference, ValuePath } from './pdfDifference.ts';
 
-import { ParseError } from '../error/parseError.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { annotateOriginal, originalValue } from '../save/originalValue.ts';
 
 /** A key that a dictionary holds more than once, and where that dictionary is within its object. */
@@ -47,7 +47,7 @@ const parsedWithDuplicates = (document: DocumentInternals, objectNumber: number)
   try {
     document.objects.store.load(objectNumber);
   } catch (error: unknown) {
-    if (error instanceof ParseError) {
+    if (isUnreadableObject(error)) {
       return false;
     }
     throw error;

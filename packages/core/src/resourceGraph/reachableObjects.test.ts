@@ -10,6 +10,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { PdfDictionaryEntries, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 
 import { reachableObjects as reachableObjectsRaw } from './reachableObjects.ts';
 
@@ -39,6 +40,9 @@ const internals = (document: LoadedDocument): DocumentInternals => {
 
 const numbers = (document: LoadedDocument): ReadonlyArray<number> =>
   [...reachableObjects(internals(document)).objects.keys()].toSorted((left, right) => left - right);
+
+const streamChainDocument = (count: number): LoadedDocument =>
+  load('/Other 6 0 R/Chain 10 0 R', [{ number: 6, body: '42' }, ...streamResolutionChain(10, count)]);
 
 describe('objects reachable from the trailer', () => {
   it('follows references from the trailer, dictionaries, arrays and stream dictionaries, and not unreferenced objects', () => {
@@ -92,6 +96,19 @@ describe('objects reachable from the trailer', () => {
     ]);
     const { objects, unreadable } = reachableObjects(internals(document));
     expect([objects.has(6), objects.has(7), unreadable.map(({ reference }) => reference.objectNumber)]).toStrictEqual([true, true, [6]]);
+  });
+
+  it('reports a stream one parse past the resolution limit and keeps walking', () => {
+    const order = [1, 10, 6, 2, 3, 4, 5];
+    expect(reachableObjects(internals(streamChainDocument(32)))).toStrictEqual({
+      objects: new Map([1, ...Array.from({ length: 32 }, (_, index) => 10 + index), 6, 2, 3, 4, 5].map(number => [number, 0])),
+      unreadable: [],
+    });
+    const reason: unknown = expect.stringContaining('nests more than 32 object parses and object-stream decodes');
+    expect(reachableObjects(internals(streamChainDocument(33)))).toStrictEqual({
+      objects: new Map(order.map(number => [number, 0])),
+      unreadable: [{ reference: pdfReference(10, 0), reason }],
+    });
   });
 
   it('starts from the trailer as edited', () => {

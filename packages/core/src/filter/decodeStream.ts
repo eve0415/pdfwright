@@ -412,20 +412,28 @@ export interface FilterSteps {
 
 /**
  * Applies the filters up to the first image filter as decodeToImage does, and tells for each where in its input it ended: what is needed to find where data that is not delimited by a length, such as an inline image's (ISO 32000-1:2008, 8.9.7), ends.
- * `finalLimit`, where given, bounds the output of the last filter when no image filter follows it, as maxDecodedBytes does, and is passed when what follows the output a reader needs matters.
+ * When no image filter follows the last filter, returns undefined if its output exceeds `finalLimit` and that limit is at most `maxDecodedBytes`.
  */
-export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalLimit?: number): FilterSteps => {
+export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalLimit?: number): FilterSteps | undefined => {
   context.meter.charge(stream.data.length);
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   const steps: Array<FilterOutput & { readonly input: Uint8Array }> = [];
   let data = stream.data;
   for (const [index, step] of prefix.entries()) {
-    const last = index === prefix.length - 1 && remainingFilters.length === 0 && finalLimit !== undefined;
-    const output = applyFilter(step, data, last ? { ...outputContext, maxDecodedBytes: Math.min(context.maxDecodedBytes, finalLimit) } : outputContext);
-    checkDecodedLength(output.data, last ? Math.min(context.maxDecodedBytes, finalLimit) : context.maxDecodedBytes);
-    steps.push({ ...output, input: data });
-    data = output.data;
+    const checksSamples = index === prefix.length - 1 && remainingFilters.length === 0 && finalLimit !== undefined && finalLimit <= context.maxDecodedBytes;
+    const decode = checksSamples ? { ...outputContext, maxDecodedBytes: finalLimit } : outputContext;
+    try {
+      const output = applyFilter(step, data, decode);
+      checkDecodedLength(output.data, decode.maxDecodedBytes);
+      steps.push({ ...output, input: data });
+      data = output.data;
+    } catch (error: unknown) {
+      if (checksSamples && error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes') {
+        return undefined;
+      }
+      throw error;
+    }
   }
   return { steps, remainingFilters };
 };

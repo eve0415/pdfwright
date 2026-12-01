@@ -2,6 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 
 import { currentMeter } from '../document/operation.ts';
 import { mustPropagate } from '../document/operation.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -108,7 +109,7 @@ const objectEnd = (document: DocumentInternals, extent: Extent, next: Extent | u
       return object.source.objectEnd;
     }
   } catch (error: unknown) {
-    if (!(error instanceof ParseError)) {
+    if (!isUnreadableObject(error)) {
       throw error;
     }
   }

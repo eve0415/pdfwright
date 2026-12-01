@@ -335,6 +335,7 @@ The walk can also be complete for inline image data that the renderers end in di
 The trailer and the dictionary of a cross-reference stream are not read again for how they are written, and an object that was set no longer tells that the source repeated a key in it.
 
 The walk is incomplete, with a `renderers-differ` warning, for content outside the regular class.
+If a filter exceeds the document's `maxDecodedBytes` while the walk checks where inline image data ends, the walk reports `inline-image-decode-limit` with the byte limit and is incomplete. If inline image data contains an `EI` pair and the final filter exceeds the image's sample count at or below that byte limit, the walk reports `renderers-differ`.
 It reads again, once for each object of a document and counted against the processed bytes of the call, the source of every indirect object it read, with the object that holds its stream's `Length`, read once however many streams name it, and, for a member of an object stream, the stream's own object and header; an object that was set is judged by what the source wrote for its number, since a save copies the values a change left alone as they are written. A first walk of a document is charged about one and three quarter times what it was charged without this, and later walks nothing more for it. The other inspections do none of this.
 Content and objects are outside the class for:
 

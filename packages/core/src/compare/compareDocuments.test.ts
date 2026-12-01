@@ -12,6 +12,7 @@ import { rect } from '../document/rect.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { pt } from '../length/length.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
+import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { compareDocuments } from './compareDocuments.ts';
@@ -76,7 +77,68 @@ const resourceDifferences = (a: LoadedDocument, b: LoadedDocument): Array<unknow
     difference.kind === 'undecodable' ? [difference.kind, difference.where, difference.document] : [difference.kind],
   );
 
+const comparisonPage = (entry: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+  loadDocument(
+    pdf([
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]>>' },
+      { number: 3, body: `<</Type/Page/Parent 2 0 R${entry}>>` },
+      ...objects,
+    ]),
+    { parsedObjectCacheBytes: 0 },
+  );
+
 describe('document comparison: objects that cannot be parsed', () => {
+  it('reports matching page contents with over-deep DecodeParms as undecodable on both sides', () => {
+    const content = { number: 8, body: streamBody('/DecodeParms 10 0 R', '0 0 1 rg') };
+    const page = (depth: number) => comparisonPage('/Contents 8 0 R', [content, ...streamResolutionChain(10, depth)]);
+    expect(compareDocuments(page(32), page(32))).toStrictEqual({ equal: true, differences: [] });
+    const reason: unknown = expect.stringContaining('nests more than 32 object parses and object-stream decodes');
+    expect(compareDocuments(page(33), page(33))).toStrictEqual({
+      equal: false,
+      differences: [
+        { kind: 'undecodable', where: ['page', 0, 'Contents'], document: 'a', reason },
+        { kind: 'undecodable', where: ['page', 0, 'Contents'], document: 'b', reason },
+      ],
+    });
+  });
+
+  it.each([
+    ['/PieceInfo 10 0 R', [['page', 0, 'PieceInfo']]],
+    ['/Contents[10 0 R]', [['page', 0, 'Contents']]],
+    ['/MediaBox 10 0 R', [['page', 0]]],
+    [
+      '/Annots[10 0 R]',
+      [
+        ['page', 0, 'Annots', 0],
+        ['page', 0, 'Annots'],
+      ],
+    ],
+    [
+      '/Resources<</XObject<</X1 10 0 R>>>>',
+      [
+        ['page', 0, 'Resources', 'XObject', 'X1'],
+        ['page', 0, 'Resources'],
+        ['page', 0, 'Resources', 'XObject', 'X1'],
+      ],
+    ],
+  ] as const)('reports a stream beyond the resolution limit in %s', (entry, places) => {
+    const compare = (left: ReadonlyArray<TestObject>, right: ReadonlyArray<TestObject>) =>
+      compareDocuments(comparisonPage(entry, left), comparisonPage(entry, right));
+    // With a MediaBox the stream must also be a readable array, so compare its result with that of a shallow stream.
+    const shallow = [{ number: 10, body: streamBody('', '') }];
+    const at = streamResolutionChain(10, 32);
+    expect(compare(at, at)).toStrictEqual(compare(shallow, shallow));
+    const reason: unknown = expect.stringContaining('nests more than 32 object parses and object-stream decodes');
+    const wrongBox: unknown = expect.stringContaining('is not an array');
+    expect(compare(streamResolutionChain(10, 33), shallow)).toStrictEqual({
+      equal: false,
+      differences: places.flatMap(where => [
+        { kind: 'undecodable', where, document: 'a', reason },
+        ...(entry === '/MediaBox 10 0 R' ? [{ kind: 'undecodable', where, document: 'b', reason: wrongBox }] : []),
+      ]),
+    });
+  });
+
   it.each([
     ['/PieceInfo 8 0 R', [['page', 0, 'PieceInfo']]],
     ['/Contents[8 0 R]', [['page', 0, 'Contents']]],

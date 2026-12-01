@@ -14,6 +14,7 @@ import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfString } from '../object/pdfObject.ts';
 import { iccProfileBytes, matrixLutTag } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 
 import { checkPdfX4, pdfX4Rules } from './checkPdfX4.ts';
 import { preparePdfX4Pages } from './preparePages.ts';
@@ -150,6 +151,57 @@ const info = ['Info', pdfLiteralString('x')] as const;
 const lzwImage = 'BI /W 1 /H 1 /BPC 8 /CS /G /F /LZW ID\nX\nEI';
 
 describe('pdfx structural checker', () => {
+  it('checks a stream at the resolution limit and reports an over-deep stream as unreadable', () => {
+    const catalog = '/Private 10 0 R';
+    const report = (extra: ReadonlyArray<TestObject>) => checkPdfX4(raw({ catalog, extra }, { parsedObjectCacheBytes: 0 }));
+    expect(report(streamResolutionChain(10, 32))).toStrictEqual(report([{ number: 10, body: streamBody('', '') }]));
+    expect(report(streamResolutionChain(10, 33))).toStrictEqual(report([{ number: 10, body: '<</Broken (unterminated' }]));
+  });
+
+  it('leaves the LZW rule unchecked when rereading a filter exceeds the stream resolution limit', () => {
+    // Object 11 warms the cache for object 10, then object 60 evicts the whole chain before the rule reads Filter.
+    const catalog = '/Private[60 0 R 50 0 R 11 0 R]';
+    const filter = { number: 50, body: streamBody('/Filter 10 0 R', '') };
+    const filler = { number: 60, body: `(${'x'.repeat(10_000)})` };
+    const report = (depth: number) =>
+      checkPdfX4(raw({ catalog, extra: [...streamResolutionChain(10, depth), filter, filler] }, { parsedObjectCacheBytes: 128 * 1024 }));
+    const atLimit = report(32);
+    expect(report(33)).toStrictEqual({
+      ...atLimit,
+      findings: atLimit.findings.map(finding =>
+        finding.rule === 'X4-LZW'
+          ? {
+              ...finding,
+              status: 'not-checked',
+              detail: 'PDF/X-4 restricts LZWDecode filter, and this rule cannot check every occurrence because 1 references could not be resolved',
+            }
+          : finding,
+      ),
+    });
+  });
+
+  describe('output profile streams that cannot be read', () => {
+    const data = latin1Text(rgbProfile('prtr', ['B2A0']));
+    const intent = '/OutputIntents[<</S/GTS_PDFX/OutputConditionIdentifier(FOGRA39)/DestOutputProfile 10 0 R>>]';
+    const profileObject = { number: 10, body: streamBody('/N 3', data) };
+    const broken = { number: 50, body: '<</Broken (unterminated' };
+    const report = (extra: ReadonlyArray<TestObject>, other = '') => checkPdfX4(raw({ catalog: `${intent}${other}`, extra }, { parsedObjectCacheBytes: 0 }));
+
+    it.each([
+      ['a stream past the resolution limit', streamResolutionChain(10, 33, '/N 3', data)],
+      ['a stream object that cannot be parsed', [{ ...broken, number: 10 }]],
+    ] as const)('leaves the output profile unchecked for %s', (_, extra) => {
+      expect(report(streamResolutionChain(10, 32, '/N 3', data))).toStrictEqual(report([profileObject]));
+      const baseline = report([profileObject, broken], '/Private 50 0 R');
+      expect(report(extra)).toStrictEqual({
+        ...baseline,
+        findings: baseline.findings.map(finding =>
+          finding.rule === 'X4-OI-PROFILE' ? { ...finding, status: 'not-checked', detail: 'DestOutputProfile could not be read' } : finding,
+        ),
+      });
+    });
+  });
+
   it('reports every rule of pdfX4Rules once, in order, with its source and authority', () => {
     const report = checkPdfX4(prepared());
     expect(report.findings.map(({ rule, source: from, authority }) => ({ id: rule, source: from, authority }))).toStrictEqual(pdfX4Rules);

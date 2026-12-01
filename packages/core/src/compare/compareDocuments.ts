@@ -11,8 +11,8 @@ import type { GraphContext } from './valueGraph.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, inherited } from '../document/loadedPage.ts';
 import { withOperation } from '../document/operation.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { ParseError } from '../error/parseError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import {
@@ -118,7 +118,7 @@ class Comparison {
     try {
       return read();
     } catch (error: unknown) {
-      if (!(error instanceof ParseError)) {
+      if (!isUnreadableObject(error)) {
         throw error;
       }
       this.differences.push({ kind: 'undecodable', where, document: side, reason: error.message });
@@ -142,7 +142,7 @@ class Comparison {
         return found?.from === undefined ? new Map<string, DuplicateKey>() : withinEntry(duplicateKeys(this.sides[side], found.from.objectNumber), key);
       } catch (error: unknown) {
         // The areas that read the attribute report a value that cannot be parsed.
-        if (error instanceof ParseError) {
+        if (isUnreadableObject(error)) {
           return new Map<string, DuplicateKey>();
         }
         throw error;

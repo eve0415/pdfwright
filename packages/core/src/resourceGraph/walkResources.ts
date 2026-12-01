@@ -4,6 +4,7 @@ import type { FontOwner } from '../font/loadFont.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner } from '../font/loadFont.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -94,6 +95,8 @@ export interface ResourceWalk {
   readonly owner?: string;
   /** Called once per resource dictionary after the walk, in the order the walk read them. */
   readonly visit?: (visit: ResourceVisit) => void;
+  /** Report objects whose stream resolution nests too deeply as unreadable. */
+  readonly tolerateStreamResolutionDepth?: boolean;
   /** Called once per font object; a ParseError it throws is reported as an unreadable object. */
   readonly font?: (font: FontVisit) => void;
 }
@@ -176,7 +179,7 @@ class Walk {
   }
 
   private record(error: unknown): void {
-    if (!(error instanceof ParseError)) {
+    if (!(error instanceof ParseError) && !(this.handlers.tolerateStreamResolutionDepth && isUnreadableObject(error))) {
       throw error;
     }
     this.unreadable.push({ from: this.from, reason: error.message });

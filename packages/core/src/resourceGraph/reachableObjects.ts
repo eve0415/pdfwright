@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 
-import { ParseError } from '../error/parseError.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 
 export interface ReachableObjects {
   /** The generation of every in-use object reachable from the trailer, by object number, in the order the walk found them. */
@@ -56,7 +56,7 @@ export const reachableObjects = (document: DocumentInternals): ReachableObjects 
     try {
       pushChildren(work, edited.resolve(objectNumber, generation));
     } catch (error: unknown) {
-      if (!(error instanceof ParseError)) {
+      if (!isUnreadableObject(error)) {
         throw error;
       }
       unreadable.push({ reference: value, reason: error.message });

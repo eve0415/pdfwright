@@ -7,7 +7,7 @@ import type { PdfDifference, ValuePath, ValueSummary } from './pdfDifference.ts'
 import type { Owner } from './pieceInfo.ts';
 import type { GraphContext } from './valueGraph.ts';
 
-import { ParseError } from '../error/parseError.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { duplicateKeys, reportDuplicates } from './duplicateKeys.ts';
@@ -156,7 +156,7 @@ export const formOwners = (
     try {
       return sides[side].objects.deref(value);
     } catch (error: unknown) {
-      if (!(error instanceof ParseError)) {
+      if (!isUnreadableObject(error)) {
         throw error;
       }
       unreadable(['page', start.page, ...where], side, error.message);
