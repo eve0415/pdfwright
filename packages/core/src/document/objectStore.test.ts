@@ -1194,6 +1194,9 @@ describe('how the source writes an object', () => {
       { number: 2, body: '3' },
       { number: 3, body: '<</Length 4 0 R>>\nstream\nabc\nendstream' },
       { number: 4, body: `${'0'.repeat(32)}3` },
+      // A holder of 32 characters, the most a number may have.
+      { number: 10, body: '<</Length 11 0 R>>\nstream\nabc\nendstream' },
+      { number: 11, body: `${'0'.repeat(31)}3` },
       // The Length of 5 is a stream with an indirect Length of its own, one object further than is followed.
       { number: 5, body: '<</Length 6 0 R>>\nstream\nabc\nendstream' },
       { number: 6, body: '<</Length 2 0 R>>\nstream\nabc\nendstream' },
@@ -1202,7 +1205,7 @@ describe('how the source writes an object', () => {
       { number: 8, body: '<</Length 9 0 R>>\nstream\nabc\nendstream' },
       { number: 9, body: '<</Length 8 0 R>>\nstream\nabc\nendstream' },
     ];
-    expect(regular(objects, [1, 3, 5, 6, 7, 8, 9])).toStrictEqual([true, false, false, true, false, false, false]);
+    expect(regular(objects, [1, 3, 10, 5, 6, 7, 8, 9])).toStrictEqual([true, false, true, false, true, false, false, false]);
   });
 
   // Ghostscript's pdfwrite holds the Length of every stream in an object stream; 7.5.7 forbids it only for the Length of an object stream.
@@ -1210,10 +1213,11 @@ describe('how the source writes an object', () => {
     expect([
       lengthRegular(lengthInObjectStream('3')),
       lengthRegular(lengthInObjectStream('2')),
+      lengthRegular(lengthInObjectStream(`${'0'.repeat(31)}3`)),
       lengthRegular(lengthInObjectStream(`${'0'.repeat(32)}3`)),
       lengthRegular(lengthInObjectStream('3', '2 0 \n', '2 00\n')),
       lengthRegular(lengthInObjectStream('3', '2 0 \n', '2 .0\n')),
-    ]).toStrictEqual([true, false, false, true, false]);
+    ]).toStrictEqual([true, false, true, false, true, false]);
   });
 
   it('refuses a member of an object stream that is no object of the file, however long the chain of such streams or whether it closes', () => {
@@ -1235,6 +1239,7 @@ describe('how the source writes an object', () => {
     ]);
     const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections));
     expect(() => store.resolve(2, 0)).toThrow(UnsupportedFeatureError);
+    expect(() => store.resolve(2, 0)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
     expect([store.spelling(1), store.spelling(2), store.spelling(4)]).toStrictEqual([
       { regular: true, carriageReturn: false },
       { regular: false, carriageReturn: true },
@@ -1242,11 +1247,28 @@ describe('how the source writes an object', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 7.5.8.3, Table 18, type 2: "The generation number of the object stream shall be implicitly 0"; the store reads no member of another.
+  it('reads a member of an object stream whose own object has a generation other than 0 as not regular', () => {
+    const pdf = buildPdf([{ xref: 'stream', objects: [], objectStreams: [{ number: 5, members: [{ number: 2, body: '(member)' }] }] }]);
+    const location = pdf.offsets.get(5) ?? 0;
+    const member = (generation: number, bytes: Uint8Array): boolean =>
+      storeOfEntries(bytes, [
+        { objectNumber: 5, type: 'file', location, generation },
+        { objectNumber: 2, type: 'compressed', location: 5, generation: 0 },
+      ]).store.spelling(2).regular;
+    expect([member(1, latin1Bytes(pdf.text.replace('5 0 obj', '5 1 obj'))), member(0, pdf.bytes)]).toStrictEqual([false, true]);
+  });
+
   it('lets the exhaustion of the operation budget through', () => {
     const { store } = storeOf([{ number: 1, body: `[${'1 '.repeat(100)}]` }]);
-    expect(() =>
-      withOperation([], { maxProcessedBytes: 50, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => ObjectStoreOutsideOperation.prototype.spelling.call(store, 1)),
-    ).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    const asked = (): boolean =>
+      withOperation(
+        [],
+        { maxProcessedBytes: 50, maxImageBytes: Number.MAX_SAFE_INTEGER },
+        () => ObjectStoreOutsideOperation.prototype.spelling.call(store, 1).regular,
+      );
+    expect(asked).toThrow(ResourceLimitError);
+    expect(asked).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('reads a Length that many streams share once, however many streams name it', () => {
