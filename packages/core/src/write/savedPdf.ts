@@ -3,7 +3,7 @@ import type { SaveWarning } from '../save/saveWarning.ts';
 
 import { operationBudgets, withBudgets } from '../document/operation.ts';
 
-/** A saved PDF held as ordered chunks: views of the source file, views of stream data of 16,384 bytes or more, and new buffers, never joined; the views share memory with the document, so a chunk must not be changed. */
+/** A saved PDF held as ordered chunks with views of the source file, segmented stream spans, contiguous stream data of 16,384 bytes or more, and new buffers. Views may share memory with the document. Leave each chunk unchanged. */
 export interface BufferedSavedPdf {
   readonly kind: 'buffered';
   readonly chunks: ReadonlyArray<Uint8Array>;
