@@ -19,13 +19,43 @@ export interface Frame {
   readonly maxVertical: number;
 }
 
-/** A Huffman table in the decoding form of ITU-T T.81 (1992), F.2.2.3: the smallest and largest code of each length and the offset of its first value. */
+const HUFFMAN_LOOKAHEAD = 6;
+const LOOKUP_SIZE = 1 << HUFFMAN_LOOKAHEAD;
+const MAX_CODE_LENGTH = 16;
+
+/** A Huffman table with a prefix lookup and canonical code ranges for longer codes. */
 export interface HuffmanTable {
-  readonly minimum: Int32Array;
-  readonly maximum: Int32Array;
-  readonly offsets: Int32Array;
+  /** Length and symbol in each prefix entry, then the exclusive code limit and relative symbol offset for each longer length. */
+  readonly codes: Uint16Array;
   readonly symbols: Uint8Array;
 }
+
+/** Builds a checked DHT definition when a scan selects it, using the work already charged for its 16 counts and symbols. */
+export const buildHuffmanTable = (data: Uint8Array, start: number, symbolCount: number): HuffmanTable => {
+  const symbols = data.slice(start + 16, start + 16 + symbolCount);
+  const codes = new Uint16Array(LOOKUP_SIZE + 2 * (MAX_CODE_LENGTH - HUFFMAN_LOOKAHEAD));
+  let code = 0;
+  let offset = 0;
+  // ITU-T T.81 (1992), F.2.2.3 and Figure F.15: assign consecutive codes within each length, then shift left before the next length.
+  for (let length = 1; length <= MAX_CODE_LENGTH; length++) {
+    const count = data[start + length - 1] ?? 0;
+    if (length <= HUFFMAN_LOOKAHEAD) {
+      const suffix = HUFFMAN_LOOKAHEAD - length;
+      for (let index = 0; index < count; index++) {
+        const prefix = code + index;
+        codes.fill((length << 8) | (symbols[offset + index] ?? 0), prefix << suffix, (prefix + 1) << suffix);
+      }
+    } else if (count > 0) {
+      const range = LOOKUP_SIZE + 2 * (length - HUFFMAN_LOOKAHEAD - 1);
+      // The exclusive upper bound fits in 16 bits because the all-ones code is reserved (C.2).
+      codes[range] = code + count;
+      codes[range + 1] = (offset - code) & 0xff_ff;
+    }
+    code = (code + count) * 2;
+    offset += count;
+  }
+  return { codes, symbols };
+};
 
 /** One component of a scan header with the tables it was given at that scan's SOS marker (ITU-T T.81 (1992), B.2.2 and B.2.3). */
 export interface ScanComponent {
@@ -82,6 +112,7 @@ export class EntropyReader {
   private readonly data: Uint8Array;
   private readonly end: number;
   private position: number;
+  /** The unread bits occupy the low `count` bits, with the next bit at their high end. */
   private bits = 0;
   private count = 0;
 
@@ -91,41 +122,122 @@ export class EntropyReader {
     this.end = end;
   }
 
-  bit(): number {
-    if (this.count === 0) {
-      const { position } = this;
-      if (position >= this.end) {
-        return fail(position, 'truncated entropy data', 'image-truncated');
-      }
-      this.bits = byteAt(this.data, this.position++);
-      if (this.bits === 0xff && byteAt(this.data, this.position++) !== 0) {
-        return fail(position, 'marker inside entropy code');
-      }
-      this.count = 8;
+  // ITU-T T.81 (1992), F.2.2.5: only FF 00 contributes an FF byte. Leave FF at the cursor until a read needs its bits.
+  private refill(): boolean {
+    const { data, position, count } = this;
+    if (position >= this.end) {
+      return false;
     }
-    this.count--;
-    return (this.bits >> this.count) & 1;
+    const first = data[position] ?? 0;
+    if (first === 0xff) {
+      return false;
+    }
+    if (count <= 8 && position + 2 < this.end) {
+      const second = data[position + 1] ?? 0;
+      const third = data[position + 2] ?? 0;
+      if (second !== 0xff && third !== 0xff) {
+        this.bits = (this.bits << 24) | (first << 16) | (second << 8) | third;
+        this.count = count + 24;
+        this.position = position + 3;
+        return true;
+      }
+    }
+    this.bits = (this.bits << 8) | first;
+    this.count = count + 8;
+    this.position = position + 1;
+    return true;
   }
 
+  // The buffer is empty and refill stopped at FF or the end of the scan.
+  private requireByte(): void {
+    const { position } = this;
+    if (position >= this.end) {
+      return fail(position, 'truncated entropy data', 'image-truncated');
+    }
+    if (position + 1 >= this.end) {
+      return fail(position + 1, 'truncated marker segment', 'image-truncated');
+    }
+    if (byteAt(this.data, position + 1) !== 0) {
+      return fail(position, 'marker inside entropy code');
+    }
+    this.position = position + 2;
+    this.bits = 0xff;
+    this.count = 8;
+  }
+
+  bit(): number {
+    if (this.count === 0 && !this.refill()) {
+      this.requireByte();
+    }
+    this.count--;
+    return (this.bits >>> this.count) & 1;
+  }
+
+  // ITU-T T.81 (1992), F.2.2.4: receive the requested bits MSB first.
   bitsOf(length: number): number {
+    if (this.count < length) {
+      this.refill();
+      if (this.count < length) {
+        return this.splitBits(length);
+      }
+    }
+    this.count -= length;
+    return (this.bits >>> this.count) & ((1 << length) - 1);
+  }
+
+  private splitBits(length: number): number {
     let result = 0;
     for (let index = 0; index < length; index++) {
-      result = result * 2 + this.bit();
+      result = (result << 1) | this.bit();
     }
     return result;
   }
 
+  // ITU-T T.81 (1992), F.2.2.3: return the symbol for the next canonical Huffman code.
   huffman(table: HuffmanTable): number {
-    let code = 0;
-    for (let length = 1; length <= 16; length++) {
-      code = code * 2 + this.bit();
-      const minimum = table.minimum[length] ?? -1;
-      const maximum = table.maximum[length] ?? -1;
-      if (minimum >= 0 && code <= maximum) {
-        return table.symbols[(table.offsets[length] ?? 0) + code - minimum] ?? fail(this.position, 'Huffman symbol is missing');
+    if (this.count < HUFFMAN_LOOKAHEAD && !this.refill()) {
+      return this.huffmanAtBoundary(table);
+    }
+    const prefix = (this.bits >>> (this.count - HUFFMAN_LOOKAHEAD)) & (LOOKUP_SIZE - 1);
+    const entry = table.codes[prefix] ?? 0;
+    if (entry !== 0) {
+      this.count -= entry >>> 8;
+      return entry & 0xff;
+    }
+    this.count -= HUFFMAN_LOOKAHEAD;
+    return this.longHuffman(table, prefix);
+  }
+
+  private huffmanAtBoundary(table: HuffmanTable): number {
+    const missing = HUFFMAN_LOOKAHEAD - this.count;
+    const prefix = (this.bits << missing) & (LOOKUP_SIZE - 1);
+    const candidate = table.codes[prefix] ?? 0;
+    const length = candidate >>> 8;
+    // A code that fits in the buffered bits matches every suffix. Otherwise the next byte is required.
+    if (candidate !== 0 && length <= this.count) {
+      this.count -= length;
+      return candidate & 0xff;
+    }
+    this.count = 0;
+    this.requireByte();
+    const code = prefix + this.bitsOf(missing);
+    const entry = table.codes[code] ?? 0;
+    if (entry !== 0) {
+      this.count += HUFFMAN_LOOKAHEAD - (entry >>> 8);
+      return entry & 0xff;
+    }
+    return this.longHuffman(table, code);
+  }
+
+  private longHuffman(table: HuffmanTable, code: number): number {
+    for (let range = LOOKUP_SIZE; range < table.codes.length; range += 2) {
+      code = (code << 1) | this.bit();
+      if (code < (table.codes[range] ?? 0)) {
+        const symbol = (code + (table.codes[range + 1] ?? 0)) & 0xff_ff;
+        return table.symbols[symbol] ?? fail(this.consumedPosition(), 'Huffman symbol is missing');
       }
     }
-    return fail(this.position, 'Huffman code is invalid');
+    return fail(this.consumedPosition(), 'Huffman code is invalid');
   }
 
   signed(length: number): number {
@@ -137,8 +249,9 @@ export class EntropyReader {
   }
 
   restart(number: number): void {
+    this.position = this.consumedPosition();
     // ITU-T T.81 (1992), F.1.2.3: the bits left before a restart marker pad the segment to a byte with 1 bits.
-    if (this.bits % 2 ** this.count !== 2 ** this.count - 1) {
+    if (!this.hasPadBits()) {
       return fail(this.position, 'invalid pad bits before restart marker');
     }
     this.count = 0;
@@ -155,8 +268,19 @@ export class EntropyReader {
 
   finish(): void {
     // ITU-T T.81 (1992), B.1.1.5: unused Huffman bits at the end of a segment are all 1.
-    if (this.position !== this.end || this.bits % 2 ** this.count !== 2 ** this.count - 1) {
-      fail(this.position, 'trailing entropy data or invalid pad bits');
+    const position = this.consumedPosition();
+    if (position !== this.end || !this.hasPadBits()) {
+      fail(position, 'trailing entropy data or invalid pad bits');
     }
+  }
+
+  // Every whole unread byte advanced the input cursor by one. A stuffed byte enters the buffer only when a read consumes part of it.
+  private consumedPosition(): number {
+    return this.position - (this.count >>> 3);
+  }
+
+  private hasPadBits(): boolean {
+    const mask = (1 << (this.count & 7)) - 1;
+    return ((this.bits >>> (this.count & ~7)) & mask) === mask;
   }
 }

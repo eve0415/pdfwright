@@ -11,7 +11,7 @@ import { WorkBudget } from '../error/workBudget.ts';
 import { allocateCoefficients, coefficientBytes, decodeSequentialScan, paddedGrids, scanBlocks } from './jpegCoefficients.ts';
 import { assembleIccProfile, isExifSegment, isIccSegment, readExifOrientation, readIccChunk } from './jpegMetadata.ts';
 import { decodeProgressiveScan } from './jpegProgressive.ts';
-import { byte, EntropyReader, invalid, segment, word, ZIGZAG } from './jpegSyntax.ts';
+import { buildHuffmanTable, byte, EntropyReader, invalid, segment, word, ZIGZAG } from './jpegSyntax.ts';
 
 /** A JPEG whose headers have been read; its samples are decoded when `rows` is iterated. */
 export interface DecodedJpeg {
@@ -329,7 +329,7 @@ const huffmanTables = (
   }
 };
 
-// ITU-T T.81 (1992), F.2.2.3 and Figure F.15: the smallest and largest code of each length and the offset of its first value, built once per definition. A table that assigns the code of all 1 bits is refused here, where a scan selects it, so a table no scan uses is not refused.
+// ITU-T T.81 (1992), C.2: a table that assigns the code of all 1 bits is refused where a scan selects it.
 const huffmanTable = (definition: HuffmanDefinition | undefined): HuffmanTable | undefined => {
   if (definition === undefined || definition.table !== undefined) {
     return definition?.table;
@@ -338,24 +338,7 @@ const huffmanTable = (definition: HuffmanDefinition | undefined): HuffmanTable |
   if (definition.allOnes) {
     return invalid(start, 'Huffman code of all 1 bits');
   }
-  const minimum = new Int32Array(17);
-  const maximum = new Int32Array(17);
-  const offsets = new Int32Array(17);
-  minimum.fill(-1);
-  maximum.fill(-1);
-  let code = 0;
-  let offset = 0;
-  for (let length = 1; length <= 16; length++) {
-    const count = data[start + length - 1] ?? 0;
-    if (count > 0) {
-      minimum[length] = code;
-      maximum[length] = code + count - 1;
-      offsets[length] = offset;
-    }
-    code = (code + count) * 2;
-    offset += count;
-  }
-  definition.table = { minimum, maximum, offsets, symbols: data.slice(start + 16, start + 16 + symbolCount) };
+  definition.table = buildHuffmanTable(data, start, symbolCount);
   return definition.table;
 };
 
