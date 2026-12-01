@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
 const EMBED = `${path.join(SOURCE, 'font', 'embed')}${path.sep}`;
+const PLACE = `${path.join(SOURCE, 'document', 'place')}${path.sep}`;
 
 // The calls a caller makes without embedding a font: loading, creating, reading text and fonts, and reading a font file.
 const ROOTS = {
@@ -51,12 +52,21 @@ const bundled = async (name: string, module: string): Promise<Bundled> => {
 };
 
 describe('font writer reachability', () => {
-  it.each(Object.entries(ROOTS))('keeps font/embed out of the module graph and the bundle of %s', async (name, module) => {
-    const { modules, code } = await bundled(name, module);
-    // The graph is the one the bundler walked: every root reaches the error classes.
-    expect(modules).toContain(path.join(SOURCE, 'error', 'pdfwrightError.ts'));
-    expect(modules.filter(file => file.startsWith(EMBED))).toStrictEqual([]);
-    expect(code.includes(MARKER)).toBe(false);
+  it.each(Object.entries(ROOTS))(
+    'keeps font/embed and the page copier in document/place out of the module graph and the bundle of %s',
+    async (name, module) => {
+      const { modules, code } = await bundled(name, module);
+      // The graph is the one the bundler walked: every root reaches the error classes.
+      expect(modules).toContain(path.join(SOURCE, 'error', 'pdfwrightError.ts'));
+      expect(modules.filter(file => file.startsWith(EMBED))).toStrictEqual([]);
+      expect(modules.filter(file => file.startsWith(PLACE))).toStrictEqual([]);
+      expect(code.includes(MARKER)).toBe(false);
+    },
+  );
+
+  it('finds document/place in the module graph of copyPage', async () => {
+    const { modules } = await bundled('copyPage', 'document/place/copyPage.ts');
+    expect(modules).toContain(path.join(PLACE, 'placementHost.ts'));
   });
 
   it('finds font/embed in the module graph and the bundle of embedFont', async () => {
