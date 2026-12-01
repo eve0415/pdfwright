@@ -1,4 +1,4 @@
-import type { CreatedSaveOptions } from './pdfDocument.ts';
+import type { CreatedSaveOptions, PdfDocument } from './pdfDocument.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -161,6 +161,29 @@ describe('created document object streams', () => {
     };
     expect(save).toThrow(InvalidArgumentError);
     expect(save).toThrow(expect.objectContaining({ reason: 'invalid-object-stream-mode' }));
+  });
+
+  it.each([null, 'generate', 1])('refuses non-object save options %s', options => {
+    const document = createDocument();
+    const args: Parameters<PdfDocument['save']> = [];
+    Object.defineProperty(args, 0, { value: options });
+    const save = (): void => {
+      document.save(...args);
+    };
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'invalid-save-options' }));
+  });
+
+  it('uses the default for omitted or undefined options and ignores unknown option keys', () => {
+    const document = createDocument();
+    document.addPage({ mediaBox: bounds });
+    const classic = document.save({ objectStreams: 'preserve' }).toBytes();
+    const packed = document.save(generate).toBytes();
+    const extra: CreatedSaveOptions = {};
+    Object.defineProperty(extra, 'objectstreams', { value: 'generate', enumerable: true });
+    expect([document.save().toBytes(), document.save(undefined).toBytes(), document.save(extra).toBytes()]).toStrictEqual([classic, classic, classic]);
+    expect(document.save({ ...extra, ...generate }).toBytes()).toStrictEqual(packed);
+    expect(packed).not.toStrictEqual(classic);
   });
 
   it('streams the buffered chunks and keeps views of long caller streams', async () => {

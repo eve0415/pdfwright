@@ -9,6 +9,7 @@ export type InvalidArgumentReason =
   | 'metadata-history'
   | 'signed-document'
   | 'color-conversion'
+  | 'invalid-save-options'
   | 'invalid-object-stream-mode'
   | 'object-number-limit'
   | 'invalid-object-number'

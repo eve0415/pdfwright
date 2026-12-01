@@ -56,10 +56,21 @@ export interface CreatedSaveOptions {
   readonly objectStreams?: ObjectStreamMode;
 }
 
-const validateObjectStreamMode = (mode: unknown): void => {
+const readSaveMode = (options: unknown): ObjectStreamMode => {
+  if (options === undefined) {
+    return 'preserve';
+  }
+  if (typeof options !== 'object' || options === null) {
+    throw new InvalidArgumentError('save options must be an object', 'invalid-save-options');
+  }
+  const mode = 'objectStreams' in options ? options.objectStreams : undefined;
+  if (mode === undefined) {
+    return 'preserve';
+  }
   if (mode !== 'preserve' && mode !== 'generate') {
     throw new InvalidArgumentError("objectStreams must be 'preserve' or 'generate'", 'invalid-object-stream-mode');
   }
+  return mode;
 };
 
 /** Defines required MediaBox and optional CropBox, BleedBox, TrimBox, ArtBox, and transparency group; each box must have nonzero area within MediaBox or raises ValidationError under ISO 32000-1:2008, 7.7.3.3, Table 30. */
@@ -87,7 +98,7 @@ export interface PdfDocument {
   /** Adds an indirect object, kept as given except a stream's data whose memory is shared or resizable, which is copied: it must not change afterwards, since `save` writes it then and returns stream data of 16,384 bytes or more as a view of it. */
   object: (value: PdfObject) => PdfReference;
   pieceInfo: (input: DocumentPieceInfoInput) => void;
-  /** Returns buffered chunks and throws InvalidArgumentError with reason 'invalid-object-stream-mode' for a mode outside CreatedSaveOptions. */
+  /** Returns buffered chunks and reads only recognised option keys. Throws InvalidArgumentError with reason 'invalid-save-options' for a non-object argument other than undefined, or 'invalid-object-stream-mode' for an unsupported objectStreams value. */
   save: (options?: CreatedSaveOptions) => BufferedSavedPdf;
 }
 
@@ -357,8 +368,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         },
       };
     },
-    save: ({ objectStreams = 'preserve' }: CreatedSaveOptions = {}): BufferedSavedPdf => {
-      validateObjectStreamMode(objectStreams);
+    save: (saveOptions): BufferedSavedPdf => {
+      const objectStreams = readSaveMode(saveOptions);
       const catalog = new PdfDictionaryEntries([
         [pdfName('Type').bytes, pdfName('Catalog')],
         [pdfName('Pages').bytes, pdfReference(2, 0)],
