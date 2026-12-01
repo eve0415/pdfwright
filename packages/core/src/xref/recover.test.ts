@@ -703,6 +703,19 @@ describe('copies compared by digest', () => {
     expect(results).toStrictEqual([expected, expected]);
   });
 
+  it('groups copies by their whole object number, apart from numbers that agree in their low 16 bits', () => {
+    // 65541 is 5 + 65536: between the two copies of object 5, which differ.
+    const text = '%PDF-1.4\n5 0 obj (a) endobj\n65541 0 obj (b) endobj\n5 0 obj (c) endobj\n';
+    const { reconstruction } = reconstruct(text);
+    expect([located(reconstruction), reconstruction.ambiguous]).toStrictEqual([
+      [
+        [5, 'file', text.lastIndexOf('5 0 obj')],
+        [65_541, 'file', text.indexOf('65541')],
+      ],
+      [5],
+    ]);
+  });
+
   it('charges nothing for the data of a stream with one copy', () => {
     // The files differ only in the length of one stream's data, and their Length entries have as many digits.
     const file = (length: number): string => `%PDF-1.4\n1 0 obj\n${streamBody('', 'x'.repeat(length))}\nendobj\n`;
