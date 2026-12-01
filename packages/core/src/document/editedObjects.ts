@@ -238,6 +238,7 @@ export class EditedObjects implements ObjectResolver {
     }
     this.trailerEdits.delete(name);
     this.trailerEdits.set(name, { key: Uint8Array.from(key), value: value === undefined ? undefined : cloneDirect(value) });
+    this.revision++;
   }
 
   /** Marks the edits as needing a full rewrite: a save in auto mode then rewrites, and an incremental save throws InvalidArgumentError with this reason. */

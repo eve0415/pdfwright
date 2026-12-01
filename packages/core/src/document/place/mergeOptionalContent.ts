@@ -1,7 +1,7 @@
 import type { OptionalContentConfiguration, OptionalContentObjects } from '../../content/optionalContent.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
-import type { FormCatalogObjects, FormObjects } from '../formRecord.ts';
+import type { FormCatalogObjects, FormCatalogUpdate, FormObjects } from '../formRecord.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { PageCopy } from './copyPage.ts';
@@ -239,7 +239,6 @@ interface TargetApplication {
 
 interface TargetIndex {
   revision: number | undefined;
-  value: PdfDirectObject | undefined;
   properties: PdfDictionaryEntries | undefined;
   defaults: PdfDictionaryEntries | undefined;
   alternates: ReadonlyArray<PdfDictionaryEntries>;
@@ -257,14 +256,13 @@ interface TargetIndex {
 const targets = new WeakMap<OptionalContentObjects, TargetIndex>();
 
 const targetIndex = (objects: OptionalContentObjects, catalog: PdfDictionaryEntries | undefined, firstNewObject = Infinity, revision?: number): TargetIndex => {
-  const value = catalog?.get(PROPERTIES);
   const known = targets.get(objects);
-  if (known !== undefined && revision !== undefined && known.revision === revision && known.value === value) {
+  if (known !== undefined && revision !== undefined && known.revision === revision) {
     return known;
   }
   const config = configuration(objects, catalog, targetFailure);
   const read = reader(objects, targetFailure);
-  const properties = dictionaryOf(read(value));
+  const properties = dictionaryOf(read(catalog?.get(PROPERTIES)));
   const defaults = defaultEntries(read, properties);
   const base = read(defaults?.get(BASE));
   const name = nameOf(base);
@@ -303,7 +301,6 @@ const targetIndex = (objects: OptionalContentObjects, catalog: PdfDictionaryEntr
   }
   const index: TargetIndex = {
     revision,
-    value,
     properties,
     defaults,
     alternates,
@@ -357,8 +354,8 @@ interface SourceRadio {
 interface SourceRules {
   readonly ambiguous: ReadonlySet<string>;
   readonly locked: ReadonlySet<string>;
-  readonly applications: ReadonlyMap<string, ReadonlyArray<ConfigApplication>>;
-  readonly radios: ReadonlyMap<string, ReadonlyArray<SourceRadio>>;
+  readonly applications: ReadonlyMap<string, ReadonlyArray<RuleMember<ConfigApplication>>>;
+  readonly radios: ReadonlyMap<string, ReadonlyArray<RuleMember<SourceRadio>>>;
 }
 
 interface SourceIndex {
@@ -393,12 +390,23 @@ const sourceIndex = (objects: PageCopy['source']['objects'], catalog: PdfDiction
   return index;
 };
 
-const byGroup = <T extends { readonly groups: ReadonlyArray<PdfReference> }>(rules: ReadonlyArray<T>): ReadonlyMap<string, ReadonlyArray<T>> => {
-  const index = new Map<string, Array<T>>();
+interface RuleMember<T> {
+  readonly rule: T;
+  readonly position: number;
+}
+
+const byGroup = <T extends { readonly groups: ReadonlyArray<PdfReference> }>(rules: ReadonlyArray<T>): ReadonlyMap<string, ReadonlyArray<RuleMember<T>>> => {
+  const index = new Map<string, Array<RuleMember<T>>>();
   for (const rule of rules) {
-    for (const key of new Set(rule.groups.map(referenceKey))) {
+    const seen = new Set<string>();
+    for (const [position, reference] of rule.groups.entries()) {
+      const key = referenceKey(reference);
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
       const known = index.get(key) ?? [];
-      known.push(rule);
+      known.push({ rule, position });
       index.set(key, known);
     }
   }
@@ -416,7 +424,7 @@ const ambiguousSourceGroups = (source: SourceIndex, usage: SourceRules['applicat
       continue;
     }
     const value = groupValue(group);
-    const signatures = [...new Set(usage.get(label)?.map(rule => rule.signature))].sort();
+    const signatures = [...new Set(usage.get(label)?.map(({ rule }) => rule.signature))].sort();
     const known = byValue.get(value);
     if (known === undefined) {
       byValue.set(value, { state, signatures, labels: new Set([label]), differs: false });
@@ -456,18 +464,20 @@ const sourceRules = (objects: OptionalContentObjects, source: SourceIndex): Sour
 };
 
 const selectRules = <T extends { readonly index: number }>(
-  index: ReadonlyMap<string, ReadonlyArray<T>>,
+  index: ReadonlyMap<string, ReadonlyArray<RuleMember<T>>>,
   copied: ReadonlyMap<string, number>,
 ): Array<readonly [T, ReadonlyArray<number>]> => {
-  const reached = new Map<T, Array<number>>();
+  const reached = new Map<T, Array<{ readonly id: number; readonly position: number }>>();
   for (const [key, id] of copied) {
-    for (const rule of index.get(key) ?? []) {
+    for (const { rule, position } of index.get(key) ?? []) {
       const members = reached.get(rule) ?? [];
-      members.push(id);
+      members.push({ id, position });
       reached.set(rule, members);
     }
   }
-  return [...reached].sort(([left], [right]) => left.index - right.index);
+  return [...reached]
+    .sort(([left], [right]) => left.index - right.index)
+    .map(([rule, members]) => [rule, members.sort((left, right) => left.position - right.position).map(({ id }) => id)]);
 };
 
 /** Reads the configuration of the groups the page's copied objects reach. */
@@ -667,17 +677,19 @@ const separateGroup = (read: Read, ref: PdfReference, values: Set<string>, objec
 };
 
 // ISO 32000-1:2008, Tables 100–103: register groups and project the source configuration onto their new references.
-const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog: PdfDictionaryEntries, resolver: FormCatalogObjects): boolean => {
+const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog: PdfDictionaryEntries, resolver: FormCatalogObjects): FormCatalogUpdate => {
   const target = targetIndex(resolver, catalog, objects.firstNewObject, objects.objectRevision);
   try {
     for (const { placement } of batch) {
       checkTargetIntents(target, placement.groups);
     }
     const changed = mergeGroups(batch, objects, catalog, target);
-    // A loaded document installs the catalog as the last edit of the draw.
-    const revision = resolver.objectRevision;
-    target.revision = revision === undefined ? undefined : revision + Number(changed);
-    return changed;
+    return {
+      changed,
+      installed: () => {
+        target.revision = resolver.objectRevision;
+      },
+    };
   } catch (error: unknown) {
     // The draw discards its object edits on failure. The next draw will rebuild the index of that state.
     targets.delete(resolver);
@@ -813,7 +825,6 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
   }
   const value = pdfDictionary(nextProperties);
   catalog.set(PROPERTIES, value);
-  target.value = value;
   target.properties = nextProperties;
   target.defaults = nextDefault;
   target.alternates = nextAlternates;

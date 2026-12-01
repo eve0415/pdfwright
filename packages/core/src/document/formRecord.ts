@@ -57,8 +57,13 @@ export interface PdfForm {
 
 export type FormCatalogObjects = OptionalContentObjects & { readonly objectRevision?: number };
 
-/** Updates the catalog after the form objects for one draw or save have been written. Returns whether the catalog changed. */
-export type FormCatalogEdit = (catalog: PdfDictionaryEntries, objects: FormCatalogObjects) => boolean;
+export interface FormCatalogUpdate {
+  readonly changed: boolean;
+  readonly installed: () => void;
+}
+
+/** Updates the catalog after the form objects for one draw or save have been written. */
+export type FormCatalogEdit = (catalog: PdfDictionaryEntries, objects: FormCatalogObjects) => FormCatalogUpdate;
 
 /** Allocates an object number before visiting its references, so cycles and shared objects require one number each. */
 export interface FormObjects {

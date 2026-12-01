@@ -470,9 +470,11 @@ class LoadedPdf implements LoadedDocument {
       throw new ParseError('the document catalog is not a dictionary', 0);
     }
     const entries = cloneDictionaryShallow(catalog.entries);
-    if (update(entries, this.objects)) {
+    const result = update(entries, this.objects);
+    if (result.changed) {
       this.objects.setOwned(root, { kind: 'dictionary', entries });
     }
+    result.installed();
   };
 
   // ISO 32000-1:2008, 7.5.2: the catalog Version, "if present, shall be used instead of the version specified in the Header"; a transparency group or soft mask needs PDF 1.4 (11.1), and a TrueType program for a CIDFontType2 font needs PDF 1.3 (9.9, Table 126, FontFile2).

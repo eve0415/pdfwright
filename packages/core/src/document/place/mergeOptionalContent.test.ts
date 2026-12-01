@@ -782,3 +782,15 @@ it('refuses a reached group when equal groups have opposite states in the source
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
 });
+
+it('keeps the source order within reached usage and radio groups', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]/AS[<</Event/Print/Category[/Print]/OCGs[21 0 R 20 0 R]>>]/RBGroups[[21 0 R 20 0 R]]'));
+  const { document } = placement(source);
+  expect([visible(document), properties(document)]).toStrictEqual([
+    'A',
+    {
+      OCGs: ['A', 'B'],
+      D: { ON: ['A'], OFF: ['B'], AS: [{ Event: 'Print', Category: ['Print'], OCGs: ['B', 'A'] }], RBGroups: [['B', 'A']], Order: ['A', 'B'] },
+    },
+  ]);
+});
