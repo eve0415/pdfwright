@@ -2,6 +2,7 @@ import type { ContentNumber, PaintOptions } from './contentBuilder.ts';
 import type { PdfFont } from './fontRecord.ts';
 
 import { ValidationError } from '../error/validationError.ts';
+import { isVariationSelector } from '../font/fontFile/trueTypeInternals.ts';
 
 /**
  * Writes the operators of one text object, between the BT and ET that `content.text` writes (ISO 32000-1:2008, 9.4).
@@ -44,7 +45,8 @@ export interface TextObjectContext {
   readonly state: () => TextStateKnowledge;
   readonly registerFont: (font: PdfFont) => string;
   readonly encode: (font: PdfFont, text: string) => Uint8Array;
-  readonly checkFill: (options: PaintOptions | undefined) => void;
+  /** Throws for a fill that is invisible white, and otherwise returns what records any requirement on inherited state, to call once the paint is written. */
+  readonly checkFill: (options: PaintOptions | undefined) => () => void;
 }
 
 // ISO 32000-1:2008, Annex C, Table C.1 limits a string to 32,767 bytes, which holds 16,383 two-byte codes.
@@ -106,12 +108,17 @@ export const writeTextObject = (context: TextObjectContext, draw: (text: TextBui
       if (font === undefined) {
         throw new ValidationError('a text object shows text only after font sets one in it', 'text-object');
       }
-      // Rendering mode 0 fills the glyphs (9.3.6, Table 106), so text is checked as a fill is, before anything is recorded.
-      context.checkFill(options);
+      // A string of variation selectors alone shows nothing (show drops a selector with nothing before it), so it is not checked as paint.
+      if (!Array.from(text).some(character => !isVariationSelector(character.codePointAt(0) ?? 0))) {
+        return;
+      }
+      // Rendering mode 0 fills the glyphs (9.3.6, Table 106), so text is checked as a fill is, before anything is recorded, and the check is recorded only for text that paints.
+      const record = context.checkFill(options);
       const codes = context.encode(font, text);
       if (codes.length === 0) {
         return;
       }
+      record();
       const state = context.state();
       for (const [key, reset] of RESETS) {
         if (state[key] === 'inherited') {

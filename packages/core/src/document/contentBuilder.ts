@@ -259,6 +259,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     state = { ...state, ...INHERITED_TEXT };
   }
   let inText = false;
+  let inPath = false;
   // ISO 32000-1:2008, 8.2, Figure 9: a text object holds text operators and the general graphics state and colour operators, and nothing else.
   const outsideText = (): void => {
     ensureOpen();
@@ -321,22 +322,26 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   // ISO 32000-1:2008, 8.6.7: "When the overprint mode is 1 (also called nonzero overprint mode), a tint value of 0.0 for a source colour component shall leave the corresponding component of the previously painted colour unchanged."
   // 11.7.4.3 applies that only when "the current colour space and group colour space are both DeviceCMYK", so an all-zero DeviceCMYK paint with overprint on prints on no plate.
   // A condition a form inherits is kept as a requirement and settled where the form is placed.
-  const settle = (...[requirement, options, message]: [WhiteRequirement, PaintOptions | undefined, string]): void => {
+  // Throws for a paint that is invisible white, and returns what records a requirement that depends on inherited state, so that a caller can record it only once the paint is written.
+  const assess = (...[requirement, options, message]: [WhiteRequirement, PaintOptions | undefined, string]): (() => void) => {
     const conditions = [requirement.color, requirement.overprint, requirement.mode, requirement.space];
     if (conditions.includes(false) || options?.acknowledgeInvisibleOverprint === true) {
-      return;
+      return () => undefined;
     }
     if (conditions.every(condition => condition === true)) {
       throw new ValidationError(message, 'invisible-overprint');
     }
-    whiteRequirements.set(JSON.stringify(requirement), requirement);
+    return () => {
+      whiteRequirements.set(JSON.stringify(requirement), requirement);
+    };
   };
+  const settle = (...settling: [WhiteRequirement, PaintOptions | undefined, string]): void => {
+    assess(...settling)();
+  };
+  const WHITE_MESSAGE =
+    'Writer policy: DeviceCMYK white with overprint mode 1 leaves underlying colorants unchanged and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge';
   const checkWhiteOverprint = (stroking: boolean, options?: PaintOptions): void => {
-    settle(
-      currentConditions(stroking),
-      options,
-      'Writer policy: DeviceCMYK white with overprint mode 1 leaves underlying colorants unchanged and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge',
-    );
+    settle(currentConditions(stroking), options, WHITE_MESSAGE);
   };
   const checkGroupWhite = (summary: ContentSummary, options?: PaintOptions): void => {
     for (const requirement of summary.whiteRequirements) {
@@ -358,27 +363,27 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   const pathBuilder: PathBuilder = {
     // ISO 32000-1:2008, 8.5.2, Table 59 defines m, l, c, re, and h as path construction operators.
     moveTo: (...coordinates): PathBuilder => {
-      ensureOpen();
+      outsideText();
       emit('m', coordinates);
       return pathBuilder;
     },
     lineTo: (...coordinates): PathBuilder => {
-      ensureOpen();
+      outsideText();
       emit('l', coordinates);
       return pathBuilder;
     },
     curveTo: (...coordinates): PathBuilder => {
-      ensureOpen();
+      outsideText();
       emit('c', coordinates);
       return pathBuilder;
     },
     rect: (...coordinates): PathBuilder => {
-      ensureOpen();
+      outsideText();
       emit('re', coordinates);
       return pathBuilder;
     },
     close: (): PathBuilder => {
-      ensureOpen();
+      outsideText();
       emit('h');
       return pathBuilder;
     },
@@ -410,7 +415,12 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     path: (draw): void => {
       outsideText();
-      draw(pathBuilder);
+      inPath = true;
+      try {
+        draw(pathBuilder);
+      } finally {
+        inPath = false;
+      }
     },
     // ISO 32000-1:2008, 8.5.3.1, Table 60 defines f, f*, S, B, and B* as path-painting operators.
     fill: (rule, options): void => {
@@ -534,6 +544,9 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     text: (draw): void => {
       outsideText();
+      if (inPath) {
+        throw new ValidationError('a text object cannot start inside path construction', 'text-object');
+      }
       inText = true;
       try {
         writeTextObject(
@@ -555,9 +568,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
               }
               return hooks.encodeText(font, text);
             },
-            checkFill: options => {
-              checkWhiteOverprint(false, options);
-            },
+            checkFill: options => assess(currentConditions(false), options, WHITE_MESSAGE),
           },
           draw,
         );

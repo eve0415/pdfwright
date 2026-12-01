@@ -1,5 +1,5 @@
 import type { TrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
-import type { ContentBuilder } from './contentBuilder.ts';
+import type { ContentBuilder, PathBuilder } from './contentBuilder.ts';
 import type { PdfFont } from './fontRecord.ts';
 
 import fc from 'fast-check';
@@ -265,6 +265,141 @@ describe('content.text', () => {
     expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['B', 1]]);
   });
 
+  it('keeps the characters of content another draw committed while a draw around it failed', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const [outer, inner] = [document.addPage(PAGE), document.addPage(PAGE)];
+    expect(() => {
+      outer.draw(() => {
+        inner.draw(content => {
+          content.text(text => {
+            text.font(font, 9);
+            text.show('B');
+          });
+        });
+        throw new RangeError('outer');
+      });
+    }).toThrow(RangeError);
+    outer.draw(content => {
+      content.text(text => {
+        text.font(font, 9);
+        text.show('A');
+      });
+    });
+    const saved = loadDocument(document.save().toBytes());
+    expect([0, 1].map(index => extractText(saved, index).glyphs.map(glyph => [glyph.text, glyph.cid]))).toStrictEqual([[['A', 2]], [['B', 1]]]);
+  });
+
+  it('records nothing for a draw whose content fails to finish', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const page = document.addPage(PAGE);
+    expect(() => {
+      page.draw(content => {
+        content.text(text => {
+          text.font(font, 9);
+          text.show('B');
+        });
+        content.save();
+      });
+    }).toThrow(ValidationError);
+    page.draw(content => {
+      content.text(text => {
+        text.font(font, 9);
+        text.show('A');
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['A', 1]]);
+  });
+
+  it('refuses path construction inside a text object and a text object inside path construction', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    document.addPage(PAGE).draw(content => {
+      let captured: PathBuilder | undefined;
+      content.path(path => {
+        captured = path;
+        expect(() => {
+          content.text(() => undefined);
+        }).toThrow(expect.objectContaining({ reason: 'text-object' }));
+        return path.rect(0, 0, 1, 1);
+      });
+      content.fill('nonzero');
+      content.text(text => {
+        text.font(font, 9);
+        expect(() => captured?.rect(0, 0, 1, 1)).toThrow(expect.objectContaining({ reason: 'text-object' }));
+      });
+    });
+  });
+
+  it('checks only text that paints for invisible white', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const group = document.group({ bbox: rect(pt(0), pt(0), pt(100), pt(100)) }, content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.text(text => {
+        text.font(font, 9);
+        text.show('');
+        text.show('\u{E0100}');
+        expect(() => {
+          text.show('Z');
+        }).toThrow(MissingGlyphError);
+      });
+      content.fillColor(cmyk(0, 0, 0, 1));
+      content.text(text => {
+        text.font(font, 9);
+        text.show('A');
+      });
+    });
+    document.addPage(PAGE).draw(content => {
+      content.graphicsState({ overprintFill: true, overprintMode: 1 });
+      content.group(group, [1, 0, 0, 1, 0, 0]);
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.text(text => {
+        text.font(font, 9);
+        text.show('');
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => glyph.text)).toStrictEqual(['A']);
+  });
+
+  it('refuses text appended without isolation that the page may leave white and overprinted, and accepts it with a colour of its own', () => {
+    const source = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</ExtGState<</GS0<</OP true/op true/OPM 1>>>>>>/Contents 4 0 R>>' },
+          { number: 4, body: '<</Length 18>>stream\n/GS0 gs 0 0 0 0 k\nendstream' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+    const append = (isolate: boolean, colour: boolean): string => {
+      const document = loadDocument(source);
+      const font = embedFont(document, FONT);
+      try {
+        document.page(0).appendContent(
+          content => {
+            if (colour) {
+              content.fillColor(cmyk(0, 0, 0, 1));
+            }
+            content.text(text => {
+              text.font(font, 9);
+              text.show('A');
+            });
+          },
+          { isolate },
+        );
+      } catch (error: unknown) {
+        return error instanceof ValidationError ? `ValidationError ${String(error.reason)}` : String(error);
+      }
+      return 'accepted';
+    };
+    expect([append(false, false), append(false, true), append(true, false)]).toStrictEqual(['ValidationError invisible-overprint', 'accepted', 'accepted']);
+  });
+
   it('refuses text white and overprinted in overprint mode 1 unless acknowledged, as fill does', () => {
     const document = createDocument();
     const font = embedFont(document, FONT);
@@ -365,6 +500,8 @@ describe('content.text', () => {
         const font = embedFont(document, FONT);
         document.page(0).appendContent(
           content => {
+            // Content that is not isolated inherits the page's colour, so it sets one of its own.
+            content.fillColor(gray(0));
             content.text(text => {
               text.font(font, 9);
               text.show('A');
@@ -374,8 +511,8 @@ describe('content.text', () => {
         );
         return pageContent(loadDocument(document.save().toBytes()), 0);
       };
-      expect(appended(false)).toBe(['q', 'BT', '/F1 9 Tf', ...RESETS, '<0001> Tj', 'ET', 'Q', ''].join('\n'));
-      expect(appended(true)).toBe(['q', 'BT', '/F1 9 Tf', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+      expect(appended(false)).toBe(['q', '0 g', 'BT', '/F1 9 Tf', ...RESETS, '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+      expect(appended(true)).toBe(['q', '0 g', 'BT', '/F1 9 Tf', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
     });
   });
 
