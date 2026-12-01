@@ -46,6 +46,7 @@ export interface ContainerFacts {
   readonly windowDescriptor: number | undefined;
   readonly pageDate: Uint8Array;
   readonly applicationDate: Uint8Array;
+  /** If unfiltered, these bytes may be a view of the PDF. */
   readonly metaData: Uint8Array | undefined;
   readonly native: Uint8Array;
   readonly pageCount: number;
@@ -107,28 +108,29 @@ const optionalInteger = (loaded: LoadedDocument, entries: PdfDictionaryEntries, 
 const blockLimitError = (): ResourceLimitError =>
   new ResourceLimitError('max-native-bytes', `Illustrator private-data blocks exceed maxNativeBytes plus ${String(BLOCK_ALLOWANCE_BYTES)} bytes`);
 
-// A stream's bytes, which a FlateDecode stream inflates to at most `limit` of.
-const stream = (loaded: LoadedDocument, value: PdfObject | undefined, what: string, limit: number): Uint8Array => {
-  const object = resolve(loaded, value, what);
-  if (object.kind !== 'stream') {
+const readPrivateStream = (loaded: LoadedDocument, value: PdfObject | undefined, what: string, limit: number): Uint8Array => {
+  // ISO 32000-1:2008, 7.3.8.1: a stream is an indirect object.
+  if (value?.kind !== 'reference') {
     throw new ParseError(`Illustrator ${what} is not a stream`, 0);
   }
-  const filter = object.dictionary.get(key('Filter'));
-  if (filter === undefined) {
-    if (object.data.length > limit) {
+  try {
+    const encoded = loaded.encodedStream(value);
+    if (encoded.filters.length > 0) {
+      return loaded.decodeStream(value, { maxDecodedBytes: limit, imageFilters: 'refuse' }).data;
+    }
+    if (encoded.data.length > limit) {
       throw blockLimitError();
     }
-    return object.data;
-  }
-  // ISO 32000-1:2008, 7.4.4: FlateDecode data is a zlib stream.
-  if (filter.kind !== 'name' || decoder.decode(filter.bytes) !== 'FlateDecode') {
-    throw new UnsupportedFeatureError(`Illustrator ${what} has a filter other than FlateDecode`);
-  }
-  try {
-    return inflateZlib(object.data, { maxOutputBytes: limit }).data;
+    return encoded.data;
   } catch (error: unknown) {
-    if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
+    if (error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes') {
       throw blockLimitError();
+    }
+    if (error instanceof InvalidArgumentError && error.reason === 'not-a-stream') {
+      throw new ParseError(`Illustrator ${what} is not a stream`, 0);
+    }
+    if (error instanceof UnsupportedFeatureError) {
+      throw new UnsupportedFeatureError(`Illustrator ${what}: ${error.message}`, error.reason === 'crypt-filter' ? 'stream-filter' : error.reason);
     }
     throw error;
   }
@@ -292,13 +294,15 @@ export const readIllustratorContainer = (
   let remaining = blockLimit;
   const blocks: Array<Uint8Array> = [];
   for (const { name } of indexed) {
-    const block = stream(loaded, privateData.get(key(name)), name, remaining);
+    const block = readPrivateStream(loaded, privateData.get(key(name)), name, remaining);
     blocks.push(block);
     remaining -= block.length;
   }
   const blockLengths = blocks.map(block => block.length);
   const joined = join(blocks);
   const offset = wrapperOffset(joined, blockLengths);
+  // The returned header owns its bytes even when the unfiltered block is a view of the PDF.
+  const privateDataHeader = offset === 0 ? undefined : joined.slice(0, offset);
   const { native, compression } = decodeWrapped(joined, offset, zstandard, maxNativeBytes);
   return {
     privateKeys,
@@ -308,13 +312,13 @@ export const readIllustratorContainer = (
     roundtripVersion: optionalInteger(loaded, privateData, 'RoundtripVersion'),
     numBlock,
     blockLengths,
-    privateDataHeader: offset === 0 ? undefined : blocks[0],
+    privateDataHeader,
     compression,
     frameHeaderDescriptor: compression.kind === 'zstandard' ? compression.frameHeaderDescriptor : undefined,
     windowDescriptor: compression.kind === 'zstandard' ? compression.windowDescriptor : undefined,
     pageDate,
     applicationDate,
-    metaData: privateData.has(key('AIMetaData')) ? stream(loaded, privateData.get(key('AIMetaData')), 'AIMetaData', blockLimit) : undefined,
+    metaData: privateData.has(key('AIMetaData')) ? readPrivateStream(loaded, privateData.get(key('AIMetaData')), 'AIMetaData', blockLimit) : undefined,
     native,
     pageCount: loaded.pageCount,
     // ISO 32000-1:2008, 14.11.2: the TrimBox, which defaults to the CropBox, bounds the finished page, reduced to its intersection with the MediaBox; 7.7.3.4: UserUnit scales its default units.

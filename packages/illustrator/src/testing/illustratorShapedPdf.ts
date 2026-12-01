@@ -8,11 +8,16 @@ export interface ShapedStream {
   readonly key: string;
   readonly stored: Uint8Array;
   readonly filter?: string;
+  /** Stream dictionary entries other than Length. */
+  readonly dictionary?: string;
+  /** Object number of an indirect Length. */
+  readonly lengthReference?: number;
 }
 
 /** The parts of an Illustrator page-piece container that a test replaces; every other object is fixed. */
 export interface ShapedPdfInput {
   readonly streams: ReadonlyArray<ShapedStream>;
+  readonly objects?: ReadonlyArray<TestObject>;
   /** Direct `/Private` entries after the stream references, such as `/ContainerVersion 9`. */
   readonly privateEntries?: string;
   /** The page's `/LastModified` string body. */
@@ -107,10 +112,18 @@ export const illustratorShapedPdf = (input: ShapedPdfInput): Uint8Array => {
     { number: 4, body: streamBody('', 'q 0 0 0 1 k 20 20 30 30 re f Q') },
     { number: 5, body: `<<${input.applicationEntries ?? `/LastModified(${SHAPED_DATE})/Private 6 0 R`}>>` },
     { number: 6, body: `<< ${references} ${input.privateEntries ?? ''} >>` },
-    ...input.streams.map((stream, index) => ({
-      number: STREAM_BASE + index,
-      body: streamBody(stream.filter === undefined ? '' : `/Filter/${stream.filter}`, latin1Text(stream.stored)),
-    })),
+    ...input.streams.map((stream, index) => {
+      const dictionary = (stream.filter === undefined ? '' : `/Filter/${stream.filter}`) + (stream.dictionary ?? '');
+      const data = latin1Text(stream.stored);
+      return {
+        number: STREAM_BASE + index,
+        body:
+          stream.lengthReference === undefined
+            ? streamBody(dictionary, data)
+            : `<<${dictionary}/Length ${String(stream.lengthReference)} 0 R>>\nstream\n${data}\nendstream`,
+      };
+    }),
+    ...(input.objects ?? []),
   ];
   const first: TestSection =
     input.pageInObjectStream === true
