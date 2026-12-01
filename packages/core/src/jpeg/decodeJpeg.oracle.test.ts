@@ -695,6 +695,27 @@ describe('jpeg progressive frames against libjpeg-turbo', () => {
   });
 });
 
+describe('jpeg eighth-scale decoding against libjpeg-turbo', () => {
+  it.each([
+    { name: 'baseline grey', args: ['-grayscale'], channels: 1 },
+    { name: 'progressive grey with restarts', args: ['-grayscale', '-progressive', '-restart', '1B'], channels: 1 },
+    { name: 'baseline 4:4:4', args: ['-sample', '1x1'], channels: 3 },
+    { name: 'progressive 4:4:4 with restarts', args: ['-sample', '1x1', '-progressive', '-restart', '1B'], channels: 3 },
+  ])('matches the reduced samples of $name', async ({ args, channels }) => {
+    const jpeg = await cjpeg(args, netpbm(17, 33, rgb(17, 33)));
+    const { stdout, stderr } = await runChecked('djpeg', ['-scale', '1/8', '-nosmooth', '-pnm'], jpeg);
+    expect(stderr).toBe('');
+    const reference = pnm(stdout);
+    expect({ width: reference.width, height: reference.height, channels: reference.channels }).toStrictEqual({ width: 3, height: 5, channels });
+    const image = decodeJpeg(jpeg, { scale: 'eighth' });
+    const actual = Uint8Array.from([...image.rows()].flatMap(row => [...row]));
+    expect({ width: image.width, height: image.height, channels: image.components }).toStrictEqual({ width: 3, height: 5, channels });
+    expect(actual).toHaveLength(reference.samples.length);
+    // Allow one level for grayscale rounding and two after YCbCr conversion.
+    expect(maximumDifference(actual, reference.samples)).toBeLessThanOrEqual(channels === 1 ? 1 : 2);
+  });
+});
+
 const execFileAsync = promisify(execFile);
 
 // djpeg's exit status for `jpeg` with `options`, read from a file so that a refusal is a status and not a failed run.

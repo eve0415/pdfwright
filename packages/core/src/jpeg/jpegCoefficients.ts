@@ -1,4 +1,4 @@
-import type { Component, Frame, ScanComponent } from './jpegSyntax.ts';
+import type { Component, Frame, HuffmanTable, ScanComponent } from './jpegSyntax.ts';
 
 import { EntropyReader, invalid, ZIGZAG } from './jpegSyntax.ts';
 
@@ -41,8 +41,9 @@ export const nonInterleavedGrid = (frame: Frame, index: number): BlockGrid => {
   return { columns: Math.ceil(samplesWide / 8), rows: Math.ceil(samplesHigh / 8) };
 };
 
-/** The bytes of a coefficient buffer for every component of `frame`: 64 coefficients of 2 bytes per block of each padded grid. */
-export const coefficientBytes = (frame: Frame): number => paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows * 64 * COEFFICIENT_BYTES, 0);
+/** The bytes of the quantized coefficient buffers for the padded component grids. */
+export const coefficientBytes = (frame: Frame, coefficientsPerBlock: 1 | 64 = 64): number =>
+  paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows * coefficientsPerBlock * COEFFICIENT_BYTES, 0);
 
 /** The blocks one scan codes: every block of its MCUs when it interleaves components (A.2.3), its component's own grid when it does not (A.2.2). */
 export const scanBlocks = (frame: Frame, components: ReadonlyArray<{ readonly index: number; readonly component: Component }>): number => {
@@ -55,26 +56,32 @@ export const scanBlocks = (frame: Frame, components: ReadonlyArray<{ readonly in
   return mcus * components.reduce((sum, scanned) => sum + scanned.component.horizontal * scanned.component.vertical, 0);
 };
 
-/** Allocates one zeroed buffer of quantized coefficients per frame component, 64 per block of its padded grid in raster order of blocks and natural order within a block. */
-export const allocateCoefficients = (frame: Frame): Array<Int16Array> => paddedGrids(frame).map(grid => new Int16Array(grid.columns * grid.rows * 64));
+/** Allocates one zeroed buffer per component, storing either DC alone or all 64 coefficients per block of its padded grid in natural order. */
+export const allocateCoefficients = (frame: Frame, coefficientsPerBlock: 1 | 64 = 64): Array<Int16Array> =>
+  paddedGrids(frame).map(grid => new Int16Array(grid.columns * grid.rows * coefficientsPerBlock));
 
 const INT16_MIN = -32_768;
 const INT16_MAX = 32_767;
 
-// ITU-T T.81 (1992), F.2.2.1 and F.2.2.2: decodes one block's DC difference and AC run/size symbols into quantized coefficients at `base`, and returns the DC value for the next block's prediction.
-const sequentialBlock = (reader: EntropyReader, scanned: ScanComponent, previous: number, coefficients: Int16Array, base: number): number => {
-  const dcLength = reader.huffman(scanned.dc);
+/** Reads a sequential block's DC difference and adds it to the previous DC of its component (ITU-T T.81 (1992), F.1.1.5.1, F.2.1.3.1 and F.2.2.1). */
+export const readSequentialDc = (reader: EntropyReader, table: HuffmanTable, previous: number): number => {
+  const dcLength = reader.huffman(table);
   if (dcLength > 16) {
     return invalid(0, 'DC category is invalid');
   }
-  const dc = previous + reader.signed(dcLength);
-  // A value outside the stored range is refused rather than wrapped; AC sizes of at most 15 bits always fit.
-  if (dc < INT16_MIN || dc > INT16_MAX) {
-    return invalid(0, 'DC coefficient is out of range');
-  }
-  coefficients[base] = dc;
+  return previous + reader.signed(dcLength);
+};
+
+/** Reads a sequential block's AC run/size symbols (ITU-T T.81 (1992), F.2.2.2), optionally storing and dequantizing the values. */
+export const readSequentialAc = (
+  reader: EntropyReader,
+  table: HuffmanTable,
+  coefficients?: Int16Array | Int32Array,
+  base = 0,
+  quantization?: Uint16Array,
+): void => {
   for (let index = 1; index < 64;) {
-    const symbol = reader.huffman(scanned.ac);
+    const symbol = reader.huffman(table);
     if (symbol === 0) {
       break;
     }
@@ -91,17 +98,20 @@ const sequentialBlock = (reader: EntropyReader, scanned: ScanComponent, previous
     if (size === 0) {
       continue;
     }
-    coefficients[base + (ZIGZAG[index] ?? 0)] = reader.signed(size);
+    const value = reader.signed(size);
+    if (coefficients !== undefined) {
+      const natural = ZIGZAG[index] ?? 0;
+      coefficients[base + natural] = quantization === undefined ? value : value * (quantization[natural] ?? 0);
+    }
     index++;
   }
-  return dc;
 };
 
 /**
  * Decodes one sequential scan (Ss 0, Se 63, Ah and Al 0) into the coefficient buffers of its components.
  * ITU-T T.81 (1992), E.2.3 to E.2.5 and F.2.1: MCUs in raster order, restart intervals counted in the scan's own MCUs with RSTm numbered modulo 8 from 0, and DC predictions reset at the scan's start and at each restart.
  */
-export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffers: ReadonlyArray<Int16Array>): void => {
+export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffers: ReadonlyArray<Int16Array>, coefficientsPerBlock: 1 | 64 = 64): void => {
   const grids = paddedGrids(frame);
   const reader = new EntropyReader(scan.data, scan.start, scan.end);
   const predictors = scan.components.map(() => 0);
@@ -125,8 +135,15 @@ export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffer
         const down = interleaved ? scanned.component.vertical : 1;
         for (let vertical = 0; vertical < down; vertical++) {
           for (let horizontal = 0; horizontal < across; horizontal++) {
-            const blockIndex = (mcuRow * down + vertical) * stride + mcuColumn * across + horizontal;
-            predictors[position] = sequentialBlock(reader, scanned, predictors[position] ?? 0, buffer, blockIndex * 64);
+            const base = ((mcuRow * down + vertical) * stride + mcuColumn * across + horizontal) * coefficientsPerBlock;
+            const dc = readSequentialDc(reader, scanned.dc, predictors[position] ?? 0);
+            // A value outside the stored range is refused rather than wrapped; AC sizes of at most 15 bits always fit.
+            if (dc < INT16_MIN || dc > INT16_MAX) {
+              return invalid(0, 'DC coefficient is out of range');
+            }
+            buffer[base] = dc;
+            readSequentialAc(reader, scanned.ac, coefficientsPerBlock === 64 ? buffer : undefined, base);
+            predictors[position] = dc;
           }
         }
       }

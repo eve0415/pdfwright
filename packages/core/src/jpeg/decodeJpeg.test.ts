@@ -1012,6 +1012,8 @@ interface ScanPlan {
   readonly before?: ReadonlyArray<ReadonlyArray<number>>;
   /** The Huffman table selector byte of every component of the scan, Td × 16 + Ta. */
   readonly selector?: number;
+  /** Ss, Se and Ah/Al for a progressive scan. */
+  readonly spectral?: readonly [number, number, number];
 }
 
 interface MultiScanImage {
@@ -1037,12 +1039,14 @@ const ownGrid = (image: { readonly width: number; readonly height: number; reado
   };
 };
 
-// The entropy-coded data of one sequential scan of `plan.group`: MCUs over the frame's MCU grid when it interleaves (A.2.3), single blocks over the component's own grid when it does not (A.2.2), each DC coded as its difference from the previous block of its component, reset at every restart.
+// The entropy-coded data of a scan: MCUs over the frame's MCU grid when it interleaves (A.2.3), single blocks over the component's own grid when it does not (A.2.2), each DC coded as its difference from the previous block of its component, reset at every restart.
 const scanData = (image: MultiScanImage, plan: ScanPlan): Array<number> => {
   const { factors, mcuColumns, mcuRows } = layout(image);
   const interleaved = plan.group.length > 1;
   const grid = interleaved ? { columns: mcuColumns, rows: mcuRows } : ownGrid(image, plan.group[0] ?? Number.NaN);
   const interval = plan.interval ?? 0;
+  const [start, , approximation] = plan.spectral ?? [0, 63, 0];
+  const low = approximation & 15;
   const entropy: Array<number> = [];
   const predictors = plan.group.map(() => 0);
   let bits = '';
@@ -1065,8 +1069,18 @@ const scanData = (image: MultiScanImage, plan: ScanPlan): Array<number> => {
           if (block === undefined) {
             throw new Error('the image has no block there');
           }
-          bits += dcBits(block.dc - (predictors[position] ?? 0)) + acUnitBits(block.zigzag);
-          predictors[position] = block.dc;
+          if (start > 0) {
+            bits += acUnitBits(block.zigzag);
+          } else if (approximation >= 16) {
+            bits += String((block.dc >> low) & 1);
+          } else {
+            const dc = block.dc >> low;
+            bits += dcBits(dc - (predictors[position] ?? 0));
+            predictors[position] = dc;
+            if (plan.spectral === undefined) {
+              bits += acUnitBits(block.zigzag);
+            }
+          }
         }
       }
     }
@@ -1074,7 +1088,7 @@ const scanData = (image: MultiScanImage, plan: ScanPlan): Array<number> => {
   return [...entropy, ...entropyBytes(bits)];
 };
 
-// A sequential JPEG of `image` coded in the scans `plans`, with quantization table 0 for components 1 and 4 and table 1 for components 2 and 3 unless `quantization` gives the tables.
+// A JPEG of `image` coded in the scans `plans`, with quantization table 0 for components 1 and 4 and table 1 for components 2 and 3 unless `quantization` gives the tables.
 const multiScanJpeg = (
   image: MultiScanImage,
   plans: ReadonlyArray<ScanPlan>,
@@ -1095,11 +1109,14 @@ const multiScanJpeg = (
     [
       ...quantization,
       ...(options.tables ?? [DC_CATEGORIES, AC_FULL]),
-      sof({ height: image.height, width: image.width, components }),
+      sof({ height: image.height, width: image.width, components, marker: plans.some(plan => plan.spectral !== undefined) ? 0xc2 : 0xc0 }),
       ...plans.flatMap(plan => [
         ...(plan.before ?? []),
         dri(plan.interval ?? 0),
-        sos(plan.group.map(component => [component + 1, plan.selector ?? 0])),
+        sos(
+          plan.group.map(component => [component + 1, plan.selector ?? 0]),
+          plan.spectral,
+        ),
         scanData(image, plan),
       ]),
     ],
@@ -1409,6 +1426,227 @@ const scanDataLengths = (bytes: Uint8Array): Array<number> =>
     }
     return [end - start];
   });
+
+const EIGHTH = { scale: 'eighth' } as const;
+const DC_QUANTIZATION = [17, 11, 11, 17] as const;
+
+const detailedImage = (width: number, height: number, sampling: ReadonlyArray<number>): MultiScanImage => ({
+  width,
+  height,
+  sampling,
+  blocks: dcOnly({ width, height, sampling }).map((blocks, component) =>
+    blocks.map((_, index) => ({ dc: ((index * 31 + component * 47 + 13) % 201) - 100, zigzag: [0, 231, -179] })),
+  ),
+});
+
+const scaledFixture = (image: MultiScanImage, mode: 'baseline' | 'sequential scans' | 'progressive', interval: number, transform?: number): Uint8Array => {
+  const group = image.sampling.map((_, index) => index);
+  const before = transform === undefined ? [] : [adobe(transform)];
+  const plans: ReadonlyArray<ScanPlan> =
+    mode === 'baseline'
+      ? [{ group, interval, before }]
+      : mode === 'sequential scans'
+        ? group.map(index => ({ group: [index], interval, before: index === 0 ? before : [] }))
+        : [
+            { group, interval, before, spectral: [0, 0, 1] },
+            ...group.map(index => ({ group: [index], interval, spectral: [1, 63, 0] as const })),
+            { group, interval, spectral: [0, 0, 0x10] },
+          ];
+  return multiScanJpeg(image, plans, {
+    quantization: [dqt(0, [DC_QUANTIZATION[0], ...Array.from({ length: 63 }, () => 13)]), dqt(1, [DC_QUANTIZATION[1], ...Array.from({ length: 63 }, () => 9)])],
+  });
+};
+
+// First principles from the fixture's quantized DC values: the zero-frequency term has weight 1/8 (ITU-T T.81, A.3.3), then the sample is level-shifted and clamped before colour conversion.
+const eighthRows = (image: MultiScanImage, transform?: number): Array<Uint8Array> => {
+  const { factors, maxHorizontal, maxVertical } = layout(image);
+  const count = factors.length;
+  return Array.from({ length: Math.ceil(image.height / 8) }, (_, y) =>
+    Uint8Array.from(
+      Array.from({ length: Math.ceil(image.width / 8) }, (_, x) => {
+        const stored = factors.map(({ horizontal, vertical }, component) => {
+          const row = Math.floor((y * vertical) / maxVertical);
+          const column = Math.floor((x * horizontal) / maxHorizontal);
+          const dc = image.blocks[component]?.[row * paddedColumns(image, component) + column]?.dc ?? Number.NaN;
+          return clamped(128 + (dc * (DC_QUANTIZATION[component] ?? Number.NaN)) / 8);
+        });
+        if ((transform ?? (count === 3 ? 1 : 0)) === 0 || count === 1) {
+          return stored;
+        }
+        const rgb = ycbcrToRgb(Uint8Array.from(stored.slice(0, 3)));
+        return count === 3 ? [...rgb] : [...rgb.map(value => 255 - value), stored[3] ?? Number.NaN];
+      }).flat(),
+    ),
+  );
+};
+
+const grayProgressiveWithAc = (
+  ac: ReadonlyArray<number>,
+  options: { readonly dc?: ReadonlyArray<number>; readonly restart?: boolean; readonly table?: ReadonlyArray<number> } = {},
+): Uint8Array =>
+  jpeg(
+    [
+      Q_ONE,
+      DC_ZERO,
+      options.table ?? AC_EOB,
+      ...(options.restart ? [dri(1)] : []),
+      sof({ width: options.restart ? 16 : 8, height: 8, components: [[1, 0x11, 0]], marker: 0xc2 }),
+      sos([[1, 0]], [0, 0, 0]),
+      options.dc ?? (options.restart ? [0x7f, 0xff, 0xd0, 0x7f] : [0x7f]),
+      sos([[1, 0]], [1, 63, 0]),
+    ],
+    ac,
+  );
+
+describe('jpeg eighth-scale decoding', () => {
+  describe.each(['baseline', 'progressive'] as const)('%s frames', mode => {
+    it.each([
+      { name: '1 × 1 grey', image: detailedImage(1, 1, [0x11]), interval: 0 },
+      { name: '7 × 5 grey', image: detailedImage(7, 5, [0x11]), interval: 0 },
+      { name: '17 × 33 grey with restarts', image: detailedImage(17, 33, [0x11]), interval: 1 },
+      { name: '17 × 33 4:4:4', image: detailedImage(17, 33, [0x11, 0x11, 0x11]), interval: 0 },
+      { name: '17 × 33 4:2:0 with restarts', image: detailedImage(17, 33, [0x22, 0x11, 0x11]), interval: 1 },
+      { name: '17 × 33 4:2:2 with restarts', image: detailedImage(17, 33, [0x21, 0x11, 0x11]), interval: 2 },
+      { name: '17 × 33 Adobe CMYK', image: detailedImage(17, 33, [0x11, 0x11, 0x11, 0x11]), interval: 0, transform: 0 },
+      { name: '17 × 33 Adobe YCCK with restarts', image: detailedImage(17, 33, [0x22, 0x11, 0x11, 0x22]), interval: 1, transform: 2 },
+    ])('returns the DC samples of $name', ({ image, interval, transform }) => {
+      const bytes = scaledFixture(image, mode, interval, transform);
+      const decoded = decodeJpeg(bytes, EIGHTH);
+      const count = image.sampling.length;
+      const progressive = mode === 'progressive';
+      expect({
+        width: decoded.width,
+        height: decoded.height,
+        reduced: decoded.reduced,
+        progressive: decoded.progressive,
+        scans: decoded.scans,
+        colorSpace: decoded.colorSpace,
+        components: decoded.components,
+        adobeColorTransform: decoded.adobeColorTransform,
+        invertedCmyk: decoded.invertedCmyk,
+        coefficientBytes: decoded.coefficientBytes,
+      }).toStrictEqual({
+        width: Math.ceil(image.width / 8),
+        height: Math.ceil(image.height / 8),
+        reduced: true,
+        progressive,
+        scans: progressive ? count + 2 : 1,
+        colorSpace: count === 1 ? 'gray' : count === 3 ? 'rgb' : 'cmyk',
+        components: count,
+        adobeColorTransform: transform,
+        invertedCmyk: count === 4,
+        coefficientBytes: progressive ? unitCount(image) * 2 : 0,
+      });
+      expect([...decoded.rows()]).toStrictEqual(eighthRows(image, transform));
+    });
+  });
+
+  it('returns the same DC samples when sequential components are coded in separate scans', () => {
+    const image = detailedImage(17, 33, [0x22, 0x11, 0x11]);
+    const decoded = decodeJpeg(scaledFixture(image, 'sequential scans', 1), EIGHTH);
+    expect(decoded.coefficientBytes).toBe(72);
+    const first = decoded.rows();
+    const second = decoded.rows();
+    const expected = eighthRows(image);
+    expect(first.next().value).toStrictEqual(expected[0]);
+    expect([...second]).toStrictEqual(expected);
+    expect([...first]).toStrictEqual(expected.slice(1));
+  });
+
+  it('preserves full samples by default and when full scale is explicit', () => {
+    const bytes = scaledFixture(detailedImage(17, 33, [0x22, 0x11, 0x11]), 'progressive', 1);
+    const implicit = decodeJpeg(bytes);
+    const explicit = decodeJpeg(bytes, { scale: 'full' });
+    expect([implicit.reduced, explicit.reduced]).toStrictEqual([false, false]);
+    expect([...explicit.rows()]).toStrictEqual([...implicit.rows()]);
+  });
+
+  it('refuses an unrecognized scale', () => {
+    const options: DecodeJpegOptions = {};
+    Reflect.set(options, 'scale', 'half');
+    expect(() => decodeJpeg(grayJpeg([0x3f]), options)).toThrow(InvalidArgumentError);
+  });
+
+  const image = detailedImage(17, 33, [0x22, 0x11, 0x11]);
+
+  it.each([
+    ['maxDecodedBytes', 45, 'max-decoded-bytes'],
+    ['maxRowBytes', 21, 'max-row-bytes'],
+    ['maxCoefficientBytes', 72, 'max-coefficient-bytes'],
+    ['maxScans', 5, 'max-scans'],
+  ] as const)('checks %s at the limit and one past', (option, limit, reason) => {
+    const bytes = scaledFixture(image, 'progressive', 0);
+    expect(decodedRows(bytes, { ...EIGHTH, [option]: limit })).toStrictEqual(eighthRows(image));
+    const past = () => decodeJpeg(bytes, { ...EIGHTH, [option]: limit - 1 });
+    expect(past).toThrow(ResourceLimitError);
+    expect(past).toThrow(expect.objectContaining({ reason }));
+  });
+
+  it('still counts the full ICC profile against maxDecodedBytes', () => {
+    const icc = segment(0xe2, [...new TextEncoder().encode('ICC_PROFILE\0'), 1, 1, 1, 2, 3, 4]);
+    const bytes = dcJpeg({ width: 8, height: 8, differences: [7], before: [icc] });
+    const at = decodeJpeg(bytes, { ...EIGHTH, maxDecodedBytes: 4 });
+    expect(at.iccProfile).toStrictEqual(Uint8Array.of(1, 2, 3, 4));
+    expect([...at.rows()]).toStrictEqual([Uint8Array.of(135)]);
+    const past = () => decodeJpeg(bytes, { ...EIGHTH, maxDecodedBytes: 3 });
+    expect(past).toThrow(ResourceLimitError);
+    expect(past).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it('charges both passes for all scans at the work limit and one past', () => {
+    const bytes = scaledFixture(image, 'progressive', 0);
+    const entropy = scanDataLengths(bytes).reduce((sum, length) => sum + length, 0);
+    // Two tables of each kind, one SOF and a DRI and SOS for each of the five scans.
+    const header = headerSteps({ segments: 15, quantizationTables: 2, huffmanValues: [12, AC_SYMBOLS.length], entropy });
+    expect(decodeJpeg(bytes, { ...EIGHTH, maxDecodeSteps: header }).reduced).toBe(true);
+    const pastHeader = () => decodeJpeg(bytes, { ...EIGHTH, maxDecodeSteps: header - 1 });
+    expect(pastHeader).toThrow(ResourceLimitError);
+    expect(pastHeader).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
+    // Two DC scans of 36 blocks, AC scans of 15, 6 and 6 blocks, and 36 padded blocks for dequantization.
+    const rows = 36 * 2 + (15 + 6 + 6) * 63 + 36 * 64 + entropy;
+    expect(decodedRows(bytes, { ...EIGHTH, maxDecodeSteps: rows })).toStrictEqual(eighthRows(image));
+    const pastRows = () => decodedRows(bytes, { ...EIGHTH, maxDecodeSteps: rows - 1 });
+    expect(pastRows).toThrow(ResourceLimitError);
+    expect(pastRows).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
+  });
+
+  it('validates the discarded AC symbols in a sequential scan and the DC entropy in a progressive scan', () => {
+    const invalidAc = jpeg([Q_ONE, DC_ZERO, dht(0x10, [1], [0x10]), GRAY_FRAME, GRAY_SCAN], [0x3f]);
+    const invalidDc = grayProgressiveWithAc([0x7f], { dc: [] });
+    expect(failure(() => decodedRows(invalidAc, EIGHTH))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    expect(failure(() => decodedRows(invalidDc, EIGHTH))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
+    expect(decodedRows(grayProgressiveWithAc([0x7f]), EIGHTH)).toStrictEqual([Uint8Array.of(128)]);
+  });
+
+  it.each([
+    { name: 'truncated AC code', entropy: [], reason: 'image-truncated' },
+    { name: 'trailing AC data', entropy: [0x7f, 0], reason: 'image-invalid' },
+    { name: 'invalid AC pad bits', entropy: [0x00], reason: 'image-invalid' },
+  ])('skips $name after reading the scan header', ({ entropy, reason }) => {
+    const bytes = grayProgressiveWithAc(entropy);
+    expect(failure(() => decodedRows(bytes))).toStrictEqual({ type: 'parse', reason });
+    expect(decodedRows(bytes, EIGHTH)).toStrictEqual([Uint8Array.of(128)]);
+  });
+
+  it('validates the selected AC table even when it skips the symbols', () => {
+    const malformed = grayProgressiveWithAc([0x7f], { table: [] });
+    expect(failure(() => decodedRows(malformed, EIGHTH))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    expect(decodedRows(grayProgressiveWithAc([0x7f]), EIGHTH)).toStrictEqual([Uint8Array.of(128)]);
+  });
+
+  it('validates byte stuffing and present restart markers in skipped AC scans', () => {
+    for (const entropy of [
+      [0x7f, 0xff, 0xd1, 0x7f],
+      [0xff, 0xff, 0],
+      [0x7f, 0xff, 0xd0, 0x7f, 0xff, 0xd1],
+    ]) {
+      const malformed = grayProgressiveWithAc(entropy, { restart: true });
+      expect(failure(() => decodedRows(malformed))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+      expect(failure(() => decodedRows(malformed, EIGHTH))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    }
+    expect(decodedRows(grayProgressiveWithAc([0x7f, 0xff, 0xd0, 0x7f], { restart: true }), EIGHTH)).toStrictEqual([Uint8Array.of(128, 128)]);
+  });
+});
 
 const stepsFailure = (run: () => void): string | undefined => {
   try {
