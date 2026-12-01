@@ -270,6 +270,8 @@ Inside a text object only text methods, `fillColor`, `strokeColor` and `graphics
 
 `splitByFont(text, fonts)` splits text into runs by the font that shows each character: a character stays in the font of the one before it when that font maps it, variation sequence included, and otherwise takes the first font that maps it. Where no font maps a variation sequence, the character's own glyph is used, as `show` would draw it, and a character no font maps is in a run whose `font` is `undefined`, so a caller can report it before drawing. The runs' texts join back to the text.
 
+Content drawn with the builder and appended to a loaded page with `isolate: false` inherits the colour and overprint settings the page's content leaves, so a `show`, like a `fill`, whose colour the content has not set, or that is white with overprint inherited, throws `invisible-overprint` unless acknowledged; setting a colour first, or appending with isolation, avoids it.
+
 Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text operators are checked as before: with isolation they start from the initial graphics state and are accepted, and without it `Tj`, `TJ`, `'` and `"` are refused with `raw-content-unchecked`, like every other paint operator, because the state they inherit is unknown.
 
 ## Resource limit errors

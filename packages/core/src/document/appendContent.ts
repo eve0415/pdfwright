@@ -287,11 +287,19 @@ const built = (context: ContentContext, page: PageEntry, render: (content: Conte
   });
   // As for created pages, the content is wrapped in q and Q, which counts as one level of the 28 that ISO 32000-1:2008, Annex C allows.
   hooks.maxDepth = 27;
-  // Without isolation the content follows the page's own, which can leave any text state set.
-  hooks.inheritsTextState = !isolate;
+  // Without isolation the content follows the page's own, which can leave any colour, overprint setting or text state, as a form inherits them.
+  hooks.inheritsState = !isolate;
   const session = createContentBuilder(context.fractionDigits, hooks);
   render(session.content);
-  const data = isolateContent(session.finish().data);
+  const finished = session.finish();
+  // Nothing places this content later to settle what it inherits, so a paint that is invisible white unless the page's state says otherwise is refused.
+  if (finished.summary.whiteRequirements.length > 0) {
+    throw new ValidationError(
+      'Writer policy: content appended without isolation paints with a colour or overprint setting the page may leave white under overprint mode 1; set them, isolate the content, or pass acknowledgeInvisibleOverprint: true',
+      'invisible-overprint',
+    );
+  }
+  const data = isolateContent(finished.data);
   // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are "(Optional; PDF 1.4)".
   for (const { options } of record.graphicsStates.values()) {
     if (options.fillAlpha !== undefined || options.strokeAlpha !== undefined || options.blendMode !== undefined || options.softMask !== undefined) {

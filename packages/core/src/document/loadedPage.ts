@@ -58,6 +58,7 @@ export interface LoadedPage {
   /**
    * Adds a content stream after the existing ones, which are never rewritten: raw content bytes, or content drawn with a builder whose resources are added to the page under unused names.
    * With isolate (the default) the existing content is wrapped in q and Q, so the new content starts in the default graphics state.
+   * Without it, drawn content inherits whatever colour, overprint settings and text state the page's content leaves, as a form does: a fill, stroke, stencil image or text that would be white under overprint mode 1 if the page left it so throws ValidationError reason `invisible-overprint` unless acknowledged, so content sets its own colour first.
    * Drawn content that uses a resource on a page whose Resources does not parse or is not a dictionary throws ParseError before anything changes; content that needs no resources is still appended, and that Resources is left as it is.
    */
   appendContent: (content: Uint8Array | ((content: ContentBuilder) => void), options?: { isolate?: boolean }) => void;
