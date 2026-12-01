@@ -392,6 +392,20 @@ describe('embedFont', () => {
     });
   });
 
+  describe('text access', () => {
+    // ISO 32000-1:2008, Annex C, Table C.1: a string holds at most 32,767 bytes, 16,383 two-byte codes.
+    it.each([
+      [16_383, [16_383]],
+      [16_384, [16_383, 1]],
+      [32_767, [16_383, 16_383, 1]],
+    ])('shows %i codes in strings of at most 16,383 codes', (count, strings) => {
+      const document = drawn('A'.repeat(count));
+      const content = ascii(streamData(document.get(pdfReference(4, 0))));
+      expect([...content.matchAll(/<([0-9A-F]*)> Tj/gu)].map(match => (match[1] ?? '').length / 4)).toStrictEqual(strings);
+      expect(content.startsWith('q\nBT\n/F1 12 Tf\n1 0 0 1 72 200 Tm\n<0001')).toBe(true);
+    });
+  });
+
   describe('created documents', () => {
     it('numbers fonts after groups in the order they were embedded, leaving out fonts no content draws', () => {
       const document = createDocument();

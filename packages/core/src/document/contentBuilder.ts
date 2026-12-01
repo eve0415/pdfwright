@@ -126,12 +126,19 @@ export interface ContentSession {
   readonly finish: () => FinishedContent;
 }
 
-/** What showing text with an embedded font needs from a builder: the font's resource name, the character codes of a string in it, and the writing of text operators. */
-export interface TextAccess {
-  readonly font: (font: PdfFont) => string;
-  readonly encode: (font: PdfFont, text: string) => Uint8Array;
-  readonly write: (operators: string) => void;
-}
+/** Shows a string with an embedded font at a position as one text object (ISO 32000-1:2008, 9.4): BT, Tf, Tm, then Tj with the string's two-byte codes, ET. */
+export type TextAccess = (font: PdfFont, size: ContentNumber, position: readonly [ContentNumber, ContentNumber], text: string) => void;
+
+// ISO 32000-1:2008, Annex C, Table C.1 limits a string to 32,767 bytes, which holds 16,383 two-byte codes.
+const MAX_STRING_CODES = 16_383;
+
+const hexBytes = (bytes: Uint8Array): string => {
+  let text = '';
+  for (const byte of bytes) {
+    text += byte.toString(16).toUpperCase().padStart(2, '0');
+  }
+  return text;
+};
 
 const textAccess = new WeakMap<ContentBuilder, TextAccess>();
 
@@ -509,24 +516,22 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
   };
   Object.freeze(content);
-  textAccess.set(content, {
-    font: (font): string => {
-      ensureOpen();
-      let name = localFonts.get(font);
-      if (name === undefined) {
-        name = hooks.registerFont?.(font) ?? `F${String(localFonts.size + 1)}`;
-        localFonts.set(font, name);
-      }
-      return name;
-    },
-    encode: (font, text): Uint8Array => {
-      ensureOpen();
-      if (hooks.encodeText === undefined) {
-        throw new ValidationError('this content has no document to encode text with');
-      }
-      return hooks.encodeText(font, text);
-    },
-    write: push,
+  textAccess.set(content, (font, size, position, text): void => {
+    ensureOpen();
+    if (hooks.encodeText === undefined) {
+      throw new ValidationError('this content has no document to encode text with');
+    }
+    const codes = hooks.encodeText(font, text);
+    let name = localFonts.get(font);
+    if (name === undefined) {
+      name = hooks.registerFont?.(font) ?? `F${String(localFonts.size + 1)}`;
+      localFonts.set(font, name);
+    }
+    const shows: Array<string> = [];
+    for (let start = 0; start < codes.length; start += 2 * MAX_STRING_CODES) {
+      shows.push(`<${hexBytes(codes.subarray(start, start + 2 * MAX_STRING_CODES))}> Tj\n`);
+    }
+    push(`BT\n/${name} ${number(size)} Tf\n1 0 0 1 ${number(position[0])} ${number(position[1])} Tm\n${shows.join('')}ET\n`);
   });
   return {
     content,
