@@ -422,18 +422,19 @@ describe('indirect object parser', () => {
     const first = encode('1234');
     const second = encode('56');
     const tail = encode('\nendstream\nendobj\n');
-    const contiguous = readCounting([head, encode('123456'), tail], 'source').charged;
-    const limit = contiguous + 128 + 2 * 256;
-    const read = (budget: number): number => {
-      const source = new ByteSource([head, first, second, tail]);
+    const read = (segments: ReadonlyArray<Uint8Array>, budget: number): number => {
+      const source = new ByteSource([head, ...segments, tail]);
       const meter = processedBytesBudget(budget);
       const window = source.window(0);
       parseIndirectObject(window, 0, objectContext({ warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, source, 'source'), meter);
       return meter.used;
     };
-    expect(read(limit)).toBe(limit);
-    expect(() => read(limit - 1)).toThrow(ResourceLimitError);
-    expect(() => read(limit - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    const contiguous = read([encode('123456')], Number.MAX_SAFE_INTEGER);
+    const limit = contiguous + 128 + 2 * 256;
+    const segments = [first, second];
+    expect(read(segments, limit)).toBe(limit);
+    expect(() => read(segments, limit - 1)).toThrow(ResourceLimitError);
+    expect(() => read(segments, limit - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 });
 

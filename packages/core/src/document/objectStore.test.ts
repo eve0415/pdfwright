@@ -616,21 +616,25 @@ describe('object store', () => {
     ]);
     const cut = pdf.bytes.indexOf(0x7a) + 401;
     const source = new ByteSource([pdf.bytes.slice(0, cut), pdf.bytes.slice(cut)]);
-    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { source });
+    const context = contextOf([]);
+    const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
+    const index = ObjectIndex.fromSections(searchOrder(chain));
+    const store = new ObjectStoreOutsideOperation(source, index, context);
     const cost = (number: number): number => {
-      const object = store.loadWithoutData(number);
+      const object = inOperation(() => store.loadWithoutData(number));
       if (object === undefined) {
         throw new Error('missing fixture object');
       }
       return heapEstimate(syntaxLength(object.source));
     };
     const threshold = cost(1) + cost(2) + 128 + 2 * 256;
-    const kept = (parsedObjectCacheBytes: number): boolean => {
-      const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { source, parsedObjectCacheBytes });
-      const stream = store.resolve(1, 0);
-      store.resolve(2, 0);
-      return store.resolve(1, 0) === stream;
-    };
+    const kept = (parsedObjectCacheBytes: number): boolean =>
+      inOperation(() => {
+        const cache = new ObjectStoreOutsideOperation(source, index, { ...context, parsedObjectCacheBytes });
+        const stream = cache.resolve(1, 0);
+        cache.resolve(2, 0);
+        return cache.resolve(1, 0) === stream;
+      });
     expect([kept(threshold), kept(threshold - 1)]).toStrictEqual([true, false]);
   });
 
