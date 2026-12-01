@@ -5,7 +5,10 @@ import path from 'node:path';
 import { rolldown } from 'rolldown';
 import { describe, expect, it } from 'vitest';
 
-const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
+import { workspacePackages } from './packageEntries.ts';
+
+const ROOT = path.dirname(import.meta.dirname);
+const SOURCE = path.join(ROOT, 'packages', 'core', 'src');
 const EMBED = `${path.join(SOURCE, 'font', 'embed')}${path.sep}`;
 const PLACE = `${path.join(SOURCE, 'document', 'place')}${path.sep}`;
 
@@ -28,10 +31,13 @@ interface Bundled {
 }
 
 // A consumer's bundle of one export, or of every export when the name is `*`, and the module graph the bundler built for it.
-const bundled = async (name: string, module: string): Promise<Bundled> => {
+const bundled = async (name: string, module: string): Promise<Bundled> => bundledFile(name, path.join(SOURCE, module));
+
+// As bundled, for a module named by its absolute path.
+const bundledFile = async (name: string, file: string): Promise<Bundled> => {
   await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-reachability-'));
   const entry = path.join(directory.path, 'entry.ts');
-  await writeFile(entry, `export ${name === '*' ? '*' : `{ ${name} }`} from ${JSON.stringify(path.join(SOURCE, module))};\n`);
+  await writeFile(entry, `export ${name === '*' ? '*' : `{ ${name} }`} from ${JSON.stringify(file)};\n`);
   const modules: Array<string> = [];
   const bundle = await rolldown({
     input: entry,
@@ -63,6 +69,18 @@ describe('font writer reachability', () => {
       expect(code.includes(MARKER)).toBe(false);
     },
   );
+
+  it('keeps the page copier in document/place out of the module graph of every export of every package entry', async () => {
+    const entries = (await workspacePackages(ROOT)).flatMap(workspace =>
+      workspace.entries.map(entry => [entry.specifier, path.join(workspace.directory, entry.source)] as const),
+    );
+    const reached = [];
+    for (const [specifier, file] of entries) {
+      const { modules } = await bundledFile('*', file);
+      reached.push([specifier, modules.includes(file), modules.filter(module => module.startsWith(PLACE))]);
+    }
+    expect(reached).toStrictEqual(entries.map(([specifier]) => [specifier, true, []]));
+  });
 
   it('finds document/place in the module graph of copyPage', async () => {
     const { modules } = await bundled('copyPage', 'document/place/copyPage.ts');
