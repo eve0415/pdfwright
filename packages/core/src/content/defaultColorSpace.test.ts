@@ -166,15 +166,15 @@ describe('indexed palettes', () => {
     inside(() => {
       const lookup = palettes();
       // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 agree on each of these down to -1.49; Poppler truncates the index plus 0.5 toward 0 and paints black below entry 0, from -1.5.
-      expect([lookup('S4', 0.49), lookup('S4', 0.5), lookup('S4', 1.4), lookup('S4', -0.3), lookup('S4', -1), lookup('S4', -1.01), lookup('S4', -2)]).toStrictEqual([
-        [0, 0, 0],
-        [1, 128 / 255, 0],
-        [1, 128 / 255, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-        undefined,
-        undefined,
-      ]);
+      expect([
+        lookup('S4', 0.49),
+        lookup('S4', 0.5),
+        lookup('S4', 1.4),
+        lookup('S4', -0.3),
+        lookup('S4', -1),
+        lookup('S4', -1.01),
+        lookup('S4', -2),
+      ]).toStrictEqual([[0, 0, 0], [1, 128 / 255, 0], [1, 128 / 255, 0], [0, 0, 0], [0, 0, 0], undefined, undefined]);
     }),
   );
 

@@ -385,6 +385,23 @@ describe('patterns and Type 3 glyphs', () => {
   });
 });
 
+// A form without Resources, and form 101 with the ExtGState entries given that draws form 102 as B.
+const bare = (number: number, content: string): TestObject => ({ number, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', content) });
+const drawing = (states: string): TestObject => ({
+  number: 101,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</XObject<</B 102 0 R>>/ExtGState<<${states}>>>>`, '/B Do'),
+});
+
+// Whether the walk is complete, and its renderers-differ warnings, where form 102 sets the page's ExtGState Z, ca 0, from inside form 101, whose own Z has the entries given.
+const inheritedWalk = (states: string): readonly [boolean, number] => {
+  const { walk: walked } = walk({ content: '/A Do', resources: '/XObject<</A 101 0 R/B 102 0 R>>/ExtGState<</Z 103 0 R>>' }, [
+    drawing(states),
+    bare(102, `/Z gs 1 0 0 rg ${FILL}`),
+    { number: 103, body: '<</ca 0>>' },
+  ]);
+  return [walked.complete, walked.warnings.filter(warning => warning.code === 'renderers-differ').length];
+};
+
 describe('content renderers draw differently', () => {
   it.each([
     ['a render mode that is not an integer', `BT /F1 10 Tf 0.5 Tr (A) Tj ET`],
@@ -435,20 +452,7 @@ describe('content renderers draw differently', () => {
 
   it('marks the walk incomplete where a stream without Resources names a resource the stream drawing it gives another value', () => {
     // 7.8.3 gives a form without Resources the page's; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 give it those of the stream that draws it.
-    const bare = (number: number, content: string): TestObject => ({ number, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', content) });
-    const drawing = (states: string): TestObject => ({
-      number: 101,
-      body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</XObject<</B 102 0 R>>/ExtGState<<${states}>>>>`, '/B Do'),
-    });
-    const result = (states: string): readonly [boolean, number] => {
-      const { walk: walked } = walk({ content: '/A Do', resources: '/XObject<</A 101 0 R/B 102 0 R>>/ExtGState<</Z 103 0 R>>' }, [
-        drawing(states),
-        bare(102, `/Z gs 1 0 0 rg ${FILL}`),
-        { number: 103, body: '<</ca 0>>' },
-      ]);
-      return [walked.complete, walked.warnings.filter(warning => warning.code === 'renderers-differ').length];
-    };
-    expect([result('/Z<</ca 1>>'), result('/Z 103 0 R')]).toStrictEqual([
+    expect([inheritedWalk('/Z<</ca 1>>'), inheritedWalk('/Z 103 0 R')]).toStrictEqual([
       [false, 1],
       [true, 0],
     ]);
