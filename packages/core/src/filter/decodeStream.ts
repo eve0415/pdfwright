@@ -51,8 +51,11 @@ const latin1 = (bytes: Uint8Array): string => {
   return text;
 };
 
-const asList = (value: PdfDirectObject | undefined, context: DecodeContext): Array<PdfObject | undefined> => {
-  const deref = context.deref ?? ((item: PdfDirectObject | undefined): PdfObject | undefined => item);
+type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
+
+const direct: Deref = item => item;
+
+const asList = (value: PdfDirectObject | undefined, deref: Deref): Array<PdfObject | undefined> => {
   const resolved = deref(value);
   if (resolved === undefined || resolved.kind === 'null') {
     return [];
@@ -171,8 +174,8 @@ const applyFilter = ({ name, parameters }: FilterStep, data: Uint8Array, context
  */
 export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Array => {
   context.meter.charge(stream.data.length);
-  const filters = asList(stream.dictionary.get(FILTER), context);
-  const parameters = asList(stream.dictionary.get(DECODE_PARMS), context);
+  const filters = asList(stream.dictionary.get(FILTER), context.deref ?? direct);
+  const parameters = asList(stream.dictionary.get(DECODE_PARMS), context.deref ?? direct);
   let { data } = stream;
   for (const [index, filter] of filters.entries()) {
     if (filter?.kind !== 'name') {
@@ -195,4 +198,22 @@ export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Ar
     throw new ResourceLimitError('max-decoded-bytes', `decoded stream exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
   }
   return data;
+};
+
+/**
+ * Reads through `deref` the values decodeStream reads before it produces any output, in the same order: Filter and its items, DecodeParms and its items, and the Name of a leading Crypt filter.
+ * A caller that holds a stream's decoded data from an earlier decode calls it instead of decoding again, so that the objects it reads, and any cache of them, are left as a decode leaves them.
+ */
+export const readDecodeInputs = (stream: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): void => {
+  const filters = asList(stream.dictionary.get(FILTER), deref);
+  const parameters = asList(stream.dictionary.get(DECODE_PARMS), deref);
+  const [first] = filters;
+  if (first?.kind !== 'name') {
+    return;
+  }
+  const written = latin1(first.bytes);
+  const parameter = parameters[0];
+  if ((NAMES.get(written) ?? written) === 'Crypt' && parameter?.kind === 'dictionary') {
+    deref(parameter.entries.get(CRYPT_FILTER_NAME));
+  }
 };

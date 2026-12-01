@@ -8,6 +8,7 @@ import type { DecodedObjectStream, ObjectStreamContext } from '../xref/objectStr
 
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
+import { readDecodeInputs } from '../filter/decodeStream.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
@@ -16,7 +17,7 @@ import { currentMeter } from './operation.ts';
 
 export interface StoreContext extends ObjectStreamContext {
   readonly generationMismatch: 'error' | 'null';
-  /** Approximate budget for parsed objects and decoded object streams kept in memory, in bytes; the four object streams used last are kept decoded outside it. */
+  /** Approximate budget, in bytes, of each of the cache of parsed objects and the pool of spare decoded object streams; the four object streams used last are kept decoded outside both. */
   readonly parsedObjectCacheBytes: number;
 }
 
@@ -57,7 +58,7 @@ const BYTES_PER_MEMBER = 64;
 // Decoded object streams always kept, the most recently used, whatever their size and outside parsedObjectCacheBytes.
 const PINNED_STREAMS = 4;
 
-// A parsed object or a decoded object stream kept in the cache, with the cost it was counted at.
+// A parsed object or a spare decoded object stream, with the cost it was counted at.
 interface CachedObject {
   readonly object: StoredObject;
   readonly cost: number;
@@ -75,12 +76,12 @@ export class ObjectStore {
   readonly source: ByteSource;
   readonly index: ObjectIndex;
   private readonly context: StoreContext;
-  // Parsed objects, least recently used first.
+  // Parsed objects, least recently used first, costing at most parsedObjectCacheBytes apart from the one added last.
   private readonly cache = new Map<number, CachedObject>();
-  // Decoded object streams beyond the pinned ones, least recently used first. They share parsedObjectCacheBytes with the parsed objects but only use room the parsed objects leave: they are evicted first.
-  private readonly spare = new Map<number, CachedStream>();
-  // The cost of the parsed objects and spare streams held, at most parsedObjectCacheBytes except for the parsed object added last.
   private cached = 0;
+  // Decoded object streams that left the pinned ones, least recently used first, in a pool of their own that costs at most parsedObjectCacheBytes; parsed objects and spare streams never evict each other.
+  private readonly spare = new Map<number, CachedStream>();
+  private spareCost = 0;
   // The PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once.
   private readonly pinned = new Map<number, DecodedObjectStream>();
   private readonly resolving = new Set<number>();
@@ -104,10 +105,9 @@ export class ObjectStore {
 
   // Adds a parsed object as the most recently used, then trims the cache to its budget without evicting that object.
   private remember(object: StoredObject): void {
-    // A parse nested in a parse of the same object adds it twice; the earlier copy's cost goes with it.
+    // A parse nested in a parse of the same object adds it twice; the later copy takes the earlier one's place in the order and replaces its cost.
     const earlier = this.cache.get(object.objectNumber);
     if (earlier !== undefined) {
-      this.cache.delete(object.objectNumber);
       this.cached -= earlier.cost;
     }
     const cost = objectCost(object, this.sourceBuffers);
@@ -116,21 +116,8 @@ export class ObjectStore {
     this.trim(object.objectNumber);
   }
 
-  // Evicts spare streams, least recently used first, until the cache is within its budget or none is left.
-  private trimSpare(): void {
-    for (const [number, oldest] of this.spare) {
-      if (this.cached <= this.context.parsedObjectCacheBytes) {
-        return;
-      }
-      this.spare.delete(number);
-      this.cached -= oldest.cost;
-    }
-  }
-
-  // Evicts spare streams, and then parsed objects other than `kept`, least recently used first, until the cache is within its budget.
-  // A spare stream therefore never pushes out a parsed object, and the parsed objects kept are those a cache of parsed objects alone would keep. Each eviction removes one entry, so the work is constant per entry added.
+  // Evicts parsed objects other than `kept`, least recently used first, until the cache is within its budget; each eviction removes one entry, so the work is constant per entry added.
   private trim(kept: number): void {
-    this.trimSpare();
     for (const [number, oldest] of this.cache) {
       if (this.cached <= this.context.parsedObjectCacheBytes || number === kept) {
         return;
@@ -162,7 +149,7 @@ export class ObjectStore {
 
   /**
    * The decoded object stream `objectNumber`. The four streams used last stay decoded outside the cache, whatever their size, and do not count against parsedObjectCacheBytes.
-   * A stream that leaves those four stays decoded while the room the parsed objects leave in the budget holds it.
+   * A stream that leaves those four joins a spare pool of its own, bounded by the same number of bytes as the parsed objects, and is read from there without decoding it again.
    */
   objectStream(objectNumber: number): DecodedObjectStream {
     const pinned = this.pinned.get(objectNumber);
@@ -174,9 +161,9 @@ export class ObjectStore {
     const spare = this.spare.get(objectNumber);
     if (spare !== undefined) {
       this.spare.delete(objectNumber);
-      this.cached -= spare.cost;
+      this.spareCost -= spare.cost;
     }
-    const stream = spare?.stream ?? this.decode(objectNumber);
+    const stream = this.decode(objectNumber, spare?.stream);
     // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
     this.pinned.set(objectNumber, stream);
     for (const [oldestNumber, oldest] of this.pinned) {
@@ -184,16 +171,27 @@ export class ObjectStore {
         break;
       }
       this.pinned.delete(oldestNumber);
-      const cost = this.decodedCost(oldest);
-      this.spare.set(oldestNumber, { stream: oldest, cost });
-      this.cached += cost;
-      // Only spare streams make room for it: a stream leaving the pinned four never pushes out a parsed object.
-      this.trimSpare();
+      this.keepSpare(oldestNumber, oldest);
     }
     return stream;
   }
 
-  private decode(objectNumber: number): DecodedObjectStream {
+  // Adds a stream that left the pinned ones to the spare pool, then evicts spare streams, least recently used first and the new one included, until the pool is within its budget.
+  private keepSpare(objectNumber: number, stream: DecodedObjectStream): void {
+    const cost = this.decodedCost(stream);
+    this.spare.set(objectNumber, { stream, cost });
+    this.spareCost += cost;
+    for (const [number, oldest] of this.spare) {
+      if (this.spareCost <= this.context.parsedObjectCacheBytes) {
+        return;
+      }
+      this.spare.delete(number);
+      this.spareCost -= oldest.cost;
+    }
+  }
+
+  // Decodes object stream `objectNumber`, or, given its decoded form from the spare pool, reads only the objects a decode reads, in the same order, so that the parsed objects kept, and every error, are those a decode would leave.
+  private decode(objectNumber: number, decoded?: DecodedObjectStream): DecodedObjectStream {
     const entry = this.index.get(objectNumber);
     // Table 18, type 2: "The generation number of the object stream shall be implicitly 0."
     if (entry.type !== IN_FILE || entry.generation !== 0) {
@@ -206,7 +204,12 @@ export class ObjectStore {
       const object = this.load(objectNumber);
       // Keep resolution active through Filter and DecodeParms dereferencing (ISO 32000-1:2008, 7.3.8.2, Table 5), after load has finished parsing the stream.
       this.resolving.add(objectNumber);
-      return decodeObjectStream(objectNumber, object?.value ?? { kind: 'null' }, { ...this.context, deref: value => this.deref(value) }, currentMeter());
+      const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
+      if (decoded !== undefined && object?.value.kind === 'stream') {
+        readDecodeInputs(object.value, deref);
+        return decoded;
+      }
+      return decodeObjectStream(objectNumber, object?.value ?? { kind: 'null' }, { ...this.context, deref }, currentMeter());
     } finally {
       this.resolving.delete(objectNumber);
     }
