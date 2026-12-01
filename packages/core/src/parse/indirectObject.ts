@@ -172,11 +172,6 @@ const searchEndstream = (lexer: Lexer, dataStart: number, context: IndirectObjec
   return first;
 };
 
-interface StreamStart {
-  readonly dictionary: PdfDictionaryEntries;
-  readonly keywordEnd: number;
-}
-
 const streamExtent = (
   lexer: Lexer,
   { dataStart, length }: { readonly dataStart: number; readonly length: number | undefined },

@@ -1,6 +1,7 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { IndirectObjectContext, ParsedIndirectObject } from './indirectObject.ts';
+import type { LexContext } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
 import fc from 'fast-check';
@@ -77,14 +78,15 @@ const parse = (text: string, offset = 0, base = 0, hooks: Hooks = {}, warnings: 
 
 const data = (result: Result): string => (result.object.value.kind === 'stream' ? new TextDecoder('latin1').decode(result.object.value.data) : '');
 
+// The context a parse gets: with the source when it reads from the source, and with the window alone otherwise.
+const objectContext = (context: LexContext, source: ByteSource, reading: 'window' | 'source'): IndirectObjectContext => {
+  const limits = { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES };
+  return reading === 'source' ? { ...limits, source } : limits;
+};
+
 const parseInSource = (source: ByteSource, offset: number, reading: 'window' | 'source' = 'window'): ParsedIndirectObject =>
   source.parseAt(offset, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(
-      window,
-      local,
-      { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES, ...(reading === 'source' ? { source } : {}) },
-      unlimited(),
-    ),
+    parseIndirectObject(window, local, objectContext(context, source, reading), unlimited()),
   );
 
 // Parses the object after the comment that starts the file, collecting its warnings.
@@ -94,12 +96,7 @@ const parseCollecting = (source: ByteSource, reading: 'window' | 'source' = 'win
     warnings.push(warning);
   };
   const parsedObject = source.parseAt(7, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(
-      window,
-      local,
-      { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES, ...(reading === 'source' ? { source } : {}) },
-      unlimited(),
-    ),
+    parseIndirectObject(window, local, objectContext(context, source, reading), unlimited()),
   );
   return { object: parsedObject, warnings };
 };
