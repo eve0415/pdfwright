@@ -38,6 +38,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-cycle-steps` — Work spent describing reference cycles during comparison.
  * - `max-decode-steps` — Steps spent reading a JPEG's headers or decoding its scans, bounded by maxDecodeSteps.
  * - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
+ * - `max-filter-output-bytes` — Combined output of a stream's filters and predictors, bounded by maxFilterOutputBytes.
  * - `max-font-bytes` — Bytes of a font file's tables after unwrapping, bounded by maxFontBytes.
  * - `max-font-tables` — Tables in a font file's table directory, bounded by maxFontTables.
  * - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
@@ -109,6 +110,7 @@ export type ResourceLimitReason =
   | 'max-cycle-steps'
   | 'max-decode-steps'
   | 'max-decoded-bytes'
+  | 'max-filter-output-bytes'
   | 'max-font-bytes'
   | 'max-font-tables'
   | 'max-generated-xref-entries'

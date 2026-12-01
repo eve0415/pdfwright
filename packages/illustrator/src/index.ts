@@ -1,6 +1,8 @@
 export { writeIllustratorPdf } from './writeIllustratorPdf.ts';
 export type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 export { readIllustratorPdf } from './read/readIllustratorPdf.ts';
+export { IllustratorContainerError } from './read/illustratorContainerError.ts';
+export type { IllustratorContainerReason } from './read/illustratorContainerError.ts';
 export type { IllustratorPdfContents, ReadIllustratorPdfOptions } from './read/readIllustratorPdf.ts';
 export type { NativePayloadCompression, ZstandardDecompressor } from './read/readContainer.ts';
 export type { SkippedNativeContent, SkippedNativeKind, UnsupportedNativeContent } from './read/skippedNativeContent.ts';

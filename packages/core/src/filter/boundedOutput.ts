@@ -1,4 +1,4 @@
-import type { WorkBudget } from '../error/workBudget.ts';
+import type { WorkMeter } from '../error/workBudget.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -11,10 +11,10 @@ export class BoundedOutput {
   private readonly writer = new ByteWriter();
   private readonly limit: number;
   private readonly cap: number;
-  private readonly meter: WorkBudget | undefined;
+  private readonly meter: WorkMeter | undefined;
   private readonly filter: string;
 
-  constructor(limit: number, filter: string, meter: WorkBudget | undefined) {
+  constructor(limit: number, filter: string, meter: WorkMeter | undefined) {
     this.limit = limit;
     this.meter = meter;
     this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);

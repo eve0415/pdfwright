@@ -139,7 +139,7 @@ describe('public API', () => {
         'writePdfX4Metadata',
       ],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
-      '@pdfwright/illustrator': ['readIllustratorPdf', 'writeIllustratorPdf'],
+      '@pdfwright/illustrator': ['IllustratorContainerError', 'readIllustratorPdf', 'writeIllustratorPdf'],
     });
   });
 });
@@ -160,7 +160,7 @@ describe('@pdfwright/core', () => {
     const encoded = document.encodedStream(reference);
     expect(encoded.filters).toStrictEqual([{ name: 'FlateDecode', parameters: undefined }]);
     expect(inflateZlib(encoded.data).data).toStrictEqual(data);
-    expect(document.decodeStream(reference)).toStrictEqual({ data, remainingFilters: [], warnings: [] });
+    expect(document.decodeStream(reference)).toStrictEqual({ data, filterOutputBytes: data.length, remainingFilters: [], warnings: [] });
     expect(['encodedStream' in created, 'decodeStream' in created]).toStrictEqual([false, false]);
   });
 

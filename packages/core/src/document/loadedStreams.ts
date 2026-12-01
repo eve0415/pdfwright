@@ -1,3 +1,4 @@
+import type { WorkMeter } from '../error/workBudget.ts';
 import type { DecodeContext, StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
@@ -5,6 +6,7 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { EditedObjects } from './editedObjects.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStream, decodeToImage, readStreamFilters } from '../filter/decodeStream.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
@@ -17,9 +19,11 @@ export interface DecodeStreamOptions {
   /**
    * Largest output of any filter and of the result, in bytes. Defaults to the document's maxDecodedBytes. Past it, the read throws ResourceLimitError with reason `max-decoded-bytes`.
    * For PNG predictors, the limit counts samples after removing row tags. The intermediate Flate or LZW output is capped separately at the sample limit plus the possible row tags, and both stages count against maxProcessedBytes.
-   * A limit above the document's is bounded only by the operation's maxProcessedBytes budget. The read can allocate buffers up to the requested limit, plus space for row tags and decoder work.
+   * The operation's maxProcessedBytes budget still applies. The read can allocate buffers up to the requested limit, plus space for row tags and decoder work.
    */
   readonly maxDecodedBytes?: number;
+  /** Largest sum of bytes produced by the filters and predictors that run, without a separate allowance for row tags. Defaults to no additional limit. Past it, the read throws ResourceLimitError with reason `max-filter-output-bytes`. The operation's maxProcessedBytes still applies and takes precedence when the remaining budgets are equal. */
+  readonly maxFilterOutputBytes?: number;
   /**
    * 'refuse', the default, throws on an image filter. 'stop' returns the bytes before the first image filter and lists that filter and the rest of the chain with copies of their decode parameters.
    * Before applying a filter, 'stop' checks the whole chain using the same checks on both sides of the image filter.
@@ -29,10 +33,12 @@ export interface DecodeStreamOptions {
   readonly imageFilters?: 'refuse' | 'stop';
 }
 
-/** A stream's data after decoding, the filters still to apply, and any warnings from the decoders. */
+/** A stream's data after decoding, the bytes produced by its filters, the filters still to apply, and any warnings from the decoders. */
 export interface DecodedStream {
   /** The caller's own array, which can be changed without affecting the document or another read. */
   readonly data: Uint8Array;
+  /** The total bytes produced by the filters and predictors that ran, including predictor input and row tags. Raw input and bytes passed through unchanged by Identity Crypt are excluded. */
+  readonly filterOutputBytes: number;
   /** Empty unless the read stopped at an image filter. The decode parameters are copies. */
   readonly remainingFilters: ReadonlyArray<StreamFilter>;
   /** Damage the decoders repaired, such as a Flate checksum mismatch. These warnings are local to the read. */
@@ -50,6 +56,42 @@ export interface EncodedStream {
 }
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
+
+// Charges output to the stream and the operation, keeping the operation's error when its remaining budget is smaller or equal.
+class FilterOutputMeter implements WorkMeter {
+  used = 0;
+  private readonly limit: number;
+  private readonly operation: WorkMeter;
+
+  constructor(limit: number, operation: WorkMeter) {
+    this.limit = limit;
+    this.operation = operation;
+  }
+
+  get remaining(): number {
+    return Math.min(this.limit - this.used, this.operation.remaining);
+  }
+
+  charge(bytes: number): void {
+    const remaining = this.limit - this.used;
+    if (bytes > remaining && remaining < this.operation.remaining) {
+      this.exceeded();
+    }
+    this.operation.charge(bytes);
+    this.used += bytes;
+  }
+
+  refuse(): never {
+    if (this.limit - this.used < this.operation.remaining) {
+      this.exceeded();
+    }
+    return this.operation.refuse();
+  }
+
+  private exceeded(): never {
+    throw new ResourceLimitError('max-filter-output-bytes', `stream filters produce more than maxFilterOutputBytes (${String(this.limit)} bytes)`);
+  }
+}
 
 const EXTERNAL_FILE = pdfName('F').bytes;
 
@@ -78,11 +120,15 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
     throw new InvalidArgumentError('stream decode options must be an object', 'stream-options');
   }
   const byteLimit = 'maxDecodedBytes' in options ? options.maxDecodedBytes : undefined;
+  const filterLimit = 'maxFilterOutputBytes' in options ? options.maxFilterOutputBytes : undefined;
   const imagePolicy = 'imageFilters' in options ? options.imageFilters : undefined;
   const maxDecodedBytes = byteLimit === undefined ? defaultLimit : byteLimit;
   const imageFilters = imagePolicy === undefined ? 'refuse' : imagePolicy;
   if (typeof maxDecodedBytes !== 'number' || !Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 0) {
     throw new InvalidArgumentError('maxDecodedBytes must be a non-negative integer', 'stream-options');
+  }
+  if (filterLimit !== undefined && (typeof filterLimit !== 'number' || !Number.isSafeInteger(filterLimit) || filterLimit < 0)) {
+    throw new InvalidArgumentError('maxFilterOutputBytes must be a non-negative safe integer', 'stream-options');
   }
   if (imageFilters !== 'refuse' && imageFilters !== 'stop') {
     throw new InvalidArgumentError("imageFilters must be 'refuse' or 'stop'", 'stream-options');
@@ -90,14 +136,17 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
 
   const stream = resolveStream(objects, reference);
   const warnings: Array<LoadWarning> = [];
+  const meter = currentMeter();
+  const outputMeter = new FilterOutputMeter(filterLimit ?? Number.POSITIVE_INFINITY, meter);
   const context: DecodeContext = {
     maxDecodedBytes,
-    meter: currentMeter(),
+    meter,
+    outputMeter,
     deref: value => objects.deref(value),
     warn: warning => {
       warnings.push(warning);
     },
   };
   const { data, remainingFilters } = imageFilters === 'stop' ? decodeToImage(stream, context) : { data: decodeStream(stream, context), remainingFilters: [] };
-  return { data: data === stream.data ? Uint8Array.from(data) : data, remainingFilters, warnings };
+  return { data: data === stream.data ? Uint8Array.from(data) : data, filterOutputBytes: outputMeter.used, remainingFilters, warnings };
 };

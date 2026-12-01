@@ -68,12 +68,12 @@ describe('loaded stream decoding', () => {
     { name: 'ASCIIHexDecode', data: hex(raw), expected: raw },
     { name: 'ASCII85Decode', data: ascii85, expected: raw },
     { name: 'RunLengthDecode', data: runLength, expected: raw },
-    { name: 'Crypt', data: raw, expected: raw, parms: '/DecodeParms<</Name/Identity>>' },
-    { name: 'FlateDecode', data: deflateZlib(predictorRows), expected: predicted, parms: predictor },
-    { name: 'LZWDecode', data: lzw(predictorRows), expected: predicted, parms: predictor },
-  ])('decodes $name with decode parameters $parms', ({ name, data, expected, parms }) => {
+    { name: 'Crypt', data: raw, expected: raw, parms: '/DecodeParms<</Name/Identity>>', filterOutputBytes: 0 },
+    { name: 'FlateDecode', data: deflateZlib(predictorRows), expected: predicted, parms: predictor, filterOutputBytes: 14 },
+    { name: 'LZWDecode', data: lzw(predictorRows), expected: predicted, parms: predictor, filterOutputBytes: 14 },
+  ])('decodes $name with decode parameters $parms', ({ name, data, expected, parms, filterOutputBytes = 4 }) => {
     const document = load(`/Filter/${name}${parms ?? ''}`, data);
-    expect(document.decodeStream(reference)).toStrictEqual({ data: expected, remainingFilters: [], warnings: [] });
+    expect(document.decodeStream(reference)).toStrictEqual({ data: expected, filterOutputBytes, remainingFilters: [], warnings: [] });
     expect(document.encodedStream(reference).data).toStrictEqual(data);
   });
 
@@ -103,7 +103,12 @@ describe('loaded stream decoding', () => {
     expect(stored.dictionary.get(filter)).toStrictEqual(pdfReference(6, 0));
     expect(stored.data).toStrictEqual(encoded);
     expect(stored.data.buffer).toBe(file.bytes.buffer);
-    expect(document.decodeStream(reference)).toStrictEqual({ data: predicted, remainingFilters: [], warnings: [] });
+    expect(document.decodeStream(reference)).toStrictEqual({
+      data: predicted,
+      filterOutputBytes: lzw(deflateZlib(predictorRows)).length + deflateZlib(predictorRows).length + predictorRows.length + predicted.length,
+      remainingFilters: [],
+      warnings: [],
+    });
   });
 
   it('returns the same bytes as a page content read and keeps a caller’s changes out of later reads', () => {
@@ -129,7 +134,7 @@ describe('loaded stream decoding', () => {
     const document = load(entries, raw);
     const stored = document.encodedStream(reference);
     const decoded = document.decodeStream(reference);
-    expect(decoded).toStrictEqual({ data: raw, remainingFilters: [], warnings: [] });
+    expect(decoded).toStrictEqual({ data: raw, filterOutputBytes: 0, remainingFilters: [], warnings: [] });
     decoded.data.fill(0);
     expect(stored.data).toStrictEqual(raw);
     expect(document.decodeStream(reference).data).toStrictEqual(raw);
@@ -172,6 +177,69 @@ describe('loaded stream decoding', () => {
       expect(read).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
       expect(meter.used - before).toBe(data.length + options.maxDecodedBytes);
     });
+  });
+
+  it('stops within a filter when the output of the chain reaches the limit', () => {
+    const total = runLength.length + raw.length;
+    const document = load('/Filter[/FlateDecode/RunLengthDecode]', deflateZlib(runLength));
+    expect(document.decodeStream(reference, { maxDecodedBytes: runLength.length, maxFilterOutputBytes: total })).toStrictEqual({
+      data: raw,
+      filterOutputBytes: total,
+      remainingFilters: [],
+      warnings: [],
+    });
+    // Replacing the EOD byte with a repeat missing its value makes the decoder fail if it reads beyond the literal run.
+    const malformed = load('/Filter[/FlateDecode/RunLengthDecode]', deflateZlib(Uint8Array.of(3, ...raw, 129)));
+    const read = () => malformed.decodeStream(reference, { maxFilterOutputBytes: total - 1 });
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
+  });
+
+  it('leaves the stage sum uncapped when only a per-stage limit is set', () => {
+    const document = load('/Filter[/FlateDecode/RunLengthDecode]', deflateZlib(runLength));
+    expect(document.decodeStream(reference, { maxDecodedBytes: runLength.length })).toStrictEqual({
+      data: raw,
+      filterOutputBytes: runLength.length + raw.length,
+      remainingFilters: [],
+      warnings: [],
+    });
+  });
+
+  it('reports the operation limit when its remaining bytes tie the filter allowance', () => {
+    const rows = new Uint8Array(16_384).fill(1);
+    const data = deflateZlib(rows);
+    const samples = Uint8Array.from(rows, (_, index) => 1 + (index % 2));
+    const total = rows.length + samples.length;
+    const loadWithBudget = (maxFilterOutputBytes: number) => {
+      const document = load('/Filter/FlateDecode/DecodeParms<</Predictor 2/Columns 2>>', data, { maxProcessedBytes: data.length + maxFilterOutputBytes });
+      expect(document.encodedStream(reference).data).toStrictEqual(data);
+      return () => document.decodeStream(reference, { maxFilterOutputBytes });
+    };
+    expect(loadWithBudget(total)()).toStrictEqual({ data: samples, filterOutputBytes: total, remainingFilters: [], warnings: [] });
+    const read = loadWithBudget(total - 1);
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('counts a PNG predictor separately even when row tags fit the per-filter allowance', () => {
+    const total = predictorRows.length + predicted.length;
+    const document = load(`/Filter/FlateDecode${predictor}`, deflateZlib(predictorRows));
+    expect(document.decodeStream(reference, { maxDecodedBytes: predicted.length, maxFilterOutputBytes: total })).toStrictEqual({
+      data: predicted,
+      filterOutputBytes: total,
+      remainingFilters: [],
+      warnings: [],
+    });
+    const read = () => document.decodeStream(reference, { maxDecodedBytes: predicted.length, maxFilterOutputBytes: total - 1 });
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
+  });
+
+  it.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1])('refuses an invalid filter output limit of %s', maxFilterOutputBytes => {
+    const document = load('', raw);
+    const read = () => document.decodeStream(reference, { maxFilterOutputBytes });
+    expect(read).toThrow(InvalidArgumentError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'stream-options' }));
   });
 
   it.each([{ maxDecodedBytes: -1 }, { maxDecodedBytes: 0.5 }, { maxDecodedBytes: Number.POSITIVE_INFINITY }])(
@@ -218,7 +286,7 @@ describe('image filters', () => {
     expect(() => document.decodeStream(reference)).toThrow(UnsupportedFeatureError);
     expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
     const decoded = document.decodeStream(reference, { imageFilters: 'stop', maxDecodedBytes: raw.length });
-    expect(decoded).toStrictEqual({ data: raw, remainingFilters: [{ name, parameters: undefined }], warnings: [] });
+    expect(decoded).toStrictEqual({ data: raw, filterOutputBytes: 0, remainingFilters: [{ name, parameters: undefined }], warnings: [] });
     decoded.data.fill(0);
     expect(document.encodedStream(reference).data).toStrictEqual(raw);
     expect(document.decodeStream(reference, { imageFilters: 'stop' }).data).toStrictEqual(raw);
@@ -234,19 +302,28 @@ describe('image filters', () => {
     );
     expect(() => document.decodeStream(reference, { imageFilters: 'refuse' })).toThrow(UnsupportedFeatureError);
     expect(() => document.decodeStream(reference, { imageFilters: 'refuse' })).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
-    const options: DecodeStreamOptions = { imageFilters: 'stop' };
+    const options: DecodeStreamOptions = { imageFilters: 'stop', maxFilterOutputBytes: raw.length };
     const stopped = document.decodeStream(reference, options);
     const key = pdfName('ColorTransform').bytes;
-    const expected = { data: raw, remainingFilters: [{ name: 'DCTDecode', parameters: new PdfDictionaryEntries([[key, pdfReference(6, 0)]]) }], warnings: [] };
+    const expected = {
+      data: raw,
+      filterOutputBytes: raw.length,
+      remainingFilters: [{ name: 'DCTDecode', parameters: new PdfDictionaryEntries([[key, pdfReference(6, 0)]]) }],
+      warnings: [],
+    };
     expect(stopped).toStrictEqual(expected);
     stopped.remainingFilters[0]?.parameters?.set(key, pdfInteger(0));
     expect(document.decodeStream(reference, options)).toStrictEqual(expected);
+    const read = () => document.decodeStream(reference, { ...options, maxFilterOutputBytes: raw.length - 1 });
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
   });
 
   it('keeps every supported filter after the first image filter in order', () => {
     const document = load('/Filter[/DCTDecode/RL/JPXDecode]', raw);
     expect(document.decodeStream(reference, { imageFilters: 'stop' })).toStrictEqual({
       data: raw,
+      filterOutputBytes: 0,
       remainingFilters: ['DCTDecode', 'RunLengthDecode', 'JPXDecode'].map(name => ({ name, parameters: undefined })),
       warnings: [],
     });
@@ -303,7 +380,7 @@ describe('stream read refusals', () => {
     for (const entry of ['null', '6 0 R']) {
       const document = loadDocument(fixture(streamBody(`/F ${entry}/Filter/AHx`, latin1Text(hex(raw))), [{ number: 6, body: 'null' }]).bytes);
       expect(document.encodedStream(reference).data).toStrictEqual(hex(raw));
-      expect(document.decodeStream(reference)).toStrictEqual({ data: raw, remainingFilters: [], warnings: [] });
+      expect(document.decodeStream(reference)).toStrictEqual({ data: raw, filterOutputBytes: raw.length, remainingFilters: [], warnings: [] });
     }
   });
 
@@ -336,7 +413,7 @@ describe('stream read refusals', () => {
   it('reads mismatched references to edited objects as absent under the default generation policy', () => {
     const document = load('', raw);
     document.replaceStreamData(reference, predicted, { filter: 'FlateDecode' });
-    expect(document.decodeStream(reference)).toStrictEqual({ data: predicted, remainingFilters: [], warnings: [] });
+    expect(document.decodeStream(reference)).toStrictEqual({ data: predicted, filterOutputBytes: predicted.length, remainingFilters: [], warnings: [] });
     const wrong = pdfReference(reference.objectNumber, reference.generation + 1);
     for (const read of [() => document.encodedStream(wrong), () => document.decodeStream(wrong)]) {
       expect(read).toThrow(InvalidArgumentError);

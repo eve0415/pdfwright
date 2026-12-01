@@ -1,4 +1,4 @@
-import type { WorkBudget } from '../error/workBudget.ts';
+import type { WorkMeter } from '../error/workBudget.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -56,9 +56,9 @@ export class InflateOutput {
   private readonly bytes = new ByteWriter();
   private readonly limit: number;
   private readonly cap: number;
-  private readonly meter: WorkBudget | undefined;
+  private readonly meter: WorkMeter | undefined;
 
-  constructor(limit: number, meter: WorkBudget | undefined) {
+  constructor(limit: number, meter: WorkMeter | undefined) {
     this.limit = limit;
     this.meter = meter;
     this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);

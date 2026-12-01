@@ -1,4 +1,4 @@
-import type { WorkBudget } from '../error/workBudget.ts';
+import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -22,7 +22,9 @@ export interface DecodeContext {
   /** Largest decoded size accepted, in bytes; larger output throws ResourceLimitError. */
   readonly maxDecodedBytes: number;
   /** The operation's processed-bytes budget: the stream's raw length and every filter's output are charged to it, failed decodes included. */
-  readonly meter: WorkBudget;
+  readonly meter: WorkMeter;
+  /** Optional meter for filter and predictor output, which also charges the operation's meter. */
+  readonly outputMeter?: WorkMeter;
   readonly warn: (warning: LoadWarning) => void;
   /** Follows indirect references in Filter, DecodeParms and the decode parameters, one step each; without it they must be direct. */
   readonly deref?: (value: PdfDirectObject | undefined) => PdfObject | undefined;
@@ -307,12 +309,13 @@ const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: D
 };
 
 const applyFilters = (input: Uint8Array, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): Uint8Array => {
+  const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   let data = input;
   for (const step of filters) {
     if (step instanceof ParseError) {
       throw step;
     }
-    data = applyFilter(step, data, context);
+    data = applyFilter(step, data, outputContext);
   }
   checkDecodedLength(data, context.maxDecodedBytes);
   return data;

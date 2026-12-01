@@ -2,6 +2,9 @@ import type { ResourceLimitReason } from './resourceLimitError.ts';
 
 import { ResourceLimitError } from './resourceLimitError.ts';
 
+/** The budget a decoder checks before writing output and charges for the bytes it produces. */
+export type WorkMeter = Pick<WorkBudget, 'remaining' | 'charge' | 'refuse'>;
+
 /** Counts work in steps and throws when charges exceed its limit. */
 export class WorkBudget {
   readonly limit: number;

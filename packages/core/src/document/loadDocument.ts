@@ -117,6 +117,7 @@ export interface LoadedDocument {
   get: (reference: PdfReference) => PdfObject;
   /**
    * Decodes a stream through its filters in order.
+   * Returns the bytes produced across the filters and predictors that ran, optionally limited by maxFilterOutputBytes.
    * A mismatched generation in the source throws GenerationMismatchError under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
    */
