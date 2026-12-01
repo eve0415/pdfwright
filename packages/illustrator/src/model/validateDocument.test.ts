@@ -336,6 +336,12 @@ describe('illustrator document validation', () => {
     { case: 'an artboard that is a number', candidate: corrupt(document, 'artboards', [3]), field: 'artboard' },
     { case: 'a layer name that is a number', candidate: corrupt(document, 'layers', [{ ...layer, name: 3 }]), field: 'layer name' },
     { case: 'a title that is a number', candidate: corrupt(document, 'title', 3), field: 'title' },
+    { case: 'no layers', candidate: corrupt(document, 'layers', undefined), field: 'layers' },
+    { case: 'layers that are a string', candidate: corrupt(document, 'layers', 'x'), field: 'layers' },
+    { case: 'a layer without items', candidate: corrupt(document, 'layers', [{ name: 'A' }]), field: 'items' },
+    { case: 'layer items that are a string', candidate: corrupt(document, 'layers', [{ name: 'A', items: 'x' }]), field: 'items' },
+    { case: 'a layer item that is a number', candidate: corrupt(document, 'layers', [{ name: 'A', items: [3] }]), field: 'item' },
+    { case: 'no lastModified', candidate: corrupt(document, 'lastModified', undefined), field: 'lastModified' },
   ])('refuses $case with ValidationError naming the field', ({ candidate, field }) => {
     expect(outcomeOf(candidate)).toBe('model');
     expect(validates(candidate)).toThrow(new RegExp(`^${field} `, 'u'));

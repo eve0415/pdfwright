@@ -172,6 +172,10 @@ const validateHeader = (document: IllustratorDocument): void => {
 /** Validates every model value before any output is emitted. */
 export const validateDocument = (document: IllustratorDocument): void => {
   knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title'], 'document');
+  const lastModified: unknown = document.lastModified;
+  if (typeof lastModified !== 'object' || lastModified === null) {
+    throw new ValidationError('lastModified must be a PDF date', 'illustrator-model');
+  }
   validateHeader(document);
   const width = coordinate(firstArtboard(document).width);
   const height = coordinate(firstArtboard(document).height);
@@ -363,7 +367,15 @@ export const validateDocument = (document: IllustratorDocument): void => {
     if (depth > GROUP_NESTING_LIMIT) {
       throw new ValidationError(`group nesting cannot exceed ${String(GROUP_NESTING_LIMIT)} levels`, 'illustrator-model');
     }
+    const list: unknown = values;
+    if (!Array.isArray(list)) {
+      throw new ValidationError('items must be an array', 'illustrator-model');
+    }
     for (const item of values) {
+      const value: unknown = item;
+      if (typeof value !== 'object' || value === null) {
+        throw new ValidationError('item must be an object', 'illustrator-model');
+      }
       switch (item.kind) {
         case 'path': {
           checkPath(item);
@@ -404,6 +416,10 @@ export const validateDocument = (document: IllustratorDocument): void => {
   };
 
   const layerNames = new Set<string>();
+  const layers: unknown = document.layers;
+  if (!Array.isArray(layers)) {
+    throw new ValidationError('layers must be an array', 'illustrator-model');
+  }
   for (const layer of document.layers) {
     knownFields(layer, ['name', 'visible', 'locked', 'opacity', 'color', 'items'], 'layer');
     optionalBoolean(layer.visible, 'layer visible');
