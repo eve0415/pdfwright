@@ -27,6 +27,18 @@ const generate = { objectStreams: 'generate' } as const;
 const bounds = rect(pt(0), pt(0), pt(80), pt(60));
 const lastModified = pdfDate({ year: 2026, month: 5, day: 8, hour: 9, minute: 10, second: 11, offset: 'Z' });
 
+const savedIdentifier = (document: PdfDocument, options?: CreatedSaveOptions) => {
+  const id = reload(document.save(options)).structure.trailer.get(pdfName('ID').bytes);
+  if (id?.kind !== 'array' || id.items.length !== 2) {
+    throw new Error('the trailer has no file identifier pair');
+  }
+  const [initial, current] = id.items;
+  if (initial?.kind !== 'string' || current?.kind !== 'string') {
+    throw new Error('a file identifier is not a string');
+  }
+  return [initial.bytes, current.bytes] as const;
+};
+
 describe('created document object streams', () => {
   it('reads back boxes, artwork, a font subset, metadata and page-piece data at the default limits', () => {
     const document = createDocument({ info: { title: 'Print proof', modificationDate: lastModified } });
@@ -184,6 +196,32 @@ describe('created document object streams', () => {
     expect([document.save().toBytes(), document.save(undefined).toBytes(), document.save(extra).toBytes()]).toStrictEqual([classic, classic, classic]);
     expect(document.save({ ...extra, ...generate }).toBytes()).toStrictEqual(packed);
     expect(packed).not.toStrictEqual(classic);
+  });
+
+  it('uses the XMP or supplied identifier in both layouts and hashes the saved layout otherwise', () => {
+    const info = { title: 'Proof', modificationDate: lastModified };
+    const first = Uint8Array.from({ length: 16 }, (_, index) => index);
+    const second = first.toReversed();
+    const withoutXmp = createDocument({ info, metadata: { xmp: false } });
+    const withXmp = createDocument({ info });
+    const supplied = createDocument({ info, fileIdentifier: [first, second] });
+    for (const document of [withoutXmp, withXmp, supplied]) {
+      document.addPage({ mediaBox: bounds });
+    }
+    const classic = savedIdentifier(withoutXmp);
+    const packed = savedIdentifier(withoutXmp, generate);
+    expect(classic).toStrictEqual([classic[0], classic[0]]);
+    expect(packed).toStrictEqual([packed[0], packed[0]]);
+    expect(packed).not.toStrictEqual(classic);
+    const [xmpId] = savedIdentifier(withXmp);
+    expect([savedIdentifier(withXmp), savedIdentifier(withXmp, generate)]).toStrictEqual([
+      [xmpId, xmpId],
+      [xmpId, xmpId],
+    ]);
+    expect([savedIdentifier(supplied), savedIdentifier(supplied, generate)]).toStrictEqual([
+      [first, second],
+      [first, second],
+    ]);
   });
 
   it('streams the buffered chunks and keeps views of long caller streams', async () => {

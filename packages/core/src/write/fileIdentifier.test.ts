@@ -12,10 +12,4 @@ describe('pdf file identifiers', () => {
     const pair = fileIdentifier(body, trailer);
     expect(pair).toStrictEqual([expected, expected]);
   });
-
-  it('keeps a supplied pair', () => {
-    const first = new Uint8Array(16).fill(1);
-    const second = new Uint8Array(16).fill(2);
-    expect(fileIdentifier([], new Uint8Array(), [first, second])).toStrictEqual([first, second]);
-  });
 });
