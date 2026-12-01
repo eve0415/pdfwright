@@ -342,7 +342,7 @@ export interface InterpretHandlers {
   /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
   readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
   /**
-   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource named like a colour space family that cs or CS selects (Table 74).
+   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource named like a colour space family that cs or CS selects (Table 74).
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
@@ -583,6 +583,8 @@ export const glyphDisplacement = (glyph: FontGlyph, writingMode: 0 | 1, state: G
 /** The displacement of a TJ number: Table 109, "This amount shall be subtracted from the current horizontal or vertical coordinate, depending on the writing mode", in thousandths of text space, scaled by Th only horizontally (9.3.4). */
 export const adjustmentDisplacement = (adjustment: number, writingMode: 0 | 1, state: GraphicsState): readonly [number, number] =>
   writingMode === 1 ? [0, (-adjustment / 1000) * state.fontSize] : [(-adjustment / 1000) * state.fontSize * state.horizontalScaling, 0];
+
+const outside32Bits = (value: number | undefined): boolean => value !== undefined && (value > 2_147_483_647 || value < -2_147_483_648);
 
 const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
   const family = space?.kind === 'array' ? space.items[0] : space;
@@ -849,6 +851,10 @@ class Interpreter {
     const { values } = checked;
     if (checked.surplus > 0) {
       this.ambiguity(`${where}: ${String(checked.surplus)} operands past those the operator takes`);
+    }
+    // Annex C, Table C.1 bounds integers at 2^31 − 1 in magnitude; Ghostscript 10.05.1 and MuPDF 1.25.1 read a real past them otherwise than its value.
+    if (values.some(value => (value.kind === 'integer' || value.kind === 'real') && outside32Bits(numberOf(value)))) {
+      this.ambiguity(`${where}: an operand past the 32-bit integers of Table C.1`);
     }
     const step: Step = { scope, where };
     if (this.graphics(operator, values, step)) {

@@ -423,6 +423,11 @@ describe('content renderers draw differently', () => {
     ['an array of blend modes none of which is known, which 11.3.5 reads as Normal', `/D gs /UA gs 1 g ${FILL}`, true],
     ['a ColorSpace resource named DeviceRGB', `/DeviceRGB cs 1 1 1 sc ${FILL}`, false],
     ['a ColorSpace resource named DeviceCMYK that is DeviceCMYK', `/DeviceCMYK cs 0 0 0 0 sc ${FILL}`, true],
+    // Table C.1 bounds integers at 2^31 - 1; Ghostscript and MuPDF paint a gray of 2147483648.5 black.
+    ['an operand past the 32-bit integers of Table C.1', `2147483648.5 g ${FILL}`, false],
+    ['an operand at the largest 32-bit integer', `2147483647 g ${FILL}`, true],
+    ['an operand at the smallest 32-bit integer', `-2147483648 g ${FILL}`, true],
+    ['an operand below the 32-bit integers', `-2147483649 g ${FILL}`, false],
   ])('reads %s', (_name, content, complete) => {
     const { walk: result } = walk({ content, resources }, objects);
     expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
