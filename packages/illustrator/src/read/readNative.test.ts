@@ -804,6 +804,7 @@ describe('grammar of files saved by Illustrator', () => {
       { case: 'a miter limit of 4', style: ['2 w', '4 M'], expected: { miterLimit: 4 } },
       { case: 'a miter limit of 1', style: ['2 w', '1 M'], expected: { miterLimit: 1 } },
       { case: 'a dash with a phase', style: ['2 w', '[3 2 1 ]1.5 d'], expected: { dash: { array: [3, 2, 1], phase: 1.5 } } },
+      { case: 'a dash whose lengths a tab separates', style: ['2 w', '[3\t2 ]0 d'], expected: { dash: { array: [3, 2], phase: 0 } } },
       {
         case: 'every style on one line',
         style: ['2 J 1 j 2 w 4 M [3 2 ]0 d'],
@@ -822,12 +823,15 @@ describe('grammar of files saved by Illustrator', () => {
       ]);
     });
 
-    it.each(['3 J', '-1 j', '0.9999 M', '[0 0 ]0 d', '[3 -1 ]0 d'])('refuses the stroke style %s outside ISO 32000-1 as malformed', style => {
-      const bytes = savedNative([stroked([style])], date);
-      const error = thrown(() => readNative(bytes, date));
-      expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ offset: startOf(bytes, style) });
-    });
+    it.each(['3 J', '-1 j', '0.9999 M', '[0 0 ]0 d', '[3 -1 ]0 d', '0x1 J', '[0x10 ]0 d'])(
+      'refuses the stroke style %s outside ISO 32000-1 as malformed',
+      style => {
+        const bytes = savedNative([stroked([style])], date);
+        const error = thrown(() => readNative(bytes, date));
+        expect(error).toBeInstanceOf(ParseError);
+        expect(error).toMatchObject({ offset: startOf(bytes, style) });
+      },
+    );
 
     // The two dashes are one pattern written with other digits, so the members are drawn alike.
     it('reads compound path members stroked under one dash written two ways', () => {

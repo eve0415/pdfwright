@@ -455,11 +455,17 @@ const styleIndex = (value: number, name: string, offset: number): 0 | 1 | 2 => {
   throw new ParseError(`native line ${name} style ${String(value)} is not 0, 1 or 2`, offset);
 };
 
+// A stroke style operand is a decimal number, as PostScript writes one; a token such as 0x1 that only JavaScript reads as a number is malformed.
+const styleNumber = (token: string | undefined, offset: number): number => {
+  decimalOf(token, offset);
+  return real(token, offset);
+};
+
 // ISO 32000-1:2008, 8.4.3.6: the dash lengths are not negative and not all 0, and an empty array paints a solid line, whatever the phase, so it is read with phase 0.
 const dashOf = (lengths: string, phaseToken: string | undefined, offset: number): DashPattern => {
-  const phase = real(phaseToken, offset);
+  const phase = styleNumber(phaseToken, offset);
   const trimmed = lengths.trim();
-  const array = trimmed === '' ? [] : numbers(trimmed.split(/ +/u), offset);
+  const array = trimmed === '' ? [] : trimmed.split(/\s+/u).map(token => styleNumber(token, offset));
   if (array.some(length => length < 0) || (array.length > 0 && array.every(length => length === 0))) {
     throw new ParseError('native dash lengths are negative or all 0', offset);
   }
@@ -482,7 +488,7 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
       });
       continue;
     }
-    const number = real(value, offset);
+    const number = styleNumber(value, offset);
     if (operator === 'J') {
       const cap = LINE_CAPS[styleIndex(number, 'cap', offset)];
       entries.push(() => {
