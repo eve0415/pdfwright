@@ -1,6 +1,6 @@
 // Checks what a consumer installs: packs every published package from a fresh build, installs the tarballs together into a project outside the repository, and imports every entry of each package there under Node, Bun and Deno.
 // The entries are the subpaths the manifests' exports maps name, which must be the same in `exports` and `publishConfig.exports`; each runtime must see the same export names as each entry's source module, and must run one call into each package.
-// Every name each source module exports must also type-check through the published declarations, under Deno and under TypeScript's node16 and bundler resolutions.
+// Every name each source module exports must also type-check through the published declarations, each value in a value position, under Deno and under TypeScript's node16 and bundler resolutions, and a tarball may hold only the files its exports maps, the modules they load and its files list name.
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -10,11 +10,53 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { reExports, workspacePackages } from './packageEntries.ts';
+import { typeCheckFailures, typeConsumer } from './typeConsumer.ts';
 
 const REPO = path.dirname(import.meta.dirname);
 const BIN = path.join(REPO, 'node_modules', '.bin');
 
 const run = promisify(execFile);
+
+// Every file under `directory`, relative to it with forward slashes.
+const filesUnder = async (directory: string): Promise<Array<string>> =>
+  (await readdir(directory, { recursive: true, withFileTypes: true }))
+    .filter(entry => entry.isFile())
+    .map(entry => path.relative(directory, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
+
+// The files a built module or declaration file loads through relative imports, and the files those load in turn, relative to the package; a declaration file's `./x.js` is `./x.d.ts`.
+const importClosure = async (installed: string, targets: ReadonlyArray<string>): Promise<Set<string>> => {
+  const reached = new Set<string>();
+  const pending = [...targets];
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    if (reached.has(current) || !existsSync(path.join(installed, current))) {
+      continue;
+    }
+    reached.add(current);
+    const text = await readFile(path.join(installed, current), 'utf8');
+    for (const match of text.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/gu)) {
+      const imported = path.posix.join(path.posix.dirname(current), match[1] ?? '');
+      pending.push(current.endsWith('.d.ts') ? imported.replace(/\.js$/u, '.d.ts') : imported);
+    }
+  }
+  return reached;
+};
+
+// The files of an installed package that neither its exports maps, the modules those load, nor the non-directory entries of its `files` list name; a file a build leaves that nothing names would ship unseen.
+const unnamedFiles = async (installed: string, targets: ReadonlyArray<string>): Promise<Array<string>> => {
+  const manifest: unknown = JSON.parse(await readFile(path.join(installed, 'package.json'), 'utf8'));
+  const listed = typeof manifest === 'object' && manifest !== null && 'files' in manifest && Array.isArray(manifest.files) ? manifest.files : [];
+  const named = await importClosure(
+    installed,
+    targets.map(target => path.posix.normalize(target)),
+  );
+  named.add('package.json');
+  for (const file of listed) {
+    if (typeof file === 'string') {
+      named.add(path.posix.normalize(file));
+    }
+  }
+  return (await filesUnder(installed)).filter(file => !named.has(file)).toSorted();
+};
 
 // The targets of an installed manifest's exports map, in whatever form npm left it.
 const exportTargets = async (file: string): Promise<Array<string>> => {
@@ -61,29 +103,10 @@ let sharedErrorClass = false;
 try {
   buildPdf([{ xref: 'classic', objects: [], objectStreams: [{ number: 1, members: [] }] }]);
 } catch (error) {
-  sharedErrorClass = error instanceof InvalidArgumentError && error.reason === 'classic-object-streams';
+  sharedErrorClass = error instanceof InvalidArgumentError && error.buildReason === 'classic-object-streams';
 }
 console.log(JSON.stringify({ runtime, exports, pageCount, fixturePageCount, sharedErrorClass }));
 `;
-
-// One module per entry that imports, as types, every name the entry's source module exports, so that a `types` target that is missing, or that holds another entry's declarations, fails to type-check.
-const typeConsumer = (specifier: string, names: ReadonlyArray<string>): string => `import type { ${names.join(', ')} } from '${specifier}';\n`;
-
-// Each checker reads the published `types` conditions: Deno, and TypeScript under the Node and bundler module resolutions a consumer's tsconfig may choose.
-const typeCheckers = (files: ReadonlyArray<string>) =>
-  [
-    ['deno check', path.join(BIN, 'deno'), ['check', ...files]],
-    [
-      'TypeScript with node16 resolution',
-      path.join(BIN, 'tsrs'),
-      ['--noEmit', '--strict', '--target', 'esnext', '--module', 'node16', '--moduleResolution', 'node16', ...files],
-    ],
-    [
-      'TypeScript with bundler resolution',
-      path.join(BIN, 'tsrs'),
-      ['--noEmit', '--strict', '--target', 'esnext', '--module', 'preserve', '--moduleResolution', 'bundler', ...files],
-    ],
-  ] as const;
 
 const main = async (): Promise<void> => {
   // Read before the build, so that exports maps naming different subpaths fail in seconds.
@@ -126,10 +149,14 @@ const main = async (): Promise<void> => {
   const typeFiles: Array<string> = [];
   for (const { directory, name, entries } of packages) {
     const installed = path.join(consumer, 'node_modules', ...name.split('/'));
-    for (const target of await exportTargets(path.join(installed, 'package.json'))) {
+    const targets = await exportTargets(path.join(installed, 'package.json'));
+    for (const target of targets) {
       if (!existsSync(path.join(installed, target))) {
         failures.push(`${name}: the exports map names ${target}, which the tarball does not contain`);
       }
+    }
+    for (const file of await unnamedFiles(installed, targets)) {
+      failures.push(`${name}: the tarball holds ${file}, which neither the exports map, the modules it loads, nor the files list names`);
     }
     for (const { specifier, source } of entries) {
       const module: unknown = await import(path.join(directory, source));
@@ -138,26 +165,12 @@ const main = async (): Promise<void> => {
       }
       expected[specifier] = Object.keys(module).toSorted();
       const file = `types${String(typeFiles.length)}.ts`;
-      await writeFile(
-        path.join(consumer, file),
-        typeConsumer(
-          specifier,
-          reExports(await readFile(path.join(directory, source), 'utf8')).map(({ name: exported }) => exported),
-        ),
-      );
+      await writeFile(path.join(consumer, file), typeConsumer(specifier, reExports(await readFile(path.join(directory, source), 'utf8'))));
       typeFiles.push(file);
     }
   }
 
-  for (const [checker, command, args] of typeCheckers(typeFiles)) {
-    try {
-      await run(command, args, { cwd: consumer });
-    } catch (error: unknown) {
-      const output =
-        typeof error === 'object' && error !== null && 'stdout' in error && 'stderr' in error ? `${String(error.stdout)}${String(error.stderr)}` : '';
-      failures.push(`${checker}: the installed declarations do not type-check:\n${output}`);
-    }
-  }
+  failures.push(...(await typeCheckFailures(consumer, typeFiles)));
 
   await writeFile(path.join(consumer, 'consumer.mjs'), consumerScript(Object.keys(expected)));
   const runtimes = [
