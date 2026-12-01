@@ -86,7 +86,7 @@ export class ObjectStore {
   readonly source: ByteSource;
   readonly index: ObjectIndex;
   private readonly context: StoreContext;
-  // Parsed objects, least recently used first, costing at most parsedObjectCacheBytes apart from the one added last.
+  // Parsed objects, least recently used first, costing at most parsedObjectCacheBytes apart from the one added last, and, after an object is added again by a parse nested in its own parse, apart from those added after its earlier place until the next add.
   private readonly cache = new Map<number, CachedObject>();
   private cached = 0;
   // Decoded object streams that left the pinned ones, least recently used first, in a pool of their own that costs at most parsedObjectCacheBytes; parsed objects and spare streams never evict each other.
