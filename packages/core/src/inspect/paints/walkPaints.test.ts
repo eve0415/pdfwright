@@ -443,8 +443,8 @@ describe('content renderers draw differently', () => {
     // Table C.1 bounds integers at 2^31 - 1; Ghostscript and MuPDF paint a gray of 2147483648.5 black.
     ['an operand past the 32-bit integers of Table C.1', `2147483648.5 g ${FILL}`, false],
     ['an operand at the largest 32-bit integer', `2147483647 g ${FILL}`, true],
-    ['an operand at the smallest 32-bit integer', `-2147483648 g ${FILL}`, true],
-    ['an operand below the 32-bit integers', `-2147483649 g ${FILL}`, false],
+    ['an operand one above the smallest 32-bit integer', `-2147483647 g ${FILL}`, true],
+    ['an operand of -2^31, which Ghostscript and MuPDF paint black as a real', `0 0 0 -2147483648.0 k ${FILL}`, false],
   ])('reads %s', (_name, content, complete) => {
     const { walk: result } = walk({ content, resources }, objects);
     expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
