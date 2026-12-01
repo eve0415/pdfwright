@@ -3,9 +3,9 @@ import { PdfwrightError } from './pdfwrightError.ts';
 /**
  * The limit or recursion guard that rejected an operation.
  *
- * - `alignment-work` — Work steps spent aligning found and expected text.
+ * - `alignment-steps` — Work steps spent aligning found and expected text.
  * - `calculator-procedure-nesting` — Nested braces in calculator function source.
- * - `calculator-stack` — Values on the calculator operand stack.
+ * - `calculator-stack-values` — Values on the calculator operand stack.
  * - `calculator-tokens` — Tokens in calculator function source.
  * - `carrier-walk-steps` — Steps spent walking resource carriers.
  * - `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.
@@ -35,7 +35,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-content-bytes` — Content bytes lexed per page by the interpreter, bounded by maxContentBytes.
  * - `max-copied-bytes` — Heap bytes the objects copied for one placed page are estimated to take, bounded by maxCopiedBytes.
  * - `max-copied-objects` — Objects copied for one placed page, bounded by maxCopiedObjects.
- * - `max-cycle-steps` — Work spent describing reference cycles during comparison.
  * - `max-decode-steps` — Steps spent reading a JPEG's headers or decoding its scans, bounded by maxDecodeSteps.
  * - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
  * - `max-filter-output-bytes` — Combined output of a stream's filters and predictors, bounded by maxFilterOutputBytes.
@@ -45,7 +44,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
  * - `max-icc-profile-bytes` — ICC profile input bytes, bounded by maxIccProfileBytes.
  * - `max-image-bytes` — Decoded image bytes that colour conversion reads in one operation, bounded by maxImageBytes.
- * - `max-native-bytes` — Decompressed Illustrator native data and the private-data blocks that wrap it, bounded by maxNativeBytes.
+ * - `max-native-bytes` — Decompressed Illustrator native data, bounded by maxNativeBytes, and the private-data blocks and AIMetaData, each under its own allowance of maxNativeBytes plus 1 MiB.
  * - `max-nesting` — Nesting depth bounded by maxNesting.
  * - `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
  * - `max-object-values` — Values and dictionary keys in a file object or trailer, bounded by maxObjectValues.
@@ -63,9 +62,10 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
  * - `native-artboard-count` — Artboards in Illustrator native data.
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
- * - `object-values` — Values in one content operand, including its root value.
+ * - `object-values` — Values in a single content stream or CMap operand, including its root value.
  * - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
  * - `recursive-form` — A form XObject paints itself through Do operators.
+ * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
  * - `reference-depth` — References followed when describing a compared value.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
  * - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
@@ -75,9 +75,9 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `xmp-depth` — Nested elements with start and end tags in an XMP packet `readXmp` reads, at most 64.
  */
 export type ResourceLimitReason =
-  | 'alignment-work'
+  | 'alignment-steps'
   | 'calculator-procedure-nesting'
-  | 'calculator-stack'
+  | 'calculator-stack-values'
   | 'calculator-tokens'
   | 'carrier-walk-steps'
   | 'cmap-chain-entries'
@@ -107,7 +107,6 @@ export type ResourceLimitReason =
   | 'max-content-bytes'
   | 'max-copied-bytes'
   | 'max-copied-objects'
-  | 'max-cycle-steps'
   | 'max-decode-steps'
   | 'max-decoded-bytes'
   | 'max-filter-output-bytes'
@@ -138,6 +137,7 @@ export type ResourceLimitReason =
   | 'object-values'
   | 'optional-content-entries'
   | 'recursive-form'
+  | 'reference-cycle-steps'
   | 'reference-depth'
   | 'sampled-function-entries'
   | 'stream-resolution-depth'

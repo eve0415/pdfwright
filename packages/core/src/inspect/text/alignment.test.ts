@@ -74,14 +74,14 @@ const differ = (): boolean => false;
 describe('alignment', () => {
   it('bounds mismatched alignment work', () => {
     expect(() => run('A'.repeat(4000), 'Z'.repeat(4000))).toThrow(ResourceLimitError);
-    expect(() => run('A'.repeat(4000), 'Z'.repeat(4000))).toThrow(expect.objectContaining({ reason: 'alignment-work' }));
+    expect(() => run('A'.repeat(4000), 'Z'.repeat(4000))).toThrow(expect.objectContaining({ reason: 'alignment-steps' }));
   });
 
   it('allows alignment work of exactly 2,000,000 steps and refuses one item more', () => {
     // Aligning four items against 200,000 wholly different ones takes exactly 2,000,000 steps, and against 200,001 takes 2,000,020.
     expect(align(4, 200_000, differ)).toHaveLength(200_004);
     expect(() => align(4, 200_001, differ)).toThrow(ResourceLimitError);
-    expect(() => align(4, 200_001, differ)).toThrow(expect.objectContaining({ reason: 'alignment-work' }));
+    expect(() => align(4, 200_001, differ)).toThrow(expect.objectContaining({ reason: 'alignment-steps' }));
   });
 
   it('aligns empty sequences without comparing anything', () => {

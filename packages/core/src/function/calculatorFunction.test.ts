@@ -75,7 +75,7 @@ describe('calculator operators', () => {
     const pastLimit = calculator(`{ ${'0 '.repeat(101)}${'pop '.repeat(100)}}`);
     expect(atLimit([])).toStrictEqual([0]);
     expect(() => pastLimit([])).toThrow(ResourceLimitError);
-    expect(() => pastLimit([])).toThrow(expect.objectContaining({ reason: 'calculator-stack' }));
+    expect(() => pastLimit([])).toThrow(expect.objectContaining({ reason: 'calculator-stack-values' }));
   });
 
   it('keeps transcendental calculator outputs identical across runtimes', () => {
