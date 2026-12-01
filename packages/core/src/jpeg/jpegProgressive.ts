@@ -153,10 +153,10 @@ const kindOf = (scan: ProgressiveScan): ScanKind => {
 };
 
 /**
- * Decodes one scan of a progressive frame into the coefficient buffers of its components, whose quantized values earlier scans have stored.
- * ITU-T T.81 (1992), G.1.1.1 and G.2: a DC scan may interleave components and walks the frame's MCUs; an AC scan holds one component and walks its own grid of blocks (A.2.2). Restart intervals count the scan's own MCUs with RSTm numbered modulo 8 from 0, and reset the DC predictions (E.2.4, F.2.1.3); an EOB run is coded within its restart interval (G.1.2.2), so one still pending at a restart marker or at the end of the scan is refused.
+ * Decodes one scan of a progressive frame into the coefficient buffers of its components, whose quantized values earlier scans have stored. A buffer with one coefficient per block receives only DC scans.
+ * ITU-T T.81 (1992), G.1.1.1.1 and A.2.2–A.2.3: a DC scan may interleave components and walk the frame's MCUs. A scan of one component walks its own grid of blocks. Restart intervals count the scan's own MCUs with RSTm numbered modulo 8 from 0 (B.2.1), and reset the DC predictions (F.2.1.3.1). An EOB run is coded within its restart interval (G.1.2.2), so one still pending at a restart marker or at the end of the scan is refused.
  */
-export const decodeProgressiveScan = (scan: ProgressiveScan, frame: Frame, buffers: ReadonlyArray<Int16Array>): void => {
+export const decodeProgressiveScan = (scan: ProgressiveScan, frame: Frame, buffers: ReadonlyArray<Int16Array>, coefficientsPerBlock: 1 | 64 = 64): void => {
   const grids = paddedGrids(frame);
   const reader = new EntropyReader(scan.data, scan.start, scan.end);
   const kind = kindOf(scan);
@@ -192,7 +192,7 @@ export const decodeProgressiveScan = (scan: ProgressiveScan, frame: Frame, buffe
         const { buffer, table, across, down } = target;
         for (let vertical = 0; vertical < down; vertical++) {
           for (let horizontal = 0; horizontal < across; horizontal++) {
-            const base = ((mcuRow * down + vertical) * target.stride + mcuColumn * across + horizontal) * 64;
+            const base = ((mcuRow * down + vertical) * target.stride + mcuColumn * across + horizontal) * coefficientsPerBlock;
             if (kind === 'dc-refine') {
               // ITU-T T.81 (1992), G.1.2.1: the next bit of the point-transformed DC value, appended below the bits already stored.
               if (reader.bit() === 1) {

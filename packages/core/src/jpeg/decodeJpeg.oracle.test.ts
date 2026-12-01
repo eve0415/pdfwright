@@ -528,7 +528,7 @@ describe('jpeg sampling factors and four components against libjpeg-turbo', () =
 const picture = netpbm(37, 21, rgb(37, 21));
 const SUBSAMPLED = ['-sample', '2x2,1x1,1x1'];
 
-// ITU-T T.81 (1992), G.1.1.1.1: the DC scans of the components come first, then each AC band of a component in a scan of its own; a band is refined only after its first scan.
+// ITU-T T.81 (1992), G.1.1.1.1: each component's first DC scan precedes its AC scans, and each AC scan codes one band of one component.
 const SPECTRAL_SELECTION = `0 1 2: 0-0, 0, 0;
 0: 6-63, 0, 0;
 0: 1-5, 0, 0;
@@ -692,6 +692,50 @@ describe('jpeg progressive frames against libjpeg-turbo', () => {
     expect(stored).toHaveLength(37 * 21 * 4);
     expect(maximumDifference(actual, stored)).toBeLessThanOrEqual(2);
     expect(maximumDifference(djpegRgbFromStored(actual), (await djpegRaster(jpeg)).samples)).toBeLessThanOrEqual(3);
+  });
+});
+
+const eighthScaleSamples = async (args: ReadonlyArray<string>, channels: 1 | 3) => {
+  const width = 17;
+  const height = 33;
+  // Alternating adjacent grey levels make the mean of each complete 8 × 8 block a half-integer.
+  const grey = Uint8Array.from({ length: width * height }, (_, index) => {
+    const x = index % width;
+    const y = Math.floor(index / width);
+    return 30 + 18 * Math.floor(x / 8) + 12 * Math.floor(y / 8) + ((x + y) % 2);
+  });
+  const jpeg = await cjpeg(args, netpbm(width, height, channels === 1 ? grey : rgb(width, height)));
+  const { stdout, stderr } = await runChecked('djpeg', ['-scale', '1/8', '-nosmooth', '-pnm'], jpeg);
+  expect(stderr).toBe('');
+  const reference = pnm(stdout);
+  expect({ width: reference.width, height: reference.height, channels: reference.channels }).toStrictEqual({ width: 3, height: 5, channels });
+  const image = decodeJpeg(jpeg, { scale: 'eighth' });
+  const actual = Uint8Array.from([...image.rows()].flatMap(row => [...row]));
+  expect({ width: image.width, height: image.height, channels: image.components }).toStrictEqual({ width: 3, height: 5, channels });
+  return { actual, reference: reference.samples };
+};
+
+describe('jpeg eighth-scale decoding against libjpeg-turbo', () => {
+  it.each([
+    { name: 'baseline grey', args: [], channels: 1 },
+    { name: 'progressive grey with restarts', args: ['-progressive', '-restart', '1B'], channels: 1 },
+    { name: 'baseline 4:4:4', args: ['-sample', '1x1'], channels: 3 },
+    { name: 'progressive 4:4:4 with restarts', args: ['-sample', '1x1', '-progressive', '-restart', '1B'], channels: 3 },
+    { name: '2x1 sampling', args: ['-sample', '2x1'], channels: 3 },
+    { name: '1x2 sampling', args: ['-sample', '1x2'], channels: 3 },
+  ] as const)('compares the eighth-scale samples of $name', async ({ args, channels }) => {
+    const { actual, reference } = await eighthScaleSamples(args, channels);
+    expect(actual).toStrictEqual(reference);
+  });
+
+  // At 2x2 and 4x2 sampling the reference uses a 2 × 2 inverse transform for chroma that includes AC terms.
+  it.each([
+    { sampling: '2x2', tolerance: 23 },
+    { sampling: '4x2', tolerance: 24 },
+  ])('compares the eighth-scale samples of $sampling sampling', async ({ sampling, tolerance }) => {
+    const { actual, reference } = await eighthScaleSamples(['-sample', sampling], 3);
+    expect(actual).toHaveLength(reference.length);
+    expect(maximumDifference(actual, reference)).toBeLessThanOrEqual(tolerance);
   });
 });
 
