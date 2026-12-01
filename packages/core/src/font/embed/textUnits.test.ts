@@ -43,6 +43,18 @@ describe('textUnits', () => {
     expect(textUnits('\u{E0100}\u{845B}\u{E0100}\u{FE00}', FONT)).toStrictEqual([{ text: '\u{845B}\u{E0100}', codePoint: 0x84_5b, glyph: 2, index: 2 }]);
   });
 
+  it('gives a variation sequence of an unpaired surrogate glyph 0, whatever format 14 maps it to', () => {
+    const font = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'SurrogateVariant',
+        glyphs: [{ advance: 500 }, { advance: 600 }, { advance: 700 }],
+        characters: [[0x41, 1]],
+        variations: [{ selector: 0xfe_0f, defaults: [], glyphs: [[0xd8_00, 2]] }],
+      }),
+    );
+    expect(textUnits('\u{D800}\u{FE0F}', font)).toStrictEqual([{ text: '\u{D800}\u{FE0F}', codePoint: 0xd8_00, glyph: 0, index: 0 }]);
+  });
+
   it('gives glyph 0 to an unmapped code point and to an unpaired surrogate', () => {
     expect(textUnits('A\u{D800}', FONT)).toStrictEqual([
       { text: 'A', codePoint: 0x41, glyph: 0, index: 0 },
