@@ -44,13 +44,18 @@ export interface StoredObject {
 // Heap bytes per source byte of a parsed dictionary, rounded up from the 10-entry page dictionary measured at 5,619 bytes of heap for about 150 source bytes.
 const HEAP_PER_SOURCE_BYTE = 40;
 
+/** The heap bytes a parsed value is estimated to take, from the length of its syntax: the value's span, or a stream's dictionary alone. */
+export const heapEstimate = (syntaxLength: number): number => HEAP_PER_SOURCE_BYTE * syntaxLength + 128;
+
+/** The length of an object's syntax in its source, without a stream's data. */
+export const syntaxLength = (span: IndirectSource): number =>
+  (span.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : span.valueEnd) - span.valueStart;
+
 // Stream data is free while it is a view of the source; data copied because it spans segments counts in full.
 const objectCost = (object: StoredObject, source: ByteSource): number => {
-  const span = object.source;
-  const end = span.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : span.valueEnd;
   const { value } = object;
   const data = value.kind === 'stream' && !source.holds(value.data) ? value.data.byteLength : 0;
-  return HEAP_PER_SOURCE_BYTE * (end - span.valueStart) + 128 + data;
+  return heapEstimate(syntaxLength(object.source)) + data;
 };
 
 // Heap bytes per member of a decoded object stream, for its member table; 56 were measured.
