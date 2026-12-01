@@ -289,7 +289,7 @@ class LoadedPdf implements LoadedDocument {
     const fontBuilds = new Map(this.fontBuilds);
     const { transparency } = this.features;
     try {
-      undoUnitsOnFailure(this.handles.fontHost, () => this.handles.groups.length, run);
+      undoUnitsOnFailure(this.handles.fontHost, run);
     } catch (error: unknown) {
       this.objects.adopt(previous);
       for (const group of this.placed.groupNumbers.keys()) {

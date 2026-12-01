@@ -318,14 +318,11 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           const hooks = createContentHooks(record, records, { blendingSpace: normalized.group?.colorSpace ?? 'DeviceCMYK' });
           hooks.maxDepth = 27;
           const session = createContentBuilder(fractionDigits, hooks);
-          undoUnitsOnFailure(
-            handles.fontHost,
-            () => groups.length,
-            () => {
-              render(session.content);
-            },
-          );
-          record.contents.push(isolateContent(session.finish().data));
+          const data = undoUnitsOnFailure(handles.fontHost, () => {
+            render(session.content);
+            return session.finish().data;
+          });
+          record.contents.push(isolateContent(data));
         },
         pieceInfo: (input): void => {
           record.pieceInfo = pieceInfoRecord(input.lastModified, input.data);

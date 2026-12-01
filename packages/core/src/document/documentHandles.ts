@@ -65,14 +65,10 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       hooks.maxDepth = 25;
       hooks.inheritsState = true;
       const session = createContentBuilder(fractionDigits, hooks);
-      undoUnitsOnFailure(
-        fontHost,
-        () => groups.length,
-        () => {
-          render(session.content);
-        },
-      );
-      const { data, summary } = session.finish();
+      const { data, summary } = undoUnitsOnFailure(fontHost, () => {
+        render(session.content);
+        return session.finish();
+      });
       const record: GroupRecord = { attributes, content: data, summary, ...resources };
       records.groups.set(handle, record);
       groups.push(record);

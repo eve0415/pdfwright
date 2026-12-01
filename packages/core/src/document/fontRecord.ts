@@ -32,19 +32,23 @@ export interface FontHost {
   readonly fonts: Array<FontRecord>;
   readonly handles: WeakMap<TrueTypeFont, PdfFont>;
   readonly existingTags: Set<string>;
+  /** How many pieces of content that may show text have been committed: drawn, made into a group or appended. */
+  readonly commits: { count: number };
 }
 
 /**
- * Runs `run`, and when it throws, forgets the units every font recorded while it ran, so that content which failed leaves nothing on the fonts it showed.
- * Units stay when a group was made while it ran, since the group outlives the failure and may show them; `groupCount` counts the document's groups.
+ * Runs `run`, content that may show text with the document's fonts, and when it throws, forgets the units every font recorded while it ran, so that content which failed leaves nothing on the fonts it showed.
+ * When other content was committed while it ran, such as a group made or another page drawn inside it, the units stay, since that content outlives the failure and may show them; a run that returns commits its content.
  */
-export const undoUnitsOnFailure = <T>(host: FontHost, groupCount: () => number, run: () => T): T => {
+export const undoUnitsOnFailure = <T>(host: FontHost, run: () => T): T => {
   const units = host.fonts.map(font => font.unitCount());
-  const groups = groupCount();
+  const commits = host.commits.count;
   try {
-    return run();
+    const result = run();
+    host.commits.count++;
+    return result;
   } catch (error: unknown) {
-    if (groupCount() === groups) {
+    if (host.commits.count === commits) {
       for (const [index, font] of host.fonts.entries()) {
         font.restore(units[index] ?? 0);
       }
@@ -53,7 +57,7 @@ export const undoUnitsOnFailure = <T>(host: FontHost, groupCount: () => number, 
   }
 };
 
-export const createFontHost = (): FontHost => ({ records: new WeakMap(), fonts: [], handles: new WeakMap(), existingTags: new Set() });
+export const createFontHost = (): FontHost => ({ records: new WeakMap(), fonts: [], handles: new WeakMap(), existingTags: new Set(), commits: { count: 0 } });
 
 // Keyed by the document objects createDocument and loadDocument return, as registerInternals keys loaded documents.
 const hosts = new WeakMap<PdfDocument | LoadedDocument, FontHost>();
