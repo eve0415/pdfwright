@@ -859,6 +859,21 @@ describe('text matching', () => {
       );
     });
 
+    it('does not take a glyph optional content hides as evidence that a font is proportional', () => {
+      // Ｂ at 979 would make the font proportional and so a half-em Ａ no evidence; hidden, it is not drawn, and the half-em Ａ disagrees with its text.
+      const unlisted = syntheticTrueType({ name: 'Test', glyphs: [{ advance: 1000 }, box, box, box, box], characters: [[0x5c_71, 1]] });
+      const proof = {
+        texts: ['山', 'Ａ', 'A', 'Ｂ'],
+        program: unlisted,
+        content: `BT /T 10 Tf 100 700 Td ${show(1, 2)} /OC /Off BDC ${show(4)} EMC ET`,
+        widths: '/W[2[500]4[979]]',
+        catalog: '/OCProperties<</OCGs[130 0 R]/D<</OFF[130 0 R]>>>>',
+        objects: [{ number: 130, body: '<</Type/OCG/Name(Off)>>' }],
+        resources: '/Properties<</Off 130 0 R>>',
+      };
+      expect([statusOf(proof, '山Ａ'), matchText(page(proof, { optionalContent: 'ignore' }), '山ＡＢ').status]).toStrictEqual(['mismatch', 'match']);
+    });
+
     it('lists the glyphs of a program without a Unicode cmap as unchecked, apart from white space', () => {
       const result = match({ texts: ['山', ' ', '田'], program: withoutCmap(plain), content: line(3) }, '山 田');
       expect(summary(result)).toStrictEqual(['unverified', '山田', [{ kind: 'glyph-unchecked', font: '105.0', glyphs: [0, 2] }]]);

@@ -759,7 +759,8 @@ const settingsOf = (page: PageText, options: MatchTextOptions): Settings => ({
   simpleTrueType: new Set(page.fonts.filter(font => font.simpleTrueType).map(font => font.key)),
   uncheckable: new Set(page.fonts.filter(font => font.cmapMissing).map(font => font.key)),
   upright: new Set(),
-  proportional: proportionalFonts(page.glyphs),
+  // A glyph optional content hides is not drawn, so it says nothing about the widths the font draws at.
+  proportional: proportionalFonts(page.glyphs.filter(glyph => glyph.invisibleBecause !== 'optional-content')),
 });
 
 // A glyph read after another lies in the same column when its origin is between half an em and two ems further down the first glyph's vertical axis and less than half an em across it.
