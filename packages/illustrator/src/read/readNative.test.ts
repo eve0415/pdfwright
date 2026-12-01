@@ -1219,6 +1219,21 @@ describe('skipped content', () => {
     expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, start) }]);
   });
 
+  // Whatever the appearance line says, an opacity line that ends the layer may be the layer's, so neither the group nor the layer can be read.
+  it.each([
+    { name: 'a group with a named appearance', trailer: ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 0.3 0 2 0 Xy', '0 0 Xd', '7 (placeholder) XW'] },
+    {
+      name: 'a clipping group followed by an overprint line',
+      trailer: ['0 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q', '0 0.3 0 2 0 Xy', '0 0 Xd', '6 () XW', '1 O'],
+    },
+  ])('refuses the opacity line of $name before the layer ends', ({ trailer }) => {
+    const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), ...trailer]], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0 2 0 Xy'))));
+  });
+
   // Skipping the lines from 1 Xw to 0 Xw would leave the black fill in effect for the path after it.
   it('keeps the paint a hidden object sets in effect after it', () => {
     const { items, skipped } = readBody([...blackFill, '1 Xw', '0 1 0 0 k', ...savedPath(second, ['f']), '0 Xw', ...savedPath(first, ['f'])]);

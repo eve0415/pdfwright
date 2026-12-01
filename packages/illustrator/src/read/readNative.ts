@@ -848,11 +848,15 @@ interface Appearance {
   readonly isolated: boolean;
 }
 
-// Whether only art dictionary lines and visibility, lock and appearance flags stand between the cursor and the layer's LB. The lines looked at are read once more afterwards, so the look-ahead keeps the read linear.
+// Whether a line starts an object: a path, a group, clipping group, compound path or plugin art after its Ae flag, a raster, a text object, or a sublayer.
+const isObjectStart = (line: string): boolean =>
+  isPathStart(line) || /^\d+ Ae$/u.test(line) || line === '%AI5_File:' || line === '/AI11Text :' || line === '%AI5_BeginLayer';
+
+// Whether no object stands between the cursor and the layer's LB. Each look-ahead stops at the next object, and the lines it looks at are read once more afterwards, so the read stays linear.
 const endsLayer = (cursor: Cursor): boolean => {
   for (let ahead = 0; ; ahead++) {
     const record = cursor.peekOffset(ahead);
-    if (record?.kind !== 'line' || !(record.text.startsWith('%_') || /^[01] (?:Xw|A|Ap)$/u.test(record.text))) {
+    if (record?.kind !== 'line' || record.text === 'LB' || isObjectStart(record.text)) {
       return record?.kind === 'line' && record.text === 'LB';
     }
   }
@@ -907,22 +911,23 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   if (beforeAmbiguous) {
     state.ambiguous.add('transparency');
   }
+  const line = transparency === undefined || transparency.text === '0 1 0 0 0 Xy' ? undefined : transparency;
+  const group = line === undefined ? null : /^0 (\S+) ([01]) 0 0 Xy$/u.exec(line.text);
+  // When no object follows before the layer's LB, a line a group cannot hold may set the layer's opacity rather than the object's, which the files saved by Illustrator 28 to 31 leave unsettled, whatever the appearance line after it says.
+  if (line !== undefined && (kind === 'clip' || group === null) && scope === 'layer' && endsLayer(cursor)) {
+    throw unsupported(`unsupported native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}`, line.offset);
+  }
   if (named) {
     state.named = true;
     return { skip: 'appearance', description: `native ${kind === 'clip' ? 'clipping group' : 'group'} with a named appearance` };
   }
-  if (transparency === undefined || transparency.text === '0 1 0 0 0 Xy') {
+  if (line === undefined) {
     return neutral;
   }
-  const group = /^0 (\S+) ([01]) 0 0 Xy$/u.exec(transparency.text);
   if (kind === 'group' && group !== null) {
-    return { opacity: real(group[1], transparency.offset), isolated: group[2] === '1' };
+    return { opacity: real(group[1], line.offset), isolated: group[2] === '1' };
   }
-  // When no object follows before the layer's LB, the line may set the layer's opacity rather than the object's, which the files saved by Illustrator 28 to 31 leave unsettled.
-  if (scope === 'layer' && endsLayer(cursor)) {
-    throw unsupported(`unsupported native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${transparency.text}`, transparency.offset);
-  }
-  return { skip: 'object-transparency', description: `native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${transparency.text}` };
+  return { skip: 'object-transparency', description: `native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}` };
 };
 
 /** The clipping path that ends a clipping group's items, or the construct it is part of, which leaves the whole clipping group out. */
