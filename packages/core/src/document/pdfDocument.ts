@@ -27,7 +27,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeDocument } from '../write/writeDocument.ts';
 
-import { createContentBuilder } from './contentBuilder.ts';
+import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { groupObject } from './group.ts';
@@ -145,15 +145,6 @@ const validateBox = (box: PdfRect, mediaBox: PdfRect, fractionDigits: number): v
   if (left < mediaLeft || bottom < mediaBottom || right > mediaRight || top > mediaTop) {
     throw new ValidationError('page box extends beyond MediaBox; writer policy requires every effective box to fit inside it');
   }
-};
-
-export const isolateContent = (data: Uint8Array): Uint8Array => {
-  // ISO 32000-1:2008, 8.4.2 defines q and Q as saving and restoring the entire graphics state.
-  const isolated = new Uint8Array(data.length + 4);
-  isolated.set([0x71, 0x0a], 0);
-  isolated.set(data, 2);
-  isolated.set([0x51, 0x0a], data.length + 2);
-  return isolated;
 };
 
 const allocateImageNumbers = (images: ReadonlyArray<ImageRecord>, firstNumber: number) => {

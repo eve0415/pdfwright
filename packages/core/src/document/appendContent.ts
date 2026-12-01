@@ -19,11 +19,10 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { isRegular } from '../parse/characterClass.ts';
 
-import { createContentBuilder } from './contentBuilder.ts';
+import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
-import { isolateContent } from './pdfDocument.ts';
 import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
 import { separationObject } from './separation.ts';
 
