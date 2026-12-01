@@ -1,0 +1,64 @@
+import type { IllustratorDocument, Item, PathGeometry, Stroke } from './illustratorDocument.ts';
+
+import { UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
+import { describe, expect, it } from 'vitest';
+
+import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
+
+const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
+const outline = {
+  start: [10, 10],
+  segments: [
+    { kind: 'line', to: [20, 10] },
+    { kind: 'line', to: [20, 20] },
+    { kind: 'line', to: [10, 20] },
+  ],
+} as const;
+// The outline without a closed field, or with the one given.
+const square = (closed?: boolean): PathGeometry => ({ subpaths: [closed === undefined ? outline : { ...outline, closed }] });
+const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
+  artboard: { width: 100, height: 70 },
+  layers: [{ name: 'Art', items }],
+  lastModified: date,
+});
+const stroked = (style: Partial<Stroke>, closed?: boolean): Item => ({ kind: 'path', geometry: square(closed), stroke: { paint: black, width: 1, ...style } });
+
+describe('fields the writer reads but does not write', () => {
+  it('writes the same bytes for the closing and stroke style fields at their defaults as without them', () => {
+    const defaults = writeIllustratorPdf(board([stroked({ cap: 'butt', join: 'miter', miterLimit: 10, dash: { array: [], phase: 0 } }, true)]));
+    expect(defaults).toStrictEqual(writeIllustratorPdf(board([stroked({})])));
+  });
+
+  // Each value is one step from the default, and each place is reached through a group, a clipping group's clip or a compound path's second member.
+  it.each([
+    { case: 'an open subpath', item: stroked({}, false), reason: 'illustrator-open-path' },
+    { case: 'round caps', item: stroked({ cap: 'round' }), reason: 'illustrator-stroke-style' },
+    { case: 'bevel joins', item: stroked({ join: 'bevel' }), reason: 'illustrator-stroke-style' },
+    { case: 'a miter limit of 9.99', item: stroked({ miterLimit: 9.99 }), reason: 'illustrator-stroke-style' },
+    { case: 'a dash', item: stroked({ dash: { array: [1], phase: 0 } }), reason: 'illustrator-stroke-style' },
+    {
+      case: 'an open clip in a group',
+      item: { kind: 'group', items: [{ kind: 'clipGroup', clip: square(false), items: [stroked({})] }] },
+      reason: 'illustrator-open-path',
+    },
+    {
+      case: 'an open second member of a compound path',
+      item: { kind: 'path', geometry: { subpaths: [...square().subpaths, ...square(false).subpaths] }, fill: { paint: black } },
+      reason: 'illustrator-open-path',
+    },
+  ] as const satisfies Array<{ case: string; item: Item; reason: string }>)('refuses $case with $reason', ({ item, reason }) => {
+    const write = (): void => {
+      writeIllustratorPdf(board([item]));
+    };
+    expect(write).toThrow(UnsupportedFeatureError);
+    expect(write).toThrow(expect.objectContaining({ reason }));
+  });
+
+  // The writer draws a solid line with phase 0, so any other phase is a value it does not write, even on an empty array.
+  it('refuses an empty dash array with a phase other than 0', () => {
+    const document = board([stroked({ dash: { array: [], phase: 3 } })]);
+    expect(() => writeIllustratorPdf(document)).toThrow(UnsupportedFeatureError);
+    expect(() => writeIllustratorPdf(document)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-style' }));
+  });
+});

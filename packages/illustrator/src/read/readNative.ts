@@ -1,10 +1,13 @@
 import type {
   Artboard,
+  DashPattern,
   Fill,
   FillRule,
   IllustratorDocument,
   Item,
   Layer,
+  LineCap,
+  LineJoin,
   Paint,
   PathGeometry,
   PathItem,
@@ -212,10 +215,12 @@ const cmykOf = (match: RegExpExecArray, offset: number): readonly [number, numbe
 /** The paint operators that set the fill; their capitalised forms set the stroke. */
 const FILL_PAINTS: ReadonlySet<string> = new Set(['k', 'x', 'g', 'Xk', 'Xx']);
 
-/** A native number as the exact decimal its token writes, `digits` / 10^`scale`, so that a comparison or rounding never passes through binary floating point. */
+/** A native number as the exact decimal its token writes, 0.`digits` × 10^`point`, so that comparing or rounding it never passes through binary floating point and costs one pass over the token. */
 interface Decimal {
-  readonly digits: bigint;
-  readonly scale: number;
+  readonly negative: boolean;
+  /** Empty for zero; otherwise without leading or trailing zeros. */
+  readonly digits: string;
+  readonly point: number;
 }
 
 const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/u;
@@ -227,27 +232,53 @@ const decimalOf = (token: string | undefined, offset: number): Decimal => {
   if (match === null || whole.length + fraction.length === 0) {
     throw new ParseError(`expected a native decimal number, got ${token ?? 'nothing'}`, offset);
   }
-  const magnitude = BigInt(`${whole}${fraction}`);
-  return { digits: sign === '-' ? -magnitude : magnitude, scale: fraction.length - Number(exponent) };
+  const all = `${whole}${fraction}`;
+  let first = 0;
+  while (first < all.length && all.charAt(first) === '0') {
+    first++;
+  }
+  let last = all.length;
+  while (last > first && all.charAt(last - 1) === '0') {
+    last--;
+  }
+  const digits = all.slice(first, last);
+  return { negative: sign === '-' && digits !== '', digits, point: whole.length - first + Number(exponent) };
 };
 
-// Whether a decimal of `digits` with this scale is below 10^-places: its magnitude has fewer whole digits than its scale leaves room for.
-const below = ({ digits, scale }: Decimal, places: number): boolean => scale - String(digits < 0n ? -digits : digits).length >= places;
+// Whether the decimal is exactly the small whole number n.
+const equalsInteger = ({ negative, digits, point }: Decimal, n: number): boolean => {
+  if (n === 0) {
+    return digits === '';
+  }
+  const text = String(n);
+  return !negative && point === text.length && digits === text.replace(/0+$/u, '');
+};
 
-const isOne = (value: Decimal): boolean => value.scale >= 0 && !below(value, 1) && value.digits === 10n ** BigInt(value.scale);
-
-// The black of a gray level, 1 − level, rounded to native precision as formatNativeNumber writes it.
+// The black of a gray level, 1 − level, rounded to ten fractional digits half to even, as formatNativeNumber writes a native number.
 const blackOf = (level: Decimal, offset: number): number => {
-  const { digits, scale } = level;
-  // A level of 0, or one below 1e-11, rounds to black 1; any other scale is bounded by the token's length.
-  if (digits === 0n || (digits > 0n && below(level, 11))) {
+  const { negative, digits, point } = level;
+  if (digits === '') {
     return 1;
   }
-  if (digits < 0n || scale < 0 || digits > 10n ** BigInt(scale)) {
+  if (negative || (point > 0 && !equalsInteger(level, 1))) {
     throw new ParseError('native gray level is outside 0 to 1', offset);
   }
-  const denominator = 10n ** BigInt(scale);
-  return Number(formatNativeNumber({ numerator: denominator - digits, denominator }));
+  if (point > 0) {
+    return 0;
+  }
+  // A level below 1e-11 leaves a black that rounds to 1.
+  if (point <= -11) {
+    return 1;
+  }
+  const fraction = `${'0'.repeat(-point)}${digits}`;
+  const kept = 10_000_000_000 - Number(fraction.slice(0, 10).padEnd(10, '0'));
+  const rest = fraction.slice(10);
+  // 1 − level is kept − 0.rest in units of 1e-10: it rounds to kept below a half, to kept − 1 above one, and to the even of the two at a half.
+  let units = kept;
+  if (rest !== '' && (rest.charAt(0) > '5' || (rest.charAt(0) === '5' && (rest.length > 1 || kept % 2 === 1)))) {
+    units = kept - 1;
+  }
+  return Number(formatNativeNumber({ numerator: BigInt(units), denominator: 10_000_000_000n }));
 };
 
 // A PostScript literal string, whose unescaped parentheses balance (PostScript Language Reference, 3.2.2), to one level of nesting, so that a name never runs into a second command on its line.
@@ -276,7 +307,7 @@ const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
   if (named !== null) {
     const cmyk = cmykOf(named, offset);
     parseNativeLiteral(named[5] ?? '', offset);
-    if (decimalOf(named[6], offset).digits !== 0n || decimalOf(named[7], offset).digits !== 0n) {
+    if (!equalsInteger(decimalOf(named[6], offset), 0) || !equalsInteger(decimalOf(named[7], offset), 0)) {
       throw unsupported(`unsupported native named process colour ${text}`, offset);
     }
     return { kind: 'process', cmyk };
@@ -287,7 +318,7 @@ const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
     const components = numbers(custom.slice(1, 8), offset);
     const name = parseNativeLiteral(custom[8] ?? '', offset);
     const tint = real(custom[9], offset);
-    if (!isOne(decimalOf(custom[10], offset))) {
+    if (!equalsInteger(decimalOf(custom[10], offset), 1)) {
       throw unsupported(`unsupported native spot colour ${text}`, offset);
     }
     return { skip: 'paint', description: 'native spot colour with an RGB alternate', value: JSON.stringify([components, name, tint]) };
@@ -311,10 +342,10 @@ interface GraphicState {
   overprintFill: boolean | undefined;
   overprintStroke: boolean | undefined;
   strokeWidth: number | undefined;
-  cap: number | undefined;
-  join: number | undefined;
+  cap: LineCap | undefined;
+  join: LineJoin | undefined;
   miterLimit: number | undefined;
-  dashed: boolean | undefined;
+  dash: Tagged<DashPattern> | undefined;
   transparency: Tagged<Transparency> | undefined;
 }
 
@@ -329,7 +360,7 @@ const GRAPHIC_KEYS = [
   'cap',
   'join',
   'miterLimit',
-  'dashed',
+  'dash',
   'transparency',
 ] as const satisfies Array<GraphicKey>;
 
@@ -363,7 +394,7 @@ const initialLayerState = (lock: boolean): LayerState => ({
     cap: undefined,
     join: undefined,
     miterLimit: undefined,
-    dashed: undefined,
+    dash: undefined,
     transparency: undefined,
   },
   lock,
@@ -390,8 +421,8 @@ const setGraphic = <K extends GraphicKey>(state: LayerState, key: K, value: Grap
   state.ambiguous.delete(key);
 };
 
-// A value that compares in constant time: the identity of a paint or transparency line, or the value itself.
-const identityOf = (graphic: GraphicState, key: GraphicKey): number | boolean | undefined => {
+// A value that compares in constant time: the identity of a paint, dash or transparency line, or the value itself.
+const identityOf = (graphic: GraphicState, key: GraphicKey): number | string | boolean | undefined => {
   const value = graphic[key];
   return typeof value === 'object' ? value.id : value;
 };
@@ -438,17 +469,34 @@ const fillRuleOf = (line: string): FillRule | undefined => {
   return undefined;
 };
 
-// A stroke style line sets any of the line cap (J), line join (j), line width (w), miter limit (M) and dash pattern (d), in that order, as observed in files saved by Illustrator 28 to 31; the PostScript operators of the same names.
-const STYLE_ENTRY = /(\S+) ([JjwM])(?: |$)|\[([^\]]*)\](\S+) d(?: |$)/uy;
+// A stroke style line sets any of the line cap (J), line join (j), line width (w), miter limit (M) and dash pattern (d), in that order, as observed in files saved by Illustrator 28 to 31; the PostScript operators of the same names, whose operands any white space separates.
+const STYLE_ENTRY = /(\S+)\s+([JjwM])(?:\s+|$)|\[([^\]]*)\]\s*(\S+)\s+d(?:\s+|$)/uy;
 
-const styleKey = (operator: string): 'cap' | 'join' | 'strokeWidth' | 'miterLimit' => {
-  if (operator === 'J') {
-    return 'cap';
+// ISO 32000-1:2008, 8.4.3.3 and 8.4.3.4: line cap and line join styles 0, 1 and 2.
+const LINE_CAPS = ['butt', 'round', 'projecting'] as const satisfies Array<LineCap>;
+const LINE_JOINS = ['miter', 'round', 'bevel'] as const satisfies Array<LineJoin>;
+
+const styleIndex = (value: Decimal, name: string, offset: number): 0 | 1 | 2 => {
+  for (const index of [0, 1, 2] as const) {
+    if (equalsInteger(value, index)) {
+      return index;
+    }
   }
-  if (operator === 'j') {
-    return 'join';
+  throw new ParseError(`native line ${name} style is not 0, 1 or 2`, offset);
+};
+
+// ISO 32000-1:2008, 8.4.3.6: the dash lengths are not negative and not all 0, and an empty array paints a solid line, whatever the phase, so it is read with phase 0.
+const dashOf = (lengths: string, phaseToken: string | undefined, offset: number): DashPattern => {
+  decimalOf(phaseToken, offset);
+  const phase = real(phaseToken, offset);
+  const trimmed = lengths.trim();
+  const tokens = trimmed === '' ? [] : trimmed.split(/\s+/u);
+  const decimals = tokens.map(token => decimalOf(token, offset));
+  if (decimals.some(length => length.negative) || (decimals.length > 0 && decimals.every(length => length.digits === ''))) {
+    throw new ParseError('native dash lengths are negative or all 0', offset);
   }
-  return operator === 'w' ? 'strokeWidth' : 'miterLimit';
+  const array = tokens.map(token => real(token, offset));
+  return array.length === 0 ? { array, phase: 0 } : { array, phase };
 };
 
 const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolean => {
@@ -459,19 +507,38 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
     if (match === null) {
       return false;
     }
-    const [, value, operator, dash, phase] = match;
+    const [, value, operator, lengths, phase] = match;
     if (operator === undefined) {
-      real(phase, offset);
-      // ISO 32000-1:2008, 8.4.3.6: an empty dash array paints a solid line, whatever the phase.
-      const dashed = (dash ?? '').trim() !== '';
+      const dash = dashOf(lengths ?? '', phase, offset);
       entries.push(() => {
-        setGraphic(state, 'dashed', dashed);
+        setGraphic(state, 'dash', tagged(state, `dash ${JSON.stringify(dash)}`, dash));
+      });
+      continue;
+    }
+    const decimal = decimalOf(value, offset);
+    if (operator === 'J') {
+      const cap = LINE_CAPS[styleIndex(decimal, 'cap', offset)];
+      entries.push(() => {
+        setGraphic(state, 'cap', cap);
+      });
+    } else if (operator === 'j') {
+      const join = LINE_JOINS[styleIndex(decimal, 'join', offset)];
+      entries.push(() => {
+        setGraphic(state, 'join', join);
+      });
+    } else if (operator === 'M') {
+      // ISO 32000-1:2008, 8.4.3.5: a miter limit is at least 1.
+      if (decimal.negative || decimal.digits === '' || decimal.point < 1) {
+        throw new ParseError('native miter limit is below 1', offset);
+      }
+      const limit = real(value, offset);
+      entries.push(() => {
+        setGraphic(state, 'miterLimit', limit);
       });
     } else {
-      const number = real(value, offset);
-      const key = styleKey(operator);
+      const width = real(value, offset);
       entries.push(() => {
-        setGraphic(state, key, number);
+        setGraphic(state, 'strokeWidth', width);
       });
     }
   }
@@ -565,7 +632,7 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   return false;
 };
 
-/** How a path object ends: painted, as a clipping path (`h W n`, or `H W N` for one left open, which clips the same area), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
+/** How a path object ends: painted, as a clipping path (`h W n`, or `H W N` for one left open), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
 type PathEnding = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'unpainted' | 'guide';
 
 interface PathObject {
@@ -574,39 +641,39 @@ interface PathObject {
   readonly operator: LineRecord;
 }
 
-const PAINT_ENDINGS = new Map<string, PathEnding>([
-  ['f', 'fill'],
-  ['F', 'fill'],
-  ['s', 'stroke'],
-  ['b', 'fill-stroke'],
+// The lower-case operators close the subpath before painting it and the upper-case ones leave it open, as the PostScript-derived operators of Illustrator's native format do: f and F fill, s and S stroke, b and B fill and stroke. Filling or clipping encloses the same area either way (ISO 32000-1:2008, 8.5.3.1), so only a stroke draws the difference.
+const PAINT_ENDINGS = new Map<string, { readonly ending: PathEnding; readonly closed: boolean }>([
+  ['f', { ending: 'fill', closed: true }],
+  ['F', { ending: 'fill', closed: false }],
+  ['s', { ending: 'stroke', closed: true }],
+  ['S', { ending: 'stroke', closed: false }],
+  ['b', { ending: 'fill-stroke', closed: true }],
+  ['B', { ending: 'fill-stroke', closed: false }],
 ]);
 
 interface PathEndingRead {
   readonly ending: PathEnding;
+  readonly closed: boolean;
   readonly operator: LineRecord;
 }
 
-// F fills without closing the subpath, which encloses the same area as f, since filling closes every subpath; ISO 32000-1:2008, 8.5.3.1.
 const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   const operator = cursor.takeRecord();
   const { text, offset } = operator;
   const painted = PAINT_ENDINGS.get(text);
   if (painted !== undefined) {
-    return { ending: painted, operator };
+    return { ...painted, operator };
   }
   if ((text === 'h' || text === 'H') && peekLine(cursor) === 'W') {
     cursor.takeLine();
     expectLine(cursor, text === 'h' ? 'n' : 'N');
-    return { ending: 'clip', operator };
-  }
-  if (text === 'S' || text === 'B') {
-    throw unsupported(`open stroked native path ${text} is unsupported`, offset);
+    return { ending: 'clip', closed: text === 'h', operator };
   }
   if (text === 'n' || text === 'N' || text === 'H') {
-    return { ending: 'unpainted', operator };
+    return { ending: 'unpainted', closed: text === 'n', operator };
   }
   if (/^\(.*\) \*$/u.test(text)) {
-    return { ending: 'guide', operator };
+    return { ending: 'guide', closed: true, operator };
   }
   throw unsupported(`unsupported native path operator ${text}`, offset);
 };
@@ -622,7 +689,8 @@ const parsePathObject = (cursor: Cursor, state: LayerState): PathObject => {
     // State lines between the anchor count and the first point set state like any other.
   }
   const subpath = parseSubpath(cursor);
-  return { subpath, ...parsePathEnding(cursor) };
+  const { ending, closed, operator } = parsePathEnding(cursor);
+  return { subpath: { ...subpath, closed }, ending, operator };
 };
 
 interface Painting {
@@ -637,16 +705,16 @@ const fillOf = (state: LayerState, offset: number): Fill | Unholdable => {
   return 'skip' in paint ? paint : { paint, overprint };
 };
 
-// A stroke, or the paint the model cannot hold that it would stroke with; its style, width and overprint are checked first.
+// A stroke, or the paint the model cannot hold that it would stroke with; its width, overprint and style are checked first.
 const strokeOf = (state: LayerState, offset: number): Stroke | Unholdable => {
   const paint = used(state, 'stroke', offset).value;
-  // The model strokes with butt caps, miter joins, a miter limit of 10 and a solid line.
-  if (used(state, 'cap', offset) !== 0 || used(state, 'join', offset) !== 0 || used(state, 'miterLimit', offset) !== 10 || used(state, 'dashed', offset)) {
-    throw new UnsupportedFeatureError(`unsupported native stroke style at native byte ${String(offset)}`, 'native-stroke-style');
-  }
   const width = used(state, 'strokeWidth', offset);
   const overprint = used(state, 'overprintStroke', offset);
-  return 'skip' in paint ? paint : { paint, width, overprint };
+  const cap = used(state, 'cap', offset);
+  const join = used(state, 'join', offset);
+  const miterLimit = used(state, 'miterLimit', offset);
+  const dash = used(state, 'dash', offset).value;
+  return 'skip' in paint ? paint : { paint, width, overprint, cap, join, miterLimit, dash };
 };
 
 /** What a path object's operator draws with: its painting, or none for a clipping path, its fill rule and its lock. */
@@ -658,7 +726,10 @@ interface Drawing {
   readonly signature: string;
 }
 
-const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerState): Drawing | Unholdable => {
+// ISO 32000-1:2008, 8.5.3.2: a subpath of one point paints nothing when open, and a dot only under round caps when closed, which Ghostscript draws and MuPDF and poppler do not; the model has no subpath without a segment.
+const POINT_PATH: Unholdable = { skip: 'point-path', description: 'native path with a subpath of a single point' };
+
+const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state: LayerState): Drawing | Unholdable => {
   const { lock } = state;
   if (ending === 'guide') {
     return { skip: 'guide', description: 'native guide' };
@@ -668,25 +739,36 @@ const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerSta
   }
   if (ending === 'clip') {
     const fillRule = usedFillRule(state, offset);
-    return { painting: undefined, fillRule, locked: lock, signature: `clip ${fillRule} ${String(lock)}` };
+    const signature = `clip ${fillRule} ${String(lock)}`;
+    return subpath.segments.length === 0 ? { ...POINT_PATH, signature } : { painting: undefined, fillRule, locked: lock, signature };
   }
-  // An unset or ambiguous transparency is refused before its value decides anything.
+  // Every value the operator uses is refused when it is unset or ambiguous, before any of them decides that the path is left out.
   const transparency = used(state, 'transparency', offset).value;
-  if (transparency.kind !== 'neutral') {
-    // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
-    return { skip: 'object-transparency', description: `native path under transparency ${transparency.line}` };
-  }
   const fill = ending === 'stroke' ? undefined : fillOf(state, offset);
   const stroke = ending === 'fill' ? undefined : strokeOf(state, offset);
   // The stroke is the same under either fill rule, so a stroked path that fills nothing needs none set.
   const fillRule = fill === undefined ? (state.fillRule ?? 'nonzero') : usedFillRule(state, offset);
+  if (transparency.kind !== 'neutral') {
+    // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
+    return { skip: 'object-transparency', description: `native path under transparency ${transparency.line}` };
+  }
   const { graphic } = state;
   const signature = JSON.stringify([
     ending,
     fillRule,
     lock,
     fill === undefined ? null : [identityOf(graphic, 'fill'), graphic.overprintFill],
-    stroke === undefined ? null : [identityOf(graphic, 'stroke'), graphic.strokeWidth, graphic.overprintStroke],
+    stroke === undefined
+      ? null
+      : [
+          identityOf(graphic, 'stroke'),
+          graphic.strokeWidth,
+          graphic.overprintStroke,
+          graphic.cap,
+          graphic.join,
+          graphic.miterLimit,
+          identityOf(graphic, 'dash'),
+        ],
   ]);
   // A path painted with a paint the model cannot hold is left out, after every value it uses has been checked.
   if (fill !== undefined && 'skip' in fill) {
@@ -694,6 +776,9 @@ const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerSta
   }
   if (stroke !== undefined && 'skip' in stroke) {
     return { ...stroke, signature };
+  }
+  if (subpath.segments.length === 0) {
+    return { ...POINT_PATH, signature };
   }
   let painting: Painting;
   if (stroke === undefined) {
@@ -1124,7 +1209,8 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       return object.ending === 'clip' ? { clip: HIDDEN, at: object.operator.offset } : HIDDEN;
     }
     if ('skip' in drawing) {
-      return drawing;
+      // A clipping path left out takes its clipping group with it.
+      return object.ending === 'clip' ? { clip: drawing, at: object.operator.offset } : drawing;
     }
     const geometry: PathGeometry = { subpaths: [object.subpath], fillRule: drawing.fillRule };
     return drawing.painting === undefined ? { clip: { geometry }, at: object.operator.offset } : { item: pathItem(geometry, drawing.painting, drawing.locked) };
@@ -1451,7 +1537,12 @@ const isLine = (record: NativeRecord | undefined, text: string): boolean => reco
 // The page's artwork lies between %%EndSetup and %%PageTrailer, all of it in top-level layers, as in this package's output and as observed in files saved by Illustrator 28 to 31; a record there other than a comment would be artwork no layer holds, so it is refused rather than left out unreported.
 const refuseOutsideLayers = (records: ReadonlyArray<NativeRecord>, spans: ReadonlyArray<LayerSpan>): void => {
   const setupEnd = records.findIndex(record => isLine(record, '%%EndSetup'));
-  let index = setupEnd === -1 ? (spans[0]?.start ?? records.length) : setupEnd + 1;
+  const [first] = spans;
+  // Without %%EndSetup before the first layer nothing tells setup from artwork, so the data is refused rather than read with what lies before the layer unchecked.
+  if (setupEnd === -1 || (first !== undefined && setupEnd > first.start)) {
+    throw unsupported('native data has no %%EndSetup before its layers', records[first?.start ?? 0]?.offset ?? 0);
+  }
+  let index = setupEnd + 1;
   for (const span of [...spans, { start: records.length, end: records.length }]) {
     for (; index < span.start; index++) {
       const record = records[index];

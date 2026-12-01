@@ -38,21 +38,23 @@ export interface Layer {
 export type Item = PathItem | RasterItem | ClipGroup | Group;
 
 /**
- * One or more closed subpaths filled, stroked or clipped as a single path.
+ * One or more subpaths filled, stroked or clipped as a single path.
  *
  * One subpath is written to the native copy as an ordinary path; two or more are written as a compound path.
  */
 export interface PathGeometry {
-  /** At least one subpath, each closed. */
+  /** At least one subpath. */
   readonly subpaths: ReadonlyArray<Subpath>;
   /** How overlapping subpaths and self-intersections enclose area for the fill and the clip; `'nonzero'` by default. The stroke is the same under both rules. */
   readonly fillRule?: FillRule;
 }
 
-/** A closed subpath. The writer adds a final line to the start when needed. */
+/** A subpath, closed by default. The writer adds a final line to the start of a closed subpath when needed. */
 export interface Subpath {
   readonly start: Point;
   readonly segments: ReadonlyArray<Segment>;
+  /** Whether a straight line joins the end back to the start, as `h` does (ISO 32000-1:2008, 8.5.2.1); a fill and a clip enclose the same area either way, and only a stroke differs. `true` by default; the writer refuses `false`. */
+  readonly closed?: boolean;
 }
 
 /** The nonzero winding number rule or the even-odd rule of ISO 32000-1:2008, 8.5.3.3. */
@@ -87,12 +89,36 @@ export interface Fill {
   readonly overprint?: boolean;
 }
 
-/** A path's stroke paint and width, knocking out by default. */
+/** The shape at the ends of open subpaths and dashes: ISO 32000-1:2008, 8.4.3.3, line cap styles 0, 1 and 2. */
+export type LineCap = 'butt' | 'round' | 'projecting';
+
+/** The shape at corners: ISO 32000-1:2008, 8.4.3.4, line join styles 0, 1 and 2. */
+export type LineJoin = 'miter' | 'round' | 'bevel';
+
+/** A dash pattern of ISO 32000-1:2008, 8.4.3.6: alternating dash and gap lengths, and the distance into the pattern at which the stroke starts. An empty array is a solid line, written with phase 0. */
+export interface DashPattern {
+  readonly array: ReadonlyArray<Coordinate>;
+  readonly phase: Coordinate;
+}
+
+/**
+ * A path's stroke paint, width and style, knocking out by default.
+ *
+ * The style defaults are the ones the writer draws: butt caps, miter joins, a miter limit of 10 and a solid line, which are also the defaults of ISO 32000-1:2008, 8.4.1, Table 52. The writer refuses any other value.
+ */
 export interface Stroke {
   readonly paint: Paint;
   /** Width zero draws a device hairline; ISO 32000-1:2008, 8.4.3.2. */
   readonly width: Coordinate;
   readonly overprint?: boolean;
+  /** `'butt'` by default. */
+  readonly cap?: LineCap;
+  /** `'miter'` by default. */
+  readonly join?: LineJoin;
+  /** The ratio of miter length to line width beyond which a miter join is drawn beveled, at least 1; ISO 32000-1:2008, 8.4.3.5. 10 by default. */
+  readonly miterLimit?: number;
+  /** A solid line, `{ array: [], phase: 0 }`, by default. */
+  readonly dash?: DashPattern;
 }
 
 /** A path with a fill, a stroke or both. */

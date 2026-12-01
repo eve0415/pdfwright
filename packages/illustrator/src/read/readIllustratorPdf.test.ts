@@ -195,9 +195,9 @@ describe('reading package output', () => {
   });
 });
 
-const subpath = (points: ReadonlyArray<readonly [number, number]>): Subpath => {
+const subpath = (points: ReadonlyArray<readonly [number, number]>, closed: boolean): Subpath => {
   const [start = [0, 0], ...rest] = points;
-  return { start, segments: rest.map(to => ({ kind: 'line', to, anchor: 'corner' })) };
+  return { start, segments: rest.map(to => ({ kind: 'line', to, anchor: 'corner' })), closed };
 };
 
 describe('layer grammar of files saved by Illustrator', () => {
@@ -246,11 +246,14 @@ describe('layer grammar of files saved by Illustrator', () => {
           locked: false,
           geometry: {
             subpaths: [
-              subpath([
-                [1, 1],
-                [9, 1],
-                [9, 9],
-              ]),
+              subpath(
+                [
+                  [1, 1],
+                  [9, 1],
+                  [9, 9],
+                ],
+                true,
+              ),
             ],
             fillRule: 'nonzero',
           },
@@ -263,11 +266,15 @@ describe('layer grammar of files saved by Illustrator', () => {
       locked: false,
       geometry: {
         subpaths: [
-          subpath([
-            [2, 2],
-            [8, 2],
-            [8, 8],
-          ]),
+          // F fills the subpath without closing it.
+          subpath(
+            [
+              [2, 2],
+              [8, 2],
+              [8, 8],
+            ],
+            false,
+          ),
         ],
         fillRule: 'nonzero',
       },

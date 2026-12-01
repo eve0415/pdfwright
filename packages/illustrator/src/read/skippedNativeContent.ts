@@ -12,6 +12,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `'object-transparency'`: a painted path or a raster under an `Xy` transparency line other than the neutral one, a group whose transparency has a blending mode or knockout, or a clipping group with any transparency.
  * - `'paint'`: a path that fills or strokes with a spot colour whose alternate is RGB, `c m y k r g b (name) t 1 Xx` or `XX`.
  * - `'plugin-art'`: plugin art, `(name) a b c XP` after `0 Ae`.
+ * - `'point-path'`: a path, or a compound path with a member, whose subpath is a single point, a move with no segment.
  * - `'raster-colour'`: a raster in a named process colour, `1 [c m y k /DeviceCMYK (name) /Process] XC`.
  * - `'raster-overprint'`: a spot raster drawn with overprint, after `1 O`.
  * - `'raster-transform'`: a raster that is mirrored, rotated or skewed.
@@ -26,6 +27,7 @@ export type SkippedNativeKind =
   | 'object-transparency'
   | 'paint'
   | 'plugin-art'
+  | 'point-path'
   | 'raster-colour'
   | 'raster-overprint'
   | 'raster-transform'
@@ -54,6 +56,7 @@ const REFUSAL_REASONS = {
   'object-transparency': 'native-object-transparency',
   paint: 'native-paint',
   'plugin-art': 'native-plugin-art',
+  'point-path': 'native-point-path',
   'raster-colour': 'native-raster-colour',
   'raster-overprint': 'native-raster-overprint',
   'raster-transform': 'native-raster-transform',
