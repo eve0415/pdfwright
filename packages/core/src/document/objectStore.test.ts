@@ -867,6 +867,20 @@ describe('nested resolution', () => {
     expect(data(store.resolve(2, 0))).toBe('q 1');
     expect(data(store.resolve(1, 0))).toBe('q 0');
   });
+
+  // Each decode ends before the next begins, so none of them is nested in another, however many there are.
+  it('reads members of 40 object streams one after another', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [],
+        objectStreams: Array.from({ length: 40 }, (_, k) => ({ number: 1 + 2 * k, members: [{ number: 2 + 2 * k, body: `(member ${String(k)})` }] })),
+      },
+    ]);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections));
+    const numbers = Array.from({ length: 40 }, (_, k) => 2 + 2 * k);
+    expect(numbers.map(number => store.resolve(number, 0))).toStrictEqual(numbers.map((_, k) => literal(`member ${String(k)}`)));
+  });
 });
 
 describe('properties', () => {
