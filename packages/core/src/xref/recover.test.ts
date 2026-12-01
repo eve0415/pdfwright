@@ -285,6 +285,18 @@ describe('cross-reference reconstruction', () => {
     }
   });
 
+  it('compares each copy with the latest copy of its own object, even when the copy shares its span with another object', () => {
+    // Objects 11 and 12 share `(a)` in stream 3; in the later stream 4, 11 is `(a)` again and 12 is `(b)`.
+    const text = `%PDF-1.5\n${paddedStreamObject(3, 2, '11 0 12 0 ', '(a)')}${paddedStreamObject(4, 2, '11 0 12 4 ', '(a) (b)')}`;
+    expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([12]);
+  });
+
+  it('charges the bytes it compares between two copies up to the first byte that differs', () => {
+    const copies = (later: string): string => `%PDF-1.4\n1 0 obj (${'a'.repeat(1000)}) endobj\n1 0 obj (${later}) endobj\n`;
+    // Copies differing in their last string byte compare 1001 bytes; copies differing in the first compare 2. Everything else they cost is the same.
+    expect(chargedBy(copies(`${'a'.repeat(999)}b`)) - chargedBy(copies(`b${'a'.repeat(999)}`))).toBe(999);
+  });
+
   it('charges the values it visits when it compares copies by value', () => {
     const equal = twoObjectStreams(1, '11 0', `[ ${HUNDRED_ONES}]`);
     const different = twoObjectStreams(1, '11 0', `[ 2${HUNDRED_ONES.slice(1)}]`);
