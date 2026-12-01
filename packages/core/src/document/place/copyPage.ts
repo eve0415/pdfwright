@@ -69,6 +69,9 @@ const P = pdfName('P').bytes;
 const TITLE = pdfName('Title').bytes;
 const PARENT = pdfName('Parent').bytes;
 const RECT = pdfName('Rect').bytes;
+const FT = pdfName('FT').bytes;
+const T = pdfName('T').bytes;
+const KIDS = pdfName('Kids').bytes;
 // ISO 32000-1:2008, Table 153: the entries that link an outline item to its parent and siblings and to its children.
 const OUTLINE_LINKS = [pdfName('Parent').bytes, pdfName('Prev').bytes, pdfName('Next').bytes, pdfName('First').bytes, pdfName('Last').bytes];
 const BASE_FONT = pdfName('BaseFont').bytes;
@@ -83,8 +86,32 @@ const LENGTH = 'Length';
 // Entries of form XObjects (ISO 32000-1:2008, Table 95) and image XObjects (Table 89) that tie the XObject to its source document: its metadata, page-piece data, structure, OPI proxy, reference XObject target and associated files (ISO 32000-2:2020, Table 95, AF).
 const DROPPED = new Set(['Metadata', 'PieceInfo', 'LastModified', 'StructParent', 'StructParents', 'OPI', 'Ref', 'AF']);
 
-// Dictionaries that are document structure by their Type: the catalog (Table 28), page tree nodes and pages (Tables 29 and 30), the structure tree root and its elements (Tables 322 and 323), annotations (Table 164) and the outline dictionary (Table 152).
-const STRUCTURE_TYPES = new Set(['Catalog', 'Pages', 'Page', 'StructTreeRoot', 'StructElem', 'Annot', 'Outlines']);
+// Dictionaries that are document structure by their Type: the catalog (Table 28), page tree nodes and pages (Tables 29 and 30), the structure tree root and its elements (Tables 322 and 323), annotations (Table 164), the outline dictionary (Table 152) and actions (Table 193).
+const STRUCTURE_TYPES = new Set(['Catalog', 'Pages', 'Page', 'StructTreeRoot', 'StructElem', 'Annot', 'Outlines', 'Action']);
+
+// ISO 32000-1:2008, Table 194, action types, with RichMediaExecute and GoToDp that ISO 32000-2:2020, Table 201 adds.
+const ACTION_TYPES = new Set([
+  'GoTo',
+  'GoToR',
+  'GoToE',
+  'Launch',
+  'Thread',
+  'URI',
+  'Sound',
+  'Movie',
+  'Hide',
+  'Named',
+  'SubmitForm',
+  'ResetForm',
+  'ImportData',
+  'JavaScript',
+  'SetOCGState',
+  'Rendition',
+  'Trans',
+  'GoTo3DView',
+  'RichMediaExecute',
+  'GoToDp',
+]);
 
 // The target of a reference copied as null.
 const NO_COPY = -1;
@@ -123,7 +150,9 @@ const nameThrough = (edited: EditedObjects, value: PdfDirectObject | undefined):
  * - its Parent or P names document structure, as for a page outside the page tree, whose Parent is a page tree node (ISO 32000-1:2008, Table 30), an annotation, whose P is its page (Table 164), or a structure element, whose P is its parent (Table 323);
  * - it has S and P, as every structure element must (Table 323);
  * - it has Title and one of Parent, Prev, Next, First and Last, as an outline item has (Table 153);
- * - it has Rect and a Subtype, as every annotation has (Table 164), whatever its type, those of Table 169 or another.
+ * - it has Rect and a Subtype, as every annotation has (Table 164), whatever its type, those of Table 169 or another;
+ * - it has an S naming an action type of Table 194 and no P, as an action has (12.6.2, Table 193), with or without Type;
+ * - it has FT, or T with Kids or Parent, as an interactive form field has (12.7.3.1, Table 220).
  */
 const isStructure = (edited: EditedObjects, entries: PdfDictionaryEntries, structure: ReadonlySet<number>): boolean => {
   const type = nameThrough(edited, entries.get(TYPE));
@@ -142,7 +171,13 @@ const isStructure = (edited: EditedObjects, entries: PdfDictionaryEntries, struc
   if (entries.has(TITLE) && OUTLINE_LINKS.some(key => entries.has(key))) {
     return true;
   }
-  return entries.has(RECT) && nameThrough(edited, entries.get(SUBTYPE)) !== undefined;
+  if (entries.has(RECT) && nameThrough(edited, entries.get(SUBTYPE)) !== undefined) {
+    return true;
+  }
+  if (!entries.has(P) && ACTION_TYPES.has(nameThrough(edited, entries.get(S)) ?? '')) {
+    return true;
+  }
+  return entries.has(FT) || (entries.has(T) && (entries.has(KIDS) || entries.has(PARENT)));
 };
 
 // Adds the object each entry references, directly or as an item of an array the entry holds.
@@ -312,6 +347,8 @@ interface Walk {
   readonly severedReferences: number;
   readonly droppedEntries: number;
   readonly resourceless: number;
+  // The direct dictionaries inside copied values that are document structure, copied as null.
+  readonly severedValues: ReadonlySet<PdfDirectObject>;
 }
 
 interface WalkContext {
@@ -376,6 +413,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
     throw bytesLimit(maxBytes);
   }
   let severedReferences = 0;
+  const severedValues = new Set<PdfDirectObject>();
   let droppedEntries = 0;
   let resourceless = 0;
   // The values to visit and the closure index of the object each belongs to, or -1 for a root.
@@ -534,6 +572,12 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
   for (let value = values.pop(), owner = owners.pop() ?? -1; value !== undefined; value = values.pop(), owner = owners.pop() ?? -1) {
     meter.charge(VALUE_WEIGHT);
     if (value.kind !== 'reference') {
+      // A direct dictionary that is document structure is copied as null, as a reference to it would be.
+      if (value.kind === 'dictionary' && isStructure(edited, value.entries, structure)) {
+        severedValues.add(value);
+        severedReferences++;
+        continue;
+      }
       if (typed(value)) {
         grow(owner, TYPED_ARRAY_BYTES);
       }
@@ -545,7 +589,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
       closure.targets[owner]?.push(target);
     }
   }
-  return { closure, anewObjects, anewBytes, rootBytes, severedReferences, droppedEntries, resourceless };
+  return { closure, anewObjects, anewBytes, rootBytes, severedReferences, droppedEntries, resourceless, severedValues };
 };
 
 /**
@@ -600,9 +644,11 @@ type Pending =
 class ValueCopier {
   private readonly work: Array<Pending> = [];
   private readonly map: (reference: Extract<PdfDirectObject, { kind: 'reference' }>) => PdfDirectObject;
+  private readonly severed: ReadonlySet<PdfDirectObject>;
 
-  constructor(map: (reference: Extract<PdfDirectObject, { kind: 'reference' }>) => PdfDirectObject) {
+  constructor(map: (reference: Extract<PdfDirectObject, { kind: 'reference' }>) => PdfDirectObject, severed: ReadonlySet<PdfDirectObject>) {
     this.map = map;
+    this.severed = severed;
   }
 
   private shallow(value: PdfDirectObject): PdfDirectObject {
@@ -616,6 +662,9 @@ class ValueCopier {
         return { kind: 'array', items: to };
       }
       case 'dictionary': {
+        if (this.severed.has(value)) {
+          return { kind: 'null' };
+        }
         const to: DictionaryValue = { kind: 'dictionary', entries: new PdfDictionaryEntries() };
         this.work.push({ kind: 'dictionary', from: value.entries, to });
         return to;
@@ -670,7 +719,11 @@ class ValueCopier {
 /**
  * Copies the objects a page of `source` reaches into the placement host of `target`, without changing either document's objects.
  * The roots are the page's effective Resources (ISO 32000-1:2008, 7.7.3.4 and Table 30), its Group and its content streams; the page dictionary itself is not copied, so none of its other entries is followed.
- * References to document structure, to free objects and to other generations are copied as null (7.3.10). An object copied into the target before is reused while neither it nor anything it reaches has changed.
+ * References to free objects and to other generations are copied as null (7.3.10). An object copied into the target before is reused while neither it nor anything it reaches has changed.
+ * Document structure is copied as null wherever it is reached, as an indirect object or as a direct dictionary inside a copied value, and counted in `severedReferences`. It is:
+ * - every page and page tree node of the source, and every object a trailer or catalog entry references, directly or in an array the entry holds (Tables 15 and 28);
+ * - every dictionary that isStructure classifies: by Type, by a Parent or P naming one of those objects, or by the entries of a structure element, an outline item, an annotation, an action or an interactive form field.
+ * Objects such structure alone reaches are not copied. Anything else is copied, whatever document data it holds.
  * An object found to be document structure is resolved, and charged to the operation, but copies nothing, so it does not count against maxCopiedObjects; the walk stays linear in what it resolves.
  * A copied font whose subset tag a font of the target holds is given another tag. A loaded target's own fonts are listed once per target, on the first copy that needs them, as embedFont lists them, so a font added to the target after that is not seen.
  * Throws InvalidArgumentError for a document this library did not load or create, a page index out of range or an invalid option; UnsupportedFeatureError for a stream generated on save or held in an external file; ResourceLimitError past either cap; ParseError for an object that does not parse. A call that throws copies nothing.
@@ -759,7 +812,7 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
       const index = current(edited, reference) ? closure.index.get(reference.objectNumber) : undefined;
       const id = index === undefined || index === SEVERED ? NO_COPY : (ids[index] ?? NO_COPY);
       return id === NO_COPY ? { kind: 'null' } : { kind: 'reference', objectNumber: id, generation: 0 };
-    });
+    }, walk.severedValues);
     const copies: Array<CopiedObject> = [];
     for (const [index, isAnew] of closure.anew.entries()) {
       const value = closure.values[index];

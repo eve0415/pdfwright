@@ -373,6 +373,24 @@ describe('what a copy leaves behind', () => {
     expect([copiedNumbers(target, source), page.leftBehind.severedReferences]).toStrictEqual([[90], 7]);
   });
 
+  it('copies actions, form fields and document structure held as direct values as null, and keeps dictionaries that only look like them', () => {
+    const source = load('/Resources<</Properties<</A 5 0 R/B 6 0 R/C 7 0 R>>>>', [
+      { number: 5, body: '<</S/JavaScript/JS(script)>>' },
+      {
+        number: 6,
+        body: '<</Act<</S/URI/URI(https://example.com)>>/Group<</S/Transparency>>/Field<</T(name)/Kids[]>>/Title<</T(x)>>/Note<</Type/Annot/Subtype/Text/Rect[0 0 1 1]/Contents(payload)>>/Keep 1>>',
+      },
+      { number: 7, body: '<</FT/Tx/V(value)>>' },
+    ]);
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([copiedNumbers(target, source), copiesOf(target), page.leftBehind.severedReferences]).toStrictEqual([
+      [6],
+      ['<</Group<</S/Transparency>>/Title<</T(x)>>/Keep 1>>'],
+      5,
+    ]);
+  });
+
   it('copies as null references to the objects the catalog and the trailer name', () => {
     const source = load(
       '/Resources<</Properties<</A 6 0 R/B 9 0 R/C 12 0 R/D 14 0 R/E 15 0 R/F 16 0 R/G 17 0 R>>>>',
