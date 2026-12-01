@@ -333,22 +333,21 @@ export class ObjectStore {
    */
   objectStream(objectNumber: number): DecodedObjectStream {
     const pinned = this.pinned.get(objectNumber);
-    if (pinned !== undefined) {
-      const reusable = this.countCached(pinned.resolution);
+    if (pinned !== undefined && this.countCached(pinned.resolution)) {
       this.pinned.delete(objectNumber);
-      if (reusable) {
-        this.pinned.set(objectNumber, pinned);
-        return pinned.stream;
-      }
+      this.pinned.set(objectNumber, pinned);
+      return pinned.stream;
     }
+    const kept = this.spare.get(objectNumber)?.decoded;
+    const { value, resolution } = this.measure(() => this.decode(objectNumber, kept !== undefined && this.canReuse(kept.resolution) ? kept : undefined));
+    const decoded = { ...value, resolution };
+    // Keep the previous decode until its replacement succeeds. Nested reads may have moved it to the spare pool.
+    this.pinned.delete(objectNumber);
     const spare = this.spare.get(objectNumber);
     if (spare !== undefined) {
       this.spare.delete(objectNumber);
       this.spareCost -= spare.cost;
     }
-    const kept = spare?.decoded;
-    const { value, resolution } = this.measure(() => this.decode(objectNumber, kept !== undefined && this.canReuse(kept.resolution) ? kept : undefined));
-    const decoded = { ...value, resolution };
     // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
     this.pinned.set(objectNumber, decoded);
     for (const [oldestNumber, oldest] of this.pinned) {

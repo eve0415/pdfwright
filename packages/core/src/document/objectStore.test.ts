@@ -580,6 +580,39 @@ describe('object store', () => {
     expect(store.resolve(1, 0)).toStrictEqual(literal('abc endstream endobj\n'));
   });
 
+  it.each([false, true])('keeps a decoded object stream when reading it again exhausts the budget (spare: %s)', spare => {
+    const text = 'x'.repeat(2000);
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [{ number: 1, body: '<</Length 2 0 R>>\nstream\nq Q\nendstream' }],
+        objectStreams: [
+          {
+            number: 10,
+            members: [
+              { number: 2, body: '3' },
+              { number: 3, body: `(${text})` },
+            ],
+            dictionary: '/Length 1 0 R',
+          },
+          ...[11, 12, 13, 14].map(number => ({ number, members: [] })),
+        ],
+      },
+    ]);
+    const bytes = latin1Bytes(pdf.text.replace(/\/Length 1 0 R(\/Length \d+)/u, (_match, length: string) => `/Length 1 0 R${' '.repeat(length.length)}`));
+    const { store } = storeFrom(bytes, lastSection(pdf.sections));
+    const decoded = inOperation(() => store.objectStream(10));
+    if (spare) {
+      inOperation(() => [11, 12, 13, 14].map(number => store.objectStream(number)));
+    }
+    // Stream 10's Length names object 1. While 1 is being parsed, its Length names a member of 10, so 10 must be read again without its Length.
+    const read = () => withOperation([], { maxProcessedBytes: 500, maxImageBytes: 0 }, () => store.parse(1));
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(inOperation(() => store.objectStream(10))).toBe(decoded);
+    expect([store.resolve(2, 0), store.resolve(3, 0)]).toStrictEqual([{ kind: 'integer', value: 3 }, literal(text)]);
+  });
+
   it('reads the DecodeParms a decode reads when it takes a stream from the spare pool instead of decoding it', () => {
     const { store, decodes, lookups } = countingStore(1_048_576);
     for (const number of [20, 22, 24, 26, 28, 21]) {
