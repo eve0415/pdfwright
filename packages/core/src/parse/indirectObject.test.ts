@@ -292,6 +292,17 @@ describe('indirect object parser', () => {
     expect(Math.max(...source.copied)).toBeLessThan(data.length);
   });
 
+  it('reading from the source, copies no more windows than reading windows alone when a window holds the ending', () => {
+    const whole = encode('1 0 obj <</Length 40>> stream\n0123456789012345678901234567890123456789\nendstream\nendobj\n');
+    const segments = Array.from({ length: Math.ceil(whole.length / 16) }, (_, index) => whole.subarray(index * 16, index * 16 + 16));
+    const copied = (reading: 'window' | 'source'): ReadonlyArray<number> => {
+      const source = new CopyCountingSource(segments);
+      parseInSource(source, 0, reading);
+      return source.copied;
+    };
+    expect(copied('source')).toStrictEqual(copied('window'));
+  });
+
   it('reading from the source, copies data that spans segments once, into an array of its own length', () => {
     const data = Uint8Array.from({ length: 20_000 }, (_, index) => index % 251);
     const head = encode(`1 0 obj <</Length ${String(data.length)}>> stream\n`);
