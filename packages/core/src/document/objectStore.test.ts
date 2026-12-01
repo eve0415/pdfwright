@@ -1071,6 +1071,9 @@ const lengthReadNext = (ask: boolean): readonly [boolean, number] =>
     return [regular, currentMeter().used - before];
   });
 
+// Whether object 2, a member of an object stream, is regular in the store given.
+const memberRegular = (store: ObjectStoreOutsideOperation): boolean => ObjectStoreOutsideOperation.prototype.spelling.call(store, 2).regular;
+
 describe('how the source writes an object', () => {
   // Ghostscript 10.05.1 and MuPDF 1.25.1 read a number into 256 characters; all three renderers read a plus sign, a zero before a digit and a number of 32 characters alike.
   it('reads a number of 32 characters as regular and one of 33 as not, whatever its sign or its zeros', () => {
@@ -1230,6 +1233,29 @@ describe('how the source writes an object', () => {
     expect(() =>
       withOperation([], { maxProcessedBytes: 50, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => ObjectStoreOutsideOperation.prototype.spelling.call(store, 1)),
     ).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('reads a member of an object stream as regular after a read of it ran out of budget at any point', () => {
+    const pdf = buildPdf([{ xref: 'stream', objects: [{ number: 1, body: '(x)' }], objectStreams: [{ number: 4, members: [{ number: 2, body: '[1]' }] }] }]);
+    const fresh = (): ObjectStoreOutsideOperation => storeFrom(pdf.bytes, lastSection(pdf.sections)).store;
+    const first = fresh();
+    const full = used(() => memberRegular(first));
+    const answers = Array.from({ length: full }, (_, budget) => {
+      const store = fresh();
+      const exhausted = ((): boolean => {
+        try {
+          withOperation([], { maxProcessedBytes: budget, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => memberRegular(store));
+          return false;
+        } catch (error: unknown) {
+          if (!(error instanceof ResourceLimitError && error.reason === 'max-processed-bytes')) {
+            throw error;
+          }
+          return true;
+        }
+      })();
+      return [exhausted, withOperation([], { maxProcessedBytes: full, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => memberRegular(store))];
+    });
+    expect([full > 0, answers]).toStrictEqual([true, Array.from({ length: full }, () => [true, true])]);
   });
 
   it('reads each object again once, and leaves the warnings, the repeated keys and the parsed objects as they were', () => {

@@ -578,18 +578,23 @@ export class ObjectStore {
     return { regular, carriageReturn: spelling.carriageReturn };
   }
 
-  // Whether an object stream is one whose members can be regular: an object of the file, regular with a Length that is direct or held in an object of the file, and with a regular header. Read once for each stream.
+  // Whether an object stream is one whose members can be regular: an object of the file, regular with a Length that is direct or held in an object of the file, and with a regular header. Read once for each stream, and kept only once the read has finished, so that a read the budget ends is made again in full.
   private container(streamNumber: number, decoded: Map<number, DecodedObjectStream>): boolean {
     const known = this.containers.get(streamNumber);
     if (known !== undefined) {
       return known;
     }
-    this.containers.set(streamNumber, false);
     const entry = this.index.get(streamNumber);
     let regular = false;
-    if (entry.type === IN_FILE && entry.generation === 0) {
-      const { spelling, lengths } = this.reread(streamNumber, 'skip', length => this.lengthInFile(length));
-      regular = spelling.regular && lengths.every(length => this.regularLength(length)) && this.regularHeader(this.decodedStream(streamNumber, decoded));
+    try {
+      if (entry.type === IN_FILE && entry.generation === 0) {
+        const { spelling, lengths } = this.reread(streamNumber, 'skip', length => this.lengthInFile(length));
+        regular = spelling.regular && lengths.every(length => this.regularLength(length)) && this.regularHeader(this.decodedStream(streamNumber, decoded));
+      }
+    } catch (error: unknown) {
+      if (isExhausted(error)) {
+        throw error;
+      }
     }
     this.containers.set(streamNumber, regular);
     return regular;
