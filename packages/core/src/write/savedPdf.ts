@@ -13,6 +13,7 @@ export interface BufferedSavedPdf {
   readonly warnings: ReadonlyArray<SaveWarning>;
   /** Joins the chunks into one new array, which doubles the memory a large file needs. */
   toBytes: () => Uint8Array;
+  /** Reads the chunks themselves, not copies. */
   toStream: () => ReadableStream<Uint8Array>;
 }
 

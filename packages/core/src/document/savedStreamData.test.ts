@@ -263,6 +263,23 @@ const loadedWith = (data: readonly [Uint8Array, Uint8Array], mode: 'incremental'
   return document.save({ mode, fileIdentifier: IDENTIFIER });
 };
 
+// A copy of `bytes` in a resizable buffer, viewed by a length-tracking array.
+const inResizable = (bytes: Uint8Array): Uint8Array => {
+  const copy = new Uint8Array(new ArrayBuffer(bytes.length, { maxByteLength: bytes.length * 2 }));
+  copy.set(bytes);
+  return copy;
+};
+
+// Every chunk a read of `stream` gives.
+const readAll = async (stream: ReadableStream<Uint8Array>): Promise<Array<Uint8Array>> => {
+  const reader = stream.getReader();
+  const chunks: Array<Uint8Array> = [];
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
+    chunks.push(read.value);
+  }
+  return chunks;
+};
+
 describe('a save already returned', () => {
   it('keeps its bytes through every edit made afterwards, including edits of the streams its chunks view', () => {
     const document = loadDocument(source({ xref: 'classic' }));
@@ -296,5 +313,45 @@ describe('a save already returned', () => {
       loadedWith([changedLong, seededBytes(16_383, 111)], 'full'),
     ];
     expect(saves.map(saved => saved.toBytes())).toStrictEqual(expected.map(saved => saved.toBytes()));
+  });
+
+  it('copies an input and stream data held in resizable memory, so that resizing or changing it afterwards changes neither the document nor a save', () => {
+    const long = seededBytes(16_384, 120);
+    const short = seededBytes(16_383, 121);
+    const saves = (input: Uint8Array, data: Uint8Array): Array<SavedPdf> => {
+      const document = loadDocument(input);
+      document.set(pdfReference(FIRST_STREAM, 0), plain(data, 1));
+      return [
+        createdWith([data, short]),
+        document.save({ mode: 'incremental', fileIdentifier: IDENTIFIER }),
+        document.save({ mode: 'full', fileIdentifier: IDENTIFIER }),
+      ];
+    };
+    const input = inResizable(source({ xref: 'classic' }));
+    const data = inResizable(long);
+    const saved = saves(input, data);
+    for (const bytes of [input, data]) {
+      const { buffer } = bytes;
+      if ('resize' in buffer) {
+        buffer.resize(bytes.length * 2);
+      }
+      bytes.fill(0x41);
+    }
+    expect(saved.map(save => [save.byteLength, save.toBytes()])).toStrictEqual(
+      saves(source({ xref: 'classic' }), long).map(save => [save.byteLength, save.toBytes()]),
+    );
+  });
+
+  it('shares stream data with the chunks that toStream reads, so that changing such a chunk changes the document', async () => {
+    const document = loadDocument(source({ xref: 'classic' }));
+    const reference = pdfReference(FIRST_STREAM + 5, 0);
+    document.replaceStreamData(reference, seededBytes(30_000, 130), { filter: 'FlateDecode' });
+    const stored = document.get(reference);
+    const data = stored.kind === 'stream' ? stored.data : new Uint8Array();
+    const chunks = await readAll(document.save({ mode: 'full' }).toStream());
+    for (const chunk of chunks.filter(chunk => chunk.length === data.length && chunk.every((byte, index) => byte === data[index]))) {
+      chunk.fill(0x41);
+    }
+    expect([data.length > 16_384, document.get(reference)]).toStrictEqual([true, { ...stored, data: new Uint8Array(data.length).fill(0x41) }]);
   });
 });

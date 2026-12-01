@@ -4,6 +4,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { ObjectResolver } from './loadedPage.ts';
 import type { ObjectStore } from './objectStore.ts';
 
+import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
 import { withTrailerChanges } from '../save/trailerCopy.ts';
@@ -36,6 +37,12 @@ export type ObjectChange = { readonly generation: number; readonly value: PdfObj
 export type StreamProducer = () => Generator<Uint8Array>;
 
 const WRITER_KEYS = new Set(['Size', 'Prev', 'XRefStm', 'ID']);
+
+// A copy of a value an edit gives, keeping a stream's data unless its memory is shared or resizable.
+const keptObject = (value: PdfObject): PdfObject => {
+  const copy = cloneObject(value);
+  return copy.kind === 'stream' ? { ...copy, data: fixedBytes(copy.data) } : copy;
+};
 
 const label = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
 
@@ -175,7 +182,7 @@ export class EditedObjects implements ObjectResolver {
   set(reference: PdfReference, value: PdfObject): void {
     this.current(reference);
     this.producedStreams.delete(reference.objectNumber);
-    this.changes.set(reference.objectNumber, { generation: reference.generation, value: cloneObject(value) });
+    this.changes.set(reference.objectNumber, { generation: reference.generation, value: keptObject(value) });
   }
 
   delete(reference: PdfReference): void {
@@ -264,7 +271,7 @@ export class EditedObjects implements ObjectResolver {
 
   add(value: PdfObject): PdfReference {
     const objectNumber = this.next++;
-    this.changes.set(objectNumber, { generation: 0, value: cloneObject(value) });
+    this.changes.set(objectNumber, { generation: 0, value: keptObject(value) });
     return { kind: 'reference', objectNumber, generation: 0 };
   }
 }

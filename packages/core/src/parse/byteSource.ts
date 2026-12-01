@@ -1,6 +1,7 @@
 import type { LexContext, LexWindow } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
+import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 
 import { isWhitespace } from './characterClass.ts';
@@ -19,7 +20,7 @@ export class ByteSource {
   private buffers: Set<ArrayBufferLike> | undefined;
 
   constructor(input: Uint8Array | ReadonlyArray<Uint8Array>) {
-    const segments = isUint8Array(input) ? [input] : input.filter(segment => segment.length > 0);
+    const segments = (isUint8Array(input) ? [input] : input.filter(segment => segment.length > 0)).map(segment => fixedBytes(segment));
     this.segments = segments;
     this.starts = [];
     let length = 0;
