@@ -11,10 +11,12 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
 import { cmyk } from './color.ts';
+import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -231,5 +233,67 @@ describe('saved stream data', () => {
       'wrong length full': '2fbb8fe6c93f7b04a67a052a775b94c6',
       'wrong length incremental': '4ffaeb037213b3e5bc89c207e2a4c031',
     });
+  });
+});
+
+// The data the document holds for a stream, as a save reads it.
+const storedData = (document: LoadedDocument, objectNumber: number): Uint8Array | undefined => {
+  const value = inOperation(() => internalsOf(document)?.objects.resolve(objectNumber, 0));
+  return value?.kind === 'stream' ? value.data : undefined;
+};
+
+// The identifiers are fixed, because a derived identifier hashes the data as it was when the save was made.
+const IDENTIFIER: [Uint8Array, Uint8Array] = [Uint8Array.of(1), Uint8Array.of(2)];
+
+// A created document with a stream of each of `data`, saved.
+const createdWith = (data: readonly [Uint8Array, Uint8Array]): SavedPdf => {
+  const document = createDocument({ fileIdentifier: IDENTIFIER });
+  document.object(plain(data[0], 1));
+  document.object(plain(data[1], 2));
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) });
+  return document.save();
+};
+
+// The classic source with its first stream's data set to the first of `data` and a new stream of the second, saved in `mode`.
+const loadedWith = (data: readonly [Uint8Array, Uint8Array], mode: 'incremental' | 'full'): SavedPdf => {
+  const document = loadDocument(source({ xref: 'classic' }));
+  document.set(pdfReference(FIRST_STREAM, 0), plain(data[0], 1));
+  document.object(plain(data[1], 2));
+  return document.save({ mode, fileIdentifier: IDENTIFIER });
+};
+
+describe('a save already returned', () => {
+  it('keeps its bytes through every edit made afterwards, including edits of the streams its chunks view', () => {
+    const document = loadDocument(source({ xref: 'classic' }));
+    document.set(pdfReference(FIRST_STREAM + 4, 0), plain(seededBytes(16_385, 100), 100));
+    document.replaceStreamData(pdfReference(FIRST_STREAM + 5, 0), seededBytes(30_000, 101), { filter: 'FlateDecode' });
+    const viewed = [storedData(document, FIRST_STREAM + 4), storedData(document, FIRST_STREAM + 5)];
+    const saves = [document.save({ mode: 'incremental' }), document.save({ mode: 'full' })];
+    const before = saves.map(saved => saved.toBytes());
+    edit(document);
+    document.set(pdfReference(FIRST_STREAM + 4, 0), plain(seededBytes(16_385, 102), 102));
+    document.replaceStreamData(pdfReference(FIRST_STREAM + 5, 0), seededBytes(30_000, 103), { filter: 'FlateDecode' });
+    document.delete(pdfReference(FLATE_STREAM, 0));
+    document.save({ mode: 'full' });
+    expect(saves.map(saved => viewed.map(data => saved.chunks.includes(data ?? new Uint8Array(1))))).toStrictEqual([
+      [true, true],
+      [true, true],
+    ]);
+    expect(saves.map(saved => saved.toBytes())).toStrictEqual(before);
+  });
+
+  it('changes with stream data of 16,384 bytes or more that the caller gave and then changed, and not with shorter data', () => {
+    const long = seededBytes(16_384, 110);
+    const short = seededBytes(16_383, 111);
+    const changedLong = new Uint8Array(16_384).fill(0x41);
+    const saves = [createdWith([long, short]), loadedWith([long, short], 'incremental'), loadedWith([long, short], 'full')];
+    long.set(changedLong);
+    short.fill(0x42);
+    const expected = [
+      createdWith([changedLong, seededBytes(16_383, 111)]),
+      loadedWith([changedLong, seededBytes(16_383, 111)], 'incremental'),
+      loadedWith([changedLong, seededBytes(16_383, 111)], 'full'),
+    ];
+    expect(saves.map(saved => saved.toBytes())).toStrictEqual(expected.map(saved => saved.toBytes()));
   });
 });
