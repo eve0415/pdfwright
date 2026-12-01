@@ -168,6 +168,7 @@ it('keeps JPEG decoding and additional writers out of loadDocument and its strea
     'save/fullRewrite.ts',
     'save/incrementalSave.ts',
     'save/mergeSerialize.ts',
+    'save/objectStreamWriter.ts',
     'save/originalValue.ts',
     'save/producedStream.ts',
     'save/trailerCopy.ts',

@@ -13,6 +13,7 @@ export type InvalidArgumentReason =
   | 'invalid-save-options'
   | 'invalid-form-matrix'
   | 'invalid-object-stream-mode'
+  | 'object-streams-incremental'
   | 'object-number-limit'
   | 'invalid-object-number'
   | 'object-number-in-use'

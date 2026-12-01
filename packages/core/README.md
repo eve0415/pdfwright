@@ -59,6 +59,12 @@ With either group option, a page whose transparency group specifies a blending c
 
 `form.placement` reports the chosen box, transparency, resources, colour space declarations and the copy counts. Colorant names are returned as bytes, as in `listColorants`. Annotations, document structure, source output intents and page metadata stay in the source. The copy drops XMP metadata and application data, structure links, OPI data, reference XObject targets and associated files from copied image and form XObjects. Device colour values are preserved and print in the target's output condition.
 
+## Saving a loaded document
+
+`save({ objectStreams: 'generate' })` writes a full rewrite even with the default `mode: 'auto'`. Explicit `mode: 'incremental'` throws `InvalidArgumentError` with reason `object-streams-incremental`. A signed source requires `invalidateSignatures: true`. The default `objectStreams: 'preserve'` keeps the existing bytes for each save mode.
+
+The rewrite keeps untouched object streams and packs eligible top-level objects and members of unpacked streams under the same rules as a created save, including the 100-member and 65,536-byte bounds. It writes a Flate-compressed cross-reference stream with PNG Up prediction and raises a header below PDF 1.5 to 1.5. When the highest object number, including the new cross-reference stream, would exceed one third of the final file length in bytes, rounded down, it writes the `'preserve'` full-rewrite bytes and reports `object-streams-skipped` in `warnings`. Buffered saves still carry source views, and saves with produced streams still generate those streams on each read.
+
 ## Decoding images
 
 `decodeJpeg` and `decodePng` decode image files with web-standard APIs only, so the same bytes decode to the same samples in browsers, Workers, Node, Deno and Bun. Neither converts colour: each returns the file's samples together with the colour information the file carries, for the caller to apply.

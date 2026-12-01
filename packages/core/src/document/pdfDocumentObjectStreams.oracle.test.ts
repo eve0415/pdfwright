@@ -8,9 +8,12 @@ import { describe, expect, it } from 'vitest';
 
 import { runChecked, runQpdf } from '../../../../scripts/readerOracle.ts';
 import { pt } from '../length/length.ts';
+import { readMetadata } from '../metadata/readMetadata.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { cmyk } from './color.ts';
+import { pageContent } from './inspectSaved.ts';
+import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
@@ -103,5 +106,66 @@ describe('created PDFs with object streams', () => {
     for (const render of [gs, mupdf]) {
       expect(await renderPages(damaged, render)).toStrictEqual(await renderPages(classic, render));
     }
+  });
+});
+
+const truncate = (bytes: Uint8Array): Uint8Array => {
+  const text = latin1Text(bytes);
+  const startxref = /\nstartxref\n(\d+)\n%%EOF\n$/u.exec(text);
+  const data = text.indexOf('\nstream\n', Number(startxref?.[1]));
+  if (data === -1) {
+    throw new Error('startxref does not name a stream');
+  }
+  return bytes.subarray(0, data + '\nstream\n'.length + 1);
+};
+
+describe('rewritten PDFs with object streams', () => {
+  it('passes the cross-reference check and renders intact and repaired pages like the source', async () => {
+    await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-rewritten-objstm-'));
+    const original = path.join(directory.path, 'original.pdf');
+    const generated = path.join(directory.path, 'generated.pdf');
+    const missingFooter = path.join(directory.path, 'missing-footer.pdf');
+    const truncated = path.join(directory.path, 'truncated.pdf');
+    const source = proof().save().toBytes();
+    const document = loadDocument(source);
+    const packed = document.save({ mode: 'full', objectStreams: 'generate' }).toBytes();
+    const kept = document.save({ mode: 'full' }).toBytes();
+    const text = latin1Text(packed);
+    const startxref = /\nstartxref\n(\d+)\n%%EOF\n$/u.exec(text);
+    expect(startxref?.[1]).toBeDefined();
+    expect(text).toContain('/Type/ObjStm');
+    expect(text).toMatch(/\n1 0 obj\n<<\/Type\/Catalog/u);
+    expect(text).toMatch(/\n7 0 obj\n<<\/Title/u);
+    await writeFile(original, source);
+    await writeFile(generated, packed);
+    await writeFile(missingFooter, packed.subarray(0, startxref?.index));
+    await writeFile(truncated, truncate(packed));
+
+    const check = await runQpdf(['--check', generated]);
+    expect(check.stderr).toBe('');
+    expect(check.stdout.toLowerCase()).not.toContain('warning');
+    const offsets = new Map([...text.matchAll(/^(\d+) 0 obj$/gmu)].map(match => [Number(match[1]), match.index]));
+    const xref = await runQpdf(['--show-xref', generated]);
+    const uncompressed = (number: number): string => String(number) + '/0: uncompressed; offset = ' + String(offsets.get(number));
+    expect(xref.stdout.trim().split('\n')).toStrictEqual([
+      uncompressed(1),
+      '2/0: compressed; stream = 8, index = 0',
+      '3/0: compressed; stream = 8, index = 1',
+      '4/0: compressed; stream = 8, index = 2',
+      ...[5, 6, 7, 8, 9].map(uncompressed),
+    ]);
+    for (const render of [gs, mupdf]) {
+      const expected = await renderPages(original, render);
+      expect(expected[0]).not.toStrictEqual(expected[1]);
+      for (const variant of [generated, missingFooter, truncated]) {
+        expect(await renderPages(variant, render)).toStrictEqual(expected);
+      }
+    }
+
+    const repaired = loadDocument(truncate(packed));
+    const preserved = loadDocument(truncate(kept));
+    expect([repaired.structure.status, repaired.pageCount]).toStrictEqual(['reconstructed', 2]);
+    expect([pageContent(repaired, 0), pageContent(repaired, 1)]).toStrictEqual([pageContent(preserved, 0), pageContent(preserved, 1)]);
+    expect(readMetadata(repaired, { scope: 'catalog' })).toStrictEqual(readMetadata(preserved, { scope: 'catalog' }));
   });
 });

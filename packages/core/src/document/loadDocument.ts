@@ -1,6 +1,7 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { ContentContext } from './appendContent.ts';
@@ -21,6 +22,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { readSignatureProtection, signatureEntries } from '../metadata/signatures.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -30,6 +32,7 @@ import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { fullRewrite } from '../save/fullRewrite.ts';
 import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts';
+import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
 import { measureStreams } from '../save/producedStream.ts';
 import { locateHeader } from '../xref/locate.ts';
 import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
@@ -92,7 +95,9 @@ export interface LoadOptions {
 export interface SaveOptions {
   /** 'auto' (the default) appends an update to an intact file and rewrites any other or any whose edits require it; 'incremental' and 'full' choose one. */
   mode?: 'auto' | 'incremental' | 'full';
-  /** Explicitly allow a full rewrite after an edit that kept signed revisions, invalidating their signatures. */
+  /** Defaults to 'preserve'. 'generate' packs eligible objects in a full rewrite, forces 'auto' to rewrite, and refuses 'incremental' with InvalidArgumentError reason 'object-streams-incremental'. A packed file whose highest object number exceeds one third of its byte length, rounded down, is written with 'preserve' and the warning 'object-streams-skipped'. */
+  objectStreams?: ObjectStreamMode;
+  /** Explicitly allow signature invalidation when generating object streams or rewriting after an edit that kept signed revisions. */
   invalidateSignatures?: boolean;
   /** 'derive' (the default) keeps the source identifier and derives a new second string; a pair is written as given. */
   fileIdentifier?: 'derive' | [Uint8Array, Uint8Array];
@@ -191,6 +196,7 @@ const recoverySaveWarnings = (warnings: ReadonlyArray<LoadWarning>): Array<SaveW
 };
 
 interface LoadedParts {
+  readonly signatures: ReturnType<typeof signatureEntries>;
   readonly read: ReadStructure;
   readonly warnings: ReadonlyArray<LoadWarning>;
   readonly pages: ReadonlyArray<PageEntry>;
@@ -205,6 +211,7 @@ const VERSION = pdfName('Version').bytes;
 
 class LoadedPdf implements LoadedDocument {
   private readonly read: DocumentStructure;
+  private readonly signatures: LoadedParts['signatures'];
   private readonly log: ReadonlyArray<LoadWarning>;
   private readonly objects: EditedObjects;
   private readonly pages: ReadonlyArray<PageEntry>;
@@ -230,6 +237,7 @@ class LoadedPdf implements LoadedDocument {
     this.maxDecodedBytes = parts.maxDecodedBytes;
     this.limits = parts.limits;
     this.read = parts.read.structure;
+    this.signatures = parts.signatures;
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.warnings;
     this.pages = parts.pages;
@@ -478,7 +486,11 @@ class LoadedPdf implements LoadedDocument {
   }
 
   private write(options: SaveOptions): SavedPdf {
+    const generate = readObjectStreamMode(options) === 'generate';
     let mode = options.mode ?? 'auto';
+    if (mode === 'incremental' && generate) {
+      throw new InvalidArgumentError('generating object streams requires a full rewrite', 'object-streams-incremental');
+    }
     const rewriteReason = this.objects.fullRewriteReason;
     if (mode === 'incremental' && rewriteReason !== undefined) {
       throw new InvalidArgumentError(
@@ -487,10 +499,13 @@ class LoadedPdf implements LoadedDocument {
       );
     }
     if (mode === 'auto') {
-      mode = this.read.status === 'intact' && rewriteReason === undefined ? 'incremental' : 'full';
+      mode = !generate && this.read.status === 'intact' && rewriteReason === undefined ? 'incremental' : 'full';
     }
-    if (mode === 'full' && this.objects.needsIncrementalSave && options.invalidateSignatures !== true) {
-      throw new InvalidArgumentError('a full rewrite would invalidate signatures; set invalidateSignatures to true to allow it', 'signed-document');
+    if (mode === 'full' && options.invalidateSignatures !== true) {
+      const { store } = this.objects;
+      if (this.objects.needsIncrementalSave || (generate && readSignatureProtection(value => store.deref(value), this.signatures) !== undefined)) {
+        throw new InvalidArgumentError('a full rewrite would invalidate signatures; set invalidateSignatures to true to allow it', 'signed-document');
+      }
     }
     // New objects, then the Length objects of produced streams, are numbered above every number the source uses; the limit is checked before the save hook and the page box check serialize references to them.
     refuseObjectNumber(this.objects.size + this.objects.producedStreams.size - 1);
@@ -520,7 +535,7 @@ class LoadedPdf implements LoadedDocument {
       warnings,
       ...this.limits,
     };
-    return mode === 'full' ? fullRewrite(input) : incrementalSave(input);
+    return mode === 'full' ? fullRewrite(input, generate) : incrementalSave(input);
   }
 
   catalog(): PdfDictionaryEntries {
@@ -621,6 +636,7 @@ const load = (source: ByteSource, { options, limits }: { options: LoadOptions; l
     status = 'tolerated';
   }
   return new LoadedPdf({
+    signatures: signatureEntries(catalog.entries),
     read: { ...read, structure: { ...read.structure, status } },
     warnings: log.warnings,
     pages,

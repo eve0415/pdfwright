@@ -1,10 +1,11 @@
-/** Typed codes for duplicate keys, linearization removal, version changes, and discarded recovered data while saving under ISO 32000-1:2008, 7.5. */
+/** Typed codes for duplicate keys, linearization removal, version changes, skipped object-stream generation, and discarded recovered data while saving under ISO 32000-1:2008, 7.5. */
 export type SaveWarningCode =
   | 'duplicate-key-resolved'
   | 'linearization-invalidated'
   | 'linearization-removed'
   | 'version-raised'
   | 'version-lowered'
+  | 'object-streams-skipped'
   | 'recovery-object-dropped'
   | 'junk-dropped';
 

@@ -12,6 +12,23 @@ import { refuseObjectNumber } from './incrementalSave.ts';
 /** How a save stores the objects that ISO 32000-1:2008, 7.5.7 allows in object streams. */
 export type ObjectStreamMode = 'preserve' | 'generate';
 
+export const readObjectStreamMode = (options: unknown): ObjectStreamMode => {
+  if (options === undefined) {
+    return 'preserve';
+  }
+  if (typeof options !== 'object' || options === null) {
+    throw new InvalidArgumentError('save options must be an object', 'invalid-save-options');
+  }
+  const mode = 'objectStreams' in options ? options.objectStreams : undefined;
+  if (mode === undefined) {
+    return 'preserve';
+  }
+  if (mode !== 'preserve' && mode !== 'generate') {
+    throw new InvalidArgumentError("objectStreams must be 'preserve' or 'generate'", 'invalid-object-stream-mode');
+  }
+  return mode;
+};
+
 /** An object a save writes, offered to the packer. */
 export interface PackCandidate {
   readonly objectNumber: number;

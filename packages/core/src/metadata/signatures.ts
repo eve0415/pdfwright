@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -31,12 +31,13 @@ const readOrUndefined = (read: () => PdfObject | undefined): PdfObject | undefin
 // 12.7.2: the SigFlags value "is an unsigned 32-bit integer containing flags".
 const MAX_FLAG_WORD = 0xff_ff_ff_ff;
 
+type Dereference = (value: PdfDirectObject | undefined) => PdfObject | undefined;
+
 // Table 218, SigFlags: "(Optional; PDF 1.3) A set of flags specifying various document-level characteristics related to signature fields"; an integral real is read as its integer, and any other value, one outside the unsigned 32-bit range, or one that cannot be parsed, as unknown.
-const sigFlags = (document: DocumentInternals, catalog: PdfDictionaryEntries): number | 'unknown' | undefined => {
-  const { objects } = document;
+const sigFlags = (deref: Dereference, acroForm: PdfDirectObject | undefined): number | 'unknown' | undefined => {
   try {
-    const form = objects.deref(catalog.get(ACRO_FORM));
-    const flags = form?.kind === 'dictionary' ? objects.deref(form.entries.get(SIG_FLAGS)) : undefined;
+    const form = deref(acroForm);
+    const flags = form?.kind === 'dictionary' ? deref(form.entries.get(SIG_FLAGS)) : undefined;
     if (flags === undefined || flags.kind === 'null') {
       return undefined;
     }
@@ -50,12 +51,11 @@ const sigFlags = (document: DocumentInternals, catalog: PdfDictionaryEntries): n
   }
 };
 
-const populatedSignatureField = (document: DocumentInternals, catalog: PdfDictionaryEntries): boolean => {
+const populatedSignatureField = (deref: Dereference, acroForm: PdfDirectObject | undefined): boolean => {
   // ISO 32000-1:2008, 12.7.3.1, Table 220: FT is inheritable; 12.7.4.5 gives a signature field FT Sig and its V the signature dictionary.
-  const { objects } = document;
   try {
-    const form = objects.deref(catalog.get(ACRO_FORM));
-    const fields = form?.kind === 'dictionary' ? objects.deref(form.entries.get(FIELDS)) : undefined;
+    const form = deref(acroForm);
+    const fields = form?.kind === 'dictionary' ? deref(form.entries.get(FIELDS)) : undefined;
     if (fields?.kind !== 'array') {
       return false;
     }
@@ -68,17 +68,17 @@ const populatedSignatureField = (document: DocumentInternals, catalog: PdfDictio
         }
         visited.add(next.value.objectNumber);
       }
-      const field = objects.deref(next.value);
+      const field = deref(next.value);
       if (field?.kind !== 'dictionary') {
         continue;
       }
-      const type = objects.deref(field.entries.get(FT));
+      const type = deref(field.entries.get(FT));
       const signature = type?.kind === 'name' ? new TextDecoder('latin1').decode(type.bytes) === 'Sig' : next.signature;
-      const value = objects.deref(field.entries.get(V));
+      const value = deref(field.entries.get(V));
       if (signature && value !== undefined && value.kind !== 'null') {
         return true;
       }
-      const kids = objects.deref(field.entries.get(KIDS));
+      const kids = deref(field.entries.get(KIDS));
       if (kids?.kind === 'array') {
         for (const child of kids.items) {
           pending.push({ value: child, signature });
@@ -94,6 +94,11 @@ const populatedSignatureField = (document: DocumentInternals, catalog: PdfDictio
   }
 };
 
+export const signatureEntries = (catalog: PdfDictionaryEntries): readonly [PdfDirectObject | undefined, PdfDirectObject | undefined] => [
+  catalog.get(ACRO_FORM),
+  catalog.get(PERMS),
+];
+
 /**
  * Whether signatures in the document could be invalidated by writing it in full rather than as an update: 'append-only' when the interactive form sets SigFlags bit 2, 'signatures-exist' when it sets bit 1 or has a populated signature field, 'unreadable-flags' when SigFlags is not an unsigned 32-bit integer (ISO 32000-1:2008, 12.7.2), negative values included, 'permissions' when the catalog has a permissions dictionary, else undefined.
  * ISO 32000-1:2008, Table 219, AppendOnly: "If set, the document contains signatures that may be invalidated if the file is saved (written) in a way that alters its previous contents, as opposed to an incremental update."
@@ -101,13 +106,8 @@ const populatedSignatureField = (document: DocumentInternals, catalog: PdfDictio
  * Table 28, Perms: "A permissions dictionary that shall specify user access permissions for the document"; its signatures (12.8.4) are treated the same way.
  * Flags that cannot be read fail safe, as protection.
  */
-export const signatureProtection = (document: DocumentInternals): SignatureProtection | undefined => {
-  const { objects, structure } = document;
-  const catalog = readOrUndefined(() => objects.deref(structure.trailer.get(ROOT)));
-  if (catalog?.kind !== 'dictionary') {
-    return undefined;
-  }
-  const flags = sigFlags(document, catalog.entries);
+export const readSignatureProtection = (deref: Dereference, [acroForm, permissions]: ReturnType<typeof signatureEntries>): SignatureProtection | undefined => {
+  const flags = sigFlags(deref, acroForm);
   if (flags === 'unknown') {
     return 'unreadable-flags';
   }
@@ -118,8 +118,13 @@ export const signatureProtection = (document: DocumentInternals): SignatureProte
   if (flags !== undefined && flags % 2 === 1) {
     return 'signatures-exist';
   }
-  if (readOrUndefined(() => objects.deref(catalog.entries.get(PERMS)))?.kind === 'dictionary') {
+  if (readOrUndefined(() => deref(permissions))?.kind === 'dictionary') {
     return 'permissions';
   }
-  return populatedSignatureField(document, catalog.entries) ? 'signatures-exist' : undefined;
+  return populatedSignatureField(deref, acroForm) ? 'signatures-exist' : undefined;
+};
+
+export const signatureProtection = ({ objects, structure }: DocumentInternals): SignatureProtection | undefined => {
+  const catalog = readOrUndefined(() => objects.deref(structure.trailer.get(ROOT)));
+  return catalog?.kind === 'dictionary' ? readSignatureProtection(value => objects.deref(value), signatureEntries(catalog.entries)) : undefined;
 };
