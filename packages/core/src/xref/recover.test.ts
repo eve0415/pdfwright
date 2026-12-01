@@ -303,6 +303,15 @@ describe('cross-reference reconstruction', () => {
     );
   });
 
+  it('charges a repeated duplicate-key warning the bytes of the key it copies', () => {
+    const key = 'K'.repeat(100);
+    // The control's second key differs in its last byte, so it gives no warning; member 12 repeating the warning is charged 128 plus the 100 bytes of the copied key.
+    expect(
+      chargedBy(paddedObjectStream(2, '11 0 12 0 ', `<</${key} 1/${key} 2>>`)) -
+        chargedBy(paddedObjectStream(2, '11 0 12 0 ', `<</${key} 1/${key.slice(1)}L 2>>`)),
+    ).toBe(228);
+  });
+
   it('gives each member sharing a span its own copy of a repeated key', () => {
     const keys = reconstruct(paddedObjectStream(2, '11 0 12 0 ', '<</K 1/K 2>>')).warnings.map(warning => [warning.objectNumber, warning.key]);
     expect(keys).toStrictEqual([

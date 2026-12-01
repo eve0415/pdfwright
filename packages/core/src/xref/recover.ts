@@ -379,12 +379,14 @@ class Scanner {
     }
   }
 
-  // Reports a shared span's warnings again for another member. Each repeat is charged the smaller of 128 per warning and what the parse charged: never more than parsing the span again, and at least 1 per warning, since every warning comes from a byte the parse scanned.
+  // Reports a shared span's warnings again for another member. Each repeat is charged the smaller of what it allocates, 128 per warning plus the bytes of each key it copies, and what the parse charged.
+  // That is never more than parsing the span again, and still covers each warning and the bytes of its key, since the parse scanned and counted every key it warned about and scanned at least 1 byte for any other warning.
   private repeatWarnings(reading: SpanReading, objectNumber: number): void {
     if (reading.warnings.length === 0) {
       return;
     }
-    currentMeter().charge(Math.min(VALUE_WEIGHT * reading.warnings.length, reading.charged));
+    const allocated = reading.warnings.reduce((sum, warning) => sum + VALUE_WEIGHT + (warning.key?.length ?? 0), 0);
+    currentMeter().charge(Math.min(allocated, reading.charged));
     for (const warning of reading.warnings) {
       // A repeated key is copied, as a parse of its own would have given it.
       this.context.warn(warning.key === undefined ? { ...warning, objectNumber } : { ...warning, objectNumber, key: warning.key.slice() });
