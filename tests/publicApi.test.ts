@@ -1,4 +1,4 @@
-import type { PdfObject } from '@pdfwright/core';
+import type { CreatedSaveOptions, ObjectStreamMode, PdfObject } from '@pdfwright/core';
 
 import {
   InvalidArgumentError,
@@ -161,6 +161,15 @@ describe('@pdfwright/core', () => {
     expect(inflateZlib(encoded.data).data).toStrictEqual(data);
     expect(document.decodeStream(reference)).toStrictEqual({ data, remainingFilters: [], warnings: [] });
     expect(['encodedStream' in created, 'decodeStream' in created]).toStrictEqual([false, false]);
+  });
+
+  it('saves a created page with an object stream through the main entry', () => {
+    const mode: ObjectStreamMode = 'generate';
+    const options: CreatedSaveOptions = { objectStreams: mode };
+    const document = createDocument();
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(70), pt(90)) });
+    const loaded = loadDocument(document.save(options).chunks);
+    expect([loaded.structure.lastSectionKind, loaded.page(0).boxes().MediaBox]).toStrictEqual(['stream', { explicit: true, rect: [0, 0, 70, 90] }]);
   });
 
   it('loads back the boxes and spot colorants of a page it saved', () => {

@@ -12,6 +12,14 @@ See the [repository README](https://github.com/eve0415/pdfwright#readme) for usa
 
 `LoadedPage.reference` is a copy of the page's indirect reference. `LoadedPage.resources()`, `LoadedPage.lastModified()` and `LoadedPage.pieceInfo()` return copies of the values they read, including the bytes of any stream they return.
 
+## Saving a created document
+
+`save({ objectStreams: 'generate' })` packs eligible objects such as the page tree, pages and font dictionaries in ascending object number. Each object stream holds up to 100 members and up to 65,536 bytes of member data, including separators, within the reader's defaults of 100,000 members and 16 MiB of decoded stream data. Streams, the catalog, the Info dictionary, objects named by any stream's indirect Length, objects with nonzero generations, bare references, nulls, values that contain invalid tokens, values nested more than 100 levels and values larger than 65,536 bytes stay top-level.
+
+The file has a PDF 1.7 header and a Flate-compressed cross-reference stream with the PNG Up predictor. When the highest object number would exceed a third of the file length rounded down, the save uses a classic cross-reference table and leaves every object top-level so readers can find them. Repeated saves with the same options produce the same bytes. `toStream()` reads the saved chunks, and stream data of 16,384 bytes or more remains a view of its stored array.
+
+The default `objectStreams: 'preserve'` keeps the existing layout and bytes. An unsupported value throws `InvalidArgumentError` with reason `invalid-object-stream-mode`.
+
 ## Decoding images
 
 `decodeJpeg` and `decodePng` decode image files with web-standard APIs only, so the same bytes decode to the same samples in browsers, Workers, Node, Deno and Bun. Neither converts colour: each returns the file's samples together with the colour information the file carries, for the caller to apply.

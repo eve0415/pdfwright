@@ -146,7 +146,8 @@ export type { InspectWarning, InspectWarningCode } from './content/inspectWarnin
 export { readContentOperations } from './content/contentOperations.ts';
 export type { ContentOperand, ContentOperation, InlineImage, ReadContentOptions } from './content/contentOperations.ts';
 export type { FontWarningCode } from './font/fontModel.ts';
-export type { DocumentOptions, PageOptions, PdfDocument, PdfPage } from './document/pdfDocument.ts';
+export type { CreatedSaveOptions, DocumentOptions, PageOptions, PdfDocument, PdfPage } from './document/pdfDocument.ts';
+export type { ObjectStreamMode } from './save/objectStreamWriter.ts';
 export type { DocumentInfo, InfoValue, TextString } from './metadata/documentInfo.ts';
 export { readMetadata } from './metadata/readMetadata.ts';
 export type { ComponentPacket, DocumentMetadata, MetadataPackets, MetadataScope, ReadMetadataOptions } from './metadata/readMetadata.ts';

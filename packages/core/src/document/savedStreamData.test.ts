@@ -186,6 +186,13 @@ const corpus = (): Array<readonly [string, SavedPdf]> => {
 };
 
 describe('saved stream data', () => {
+  it('pins the bytes of a created save with object streams', () => {
+    const document = createDocument();
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(100)) });
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(300), pt(200)) });
+    expect(digest(document.save({ objectStreams: 'generate' }))).toBe('85c23a980f0bcf916dbaedb3a8cd1a89');
+  });
+
   it('saves the bytes recorded for every kind of input, edit and mode, whatever the length of the stream data', () => {
     const digests = Object.fromEntries(corpus().map(([name, saved]) => [name, digest(saved)]));
     // Recorded while the writers copied all stream data into their output buffers: emitting data as views changes no byte.

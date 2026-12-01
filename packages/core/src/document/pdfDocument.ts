@@ -1,6 +1,7 @@
 import type { CreatedMetadataOptions } from '../metadata/createdMetadata.ts';
 import type { DocumentInfo } from '../metadata/documentInfo.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { IndirectObject } from '../write/writeDocument.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
@@ -14,6 +15,7 @@ import type { Separation, SeparationOptions } from './separation.ts';
 
 import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { pdfDateObject } from '../date/pdfDate.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { md5 } from '../hash/md5.ts';
@@ -48,6 +50,18 @@ export interface DocumentOptions {
   metadata?: CreatedMetadataOptions | { xmp: false };
 }
 
+/** Options for saving a created document as PDF 1.7. */
+export interface CreatedSaveOptions {
+  /** Defaults to 'preserve', which writes every object top-level and uses a classic cross-reference table. 'generate' packs eligible objects under ISO 32000-1:2008, 7.5.7 when the resulting file is readable by readers that limit object numbers based on file length. */
+  readonly objectStreams?: ObjectStreamMode;
+}
+
+const validateObjectStreamMode = (mode: unknown): void => {
+  if (mode !== 'preserve' && mode !== 'generate') {
+    throw new InvalidArgumentError("objectStreams must be 'preserve' or 'generate'", 'invalid-object-stream-mode');
+  }
+};
+
 /** Defines required MediaBox and optional CropBox, BleedBox, TrimBox, ArtBox, and transparency group; each box must have nonzero area within MediaBox or raises ValidationError under ISO 32000-1:2008, 7.7.3.3, Table 30. */
 export interface PageOptions {
   /** Required page boundary rectangle. */
@@ -73,7 +87,8 @@ export interface PdfDocument {
   /** Adds an indirect object, kept as given except a stream's data whose memory is shared or resizable, which is copied: it must not change afterwards, since `save` writes it then and returns stream data of 16,384 bytes or more as a view of it. */
   object: (value: PdfObject) => PdfReference;
   pieceInfo: (input: DocumentPieceInfoInput) => void;
-  save: () => BufferedSavedPdf;
+  /** Returns buffered chunks and throws InvalidArgumentError with reason 'invalid-object-stream-mode' for a mode outside CreatedSaveOptions. */
+  save: (options?: CreatedSaveOptions) => BufferedSavedPdf;
 }
 
 /** Draws content and writes page-piece data on a new page; content uses the page coordinates and `PieceInfoInput` requires a caller date under ISO 32000-1:2008, 7.7.3.3 and 14.5. */
@@ -342,7 +357,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         },
       };
     },
-    save: (): BufferedSavedPdf => {
+    save: ({ objectStreams = 'preserve' }: CreatedSaveOptions = {}): BufferedSavedPdf => {
+      validateObjectStreamMode(objectStreams);
       const catalog = new PdfDictionaryEntries([
         [pdfName('Type').bytes, pdfName('Catalog')],
         [pdfName('Pages').bytes, pdfReference(2, 0)],
@@ -423,14 +439,14 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       }
       const { info } = options;
       if (metadata?.xmp !== true || info === undefined) {
-        return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: options.fileIdentifier });
+        return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: options.fileIdentifier, objectStreams });
       }
       // ISO 32000-1:2008, Table 28, Metadata: the catalog names the document packet, the last object.
       const packetNumber = objects.length + 1;
       catalog.set(pdfName('Metadata').bytes, pdfReference(packetNumber, 0));
       const created = createdPacket({ objects, trailer, info, options: metadata, fileIdentifier: options.fileIdentifier, fractionDigits });
       objects.push({ objectNumber: packetNumber, generation: 0, value: created.packet });
-      return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: created.fileIdentifier });
+      return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: created.fileIdentifier, objectStreams });
     },
   };
   registerFontHost(document, handles.fontHost);
