@@ -9,12 +9,13 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 
 import { adler32 } from './adler32.ts';
 import { BitWriter } from './bitWriter.ts';
 import { deflateZlib } from './deflate.ts';
 import { canonicalCodes } from './huffmanEncoder.ts';
-import { inflateChunks, inflateRaw, inflateZlib } from './inflate.ts';
+import { InflateOutput, inflateChunks, inflateRaw, inflateZlib, inflateZlibInto } from './inflate.ts';
 import { comparison, concat, foxText, largeData, randomData, seededInput } from './testData.ts';
 
 const dataSet = (): Array<Uint8Array> => [new Uint8Array(), new Uint8Array([123]), foxText(), randomData()];
@@ -617,5 +618,103 @@ describe('properties', () => {
         }
       }),
     );
+  });
+});
+
+const stored = (writer: BitWriter, bytes: Uint8Array, final: boolean): void => {
+  writer.writeBits(final ? 1 : 0, 3);
+  writer.alignByte();
+  writer.writeBits(bytes.length, 16);
+  writer.writeBits(bytes.length ^ 0xff_ff, 16);
+  writer.writeBytes(bytes);
+};
+
+describe('stored block copies', () => {
+  it('copies whole blocks while preserving mixed output, error offsets and partial work', () => {
+    for (const sizes of [[0], [1], [65_535], [65_535, 1, 65_535]]) {
+      const parts = sizes.map((length, block) => Uint8Array.from({ length }, (_, index) => (index * 31 + block * 17) & 255));
+      const writer = new BitWriter();
+      for (const [index, bytes] of parts.entries()) {
+        stored(writer, bytes, index === parts.length - 1);
+      }
+      const raw = writer.finish();
+      const expected = concat(parts);
+      const wrapped = zlib(raw, expected);
+      expect([inflateRaw(raw), inflateZlib(wrapped), chunked(wrapped)]).toStrictEqual([expected, { data: expected, warnings: [] }, expected]);
+    }
+    const writer = new BitWriter();
+    stored(writer, Uint8Array.of(17, 23, 91), false);
+    writer.writeBits(2, 3);
+    fixedSymbol(258)(writer);
+    fixedDistance(2)(writer);
+    fixedSymbol(256)(writer);
+    stored(writer, Uint8Array.of(42, 81), false);
+    writer.writeBytes(dynamicBlock(lengths(257, { 65: 1, 256: 1 }), [0], [65, 256]));
+    const mixed = writer.finish();
+    const expected = Uint8Array.of(17, 23, 91, 17, 23, 91, 17, 42, 81, 65);
+    expect([inflateRaw(mixed), chunked(zlib(mixed, expected))]).toStrictEqual([expected, expected]);
+
+    const payload = Uint8Array.of(11, 27, 93, 201);
+    const small = new BitWriter();
+    stored(small, payload, true);
+    const raw = small.finish();
+    for (let end = 0; end < raw.length; end++) {
+      const truncated = raw.subarray(0, end);
+      const offset = end === 2 ? 1 : end === 4 ? 3 : end;
+      expect(() => inflateRaw(truncated)).toThrow(ParseError);
+      expect(() => inflateRaw(truncated)).toThrow(expect.objectContaining({ offset }));
+      for (let limit = 0; limit <= payload.length; limit++) {
+        const meter = processedBytesBudget(limit);
+        const output = new InflateOutput(payload.length, meter);
+        const available = Math.max(0, end - 5);
+        const limited = available > limit;
+        expect(() => inflateZlibInto(concat([Uint8Array.of(0x78, 0x01), truncated]), output)).toThrow(limited ? ResourceLimitError : ParseError);
+        expect(() => inflateZlibInto(concat([Uint8Array.of(0x78, 0x01), truncated]), new InflateOutput(payload.length, processedBytesBudget(limit)))).toThrow(
+          expect.objectContaining(limited ? { reason: 'max-processed-bytes' } : { offset }),
+        );
+        expect(output.toUint8Array()).toStrictEqual(payload.slice(0, Math.min(limit, available)));
+        expect(meter.used).toBe(limited ? limit + 1 : 0);
+      }
+    }
+    for (const budget of [false, true]) {
+      const completeMeter = processedBytesBudget(payload.length);
+      const complete = new InflateOutput(payload.length, completeMeter);
+      expect(inflateZlibInto(zlib(raw, payload), complete)).toStrictEqual({ data: payload, warnings: [] });
+      completeMeter.charge(complete.length);
+      expect(completeMeter.used).toBe(payload.length);
+      for (let limit = 0; limit < payload.length; limit++) {
+        const meter = processedBytesBudget(budget ? limit : payload.length);
+        const output = new InflateOutput(budget ? payload.length : limit, meter);
+        expect(() => inflateZlibInto(zlib(raw, payload), output)).toThrow(ResourceLimitError);
+        expect(() =>
+          inflateZlibInto(zlib(raw, payload), new InflateOutput(budget ? payload.length : limit, processedBytesBudget(budget ? limit : payload.length))),
+        ).toThrow(expect.objectContaining({ reason: budget ? 'max-processed-bytes' : 'max-output-bytes' }));
+        expect(output.toUint8Array()).toStrictEqual(payload.slice(0, limit));
+        expect(meter.used).toBe(budget ? limit + 1 : 0);
+      }
+    }
+    const invalid = raw.slice();
+    invalid[3] = 0;
+    expect(() => inflateRaw(invalid)).toThrow(ParseError);
+    expect(() => inflateRaw(invalid)).toThrow(expect.objectContaining({ offset: 5 }));
+
+    let indexedReads = 0;
+    const counted = new Proxy(raw, {
+      get(target, property): number | undefined | ((start: number, end: number) => Uint8Array) {
+        if (typeof property === 'string' && /^\d+$/u.test(property)) {
+          indexedReads++;
+          return target[Number(property)];
+        }
+        if (property === 'subarray') {
+          return (start: number, end: number): Uint8Array => target.subarray(start, end);
+        }
+        if (property === 'length') {
+          return target.length;
+        }
+        throw new Error('unexpected byte array access');
+      },
+    });
+    expect(inflateRaw(counted)).toStrictEqual(payload);
+    expect(indexedReads).toBe(6);
   });
 });
