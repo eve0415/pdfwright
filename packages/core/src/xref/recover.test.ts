@@ -3,7 +3,7 @@ import type { TestSection } from '../testing/pdfBuilder.ts';
 import type { Reconstruction } from './recover.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -270,6 +270,19 @@ describe('cross-reference reconstruction', () => {
     expect(chargedBy(twoObjectStreams(3, header, later)) - chargedBy(twoObjectStreams(1, '11 0', later))).toBe(20);
     const { reconstruction } = reconstruct(twoObjectStreams(3, header, later));
     expect([reconstruction.ambiguous, reconstruction.index.get(11)]).toStrictEqual([[], { type: COMPRESSED, location: 4, generation: 0 }]);
+  });
+
+  it('compares a large dictionary that members share with earlier copies without walking its entries', () => {
+    const keys = Array.from({ length: 1000 }, (_, index) => `/K${String(index)} 1`).join('');
+    // Objects 11 to 13 have their own empty dictionaries in stream 3 and share one dictionary of 1000 entries in the later stream 4.
+    const text = `%PDF-1.5\n${paddedStreamObject(3, 3, '11 0 12 5 13 10 ', '<<>> <<>> <<>>')}${paddedStreamObject(4, 3, '11 0 12 0 13 0 ', `<<${keys}>>`)}`;
+    const walks = vi.spyOn(Map.prototype, 'values');
+    try {
+      expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([11, 12, 13]);
+      expect(walks.mock.contexts.filter(map => typeof map === 'object' && map !== null && 'size' in map && map.size === 1000)).toHaveLength(0);
+    } finally {
+      walks.mockRestore();
+    }
   });
 
   it('charges the values it visits when it compares copies by value', () => {

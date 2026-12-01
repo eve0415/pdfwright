@@ -50,6 +50,18 @@ describe('dictionary entries', () => {
     ]);
   });
 
+  it('counts the entries a parser read with a duplicate or null key as a Map of their last values would', () => {
+    const entries = parsedDictionaryEntries([
+      [bytes('A'), pdfInteger(1)],
+      [bytes('B'), { kind: 'null' }],
+      [bytes('A'), { kind: 'null' }],
+      [bytes('C'), pdfInteger(2)],
+      [bytes('B'), pdfInteger(3)],
+      [bytes('C'), pdfInteger(4)],
+    ]);
+    expect([entries.size, entries.nullEntries, keysOf(entries)]).toStrictEqual([2, 1, [[0x42], [0x43]]]);
+  });
+
   it('validates keys from callers again once parsed entries are built', () => {
     parsedDictionaryEntries([[Uint8Array.of(0), pdfInteger(1)]]);
     expect(() => new PdfDictionaryEntries().set(Uint8Array.of(0), pdfInteger(1))).toThrow(InvalidArgumentError);
@@ -81,6 +93,7 @@ describe('properties', () => {
   interface Observation {
     entries: Array<[string, PdfDirectObject]>;
     size: number;
+    nullEntries: number;
     lookups: Array<[boolean, PdfDirectObject | undefined]>;
   }
 
@@ -89,12 +102,14 @@ describe('properties', () => {
   const observed = (entries: PdfDictionaryEntries): Observation => ({
     entries: [...entries.entries()].map(([name, value]) => [new TextDecoder().decode(name), value]),
     size: entries.size,
+    nullEntries: entries.nullEntries,
     lookups: names.map(name => [entries.has(bytes(name)), entries.get(bytes(name))]),
   });
 
-  const expected = (model: ReadonlyMap<string, number>): Observation => ({
+  const expected = (model: ReadonlyMap<string, number>, nullEntries = 0): Observation => ({
     entries: [...model].map(([name, value]) => [name, pdfInteger(value)]),
     size: model.size,
+    nullEntries,
     lookups: names.map(name => {
       const value = model.get(name);
       return value === undefined ? [false, undefined] : [true, pdfInteger(value)];
@@ -128,14 +143,21 @@ describe('properties', () => {
     fc.assert(
       fc.property(fc.array(fc.oneof(set, remove, setNull), { maxLength: 12 }), operations => {
         const model = new Map<string, number>();
+        const nulls = new Set<string>();
         for (const operation of operations) {
           if (operation.kind === 'set') {
             model.set(operation.key, operation.value);
+            nulls.delete(operation.key);
           } else {
             model.delete(operation.key);
+            if (operation.kind === 'null') {
+              nulls.add(operation.key);
+            } else {
+              nulls.delete(operation.key);
+            }
           }
         }
-        expect(byName(observed(apply(operations)))).toStrictEqual(byName(expected(model)));
+        expect(byName(observed(apply(operations)))).toStrictEqual(byName(expected(model, nulls.size)));
       }),
     );
   });
