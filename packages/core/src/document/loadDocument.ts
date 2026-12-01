@@ -109,7 +109,7 @@ export interface LoadedDocument {
   page: (index: number) => LoadedPage;
   /** A fresh copy of the object on every call, changes included; null for free and absent objects. */
   get: (reference: PdfReference) => PdfObject;
-  /** Replaces an object in use, keeping its number and generation; the value is copied, except a stream's data, which must not change afterwards. */
+  /** Replaces an object in use, keeping its number and generation; the value is copied, except a stream's data, which must not change afterwards, since saves return data of 16,384 bytes or more as a view of it. */
   set: (reference: PdfReference, value: PdfObject) => void;
   /** Replaces a stream's decoded bytes and writes its data with FlateDecode, keeping its reference and unrelated dictionary entries. */
   replaceStreamData: (reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }) => void;
@@ -511,7 +511,8 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
 };
 
 /**
- * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, without copying them.
+ * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, without copying them; stream data that one segment holds is read as a view of it.
+ * The document and its saves keep views of the bytes, so they must not change while either is in use.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.
  * Reconstruction skips unreadable objects, object streams and members, reports load warnings, and reads references to absent objects as null; resource limits still throw ResourceLimitError.

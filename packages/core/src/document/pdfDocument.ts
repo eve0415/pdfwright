@@ -69,6 +69,7 @@ export interface PdfDocument {
   separation: (options: SeparationOptions) => Separation;
   image: (options: ImageOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
+  /** Adds an indirect object, kept as given: it must not change afterwards, since `save` writes it then and returns stream data of 16,384 bytes or more as a view of it. */
   object: (value: PdfObject) => PdfReference;
   pieceInfo: (input: DocumentPieceInfoInput) => void;
   save: () => BufferedSavedPdf;
