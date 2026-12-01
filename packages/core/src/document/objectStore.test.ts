@@ -1,6 +1,6 @@
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
-import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { TestObject, TestPdf } from '../testing/pdfBuilder.ts';
 import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { XrefEntry } from '../xref/xrefSection.ts';
 
@@ -127,14 +127,8 @@ interface CountingStore {
   readonly lookups: () => number;
 }
 
-// A store over fiveStreams that counts its decodes and its lookups of the streams' DecodeParms.
-const countingStore = (
-  parsedObjectCacheBytes: number,
-  encoding: 'flate' | 'none' = 'none',
-  padding = 0,
-  paddedStreams: 'first' | 'all' = 'first',
-): CountingStore => {
-  const pdf = fiveStreams(encoding, padding, paddedStreams);
+// A store over `pdf` that counts its decodes and its lookups of object 7.
+const countingStoreOf = (pdf: TestPdf, parsedObjectCacheBytes: number): CountingStore => {
   const decoded = new Set<DecodedObjectStream>();
   let lookups = 0;
   class DecodeCountingStore extends ObjectStore {
@@ -157,6 +151,14 @@ const countingStore = (
   const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
   return { store: new DecodeCountingStore(source, ObjectIndex.fromSections(searchOrder(chain)), context), decodes: () => decoded.size, lookups: () => lookups };
 };
+
+// A store over fiveStreams that counts its decodes and its lookups of the streams' DecodeParms.
+const countingStore = (
+  parsedObjectCacheBytes: number,
+  encoding: 'flate' | 'none' = 'none',
+  padding = 0,
+  paddedStreams: 'first' | 'all' = 'first',
+): CountingStore => countingStoreOf(fiveStreams(encoding, padding, paddedStreams), parsedObjectCacheBytes);
 
 // The bytes and decodes that two rounds of reading a member of each of the five streams in turn cost under an empty cache budget, in one operation.
 const readInRotation = (maxProcessedBytes: number) => {
@@ -431,10 +433,10 @@ describe('object store', () => {
   });
 
   it.each([
-    // Unfiltered data is a view of the file and costs nothing, so stream 10 costs 64 for each of its two members.
-    ['none' as const, 128],
+    // Unfiltered data is a view of the file and costs nothing, so stream 10 costs 320 for itself and 64 for each of its two members.
+    ['none' as const, 320 + 128],
     // Decoded Flate data is a copy and costs its 21 bytes as well: a 10-byte header, a newline, and two 4-byte members each followed by a newline.
-    ['flate' as const, 21 + 128],
+    ['flate' as const, 320 + 21 + 128],
   ])(
     'keeps a stream that left the four read last in a spare pool of its own at a budget of its cost, and decodes it again one byte under, with encoding %s',
     (encoding, budget) => {
@@ -443,6 +445,23 @@ describe('object store', () => {
       expect([decodesFor(budget, sequence, encoding), decodesFor(budget - 1, sequence, encoding)]).toStrictEqual([5, 6]);
     },
   );
+
+  it('keeps only as many spare streams as the budget fits, at 320 each for streams without members, and none at a budget of 0', () => {
+    // Eight unfiltered object streams 10 to 17 without members, whose data is a view of the file, so that each costs only its entry in the pool.
+    const pdf = buildPdf([{ xref: 'stream', objects: [], objectStreams: [10, 11, 12, 13, 14, 15, 16, 17].map(number => ({ number, members: [] })) }]);
+    // Reading the eight once moves streams 10 to 13 out of the four read last, in that order. Each is then read once more from a fresh store, and it was kept when that read decodes nothing.
+    const kept = (budget: number): number =>
+      [10, 11, 12, 13].filter(probe => {
+        const { store, decodes } = countingStoreOf(pdf, budget);
+        inOperation(() => {
+          for (const number of [10, 11, 12, 13, 14, 15, 16, 17, probe]) {
+            store.objectStream(number);
+          }
+        });
+        return decodes() === 8;
+      }).length;
+    expect([0, 2 * 320, 3 * 320 - 1, 3 * 320].map(kept)).toStrictEqual([0, 2, 2, 3]);
+  });
 
   it('reads the DecodeParms a decode reads when it takes a stream from the spare pool instead of decoding it', () => {
     const { store, decodes, lookups } = countingStore(1_048_576);

@@ -55,6 +55,9 @@ const objectCost = (object: StoredObject, sourceBuffers: ReadonlySet<ArrayBuffer
 // Heap bytes per member of a decoded object stream, for its member table; 56 were measured.
 const BYTES_PER_MEMBER = 64;
 
+// Heap bytes per spare decoded object stream, for the stream and its entry in the pool whatever its data and members; 292 were measured.
+const BYTES_PER_STREAM = 320;
+
 // Decoded object streams always kept, the most recently used, whatever their size and outside parsedObjectCacheBytes.
 const PINNED_STREAMS = 4;
 
@@ -127,10 +130,10 @@ export class ObjectStore {
     }
   }
 
-  // Decoded data is free while it is a view of the source, as stream data is; each member costs its entry in the member table.
+  // Decoded data is free while it is a view of the source, as stream data is; each member costs its entry in the member table, and the stream its own entry, so that no stream is free.
   private decodedCost(stream: DecodedObjectStream): number {
     const data = this.sourceBuffers.has(stream.data.buffer) ? 0 : stream.data.byteLength;
-    return data + BYTES_PER_MEMBER * stream.members.length;
+    return BYTES_PER_STREAM + data + BYTES_PER_MEMBER * stream.members.length;
   }
 
   // ISO 32000-1:2008, 7.3.10, EXAMPLE 3: a stream's Length may be an indirect object, even one that follows the stream. A Length whose resolution is already in progress cannot be used.
