@@ -321,6 +321,8 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `max-carrier-scan-steps` — Repeated work during colour conversion, bounded by maxCarrierScanSteps.
 - `max-coefficient-bytes` — Quantized coefficients a JPEG decode stores for a frame coded in several scans, bounded by maxCoefficientBytes.
 - `max-content-bytes` — Content bytes lexed per page by the interpreter, bounded by maxContentBytes.
+- `max-copied-bytes` — Heap bytes the objects copied for one placed page are estimated to take, bounded by maxCopiedBytes.
+- `max-copied-objects` — Objects copied for one placed page, bounded by maxCopiedObjects.
 - `max-cycle-steps` — Work spent describing reference cycles during comparison.
 - `max-decode-steps` — Steps spent reading a JPEG's headers or decoding its scans, bounded by maxDecodeSteps.
 - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
