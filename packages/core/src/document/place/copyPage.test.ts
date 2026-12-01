@@ -38,23 +38,29 @@ import { rect } from '../rect.ts';
 import { copyPage } from './copyPage.ts';
 import { placementHostOf } from './placementHost.ts';
 
-const sourceOf = (catalog: string, pages: string, page: string, objects: ReadonlyArray<TestObject>): Uint8Array =>
+const sourceOf = (
+  structure: { readonly catalog: string; readonly pages: string; readonly mediaBox: string },
+  page: string,
+  objects: ReadonlyArray<TestObject>,
+): Uint8Array =>
   buildPdf([
     {
       xref: 'classic',
       objects: [
-        { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
-        { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1${pages}>>` },
-        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]${page}>>` },
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R${structure.catalog}>>` },
+        { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1${structure.pages}>>` },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R${structure.mediaBox}${page}>>` },
         ...objects,
       ],
       trailer: '/Root 1 0 R',
     },
   ]).bytes;
 
-// A one-page source whose page dictionary adds `page` to its Parent and MediaBox.
-const load = (page: string, objects: ReadonlyArray<TestObject>, structure: { catalog?: string; pages?: string } = {}): LoadedDocument =>
-  loadDocument(sourceOf(structure.catalog ?? '', structure.pages ?? '', page, objects));
+// A one-page source whose page dictionary adds `page` to its Parent and, unless `mediaBox` replaces it, a MediaBox of its own.
+const load = (page: string, objects: ReadonlyArray<TestObject>, structure: { catalog?: string; pages?: string; mediaBox?: string } = {}): LoadedDocument =>
+  loadDocument(
+    sourceOf({ catalog: structure.catalog ?? '', pages: structure.pages ?? '', mediaBox: structure.mediaBox ?? '/MediaBox[0 0 100 100]' }, page, objects),
+  );
 
 const editedOf = (document: LoadedDocument): NonNullable<ReturnType<typeof internalsOf>>['objects'] => {
   const internals = internalsOf(document);
@@ -397,6 +403,22 @@ describe('reading the source', () => {
     ]);
   });
 
+  it('reads the members of an indirect Contents array, skipping those that name no copied stream, and refuses Contents of another kind', () => {
+    const source = load('/Contents 8 0 R', [
+      { number: 4, body: CONTENT },
+      { number: 5, body: streamBody('', 'q Q') },
+      { number: 6, body: FONT },
+      { number: 7, body: streamBody('', 'deleted') },
+      // A null, a dictionary, a deleted stream, the page itself and a missing object between the two content streams.
+      { number: 8, body: '[4 0 R null 6 0 R 7 0 R 3 0 R 9 0 R 5 0 R]' },
+    ]);
+    source.delete(pdfReference(7, 0));
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([page.contents, copiedNumbers(target, source), page.leftBehind.severedReferences]).toStrictEqual([[0, 2], [4, 5, 6], 1]);
+    expect(() => copyPage(createDocument(), load('/Contents 5', []), 0)).toThrow(ParseError);
+  });
+
   it('copies objects that live in object streams', () => {
     const source = loadDocument(
       buildPdf([
@@ -438,7 +460,7 @@ describe('reading the source', () => {
         { number: 6, body: '<</Font<</F1 7 0 R>>>>' },
         { number: 7, body: FONT },
       ],
-      { pages: '/Resources 6 0 R/MediaBox[0 0 200 300]/CropBox[0 0 150 250]/Rotate 90' },
+      { pages: '/Resources 6 0 R/MediaBox[0 0 200 300]/CropBox[0 0 150 250]/Rotate 90', mediaBox: '' },
     );
     const target = createDocument();
     const page = copyPage(target, source, 0);
@@ -448,7 +470,7 @@ describe('reading the source', () => {
       '<</S/Transparency/CS[/ICCBased 2 0 R]>>',
       [3],
       {
-        MediaBox: { rect: [0, 0, 100, 100], explicit: true },
+        MediaBox: { rect: [0, 0, 200, 300], explicit: true, inheritedFrom: pdfReference(2, 0) },
         CropBox: { rect: [0, 0, 150, 250], explicit: true, inheritedFrom: pdfReference(2, 0) },
         BleedBox: { rect: [0, 0, 150, 250], explicit: false },
         TrimBox: { rect: [10, 10, 90, 90], explicit: true },
@@ -578,6 +600,20 @@ describe('the limits of one copy', () => {
     { number: 6, body: '<</Font<</F1 5 0 R>>>>' },
   ];
 
+  // After the first copy, font 5 is edited; resources 6, which reaches it, is copied anew with it, which only the walk's end can tell.
+  const recopy = (options: { maxCopiedObjects?: number; maxCopiedBytes?: number }): string => {
+    const source = load('/Resources 6 0 R/Contents 4 0 R', objects);
+    const target = createDocument();
+    copyPage(target, source, 0);
+    source.set(pdfReference(5, 0), { kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('BaseFont').bytes, pdfName('Courier')]]) });
+    try {
+      const { copied } = copyPage(target, source, 0, options);
+      return `${String(copied.objects)} ${String(copied.bytes)}`;
+    } catch (error: unknown) {
+      return error instanceof ResourceLimitError ? error.reason : String(error);
+    }
+  };
+
   it('copies exactly maxCopiedObjects objects and refuses one more, leaving the host as it was', () => {
     const source = load('/Resources 6 0 R/Contents 4 0 R', objects);
     const target = createDocument();
@@ -605,6 +641,17 @@ describe('the limits of one copy', () => {
       }
     };
     expect([bytes, at(bytes), at(bytes - 1)]).toStrictEqual([heap(CONTENT) + heap(FONT) + heap('<</Font<</F1 5 0 R>>>>'), String(bytes), 'max-copied-bytes']);
+  });
+
+  it('counts against the limits the objects copied anew only because they reach an edited one', () => {
+    const resources = heap('<</Font<</F1 5 0 R>>>>');
+    const [, bytes = 0] = recopy({}).split(' ').map(Number);
+    expect([
+      recopy({ maxCopiedObjects: 2 }),
+      recopy({ maxCopiedObjects: 1 }),
+      recopy({ maxCopiedBytes: bytes }),
+      recopy({ maxCopiedBytes: bytes - resources }),
+    ]).toStrictEqual([`2 ${String(bytes)}`, 'max-copied-objects', `2 ${String(bytes)}`, 'max-copied-bytes']);
   });
 
   it('stops walking a long chain at the first object past the limit', () => {
