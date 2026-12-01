@@ -61,7 +61,7 @@ export interface LoadOptions {
   /** Most members one object stream may declare; default 100,000. */
   maxObjectStreamMembers?: number;
   /**
-   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), 128 per value or dictionary key plus 1 per byte for file syntax parsed, and the bytes walked to locate object-stream members; default 1 GiB or 64 times the file's length, whichever is larger.
+   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), and 128 per value or dictionary key plus 1 per byte for file syntax parsed; default 1 GiB or 64 times the file's length, whichever is larger.
    * Loading is one operation, and so is each later call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`; each read of a streamed save is its own operation. Past it, ResourceLimitError with reason `max-processed-bytes`.
    */
   maxProcessedBytes?: number;
