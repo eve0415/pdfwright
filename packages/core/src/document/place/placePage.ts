@@ -558,7 +558,11 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       colorants,
       overprint,
       outputIntents: outputIntents(page, catalog),
-      optionalContent: { addedGroups: layers.addedGroups.map(group => group.name), alternateConfigurations: layers.alternateConfigurations },
+      optionalContent: {
+        addedGroups: layers.addedGroups.map(group => group.name),
+        hidden: layers.hidden,
+        alternateConfigurations: layers.alternateConfigurations,
+      },
       leftBehind: {
         ...page.copy.leftBehind,
         printableAnnotations: printableAnnotations(page),

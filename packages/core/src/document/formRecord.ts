@@ -27,8 +27,15 @@ export interface PlacementReport {
   readonly overprint: boolean;
   /** The source's output intent names, which stay with that document. */
   readonly outputIntents: ReadonlyArray<{ readonly subtype: string; readonly outputConditionIdentifier: string }>;
-  /** Names of the groups added by this placement and the number of source configurations left behind. Groups already prepared for this target are omitted. */
-  readonly optionalContent: { readonly addedGroups: ReadonlyArray<string>; readonly alternateConfigurations: number };
+  /** The optional content reached by the form. */
+  readonly optionalContent: {
+    /** Names of group copies first prepared for this target by this call. They are saved only if a form using them is drawn. */
+    readonly addedGroups: ReadonlyArray<string>;
+    /** Reached groups that are off under the source's default configuration, counting reused groups and excluding usage overrides. */
+    readonly hidden: number;
+    /** Number of source alternate configurations that stay with the source. */
+    readonly alternateConfigurations: number;
+  };
   /** Printable annotations and entries left behind, the source document's structure tree presence, and objects that use the caller's resources. */
   readonly leftBehind: {
     readonly printableAnnotations: number;

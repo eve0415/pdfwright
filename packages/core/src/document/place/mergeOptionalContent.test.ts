@@ -622,3 +622,20 @@ it('sets both placed states in a target with BaseState Unchanged', () => {
     { OCGs: ['Target', 'A', 'B'], D: { BaseState: 'Unchanged', ON: ['A'], OFF: ['B', 'Target'], Order: ['A', 'B'] } },
   ]);
 });
+
+it('reports hidden groups on each placement and lists group names on first preparation', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const target = createDocument();
+  const first = placePage(target, source, 0);
+  const second = placePage(target, source, 0);
+  const own = placePage(source, source, 0);
+  target.addPage({ mediaBox: box }).draw(content => {
+    content.form(second, [...matrix]);
+  });
+  expect([first.placement.optionalContent, second.placement.optionalContent, own.placement.optionalContent]).toStrictEqual([
+    { addedGroups: ['A', 'B'], hidden: 1, alternateConfigurations: 0 },
+    { addedGroups: [], hidden: 1, alternateConfigurations: 0 },
+    { addedGroups: [], hidden: 1, alternateConfigurations: 0 },
+  ]);
+  expect(visible(loadDocument(target.save().chunks))).toBe('A');
+});

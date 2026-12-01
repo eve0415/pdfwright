@@ -70,6 +70,7 @@ interface Radio {
 /** The layer data a form needs when it is written, by copy id. */
 export interface PlacedOptionalContent {
   readonly used: boolean;
+  readonly hidden: number;
   readonly groups: ReadonlyArray<Group>;
   readonly applications: ReadonlyArray<Application<number>>;
   readonly radios: ReadonlyArray<Radio>;
@@ -304,6 +305,7 @@ export const prepareOptionalContent = (
   const originals = new Map<number, PdfReference>();
   const groups: Array<Group> = [];
   const copied = new Map<string, number>();
+  let hidden = 0;
   const own = 'page' in target && internalsOf(target)?.objects === objects;
   const reached = references(items(read, properties?.get(GROUPS), refuse)).filter(reference => page.copiedReference(reference) !== undefined);
   if (policy === 'refuse' && reached.length > 0) {
@@ -327,14 +329,16 @@ export const prepareOptionalContent = (
       return refuse();
     }
     copied.set(label, id);
+    const intents = groupIntents(read, entries);
+    const effective = applies(intents, config?.intents ?? view);
+    hidden += Number(effective && state === 'off');
     if (own) {
       originals.set(id, reference);
       continue;
     }
-    const intents = groupIntents(read, entries);
     const labelValue = read(entries.get(NAME));
     const name = labelValue?.kind === 'string' ? readTextString(labelValue.bytes, version).text : '';
-    groups.push({ id, name, state, intents, effective: applies(intents, config?.intents ?? view), locked: locked.has(label) });
+    groups.push({ id, name, state, intents, effective, locked: locked.has(label) });
   }
   if (policy === 'merge') {
     const registered = new Set(copied.values());
@@ -346,7 +350,7 @@ export const prepareOptionalContent = (
   }
   const alternateConfigurations = !used || own || policy === 'refuse' ? 0 : items(read, properties?.get(CONFIGS), refuse).length;
   if (groups.length === 0) {
-    return { used, groups, originals, applications: [], radios: [], addedGroups: [], alternateConfigurations };
+    return { used, hidden, groups, originals, applications: [], radios: [], addedGroups: [], alternateConfigurations };
   }
   if ('page' in target) {
     const parts = internalsOf(target);
@@ -386,7 +390,7 @@ export const prepareOptionalContent = (
   }
   const known = placementHostOf(target)?.optionalGroups;
   const addedGroups = groups.filter(group => known?.has(group.id) !== true);
-  return { used, groups, originals, applications: usage, radios: [...radios.values()], addedGroups, alternateConfigurations };
+  return { used, hidden, groups, originals, applications: usage, radios: [...radios.values()], addedGroups, alternateConfigurations };
 };
 
 const append = (read: Read, entries: PdfDictionaryEntries, key: Uint8Array, more: ReadonlyArray<PdfDirectObject>, first = false): void => {
