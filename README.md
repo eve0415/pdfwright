@@ -256,9 +256,9 @@ It walks fills, strokes, glyph fills and strokes, images, image masks and shadin
 A fill and stroke and text that fills and strokes give two paints, fill first; a tiling pattern's paint and a Type 3 glyph are not paints of their own, since the paints of the cell or the glyph's procedure follow, and paths that only clip are not paints.
 Each paint says what it marks:
 
-- `mark: 'none'` leaves no mark, because optional content hides it, its alpha is 0, it is in a `None` separation or a soft mask's group, or it paints a Pattern space with no pattern.
+- `mark: 'none'` leaves no mark, because optional content hides it, its alpha is 0, it is in a soft mask's group, or it paints a Pattern space with no pattern.
 - `mark: 'colour'` deposits `colour`, composited with the Normal blend mode and no transfer function: its space, its components clamped to the space's ranges after Default colour space substitution and an Indexed space's lookup, and for a Separation or DeviceN space the `alternate` colour its tint transform gives.
-- `mark: 'unknown'` is a paint whose colour the walk does not know: an image's samples, a shading, a colour that cannot be resolved (an Indexed index past `hival`, which renderers paint differently, among them), a DeviceN space of `None` colorants only, an annotation without an appearance, a blend mode other than Normal, or a transfer function (`TR`, `TR2`, or that of the paint that draws a tiling cell).
+- `mark: 'unknown'` is a paint whose colour the walk does not know: an image's samples, a shading, a colour that cannot be resolved (an Indexed index past `hival`, which renderers paint differently, among them), a `None` separation or a DeviceN space of `None` colorants only, which renderers paint differently, an annotation without an appearance, a blend mode other than Normal, or a transfer function (`TR`, `TR2`, or that of the paint that draws a tiling cell).
 
 Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in and its open marked content; what it shares with other paints is frozen, so the walk allocates one object a paint.
 Optional content is read as `listColorants` reads it, and `optionalContent: 'ignore'` reads every paint as visible. The walk takes `maxOperations`, `maxContentBytes`, `maxGlyphs` and `cmapProvider` as `extractText` does, and evaluating a tint transform counts against the processed bytes of the call.
@@ -302,7 +302,7 @@ A Separation or DeviceN colour is white only at tint 0 in every colorant and whe
 The example treats CalGray, CalRGB, Lab and ICCBased colours, also where a Default colour space puts them in place of a device space, as ink, since whether they are white depends on the profile and the output.
 It reads an `unknown` paint as ink, and it does not consider geometry: a paint outside the page's boxes, wholly clipped away or covered by a later paint still counts.
 Overprint is not considered either: it can only leave a colour that was painted before unchanged ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)).
-Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 differ from the specification and from one another where listed under Text below for optional content; MuPDF also ignores transfer functions and a DefaultGray space, and Ghostscript paints a DeviceN space of `None` colorants in its alternate space, which the walk reports as unknown.
+Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 differ from the specification and from one another where listed under Text below for optional content; MuPDF also ignores transfer functions, paints a `None` separation in its alternate space and draws the annotations that do not print, as Poppler does, and Ghostscript paints a DeviceN space of `None` colorants in its alternate space; the walk reports what renderers paint differently as unknown.
 
 ### Text
 
