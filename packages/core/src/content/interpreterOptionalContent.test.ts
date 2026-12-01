@@ -362,7 +362,7 @@ describe('optional content of nested streams', () => {
     ]);
     expect([paintsOf(result), result.glyphs.map(glyph => [glyph.paints, glyph.visiblePaints, glyph.seenPaints])]).toStrictEqual([
       ['text:page:hidden', 'fill:soft-mask:hidden', 'fill:type3-glyph:hidden'],
-      [[2, 0, 0]],
+      [[1, 0, 0]],
     ]);
   });
 

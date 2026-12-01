@@ -1238,7 +1238,14 @@ class Interpreter {
       hidden: step.scope.hidden,
       skippable: step.scope.skippable,
     };
-    this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
+    // The group's paints make the mask, not the glyph a procedure draws, so they are not counted among the glyph's paints.
+    const { glyphPaints } = this;
+    this.glyphPaints = undefined;
+    try {
+      this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
+    } finally {
+      this.glyphPaints = glyphPaints;
+    }
   }
 
   private textShow(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
