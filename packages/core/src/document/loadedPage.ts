@@ -12,7 +12,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
-import { cloneDirect, cloneObject } from '../object/cloneObject.ts';
+import { cloneDirect, copyObject } from '../object/cloneObject.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 
@@ -248,7 +248,7 @@ export const inherited = (
 
 const effectiveBox = (resolver: ObjectResolver, found: Found, where: string): EffectiveBox => {
   const corners = readPageRectangle(resolver, found.value, where);
-  return found.from === undefined ? { rect: corners, explicit: true } : { rect: corners, explicit: true, inheritedFrom: found.from };
+  return found.from === undefined ? { rect: corners, explicit: true } : { rect: corners, explicit: true, inheritedFrom: { ...found.from } };
 };
 
 const mediaBoxOf = (resolver: ObjectResolver, entry: PageEntry, cache?: InheritedCache): EffectiveBox => {
@@ -264,7 +264,7 @@ const mediaBoxOf = (resolver: ObjectResolver, entry: PageEntry, cache?: Inherite
 // Table 30, CropBox: "Default value: the value of MediaBox".
 const cropBoxOf = (resolver: ObjectResolver, entry: PageEntry, mediaBox: EffectiveBox, cache?: InheritedCache): EffectiveBox => {
   const crop = inherited(resolver, entry, { key: CROP_BOX, cache });
-  return crop === undefined ? { rect: mediaBox.rect, explicit: false } : effectiveBox(resolver, crop, `the CropBox of page ${label(entry.reference)}`);
+  return crop === undefined ? { rect: [...mediaBox.rect], explicit: false } : effectiveBox(resolver, crop, `the CropBox of page ${label(entry.reference)}`);
 };
 
 // Table 30, BleedBox, TrimBox and ArtBox: "Default value: the value of CropBox". Those three are not inheritable.
@@ -272,7 +272,7 @@ const productionBoxOf = (resolver: ObjectResolver, entry: PageEntry, name: 'Blee
   const value = dictionaryOf(resolver, entry.reference).get(pdfName(name).bytes);
   return present(resolver, value)
     ? effectiveBox(resolver, { value }, `the ${name} of page ${label(entry.reference)}`)
-    : { rect: cropBox.rect, explicit: false };
+    : { rect: [...cropBox.rect], explicit: false };
 };
 
 const userUnitOf = (resolver: ObjectResolver, entry: PageEntry): number => {
@@ -376,13 +376,13 @@ const setBox = (objects: PageObjects, entry: PageEntry, [name, corners]: readonl
   objects.set(entry.reference, { kind: 'dictionary', entries: dictionary });
 };
 
-const copied = (value: PdfObject | undefined): PdfObject | undefined => (value === undefined ? undefined : cloneObject(value));
+const copied = (value: PdfObject | undefined): PdfObject | undefined => (value === undefined ? undefined : copyObject(value));
 
 export const createLoadedPage = (context: ContentContext, entry: PageEntry, index: number): LoadedPage => {
   const resolver = context.objects;
   return {
     index,
-    reference: entry.reference,
+    reference: { ...entry.reference },
     boxes: () => effectiveBoxes(resolver, entry),
     box: name => effectivePageBox(resolver, entry, name),
     userUnit: () => userUnitOf(resolver, entry),

@@ -2,7 +2,7 @@ import { InvalidArgumentError } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { buildFseTable } from './fseEncoder.ts';
+import { buildFseTable, InvalidFseDistributionError } from './fseEncoder.ts';
 import { LITERAL_DISTRIBUTION, MATCH_DISTRIBUTION, OFFSET_DISTRIBUTION } from './predefinedTables.ts';
 
 // RFC 8878, Appendix A.1-A.3: the predefined decoding tables, one column per array, indexed by state.
@@ -64,25 +64,59 @@ describe('predefined FSE tables', () => {
     expect(() => table.invert(36, 0)).toThrow(/transition is unavailable/u);
   });
 
-  // RFC 8878, 4.1.1: the probabilities, with each -1 counting as one cell, sum to the table size 2 ** accuracy.
-  it.each([
-    { distribution: [1, 1, 1], accuracy: 2 },
-    { distribution: [2, 2, 1], accuracy: 2 },
-    { distribution: [1, 1, -1], accuracy: 2 },
-  ])('refuses distribution $distribution for a table of size 2 ** $accuracy', ({ distribution, accuracy }) => {
-    expect(() => buildFseTable(distribution, accuracy)).toThrow(InvalidArgumentError);
-    expect(() => buildFseTable(distribution, accuracy)).toThrow(/invalid predefined FSE distribution/u);
+  it('validates normalized counts and table logs before spreading symbols', () => {
+    const invalid = [
+      { distribution: [1, -1], accuracy: 0, reason: 'table-shape' },
+      ...[4, 21].map(accuracy => ({ distribution: [2 ** accuracy - 1, -1], accuracy, reason: 'table-shape' })),
+      ...[-1, 5.5, Number.NaN, Number.POSITIVE_INFINITY].map(accuracy => ({ distribution: [16, 16], accuracy, reason: 'table-shape' })),
+      ...[[], [32], [0, 32], [15, 16], [17, 16], Array.from({ length: 33 }, () => -1)].map(distribution => ({
+        distribution,
+        accuracy: 5,
+        reason: 'distribution',
+      })),
+      ...[
+        [33, -1],
+        [30, -2],
+        [16.5, 15.5],
+        [Number.NaN, 32],
+        [Number.POSITIVE_INFINITY, 1],
+      ].map(distribution => ({ distribution, accuracy: 5, reason: 'normalized-count' })),
+      { distribution: [...Array.from({ length: 256 }, () => -1), 0], accuracy: 8, reason: 'table-shape' },
+    ];
+    for (const { distribution, accuracy, reason } of invalid) {
+      expect(() => buildFseTable(distribution, accuracy)).toThrow(InvalidFseDistributionError);
+      expect(() => buildFseTable(distribution, accuracy)).toThrow(expect.objectContaining({ reason }));
+    }
+    expect(buildFseTable([31, 0, -1], 5).cells).toStrictEqual([
+      { symbol: 0, bits: 1, base: 30 },
+      ...Array.from({ length: 30 }, (_, base) => ({ symbol: 0, bits: 0, base })),
+      { symbol: 2, bits: 5, base: 0 },
+    ]);
+    for (const accuracy of [5, 8]) {
+      const size = 2 ** accuracy;
+      expect(
+        buildFseTable(
+          Array.from({ length: size }, () => -1),
+          accuracy,
+        ).cells,
+      ).toStrictEqual(Array.from({ length: size }, (_, state) => ({ symbol: size - state - 1, bits: accuracy, base: 0 })));
+    }
   });
 
-  it.each([
-    { distribution: [1, 1, 1, 1], accuracy: 2 },
-    { distribution: [2, 1, -1], accuracy: 2 },
-  ])('accepts distribution $distribution for a table of size 2 ** $accuracy', ({ distribution, accuracy }) => {
-    expect(
-      buildFseTable(distribution, accuracy)
-        .cells.map(cell => cell.symbol)
-        .toSorted((left, right) => left - right),
-    ).toStrictEqual(distribution.flatMap((probability, symbol) => Array.from({ length: probability === -1 ? 1 : probability }, () => symbol)));
+  it('builds every transition at the maximum table log', async () => {
+    const size = 2 ** 20;
+    const { cells: table } = buildFseTable([size - 1, 0, -1], 20);
+    const encoded = new DataView(new ArrayBuffer(table.length * 24));
+    let offset = 0;
+    for (const { symbol, bits, base } of table) {
+      encoded.setFloat64(offset, symbol, true);
+      encoded.setFloat64(offset + 8, bits, true);
+      encoded.setFloat64(offset + 16, base, true);
+      offset += 24;
+    }
+    // Little-endian triples (0, 1, size - 2), (0, 0, state - 1) for the middle states, and (2, 20, 0).
+    const digest = await crypto.subtle.digest('SHA-256', encoded);
+    expect(new Uint8Array(digest).toHex()).toBe('646c99351be865260055da1e22a7b5ad68ebf2e323a4d00a13b7aa58e9352ddb');
   });
 });
 

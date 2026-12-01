@@ -13,6 +13,10 @@ export const cloneDirect = (value: PdfDirectObject): PdfDirectObject => {
   if (value.kind === 'name' || value.kind === 'string' || value.kind === 'invalid') {
     return { ...value, bytes: Uint8Array.from(value.bytes) };
   }
+  if (value.kind === 'real' && typeof value.value !== 'number') {
+    const { numerator, denominator } = value.value;
+    return { kind: 'real', value: { numerator, denominator } };
+  }
   return { ...value };
 };
 

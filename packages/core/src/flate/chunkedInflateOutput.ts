@@ -27,6 +27,28 @@ export class ChunkedInflateOutput {
     }
   }
 
+  append(data: Uint8Array): void {
+    let offset = 0;
+    while (offset < data.length) {
+      if (this.total >= this.limit) {
+        throw new ResourceLimitError('max-output-bytes', `inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
+      }
+      const windowOffset = this.total & 32_767;
+      const length = Math.min(data.length - offset, this.chunk.length - this.used, this.window.length - windowOffset, this.limit - this.total);
+      const part = data.subarray(offset, offset + length);
+      this.chunk.set(part, this.used);
+      this.window.set(part, windowOffset);
+      this.used += length;
+      this.total += length;
+      offset += length;
+      if (this.used === this.chunk.length) {
+        this.ready.push(this.chunk);
+        this.chunk = new Uint8Array(65_536);
+        this.used = 0;
+      }
+    }
+  }
+
   copy(distance: number, length: number, offset: number): void {
     if (distance < 1 || distance > this.total || distance > 32_768) {
       throw new ParseError('invalid backward distance', offset);

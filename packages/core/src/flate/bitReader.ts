@@ -47,6 +47,15 @@ export class BitReader {
     this.position += count;
   }
 
+  /** Reads up to count bytes after byte alignment, leaving a truncated read at the end of the input. */
+  readBytes(count: number): Uint8Array {
+    this.alignByte();
+    const start = this.position / 8;
+    const end = Math.min(start + count, this.data.length);
+    this.position = end * 8;
+    return this.data.subarray(start, end);
+  }
+
   alignByte(): void {
     this.position = Math.ceil(this.position / 8) * 8;
   }

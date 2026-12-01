@@ -84,6 +84,15 @@ export class InflateOutput {
     this.bytes.writeByte(byte);
   }
 
+  /** Keeps the prefix that fits so partial output and budget refusals match byte-at-a-time writes. */
+  append(data: Uint8Array): void {
+    const length = Math.min(data.length, this.cap - this.bytes.length);
+    this.bytes.writeBytes(data.subarray(0, length));
+    if (length < data.length) {
+      this.reserve(1);
+    }
+  }
+
   copy(distance: number, length: number, offset: number): void {
     if (distance < 1 || distance > this.bytes.length || distance > 32_768) {
       throw new ParseError('invalid backward distance', offset);
@@ -186,6 +195,15 @@ const decodeCompressed = (reader: BitReader, output: InflateOutput, trees: reado
   }
 };
 
+// RFC 1951, 3.2.4: stored data is byte-aligned; preserve all available bytes before reporting the first missing byte.
+const copyStored = (reader: BitReader, output: InflateOutput | ChunkedInflateOutput, length: number): void => {
+  const bytes = reader.readBytes(length);
+  output.append(bytes);
+  if (bytes.length < length) {
+    reader.readBits(8);
+  }
+};
+
 const decodeRaw = (data: Uint8Array, output: InflateOutput): DecodedRaw => {
   const reader = new BitReader(data);
   let last = 0;
@@ -200,9 +218,7 @@ const decodeRaw = (data: Uint8Array, output: InflateOutput): DecodedRaw => {
       if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
         throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8));
       }
-      for (let index = 0; index < length; index++) {
-        output.push(reader.readBits(8));
-      }
+      copyStored(reader, output, length);
     } else if (blockType === 1 || blockType === 2) {
       const trees = blockType === 1 ? FIXED : dynamicTrees(reader);
       decodeCompressed(reader, output, trees);
@@ -333,9 +349,7 @@ const decodeChunks = function* (data: Uint8Array, limit: number, warnings?: Arra
       if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
         throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8));
       }
-      for (let index = 0; index < length; index++) {
-        output.push(reader.readBits(8));
-      }
+      copyStored(reader, output, length);
       let chunk = output.take();
       while (chunk !== undefined) {
         checksum = updateAdler32(checksum, chunk);
