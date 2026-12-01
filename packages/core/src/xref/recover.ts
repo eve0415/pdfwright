@@ -172,11 +172,8 @@ const headerStart = (bytes: Uint8Array, keyword: number): number | undefined => 
   return numberStart;
 };
 
-// Compares two copies' bytes, charging each byte compared to `meter`. Members that share a span share one view of it, and views of one range compare equal without a walk.
+// Compares two copies' bytes, charging each byte compared to `meter`.
 const sameBytes = (left: Uint8Array, right: Uint8Array, meter: WorkBudget): boolean => {
-  if (left === right || (left.buffer === right.buffer && left.byteOffset === right.byteOffset && left.length === right.length)) {
-    return true;
-  }
   if (left.length !== right.length) {
     return false;
   }
@@ -486,6 +483,7 @@ export const reconstructIndex = (input: ByteSource, context: ObjectStreamContext
   // Whether a copy differs from the latest, by the views of their bytes. A value is read from its view alone, and members sharing a span share its view, so one pair of views recurs across members and object numbers and is compared once.
   const compared = new Map<Uint8Array, Map<Uint8Array, boolean>>();
   const differs = (candidate: Candidate, latest: Candidate): boolean => {
+    // Every top-level copy has a view of its own, and members that share a span share one, so one view is one value.
     if (candidate.bytes === latest.bytes) {
       return false;
     }
