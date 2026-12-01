@@ -42,12 +42,12 @@ export interface StoredObject {
 // Heap bytes per source byte of a parsed dictionary, rounded up from the 10-entry page dictionary measured at 5,619 bytes of heap for about 150 source bytes.
 const HEAP_PER_SOURCE_BYTE = 40;
 
-// Stream data is free while it is a view of the source; data copied because it spans segments counts in full.
-const cost = (object: StoredObject, source: ByteSource): number => {
+// Stream data is free while it is a view of the source, whose segments' buffers are `sourceBuffers`; data copied out of a window counts in full.
+const cost = (object: StoredObject, sourceBuffers: ReadonlySet<ArrayBufferLike>): number => {
   const span = object.source;
   const end = span.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : span.valueEnd;
   const { value } = object;
-  const data = value.kind === 'stream' && !source.holds(value.data) ? value.data.byteLength : 0;
+  const data = value.kind === 'stream' && !sourceBuffers.has(value.data.buffer) ? value.data.byteLength : 0;
   return HEAP_PER_SOURCE_BYTE * (end - span.valueStart) + 128 + data;
 };
 
@@ -77,9 +77,12 @@ export class ObjectStore {
   private readonly duplicateKeys = new Set<number>();
   private readonly dangling = new Set<string>();
   private lastEndstream: number | undefined;
+  // The buffers of the source's segments, collected once so that telling a view of the source from a copy costs no walk of the segments.
+  private readonly sourceBuffers: ReadonlySet<ArrayBufferLike>;
 
   constructor(source: ByteSource, index: ObjectIndex, context: StoreContext) {
     this.source = source;
+    this.sourceBuffers = new Set(source.segments.map(segment => segment.buffer));
     this.index = index;
     this.context = context;
   }
@@ -91,6 +94,8 @@ export class ObjectStore {
 
   // Adds an entry as the most recently used and evicts the least recently used others until the cache is within its budget; each eviction removes one entry, so the work is constant per entry added.
   private remember(key: number, entry: CacheEntry): void {
+    // A parse nested in a parse of the same object adds it twice; the earlier copy's cost goes with it.
+    this.take(key);
     this.cache.set(key, entry);
     this.cached += entry.cost;
     for (const [oldestKey, oldest] of this.cache) {
@@ -114,7 +119,7 @@ export class ObjectStore {
 
   // Decoded data is free while it is a view of the source, as stream data is; each member costs its entry in the member table.
   private decodedCost(stream: DecodedObjectStream): number {
-    const data = this.source.segments.some(segment => segment.buffer === stream.data.buffer) ? 0 : stream.data.byteLength;
+    const data = this.sourceBuffers.has(stream.data.buffer) ? 0 : stream.data.byteLength;
     return data + BYTES_PER_MEMBER * stream.members.length;
   }
 
@@ -259,7 +264,7 @@ export class ObjectStore {
     }
     const object = this.parse(objectNumber);
     if (object !== undefined) {
-      this.remember(objectNumber, { kind: 'object', object, cost: cost(object, this.source) });
+      this.remember(objectNumber, { kind: 'object', object, cost: cost(object, this.sourceBuffers) });
     }
     return object;
   }

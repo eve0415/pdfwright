@@ -374,6 +374,76 @@ describe('object store', () => {
     expect(() => readInTurn(used - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
+  it('tells data that is a view of a segmented source from copied data without walking the segments on each read', () => {
+    const pdf = twoStreams('flate');
+    let reads = 0;
+    const segments = Array.from({ length: Math.ceil(pdf.bytes.length / 16) }, (_, index) => {
+      const segment = pdf.bytes.slice(index * 16, index * 16 + 16);
+      const { buffer } = segment;
+      Object.defineProperty(segment, 'buffer', {
+        get: () => {
+          reads++;
+          return buffer;
+        },
+      });
+      return segment;
+    });
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { source: new ByteSource(segments), parsedObjectCacheBytes: 1_048_576 });
+    reads = 0;
+    // Members of the two Flate streams in turn: every read after the first moves one decoded stream into the cache.
+    for (let round = 0; round < 10; round++) {
+      store.resolve(20 + (round % 2), 0);
+      store.resolve(22 + (round % 2), 0);
+    }
+    expect(reads).toBe(0);
+  });
+
+  it('counts an object once when resolving it parses it again from inside its own parse', () => {
+    // In-file stream 3 takes its Length from object 26 in stream 102, whose DecodeParms is object 23 in stream 101, whose DecodeParms is stream 3 again, so resolving 3 parses it a second time inside the first parse.
+    const filler = Array.from({ length: 40 }, (_, index) => ({ number: 200 + index, body: `(filler ${String(index)})` }));
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [{ number: 3, body: '<< /Length 26 0 R >>\nstream\nabc endstream xyz\nendstream' }, ...filler],
+        objectStreams: [
+          {
+            number: 101,
+            members: [
+              { number: 23, body: '<< >>' },
+              { number: 24, body: '(a)' },
+            ],
+            dictionary: '/DecodeParms 3 0 R',
+          },
+          {
+            number: 102,
+            members: [
+              { number: 26, body: '17' },
+              { number: 27, body: '(b)' },
+            ],
+            dictionary: '/DecodeParms 23 0 R',
+          },
+          ...[0, 1, 2, 3, 4].map(index => ({ number: 103 + index, members: [{ number: 30 + index, body: `(other ${String(index)})` }] })),
+        ],
+      },
+    ]);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: 4000 });
+    for (let round = 0; round < 3; round++) {
+      store.resolve(3, 0);
+      // The fillers and five other object streams push everything else out of the cache.
+      for (const { number } of filler) {
+        store.resolve(number, 0);
+      }
+      for (let index = 0; index < 5; index++) {
+        store.resolve(30 + index, 0);
+      }
+    }
+    // Three fillers of 528 bytes each fit the budget, so the first is still cached after the other two.
+    const first = store.resolve(200, 0);
+    store.resolve(201, 0);
+    store.resolve(202, 0);
+    expect(store.resolve(200, 0)).toBe(first);
+  });
+
   it('refuses an object stream whose in-use entry has a generation other than 0', () => {
     const pdf = buildPdf([{ xref: 'stream', objects: [], objectStreams: [{ number: 5, members: [{ number: 2, body: '(member)' }] }] }]);
     const location = pdf.offsets.get(5) ?? 0;
