@@ -88,6 +88,7 @@ describe('fixture builder reachability', () => {
       'flate/lz77.ts',
       'flate/tables.ts',
       'testing.ts',
+      'testing/buildPdfError.ts',
       'testing/pdfBuilder.ts',
     ]);
     expect(code.includes(BUILDER_MARKER)).toBe(true);

@@ -208,6 +208,7 @@ describe('properties', () => {
             objectStreams: xref === 'classic' ? [] : [{ number: 10 + index, members: [{ number: 20 + index, body: `(member ${String(index)})` }] }],
             trailer: '/Root 1 0 R',
           })),
+          { nonConforming: ['original-hybrid'] },
         );
         const chunks = Array.from({ length: Math.ceil(pdf.bytes.length / size) }, (_, index) => pdf.bytes.subarray(index * size, index * size + size));
         const startxref = pdf.sections.at(-1) ?? 0;

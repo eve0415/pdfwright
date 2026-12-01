@@ -1,12 +1,12 @@
-import type { TestObjectStream, TestSection } from './pdfBuilder.ts';
+import type { BuildPdfOptions, TestObjectStream, TestSection } from './pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pdfReference, pdfString } from '../object/pdfObject.ts';
 
+import { BuildPdfError } from './buildPdfError.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from './pdfBuilder.ts';
 
 const CATALOG = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
@@ -25,18 +25,21 @@ describe('Latin-1 text and bytes', () => {
     ['an en dash', 'a–b'],
     ['an astral character', 'x\u{1F600}'],
   ])('refuses %s', (_, text) => {
-    expect(() => latin1Bytes(text)).toThrow(InvalidArgumentError);
-    expect(() => latin1Bytes(text)).toThrow(expect.objectContaining({ reason: 'not-latin1' }));
+    expect(() => latin1Bytes(text)).toThrow(BuildPdfError);
+    expect(() => latin1Bytes(text)).toThrow(expect.objectContaining({ buildReason: 'not-latin1' }));
   });
 
   it('writes a Latin-1 stream body with a Length that counts its bytes, and refuses a body it cannot write', () => {
     const pdf = buildPdf([{ xref: 'classic', objects: [CATALOG, PAGES, { number: 3, body: streamBody('', 'été') }], trailer: '/Root 1 0 R' }]);
     expect([pdf.bytes.length, pdf.text.includes('/Length 3>>\nstream\nété\nendstream')]).toStrictEqual([pdf.text.length, true]);
     const unwritable = () => buildPdf([{ xref: 'classic', objects: [CATALOG, PAGES, { number: 3, body: streamBody('', '–') }] }]);
-    expect(unwritable).toThrow(InvalidArgumentError);
-    expect(unwritable).toThrow(expect.objectContaining({ reason: 'not-latin1' }));
+    expect(unwritable).toThrow(BuildPdfError);
+    expect(unwritable).toThrow(expect.objectContaining({ buildReason: 'not-latin1' }));
   });
 });
+
+// An original hybrid section whose highest object number is `highest`.
+const hybridUpTo = (highest: number): TestSection => ({ xref: 'hybrid', objects: [CATALOG, { number: highest, body: 'null' }], xrefStreamNumber: 2 });
 
 describe('sections the builder refuses', () => {
   const member = { number: 4, body: '(member)' };
@@ -90,8 +93,8 @@ describe('sections the builder refuses', () => {
       'xref-stream-number',
     ],
   ] as const)('refuses %s', (_, section, reason) => {
-    expect(() => buildPdf([section])).toThrow(InvalidArgumentError);
-    expect(() => buildPdf([section])).toThrow(expect.objectContaining({ reason }));
+    expect(() => buildPdf([section])).toThrow(BuildPdfError);
+    expect(() => buildPdf([section])).toThrow(expect.objectContaining({ buildReason: reason }));
   });
 
   it('accepts generation 65535, a number repeated within a section, and a later section reusing the stream number', () => {
@@ -123,14 +126,79 @@ describe('sections the builder refuses', () => {
   });
 
   it.each([
-    ['below', 3, 4],
-    ['above', 50, 51],
-  ])('numbers a default cross-reference stream above an explicit one %s the objects', (_, explicit, numbered) => {
+    ['above the objects', 3, [PAGES], 4],
+    ['below a later object', 3, [PAGES, { number: 4, body: '(four)' }], 5],
+    ['far above the objects', 50, [PAGES], 51],
+  ])('numbers a default cross-reference stream one above every number in the file, an explicit one %s included', (_, explicit, later, numbered) => {
     const pdf = buildPdf([
       { xref: 'stream', objects: [CATALOG], xrefStreamNumber: explicit, trailer: '/Root 1 0 R' },
-      { xref: 'stream', objects: [PAGES], trailer: '/Root 1 0 R' },
+      { xref: 'stream', objects: later, trailer: '/Root 1 0 R' },
     ]);
     expect([pdf.text.indexOf(`${String(numbered)} 0 obj\n<</Type/XRef`), pdf.size]).toStrictEqual([pdf.sections[1], numbered + 1]);
+  });
+
+  it('writes an original classic table of 65536 rows, one per number below its Size, and refuses one of 65537 before writing it', () => {
+    const pdf = buildPdf([{ xref: 'classic', objects: [CATALOG, { number: 65_535, body: 'null' }], trailer: '/Root 1 0 R' }]);
+    const lines = xrefLines(pdf.text, pdf.sections[0] ?? 0);
+    expect([lines.slice(0, 2), lines.length - 2, pdf.size]).toStrictEqual([['xref', '0 65536'], 65_536, 65_536]);
+    const refused = { xref: 'classic', objects: [CATALOG, { number: 65_536, body: 'null' }] } as const;
+    expect(() => buildPdf([refused])).toThrow(BuildPdfError);
+    expect(() => buildPdf([refused])).toThrow(expect.objectContaining({ buildReason: 'table-rows' }));
+  });
+
+  it('bounds the rows of an original hybrid table as of a classic one', () => {
+    const pdf = buildPdf([hybridUpTo(65_535)], ORIGINAL_HYBRID);
+    expect(xrefLines(pdf.text, pdf.sections[0] ?? 0).slice(0, 2)).toStrictEqual(['xref', '0 65536']);
+    expect(() => buildPdf([hybridUpTo(65_536)], ORIGINAL_HYBRID)).toThrow(expect.objectContaining({ buildReason: 'table-rows' }));
+  });
+
+  it('leaves a sparse cross-reference stream unbounded, since it writes rows only for the numbers it uses', () => {
+    const pdf = buildPdf([{ xref: 'stream', objects: [CATALOG, { number: 8_000_000, body: '(high)' }], trailer: '/Root 1 0 R' }]);
+    const section = pdf.sections[0] ?? 0;
+    expect(pdf.text.slice(section, pdf.text.indexOf('/Length', section))).toBe(
+      '8000001 0 obj\n<</Type/XRef/Size 8000002/W[1 4 2]/Index[0 2 8000000 2]/Root 1 0 R',
+    );
+  });
+
+  it('refuses an original hybrid section unless the options ask for that non-conforming shape', () => {
+    const section = { xref: 'hybrid', objects: [CATALOG], trailer: '/Root 1 0 R' } as const;
+    expect(() => buildPdf([section])).toThrow(BuildPdfError);
+    expect(() => buildPdf([section])).toThrow(expect.objectContaining({ buildReason: 'original-hybrid' }));
+    expect(buildPdf([section], ORIGINAL_HYBRID).text).toContain('/XRefStm ');
+  });
+
+  it('writes each section the Size of the numbers it and the sections before it use, and lists in an update only its own entries', () => {
+    const pdf = buildPdf([
+      { xref: 'classic', objects: [CATALOG, PAGES], trailer: '/Root 1 0 R' },
+      { xref: 'classic', objects: [{ number: 9, body: '(nine)' }], trailer: '/Root 1 0 R' },
+      { xref: 'classic', objects: [{ number: 4, body: '(four)' }], trailer: '/Root 1 0 R' },
+    ]);
+    expect([...pdf.text.matchAll(/\/Size (\d+)/gu)].map(match => match[1])).toStrictEqual(['3', '10', '10']);
+    expect(pdf.sections.slice(1).map(section => xrefLines(pdf.text, section))).toStrictEqual([
+      ['xref', '9 1', `${String(pdf.offsets.get(9)).padStart(10, '0')} 00000 n `],
+      ['xref', '4 1', `${String(pdf.offsets.get(4)).padStart(10, '0')} 00000 n `],
+    ]);
+  });
+});
+
+// Counts reads of the free entries' numbers while building a section that lists `count` of them, so a check that compares each entry with every other shows as a count that grows faster than the list.
+const freeNumberReads = (count: number): number => {
+  let total = 0;
+  const free = Array.from({ length: count }, (_, index) => ({
+    get number(): number {
+      total++;
+      return 3 + index;
+    },
+    generation: 1,
+  }));
+  buildPdf([{ xref: 'stream', objects: [CATALOG, PAGES], free, trailer: '/Root 1 0 R' }]);
+  return total;
+};
+
+describe('free list checks', () => {
+  it('reads each free entry a fixed number of times, so checking a list is linear in its length', () => {
+    const [one = 0, two = 0, three = 0] = [256, 512, 768].map(freeNumberReads);
+    expect(three - two).toBe(two - one);
   });
 });
 
@@ -150,6 +218,9 @@ const STREAM_UPDATE = {
   ],
   trailer: '/Root 1 0 R',
 } as const satisfies TestSection;
+// The option that lets a test write the original section as hybrid, a shape ISO 32000-1 does not allow but readers meet.
+const ORIGINAL_HYBRID = { nonConforming: ['original-hybrid'] } as const satisfies BuildPdfOptions;
+
 const HYBRID_UPDATE = {
   xref: 'hybrid',
   objects: [{ number: 7, body: '(seven)' }],
@@ -288,7 +359,7 @@ describe('free lists', () => {
   });
 
   it('writes the free list of a hybrid section to its classic table', () => {
-    const pdf = buildPdf([{ ...HYBRID_UPDATE, objects: [CATALOG, PAGES], free: [{ number: 3, generation: 4 }] }]);
+    const pdf = buildPdf([{ ...HYBRID_UPDATE, objects: [CATALOG, PAGES], free: [{ number: 3, generation: 4 }] }], ORIGINAL_HYBRID);
     expect(xrefLines(pdf.text, pdf.sections[0] ?? 0).slice(2, 6)).toStrictEqual([
       '0000000003 65535 f ',
       `${String(pdf.offsets.get(1)).padStart(10, '0')} 00000 n `,
@@ -311,18 +382,18 @@ describe('free lists', () => {
       ],
     ],
   ])('refuses to list %s as free', (_, free) => {
-    expect(() => buildPdf([{ xref: 'classic', objects, free }])).toThrow(InvalidArgumentError);
-    expect(() => buildPdf([{ xref: 'classic', objects, free }])).toThrow(expect.objectContaining({ reason: 'free-entry' }));
+    expect(() => buildPdf([{ xref: 'classic', objects, free }])).toThrow(BuildPdfError);
+    expect(() => buildPdf([{ xref: 'classic', objects, free }])).toThrow(expect.objectContaining({ buildReason: 'free-entry' }));
   });
 
   it('refuses a cross-reference stream numbered like a free object', () => {
     const section = { xref: 'stream', objects, free: [{ number: 9, generation: 1 }], xrefStreamNumber: 9 } as const;
-    expect(() => buildPdf([section])).toThrow(InvalidArgumentError);
-    expect(() => buildPdf([section])).toThrow(expect.objectContaining({ reason: 'xref-stream-number' }));
+    expect(() => buildPdf([section])).toThrow(BuildPdfError);
+    expect(() => buildPdf([section])).toThrow(expect.objectContaining({ buildReason: 'xref-stream-number' }));
   });
 
   it('leaves the members of an original hybrid section out of its classic table, so that its stream is consulted', () => {
-    const pdf = buildPdf([{ ...HYBRID_UPDATE, objects: [CATALOG, PAGES, { number: 7, body: '(seven)' }] }]);
+    const pdf = buildPdf([{ ...HYBRID_UPDATE, objects: [CATALOG, PAGES, { number: 7, body: '(seven)' }] }], ORIGINAL_HYBRID);
     expect(xrefLines(pdf.text, pdf.sections[0] ?? 0)).toStrictEqual([
       'xref',
       '0 9',
@@ -427,6 +498,27 @@ const objectStream = (encoding: TestObjectStream['encoding']): TestSection => ({
   objects: [CATALOG, PAGES],
   objectStreams: [encoding === undefined ? { number: 3, members: STREAM_MEMBERS } : { number: 3, members: STREAM_MEMBERS, encoding }],
   trailer: '/Root 1 0 R',
+});
+
+describe('hybrid updates', () => {
+  it('indexes the cross-reference stream itself when the section has no object-stream member, rather than writing an empty Index', () => {
+    const pdf = buildPdf([ORIGINAL, { xref: 'hybrid', objects: [{ number: 3, generation: 1, body: '(three again)' }], trailer: '/Root 1 0 R' }]);
+    const stream = pdf.text.indexOf('4 0 obj\n<</Type/XRef');
+    expect(pdf.text.startsWith('4 0 obj\n<</Type/XRef/Size 5/W[1 4 2]/Index[4 1]/Length 7>>', stream)).toBe(true);
+    expect(rows(streamData(pdf.text, stream))).toStrictEqual([[1, stream, 0]]);
+    expect(xrefLines(pdf.text, pdf.sections[1] ?? 0)).toStrictEqual([
+      'xref',
+      '3 2',
+      `${String(pdf.offsets.get(3)).padStart(10, '0')} 00001 n `,
+      `${String(stream).padStart(10, '0')} 00000 n `,
+    ]);
+    const document = loadDocument(pdf.bytes);
+    expect([document.structure.status, document.warnings, document.get(pdfReference(3, 1))]).toStrictEqual([
+      'intact',
+      [],
+      pdfString(latin1Bytes('three again')),
+    ]);
+  });
 });
 
 describe('object stream encodings', () => {

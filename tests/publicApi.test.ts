@@ -19,7 +19,7 @@ import {
   rect,
   walkPaints,
 } from '@pdfwright/core';
-import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
+import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
@@ -130,7 +130,7 @@ describe('public API', () => {
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
       ],
-      '@pdfwright/core/testing': ['buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
+      '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
       '@pdfwright/illustrator': ['readIllustratorPdf', 'writeIllustratorPdf'],
     });
   });
@@ -281,10 +281,11 @@ describe('@pdfwright/core/testing', () => {
     expect(loaded.get(pdfReference(6, 0)).kind).toBe('dictionary');
   });
 
-  it('refuses a section it cannot write with the error class the main entry exports', () => {
+  it('refuses a section it cannot write with its own subclass of InvalidArgumentError from the main entry', () => {
     const section = { xref: 'classic', objects: [], objectStreams: [{ number: 1, members: [] }] } as const;
+    expect(() => buildPdf([section])).toThrow(BuildPdfError);
     expect(() => buildPdf([section])).toThrow(InvalidArgumentError);
-    expect(() => buildPdf([section])).toThrow(expect.objectContaining({ reason: 'classic-object-streams' }));
+    expect(() => buildPdf([section])).toThrow(expect.objectContaining({ reason: undefined, buildReason: 'classic-object-streams' }));
   });
 });
 
