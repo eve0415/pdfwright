@@ -59,12 +59,12 @@ describe('file object limits', () => {
     });
 
     it.each(['classic', 'stream', 'hybrid'] as const)('limits the %s section dictionary', xref => {
-      const pdf = buildPdf([{ xref, objects: [catalog, pages], trailer: `${root}/Extra ${body}` }]);
+      const pdf = buildPdf([{ xref, objects: [catalog, pages], trailer: `${root}/Extra ${body}` }], { nonConforming: ['original-hybrid'] });
       expect(resourceLimit(() => loadDocument(pdf.bytes, options))).toMatchObject({ reason });
     });
 
     it('limits the dictionary of the stream a hybrid section names in XRefStm', () => {
-      const pdf = buildPdf([{ xref: 'hybrid', objects: [catalog, pages], trailer: root }]);
+      const pdf = buildPdf([{ xref: 'hybrid', objects: [catalog, pages], trailer: root }], { nonConforming: ['original-hybrid'] });
       const extra = `/Extra ${body}`;
       const startxref = `startxref\n${String(pdf.sections[0])}`;
       expect([pdf.text.split('/Type/XRef').length, pdf.text.split(startxref).length]).toStrictEqual([2, 2]);

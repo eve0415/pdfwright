@@ -22,6 +22,7 @@ const examples = [
   ['### Checking the text of a proof', '../inspect/proofExample.ts'],
   ['## Setting metadata', '../metadata/metadataExample.ts'],
   ['## Colour conversion and PDF/X-4 checks', '../colorConvert/printConversionExample.ts'],
+  ['## Fixture PDFs for tests', '../testing/fixtureExample.ts'],
 ] as const;
 
 describe('readme example', () => {

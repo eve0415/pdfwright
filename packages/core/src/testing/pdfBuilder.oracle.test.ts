@@ -1,4 +1,4 @@
-import type { TestSection } from './pdfBuilder.ts';
+import type { BuildPdfOptions, TestSection } from './pdfBuilder.ts';
 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -47,7 +47,37 @@ const BUILDS: ReadonlyArray<readonly [string, ReadonlyArray<TestSection>, Readon
   ],
   ['a Flate cross-reference stream', [original('stream', { ...members, xrefStreamEncoding: 'flate' })], [[6, '[ 6 (six) ]']]],
   ['a Flate cross-reference stream with the Up predictor', [original('stream', { ...members, xrefStreamEncoding: 'flate-up' })], [[6, '[ 6 (six) ]']]],
-  ['an original hybrid section', [original('hybrid', members)], [[4, '(four)']]],
+  [
+    'a cross-reference stream with free entries, an explicit number and a Flate object stream',
+    [
+      original('stream', {
+        objectStreams: [{ number: 5, members: [{ number: 4, body: '(four)' }], encoding: 'flate' }],
+        free: [{ number: 7, generation: 1 }],
+        xrefStreamNumber: 20,
+      }),
+    ],
+    [[4, '(four)']],
+  ],
+  [
+    'a hybrid update with no object-stream member',
+    [original('classic'), { xref: 'hybrid', objects: [{ number: 7, body: '(seven)' }], trailer: ROOT }],
+    [[7, '(seven)']],
+  ],
+  [
+    'a classic update that adds a number above the original Size',
+    [original('classic'), { xref: 'classic', objects: [{ number: 9, body: '(nine)' }], trailer: ROOT }],
+    [[9, '(nine)']],
+  ],
+  [
+    'a stream update that adds a number above the original Size',
+    [original('classic'), { xref: 'stream', objects: [{ number: 9, body: '(nine)' }], trailer: ROOT }],
+    [[9, '(nine)']],
+  ],
+  [
+    'a hybrid update with free entries above the original Size',
+    [original('stream'), { xref: 'hybrid', objects: [], free: [{ number: 12, generation: 1 }], trailer: ROOT, ...members }],
+    [[6, '[ 6 (six) ]']],
+  ],
   [
     'a hybrid update whose member the classic table omits',
     [original('classic'), { xref: 'hybrid', objects: [], trailer: ROOT, ...members }],
@@ -77,6 +107,9 @@ const BUILDS: ReadonlyArray<readonly [string, ReadonlyArray<TestSection>, Readon
   ],
 ];
 
+// An original hybrid section is a shape ISO 32000-1:2008, 7.5.8.4 does not allow, which the builder writes only when asked; readers still meet it.
+const NON_CONFORMING = [['an original hybrid section', [original('hybrid', members)], [[4, '(four)']]]] as const;
+
 const withFile = async <T>(bytes: Uint8Array, run: (file: string) => Promise<T>): Promise<T> => {
   const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-builder-'));
   try {
@@ -89,8 +122,11 @@ const withFile = async <T>(bytes: Uint8Array, run: (file: string) => Promise<T>)
 };
 
 describe('built test PDFs read by qpdf', () => {
-  it.each(BUILDS)('checks %s with no warning and shows its objects', async (_, sections, objects) => {
-    const report = await withFile(buildPdf(sections).bytes, async file => {
+  it.each([
+    ...BUILDS.map(([name, sections, objects]) => [name, sections, objects, {}] as const),
+    ...NON_CONFORMING.map(([name, sections, objects]) => [name, sections, objects, { nonConforming: ['original-hybrid'] }] as const),
+  ])('checks %s with no warning and shows its objects', async (_, sections, objects, options: BuildPdfOptions) => {
+    const report = await withFile(buildPdf(sections, options).bytes, async file => {
       // runQpdf rejects on exit 3, which is how qpdf reports a file it had to warn about or recover.
       const check = await runQpdf(['--check', file]);
       const shown = await Promise.all(objects.map(async ([number]) => (await runQpdf([`--show-object=${String(number)}`, file])).stdout));

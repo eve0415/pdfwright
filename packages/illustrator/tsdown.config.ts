@@ -1,3 +1,3 @@
 import { defineConfig } from 'tsdown';
 
-export default defineConfig({ platform: 'neutral' });
+export default defineConfig({ platform: 'neutral', entry: { index: 'src/index.ts' } });
