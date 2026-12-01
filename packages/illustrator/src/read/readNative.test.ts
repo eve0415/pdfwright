@@ -30,7 +30,8 @@ const geometry = {
 const [square] = geometry.subpaths;
 const white = { name: 'White', alternate: [0.2, 0, 0, 0] } as const;
 const document: IllustratorDocument = {
-  artboard: { width: 100, height: 70, bleed: 3, name: 'Board' },
+  artboards: [{ width: 100, height: 70, name: 'Board' }],
+  bleed: 3,
   layers: [
     { name: 'Hidden', visible: false, items: [] },
     {
@@ -120,7 +121,7 @@ describe('native model reader', () => {
 
   it('reads no artboard name when the native data marks it as the default name', () => {
     const native = edited(nativeBytes, '%_0 /Bool (IsArtboardDefaultName) ,', '%_1 /Bool (IsArtboardDefaultName) ,');
-    expect(readNative(native, date).document.artboard).toStrictEqual({ width: 100, height: 70, bleed: { top: 3, right: 3, bottom: 3, left: 3 } });
+    expect(readNative(native, date).document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
   });
 
   it('reads an octal escape in a layer name as the character it codes', () => {
@@ -173,7 +174,7 @@ describe('native model reader', () => {
 
   it('reads an artboard name with octal escapes of a paragraph separator', () => {
     const native = edited(nativeBytes, '%_(Board) /UnicodeString', String.raw`%_(Bo\342\200\251ard) /UnicodeString`);
-    expect(readNative(native, date).document.artboard).toMatchObject({ name: 'Bo\u2029ard' });
+    expect(readNative(native, date).document.artboards).toMatchObject([{ name: 'Bo\u2029ard' }]);
   });
 
   it('reports only the setup blocks it does not know', () => {
@@ -192,7 +193,7 @@ describe('native model reader', () => {
       return { kind: 'line', to: [50 + 40 * Math.cos(angle), 35 + 30 * Math.sin(angle)] } as const;
     });
     const clipped: IllustratorDocument = {
-      artboard: { width: 100, height: 70 },
+      artboards: [{ width: 100, height: 70 }],
       layers: [
         {
           name: 'Clipped',
@@ -221,14 +222,14 @@ describe('native model reader', () => {
     for (let level = 0; level < 128; level += 2) {
       item = { kind: 'group', items: [{ kind: 'clipGroup', clip: geometry, items: [item] }] };
     }
-    const nested: IllustratorDocument = { artboard: { width: 100, height: 70 }, layers: [{ name: 'Nested', items: [item] }], lastModified: date };
+    const nested: IllustratorDocument = { artboards: [{ width: 100, height: 70 }], layers: [{ name: 'Nested', items: [item] }], lastModified: date };
     const read = readNative(writeNative(nested).bytes, date).document.layers[0]?.items[0];
     expect(read).toHaveProperty(`${'items.0.'.repeat(127)}kind`, 'clipGroup');
     expect(read).toHaveProperty(`${'items.0.'.repeat(128)}kind`, 'path');
   });
 
   it.each([129, 200_000])('rejects groups nested %i deep with ResourceLimitError', depth => {
-    const empty: IllustratorDocument = { artboard: { width: 100, height: 70 }, layers: [{ name: 'Nested', items: [] }], lastModified: date };
+    const empty: IllustratorDocument = { artboards: [{ width: 100, height: 70 }], layers: [{ name: 'Nested', items: [] }], lastModified: date };
     const text = new TextDecoder().decode(writeNative(empty).bytes);
     expect(text).toContain('0 Xw\rLB\r');
     const nested = text.replace('0 Xw\rLB\r', `0 Xw\r${'0 Ae\ru\r'.repeat(depth)}${'U\r'.repeat(depth)}LB\r`);
@@ -418,7 +419,11 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     color: { space: 'cmyk', samples: Uint8Array.of(1, 2, 3, 4) },
     alpha: Uint8Array.of(9),
   };
-  const saved: IllustratorDocument = { artboard: { width: 100, height: 70 }, layers: [{ name: 'Art', items: [savedPath, savedRaster] }], lastModified: date };
+  const saved: IllustratorDocument = {
+    artboards: [{ width: 100, height: 70 }],
+    layers: [{ name: 'Art', items: [savedPath, savedRaster] }],
+    lastModified: date,
+  };
   const savedBytes = writeNative(saved).bytes;
 
   // Left −30.25 and bottom 15.5 differ in sign and size, so adding instead of subtracting either corner, or taking one axis's corner for the other, moves every point.
@@ -448,7 +453,7 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
   it('rounds coordinates restored from an artboard away from the native origin to native precision', () => {
     const text = edited(edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: 0.1 0.1 100.1 70.1'), '\r2 3 m\r', '\r0.3 0.3 m\r');
     const read = readNative(text, date).document;
-    expect([read.artboard.width, read.artboard.height]).toStrictEqual([100, 70]);
+    expect(read.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
     expect(read.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [0.2, 0.2]);
   });
 

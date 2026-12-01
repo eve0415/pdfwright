@@ -2,6 +2,7 @@ import type { Coordinate, IllustratorDocument, Item, Layer, PathGeometry, Point,
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
+import { firstArtboard } from '../model/firstArtboard.ts';
 
 export interface Bounds {
   readonly minX: number;
@@ -275,7 +276,7 @@ export const writtenArtBounds = (layers: ReadonlyArray<Layer>, written: WrittenN
 
 /** Returns the union of visible art, or the artboard when no visible object contributes bounds. */
 export const artBounds = (document: IllustratorDocument): Bounds =>
-  visibleBounds(document.layers, itemBounds) ?? { minX: 0, minY: 0, maxX: number(document.artboard.width), maxY: number(document.artboard.height) };
+  visibleBounds(document.layers, itemBounds) ?? { minX: 0, minY: 0, maxX: number(firstArtboard(document).width), maxY: number(firstArtboard(document).height) };
 
 export const integerBounds = (bounds: Bounds): readonly [number, number, number, number] => [
   Math.floor(bounds.minX),

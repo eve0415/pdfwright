@@ -53,7 +53,8 @@ const die: PathItem = {
   stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: [0, 1, 0, 0] } }, width: 0 },
 };
 const model: IllustratorDocument = {
-  artboard: { width: mm(100), height: mm(70), bleed: mm(3), name: 'Sheet' },
+  artboards: [{ width: mm(100), height: mm(70), name: 'Sheet' }],
+  bleed: mm(3),
   layers: [
     { name: 'Hidden', visible: false, locked: true, items: [die] },
     {

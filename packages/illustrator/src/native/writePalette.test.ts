@@ -16,7 +16,7 @@ const cut = spot('Cut', 0.5);
 const cutter = spot('Cutter', 0.6);
 
 const documentWith = (spots: ReadonlyArray<SpotColor>): IllustratorDocument => ({
-  artboard: { width: 100, height: 70 },
+  artboards: [{ width: 100, height: 70 }],
   layers: [
     {
       name: 'Spots',

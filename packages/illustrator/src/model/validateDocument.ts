@@ -17,6 +17,7 @@ import { UnsupportedFeatureError, ValidationError } from '@pdfwright/core';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
 import { coordinateNumber } from './coordinateNumber.ts';
+import { firstArtboard } from './firstArtboard.ts';
 
 /** The deepest group and clipping-group nesting a document may have, counted from a layer's own items; the reader holds native data to the same limit. */
 export const GROUP_NESTING_LIMIT = 128;
@@ -123,11 +124,32 @@ const validateBleed = (bleed: unknown, width: number, height: number): void => {
   }
 };
 
-const validateHeader = (document: IllustratorDocument, width: number, height: number): void => {
-  knownFields(document.artboard, ['width', 'height', 'bleed', 'name'], 'artboard');
-  if (document.artboard.name !== undefined) {
-    nativeName(document.artboard.name, 'artboard name');
+// Each artboard has a size within the page limit, a name the native copy can hold, and a corner that is a coordinate; the first is the model's origin, so its corner is 0 0. Every artboard's page, with the bleed, stays within the page limit.
+const validateArtboards = (document: IllustratorDocument): void => {
+  const artboards: unknown = document.artboards;
+  if (!Array.isArray(artboards) || artboards.length === 0) {
+    throw new ValidationError('artboards must be a non-empty array', 'illustrator-model');
   }
+  for (const [index, artboard] of document.artboards.entries()) {
+    knownFields(artboard, ['x', 'y', 'width', 'height', 'name'], 'artboard');
+    const width = coordinate(artboard.width);
+    const height = coordinate(artboard.height);
+    if (width <= 0 || height <= 0 || width > 14_400 || height > 14_400) {
+      throw new ValidationError('artboard dimensions must be in (0, 14400] points', 'illustrator-model');
+    }
+    const x = coordinate(artboard.x ?? 0);
+    const y = coordinate(artboard.y ?? 0);
+    if (index === 0 && (x !== 0 || y !== 0)) {
+      throw new ValidationError('the first artboard must have its lower-left corner at 0 0', 'illustrator-model');
+    }
+    if (artboard.name !== undefined) {
+      nativeName(artboard.name, 'artboard name');
+    }
+    validateBleed(document.bleed, width, height);
+  }
+};
+
+const validateHeader = (document: IllustratorDocument): void => {
   if (document.title !== undefined) {
     for (const character of document.title) {
       const code = character.codePointAt(0);
@@ -136,18 +158,15 @@ const validateHeader = (document: IllustratorDocument, width: number, height: nu
       }
     }
   }
-  validateBleed(document.artboard.bleed, width, height);
+  validateArtboards(document);
 };
 
 /** Validates every model value before any output is emitted. */
 export const validateDocument = (document: IllustratorDocument): void => {
-  knownFields(document, ['artboard', 'layers', 'lastModified', 'title'], 'document');
-  const width = coordinate(document.artboard.width);
-  const height = coordinate(document.artboard.height);
-  if (width <= 0 || height <= 0 || width > 14_400 || height > 14_400) {
-    throw new ValidationError('artboard dimensions must be in (0, 14400] points', 'illustrator-model');
-  }
-  validateHeader(document, width, height);
+  knownFields(document, ['artboards', 'bleed', 'layers', 'lastModified', 'title'], 'document');
+  validateHeader(document);
+  const width = coordinate(firstArtboard(document).width);
+  const height = coordinate(firstArtboard(document).height);
 
   const rulerX = Math.floor(8191.5 - width / 2);
   const rulerY = Math.floor(8191.5 - height / 2);

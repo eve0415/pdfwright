@@ -5,9 +5,15 @@ export type Coordinate = number | Length;
 /** A point measured from the artboard's lower-left corner, with y increasing upward. */
 export type Point = readonly [x: Coordinate, y: Coordinate];
 
-/** Print-production artwork on one artboard, written as a visible PDF page and an Illustrator-native layer copy. */
+/** Bleed around an artboard, the same on every side or per side, in points. */
+export type Bleed = Coordinate | { readonly top: Coordinate; readonly right: Coordinate; readonly bottom: Coordinate; readonly left: Coordinate };
+
+/** Print-production artwork on one or more artboards, written as one visible PDF page per artboard and an Illustrator-native layer copy. The writer writes one artboard and refuses more. */
 export interface IllustratorDocument {
-  readonly artboard: Artboard;
+  /** At least one artboard; artboard i is PDF page i. Every point in the layers is measured from the first artboard's lower-left corner, with y increasing upward. */
+  readonly artboards: ReadonlyArray<Artboard>;
+  /** Bleed around every artboard; none by default. */
+  readonly bleed?: Bleed;
   /** Paint order, bottom layer first. */
   readonly layers: ReadonlyArray<Layer>;
   readonly lastModified: PdfDate;
@@ -15,11 +21,12 @@ export interface IllustratorDocument {
   readonly title?: string;
 }
 
-/** The artboard's size in points, with optional bleed on every side or per side and an optional name. */
+/** An artboard: its lower-left corner in model coordinates, 0 0 by default and always for the first artboard, its size in points and an optional name. */
 export interface Artboard {
+  readonly x?: Coordinate;
+  readonly y?: Coordinate;
   readonly width: Coordinate;
   readonly height: Coordinate;
-  readonly bleed?: Coordinate | { readonly top: Coordinate; readonly right: Coordinate; readonly bottom: Coordinate; readonly left: Coordinate };
   readonly name?: string;
 }
 

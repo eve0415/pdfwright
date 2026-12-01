@@ -83,7 +83,8 @@ const rectangle: PathItem = {
   fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } },
 };
 const lockedModel: IllustratorDocument = {
-  artboard: { width: mm(100), height: mm(70), bleed: mm(3) },
+  artboards: [{ width: mm(100), height: mm(70) }],
+  bleed: mm(3),
   layers: [
     { name: 'Unlocked', items: [rectangle] },
     { name: 'Sublayer parent', items: [] },

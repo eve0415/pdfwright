@@ -139,7 +139,8 @@ export const manualCheckModel = (): IllustratorDocument => {
     }
   }
   return {
-    artboard: { width: mm(100), height: mm(70), bleed: mm(3) },
+    artboards: [{ width: mm(100), height: mm(70) }],
+    bleed: mm(3),
     layers: [
       {
         name: '非表示',
@@ -234,7 +235,8 @@ export const compoundManualCheckModel = (): IllustratorDocument => {
     alpha: new Uint8Array(4).fill(255),
   };
   return {
-    artboard: { width: mm(100), height: mm(70), bleed: mm(3) },
+    artboards: [{ width: mm(100), height: mm(70) }],
+    bleed: mm(3),
     layers: [
       { name: 'Even-odd clip', items: [{ kind: 'clipGroup', clip: { subpaths: outlineWithHole, fillRule: 'evenodd' }, items: [paleCyan] }] },
       {

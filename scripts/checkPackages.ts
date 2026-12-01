@@ -63,7 +63,7 @@ for (const name of ${JSON.stringify(names)}) {
 const { loadDocument, pdfDate } = await import('@pdfwright/core');
 const { writeIllustratorPdf } = await import('@pdfwright/illustrator');
 const lastModified = pdfDate({ year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5, offset: 'Z' });
-const pageCount = loadDocument(writeIllustratorPdf({ artboard: { width: 100, height: 70 }, layers: [{ name: 'Layer', items: [] }], lastModified })).pageCount;
+const pageCount = loadDocument(writeIllustratorPdf({ artboards: [{ width: 100, height: 70 }], layers: [{ name: 'Layer', items: [] }], lastModified })).pageCount;
 console.log(JSON.stringify({ runtime, exports, pageCount }));
 `;
 

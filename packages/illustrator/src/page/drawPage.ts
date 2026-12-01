@@ -1,4 +1,4 @@
-import type { Artboard, Coordinate, IllustratorDocument, Item, Paint, PathGeometry, PathItem, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
+import type { Coordinate, IllustratorDocument, Item, Paint, PathGeometry, PathItem, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
 import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { ImageRegistry } from './imageRegistry.ts';
 import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfPage, PdfRect, Separation } from '@pdfwright/core';
@@ -8,6 +8,7 @@ import { UnsupportedFeatureError, add, cmyk, negate, pt, rect } from '@pdfwright
 import { artBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
+import { firstArtboard } from '../model/firstArtboard.ts';
 import { refuseUnwrittenFeatures } from '../model/unwrittenFeatures.ts';
 import { validateDocument } from '../model/validateDocument.ts';
 
@@ -23,8 +24,8 @@ interface PageResources {
 const length = (value: Coordinate) => (typeof value === 'number' ? pt(value) : value);
 const number = coordinateNumber;
 
-const bleedSides = (artboard: Artboard) => {
-  const bleed = artboard.bleed ?? 0;
+const bleedSides = (document: IllustratorDocument) => {
+  const bleed = document.bleed ?? 0;
   return typeof bleed === 'number' || 'numerator' in bleed ? { top: bleed, right: bleed, bottom: bleed, left: bleed } : bleed;
 };
 
@@ -170,9 +171,10 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
     validateDocument(model);
     refuseUnwrittenFeatures(model);
   }
-  const { left, right, top, bottom } = bleedSides(model.artboard);
-  const width = length(model.artboard.width);
-  const height = length(model.artboard.height);
+  const { left, right, top, bottom } = bleedSides(model);
+  const artboard = firstArtboard(model);
+  const width = length(artboard.width);
+  const height = length(artboard.height);
   const mediaWidth = add(add(length(left), width), length(right));
   const mediaHeight = add(add(length(bottom), height), length(top));
   const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);

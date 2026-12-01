@@ -1,5 +1,6 @@
 import type {
   Artboard,
+  Bleed,
   DashPattern,
   Fill,
   FillRule,
@@ -1600,7 +1601,13 @@ const nativeFrame = (header: ReadonlyMap<string, LineRecord>): NativeFrame => {
   };
 };
 
-const parseArtboard = (records: ReadonlyArray<NativeRecord>, frame: NativeFrame): Artboard => {
+/** The artboards and the bleed the native data defines. */
+interface ArtboardsRead {
+  readonly artboards: ReadonlyArray<Artboard>;
+  readonly bleed: Bleed;
+}
+
+const parseArtboard = (records: ReadonlyArray<NativeRecord>, frame: NativeFrame): ArtboardsRead => {
   const lines = records.flatMap(record => (record.kind === 'line' ? [record] : []));
   // Each artboard's dictionary in the document data has one PositionPoint1 and one ArtboardUUID entry, and the model has one artboard; text elsewhere, such as a header comment, names no artboard.
   const dataStart = lines.findIndex(line => line.text === '%AI9_BeginDocumentData');
@@ -1624,8 +1631,8 @@ const parseArtboard = (records: ReadonlyArray<NativeRecord>, frame: NativeFrame)
     return line === undefined ? 0 : real(line.text.split(' ')[0]?.slice(2), line.offset);
   });
   const [left = 0, right = 0, top = 0, bottom = 0] = bleed;
-  const artboard: Artboard = { width: frame.width, height: frame.height, bleed: { left, right, top, bottom } };
-  return name === undefined ? artboard : { ...artboard, name };
+  const artboard: Artboard = { x: 0, y: 0, width: frame.width, height: frame.height };
+  return { artboards: [name === undefined ? artboard : { ...artboard, name }], bleed: { left, right, top, bottom } };
 };
 
 const unknownSetupBlocks = (records: ReadonlyArray<NativeRecord>): Array<string> => {
@@ -1713,14 +1720,15 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   const records = tokenizeNative(native);
   const header = parseHeader(records);
   const frame = nativeFrame(header);
-  const artboard = parseArtboard(records, frame);
+  const { artboards, bleed } = parseArtboard(records, frame);
   const log = skipLog(unsupportedContent);
   const spans = layerSpans(records);
   refuseOutsideLayers(records, spans);
   const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log));
   const title = header.get('%%Title');
   const document: IllustratorDocument = {
-    artboard,
+    artboards,
+    bleed,
     layers,
     lastModified,
     title: parseNativeLiteral(title?.text ?? '()', title?.offset ?? 0),

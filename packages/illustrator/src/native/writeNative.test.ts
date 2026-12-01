@@ -42,7 +42,7 @@ const path: PathItem = {
 const hiddenLayer: Layer = { name: '非表示', visible: false, items: [path] };
 const baseLayer: Layer = { name: 'Base 30%', opacity: 0.3, items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [path] }] };
 const document: IllustratorDocument = {
-  artboard: { width: 100, height: 70 },
+  artboards: [{ width: 100, height: 70 }],
   layers: [hiddenLayer, baseLayer],
   lastModified: date,
 };
@@ -158,7 +158,7 @@ describe('native data assembly', () => {
   });
 
   it('validates the document before writing it', () => {
-    expect(() => writeNative({ ...document, artboard: { width: 0, height: 70 } })).toThrow(ValidationError);
+    expect(() => writeNative({ ...document, artboards: [{ width: 0, height: 70 }] })).toThrow(ValidationError);
   });
 
   it('moves native coordinates to the artboard’s top-left origin', () => {

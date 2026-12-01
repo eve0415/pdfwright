@@ -8,6 +8,7 @@ export type { NativeOrigin } from './native/nativeOrigin.ts';
 export type {
   Anchor,
   Artboard,
+  Bleed,
   ClipGroup,
   Coordinate,
   DashPattern,

@@ -32,7 +32,8 @@ const white: SpotColor = { name: 'White', alternate: [0, 0, 0, 0.1] };
 const primer: SpotColor = { name: 'Primer', alternate: [0, 0, 0, 0.2] };
 const cut: SpotColor = { name: 'Cut', alternate: [0, 1, 0, 0] };
 const artwork: IllustratorDocument = {
-  artboard: { width: mm(50), height: mm(40), bleed: mm(3) },
+  artboards: [{ width: mm(50), height: mm(40) }],
+  bleed: mm(3),
   layers: [
     {
       name: 'Design',
@@ -81,7 +82,7 @@ const artwork: IllustratorDocument = {
 const pdfBytes = writeIllustratorPdf(artwork);
 ```
 
-Layers are supplied in paint order, bottom first; the Layers panel shows the reverse order. Coordinates are points from the artboard's lower-left corner with y increasing upward. `mm`, `inch` and `pt` retain exact rational lengths until PDF serialization.
+Layers are supplied in paint order, bottom first; the Layers panel shows the reverse order. Coordinates are points from the first artboard's lower-left corner with y increasing upward. `artboards` lists the artboards in page order, at least one; each has a size, an optional name and its lower-left corner `x` and `y` in those coordinates, which is 0 0 for the first. `bleed` applies around every artboard. The writer writes one artboard and raises `UnsupportedFeatureError` with reason `illustrator-artboards` for a document with more, and writes nothing. `mm`, `inch` and `pt` retain exact rational lengths until PDF serialization.
 
 ## Native coordinate origin
 

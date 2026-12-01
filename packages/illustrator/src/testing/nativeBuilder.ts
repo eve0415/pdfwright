@@ -12,7 +12,7 @@ const EMPTY_BODY = '0 Xw\rLB\r';
  */
 export const savedNative = (bodies: ReadonlyArray<ReadonlyArray<string>>, lastModified: PdfDate): Uint8Array => {
   const layers = bodies.map((_, index) => ({ name: `Layer ${String(index + 1)}`, items: [] }));
-  const parts = decoder.decode(writeNative({ artboard: { width: 100, height: 70 }, layers, lastModified }).bytes).split(EMPTY_BODY);
+  const parts = decoder.decode(writeNative({ artboards: [{ width: 100, height: 70 }], layers, lastModified }).bytes).split(EMPTY_BODY);
   if (parts.length !== bodies.length + 1) {
     throw new Error('the written layers do not each end with 0 Xw and LB');
   }
