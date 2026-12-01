@@ -23,7 +23,7 @@ const PROPERTIES = '/Properties<</On 200 0 R/Off 201 0 R/Stray 202 0 R/AllOn 210
 const PROGRAM = syntheticTrueType({ name: 'Box', glyphs: [{ advance: 1000 }, { advance: 1000, box: [0, 0, 1000, 800] }], characters: [[0x41, 1]] });
 
 const SIZE = 20;
-const STEP = 25;
+const STEP = 23;
 const BASELINE = 700;
 
 const glyphAt = (column: number, font = '/B'): string => `BT ${font} ${String(SIZE)} Tf ${String(10 + column * STEP)} ${String(BASELINE)} Td <0001> Tj ET`;
@@ -88,11 +88,13 @@ const RULES: ReadonlyArray<Rule> = [
   { name: 'another d0 Type 3 glyph shown only in an off group', prints: false, content: column => `/OC /Off BDC ${type3At(column, 'c')} EMC` },
   { name: 'a d1 Type 3 glyph shown only in an off group', prints: false, content: column => `/OC /Off BDC ${type3At(column, 'd')} EMC` },
   { name: 'a d1 Type 3 glyph whose procedure paints only in an off group', prints: false, content: column => type3At(column, 'e') },
+  // 8.7.3.1: a tiling pattern paints by replicating its cell.
+  { name: 'a d0 Type 3 glyph filled with a pattern whose cell paints only in an off group', prints: false, content: column => type3At(column, 'f') },
   // 8.11.3.1: a hidden fill is not drawn, so it hides nothing beneath it.
   {
     name: 'a glyph under a white fill in an off group',
     prints: true,
-    content: column => `${glyphAt(column)} /OC /Off BDC 1 g ${String(5 + column * STEP)} 690 30 40 re f EMC 0 g`,
+    content: column => `${glyphAt(column)} /OC /Off BDC 1 g ${String(8 + column * STEP)} 690 24 40 re f EMC 0 g`,
   },
   { name: 'an annotation its OC entry hides', prints: false, content: () => '', annotation: '/OC 201 0 R' },
   { name: 'an annotation without an OC entry', prints: true, content: () => '', annotation: '' },
@@ -111,13 +113,21 @@ const OBJECTS: ReadonlyArray<TestObject> = [
   { number: 103, body: streamBody('', latin1Text(PROGRAM)) },
   {
     number: 110,
-    body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 800]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 111 0 R/b 112 0 R/c 113 0 R/d 114 0 R/e 115 0 R>>/Encoding<</Differences[97/a/b/c/d/e]>>/FirstChar 97/LastChar 101/Widths[1000 1000 1000 1000 1000]/Resources<<${PROPERTIES}>>>>`,
+    body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 800]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 111 0 R/b 112 0 R/c 113 0 R/d 114 0 R/e 115 0 R/f 116 0 R>>/Encoding<</Differences[97/a/b/c/d/e/f]>>/FirstChar 97/LastChar 102/Widths[1000 1000 1000 1000 1000 1000]/Resources<<${PROPERTIES}/Pattern<</Hidden 117 0 R>>>>>>`,
   },
   { number: 111, body: streamBody('', '1000 0 d0 /OC /Off BDC 0 0 1000 800 re f EMC') },
   { number: 112, body: streamBody('', '1000 0 d0 0 0 1000 800 re f') },
   { number: 113, body: streamBody('', '1000 0 d0 0 0 1000 800 re f') },
   { number: 114, body: streamBody('', '1000 0 0 0 1000 800 d1 0 0 1000 800 re f') },
   { number: 115, body: streamBody('', '1000 0 0 0 1000 800 d1 /OC /Off BDC 0 0 1000 800 re f EMC') },
+  { number: 116, body: streamBody('', '1000 0 d0 /Pattern cs /Hidden scn 0 0 1000 800 re f') },
+  {
+    number: 117,
+    body: streamBody(
+      `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1000 800]/XStep 1000/YStep 800/Resources<<${PROPERTIES}>>`,
+      '/OC /Off BDC 0 g 0 0 1000 800 re f EMC',
+    ),
+  },
   { number: 200, body: '<</Type/OCG/Name(On)>>' },
   { number: 201, body: '<</Type/OCG/Name(Off)>>' },
   { number: 202, body: '<</Type/OCG/Name(Stray)>>' },
