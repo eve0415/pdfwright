@@ -11,6 +11,7 @@ import { ValidationError } from '../../error/validationError.ts';
 import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
 
 import { fontObjects } from './fontObjects.ts';
+import { createGlyphCheck } from './glyphClosure.ts';
 import { textUnits } from './textUnits.ts';
 
 /** Settings for `embedFont`. */
@@ -33,16 +34,18 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
   const cids = new Map<string, number>();
   const texts: Array<string> = [];
   const glyphs: Array<number> = [];
+  // Each glyph's composite description is checked when text first shows it, so a malformed glyph refuses that text before anything is recorded and never reaches a later build.
+  const check = createGlyphCheck(internals, font.glyphCount);
   return {
     encode: (text: string): Uint8Array => {
       const units = textUnits(text, font);
-      const fresh = new Set<string>();
+      const fresh = new Map<string, number>();
       for (const unit of units) {
         if (unit.glyph === 0) {
           throw new ValidationError(`the font maps no glyph to ${codePointLabel(unit.codePoint)} at index ${String(unit.index)}`);
         }
         if (!cids.has(unit.text)) {
-          fresh.add(unit.text);
+          fresh.set(unit.text, unit.glyph);
         }
       }
       if (texts.length + fresh.size > MAX_CHARACTER_CODES) {
@@ -51,6 +54,7 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
           `the text would give the font ${String(texts.length + fresh.size)} distinct characters, more than the ${String(MAX_CHARACTER_CODES)} two-byte codes hold`,
         );
       }
+      check(fresh.values());
       const codes = new Uint8Array(2 * units.length);
       for (const [index, unit] of units.entries()) {
         let cid = cids.get(unit.text);
@@ -66,6 +70,12 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
       return codes;
     },
     unitCount: () => texts.length,
+    restore: (unitCount: number): void => {
+      for (const text of texts.splice(unitCount)) {
+        cids.delete(text);
+      }
+      glyphs.splice(unitCount);
+    },
     build: (numbers, taken, fractionDigits) => fontObjects(font, internals, { texts, glyphs }, numbers, taken, fractionDigits),
   };
 };

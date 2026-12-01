@@ -20,6 +20,8 @@ export interface FontRecord {
   readonly encode: (text: string) => Uint8Array;
   /** The number of distinct units recorded so far, which is also the highest CID. */
   readonly unitCount: () => number;
+  /** Forgets every unit recorded after the first `unitCount`, as when the content that recorded them is undone. */
+  readonly restore: (unitCount: number) => void;
   /** The font's objects, numbered with `numbers` in the order of FontObjects, with a subset tag no other font holds in `taken`. */
   readonly build: (numbers: readonly [number, number, number, number, number, number], taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
 }

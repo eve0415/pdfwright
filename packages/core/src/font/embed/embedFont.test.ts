@@ -1,3 +1,4 @@
+import type { PdfGroup } from '../../document/group.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
@@ -174,6 +175,22 @@ const savedVersion = (header: string) => {
   const version = loadDocument(result.toBytes()).catalog().get(pdfName('Version').bytes);
   return { warnings: result.warnings.map(warning => warning.code), version: version?.kind === 'name' ? ascii(version.bytes) : undefined };
 };
+
+// Two pages; page 0's Contents is neither a stream nor an array, which appending finds after the content has placed its resources.
+const twoPages = (): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>' },
+        // Page 0's Contents is neither a stream nor an array, which appending finds after the content has placed its resources.
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>/Contents 7>>' },
+        { number: 4, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
 
 describe('embedFont', () => {
   it('writes the Type 0 font, CIDFont, descriptor, program, ToUnicode CMap and CIDToGIDMap as objects 5 to 10 after the page and its content', () => {
@@ -460,19 +477,7 @@ describe('embedFont', () => {
     });
 
     it('undoes the objects an append that fails reserved for the font, so a later append writes them again', () => {
-      const bytes = buildPdf([
-        {
-          xref: 'classic',
-          objects: [
-            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-            { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>' },
-            // Page 0's Contents is neither a stream nor an array, which appending finds after the content has placed its resources.
-            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>/Contents 7>>' },
-            { number: 4, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
-          ],
-          trailer: '/Root 1 0 R',
-        },
-      ]).bytes;
+      const bytes = twoPages();
       const document = loadDocument(bytes);
       const handle = embedFont(document, FONT);
       expect(() => {
@@ -483,8 +488,57 @@ describe('embedFont', () => {
       document.page(1).appendContent(content => {
         showText(content, handle, 10, [10, 10], 'B');
       });
-      expect(extractText(document, 1).glyphs.map(glyph => [glyph.text, glyph.gid])).toStrictEqual([['B', 2]]);
-      expect(extractText(loadDocument(document.save().toBytes()), 1).glyphs.map(glyph => [glyph.text, glyph.gid])).toStrictEqual([['B', 2]]);
+      // The failed append recorded A, and that is undone with it: B takes CID 1.
+      expect(extractText(document, 1).glyphs.map(glyph => [glyph.text, glyph.cid, glyph.gid])).toStrictEqual([['B', 1, 2]]);
+      expect(extractText(loadDocument(document.save().toBytes()), 1).glyphs.map(glyph => [glyph.text, glyph.cid, glyph.gid])).toStrictEqual([['B', 1, 2]]);
+    });
+
+    it('keeps the characters of a group made during an append that fails, since the group outlives it', () => {
+      const document = loadDocument(twoPages());
+      const handle = embedFont(document, FONT);
+      let group: PdfGroup | undefined;
+      expect(() => {
+        document.page(0).appendContent(content => {
+          group = document.group({ bbox: rect(pt(0), pt(0), pt(100), pt(100)) }, inner => {
+            showText(inner, handle, 10, [10, 10], 'A');
+          });
+          content.group(group, [1, 0, 0, 1, 0, 0]);
+        });
+      }).toThrow(ParseError);
+      document.page(1).appendContent(content => {
+        showText(content, handle, 10, [10, 10], 'B');
+        if (group !== undefined) {
+          content.group(group, [1, 0, 0, 1, 0, 20]);
+        }
+      });
+      expect(extractText(loadDocument(document.save().toBytes()), 1).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([
+        ['B', 2],
+        ['A', 1],
+      ]);
+    });
+
+    it('refuses an append that shows a malformed glyph and keeps the handle usable', () => {
+      // B maps to a composite that places itself.
+      const font = fontOf({
+        glyphs: [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 700] }, { advance: 700, components: [{ glyph: 2 }] }],
+        characters: [
+          [0x41, 1],
+          [0x42, 2],
+        ],
+        variations: [],
+      });
+      const document = loadDocument(sourcePdf());
+      const handle = embedFont(document, font);
+      expect(() => {
+        document.page(0).appendContent(content => {
+          showText(content, handle, 10, [10, 10], 'AB');
+        });
+      }).toThrow(ParseError);
+      document.page(0).appendContent(content => {
+        showText(content, handle, 10, [10, 10], 'A');
+      });
+      const saved = loadDocument(document.save().toBytes());
+      expect(extractText(saved, 0).glyphs.map(glyph => [glyph.text, glyph.cid, glyph.gid])).toStrictEqual([['A', 1, 1]]);
     });
 
     it('gives a font a tag apart from a font of the same name and glyph IDs that the file already holds with other outlines', () => {
