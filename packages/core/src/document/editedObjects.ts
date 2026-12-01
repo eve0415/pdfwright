@@ -1,8 +1,9 @@
 import type { InvalidArgumentReason } from '../error/invalidArgumentError.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { ObjectResolver } from './loadedPage.ts';
-import type { ObjectStore } from './objectStore.ts';
+import type { ObjectStore, Spelling } from './objectStore.ts';
 
 import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -143,6 +144,7 @@ export class EditedObjects implements ObjectResolver {
     if (change === undefined) {
       return this.store.resolve(objectNumber, generation);
     }
+    this.store.noteRead(objectNumber);
     if ('deleted' in change || change.generation !== generation) {
       return { kind: 'null' };
     }
@@ -154,6 +156,13 @@ export class EditedObjects implements ObjectResolver {
       return value;
     }
     return this.resolve(value.objectNumber, value.generation);
+  }
+
+  /**
+   * How the source writes an object (`ObjectStore.spelling`). An object that was set is judged by what the source wrote for its number, since a save copies the values a change left alone from the source as they are written; a new object has no written form until it is saved, and is regular.
+   */
+  spelling(objectNumber: number, decoded?: Map<number, DecodedObjectStream>): Spelling {
+    return this.store.spelling(objectNumber, decoded);
   }
 
   /** A copy of the object that shares nothing with the document, stream data included; the source object is parsed once and cached, so its warnings are reported once. */
