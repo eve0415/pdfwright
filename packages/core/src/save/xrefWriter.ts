@@ -2,7 +2,8 @@ import type { ByteWriter } from '../bytes/byteWriter.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 
 import { ZlibDeflater } from '../flate/deflate.ts';
-import { pdfArray, pdfInteger, pdfString } from '../object/pdfObject.ts';
+import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfArray, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
 
 /** A cross-reference entry to write: type 0 free (next free number, generation), 1 in use (offset, generation), 2 compressed (object stream number, index). */
 export interface Entry {
@@ -127,6 +128,58 @@ export const coveringStreamData = (entries: ReadonlyMap<number, Entry>, size: nu
   }
   deflater.write(rows.data.subarray(0, rows.position));
   return deflater.finish();
+};
+
+/** The entries of a cross-reference stream dictionary that describe its data, and the data. */
+export interface PredictedXrefStream {
+  /** W, Filter and DecodeParms, in that order. */
+  readonly dictionary: ReadonlyArray<readonly [Uint8Array, PdfDirectObject]>;
+  readonly data: Uint8Array;
+}
+
+// ISO 32000-1:2008, 7.4.4.4, Table 8: Predictor 12 is PNG prediction with the Up algorithm, whose tag byte is 2, on every row.
+const PNG_UP = 2;
+
+/**
+ * A cross-reference stream holding an entry for every object number from 0 to size - 1, where a number without an entry gets an unused free entry, with its rows PNG Up predicted before Flate compression.
+ * The type field is one byte, the second field as wide as the largest second field needs, and the third at least two bytes, which an unused entry's generation of 65,535 needs; rows are generated and compressed in pieces as `coveringStreamData` does.
+ */
+export const predictedCoveringStream = (entries: ReadonlyMap<number, Entry>, size: number): PredictedXrefStream => {
+  const widths = fieldWidths([...entries.values(), { objectNumber: 0, ...UNUSED }]);
+  const rowBytes = 1 + widths[0] + widths[1];
+  // 7.4.4.4: "The postprediction data for each PNG-predicted row shall begin with an explicit algorithm tag"; the row above the first is all zeros.
+  const tagged = rowBytes + 1;
+  const rows = new RowWriter(new Uint8Array(Math.floor(PIECE_BYTES / tagged) * tagged), widths);
+  const previous = new Uint8Array(rowBytes);
+  const deflater = new ZlibDeflater();
+  for (let objectNumber = 0; objectNumber < size; objectNumber++) {
+    rows.data[rows.position++] = PNG_UP;
+    const start = rows.position;
+    rows.put(entries.get(objectNumber) ?? UNUSED);
+    for (let index = 0; index < rowBytes; index++) {
+      const byte = rows.data[start + index] ?? 0;
+      rows.data[start + index] = (byte - (previous[index] ?? 0)) & 0xff;
+      previous[index] = byte;
+    }
+    if (rows.position === rows.data.length) {
+      deflater.write(rows.data);
+      rows.position = 0;
+    }
+  }
+  deflater.write(rows.data.subarray(0, rows.position));
+  // 7.5.8.2, Table 17: W gives the field widths in bytes. Table 8: Columns is the number of bytes in a row while Colors and BitsPerComponent keep their defaults of 1 and 8.
+  const decodeParms = parsedDictionaryEntries([
+    [pdfName('Predictor').bytes, pdfInteger(12)],
+    [pdfName('Columns').bytes, pdfInteger(rowBytes)],
+  ]);
+  return {
+    dictionary: [
+      [pdfName('W').bytes, pdfArray([pdfInteger(1), pdfInteger(widths[0]), pdfInteger(widths[1])])],
+      [pdfName('Filter').bytes, pdfName('FlateDecode')],
+      [pdfName('DecodeParms').bytes, { kind: 'dictionary', entries: decodeParms }],
+    ],
+    data: deflater.finish(),
+  };
 };
 
 export const indexRuns = (entries: ReadonlyArray<Entry>): PdfDirectObject => {
