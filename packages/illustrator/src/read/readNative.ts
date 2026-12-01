@@ -576,7 +576,10 @@ const skipArtDictionary = (cursor: Cursor): void => {
   expectLine(cursor, '%_');
 };
 
-const isNamedAppearance = (line: string): boolean => /^\d+ \(.+\) XW$/u.test(line);
+// A named appearance: a number, then one non-empty PostScript literal string, then XW, so that a second command on the line is never taken as part of the name.
+const NAMED_APPEARANCE = new RegExp(String.raw`^\d+ (?!\(\) )${LITERAL} XW$`, 'u');
+
+const isNamedAppearance = (line: string): boolean => NAMED_APPEARANCE.test(line);
 
 // Reads one line that sets state and reports whether it did; any other line is left unread.
 const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
@@ -673,6 +676,9 @@ interface PathEndingRead {
   readonly operator: LineRecord;
 }
 
+// A guide's ending: one PostScript literal string and *.
+const GUIDE_ENDING = new RegExp(String.raw`^${LITERAL} \*$`, 'u');
+
 const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   const operator = cursor.takeRecord();
   const { text, offset } = operator;
@@ -692,7 +698,7 @@ const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   if (text === 'n' || text === 'N' || text === 'H') {
     return { ending: 'unpainted', closed: text === 'n', operator };
   }
-  if (/^\(.*\) \*$/u.test(text)) {
+  if (GUIDE_ENDING.test(text)) {
     return { ending: 'guide', closed: true, operator };
   }
   throw unsupported(`unsupported native path operator ${text}`, offset);
@@ -927,6 +933,8 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
   return { geometry: { subpaths: members.map(member => member.object.subpath), fillRule: first.drawing.fillRule }, drawing: first.drawing };
 };
 
+// A raster's source line: the path of its linked file, one PostScript literal string, and a flag.
+const RASTER_SOURCE = new RegExp(String.raw`^${LITERAL} [01] XG$`, 'u');
 // The raster colour declaration of a spot raster: one component in a Separation space with a CMYK alternate.
 const SEPARATION_DECLARATION = new RegExp(String.raw`^1 \[(\S+) (\S+) (\S+) (\S+) /DeviceCMYK ${LITERAL} /Separation\] XC$`, 'u');
 // One component tinting a named process colour, which the model has no raster colour for.
@@ -940,7 +948,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   expectLine(cursor, '%AI5_File:');
   expectLine(cursor, '%AI5_BeginRaster');
   const source = cursor.takeRecord();
-  if (!/^\(.*\) [01] XG$/u.test(source.text)) {
+  if (!RASTER_SOURCE.test(source.text)) {
     throw unsupported('unsupported raster source', source.offset);
   }
   const declaration = cursor.takeRecord();
@@ -1186,8 +1194,8 @@ const skipTextRecord = (cursor: Cursor): void => {
   expectLine(cursor, '');
 };
 
-// Plugin art: its name and three numbers, after 0 Ae.
-const PLUGIN_ART = /^\(.*\) (\S+) (\S+) (\S+) XP$/u;
+// Plugin art: its name, one PostScript literal string, and three numbers, after 0 Ae.
+const PLUGIN_ART = new RegExp(String.raw`^${LITERAL} (\S+) (\S+) (\S+) XP$`, 'u');
 
 const PLUGIN: Unholdable = { skip: 'plugin-art', description: 'native plugin art' };
 
@@ -1197,7 +1205,8 @@ const readPluginLine = (cursor: Cursor, opening: LineRecord, state: LayerState, 
   if (plugin === null) {
     throw unsupported(`unknown native group opener ${opening.text}`, opening.offset);
   }
-  numbers(plugin.slice(1, 4), opening.offset);
+  parseNativeLiteral(plugin[1] ?? '', opening.offset);
+  numbers(plugin.slice(2, 5), opening.offset);
   readGroupEnd(cursor, state, 'group', ending, first);
 };
 

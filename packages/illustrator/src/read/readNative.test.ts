@@ -1497,6 +1497,28 @@ describe('grammar of files saved by Illustrator', () => {
     { name: 'a text record with a line that is no entry', body: ['/AI11Text :', '0 /FreeUndo ,', '1 2 m', ';', ''], at: '1 2 m' },
     { name: 'plugin art without its numbers', body: ['0 Ae', '(placeholder) XP', '9 () XW'], at: '(placeholder) XP' },
     {
+      name: 'plugin art whose line holds further operators after its name',
+      body: ['0 Ae', '(placeholder) 0 1 2 XP 0 1 0 0 k 0 Ae (other) 0 1 2 XP', '9 () XW', ...savedPath(second, ['f'])],
+      at: '(placeholder) 0 1 2 XP 0',
+    },
+    {
+      name: 'plugin art with its source art whose plugin line holds further operators',
+      body: [
+        ...savedPluginArtWithSource(savedPath(third, ['f']), savedPath(fourth, ['f'])).map(line =>
+          line === '(placeholder) 0 1 2 XP' ? '(placeholder) 0 1 2 XP 0 1 0 0 k 0 Ae (other) 0 1 2 XP' : line,
+        ),
+        ...savedPath(second, ['f']),
+      ],
+      at: '(placeholder) 0 1 2 XP 0',
+    },
+    { name: 'plugin art whose name is unbalanced', body: ['0 Ae', '(place(holder) 0 1 2 XP', '9 () XW'], at: '(place(holder)' },
+    {
+      name: 'a named appearance line that holds further operators',
+      body: [...savedPath(second, ['f']), '6 (placeholder) XW 0 1 0 0 k 6 (other) XW', ...savedPath(third, ['f'])],
+      at: '6 (placeholder) XW 0',
+    },
+    { name: 'a guide line that holds further operators', body: savedPath(second, ['(placeholder) * 0 1 0 0 k (other) *']), at: '(placeholder) * 0' },
+    {
       name: 'commented-out art followed by a path rather than a group',
       body: ['%_0 Ae', '%_u', '%_U', ...savedPath(second, ['f'])],
       at: '%_0 Ae',
@@ -2204,6 +2226,12 @@ describe('skipped content', () => {
       expect(error).toMatchObject({ reason: undefined });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0'))));
     }
+  });
+
+  it('leaves out plugin art whose name holds escaped and balanced parentheses', () => {
+    const { bytes, items, skipped } = readBody([...blackFill, '0 Ae', String.raw`(place\)(hold) er) 0 1 2 XP`, '9 () XW', ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'plugin-art', count: 1, firstOffset: offsetOf(bytes, '0 Ae\r(place') }]);
   });
 
   it('reads a group and a path after it with the neutral transparency line between them', () => {
