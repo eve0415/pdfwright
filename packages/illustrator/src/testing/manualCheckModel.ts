@@ -201,7 +201,7 @@ export const manualCheckModel = (): IllustratorDocument => {
             fill: { paint: { kind: 'spot', spot: white } },
             stroke: { paint: { kind: 'spot', spot: cut }, width: 1 },
           },
-          { kind: 'path', geometry: circle(65, 35, 8), fill: { paint: { kind: 'spot', spot: white, tint: 0.5 } } },
+          { kind: 'path', geometry: circle(65, 35, 8), fill: { paint: { kind: 'spot', spot: white, tint: 0.375 } } },
           { kind: 'path', geometry: rectangle([45, 15, 55, 25]), fill: { paint: { kind: 'spot', spot: cut }, overprint: true } },
         ],
       },

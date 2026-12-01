@@ -225,7 +225,7 @@ describe('@pdfwright/core', () => {
       content.fillColor(cmyk(0, 0, 0, 0));
       content.path(path => path.rect(10, 10, 20, 20));
       content.fill('nonzero');
-      content.strokeColor(cut, 0.5);
+      content.strokeColor(cut, 0.375);
       content.path(path => path.rect(10, 10, 80, 80));
       content.stroke();
     });
@@ -237,7 +237,7 @@ describe('@pdfwright/core', () => {
       }
       return undefined;
     });
-    expect([paints, walk.complete, walk.paints]).toStrictEqual([['fill DeviceCMYK 0 0 0 0', 'stroke Separation 0.5 0 0.5 0 0'], true, 2]);
+    expect([paints, walk.complete, walk.paints]).toStrictEqual([['fill DeviceCMYK 0 0 0 0', 'stroke Separation 0.375 0 0.375 0 0'], true, 2]);
   });
 
   it('embeds a font once per document and refuses one whose fsType restricts embedding', () => {
