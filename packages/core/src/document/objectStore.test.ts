@@ -191,6 +191,25 @@ const ignore = (): void => {
 };
 
 describe('object store', () => {
+  it('releases the resolution depth of a load without data that fails, as load does', () => {
+    const { store } = storeOf([
+      { number: 1, body: '<</Length 2 0 R>>\nstream\nabc\nendstream' },
+      { number: 2, body: '3' },
+      { number: 3, body: '<</A' },
+    ]);
+    const failures = Array.from({ length: 40 }, () => {
+      try {
+        store.loadWithoutData(3);
+        return 'read';
+      } catch (error: unknown) {
+        return error instanceof ParseError ? 'ParseError' : 'other';
+      }
+    });
+    const stream = store.loadWithoutData(1);
+    const span = stream?.source.kind === 'file' ? stream.source.stream : undefined;
+    expect([new Set(failures), span === undefined ? undefined : span.dataEnd - span.dataStart]).toStrictEqual([new Set(['ParseError']), 3]);
+  });
+
   it('loads a stream without its data and without caching it, and any other object as load does', () => {
     const pdf = buildPdf([
       {

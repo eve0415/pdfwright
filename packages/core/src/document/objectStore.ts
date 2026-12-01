@@ -351,6 +351,8 @@ export class ObjectStore {
   loadWithoutData(objectNumber: number): StoredObject | undefined {
     const hit = this.cache.get(objectNumber);
     if (hit !== undefined) {
+      this.cache.delete(objectNumber);
+      this.cache.set(objectNumber, hit);
       return hit.object;
     }
     const object = this.parse(objectNumber, 'skip');
