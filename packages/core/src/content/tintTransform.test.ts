@@ -190,6 +190,15 @@ describe('tint transforms', () => {
     ]).toStrictEqual(['undefined', 'undefined', 'DeviceGray 1']);
   });
 
+  it('gives no colour where an input clipped to a Domain bound single precision cannot hold decides a branch', () => {
+    // Tint 0 is clipped to 0.7, which Ghostscript and Poppler read as 0.699999988079071044921875.
+    const program = streamBody('/FunctionType 4/Domain[0.7 1]/Range[0 1]', '{ 0.699999988079071044921875 gt { 1 } { 0 } ifelse }');
+    expect([
+      evaluateFunction(program, [0]),
+      evaluateFunction(streamBody('/FunctionType 4/Domain[0.5 1]/Range[0 1]', '{ 0.5 gt { 0 } { 1 } ifelse }'), [0]),
+    ]).toStrictEqual(['undefined', 'DeviceGray 1']);
+  });
+
   it('lets a function past its limits throw', () => {
     expect(() => evaluate(106, [0.5])).toThrow(ResourceLimitError);
   });

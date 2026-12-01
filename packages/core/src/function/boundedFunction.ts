@@ -129,11 +129,16 @@ const divide = (left: Bounded, right: Bounded): Bounded | undefined => {
 const negate = (value: Bounded): Bounded | undefined =>
   value.integer && value.low === INTEGER_MINIMUM ? undefined : { low: -value.high, high: -value.low, integer: value.integer };
 
-const clip = (value: Bounded, low: number, high: number): Bounded => ({
-  low: Math.min(Math.max(value.low, low), high),
-  high: Math.min(Math.max(value.high, low), high),
-  integer: value.integer,
-});
+// A value clipped to limits written as reals, which a renderer may read to single precision: where the value is past a limit, every reading of that limit.
+const clip = (value: Bounded, low: number, high: number): Bounded => {
+  const from = boundedReal(low) ?? point(low);
+  const to = boundedReal(high) ?? point(high);
+  return {
+    low: Math.min(Math.max(value.low, from.low), to.low),
+    high: Math.min(Math.max(value.high, from.high), to.high),
+    integer: value.integer,
+  };
+};
 
 // A real result of an operation that renderers' libraries compute to LIBRARY.
 const approximate = (value: number): Bounded | undefined => real(value - Math.abs(value) * LIBRARY - LIBRARY, value + Math.abs(value) * LIBRARY + LIBRARY);
