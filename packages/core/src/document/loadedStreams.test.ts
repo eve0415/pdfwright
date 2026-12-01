@@ -20,8 +20,9 @@ import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { internalsOf } from './documentInternals.ts';
+import { internalsOf, withDocumentOperation } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
+import { currentMeter } from './operation.ts';
 
 const reference = pdfReference(4, 0);
 const filter = pdfName('Filter').bytes;
@@ -154,12 +155,23 @@ describe('loaded stream decoding', () => {
     expect(larger.decodeStream(reference, { maxDecodedBytes: raw.length }).data).toStrictEqual(raw);
     expect(() => larger.decodeStream(reference, { maxDecodedBytes: raw.length - 1 })).toThrow(ResourceLimitError);
     expect(() => larger.decodeStream(reference, { maxDecodedBytes: raw.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
-    const withPredictor = load(`/Filter/FlateDecode${predictor}`, deflateZlib(predictorRows));
-    expect(withPredictor.decodeStream(reference, { maxDecodedBytes: predictorRows.length }).data).toStrictEqual(predicted);
-    expect(() => withPredictor.decodeStream(reference, { maxDecodedBytes: predictorRows.length - 1 })).toThrow(ResourceLimitError);
-    expect(() => withPredictor.decodeStream(reference, { maxDecodedBytes: predictorRows.length - 1 })).toThrow(
-      expect.objectContaining({ reason: 'max-decoded-bytes' }),
-    );
+  });
+
+  it('stops decoding Flate output at the caller limit', () => {
+    const plain = Uint8Array.of(83, 26, 95, 181, 49, 20, 222, 45);
+    const data = deflateZlib(plain);
+    const document = load('/Filter/FlateDecode', data);
+    expect(document.encodedStream(reference).data).toStrictEqual(data);
+    expect(document.decodeStream(reference, { maxDecodedBytes: plain.length }).data).toStrictEqual(plain);
+    const options = { maxDecodedBytes: plain.length - 1 };
+    const read = () => document.decodeStream(reference, options);
+    expect(read).toThrow(ResourceLimitError);
+    withDocumentOperation(document, () => {
+      const meter = currentMeter();
+      const before = meter.used;
+      expect(read).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+      expect(meter.used - before).toBe(data.length + options.maxDecodedBytes);
+    });
   });
 
   it.each([{ maxDecodedBytes: -1 }, { maxDecodedBytes: 0.5 }, { maxDecodedBytes: Number.POSITIVE_INFINITY }])(
@@ -320,9 +332,27 @@ describe('stream read refusals', () => {
     expect(() => tolerant.decodeStream(wrong)).toThrow(InvalidArgumentError);
     expect(() => tolerant.decodeStream(wrong)).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
   });
+
+  it('reads mismatched references to edited objects as absent under the default generation policy', () => {
+    const document = load('', raw);
+    document.replaceStreamData(reference, predicted, { filter: 'FlateDecode' });
+    expect(document.decodeStream(reference)).toStrictEqual({ data: predicted, remainingFilters: [], warnings: [] });
+    const wrong = pdfReference(reference.objectNumber, reference.generation + 1);
+    for (const read of [() => document.encodedStream(wrong), () => document.decodeStream(wrong)]) {
+      expect(read).toThrow(InvalidArgumentError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
+    }
+  });
 });
 
 describe('encoded stream ownership', () => {
+  it('keeps the written Length when it differs from the stored byte count', () => {
+    const document = loadDocument(fixture(`<</Length 99>>\nstream\n${latin1Text(raw)}\nendstream`).bytes);
+    const stored = document.encodedStream(reference);
+    expect(stored.dictionary.get(pdfName('Length').bytes)).toStrictEqual(pdfInteger(99));
+    expect(stored.data).toStrictEqual(raw);
+  });
+
   it('returns the parse’s copy of a stream across segments and decodes it independently', () => {
     const data = deflateZlib(predictorRows);
     const file = fixture(streamBody('/Filter/FlateDecode', latin1Text(data)));

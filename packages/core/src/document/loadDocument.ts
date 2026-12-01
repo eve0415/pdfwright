@@ -114,9 +114,17 @@ export interface LoadedDocument {
   page: (index: number) => LoadedPage;
   /** A fresh copy of the object on every call, changes included; null for free and absent objects. */
   get: (reference: PdfReference) => PdfObject;
-  /** Decodes a stream through its filters in order. A reference to anything else throws InvalidArgumentError with reason `not-a-stream`. */
+  /**
+   * Decodes a stream through its filters in order.
+   * A mismatched generation in the source throws GenerationMismatchError under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
+   * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
+   */
   decodeStream: (reference: PdfReference, options?: DecodeStreamOptions) => DecodedStream;
-  /** Reads a stream's encoded bytes and filter chain. A reference to anything else throws InvalidArgumentError with reason `not-a-stream`. */
+  /**
+   * Reads a stream's encoded bytes and filter chain.
+   * A mismatched generation in the source throws GenerationMismatchError under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
+   * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
+   */
   encodedStream: (reference: PdfReference) => EncodedStream;
   /** Replaces an object in use, keeping its number and generation; the value is copied, except a stream's data, which is kept unless its memory is shared or resizable and must not change afterwards, since saves return data of 16,384 bytes or more as a view of it. */
   set: (reference: PdfReference, value: PdfObject) => void;
