@@ -1103,7 +1103,8 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     }
     const mark = log.mark();
     const { hidden } = state;
-    if (hidden) {
+    // Grammar the reader does not know is refused as such, hidden or not.
+    if (hidden && isObjectStart(line)) {
       log.refuse(HIDDEN.skip, offset, HIDDEN.description);
     }
     const read = readObject(cursor, scope, state, log);

@@ -1251,6 +1251,14 @@ describe('skipped content', () => {
     expect(skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: offsetOf(bytes, '0 Ae\ru\r') }]);
   });
 
+  it('refuses a line it does not know after 1 Xw as unknown grammar when content is refused', () => {
+    const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), '1 Xw', 'placeholderUnknown']], date);
+    const error = refusal(bytes);
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, 'placeholderUnknown'))));
+  });
+
   // Skipping the lines from 1 Xw to 0 Xw would leave the black fill in effect for the path after it.
   it('keeps the paint a hidden object sets in effect after it', () => {
     const { items, skipped } = readBody([...blackFill, '1 Xw', '0 1 0 0 k', ...savedPath(second, ['f']), '0 Xw', ...savedPath(first, ['f'])]);
