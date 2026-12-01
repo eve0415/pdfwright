@@ -52,6 +52,7 @@ const decodedText = (bytes: Uint8Array): string => {
 };
 
 describe('the XML tokenizer', () => {
+  // The token past the limit is refused where it starts, before it is visited.
   it('visits tokens in order with the same limit and refusal semantics', () => {
     const visitedKinds: Array<string> = [];
     const result = visitXml(
@@ -72,8 +73,8 @@ describe('the XML tokenizer', () => {
     expect([result, visitedKinds, refused, refusedKinds]).toStrictEqual([
       { ok: true },
       ['start', 'start', 'text', 'end'],
-      { ok: false, reason: 'too-many-tokens', offset: 15 },
-      ['start', 'start', 'text', 'end'],
+      { ok: false, reason: 'too-many-tokens', offset: 11 },
+      ['start', 'start', 'text'],
     ]);
   });
 

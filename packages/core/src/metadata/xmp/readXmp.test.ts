@@ -428,6 +428,27 @@ describe('readXmp', () => {
     expect([limitReason(attributes(256)), limitReason(attributes(257))]).toStrictEqual([expect.objectContaining({ ok: true }), 'xmp-attributes']);
   });
 
+  // Levels of p:a around one more element, which is the 65th level when `around` is 62.
+  const nestedAround = (around: number, inner: string): string =>
+    `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p">${'<p:a>'.repeat(around)}${inner}${'</p:a>'.repeat(around)}</rdf:Description></rdf:RDF>`;
+  // 256 attributes, the namespace declaration among them, then `rest` inside the same start tag, and `content` inside the element.
+  const attributesThen = (rest: string, content: string): string =>
+    `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p" ${Array.from({ length: 255 }, (_, index) => `p:a${String(index)}="1"`).join(' ')} ${rest}>${content}</rdf:Description></rdf:RDF>`;
+
+  // Each limit is checked before the token, level or attribute past it is read, so neither that item nor what follows it can turn the refusal into another one.
+  it.each([
+    ['a token past the limit, before an unbound prefix', '<a><z:b/></a>', 1, 'max-xmp-tokens'],
+    ['a token past the limit that is itself malformed', '<a><b x="&bad;"/></a>', 1, 'max-xmp-tokens'],
+    ['character data past the limit with an undefined entity', '<a>&bad;</a>', 1, 'max-xmp-tokens'],
+    ['a 65th level whose prefix is unbound', nestedAround(62, '<z:a></z:a>'), undefined, 'xmp-depth'],
+    ['a 65th level holding an undefined entity', nestedAround(62, '<p:a>&bad;</p:a>'), undefined, 'xmp-depth'],
+    ['a 257th attribute with an undefined entity', attributesThen('p:b="&bad;"', ''), undefined, 'xmp-attributes'],
+    ['a 257th attribute without a value', attributesThen('p:b', ''), undefined, 'xmp-attributes'],
+    ['a 257th attribute before an unbound prefix', attributesThen('p:b="1"', '<z:c/>'), undefined, 'xmp-attributes'],
+  ] as const)('throws ResourceLimitError for %s', (_name, text, maxXmpTokens, reason) => {
+    expect(limitReason(text, maxXmpTokens === undefined ? {} : { maxXmpTokens })).toBe(reason);
+  });
+
   it.each([0, -1, 1.5, Number.POSITIVE_INFINITY, Number.NaN])('refuses maxXmpTokens %d before reading', maxXmpTokens => {
     expect(() => readXmp(encode(sevenTokens), { maxXmpTokens })).toThrow(InvalidArgumentError);
   });
