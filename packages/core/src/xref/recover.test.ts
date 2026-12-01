@@ -289,8 +289,27 @@ describe('cross-reference reconstruction', () => {
       ['name-contains-null', 12],
       ['malformed-name-escape', 13],
     ]);
-    // A well-formed escape in place of the malformed one: member 13 repeats no warning, which saves the 128 bytes a repeated warning costs.
-    expect(chargedBy(warned) - chargedBy(paddedObjectStream(3, '11 0 12 6 13 0 ', '/A#41 /B#00'))).toBe(128);
+  });
+
+  it.each([
+    // One warning, charged 128, less than the 133 its parse cost: one value and 5 bytes.
+    ['/A#zz', 128],
+    // Four warnings, which would be charged 512, charged the 133 their parse cost.
+    ['/####', 133],
+  ])('charges member 13 repeating the warnings of %s the smaller of 128 per warning and what the shared parse cost', (name, charge) => {
+    // The control spells the name with a well-formed escape, so member 13 repeats no warning.
+    expect(chargedBy(paddedObjectStream(3, '11 0 12 6 13 0 ', `${name} /B#00`)) - chargedBy(paddedObjectStream(3, '11 0 12 6 13 0 ', '/A#41 /B#00'))).toBe(
+      charge,
+    );
+  });
+
+  it('gives each member sharing a span its own copy of a repeated key', () => {
+    const keys = reconstruct(paddedObjectStream(2, '11 0 12 0 ', '<</K 1/K 2>>')).warnings.map(warning => [warning.objectNumber, warning.key]);
+    expect(keys).toStrictEqual([
+      [11, latin1Bytes('K')],
+      [12, latin1Bytes('K')],
+    ]);
+    expect(keys[0]?.[1]).not.toBe(keys[1]?.[1]);
   });
 
   it('records every member of an unreadable shared span as unreadable', () => {

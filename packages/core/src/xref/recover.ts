@@ -193,6 +193,8 @@ interface SpanReading {
   readonly bytes: Uint8Array;
   readonly value: PdfObject | undefined;
   readonly warnings: ReadonlyArray<LoadWarning>;
+  /** What the parse charged to the operation. */
+  readonly charged: number;
 }
 
 class Scanner {
@@ -364,21 +366,28 @@ class Scanner {
         this.context.warn(warning);
       },
     };
+    const meter = currentMeter();
+    const before = meter.used;
     try {
-      return { bytes, value: parseMember(stream, { objectNumber, index }, context, currentMeter()), warnings };
+      const value = parseMember(stream, { objectNumber, index }, context, meter);
+      return { bytes, value, warnings, charged: meter.used - before };
     } catch (error: unknown) {
       if (!(error instanceof ParseError)) {
         throw error;
       }
-      return { bytes, value: undefined, warnings };
+      return { bytes, value: undefined, warnings, charged: meter.used - before };
     }
   }
 
-  // Reports a shared span's warnings again for another member, charging each as one parsed value, so that members sharing a span cannot repeat warnings without limit.
+  // Reports a shared span's warnings again for another member. Each repeat is charged the smaller of 128 per warning and what the parse charged: never more than parsing the span again, and at least 1 per warning, since every warning comes from a byte the parse scanned.
   private repeatWarnings(reading: SpanReading, objectNumber: number): void {
-    currentMeter().charge(VALUE_WEIGHT * reading.warnings.length);
+    if (reading.warnings.length === 0) {
+      return;
+    }
+    currentMeter().charge(Math.min(VALUE_WEIGHT * reading.warnings.length, reading.charged));
     for (const warning of reading.warnings) {
-      this.context.warn({ ...warning, objectNumber });
+      // A repeated key is copied, as a parse of its own would have given it.
+      this.context.warn(warning.key === undefined ? { ...warning, objectNumber } : { ...warning, objectNumber, key: warning.key.slice() });
     }
   }
 
