@@ -158,26 +158,21 @@ describe('pdfx structural checker', () => {
     expect(report(streamResolutionChain(10, 33))).toStrictEqual(report([{ number: 10, body: '<</Broken (unterminated' }]));
   });
 
-  it('leaves the LZW rule unchecked when rereading a filter exceeds the stream resolution limit', () => {
-    // Object 11 warms the cache for object 10, then object 60 evicts the whole chain before the rule reads Filter.
-    const catalog = '/Private[60 0 R 50 0 R 11 0 R]';
+  it('reports an over-deep filter as unreadable with or without its dependencies cached', () => {
+    // Object 11 warms the cache for object 10. Object 60, when reachable, evicts the chain before the checker reads Filter.
     const filter = { number: 50, body: streamBody('/Filter 10 0 R', '') };
     const filler = { number: 60, body: `(${'x'.repeat(10_000)})` };
-    const report = (depth: number) =>
-      checkPdfX4(raw({ catalog, extra: [...streamResolutionChain(10, depth), filter, filler] }, { parsedObjectCacheBytes: 128 * 1024 }));
-    const atLimit = report(32);
-    expect(report(33)).toStrictEqual({
-      ...atLimit,
-      findings: atLimit.findings.map(finding =>
-        finding.rule === 'X4-LZW'
-          ? {
-              ...finding,
-              status: 'not-checked',
-              detail: 'PDF/X-4 restricts LZWDecode filter, and this rule cannot check every occurrence because 1 references could not be resolved',
-            }
-          : finding,
-      ),
-    });
+    const report = (objects: ReadonlyArray<TestObject>, evict: boolean) => {
+      const catalog = `/Private[${evict ? '60 0 R ' : ''}50 0 R 11 0 R]`;
+      return checkPdfX4(raw({ catalog, extra: [...objects, filter, filler] }, { parsedObjectCacheBytes: 128 * 1024 }));
+    };
+    const readable = { number: 11, body: streamBody('', '') };
+    const atLimit = report([{ ...readable, number: 10 }, readable], false);
+    const pastLimit = report([{ number: 10, body: '<</Broken (unterminated' }, readable], false);
+    expect([32, 33].map(depth => [false, true].map(evict => report(streamResolutionChain(10, depth), evict)))).toStrictEqual([
+      [atLimit, atLimit],
+      [pastLimit, pastLimit],
+    ]);
   });
 
   describe('output profile streams that cannot be read', () => {

@@ -1,6 +1,6 @@
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
-import type { TestObject, TestPdf } from '../testing/pdfBuilder.ts';
+import type { TestObject, TestObjectStream, TestPdf } from '../testing/pdfBuilder.ts';
 import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { XrefEntry } from '../xref/xrefSection.ts';
 
@@ -800,19 +800,22 @@ describe('object store', () => {
 });
 
 // Object streams 1 + 3k for k below n, each holding the string `(head k)` as object 2 + 3k and an empty dictionary as object 3 + 3k; every stream but the last takes the next stream's dictionary as its DecodeParms, so reading object 2 decodes all n streams, each inside the decode of the one before.
-const decodeParmsChain = (n: number): TestPdf =>
+const decodeParmsChain = (n: number, objects: ReadonlyArray<TestObject> = [], otherStreams: ReadonlyArray<TestObjectStream> = []): TestPdf =>
   buildPdf([
     {
       xref: 'stream',
-      objects: [],
-      objectStreams: Array.from({ length: n }, (_, k) => ({
-        number: 1 + 3 * k,
-        members: [
-          { number: 2 + 3 * k, body: `(head ${String(k)})` },
-          { number: 3 + 3 * k, body: '<< >>' },
-        ],
-        dictionary: k < n - 1 ? `/DecodeParms ${String(6 + 3 * k)} 0 R` : '',
-      })),
+      objects,
+      objectStreams: [
+        ...Array.from({ length: n }, (_, k) => ({
+          number: 1 + 3 * k,
+          members: [
+            { number: 2 + 3 * k, body: `(head ${String(k)})` },
+            { number: 3 + 3 * k, body: '<< >>' },
+          ],
+          dictionary: k < n - 1 ? `/DecodeParms ${String(6 + 3 * k)} 0 R` : '',
+        })),
+        ...otherStreams,
+      ],
     },
   ]);
 
@@ -842,6 +845,17 @@ const mixedChain = (n: number, tail: boolean): TestPdf =>
   ]);
 
 const depthExceeded: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'stream-resolution-depth' });
+
+const readWithDepth = <T>(read: () => T): T | string => {
+  try {
+    return read();
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error.reason;
+    }
+    throw error;
+  }
+};
 
 describe('nested resolution', () => {
   // The self-reference reads the stream object again before naming its own member, which at a cache budget of 0 parses it again inside its own decode.
@@ -907,12 +921,35 @@ describe('nested resolution', () => {
     expect(() => storeFrom(past.bytes, lastSection(past.sections)).store.resolve(1, 0)).toThrow(depthExceeded);
   });
 
-  // The limit counts resolution in progress, not the length of a chain, so a read that finds the rest of the chain cached nests only as deep as what it parses.
-  it('reads the head of a 33-stream Length chain once the stream after it is cached, after a refused read of it', () => {
+  it('refuses the head of a 33-stream Length chain even after the next stream has been read', () => {
     const { store } = storeOf(lengthChain(33));
-    expect(() => store.resolve(1, 0)).toThrow(depthExceeded);
     expect(data(store.resolve(2, 0))).toBe('q 1');
-    expect(data(store.resolve(1, 0))).toBe('q 0');
+    expect(() => store.resolve(1, 0)).toThrow(ResourceLimitError);
+    expect(() => store.resolve(1, 0)).toThrow(depthExceeded);
+  });
+
+  it('counts a Length dependency only where it is available during the current resolution', () => {
+    const objects = lengthChain(31).map(object => (object.number === 31 ? { ...object, body: '<</Length 40 0 R>>\nstream\nq Q\nendstream' } : object));
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects,
+        objectStreams: [
+          { number: 40, members: [{ number: 41, body: '(at)' }], dictionary: '/DecodeParms 1 0 R' },
+          { number: 42, members: [{ number: 43, body: '(past)' }], dictionary: '/DecodeParms 1 0 R' },
+        ],
+      },
+    ]);
+    for (const warm of [false, true]) {
+      const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections));
+      if (warm) {
+        store.resolve(1, 0);
+      }
+      // The last Length names the object stream being decoded only for object 41.
+      expect(store.resolve(41, 0)).toStrictEqual(literal('at'));
+      expect(() => store.resolve(43, 0)).toThrow(ResourceLimitError);
+      expect(() => store.resolve(43, 0)).toThrow(depthExceeded);
+    }
   });
 
   // Each decode ends before the next begins, so none of them is nested in another, however many there are.
@@ -927,6 +964,52 @@ describe('nested resolution', () => {
     const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections));
     const numbers = Array.from({ length: 40 }, (_, k) => 2 + 2 * k);
     expect(numbers.map(number => store.resolve(number, 0))).toStrictEqual(numbers.map((_, k) => literal(`member ${String(k)}`)));
+  });
+});
+
+describe('resolution depth after cache eviction', () => {
+  const depth = 64;
+  const defaultBudget = 8 * 1024 * 1024;
+  const padding = ' '.repeat(800_000);
+  // The 11 spare filler streams exceed the default budget after the last four have been pinned.
+  const fillers: ReadonlyArray<TestObjectStream> = Array.from({ length: 15 }, (_, index) => ({
+    number: 300 + 3 * index,
+    members: [
+      { number: 301 + 3 * index, body: '(filler)' },
+      { number: 302 + 3 * index, body: padding + 'null' },
+    ],
+    encoding: 'flate',
+  }));
+  const largeObject = { number: 400, body: `(${'x'.repeat(220_000)})` };
+  const pdf = decodeParmsChain(depth, [largeObject], fillers);
+  const heads = [0, depth - 33, depth - 32];
+  const orders = [heads, heads.toReversed(), [depth - 33, depth - 32, 0]];
+
+  const expected = (head: number): ReadonlyArray<unknown> =>
+    head >= depth - 32
+      ? [literal(`head ${String(head)}`), head === depth - 1 ? 'q Q' : `q ${String(head)}`]
+      : ['stream-resolution-depth', 'stream-resolution-depth'];
+
+  it.each([0, 512, defaultBudget])('keeps the same depth limit for Length and DecodeParms chains at a cache budget of %i', budget => {
+    for (const order of orders) {
+      const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: budget });
+      const lengthStore = storeOf([...lengthChain(depth), largeObject], { parsedObjectCacheBytes: budget }).store;
+      const outcome = (head: number): ReadonlyArray<unknown> => [
+        readWithDepth(() => store.resolve(2 + 3 * head, 0)),
+        readWithDepth(() => data(lengthStore.resolve(head + 1, 0))),
+      ];
+      const cold = order.map(outcome);
+      // Read backwards through the chain to put successful suffixes in the parsed, pinned and spare caches.
+      const reverse = Array.from({ length: depth }, (_, index) => depth - 1 - index);
+      const warm = reverse.map(outcome);
+      const before = order.map(outcome);
+      for (const { number } of fillers) {
+        store.resolve(number + 1, 0);
+      }
+      store.resolve(largeObject.number, 0);
+      lengthStore.resolve(largeObject.number, 0);
+      expect([cold, warm, before, order.map(outcome)]).toStrictEqual([order.map(expected), reverse.map(expected), order.map(expected), order.map(expected)]);
+    }
   });
 });
 

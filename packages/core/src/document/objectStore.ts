@@ -75,10 +75,17 @@ const PINNED_STREAMS = 4;
 // House limit, not a PDF rule: parses of in-file objects and decodes of object streams nested in one another, as resolving a stream's Length, Filter or DecodeParms nests them, at most this many deep, so that a chain of such references cannot exhaust the call stack.
 const MAX_RESOLUTION_DEPTH = 32;
 
+interface Resolution {
+  depth: number;
+  // One bit per object number modulo 32 that was checked for a cycle. Undefined means a cycle changed this read.
+  checks: number | undefined;
+}
+
 // A parsed object or a spare decoded object stream, with the cost it was counted at.
 interface CachedObject {
   readonly object: StoredObject;
   readonly cost: number;
+  readonly resolution: Resolution;
 }
 
 // A decoded object stream with the span of the stream data it was decoded from.
@@ -88,8 +95,12 @@ interface Decoded {
   readonly dataEnd: number;
 }
 
+interface CachedDecoded extends Decoded {
+  readonly resolution: Resolution;
+}
+
 interface CachedStream {
-  readonly decoded: Decoded;
+  readonly decoded: CachedDecoded;
   readonly cost: number;
 }
 
@@ -135,13 +146,15 @@ export class ObjectStore {
   private readonly spare = new Map<number, CachedStream>();
   private spareCost = 0;
   // The PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once.
-  private readonly pinned = new Map<number, Decoded>();
+  private readonly pinned = new Map<number, CachedDecoded>();
   // In-file objects being parsed.
   private readonly resolving = new Set<number>();
   // Object streams being decoded, from the end of the stream object's parse until the decode returns; a parse nested in the decode does not clear it.
   private readonly decoding = new Set<number>();
   // Parses and decodes in progress, each nested in the one before; at most MAX_RESOLUTION_DEPTH.
   private depth = 0;
+  private activeObjects = 0;
+  private resolution: Resolution | undefined;
   private readonly duplicateKeys = new Set<number>();
   // How the source writes each object asked about, and whether each object stream asked about can hold regular members.
   private readonly spellings = new Map<number, Spelling>();
@@ -163,14 +176,14 @@ export class ObjectStore {
   }
 
   // Adds a parsed object as the most recently used, then trims the cache to its budget without evicting that object.
-  private remember(object: StoredObject): void {
+  private remember(object: StoredObject, resolution: Resolution): void {
     // A parse nested in a parse of the same object adds it twice; the later copy takes the earlier one's place in the order and replaces its cost.
     const earlier = this.cache.get(object.objectNumber);
     if (earlier !== undefined) {
       this.cached -= earlier.cost;
     }
     const cost = objectCost(object, this.source);
-    this.cache.set(object.objectNumber, { object, cost });
+    this.cache.set(object.objectNumber, { object, cost, resolution });
     this.cached += cost;
     this.trim(object.objectNumber);
   }
@@ -192,15 +205,60 @@ export class ObjectStore {
     return BYTES_PER_STREAM + data + BYTES_PER_MEMBER * stream.members.length;
   }
 
-  // Counts one more parse or decode nested in those in progress, refusing it past MAX_RESOLUTION_DEPTH. Every caller decrements the count in a finally block entered right after.
-  private nest(): void {
-    if (this.depth >= MAX_RESOLUTION_DEPTH) {
+  private checkDepth(depth: number): void {
+    if (depth > MAX_RESOLUTION_DEPTH) {
       throw new ResourceLimitError(
         'stream-resolution-depth',
         `resolving stream Length, Filter or DecodeParms entries nests more than ${String(MAX_RESOLUTION_DEPTH)} object parses and object-stream decodes`,
       );
     }
-    this.depth++;
+  }
+
+  private recordResolution(depth: number, checks: number | undefined): void {
+    const resolution = this.resolution;
+    if (resolution !== undefined) {
+      resolution.depth = Math.max(resolution.depth, depth);
+      resolution.checks = resolution.checks === undefined || checks === undefined ? undefined : resolution.checks | checks;
+    }
+  }
+
+  // Measures the deepest nested parse or decode, relative to the start of this read, including those already cached.
+  private measure<T>(read: () => T) {
+    const outer = this.resolution;
+    const start = this.depth;
+    const resolution: Resolution = { depth: start, checks: 0 };
+    this.resolution = resolution;
+    try {
+      return { value: read(), resolution };
+    } finally {
+      this.resolution = outer;
+      this.recordResolution(resolution.depth, resolution.checks);
+      resolution.depth -= start;
+    }
+  }
+
+  // An ancestor can change a cycle check made during the earlier read. A matching bit requires reading again, including when object numbers share a bit.
+  private canReuse(resolution: Resolution): boolean {
+    return resolution.checks !== undefined && (resolution.checks & this.activeObjects) === 0;
+  }
+
+  private countCached(resolution: Resolution): boolean {
+    if (!this.canReuse(resolution)) {
+      return false;
+    }
+    const depth = this.depth + resolution.depth;
+    this.checkDepth(depth);
+    this.recordResolution(depth, resolution.checks);
+    return true;
+  }
+
+  // Enter one more parse or decode and return the caller's object bits to restore on exit.
+  private nest(objectNumber: number): number {
+    this.checkDepth(this.depth + 1);
+    this.recordResolution(++this.depth, 0);
+    const previous = this.activeObjects;
+    this.activeObjects |= 1 << objectNumber;
+    return previous;
   }
 
   // ISO 32000-1:2008, 7.3.10, EXAMPLE 3: a stream's Length may be an indirect object, even one that follows the stream. A Length whose resolution is already in progress cannot be used.
@@ -219,7 +277,9 @@ export class ObjectStore {
 
   // Whether object `objectNumber` is being parsed, or decoded as an object stream.
   private inProgress(objectNumber: number): boolean {
-    return this.resolving.has(objectNumber) || this.decoding.has(objectNumber);
+    const active = this.resolving.has(objectNumber) || this.decoding.has(objectNumber);
+    this.recordResolution(this.depth, active ? undefined : 1 << objectNumber);
+    return active;
   }
 
   /**
@@ -230,16 +290,21 @@ export class ObjectStore {
   objectStream(objectNumber: number): DecodedObjectStream {
     const pinned = this.pinned.get(objectNumber);
     if (pinned !== undefined) {
+      const reusable = this.countCached(pinned.resolution);
       this.pinned.delete(objectNumber);
-      this.pinned.set(objectNumber, pinned);
-      return pinned.stream;
+      if (reusable) {
+        this.pinned.set(objectNumber, pinned);
+        return pinned.stream;
+      }
     }
     const spare = this.spare.get(objectNumber);
     if (spare !== undefined) {
       this.spare.delete(objectNumber);
       this.spareCost -= spare.cost;
     }
-    const decoded = this.decode(objectNumber, spare?.decoded);
+    const kept = spare?.decoded;
+    const { value, resolution } = this.measure(() => this.decode(objectNumber, kept !== undefined && this.canReuse(kept.resolution) ? kept : undefined));
+    const decoded = { ...value, resolution };
     // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
     this.pinned.set(objectNumber, decoded);
     for (const [oldestNumber, oldest] of this.pinned) {
@@ -253,7 +318,7 @@ export class ObjectStore {
   }
 
   // Adds a stream that left the pinned ones to the spare pool, then evicts the other spare streams, least recently used first, until the pool is within its budget. A stream costing more than the whole budget is dropped instead, so that it does not empty the pool.
-  private keepSpare(objectNumber: number, decoded: Decoded): void {
+  private keepSpare(objectNumber: number, decoded: CachedDecoded): void {
     const cost = this.decodedCost(decoded.stream);
     if (cost > this.context.parsedObjectCacheBytes) {
       return;
@@ -281,7 +346,7 @@ export class ObjectStore {
     }
     const object = this.load(objectNumber);
     // Keep resolution active through Filter and DecodeParms dereferencing (ISO 32000-1:2008, 7.3.8.2, Table 5), after load has finished parsing the stream.
-    this.nest();
+    const previous = this.nest(objectNumber);
     this.decoding.add(objectNumber);
     try {
       const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
@@ -295,6 +360,7 @@ export class ObjectStore {
       return { stream, dataStart: span?.dataStart ?? -1, dataEnd: span?.dataEnd ?? -1 };
     } finally {
       this.decoding.delete(objectNumber);
+      this.activeObjects = previous;
       this.depth--;
     }
   }
@@ -345,7 +411,8 @@ export class ObjectStore {
     if (entry.type !== IN_FILE) {
       return undefined;
     }
-    this.nest();
+    const previous = this.nest(objectNumber);
+    const alreadyResolving = this.resolving.has(objectNumber);
     this.resolving.add(objectNumber);
     try {
       const meter = currentMeter();
@@ -377,7 +444,10 @@ export class ObjectStore {
       }
       return parsed;
     } finally {
-      this.resolving.delete(objectNumber);
+      if (!alreadyResolving) {
+        this.resolving.delete(objectNumber);
+      }
+      this.activeObjects = previous;
       this.depth--;
     }
   }
@@ -389,15 +459,15 @@ export class ObjectStore {
   loadWithoutData(objectNumber: number): StoredObject | undefined {
     this.watcher?.(objectNumber);
     const hit = this.cache.get(objectNumber);
-    if (hit !== undefined) {
+    if (hit !== undefined && this.countCached(hit.resolution)) {
       this.cache.delete(objectNumber);
       this.cache.set(objectNumber, hit);
       return hit.object;
     }
-    const object = this.parse(objectNumber, 'skip');
+    const { value: object, resolution } = this.measure(() => this.parse(objectNumber, 'skip'));
     // Only a stream lacks anything a later read needs, so any other object is cached as load caches it.
     if (object !== undefined && object.value.kind !== 'stream') {
-      this.remember(object);
+      this.remember(object, resolution);
     }
     return object;
   }
@@ -701,14 +771,14 @@ export class ObjectStore {
   load(objectNumber: number): StoredObject | undefined {
     this.watcher?.(objectNumber);
     const hit = this.cache.get(objectNumber);
-    if (hit !== undefined) {
+    if (hit !== undefined && this.countCached(hit.resolution)) {
       this.cache.delete(objectNumber);
       this.cache.set(objectNumber, hit);
       return hit.object;
     }
-    const object = this.parse(objectNumber);
+    const { value: object, resolution } = this.measure(() => this.parse(objectNumber));
     if (object !== undefined) {
-      this.remember(object);
+      this.remember(object, resolution);
     }
     return object;
   }
