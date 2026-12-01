@@ -152,6 +152,7 @@ it('keeps JPEG decoding and additional writers out of loadDocument and its strea
       .toSorted(),
   ).toStrictEqual([
     'save/emitter.ts',
+    'save/fileFrame.ts',
     'save/fullRewrite.ts',
     'save/incrementalSave.ts',
     'save/mergeSerialize.ts',
