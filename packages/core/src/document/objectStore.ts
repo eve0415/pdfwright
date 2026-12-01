@@ -179,9 +179,12 @@ export class ObjectStore {
     return stream;
   }
 
-  // Adds a stream that left the pinned ones to the spare pool, then evicts spare streams, least recently used first and the new one included, until the pool is within its budget.
+  // Adds a stream that left the pinned ones to the spare pool, then evicts the other spare streams, least recently used first, until the pool is within its budget. A stream costing more than the whole budget is dropped instead, so that it does not empty the pool.
   private keepSpare(objectNumber: number, stream: DecodedObjectStream): void {
     const cost = this.decodedCost(stream);
+    if (cost > this.context.parsedObjectCacheBytes) {
+      return;
+    }
     this.spare.set(objectNumber, { stream, cost });
     this.spareCost += cost;
     for (const [number, oldest] of this.spare) {

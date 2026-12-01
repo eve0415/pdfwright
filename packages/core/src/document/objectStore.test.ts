@@ -463,6 +463,28 @@ describe('object store', () => {
     expect([0, 2 * 320, 3 * 320 - 1, 3 * 320].map(kept)).toStrictEqual([0, 2, 2, 3]);
   });
 
+  it('does not admit a spare stream larger than the budget, so that the spare streams it would push out stay', () => {
+    // Unfiltered streams 10 to 15 of one member each cost 64 + 320 in the pool, and the 768-byte budget holds two of them. Flate stream 16 decodes to over 2,000 bytes.
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [],
+        objectStreams: [
+          ...[10, 11, 12, 13, 14, 15].map(number => ({ number, members: [{ number: 2 * number, body: `(${String(number)})` }] })),
+          { number: 16, members: [{ number: 32, body: `(${'x'.repeat(2000)})` }], encoding: 'flate' as const },
+        ],
+      },
+    ]);
+    const { store, decodes } = countingStoreOf(pdf, 768);
+    // Streams 10 and 11 enter the pool as 13 and 14 are read; stream 16 leaves the four read last when 15 is read, and 10 and 11 are then read from the pool.
+    inOperation(() => {
+      for (const number of [10, 11, 16, 12, 13, 14, 15, 10, 11]) {
+        store.objectStream(number);
+      }
+    });
+    expect(decodes()).toBe(7);
+  });
+
   it('reads the DecodeParms a decode reads when it takes a stream from the spare pool instead of decoding it', () => {
     const { store, decodes, lookups } = countingStore(1_048_576);
     for (const number of [20, 22, 24, 26, 28, 21]) {
