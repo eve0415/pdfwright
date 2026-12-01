@@ -70,7 +70,7 @@ export interface LoadOptions {
    * Soft masks and inline images count as images; an image converted again in another call or another read of a streamed save counts again. Past it, ResourceLimitError with reason `max-image-bytes`.
    */
   maxImageBytes?: number;
-  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes`; 0 turns both caches off. Stream data that is a view of the input is not counted, since the document keeps the input anyway; data copied because it spans segments is. */
+  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes` of data and `maxObjectStreamMembers` members; 0 turns both caches off. Stream data that is a view of the input is not counted, since the document keeps the input anyway; data copied because it spans segments is. */
   parsedObjectCacheBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
   pageCountMismatch?: 'error' | 'use-leaves';
