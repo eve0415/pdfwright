@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { listColorants } from '../colorants/listColorants.ts';
@@ -526,6 +525,9 @@ describe('stopping a walk', () => {
   });
 });
 
+// A Separation named `separation` whose tint transform is object 100, and DeviceGray named `gray`.
+const spotSpaces = (separation: string, gray: string): string => `/ColorSpace<</${separation}[/Separation/Spot/DeviceGray 100 0 R]/${gray}/DeviceGray>>`;
+
 const twoFills = (): ReturnType<typeof loadDocument> => loadDocument(textPdfBytes({ pages: [{ content: `${FILL} ${FILL}` }] }));
 const none = (): undefined => undefined;
 
@@ -583,7 +585,6 @@ describe('options and limits', () => {
   it("charges each evaluation of a tint transform to the document's maxProcessedBytes", () => {
     // Ten fills in S, each in a tint of its own, evaluate a program of about 40,000 bytes ten times where S is the Separation, and never where S is DeviceGray; the two files are the same length.
     const program = `{ ${'dup pop '.repeat(4999)}}`;
-    const spaces = (separation: string, gray: string): string => `/ColorSpace<</${separation}[/Separation/Spot/DeviceGray 100 0 R]/${gray}/DeviceGray>>`;
     const loaded = (resources: string): ReturnType<typeof loadDocument> =>
       loadDocument(
         textPdfBytes({
@@ -592,8 +593,10 @@ describe('options and limits', () => {
         }),
         { maxProcessedBytes: program.length * 5 },
       );
-    expect(walkPaints(loaded(spaces('T', 'S')), 0, none).paints).toBe(10);
-    expect(() => walkPaints(loaded(spaces('S', 'T')), 0, none)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
+    expect(walkPaints(loaded(spotSpaces('T', 'S')), 0, none).paints).toBe(10);
+    expect(() => walkPaints(loaded(spotSpaces('S', 'T')), 0, none)).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
+    );
   });
 
   it('runs inside the document operation, sharing its budget with no other call', () => {
