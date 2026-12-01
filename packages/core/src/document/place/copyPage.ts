@@ -16,7 +16,7 @@ import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { formatLength } from '../../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../../number/formatNumber.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
-import { pdfName } from '../../object/pdfObject.ts';
+import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { streamViews } from '../../object/streamViews.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
@@ -229,24 +229,41 @@ const pageTreeNumbers = (pages: ReadonlyArray<PageEntry>, meter: WorkBudget): Re
   return numbers;
 };
 
-/**
- * The object numbers of the source's document structure: every page and page tree node, and every object the trailer or the catalog references through one of its entries, directly or in an array the entry holds.
- * Those are the document's own: the catalog and the document information and encryption dictionaries (ISO 32000-1:2008, Table 15), and the page tree, name dictionary and destinations, outlines, structure tree, interactive form, optional content properties, output intents, metadata, page labels and actions the catalog names (Table 28).
- * The page tree part is read once per source; the trailer and the catalog, which edits change, are read on every call, at a value for each entry and array item.
- */
-const structureNumbers = (edited: EditedObjects, pages: ReadonlyArray<PageEntry>, trailer: PdfDictionaryEntries): NumberSet => {
+interface CopyCatalog {
+  readonly revision: number;
+  readonly root: PdfReference | undefined;
+  readonly entries: PdfDictionaryEntries | undefined;
+  readonly numbers: ReadonlySet<number>;
+}
+
+const catalogs = new WeakMap<EditedObjects, CopyCatalog>();
+
+// The catalog and its direct references are read once per source revision.
+const copyCatalog = (edited: EditedObjects, trailer: PdfDictionaryEntries): CopyCatalog => {
+  const value = trailer.get(ROOT);
+  const root = value?.kind === 'reference' ? value : undefined;
+  const known = catalogs.get(edited);
+  if (known?.revision === edited.objectRevision && known.root?.objectNumber === root?.objectNumber && known.root?.generation === root?.generation) {
+    return known;
+  }
+  const catalog = root !== undefined && current(edited, root) ? edited.resolve(root.objectNumber, root.generation) : undefined;
+  const entries = catalog?.kind === 'dictionary' ? catalog.entries : undefined;
+  const numbers = new Set<number>();
+  if (entries !== undefined) {
+    addReferences(numbers, entries, currentMeter());
+  }
+  const result = { revision: edited.objectRevision, root, entries, numbers };
+  catalogs.set(edited, result);
+  return result;
+};
+
+// Document structure includes the page tree and the references listed by the trailer and catalog (ISO 32000-1:2008, Tables 15 and 28).
+const structureNumbers = (catalog: CopyCatalog, pages: ReadonlyArray<PageEntry>, trailer: PdfDictionaryEntries): NumberSet => {
   const meter = currentMeter();
   const tree = pageTreeNumbers(pages, meter);
   const numbers = new Set<number>();
   addReferences(numbers, trailer, meter);
-  const root = trailer.get(ROOT);
-  if (root?.kind === 'reference' && current(edited, root)) {
-    const catalog = edited.resolve(root.objectNumber, root.generation);
-    if (catalog.kind === 'dictionary') {
-      addReferences(numbers, catalog.entries, meter);
-    }
-  }
-  return { has: objectNumber => tree.has(objectNumber) || numbers.has(objectNumber) };
+  return { has: objectNumber => tree.has(objectNumber) || catalog.numbers.has(objectNumber) || numbers.has(objectNumber) };
 };
 
 // The length of a value written as PDF syntax, without a stream's data, counted with a work list so that no nesting can exhaust the stack. Names, strings and invalid tokens count their bytes as stored, without escapes.
@@ -779,11 +796,12 @@ class ValueCopier {
 export interface PageCopy {
   readonly source: NonNullable<ReturnType<typeof internalsOf>>;
   readonly page: PdfDictionaryEntries;
+  readonly catalog: PdfDictionaryEntries | undefined;
   readonly inheritedResources: boolean;
   readonly resourceReference: PdfDirectObject | undefined;
   readonly copy: CopiedPage;
   readonly at: (id: number) => CopiedObject | undefined;
-  readonly copiedReference: (reference: PdfReference) => number | undefined;
+  readonly references: ReadonlyArray<{ readonly reference: PdfReference; readonly id: number }>;
   readonly hasNonStreamContents: () => boolean;
 }
 
@@ -849,10 +867,12 @@ export const preparePageCopy = <T>(
         roots.push(root);
       }
     }
+    const trailer = edited.trailer(internals.structure.trailer);
+    const catalog = copyCatalog(edited, trailer);
     const walk = walkClosure(
       {
         edited,
-        structure: structureNumbers(edited, internals.pages, edited.trailer(internals.structure.trailer)),
+        structure: structureNumbers(catalog, internals.pages, trailer),
         earlier: existing?.sources.get(edited),
         views: id => {
           const copy = existing?.copies[id];
@@ -925,11 +945,16 @@ export const preparePageCopy = <T>(
     const prepared = prepare({
       source: internals,
       page: page.entries,
+      catalog: catalog.entries,
       inheritedResources: foundResources?.from !== undefined,
       resourceReference: resources,
       copy: result,
       at: copyLookup(existing?.copies, copies, base),
-      copiedReference,
+      references: closure.numbers.flatMap((number, index) => {
+        const generation = closure.generations[index];
+        const id = ids[index];
+        return generation === undefined || id === undefined ? [] : [{ reference: pdfReference(number, generation), id }];
+      }),
       hasNonStreamContents: () =>
         contents.some(member => {
           if (member.kind !== 'reference') {

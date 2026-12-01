@@ -117,11 +117,6 @@ const deref = (page: PageCopy, value: PdfDirectObject | undefined): PdfDirectObj
 
 const enabled = (value: PdfDirectObject | undefined): boolean => value?.kind === 'boolean' && value.value;
 
-const catalogOf = (page: PageCopy): PdfDictionaryEntries | undefined => {
-  const { objects, structure } = page.source;
-  return dictionaryOf(objects.deref(objects.trailer(structure.trailer).get(key('Root'))));
-};
-
 const blends = (page: PageCopy, value: PdfDirectObject | undefined): boolean => {
   const mode = deref(page, value);
   const modes = mode?.kind === 'array' ? mode.items : [mode];
@@ -525,7 +520,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
   }
   const { handle, record, layers } = preparePageCopy(target, source, pageIndex, options, page => {
     const { bbox, rotate, userUnit, width, height, matrix } = geometry(page.copy.boxes, box);
-    const catalog = catalogOf(page);
+    const { catalog } = page;
     const features = featuresOf(page);
     const { colorants, overprint, transparency } = features;
     const layers = prepareOptionalContent(target, page, catalog, optionalContent, features);

@@ -39,6 +39,7 @@ const RADIO = key('RBGroups');
 const AS = key('AS');
 const EVENT = key('Event');
 const CATEGORY = key('Category');
+const VERSION = key('Version');
 const USAGE = key('Usage');
 
 type Read = (value: PdfDirectObject | undefined) => PdfObject | undefined;
@@ -278,6 +279,94 @@ const radioIdentity = (objects: OptionalContentObjects, refs: ReadonlyArray<PdfR
   return identity;
 };
 
+interface SourceRadio {
+  readonly index: number;
+  readonly identity: object;
+  readonly groups: ReadonlyArray<PdfReference>;
+}
+
+interface SourceRules {
+  readonly locked: ReadonlySet<string>;
+  readonly applications: ReadonlyMap<string, ReadonlyArray<ConfigApplication>>;
+  readonly radios: ReadonlyMap<string, ReadonlyArray<SourceRadio>>;
+}
+
+interface SourceIndex {
+  readonly revision: number;
+  readonly catalog: PdfDictionaryEntries | undefined;
+  readonly config: OptionalContentConfiguration | undefined;
+  readonly order: ReadonlyMap<string, number>;
+  readonly read: Read;
+  readonly properties: PdfDictionaryEntries | undefined;
+  readonly defaults: PdfDictionaryEntries | undefined;
+  checkedStates?: boolean;
+  rules?: SourceRules;
+  alternateCount?: number;
+}
+
+const sources = new WeakMap<OptionalContentObjects, SourceIndex>();
+
+const sourceIndex = (objects: PageCopy['source']['objects'], catalog: PdfDictionaryEntries | undefined): SourceIndex => {
+  const known = sources.get(objects);
+  if (known?.revision === objects.objectRevision && known.catalog === catalog) {
+    return known;
+  }
+  const config = configuration(objects, catalog, refuse, false);
+  const read = reader(objects, refuse);
+  const properties = dictionaryOf(read(catalog?.get(PROPERTIES)));
+  const order = new Map<string, number>();
+  for (const label of config?.states.keys() ?? []) {
+    order.set(label, order.size);
+  }
+  const index = { revision: objects.objectRevision, catalog, config, order, read, properties, defaults: defaultEntries(read, properties) };
+  sources.set(objects, index);
+  return index;
+};
+
+const byGroup = <T extends { readonly groups: ReadonlyArray<PdfReference> }>(rules: ReadonlyArray<T>): ReadonlyMap<string, ReadonlyArray<T>> => {
+  const index = new Map<string, Array<T>>();
+  for (const rule of rules) {
+    for (const key of new Set(rule.groups.map(referenceKey))) {
+      const known = index.get(key) ?? [];
+      known.push(rule);
+      index.set(key, known);
+    }
+  }
+  return index;
+};
+
+const sourceRules = (objects: OptionalContentObjects, source: SourceIndex): SourceRules => {
+  if (source.rules === undefined) {
+    const { read, defaults } = source;
+    source.rules = {
+      locked: new Set(references(items(read, defaults?.get(LOCKED), refuse)).map(referenceKey)),
+      applications: byGroup(applications(read, items(read, defaults?.get(AS), refuse), refuse)),
+      radios: byGroup(
+        items(read, defaults?.get(RADIO), refuse).map((item, index) => {
+          const groups = references(items(read, item, refuse));
+          return { index, identity: radioIdentity(objects, groups), groups };
+        }),
+      ),
+    };
+  }
+  return source.rules;
+};
+
+const selectRules = <T extends { readonly index: number }>(
+  index: ReadonlyMap<string, ReadonlyArray<T>>,
+  copied: ReadonlyMap<string, number>,
+): Array<readonly [T, ReadonlyArray<number>]> => {
+  const reached = new Map<T, Array<number>>();
+  for (const [key, id] of copied) {
+    for (const rule of index.get(key) ?? []) {
+      const members = reached.get(rule) ?? [];
+      members.push(id);
+      reached.set(rule, members);
+    }
+  }
+  return [...reached].sort(([left], [right]) => left.index - right.index);
+};
+
 /** Reads the configuration of the groups the page's copied objects reach. */
 export const prepareOptionalContent = (
   target: PdfDocument | LoadedDocument,
@@ -288,7 +377,11 @@ export const prepareOptionalContent = (
 ): PlacedOptionalContent => {
   const { objects } = page.source;
   const used = features.layers.size > 0 || features.membership || page.page.has(OC);
-  const config = configuration(objects, catalog, refuse, used);
+  const source = sourceIndex(objects, catalog);
+  const { config, read, properties, defaults } = source;
+  if (used && config !== undefined && catalog !== undefined && repeatsKeys(catalog)) {
+    return refuse();
+  }
   // Page dictionaries are outside the form closure. Page-level OC has no form-independent meaning (ISO 32000-1:2008, 8.11.3).
   if (page.page.has(OC) || (policy === 'refuse' && features.membership)) {
     return refuse();
@@ -296,33 +389,28 @@ export const prepareOptionalContent = (
   if (used && policy === 'merge' && config === undefined) {
     conflict('the source has optional content without a configuration');
   }
-  const read = reader(objects, refuse);
-  const properties = dictionaryOf(read(catalog?.get(PROPERTIES)));
-  const defaults = defaultEntries(read, properties);
-  if (used && policy === 'merge') {
+  if (used && policy === 'merge' && !source.checkedStates) {
     checkSourceStates(read, defaults, config);
+    source.checkedStates = true;
   }
   const originals = new Map<number, PdfReference>();
   const groups: Array<Group> = [];
   const copied = new Map<string, number>();
   let hidden = 0;
   const own = 'page' in target && internalsOf(target)?.objects === objects;
-  const reached = references(items(read, properties?.get(GROUPS), refuse)).filter(reference => page.copiedReference(reference) !== undefined);
+  const reached = page.references.flatMap(({ reference, id }) => {
+    const label = referenceKey(reference);
+    const order = source.order.get(label);
+    const state = config?.states.get(label);
+    return order === undefined || state === undefined ? [] : [{ label, reference, id, state, order }];
+  });
   if (policy === 'refuse' && reached.length > 0) {
     return refuse();
   }
-  const locked = new Set(reached.length === 0 || own ? [] : references(items(read, defaults?.get(LOCKED), refuse)).map(referenceKey));
+  const rules = reached.length === 0 || own ? undefined : sourceRules(objects, source);
   const version =
-    reached.length === 0 || own
-      ? 0
-      : Math.max(versionNumber(page.source.structure.headerVersion), versionNumber(nameOf(read(catalog?.get(key('Version')))) ?? ''));
-  for (const reference of reached) {
-    const label = referenceKey(reference);
-    const id = page.copiedReference(reference);
-    const state = config?.states.get(label);
-    if (id === undefined || state === undefined || copied.has(label)) {
-      continue;
-    }
+    rules === undefined ? 0 : Math.max(versionNumber(page.source.structure.headerVersion), versionNumber(nameOf(read(catalog?.get(VERSION))) ?? ''));
+  for (const { reference, label, id, state } of reached.sort((left, right) => left.order - right.order)) {
     const object = read(reference);
     const entries = object?.kind === 'dictionary' ? object.entries : undefined;
     if (entries === undefined || repeatsKeys(entries) || nameOf(read(entries.get(TYPE))) !== 'OCG') {
@@ -338,7 +426,7 @@ export const prepareOptionalContent = (
     }
     const labelValue = read(entries.get(NAME));
     const name = labelValue?.kind === 'string' ? readTextString(labelValue.bytes, version).text : '';
-    groups.push({ id, name, state, intents, effective, locked: locked.has(label) });
+    groups.push({ id, name, state, intents, effective, locked: rules?.locked.has(label) ?? false });
   }
   if (policy === 'merge') {
     const registered = new Set(copied.values());
@@ -348,7 +436,7 @@ export const prepareOptionalContent = (
       }
     }
   }
-  const alternateConfigurations = !used || own || policy === 'refuse' ? 0 : items(read, properties?.get(CONFIGS), refuse).length;
+  const alternateConfigurations = !used || own || policy === 'refuse' ? 0 : (source.alternateCount ??= items(read, properties?.get(CONFIGS), refuse).length);
   if (groups.length === 0) {
     return { used, hidden, groups, originals, applications: [], radios: [], addedGroups: [], alternateConfigurations };
   }
@@ -366,28 +454,21 @@ export const prepareOptionalContent = (
   } else if (groups.some(group => group.effective !== applies(group.intents, view))) {
     conflict('the source configuration uses different intents from a new document');
   }
-  const map = (refs: ReadonlyArray<PdfReference>): Array<number> => [...new Set(refs.flatMap(reference => copied.get(referenceKey(reference)) ?? []))];
   const byRule = new Map<string, Omit<Application<number>, 'groups'> & { readonly groups: Set<number> }>();
-  for (const { event, categories, signature, groups } of applications(read, items(read, defaults?.get(AS), refuse), refuse)) {
-    const selected = map(groups);
-    if (selected.length > 0) {
+  const radios = new Map<object, Radio>();
+  if (rules !== undefined) {
+    for (const [{ event, categories, signature }, selected] of selectRules(rules.applications, copied)) {
       const app = byRule.get(signature) ?? { event, categories, signature, groups: new Set() };
       for (const id of selected) {
         app.groups.add(id);
       }
       byRule.set(signature, app);
     }
-  }
-  const usage = [...byRule.values()].map(app => ({ ...app, groups: [...app.groups] }));
-  const radios = new Map<object, Radio>();
-  for (const item of items(read, defaults?.get(RADIO), refuse)) {
-    const refs = references(items(read, item, refuse));
-    const groups = map(refs);
-    if (groups.length > 0) {
-      const identity = radioIdentity(objects, refs);
+    for (const [{ identity }, groups] of selectRules(rules.radios, copied)) {
       radios.set(identity, { identity, groups });
     }
   }
+  const usage = [...byRule.values()].map(app => ({ ...app, groups: [...app.groups] }));
   const known = placementHostOf(target)?.optionalGroups;
   const addedGroups = groups.filter(group => known?.has(group.id) !== true);
   return { used, hidden, groups, originals, applications: usage, radios: [...radios.values()], addedGroups, alternateConfigurations };

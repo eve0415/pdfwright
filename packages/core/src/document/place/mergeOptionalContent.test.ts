@@ -21,6 +21,8 @@ import {
   walkPaints,
 } from '../../index.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { withDocumentOperation } from '../documentInternals.ts';
+import { currentMeter } from '../operation.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 const box = rect(pt(0), pt(0), pt(100), pt(100));
@@ -681,4 +683,50 @@ it('refuses an optional content usage application without categories', () => {
   const place = (): PdfForm => placePage(createDocument(), source, 0);
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+});
+
+const manyGroups = (size: number, pages: number): LoadedDocument => {
+  const objects = Array.from({ length: size }, (_, index) => group(1000 + index, `Layer ${String(index)}`));
+  const refs = objects.map(({ number }) => `${String(number)} 0 R`);
+  const artwork = Array.from({ length: pages }, (_, index) => ({
+    resources: `/Properties<</L ${refs[index] ?? ''}>>`,
+    content: marked('L', '10 10 12 12 re f'),
+  }));
+  return pdf(
+    artwork,
+    objects,
+    config(`/OFF[${refs.filter((_, index) => index % 2 === 1).join(' ')}]/AS[<</Event/View/Category[/View]/OCGs[${refs.join(' ')}]>>]`, refs.join(' ')),
+  );
+};
+
+it('reads a source configuration once across repeated placements', () => {
+  const repeatWork = (size: number): number => {
+    const source = manyGroups(size, 1);
+    const target = createDocument();
+    return withDocumentOperation(source, () => {
+      placePage(target, source, 0);
+      const first = currentMeter().used;
+      for (let index = 1; index < 100; index++) {
+        placePage(target, source, 0);
+      }
+      return currentMeter().used - first;
+    });
+  };
+  const small = repeatWork(2_000);
+  const large = repeatWork(8_000);
+  expect(large).toBeLessThanOrEqual(small + 8_192);
+});
+
+it('charges linear work to place every page of a layered source', () => {
+  const each = (size: number): number => {
+    const source = manyGroups(size, size);
+    const target = createDocument();
+    return withDocumentOperation(source, () => {
+      for (let index = 0; index < size; index++) {
+        placePage(target, source, index);
+      }
+      return currentMeter().used;
+    });
+  };
+  expect(each(96)).toBeLessThanOrEqual(4.2 * each(24));
 });
