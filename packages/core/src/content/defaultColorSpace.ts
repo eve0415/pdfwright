@@ -172,15 +172,17 @@ export class IndexedPalettes {
 
   /**
    * The colour an index selects in an Indexed space, in its base space (ISO 32000-1:2008, 8.6.6.3): each byte of the entry "shall be scaled to the range of the corresponding colour component in the base colour space; that is, 0 corresponds to the minimum value in the range for that component, and 255 corresponds to the maximum".
-   * Undefined for another space, an index that is not an integer from 0 to hival, which 8.6.6.3 does not define, and a table too short for the entry or that cannot be read.
+   * 8.6.6.3 does not define an index that is not an integer from 0 to hival. Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 all paint the nearest entry, rounding a half up, and entry 0 for an index below 0, and so does this; past hival Poppler paints black where the others paint the last entry, so such an index gives undefined.
+   * Also undefined for another space, and a table too short for the entry or that cannot be read.
    */
-  lookup(space: PdfObject | undefined, index: number): ReadonlyArray<number> | undefined {
+  lookup(space: PdfObject | undefined, value: number): ReadonlyArray<number> | undefined {
     if (space?.kind !== 'array' || colorSpaceFamily(this.read, space) !== 'Indexed') {
       return undefined;
     }
     const [, hival] = componentRanges(this.read, space) ?? [];
     const ranges = componentRanges(this.read, this.read(space.items[1]));
-    if (hival === undefined || ranges === undefined || !Number.isInteger(index) || index < 0 || index > hival) {
+    const index = Math.max(0, Math.floor(value + 0.5));
+    if (hival === undefined || ranges === undefined || !Number.isFinite(value) || index > hival) {
       return undefined;
     }
     const table = this.table(space);

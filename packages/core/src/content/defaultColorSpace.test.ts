@@ -158,11 +158,25 @@ describe('indexed palettes', () => {
   );
 
   it(
-    'gives no colour for an index past hival, below 0 or not an integer, or one the palette is too short for',
+    'reads a fractional index as the nearest entry, rounding a half up, and an index below 0 as entry 0, as renderers paint them',
     inside(() => {
-      // The palette of S8 holds 5 bytes, one short of the second entry.
-      expect([lookup('S4', 2), lookup('S4', -1), lookup('S4', 0.5), lookup('S8', 1), lookup('S8', 0)]).toStrictEqual([
-        undefined,
+      // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 agree on each of these.
+      expect([lookup('S4', 0.49), lookup('S4', 0.5), lookup('S4', 1.4), lookup('S4', -0.3), lookup('S4', -1)]).toStrictEqual([
+        [0, 0, 0],
+        [1, 128 / 255, 0],
+        [1, 128 / 255, 0],
+        [0, 0, 0],
+        [0, 0, 0],
+      ]);
+    }),
+  );
+
+  it(
+    'gives no colour for an index that rounds past hival, or one the palette is too short for',
+    inside(() => {
+      // Past hival, Poppler 25.03 paints black where the others paint the last entry. The palette of S8 holds 5 bytes, one short of the second entry.
+      expect([lookup('S4', 1.49), lookup('S4', 1.5), lookup('S4', Number.NaN), lookup('S8', 1), lookup('S8', 0)]).toStrictEqual([
+        [1, 128 / 255, 0],
         undefined,
         undefined,
         undefined,

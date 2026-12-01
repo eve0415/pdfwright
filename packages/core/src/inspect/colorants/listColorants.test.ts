@@ -284,6 +284,12 @@ describe('painted colorants', () => {
       ['G spot p= s= d=resources', 'Gold spot p= s= d=resources', SILVER_UNUSED],
     ],
     [
+      'a clipping path built in a Pattern space over DeviceGray',
+      '/CSp cs 0 0 10 10 re W n',
+      `/DefaultGray ${separation('G')}/CSp[/Pattern/DeviceGray]`,
+      ['G spot p= s=clip-only d=resources', 'Gold spot p= s= d=resources', SILVER_UNUSED],
+    ],
+    [
       'a Separation whose alternate is DeviceGray',
       '/CSs cs 1 scn 0 0 10 10 re f',
       `/DefaultGray ${separation('G')}/CSs ${separation('S', '/DeviceGray')}`,
