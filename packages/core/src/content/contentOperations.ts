@@ -58,12 +58,12 @@ const isOperator = (token: Token): boolean => token.kind === 'keyword' && token.
 const isStray = (token: Token): boolean =>
   token.kind === 'arrayClose' || token.kind === 'dictionaryClose' || (token.kind === 'invalid' && token.reason === 'stray-delimiter');
 
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
+const operatorOf = (bytes: Uint8Array, start: number, end: number): string => {
+  let operator = '';
+  for (let index = start; index < end; index++) {
+    operator += String.fromCodePoint(bytes[index] ?? 0);
   }
-  return text;
+  return operator;
 };
 
 // A stray delimiter reads as null where the inline image data length is computed from the parameters.
@@ -90,6 +90,8 @@ interface Closing {
   readonly end?: number;
   readonly depth: number;
 }
+
+type OperationBuffer = { -readonly [Key in keyof SpannedContentOperation]: SpannedContentOperation[Key] };
 
 /** Lexes bytes from start, counting arrays and dictionaries opened and closed from depth, and returns the end of the token that closes the last one, or the depth still open at the end. */
 const closingEnd = (bytes: Uint8Array, start: number, depth: number, context: LexContext): Closing => {
@@ -125,20 +127,23 @@ const joined = (pieces: ReadonlyArray<Uint8Array>): Uint8Array => {
 class OperationReader {
   private readonly maxNesting: number;
   private readonly meter: WorkBudget | undefined;
+  private readonly buffer: OperationBuffer | undefined;
   private operands: Array<ContentOperand> = [];
-  private firstOperand: { readonly stream: number; readonly offset: number } | undefined = undefined;
+  private firstStream = -1;
+  private firstOffset = 0;
   private image: PendingImage | undefined = undefined;
   private open: OpenOperand | undefined = undefined;
 
-  constructor(maxNesting: number, meter: WorkBudget | undefined) {
+  constructor(maxNesting: number, meter: WorkBudget | undefined, transient: boolean) {
     this.maxNesting = maxNesting;
     this.meter = meter;
+    this.buffer = transient ? { operator: '', operands: this.operands, stream: 0, offset: 0, start: 0, endStream: 0, end: 0 } : undefined;
   }
 
   private take(): Array<ContentOperand> {
     const { operands } = this;
     this.operands = [];
-    this.firstOperand = undefined;
+    this.firstStream = -1;
     return operands;
   }
 
@@ -146,7 +151,10 @@ class OperationReader {
     if (this.operands.length >= MAX_CONTENT_OPERANDS) {
       throw new ResourceLimitError('content-operands', `content has more than ${String(MAX_CONTENT_OPERANDS)} pending operands`);
     }
-    this.firstOperand ??= { stream, offset };
+    if (this.firstStream === -1) {
+      this.firstStream = stream;
+      this.firstOffset = offset;
+    }
     this.operands.push(operand);
   }
 
@@ -228,7 +236,7 @@ class OperationReader {
           continue;
         }
         lexer.next();
-        const operator = latin1(bytes.subarray(token.start, token.end));
+        const operator = operatorOf(bytes, token.start, token.end);
         const { image } = this;
         if (image !== undefined) {
           this.image = undefined;
@@ -259,9 +267,21 @@ class OperationReader {
             end: image.offset + 2,
           };
         }
-        const start = this.firstOperand?.stream === stream ? this.firstOperand.offset : token.start;
+        const start = this.firstStream === stream ? this.firstOffset : token.start;
         if (operator === 'BI') {
           this.image = { operands: this.take(), stream, offset: token.start, start };
+        } else if (this.buffer !== undefined) {
+          const buffer = this.buffer;
+          buffer.operator = operator;
+          buffer.operands = this.operands;
+          buffer.stream = stream;
+          buffer.offset = token.start;
+          buffer.start = start;
+          buffer.endStream = stream;
+          buffer.end = token.end;
+          yield buffer;
+          this.operands.length = 0;
+          this.firstStream = -1;
         } else {
           yield { operator, operands: this.take(), stream, offset: token.start, start, endStream: stream, end: token.end };
         }
@@ -310,14 +330,19 @@ const spannedOperations = function* (
   content: Uint8Array | ReadonlyArray<Uint8Array>,
   maxNesting: number,
   meter: WorkBudget | undefined,
+  transient = false,
 ): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> {
-  const reader = new OperationReader(maxNesting, meter);
+  const reader = new OperationReader(maxNesting, meter, transient);
   const streams: ReadonlyArray<Uint8Array> = Array.isArray(content) ? content : [content];
   for (const [index, bytes] of streams.entries()) {
     yield* reader.read(bytes, index, index === streams.length - 1);
   }
   return yield* reader.finish();
 };
+
+/** Reads operations for immediate execution. The operation and its operand array are valid only until the reader advances. */
+export const readTransientContent = (content: ReadonlyArray<Uint8Array>, maxNesting: number): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
+  spannedOperations(content, maxNesting, undefined, true);
 
 /** Reads operations without byte spans for inspection and comparison. */
 export const readContent = (content: Uint8Array | ReadonlyArray<Uint8Array>, maxNesting: number): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
