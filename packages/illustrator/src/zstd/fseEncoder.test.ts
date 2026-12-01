@@ -64,25 +64,50 @@ describe('predefined FSE tables', () => {
     expect(() => table.invert(36, 0)).toThrow(/transition is unavailable/u);
   });
 
-  // RFC 8878, 4.1.1: the probabilities, with each -1 counting as one cell, sum to the table size 2 ** accuracy.
-  it.each([
-    { distribution: [1, 1, 1], accuracy: 2 },
-    { distribution: [2, 2, 1], accuracy: 2 },
-    { distribution: [1, 1, -1], accuracy: 2 },
-  ])('refuses distribution $distribution for a table of size 2 ** $accuracy', ({ distribution, accuracy }) => {
-    expect(() => buildFseTable(distribution, accuracy)).toThrow(InvalidArgumentError);
-    expect(() => buildFseTable(distribution, accuracy)).toThrow(/invalid predefined FSE distribution/u);
-  });
-
-  it.each([
-    { distribution: [1, 1, 1, 1], accuracy: 2 },
-    { distribution: [2, 1, -1], accuracy: 2 },
-  ])('accepts distribution $distribution for a table of size 2 ** $accuracy', ({ distribution, accuracy }) => {
-    expect(
-      buildFseTable(distribution, accuracy)
-        .cells.map(cell => cell.symbol)
-        .toSorted((left, right) => left - right),
-    ).toStrictEqual(distribution.flatMap((probability, symbol) => Array.from({ length: probability === -1 ? 1 : probability }, () => symbol)));
+  it('validates normalized counts and table logs before spreading symbols', () => {
+    const invalid = [
+      { distribution: [1, -1], accuracy: 0 },
+      ...[4, 21].map(accuracy => ({ distribution: [2 ** accuracy - 1, -1], accuracy })),
+      ...[-1, 5.5, Number.NaN, Number.POSITIVE_INFINITY].map(accuracy => ({ distribution: [16, 16], accuracy })),
+      ...[
+        [],
+        [32],
+        [0, 32],
+        [15, 16],
+        [17, 16],
+        [33, -1],
+        [30, -2],
+        [16.5, 15.5],
+        [Number.NaN, 32],
+        [Number.POSITIVE_INFINITY, 1],
+        Array.from({ length: 33 }, () => -1),
+      ].map(distribution => ({ distribution, accuracy: 5 })),
+      { distribution: [...Array.from({ length: 256 }, () => -1), 0], accuracy: 8 },
+    ];
+    for (const { distribution, accuracy } of invalid) {
+      expect(() => buildFseTable(distribution, accuracy)).toThrow(InvalidArgumentError);
+      expect(() => buildFseTable(distribution, accuracy)).toThrow(expect.objectContaining({ reason: 'fse-distribution' }));
+    }
+    for (const accuracy of [5, 20]) {
+      const size = 2 ** accuracy;
+      expect(buildFseTable([size - 1, 0, -1], accuracy).cells).toStrictEqual(
+        Array.from({ length: size }, (_, state) => {
+          if (state === size - 1) {
+            return { symbol: 2, bits: accuracy, base: 0 };
+          }
+          return state === 0 ? { symbol: 0, bits: 1, base: size - 2 } : { symbol: 0, bits: 0, base: state - 1 };
+        }),
+      );
+    }
+    for (const accuracy of [5, 8]) {
+      const size = 2 ** accuracy;
+      expect(
+        buildFseTable(
+          Array.from({ length: size }, () => -1),
+          accuracy,
+        ).cells,
+      ).toStrictEqual(Array.from({ length: size }, (_, state) => ({ symbol: size - state - 1, bits: accuracy, base: 0 })));
+    }
   });
 });
 

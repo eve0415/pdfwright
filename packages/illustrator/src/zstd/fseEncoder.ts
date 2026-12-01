@@ -15,9 +15,27 @@ export interface FseTable {
 
 /** Builds the RFC 8878, 4.1.1 decoding table and inverts its transitions for encoding. */
 export const buildFseTable = (distribution: ReadonlyArray<number>, accuracy: number): FseTable => {
+  // RFC 8878, 4.1.1: Accuracy_Log is a four-bit value plus 5; at most 256 symbols, at least two nonzero counts, and -1 contributes one cell to the exact total.
+  if (!Number.isInteger(accuracy) || accuracy < 5 || accuracy > 20 || distribution.length > 256) {
+    throw new InvalidArgumentError('invalid FSE table log or symbol count', 'fse-distribution');
+  }
   const size = 2 ** accuracy;
+  let total = 0;
+  let present = 0;
+  for (const probability of distribution) {
+    if (!Number.isInteger(probability) || probability < -1 || probability > size) {
+      throw new InvalidArgumentError('invalid normalized FSE count', 'fse-distribution');
+    }
+    total += Math.abs(probability);
+    if (probability !== 0) {
+      present++;
+    }
+  }
+  if (total !== size || present < 2) {
+    throw new InvalidArgumentError('invalid normalized FSE distribution', 'fse-distribution');
+  }
   const symbols = new Int16Array(size).fill(-1);
-  const next = new Int16Array(distribution.length);
+  const next = new Uint32Array(distribution.length);
   let high = size - 1;
   for (const [symbol, probability] of distribution.entries()) {
     if (probability === -1) {
