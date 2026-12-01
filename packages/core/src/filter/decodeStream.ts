@@ -23,7 +23,7 @@ export interface DecodeContext {
   /** The operation's processed-bytes budget: the stream's raw length and every filter's output are charged to it, failed decodes included. */
   readonly meter: WorkBudget;
   readonly warn: (warning: LoadWarning) => void;
-  /** Follows indirect references in Filter and DecodeParms; without it they must be direct. */
+  /** Follows indirect references in Filter, DecodeParms and the decode parameters, one step each; without it they must be direct. */
   readonly deref?: (value: PdfDirectObject | undefined) => PdfObject | undefined;
 }
 
@@ -31,7 +31,6 @@ type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
-const CRYPT_FILTER_NAME = pdfName('Name').bytes;
 // ISO 32000-1:2008, Table 94 gives the abbreviations for inline images; readers accept them in stream dictionaries too.
 const NAMES: ReadonlyMap<string, string> = new Map([
   ['AHx', 'ASCIIHexDecode'],
@@ -63,9 +62,104 @@ const asList = (value: PdfDirectObject | undefined, deref: Deref): Array<PdfObje
   return resolved.kind === 'array' ? resolved.items.map(item => deref(item)) : [resolved];
 };
 
-const integerParameter = (parameters: PdfDictionaryEntries | undefined, key: string, fallback: number): number => {
-  const value = parameters?.get(pdfName(key).bytes);
-  if (value === undefined) {
+/** One filter of a stream's chain as its dictionary gives it: its item in Filter and the item at the same position in DecodeParms, each followed one step. */
+interface FilterLink {
+  readonly filter: PdfObject | undefined;
+  readonly parameters: PdfObject | undefined;
+}
+
+/**
+ * Reads through `deref`, one step each, Filter and its items, then DecodeParms and its items, surplus items included, which ISO 32000-1:2008, 7.3.8.2, Table 5 pairs by position.
+ * Nothing is checked here: a decode refuses a malformed filter when it reaches it, after the filters before it have run.
+ */
+const resolveFilterChain = (stream: PdfStream, deref: Deref): ReadonlyArray<FilterLink> => {
+  const filters = asList(stream.dictionary.get(FILTER), deref);
+  const parameters = asList(stream.dictionary.get(DECODE_PARMS), deref);
+  return filters.map((filter, index) => ({ filter, parameters: parameters[index] }));
+};
+
+interface FilterStep {
+  readonly name: string;
+  readonly parameters: PdfDictionaryEntries | undefined;
+}
+
+// The filter at `index` of a chain, or the error that refuses it.
+const filterStep = ({ filter, parameters }: FilterLink, index: number): FilterStep | ParseError => {
+  if (filter?.kind !== 'name') {
+    return new ParseError('a stream filter is not a name', 0, 'stream-filter');
+  }
+  const written = latin1(filter.bytes);
+  const name = NAMES.get(written) ?? written;
+  // ISO 32000-1:2008, 7.4.10: "The Crypt filter shall be the first filter in the Filter array entry."
+  if (name === 'Crypt' && index !== 0) {
+    return new ParseError('the Crypt filter is not the first filter', 0, 'stream-filter');
+  }
+  // ISO 32000-1:2008, 7.3.8.2, Table 5: DecodeParms is a parameter dictionary, or an array of them with null for a filter that takes the defaults.
+  if (parameters !== undefined && parameters.kind !== 'null' && parameters.kind !== 'dictionary') {
+    return new ParseError('a stream DecodeParms entry is not a dictionary or null', 0, 'stream-filter');
+  }
+  return { name, parameters: parameters?.kind === 'dictionary' ? parameters.entries : undefined };
+};
+
+// The decode parameters each implemented filter reads, in the order it reads them: ISO 32000-1:2008, 7.4.4.3, Table 8 for FlateDecode and LZWDecode, and 7.4.10, Table 14 for Crypt.
+const PREDICTOR_KEYS = ['Predictor', 'Colors', 'BitsPerComponent', 'Columns'];
+const DECODER_KEYS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
+  ['FlateDecode', PREDICTOR_KEYS],
+  ['LZWDecode', ['EarlyChange', ...PREDICTOR_KEYS]],
+  ['ASCIIHexDecode', []],
+  ['ASCII85Decode', []],
+  ['RunLengthDecode', []],
+  ['Crypt', ['Name']],
+]);
+
+type DecoderValues = ReadonlyMap<string, PdfObject | undefined>;
+
+interface DecoderStep extends FilterStep {
+  /** The decode parameters the filter reads, each followed one step; undefined for one the dictionary omits. */
+  readonly values: DecoderValues;
+}
+
+/** A filter of a chain with the decode parameters it reads, or the error a decode throws when it reaches that filter. */
+type PlannedFilter = DecoderStep | ParseError;
+
+// ISO 32000-1:2008, 7.4.10, Table 14: Name defaults to Identity, and 7.6.5, Table 26: Identity passes the data through unchanged.
+// ISO 32000-1:2008, 7.3.9: a null value, or a reference to a nonexistent object, is the same as omitting the entry.
+const cryptFilter = (name: PdfObject | undefined): 'identity' | 'other' | 'not-a-name' => {
+  if (name === undefined || name.kind === 'null') {
+    return 'identity';
+  }
+  if (name.kind !== 'name') {
+    return 'not-a-name';
+  }
+  return latin1(name.bytes) === 'Identity' ? 'identity' : 'other';
+};
+
+/**
+ * Reads through `deref`, one step each, the decode parameters each filter of `chain` reads, in chain order, before any filter runs.
+ * It stops after the first filter a decode refuses without applying it: a malformed one, one that is not implemented, or a Crypt filter that needs decryption. The filters after it are never applied, so nothing they would read is read.
+ */
+const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): ReadonlyArray<PlannedFilter> => {
+  const planned: Array<PlannedFilter> = [];
+  for (const [index, link] of chain.entries()) {
+    const step = filterStep(link, index);
+    if (step instanceof ParseError) {
+      planned.push(step);
+      break;
+    }
+    const keys = DECODER_KEYS.get(step.name);
+    const values = new Map((keys ?? []).map(key => [key, deref(step.parameters?.get(pdfName(key).bytes))]));
+    planned.push({ ...step, values });
+    if (keys === undefined || (step.name === 'Crypt' && cryptFilter(values.get('Name')) !== 'identity')) {
+      break;
+    }
+  }
+  return planned;
+};
+
+const integerParameter = (values: DecoderValues, key: string, fallback: number): number => {
+  const value = values.get(key);
+  // ISO 32000-1:2008, 7.3.9: a null value is the same as omitting the entry, and 7.3.10 reads a reference to a nonexistent object as null.
+  if (value === undefined || value.kind === 'null') {
     return fallback;
   }
   if (value.kind !== 'integer') {
@@ -75,11 +169,11 @@ const integerParameter = (parameters: PdfDictionaryEntries | undefined, key: str
 };
 
 // ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, Colors to 1, BitsPerComponent to 8 and Columns to 1.
-const predictorParameters = (parameters: PdfDictionaryEntries | undefined): PredictorParameters => ({
-  predictor: integerParameter(parameters, 'Predictor', 1),
-  colors: integerParameter(parameters, 'Colors', 1),
-  bitsPerComponent: integerParameter(parameters, 'BitsPerComponent', 8),
-  columns: integerParameter(parameters, 'Columns', 1),
+const predictorParameters = (values: DecoderValues): PredictorParameters => ({
+  predictor: integerParameter(values, 'Predictor', 1),
+  colors: integerParameter(values, 'Colors', 1),
+  bitsPerComponent: integerParameter(values, 'BitsPerComponent', 8),
+  columns: integerParameter(values, 'Columns', 1),
 });
 
 const FLATE_WARNINGS = {
@@ -110,11 +204,6 @@ const inflate = (data: Uint8Array, context: DecodeContext): Uint8Array => {
   return inflated.data;
 };
 
-interface FilterStep {
-  readonly name: string;
-  readonly parameters: PdfDictionaryEntries | undefined;
-}
-
 // Runs one decoder into a bounded output and charges what it produced, also when it throws.
 const bounded = (name: string, context: DecodeContext, decode: (output: BoundedOutput) => Uint8Array): Uint8Array => {
   const output = new BoundedOutput(context.maxDecodedBytes, name, context.meter);
@@ -125,15 +214,15 @@ const bounded = (name: string, context: DecodeContext, decode: (output: BoundedO
   }
 };
 
-const applyFilter = ({ name, parameters }: FilterStep, data: Uint8Array, context: DecodeContext): Uint8Array => {
+const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: DecodeContext): Uint8Array => {
   switch (name) {
     case 'FlateDecode': {
-      return undoPredictor(inflate(data, context), predictorParameters(parameters), context.meter);
+      return undoPredictor(inflate(data, context), predictorParameters(values), context.meter);
     }
     case 'LZWDecode': {
-      const earlyChange = integerParameter(parameters, 'EarlyChange', 1);
+      const earlyChange = integerParameter(values, 'EarlyChange', 1);
       const decoded = bounded(name, context, output => decodeLzw(data, { earlyChange, output }));
-      return undoPredictor(decoded, predictorParameters(parameters), context.meter);
+      return undoPredictor(decoded, predictorParameters(values), context.meter);
     }
     case 'ASCIIHexDecode': {
       return bounded(name, context, output => decodeAsciiHex(data, output));
@@ -145,18 +234,12 @@ const applyFilter = ({ name, parameters }: FilterStep, data: Uint8Array, context
       return bounded(name, context, output => decodeRunLength(data, output));
     }
     case 'Crypt': {
-      // ISO 32000-1:2008, 7.4.10, Table 14: Name defaults to Identity, and 7.6.5, Table 26: Identity passes the data through unchanged.
-      const entry = parameters?.get(CRYPT_FILTER_NAME);
-      const cryptFilter = context.deref === undefined ? entry : context.deref(entry);
-      // ISO 32000-1:2008, 7.3.9: a null value, or a reference to a nonexistent object, is the same as omitting the entry.
-      if (cryptFilter === undefined || cryptFilter.kind === 'null') {
+      const filter = cryptFilter(values.get('Name'));
+      if (filter === 'identity') {
         return data;
       }
-      if (cryptFilter.kind !== 'name') {
+      if (filter === 'not-a-name') {
         throw new ParseError('the Crypt filter Name is not a name', 0, 'stream-filter');
-      }
-      if (latin1(cryptFilter.bytes) === 'Identity') {
-        return data;
       }
       // Every other crypt filter needs the document's security handler; pdfwright does not decrypt.
       throw new UnsupportedFeatureError('the Crypt filter needs decryption, which pdfwright does not perform', 'crypt-filter');
@@ -169,30 +252,19 @@ const applyFilter = ({ name, parameters }: FilterStep, data: Uint8Array, context
 
 /**
  * Decodes a stream's data through the filters its dictionary names; ISO 32000-1:2008, 7.3.8.2, Table 5, Filter: "Multiple filters shall be specified in the order in which they are to be applied."
+ * Filter, DecodeParms, their items and the decode parameters are read through the context's `deref`, one step each, before any filter runs; a malformed filter throws ParseError `stream-filter` when the decode reaches it.
  * Filters that are not implemented throw UnsupportedFeatureError; decoded output above maxDecodedBytes throws ResourceLimitError.
  * The raw data and each filter's output, including output produced before a failure, are charged to the context's meter, whose exhaustion throws ResourceLimitError `max-processed-bytes`.
  */
 export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Array => {
   context.meter.charge(stream.data.length);
-  const filters = asList(stream.dictionary.get(FILTER), context.deref ?? direct);
-  const parameters = asList(stream.dictionary.get(DECODE_PARMS), context.deref ?? direct);
+  const deref = context.deref ?? direct;
   let { data } = stream;
-  for (const [index, filter] of filters.entries()) {
-    if (filter?.kind !== 'name') {
-      throw new ParseError('a stream filter is not a name', 0, 'stream-filter');
+  for (const step of resolveDecoderValues(resolveFilterChain(stream, deref), deref)) {
+    if (step instanceof ParseError) {
+      throw step;
     }
-    const written = latin1(filter.bytes);
-    const name = NAMES.get(written) ?? written;
-    // ISO 32000-1:2008, 7.4.10: "The Crypt filter shall be the first filter in the Filter array entry."
-    if (name === 'Crypt' && index !== 0) {
-      throw new ParseError('the Crypt filter is not the first filter', 0, 'stream-filter');
-    }
-    const parameter = parameters[index];
-    // ISO 32000-1:2008, 7.3.8.2, Table 5: DecodeParms is a parameter dictionary, or an array of them with null for a filter that takes the defaults.
-    if (parameter !== undefined && parameter.kind !== 'null' && parameter.kind !== 'dictionary') {
-      throw new ParseError('a stream DecodeParms entry is not a dictionary or null', 0, 'stream-filter');
-    }
-    data = applyFilter({ name, parameters: parameter?.kind === 'dictionary' ? parameter.entries : undefined }, data, context);
+    data = applyFilter(step, data, context);
   }
   if (data.length > context.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', `decoded stream exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
@@ -201,19 +273,9 @@ export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Ar
 };
 
 /**
- * Reads through `deref` the values decodeStream reads before it produces any output, in the same order: Filter and its items, DecodeParms and its items, and the Name of a leading Crypt filter.
+ * Reads through `deref` the values decodeStream reads before it produces any output, in the same order, through the same two resolvers.
  * A caller that holds a stream's decoded data from an earlier decode calls it instead of decoding again, so that the objects it reads, and any cache of them, are left as a decode leaves them.
  */
-export const readDecodeInputs = (stream: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): void => {
-  const filters = asList(stream.dictionary.get(FILTER), deref);
-  const parameters = asList(stream.dictionary.get(DECODE_PARMS), deref);
-  const [first] = filters;
-  if (first?.kind !== 'name') {
-    return;
-  }
-  const written = latin1(first.bytes);
-  const parameter = parameters[0];
-  if ((NAMES.get(written) ?? written) === 'Crypt' && parameter?.kind === 'dictionary') {
-    deref(parameter.entries.get(CRYPT_FILTER_NAME));
-  }
+export const readDecodeInputs = (stream: PdfStream, deref: Deref): void => {
+  resolveDecoderValues(resolveFilterChain(stream, deref), deref);
 };

@@ -41,13 +41,17 @@ const pngColumns4 = dictionary([
   ['Columns', pdfInteger(4)],
 ]);
 
-// Resolves 9 0 R to the name ASCIIHexDecode, 10 0 R to the Predictor 12, Columns 4 dictionary, 11 0 R to the null object, 12 0 R to the name Identity and 13 0 R to the name StdCF; any other reference names no object.
+// Resolves 9 0 R to the name ASCIIHexDecode, 10 0 R to the Predictor 12, Columns 4 dictionary, 11 0 R to the null object, 12 0 R to the name Identity, 13 0 R to the name StdCF, 14 0 R to the integer 3, 15 0 R to the reference 14 0 R, 16 0 R to the integer 12 and 17 0 R to the integer 0; any other reference names no object.
 const objects = new Map<string, PdfObject>([
   ['9 0', pdfName('ASCIIHexDecode')],
   ['10 0', pngColumns4],
   ['11 0', NULL],
   ['12 0', pdfName('Identity')],
   ['13 0', pdfName('StdCF')],
+  ['14 0', pdfInteger(3)],
+  ['15 0', pdfReference(14, 0)],
+  ['16 0', pdfInteger(12)],
+  ['17 0', pdfInteger(0)],
 ]);
 const deref = (value: PdfDirectObject | undefined): PdfObject | undefined =>
   value?.kind === 'reference' ? objects.get(`${String(value.objectNumber)} ${String(value.generation)}`) : value;
@@ -335,6 +339,8 @@ describe('stream decoding', () => {
 const upRows3 = Uint8Array.of(2, 1, 2, 3, 2, 1, 1, 1);
 const upDecoded3 = Uint8Array.of(1, 2, 3, 2, 3, 4);
 
+const decodeFollowing = (input: PdfStream): Uint8Array => decodeStream(input, { maxDecodedBytes: 1_048_576, warn: ignore, deref, meter: unlimited() });
+
 const flateWith = (data: Uint8Array, parameters: Array<[string, PdfDirectObject]>): PdfStream =>
   stream(deflateZlib(data), [
     ['Filter', pdfName('FlateDecode')],
@@ -342,6 +348,60 @@ const flateWith = (data: Uint8Array, parameters: Array<[string, PdfDirectObject]
   ]);
 
 const filterRefused: unknown = expect.objectContaining({ reason: 'stream-filter' });
+
+describe('decode parameters given by reference', () => {
+  // ISO 32000-1:2008, 7.3.10: "Any object in a PDF file may be labelled as an indirect object", and a decode parameter is read through one reference as the other entries of DecodeParms are.
+  it.each([
+    [
+      'Columns',
+      [
+        ['Predictor', pdfInteger(12)],
+        ['Columns', pdfReference(14, 0)],
+      ],
+    ],
+    [
+      'Predictor',
+      [
+        ['Predictor', pdfReference(16, 0)],
+        ['Columns', pdfInteger(3)],
+      ],
+    ],
+  ] satisfies Array<[string, Array<[string, PdfDirectObject]>]>)('follows a %s given by reference', (_, parameters) => {
+    expect(decodeFollowing(flateWith(upRows3, parameters))).toStrictEqual(upDecoded3);
+  });
+
+  it('follows an EarlyChange given by reference', () => {
+    const literals = Uint8Array.from({ length: 254 }, (_, index) => index % 200);
+    const data = packCodes([[256, 9], ...[...literals].map(byte => [byte, 9] as const), [257, 9], [0xff, 8]]);
+    const input = stream(data, [
+      ['Filter', pdfName('LZWDecode')],
+      ['DecodeParms', dictionary([['EarlyChange', pdfReference(17, 0)]])],
+    ]);
+    expect(decodeFollowing(input)).toStrictEqual(literals);
+  });
+
+  // ISO 32000-1:2008, 7.3.9: "Specifying the null object as the value of a dictionary entry (7.3.7, "Dictionary Objects") shall be equivalent to omitting the entry entirely", and 7.3.10 reads a reference to no object as null; Columns then takes its default, 1.
+  it.each([
+    ['null', NULL],
+    ['a reference to the null object', pdfReference(11, 0)],
+    ['a reference to no object', pdfReference(8, 0)],
+  ])('reads a Columns of %s as the default', (_, columns) => {
+    const input = flateWith(Uint8Array.of(2, 5, 2, 1), [
+      ['Predictor', pdfInteger(12)],
+      ['Columns', columns],
+    ]);
+    expect(decodeFollowing(input)).toStrictEqual(Uint8Array.of(5, 6));
+  });
+
+  it('refuses a Columns whose reference leads to another reference', () => {
+    const input = flateWith(upRows3, [
+      ['Predictor', pdfInteger(12)],
+      ['Columns', pdfReference(15, 0)],
+    ]);
+    expect(() => decodeFollowing(input)).toThrow(ParseError);
+    expect(() => decodeFollowing(input)).toThrow(filterRefused);
+  });
+});
 
 describe('stream filter refusals', () => {
   it.each([

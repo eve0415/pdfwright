@@ -100,20 +100,21 @@ const literal = (text: string): PdfObject => ({ kind: 'string', bytes: new TextE
 // Object streams 10 to 14 whose DecodeParms is object 7, a null, which every decode resolves once.
 // Stream 10 + k holds objects 20 + 2k and 21 + 2k, four-byte strings such as `(a1)`; object 1 is an in-file string. With `encoding: 'flate'` the streams are compressed, so their decoded data is not a view of the file.
 // `padding` spaces after each member of stream 10, or of every stream with `paddedStreams: 'all'`, make the decoded data larger without changing the members' spans.
-const fiveStreams = (encoding: 'flate' | 'none', padding = 0, paddedStreams: 'first' | 'all' = 'first') =>
+// With `parameters: 'columns'` object 7 is the integer 1 and the DecodeParms a dictionary whose Columns is object 7, which a decode of a filtered stream resolves once.
+const fiveStreams = (encoding: 'flate' | 'none', padding = 0, paddedStreams: 'first' | 'all' = 'first', parameters: 'reference' | 'columns' = 'reference') =>
   buildPdf([
     {
       xref: 'stream',
       objects: [
         { number: 1, body: '(x1)' },
-        { number: 7, body: 'null' },
+        { number: 7, body: parameters === 'columns' ? '1' : 'null' },
       ],
       objectStreams: [10, 11, 12, 13, 14].map(number => {
         const pad = number === 10 || paddedStreams === 'all' ? ' '.repeat(padding) : '';
         const stream = {
           number,
           members: [0, 1].map(index => ({ number: 2 * number + index, body: `(${String.fromCodePoint(0x61 + number - 10)}${String(index + 1)})${pad}` })),
-          dictionary: '/DecodeParms 7 0 R',
+          dictionary: parameters === 'columns' ? '/DecodeParms <</Columns 7 0 R>>' : '/DecodeParms 7 0 R',
         };
         return encoding === 'flate' ? { ...stream, encoding } : stream;
       }),
@@ -535,6 +536,16 @@ describe('object store', () => {
     }
     // Five decodes, and a sixth lookup of object 7 for reading stream 10 from the spare pool.
     expect([decodes(), lookups()]).toStrictEqual([5, 6]);
+  });
+
+  it('reads a decode parameter given by reference when it takes a stream from the spare pool instead of decoding it, leaving what a fresh decode leaves', () => {
+    const pdf = fiveStreams('flate', 0, 'first', 'columns');
+    const { store, decodes, lookups } = countingStoreOf(pdf, 1_048_576);
+    const sequence = [20, 22, 24, 26, 28, 21];
+    const values = sequence.map(number => store.resolve(number, 0));
+    // Five decodes, and a sixth lookup of object 7, the Columns, for reading stream 10 from the spare pool.
+    expect([values, decodes(), lookups()]).toStrictEqual([['a1', 'b1', 'c1', 'd1', 'e1', 'a2'].map(text => literal(text)), 5, 6]);
+    expect(countingStoreOf(pdf, 1_048_576).store.resolve(21, 0)).toStrictEqual(values.at(-1));
   });
 
   it('charges each decode that reading five streams in rotation costs to the operation, and stops at its budget', () => {
