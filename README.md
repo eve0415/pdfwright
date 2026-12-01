@@ -547,24 +547,26 @@ The checker labels [“PDF/X in a Nutshell” (PDF Association, 2017)](https://p
 `@pdfwright/core/testing` exports `buildPdf`, which writes a small PDF for a test from a list of sections and computes every offset, `Size`, `First` and `Length` it writes. The first section is the original file and each later one an incremental update. A section has a classic cross-reference table, a cross-reference stream or a hybrid of the two, and can hold free entries and object streams, unfiltered or compressed with Flate; a cross-reference stream is unfiltered, compressed with Flate, or compressed with Flate after the PNG Up predictor. Object bodies, trailer entries and dictionary additions are written as given, so a test can write malformed objects, duplicate objects or contradictory entries, and the returned `text` and `offsets` let it damage the file further, for example by moving `startxref` or cutting the file short. `latin1Bytes`, `latin1Text` and `streamBody` put binary data such as a compressed stream into an object body. A section no cross-reference section can express throws `InvalidArgumentError` whose `reason` names the refusal.
 
 ```ts
+import type { StructureStatus } from '@pdfwright/core';
+
 import { loadDocument } from '@pdfwright/core';
 import { buildPdf, latin1Bytes } from '@pdfwright/core/testing';
 
-const pdf = buildPdf([
-  {
-    xref: 'classic',
-    objects: [
-      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-      { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
-    ],
-    trailer: '/Root 1 0 R',
-  },
-]);
-loadDocument(pdf.bytes).structure.status; // 'intact'
-
-// startxref now points past the end of the file, so loading has to rebuild the cross-reference data.
-const damaged = latin1Bytes(pdf.text.replace(/startxref\n\d+/u, 'startxref\n999999'));
-loadDocument(damaged).structure.status; // 'reconstructed'
+export const loadIntactAndDamaged = (): ReadonlyArray<StructureStatus> => {
+  const pdf = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]);
+  // startxref now points past the end of the file, so loading has to rebuild the cross-reference data.
+  const damaged = latin1Bytes(pdf.text.replace(/startxref\n\d+/u, 'startxref\n999999'));
+  return [loadDocument(pdf.bytes).structure.status, loadDocument(damaged).structure.status];
+};
 ```
 
 The subpath is for tests. The files it writes follow what pdfwright's own tests need rather than what a production writer emits, and its API may change in any minor release. Importing `@pdfwright/core` does not load it, and importing it loads only the builder, Flate compression and the error classes, which are the same classes the main entry exports.
