@@ -1,12 +1,11 @@
 type IntegerArray = Uint8Array | Uint16Array | Uint32Array | Int16Array;
 
 function isIntegerArray(value: unknown): value is IntegerArray {
-  return (
-    Uint8Array[Symbol.hasInstance](value) ||
-    Uint16Array[Symbol.hasInstance](value) ||
-    Uint32Array[Symbol.hasInstance](value) ||
-    Int16Array[Symbol.hasInstance](value)
-  );
+  if (!ArrayBuffer.isView(value)) {
+    return false;
+  }
+  const tag = Object.prototype.toString.call(value);
+  return tag === '[object Uint8Array]' || tag === '[object Uint16Array]' || tag === '[object Uint32Array]' || tag === '[object Int16Array]';
 }
 
 /**
