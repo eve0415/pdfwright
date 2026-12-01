@@ -61,6 +61,7 @@ export class EditedObjects implements ObjectResolver {
   readonly changes: Map<number, ObjectChange> = new Map<number, ObjectChange>();
   readonly producedStreams: Map<number, StreamProducer> = new Map<number, StreamProducer>();
   private next: number;
+  private revision = 0;
 
   private objectStreams: ReadonlySet<number> | undefined = undefined;
   private readonly trailerEdits = new Map<string, TrailerChange>();
@@ -93,6 +94,11 @@ export class EditedObjects implements ObjectResolver {
   /** One above the highest object number in use or ever assigned. */
   get size(): number {
     return this.next;
+  }
+
+  /** Changes whenever an edit can change how indirect objects resolve. */
+  get objectRevision(): number {
+    return this.revision;
   }
 
   /** Whether `objectNumber` was assigned by `add` rather than read from the source file. */
@@ -201,12 +207,14 @@ export class EditedObjects implements ObjectResolver {
     this.current(reference);
     this.producedStreams.delete(reference.objectNumber);
     this.changes.set(reference.objectNumber, { generation: reference.generation, value: keptObject(value) });
+    this.revision++;
   }
 
   delete(reference: PdfReference): void {
     this.current(reference);
     this.producedStreams.delete(reference.objectNumber);
     this.changes.set(reference.objectNumber, { generation: reference.generation, deleted: true });
+    this.revision++;
   }
 
   /**
@@ -285,11 +293,13 @@ export class EditedObjects implements ObjectResolver {
     this.rewriteReason = other.rewriteReason;
     this.incrementalRequired = other.incrementalRequired;
     this.hook = other.hook;
+    this.revision++;
   }
 
   add(value: PdfObject): PdfReference {
     const objectNumber = this.next++;
     this.changes.set(objectNumber, { generation: 0, value: keptObject(value) });
+    this.revision++;
     return { kind: 'reference', objectNumber, generation: 0 };
   }
 }

@@ -778,7 +778,6 @@ class ValueCopier {
 /** The source page and copies available before committing a placement. */
 export interface PageCopy {
   readonly source: NonNullable<ReturnType<typeof internalsOf>>;
-  readonly entry: PageEntry;
   readonly page: PdfDictionaryEntries;
   readonly inheritedResources: boolean;
   readonly resourceReference: PdfDirectObject | undefined;
@@ -921,7 +920,6 @@ export const preparePageCopy = <T>(
     };
     const prepared = prepare({
       source: internals,
-      entry,
       page: page.entries,
       inheritedResources: foundResources?.from !== undefined,
       resourceReference: resources,

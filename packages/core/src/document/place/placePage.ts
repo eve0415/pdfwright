@@ -1,7 +1,7 @@
-import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference } from '../../object/pdfObject.ts';
 import type { FormObjects, FormRecord, PdfForm, PlacementReport } from '../formRecord.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
-import type { BoxName, EffectiveBoxes } from '../loadedPage.ts';
+import type { BoxName, EffectiveBoxes, ObjectResolver } from '../loadedPage.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopyPageOptions, PageCopy } from './copyPage.ts';
 import type { CopiedObject } from './placementHost.ts';
@@ -344,31 +344,59 @@ const formContents = (page: PageCopy): FormContents => {
   return { chunks: [deflateZlib(joined)], entries: [[FILTER, pdfName('FlateDecode')]] };
 };
 
+interface ResourceSharing {
+  readonly revision: number;
+  readonly shared: ReadonlySet<string>;
+}
+
+const resourceSharing = new WeakMap<PageCopy['source']['pages'], ResourceSharing>();
+const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
+
+// ISO 32000-1:2008, 7.7.3.4 and 7.8.3: a page can share its effective Resources with pages that name or inherit the same dictionary.
+const sharedResources = ({ objects, pages }: PageCopy['source']): ReadonlySet<string> => {
+  const revision = objects.objectRevision;
+  const known = resourceSharing.get(pages);
+  if (known?.revision === revision) {
+    return known.shared;
+  }
+  const cache = createInheritedCache();
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  const meter = currentMeter();
+  const resolver: ObjectResolver = {
+    resolve: (number, generation) => {
+      meter.charge(VALUE_WEIGHT);
+      return objects.resolve(number, generation);
+    },
+    deref: value => (value?.kind === 'reference' ? resolver.resolve(value.objectNumber, value.generation) : value),
+  };
+  for (const entry of pages) {
+    meter.charge(VALUE_WEIGHT);
+    try {
+      const value = inherited(resolver, entry, { key: RESOURCES, cache })?.value;
+      if (value?.kind === 'reference') {
+        const id = referenceKey(value);
+        if (seen.has(id)) {
+          shared.add(id);
+        }
+        seen.add(id);
+      }
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+    }
+  }
+  resourceSharing.set(pages, { revision, shared });
+  return shared;
+};
+
 const resourceOrigin = (page: PageCopy): PlacementReport['resources'] => {
   if (page.inheritedResources) {
     return 'inherited';
   }
   const reference = page.resourceReference;
-  if (reference?.kind === 'reference') {
-    const cache = createInheritedCache();
-    for (const entry of page.source.pages) {
-      if (entry === page.entry) {
-        continue;
-      }
-      currentMeter().charge(VALUE_WEIGHT);
-      try {
-        const other = inherited(page.source.objects, entry, { key: RESOURCES, cache })?.value;
-        if (other?.kind === 'reference' && other.objectNumber === reference.objectNumber && other.generation === reference.generation) {
-          return 'shared';
-        }
-      } catch (error: unknown) {
-        if (!unreadable(error)) {
-          throw error;
-        }
-      }
-    }
-  }
-  return 'own';
+  return reference?.kind === 'reference' && sharedResources(page.source).has(referenceKey(reference)) ? 'shared' : 'own';
 };
 
 const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined): PlacementReport['outputIntents'] => {

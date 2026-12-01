@@ -26,6 +26,7 @@ import {
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
+import { currentMeter } from '../operation.ts';
 
 const makePdf = (page = '', objects: ReadonlyArray<TestObject> = [], catalog = '', tree = ''): Uint8Array =>
   buildPdf([
@@ -69,6 +70,44 @@ const formBody = (document: LoadedDocument): string | undefined => {
     return undefined;
   }
   return latin1Text(nameOf(form.dictionary.get(key('Filter'))) === 'FlateDecode' ? inflateZlib(form.data).data : form.data);
+};
+
+const chargeForPlacingPages = (count: number): number => {
+  const kids = Array.from({ length: count }, (_, index) => pdfReference(100 + index, 0));
+  const input = loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          {
+            number: 2,
+            body: `<</Type/Pages/Kids[${kids.map(kid => `${String(kid.objectNumber)} 0 R`).join(' ')}]/Count ${String(count)}/MediaBox[0 0 140 100]>>`,
+          },
+          ...kids.flatMap(({ objectNumber }, index) => [
+            { number: objectNumber, body: `<</Type/Page/Parent 2 0 R/Resources ${String(300 + index)} 0 R>>` },
+            { number: 300 + index, body: '<<>>' },
+          ]),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+  const target = createDocument();
+  const charge = withDocumentOperation(input, () => {
+    const reports = kids.map((_, index) => placePage(target, input, index).placement.resources);
+    expect(reports).toStrictEqual(kids.map(() => 'own'));
+    return currentMeter().used;
+  });
+  const second = input.page(1).reference;
+  const entries = dictionaryOf(input.get(second));
+  if (entries === undefined) {
+    throw new Error('expected a page dictionary');
+  }
+  entries.set(key('Resources'), pdfReference(300, 0));
+  input.set(second, pdfDictionary(entries));
+  expect([placePage(target, input, 0).placement.resources, placePage(target, input, 1).placement.resources]).toStrictEqual(['shared', 'shared']);
+  return charge;
 };
 
 describe('placePage', () => {
@@ -151,6 +190,12 @@ describe('placePage', () => {
       [start, split - start],
       [split, data.length - (split - start)],
     ]);
+  });
+
+  it('charges linear work for indirect resources and refreshes sharing after page edits', () => {
+    const forty = chargeForPlacingPages(40);
+    const eighty = chargeForPlacingPages(80);
+    expect(eighty).toBeLessThanOrEqual(2 * forty);
   });
 
   it('joins an array with whitespace so graphics state and operands cross stream boundaries', () => {
