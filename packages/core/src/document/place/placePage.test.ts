@@ -216,7 +216,7 @@ describe('placePage', () => {
       droppedEntries: 0,
       resourceless: 0,
     });
-    expect(report.optionalContent).toStrictEqual({ addedGroups: [], alternateConfigurations: 0 });
+    expect(report.optionalContent).toStrictEqual({ addedGroups: [], hidden: 0, alternateConfigurations: 0 });
   });
 
   it('joins an array with whitespace so graphics state and operands cross stream boundaries', () => {
