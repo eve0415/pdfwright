@@ -496,6 +496,7 @@ describe('every public entry point that takes a document', () => {
     'orderGlyphs',
     'parseIccProfile',
     'parsePdfDate',
+    'parseTrueTypeFont',
     'pdfArray',
     'pdfDate',
     'pdfDateFromDate',
