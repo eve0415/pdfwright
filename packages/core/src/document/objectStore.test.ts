@@ -1097,7 +1097,8 @@ describe('how the source writes an object', () => {
         body,
       }),
     );
-    expect(regular(objects, [1, 2, 3, 4, 5, 6])).toStrictEqual([true, false, true, true, false, true]);
+    // Object 6 has no entry in the cross-reference data.
+    expect(regular(objects, [1, 2, 3, 4, 5, 6])).toStrictEqual([true, false, true, true, false, false]);
   });
 
   it('reads a name that renderers read differently as not regular, and tells a literal string with a carriage return apart', () => {
@@ -1116,8 +1117,8 @@ describe('how the source writes an object', () => {
     ]);
   });
 
-  // Where the cross-reference data names an object's offset, Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the object there without endobj, and a later copy of it in the file is not read.
-  it('reads an object without endobj as regular, kept parsed or not', () => {
+  // Where the cross-reference data names an object's offset, Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the object there without endobj, and a later copy of it in the file is not read; but MuPDF reads an integer on into the next object as the start of a reference, and fails.
+  it('reads an object without endobj as regular, kept parsed or not, unless it is an integer', () => {
     const answers = [0, 1_048_576].map(parsedObjectCacheBytes => {
       const pdf = buildPdf([
         {
@@ -1126,23 +1127,43 @@ describe('how the source writes an object', () => {
             { number: 1, body: '<</K 1>>' },
             { number: 2, body: '<</K 2>>' },
             { number: 3, body: '<</Length 3>>\nstream\nabc\nendstream' },
+            { number: 4, body: '22' },
+            { number: 5, body: '23' },
           ],
         },
       ]);
-      const bytes = latin1Bytes(pdf.text.replace('<</K 2>>\nendobj', '<</K 2>>\n      ').replace('endstream\nendobj', 'endstream\n      '));
+      const bytes = latin1Bytes(
+        pdf.text.replace('<</K 2>>\nendobj', '<</K 2>>\n      ').replace('endstream\nendobj', 'endstream\n      ').replace('22\nendobj', '22\n      '),
+      );
       const { store, warnings } = storeFrom(bytes, lastSection(pdf.sections), { parsedObjectCacheBytes });
-      const values = [1, 2, 3].map(number => store.resolve(number, 0).kind);
-      return [values, [1, 2, 3].map(number => store.spelling(number).regular), warnings.map(warning => [warning.code, warning.objectNumber])];
+      const numbers = [1, 2, 3, 4, 5];
+      const values = numbers.map(number => store.resolve(number, 0).kind);
+      return [values, numbers.map(number => store.spelling(number).regular), warnings.map(warning => [warning.code, warning.objectNumber])];
     });
     const expected = [
-      ['dictionary', 'dictionary', 'stream'],
-      [true, true, true],
+      ['dictionary', 'dictionary', 'stream', 'integer', 'integer'],
+      [true, true, true, false, true],
       [
         ['missing-endobj', 2],
         ['missing-endobj', 3],
+        ['missing-endobj', 4],
       ],
     ];
     expect(answers).toStrictEqual([expected, expected]);
+  });
+
+  // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 look in the body of the file for an object the cross-reference data has no entry for; all three read a free object as null.
+  it('reads an object number the cross-reference data has no entry for as not regular, and a free one as regular', () => {
+    const pdf = buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '(x)' }] }]);
+    const { store } = storeOfEntries(pdf.bytes, [
+      { objectNumber: 1, type: 'file', location: pdf.offsets.get(1) ?? 0, generation: 0 },
+      { objectNumber: 2, type: 'free', location: 0, generation: 1 },
+    ]);
+    expect([1, 2, 3].map(number => [store.resolve(number, 0).kind, store.spelling(number).regular])).toStrictEqual([
+      ['string', true],
+      ['null', true],
+      ['null', false],
+    ]);
   });
 
   // Ghostscript 10.05.1 and Poppler 25.03 read a stream to its Length, where the store reads to endstream.
@@ -1225,7 +1246,7 @@ describe('how the source writes an object', () => {
     // Objects 2 to 20,001 each name the next as their object stream, and the last names the first.
     const chain = Array.from({ length: 20_000 }, (_, index) => compressed(index + 2, index === 19_999 ? 2 : index + 3, 0));
     const { store } = storeOfEntries(pdf.bytes, [{ objectNumber: 1, type: 'file', location: pdf.offsets.get(1) ?? 0, generation: 0 }, ...chain]);
-    expect([1, 2, 20_001, 30_000].map(number => store.spelling(number).regular)).toStrictEqual([true, false, false, true]);
+    expect([1, 2, 20_001].map(number => store.spelling(number).regular)).toStrictEqual([true, false, false]);
   });
 
   // A member of an object stream that an unsupported filter encodes cannot be read: the first read throws, and the spelling is not regular.

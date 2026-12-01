@@ -16,7 +16,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
-import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
+import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { currentMeter } from './operation.ts';
@@ -421,7 +421,7 @@ export class ObjectStore {
   /**
    * How the source writes object `objectNumber`, read again from its bytes: whether it is regular, and whether a literal string in it holds a CARRIAGE RETURN.
    * An object is regular where no number or name in it is one `LexContext.irregularToken` reports, its stream ends where its Length says, and the object that holds an indirect Length is regular and no stream; a member of an object stream, where the stream's own object is regular so, with a Length that is direct or held in an object of the file (ISO 32000-1:2008, 7.5.7), and the header of the stream gives one pair of numbers a member, with no object number twice and offsets that increase.
-   * Nothing further is followed, so no chain or cycle of Length objects or object streams is walked. An object number not in use is regular, and an object that cannot be read again is not.
+   * Nothing further is followed, so no chain or cycle of Length objects or object streams is walked. A free object number is regular, one the cross-reference data has no entry for is not, and neither is an object that cannot be read again.
    * The read charges the operation as a parse does, once for each object of a document and once for each object that holds a Length however many streams name it, and leaves the parsed objects kept, the decoded object streams kept and their order, the warnings and the repeated keys as they are. `decoded` keeps the object streams decoded for the calls that share it, where the store does not hold them.
    * Only the exhaustion of an operation's budget is thrown.
    */
@@ -438,7 +438,8 @@ export class ObjectStore {
       } else if (entry.type === IN_FILE) {
         spelling = this.inFile(objectNumber, decoded);
       } else {
-        spelling = REGULAR;
+        // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 look in the body of the file for an object the cross-reference data has no entry for, and read one written there, where this reads null; all three read a free one as null.
+        spelling = entry.type === ABSENT ? IRREGULAR : REGULAR;
       }
     } catch (error: unknown) {
       if (isExhausted(error)) {
@@ -452,20 +453,21 @@ export class ObjectStore {
   // Reads an object of the file again from its span, without the store's caches or its record of what is being read. `lengthOf` gives the value of an indirect Length.
   private reread(objectNumber: number, data: 'read' | 'skip', lengthOf: (objectNumber: number) => number | undefined): Reread {
     const entry = this.index.get(objectNumber);
-    let regular = true;
-    let carriageReturn = false;
+    // What the parse's callbacks find.
+    const read = { regular: true, carriageReturn: false, missingEndobj: false };
     const lengths: Array<number> = [];
     const context: StoreContext = {
       ...this.context,
-      // The warnings were reported when the object was first read. A stream that does not end where its Length says is read otherwise by Ghostscript 10.05.1 and Poppler 25.03, which read to the Length; all three renderers read an object without endobj at the offset the cross-reference data gives, as this does.
+      // The warnings were reported when the object was first read. A stream that does not end where its Length says is read otherwise by Ghostscript 10.05.1 and Poppler 25.03, which read to the Length; all three renderers read an object without endobj at the offset the cross-reference data gives, as this does, but for an integer, which MuPDF 1.25.1 reads on as the start of a reference into the next object.
       warn: warning => {
-        regular &&= warning.code !== 'stream-length-recovered';
+        read.regular &&= warning.code !== 'stream-length-recovered';
+        read.missingEndobj ||= warning.code === 'missing-endobj';
       },
       irregularToken: (_offset, kind) => {
         if (kind === 'string') {
-          carriageReturn = true;
+          read.carriageReturn = true;
         } else {
-          regular = false;
+          read.regular = false;
         }
       },
     };
@@ -492,7 +494,11 @@ export class ObjectStore {
     if (parsed.objectNumber !== objectNumber || parsed.generation !== entry.generation) {
       throw new ParseError(`object ${String(objectNumber)} ${String(entry.generation)} is not at its cross-reference offset`, entry.location);
     }
-    return { value: parsed.value, spelling: { regular, carriageReturn }, lengths };
+    return {
+      value: parsed.value,
+      spelling: { regular: read.regular && !(read.missingEndobj && parsed.value.kind === 'integer'), carriageReturn: read.carriageReturn },
+      lengths,
+    };
   }
 
   // An object of the file that the store keeps parsed, with the tokens of its value read again and nothing built from them: the same answer as reading it again whole, for the bytes of the value alone. Undefined for an object the store does not keep.
@@ -527,6 +533,8 @@ export class ObjectStore {
         chargeLexer(meter, lexer);
       }
     });
+    // What the parse recorded says whether an integer has endobj after it: without the keyword, the object ends where its value does.
+    regular &&= value.kind !== 'integer' || source.objectEnd > source.valueEnd;
     // A stream ends where its Length says when the Length is the length of the data it was read with.
     const lengths: Array<number> = [];
     if (value.kind === 'stream' && source.stream !== undefined) {
@@ -717,6 +725,7 @@ export class ObjectStore {
   resolve(objectNumber: number, generation: number): PdfObject {
     const entry = this.index.get(objectNumber);
     if (entry.type !== IN_FILE && entry.type !== COMPRESSED) {
+      this.watcher?.(objectNumber);
       const label = `${String(objectNumber)} ${String(generation)} R`;
       if (!this.dangling.has(label)) {
         this.dangling.add(label);

@@ -2554,19 +2554,27 @@ class Interpreter {
   }
 
   // Whether every renderer ends the data of an inline image where this does (`endsWhereRenderersEnd`). The data is a view of the stream that holds EI.
-  private endsPlainly(step: Step, image: InlineImage, space: InlineImageSpace): boolean {
+  private endsPlainly(step: Step, image: InlineImage, space: InlineImageSpace, hidden: boolean): boolean {
     const stream = step.streams[step.operation.endStream];
     const { data } = image;
     if (stream?.buffer !== data.buffer || data.byteOffset < stream.byteOffset || data.byteOffset + data.length > stream.byteOffset + stream.length) {
       return false;
     }
-    return endsWhereRenderersEnd(stream, data.byteOffset - stream.byteOffset, data.length, directValues(image.parameters), space, {
-      maxDecodedBytes: this.document.maxDecodedBytes,
-      meter: currentMeter(),
-      warn: (): void => {
-        // What a decode warns of leaves where the data ends as it is.
+    return endsWhereRenderersEnd(
+      stream,
+      data.byteOffset - stream.byteOffset,
+      data.length,
+      directValues(image.parameters),
+      space,
+      {
+        maxDecodedBytes: this.document.maxDecodedBytes,
+        meter: currentMeter(),
+        warn: (): void => {
+          // What a decode warns of leaves where the data ends as it is.
+        },
       },
-    });
+      hidden,
+    );
   }
 
   // What the colour space of an inline image that is not an image mask gives its data, from the operand and the space it names.
@@ -2622,7 +2630,7 @@ class Interpreter {
     if (
       this.handlers.ambiguous !== undefined &&
       !reportedBits &&
-      !this.endsPlainly(step, image, isMask ? { kind: 'components', count: 1 } : this.inlineSpace(space, use))
+      !this.endsPlainly(step, image, isMask ? { kind: 'components', count: 1 } : this.inlineSpace(space, use), this.hiddenIn(scope) !== false)
     ) {
       this.ambiguity(`${step.where}: renderers end the data of the inline image in other places`);
     }

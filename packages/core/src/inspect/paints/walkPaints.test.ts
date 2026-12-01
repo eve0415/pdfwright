@@ -782,6 +782,24 @@ describe('numbers outside the regular spelling', () => {
     expect([few > 0, many]).toStrictEqual([true, 2 * few]);
   });
 
+  // Ghostscript 10.05.1 skips an inline image that optional content hides to the first E followed by I, whatever surrounds them, and runs what follows; MuPDF 1.25.1 and Poppler 25.03 read the data by its length.
+  it.each([
+    ['no EI in its data', 'x'.repeat(48), true],
+    ['EI in its data', `xxEIx EMC 0 g ${FILL} `.padEnd(48, 'x'), false],
+  ])('reads an inline image that optional content hides with %s', (_name, data, complete) => {
+    const { walk: result } = walk({ content: `/OC /Off BDC BI /W 48 /H 1 /BPC 8 /CS /G ID ${data}\nEI EMC 1 g ${FILL}`, resources: PROPERTIES });
+    expect([data.length, result.complete]).toStrictEqual([48, complete]);
+  });
+
+  // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 look in the body of the file for an object the cross-reference data has no entry for, and draw a content stream written there.
+  it('marks the walk incomplete for a page whose Contents names an object the cross-reference data has no entry for', () => {
+    const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: `1 g ${FILL}` }] }));
+    const answers = [text, text.replace('/Contents[4 0 R]', '/Contents[4 0 R 99 0 R]')].map(
+      file => walkPaints(loadDocument(latin1Bytes(file)), 0, none).complete,
+    );
+    expect(answers).toStrictEqual([true, false]);
+  });
+
   // An object stream that an unsupported filter encodes cannot be read: the walk reports it, as it did before it read objects again.
   it('reports an object that cannot be read as it reports any other, without throwing', () => {
     const built = buildPdf([
@@ -829,20 +847,21 @@ describe('numbers outside the regular spelling', () => {
 
   // MuPDF 1.25.1 inherits along Parent, and Ghostscript 10.05.1 and MuPDF take a null Resources entry for resources of the page's own.
   it.each([
-    ['its own Resources', { resources: STATE }, '', '/Parent 2 0 R', true],
-    ['inherited Resources', {}, `/Resources<<${STATE}>>`, '/Parent 2 0 R', true],
-    ['a null Resources entry', { entries: '/Resources null' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false],
-    ['a Resources entry that names no object', { entries: '/Resources 99 0 R' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false],
-    ['a null Resources entry in the node above it', { resources: STATE }, '/Resources null', '/Parent 2 0 R', false],
+    ['its own Resources', { resources: STATE }, '', '/Parent 2 0 R', true, 0],
+    ['inherited Resources', {}, `/Resources<<${STATE}>>`, '/Parent 2 0 R', true, 0],
+    ['a null Resources entry', { entries: '/Resources null' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false, 1],
+    // The object it names has no entry in the cross-reference data, which renderers look for in the body of the file.
+    ['a Resources entry that names no object', { entries: '/Resources 99 0 R' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false, 2],
+    ['a null Resources entry in the node above it', { resources: STATE }, '/Resources null', '/Parent 2 0 R', false, 1],
     // Ghostscript 10.05.1 reports an error in drawing a page whose Annots entry is null, and draws it as the others do.
-    ['a null Annots entry', { resources: STATE, entries: '/Annots null' }, '', '/Parent 2 0 R', true],
-    ['a null Rotate entry', { resources: STATE, entries: '/Rotate null' }, '', '/Parent 2 0 R', true],
-    ['a Parent that is not the node holding it', { resources: STATE }, '', '/Parent 1 0 R', false],
-  ])('reads a page with %s', (_name, page, root, parent, complete) => {
+    ['a null Annots entry', { resources: STATE, entries: '/Annots null' }, '', '/Parent 2 0 R', true, 0],
+    ['a null Rotate entry', { resources: STATE, entries: '/Rotate null' }, '', '/Parent 2 0 R', true, 0],
+    ['a Parent that is not the node holding it', { resources: STATE }, '', '/Parent 1 0 R', false, 1],
+  ])('reads a page with %s', (_name, page, root, parent, complete, differences) => {
     const bytes = textPdfBytes({ pages: [{ content: `/Z gs 1 0 0 rg ${FILL}`, ...page }], root });
     const file = latin1Bytes(new TextDecoder('latin1').decode(bytes).replace('/Type/Page/Parent 2 0 R', `/Type/Page${parent}`));
     const result = walkPaints(loadDocument(file), 0, none);
-    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, differences]);
   });
 
   it('gives the same answer whatever read the document before', () => {

@@ -135,6 +135,22 @@ const twoBlocks = (): string => {
 };
 const MASK32 = '/IM true /W 32 /H 4';
 
+// A white page whose Contents names object 9 in place of its second stream, which the file holds before its cross-reference table but the table does not list.
+const unlisted = (): Uint8Array => {
+  const text = new TextDecoder('latin1')
+    .decode(textPdfBytes({ pages: [{ content: [`1 g ${AREA} f`, 'q Q'] }] }))
+    .replace('/Contents[4 0 R 5 0 R]', '/Contents[4 0 R 9 0 R]');
+  const body = `0 g ${AREA} f`;
+  const object = `9 0 obj\n<</Length ${String(body.length)}>>\nstream\n${body}\nendstream\nendobj\n`;
+  const table = text.lastIndexOf('\nxref\n') + 1;
+  const startxref = /startxref\n(\d+)/u.exec(text);
+  if (startxref === null || Number(startxref[1]) !== table) {
+    throw new Error('the page has no classic cross-reference table at its startxref');
+  }
+  const moved = `${text.slice(0, table)}${object}${text.slice(table).replace(`startxref\n${String(table)}`, `startxref\n${String(table + object.length)}`)}`;
+  return new TextEncoder().encode(moved);
+};
+
 interface Case {
   readonly name: string;
   readonly page?: TestPage;
@@ -400,6 +416,13 @@ const CASES: ReadonlyArray<Case> = [
     name: 'a white image mask whose FlateDecode data holds EI and operators that fill black in a block past its samples',
     page: { content: `1 g BI ${MASK32} /F /Fl ID ${twoBlocks()}\nEI` },
   },
+  // Ghostscript skips an image that optional content hides to the first E followed by I, whatever surrounds them.
+  {
+    name: 'a hidden image whose data of the length its parameters give holds EI and operators that fill black',
+    page: { content: `/OC /Off BDC BI /W 48 /H 1 /BPC 8 /CS /G ID ${padded(`xxEIx EMC${FILL_BLACK} `, 48)}\nEI EMC`, resources: '/Properties<</Off 10 0 R>>' },
+    ...OFF,
+  },
+  { name: 'white, then a content stream of black that the cross-reference data has no entry for', bytes: () => unlisted() },
   // Parameters renderers read differently: they end the data in other places.
   {
     name: 'a white image mask of width 8.5 whose data holds EI and operators that fill black after 8 columns',
@@ -589,6 +612,10 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['a white image mask with operators that fill black after the rows of its CCITTFaxDecode data without EndOfBlock', false, true, false, false],
   // Poppler stops decoding once it has the samples the image needs; the walk is incomplete for data that decodes to more.
   ['a white image mask whose FlateDecode data holds EI and operators that fill black in a block past its samples', false, false, false, true],
+  // Ghostscript skips a hidden image to the first E and I, and runs the fill after them; the walk is incomplete.
+  ['a hidden image whose data of the length its parameters give holds EI and operators that fill black', false, true, false, false],
+  // The renderers look for object 9 in the body of the file and draw it, where this reads null; the walk is incomplete.
+  ['white, then a content stream of black that the cross-reference data has no entry for', false, true, true, true],
   // MuPDF rounds a width of 8.5 up, and the others cut it; Poppler ends the data at the first EI without BitsPerComponent or ColorSpace, MuPDF reads it by a length where the others end it there for 0 bits, a Pattern space, an ImageMask of 1 or a filter none implements. The walk is incomplete for each.
   ['a white image mask of width 8.5 whose data holds EI and operators that fill black after 8 columns', false, true, false, true],
   ['an image off the page without BitsPerComponent whose data holds EI and operators that fill black', false, false, false, true],
