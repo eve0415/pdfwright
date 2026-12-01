@@ -111,25 +111,6 @@ export const streamData = (entries: ReadonlyArray<Entry>, widths: readonly [numb
 // Rows are generated and compressed this many bytes at a time, so a table of millions of numbers never exists uncompressed.
 const PIECE_BYTES = 64 * 1024;
 
-/**
- * The Flate-compressed data of a cross-reference stream holding an entry for every object number from 0 to size - 1, where a number without an entry gets an unused free entry.
- * The widths must hold a generation of 65,535.
- */
-export const coveringStreamData = (entries: ReadonlyMap<number, Entry>, size: number, widths: readonly [number, number]): Uint8Array => {
-  const rowBytes = 1 + widths[0] + widths[1];
-  const rows = new RowWriter(new Uint8Array(Math.floor(PIECE_BYTES / rowBytes) * rowBytes), widths);
-  const deflater = new ZlibDeflater();
-  for (let objectNumber = 0; objectNumber < size; objectNumber++) {
-    rows.put(entries.get(objectNumber) ?? UNUSED);
-    if (rows.position === rows.data.length) {
-      deflater.write(rows.data);
-      rows.position = 0;
-    }
-  }
-  deflater.write(rows.data.subarray(0, rows.position));
-  return deflater.finish();
-};
-
 /** The entries of a cross-reference stream dictionary that describe its data, and the data. */
 export interface PredictedXrefStream {
   /** W, Filter and DecodeParms, in that order. */
@@ -142,10 +123,10 @@ const PNG_UP = 2;
 
 /**
  * A cross-reference stream holding an entry for every object number from 0 to size - 1, where a number without an entry gets an unused free entry, with its rows PNG Up predicted before Flate compression.
- * The type field is one byte, the second field as wide as the largest second field needs, and the third at least two bytes, which an unused entry's generation of 65,535 needs; rows are generated and compressed in pieces as `coveringStreamData` does.
+ * The type field is one byte, the second field as wide as the largest second field needs, and the third at least two bytes to hold the unused entry's generation of 65,535.
  */
 export const predictedCoveringStream = (entries: ReadonlyMap<number, Entry>, size: number): PredictedXrefStream => {
-  // An entry at or above size gets no row, as in writeCoveringTable and coveringStreamData, so it does not widen the fields either.
+  // An entry at or above size gets no row, so it does not widen the fields either.
   const widths = fieldWidths([...[...entries.values()].filter(entry => entry.objectNumber < size), { objectNumber: 0, ...UNUSED }]);
   const rowBytes = 1 + widths[0] + widths[1];
   // 7.4.4.4: "The postprediction data for each PNG-predicted row shall begin with an explicit algorithm tag"; the row above the first is all zeros.

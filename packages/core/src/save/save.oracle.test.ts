@@ -1,19 +1,20 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { BuildPdfOptions, TestObject, TestSection } from '../testing/pdfBuilder.ts';
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdtempDisposable, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 import { readPlate, renderPlates } from '../../../../scripts/plateOracle.ts';
-import { readerReports, runTool, spotColors } from '../../../../scripts/readerOracle.ts';
+import { readerReports, runChecked, runQpdf, runTool, spotColors } from '../../../../scripts/readerOracle.ts';
 import { cmyk } from '../document/color.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { rect } from '../document/rect.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
+import { pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
@@ -135,6 +136,75 @@ describe('saves read by qpdf, MuPDF, Ghostscript and poppler', () => {
 
   it('renders the source plates unchanged and adds the new plate', async () => {
     await expect(renderInks()).resolves.toStrictEqual({ blackBefore: [255, 0, 0], blackAfter: [255, 0, 0], varnish: [0, 255, 0] });
+  });
+});
+
+const boundarySource = (length: number) =>
+  buildPdf([
+    {
+      xref: 'stream',
+      objects: [catalog, { number: 6, body: streamBody('', 'a'.repeat(length)) }],
+      objectStreams: [
+        {
+          number: 5,
+          members: [
+            { number: 2, body: '<</Type/Pages/Count 0/Kids[]>>' },
+            { number: 3, body: '(member)' },
+          ],
+        },
+      ],
+      free: [{ number: 4, generation: 9 }],
+      trailer: '/Root 1 0 R',
+    },
+  ]);
+
+describe('predicted full-rewrite cross-reference streams', () => {
+  it.each([
+    [255, 1],
+    [256, 2],
+    [65_535, 2],
+    [65_536, 3],
+    [16_777_215, 3],
+    [16_777_216, 4],
+  ])('decodes all entries when the largest offset is %i and W uses %i bytes for it', async (offset, width) => {
+    const padding = offset - (boundarySource(0).sections[0] ?? 0);
+    // Each extra digit in Length also advances the cross-reference stream by one byte.
+    const source = boundarySource(padding - (String(padding).length - 1));
+    const saved = loadDocument(source.bytes).save({ mode: 'full' });
+    const reloaded = loadDocument(saved.chunks);
+    const { trailer } = reloaded.structure;
+    const params = trailer.get(pdfName('DecodeParms').bytes);
+    const predictor = params?.kind === 'dictionary' ? params.entries.get(pdfName('Predictor').bytes) : undefined;
+
+    // ISO 32000-1:2008, 7.5.8.3, Table 18: type, byte offset or object number, then generation or member index.
+    const entries = [
+      [0, 4, 65_535],
+      [1, source.offsets.get(1) ?? -1, 0],
+      [2, 5, 0],
+      [2, 5, 1],
+      [0, 0, 9],
+      [1, source.offsets.get(5) ?? -1, 0],
+      [1, source.offsets.get(6) ?? -1, 0],
+      [1, offset, 0],
+    ] as const;
+    const expected = Uint8Array.fromHex(
+      entries
+        .map(([type, field, third]) => type.toString(16).padStart(2, '0') + field.toString(16).padStart(width * 2, '0') + third.toString(16).padStart(4, '0'))
+        .join(''),
+    );
+    await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-xref-'));
+    const file = path.join(directory.path, 'rewritten.pdf');
+    await writeFile(file, saved.toBytes());
+    const checked = await runQpdf(['--check', file]);
+    const qpdf = await runChecked('qpdf', ['--show-object=7', '--filtered-stream-data', file]);
+    const mupdf = await runChecked('mutool', ['show', '-b', file, '7']);
+    expect([checked.stderr, qpdf.stderr, mupdf.stderr, reloaded.warnings]).toStrictEqual(['', '', '', []]);
+    expect([reloaded.decodeStream(pdfReference(7, 0)).data, qpdf.stdout, mupdf.stdout]).toStrictEqual([expected, expected, expected]);
+    expect([reloaded.structure.sections[0], trailer.get(pdfName('W').bytes), predictor]).toStrictEqual([
+      { kind: 'stream', offset },
+      pdfArray([pdfInteger(1), pdfInteger(width), pdfInteger(2)]),
+      pdfInteger(12),
+    ]);
   });
 });
 

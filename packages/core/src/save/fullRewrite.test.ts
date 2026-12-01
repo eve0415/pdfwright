@@ -10,7 +10,6 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { rect } from '../document/rect.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { inflateZlib } from '../flate/inflate.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { deepEqual } from '../object/deepEqual.ts';
@@ -32,14 +31,12 @@ const classic = (objects: ReadonlyArray<TestObject>, trailer = '/Root 1 0 R'): U
 
 const text = (bytes: Uint8Array): string => latin1Text(bytes);
 
-// The number of rows a cross-reference stream holds, from its decoded length and W.
-const streamRows = (xref: PdfObject): number => {
+const streamRowBytes = (xref: PdfObject): number => {
   if (xref.kind !== 'stream') {
     return 0;
   }
   const widths = xref.dictionary.get(pdfName('W').bytes);
-  const rowBytes = widths?.kind === 'array' ? widths.items.reduce((sum, item) => sum + (item.kind === 'integer' ? item.value : 0), 0) : 0;
-  return inflateZlib(xref.data).data.length / rowBytes;
+  return widths?.kind === 'array' ? widths.items.reduce((sum, item) => sum + (item.kind === 'integer' ? item.value : 0), 0) : 0;
 };
 
 // A file with a cross-reference stream whose last object is numbered far above the others.
@@ -52,10 +49,16 @@ const headerAndWarnings = (sections: ReadonlyArray<TestSection>, header: string)
   return [text(saved.toBytes()).slice(0, 8), saved.warnings.map(warning => warning.code)];
 };
 
-const kind = (sections: ReadonlyArray<TestSection>, header: string, edit?: (document: LoadedDocument) => void): string | undefined => {
+const predictor = (trailer: PdfDictionaryEntries): PdfObject | undefined => {
+  const parameters = trailer.get(pdfName('DecodeParms').bytes);
+  return parameters?.kind === 'dictionary' ? parameters.entries.get(pdfName('Predictor').bytes) : undefined;
+};
+
+const sectionFormat = (sections: ReadonlyArray<TestSection>, header: string, edit?: (document: LoadedDocument) => void) => {
   const document = loadDocument(buildPdf(sections, { header }).bytes);
   edit?.(document);
-  return loadDocument(document.save({ mode: 'full' }).chunks).structure.lastSectionKind;
+  const { lastSectionKind, trailer } = loadDocument(document.save({ mode: 'full' }).chunks).structure;
+  return [lastSectionKind, predictor(trailer)] as const;
 };
 
 // The file identifier pair of a saved file as lowercase hex, or undefined when its trailer has none.
@@ -110,7 +113,8 @@ describe('full rewrite', () => {
     const saved = loadDocument(source).save({ mode: 'full' });
     const output = text(saved.toBytes());
     const reloaded = loadDocument(saved.chunks);
-    const rows = streamRows(reloaded.get(pdfReference(10_001, 0)));
+    const reference = pdfReference(10_001, 0);
+    const rows = reloaded.decodeStream(reference).data.length / streamRowBytes(reloaded.get(reference));
     expect([
       output.length < 2000,
       output.includes('/Size 10002'),
@@ -128,7 +132,7 @@ describe('full rewrite', () => {
     expect([output.includes('xref\n0 51\n'), unused, loadDocument(saved.chunks).structure.lastSectionKind]).toStrictEqual([true, 46, 'classic']);
   });
 
-  it('writes a cross-reference stream when the source header is 1.5 or later or the source used one', () => {
+  it('writes a PNG Up cross-reference stream when the source header is 1.5 or later or the source used a stream', () => {
     const objects = [catalog, pages, page, content];
     const classicSource = [{ xref: 'classic', objects, trailer: '/Root 1 0 R' }] as const;
     const streamSource = [{ xref: 'stream', objects, trailer: '/Root 1 0 R' }] as const;
@@ -138,15 +142,16 @@ describe('full rewrite', () => {
     ] as const;
     // An older stream section under a newer classic one still makes the source a cross-reference stream user.
     const olderStreamSource = [streamSource[0], { xref: 'classic', objects: [{ number: 5, body: '(added)' }], trailer: '/Root 1 0 R' }] as const;
+    const predicted = ['stream', pdfInteger(12)];
     expect([
-      kind(classicSource, '%PDF-1.4'),
-      kind(classicSource, '%PDF-1.5'),
-      kind(classicSource, '%PDF-1.7'),
-      kind(streamSource, '%PDF-1.4'),
-      kind(hybridSource, '%PDF-1.4'),
-      kind(hybridSource, '%PDF-1.4', editMember),
-      kind(olderStreamSource, '%PDF-1.4'),
-    ]).toStrictEqual(['classic', 'stream', 'stream', 'stream', 'stream', 'stream', 'stream']);
+      sectionFormat(classicSource, '%PDF-1.4'),
+      sectionFormat(classicSource, '%PDF-1.5'),
+      sectionFormat(classicSource, '%PDF-1.7'),
+      sectionFormat(streamSource, '%PDF-1.4'),
+      sectionFormat(hybridSource, '%PDF-1.4'),
+      sectionFormat(hybridSource, '%PDF-1.4', editMember),
+      sectionFormat(olderStreamSource, '%PDF-1.4'),
+    ]).toStrictEqual([['classic', undefined], predicted, predicted, predicted, predicted, predicted, predicted]);
   });
 
   it('raises a header below 1.5 when it writes a cross-reference stream, and reports it', () => {
@@ -512,14 +517,14 @@ describe('full rewrite', () => {
     );
     const document = loadDocument(latin1Bytes(stream));
     const reloaded = loadDocument(document.save({ mode: 'full' }).chunks);
-    // ISO 32000-1:2008, 7.5.8.2, Table 17: the new stream's own Type, W and Length describe it, and Index is left out for its default.
+    // ISO 32000-1:2008, 7.5.8.2, Table 17: the new stream has its own stream keys and uses the default Index.
     expect([
       document.structure.status,
       document.structure.lastSectionKind,
       keyNames(reloaded.structure.trailer),
       reloaded.structure.status,
       reloaded.warnings,
-    ]).toStrictEqual(['reconstructed', undefined, ['Type', 'Size', 'Root', 'W', 'Filter', 'Length'], 'intact', []]);
+    ]).toStrictEqual(['reconstructed', undefined, ['Type', 'Size', 'Root', 'W', 'Filter', 'DecodeParms', 'Length'], 'intact', []]);
   });
 
   it('rewrites a reconstructed file by default', () => {
@@ -687,7 +692,7 @@ const objectEdits = fc.array(fc.record({ operation: fc.constantFrom('set', 'dele
 });
 
 describe('properties', () => {
-  it('rewrites any set of edits so that a reload is intact and reads every edited value', () => {
+  it('rewrites any set of edits with prediction so that a reload is intact and reads every object', () => {
     fc.assert(
       fc.property(fc.constantFrom(...roundTripSources), objectEdits, (sections, changes) => {
         const document = loadDocument(buildPdf(sections).bytes);
@@ -710,8 +715,9 @@ describe('properties', () => {
           saved.warnings,
           reloaded.structure.status,
           reloaded.warnings,
+          predictor(reloaded.structure.trailer),
           numbers.filter(number => !deepEqual(reloaded.get(pdfReference(number, 0)), document.get(pdfReference(number, 0)), 'strict')),
-        ]).toStrictEqual([[], 'intact', [], []]);
+        ]).toStrictEqual([[], 'intact', [], pdfInteger(12), []]);
       }),
     );
   });

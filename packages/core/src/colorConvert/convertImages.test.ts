@@ -14,7 +14,7 @@ import { convertToCmyk } from './convertToCmyk.ts';
 
 const WIDTH = 64;
 // The length of the saved file of the colour-key test below.
-const SAVED_LENGTH = 182_295;
+const SAVED_LENGTH = 182_337;
 
 // A page that draws one flat DeviceRGB image of WIDTH by `height` samples, Flate-encoded after the PNG Up predictor when `predicted`, whose dictionary declares `declared` rows, with the length of the image's encoded data.
 interface ImageDocument {
