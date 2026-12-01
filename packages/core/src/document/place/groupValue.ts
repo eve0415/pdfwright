@@ -5,7 +5,9 @@ import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { currentMeter } from '../operation.ts';
 
 // Compare dictionary values independently of key order and of the spelling of names and strings.
-const comparable = (value: PdfDirectObject): unknown => {
+type Comparable = string | number | boolean | ReadonlyArray<Comparable>;
+
+const comparable = (value: PdfDirectObject): Comparable => {
   currentMeter().charge(VALUE_WEIGHT);
   switch (value.kind) {
     case 'dictionary':

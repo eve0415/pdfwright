@@ -1,6 +1,7 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentBuilder } from './contentBuilder.ts';
 import type { DocumentHandles } from './documentHandles.ts';
+import type { EditedObjects } from './editedObjects.ts';
 import type { FontObjects, FontRecord } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects, OptionalContentVersion } from './formRecord.ts';
 import type { ResourceAddition, ResourceCategory, ResourceContext } from './pageResources.ts';
@@ -27,13 +28,19 @@ import { addPageResources, takenNames } from './pageResources.ts';
 import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
 import { separationObject } from './separation.ts';
 
+export interface ContentFeatures {
+  transparency: boolean;
+  optionalContentVersion: OptionalContentVersion;
+}
+
 export interface ContentContext extends ResourceContext {
+  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'objectRevision' | 'setOwned'>;
   readonly handles: DocumentHandles;
   /** Objects already written for the document's images and groups. */
   readonly placed: ResourceNumbers;
   readonly fractionDigits: number;
   /** Set when appended content uses a PDF 1.4 transparency feature, so that saving can raise the version. */
-  readonly features: { transparency: boolean; optionalContentVersion: OptionalContentVersion };
+  readonly features: ContentFeatures;
   readonly updateCatalog: (update: FormCatalogEdit) => void;
   /** The unit count and subset tag each written font's objects were last built with. */
   readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly tag: string | undefined }>;
@@ -274,7 +281,13 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
 };
 
 // Content drawn with the content builder, with resource names that the page does not use yet.
-const built = (context: ContentContext, page: PageEntry, render: (content: ContentBuilder) => void, isolate: boolean): Uint8Array => {
+const built = (
+  context: ContentContext,
+  page: PageEntry,
+  render: (content: ContentBuilder) => void,
+  isolate: boolean,
+  catalogEdits: Set<FormCatalogEdit>,
+): Uint8Array => {
   const taken = new Map<ResourceCategory, Set<string>>();
   const takenIn = (category: ResourceCategory): Set<string> => {
     let names = taken.get(category);
@@ -312,19 +325,16 @@ const built = (context: ContentContext, page: PageEntry, render: (content: Conte
       context.features.transparency = true;
     }
   }
-  const catalogEdits = new Set<FormCatalogEdit>();
   place(context, record, {
     copies: context.placed.copiedNumbers,
     catalogEdits,
     firstNewObject: context.objects.size,
+    objectRevision: context.objects.objectRevision,
     reserve: () => context.objects.add({ kind: 'null' }).objectNumber,
     write: (id, value) => {
-      context.objects.set(pdfReference(id, 0), value);
+      context.objects.setOwned(pdfReference(id, 0), value);
     },
   });
-  for (const update of catalogEdits) {
-    context.updateCatalog(update);
-  }
   addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
   return data;
 };
@@ -359,9 +369,10 @@ const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDi
  * ISO 32000-1:2008, 7.7.3.3, Table 30, Contents: "If the value is an array, the effect shall be as if all of the streams in the array were concatenated, in order, to form a single stream."
  */
 export const appendPageContent = (context: ContentContext, page: PageEntry, request: AppendRequest): void => {
+  const catalogEdits = new Set<FormCatalogEdit>();
   let data: Uint8Array;
   if (typeof request.content === 'function') {
-    data = built(context, page, request.content, request.isolate);
+    data = built(context, page, request.content, request.isolate, catalogEdits);
   } else {
     // One copy, so the bytes written are the bytes checked; set reads indexed bytes and never calls the content's own iterator.
     data = new Uint8Array(request.content.length);
@@ -383,4 +394,7 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   const [single] = streams;
   entries.set(CONTENTS, streams.length === 1 && single !== undefined ? single : pdfArray(streams));
   context.objects.set(page.reference, { kind: 'dictionary', entries });
+  for (const update of catalogEdits) {
+    context.updateCatalog(update);
+  }
 };

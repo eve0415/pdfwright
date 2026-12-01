@@ -338,7 +338,7 @@ const renderLayerPage = async (directory: string, name: string, bytes: Uint8Arra
         script,
         'var doc = Document.openDocument(scriptArgs[0]); doc.loadPage(0).toPixmap(Matrix.identity, ColorSpace.DeviceRGB, false, true, scriptArgs[1]).saveAsPNM(scriptArgs[2]);',
       );
-      await runChecked('mutool', ['run', script, file, event[0]?.toUpperCase() + event.slice(1), output]);
+      await runChecked('mutool', ['run', script, file, event.charAt(0).toUpperCase() + event.slice(1), output]);
       rasters.push(pixels(await readFile(output)));
     } else {
       rasters.push(await render(renderer, file, '72', event));
@@ -382,9 +382,10 @@ const addLayerPages = (target: LoadedDocument, inputs: ReadonlyArray<Uint8Array>
   return target.save().toBytes();
 };
 
+const targetBytes = (off: string): Uint8Array => layeredPage('', '', layerCatalog('20 0 R', `/OFF[${off}]`), [layer(20, 'Unused')]);
+
 it('preserves visibility at the last existing object and refuses a dangling target layer reference', async () => {
   const input = twoLayerSource('/OFF[21 0 R]');
-  const targetBytes = (off: string): Uint8Array => layeredPage('', '', layerCatalog('20 0 R', `/OFF[${off}]`), [layer(20, 'Unused')]);
   await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-reference-'));
   const expected = await renderLayerPage(dir.path, 'source', input);
   const existing = addLayerPages(loadDocument(targetBytes('20 0 R')), [input]);

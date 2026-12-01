@@ -50,6 +50,8 @@ export interface Membership {
 export interface OptionalContentConfiguration {
   /** False when OCProperties cannot be read, so that no group's state is known. */
   readonly readable: boolean;
+  /** The array entries charged while reading this configuration. */
+  readonly entryCount: number;
   /** The state of each group OCProperties OCGs lists, keyed by object number and generation. */
   readonly states: ReadonlyMap<string, 'on' | 'off'>;
   /** The intents whose groups are used, or `all`. */
@@ -114,6 +116,7 @@ const recovery = (detail: string): InspectWarning => ({ code: 'optional-content'
 
 const unreadableConfiguration = (warnings: ReadonlyArray<InspectWarning>): OptionalContentConfiguration => ({
   readable: false,
+  entryCount: 0,
   states: new Map(),
   intents: new Set(),
   printCategories: new Map(),
@@ -121,6 +124,16 @@ const unreadableConfiguration = (warnings: ReadonlyArray<InspectWarning>): Optio
   complete: false,
   repeated: false,
 });
+
+/** Enforces the shared optional content array-entry limit. */
+export const checkOptionalContentEntries = (count: number): void => {
+  if (count > MAX_OPTIONAL_CONTENT_ENTRIES) {
+    throw new ResourceLimitError(
+      'optional-content-entries',
+      `optional content reads more than ${String(MAX_OPTIONAL_CONTENT_ENTRIES)} array entries in one inspection`,
+    );
+  }
+};
 
 class Reads {
   private readonly objects: OptionalContentObjects;
@@ -132,14 +145,13 @@ class Reads {
     this.objects = objects;
   }
 
+  get entryCount(): number {
+    return this.entries;
+  }
+
   charge(count: number): void {
     this.entries += count;
-    if (this.entries > MAX_OPTIONAL_CONTENT_ENTRIES) {
-      throw new ResourceLimitError(
-        'optional-content-entries',
-        `optional content reads more than ${String(MAX_OPTIONAL_CONTENT_ENTRIES)} array entries in one inspection`,
-      );
-    }
+    checkOptionalContentEntries(this.entries);
   }
 
   // A value with references resolved, or undefined for null and for an object that cannot be read, which is reported through `failed`. ISO 32000-1:2008, 7.3.10 reads a reference to an undefined object as null, and Table 99 ignores "references to deleted objects", so a free reference or one whose generation is not the in-use one reads as null rather than as an error.
@@ -361,6 +373,7 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
   const printCategoriesOf = entries === undefined ? new Map<string, Set<string>>() : printCategories(reads, entries, states, failed);
   return {
     readable: true,
+    entryCount: reads.entryCount,
     states,
     intents: intents.includes('All') ? 'all' : new Set(intents),
     printCategories: printCategoriesOf,

@@ -479,19 +479,20 @@ it('refuses to reset a previously registered copy after the source default chang
   ]);
 });
 
+const placePlain = (catalog: string, optionalContent: 'merge' | 'refuse'): Uint8Array => {
+  const source = pdf([{ content: '8 8 12 12 re f 32 8 12 12 re f', resources: '' }], [group(20, 'Unused')], catalog);
+  const target = createDocument();
+  const form = placePage(target, source, 0, { optionalContent });
+  target.addPage({ mediaBox: box }).draw(content => {
+    content.form(form, [...matrix]);
+  });
+  return target.save().toBytes();
+};
+
 it('places a page with unused optional content and repeated catalog keys byte for byte', () => {
-  const place = (catalog: string, optionalContent: 'merge' | 'refuse'): Uint8Array => {
-    const source = pdf([{ content: '8 8 12 12 re f 32 8 12 12 re f', resources: '' }], [group(20, 'Unused')], catalog);
-    const target = createDocument();
-    const form = placePage(target, source, 0, { optionalContent });
-    target.addPage({ mediaBox: box }).draw(content => {
-      content.form(form, [...matrix]);
-    });
-    return target.save().toBytes();
-  };
-  const clean = place('', 'refuse');
+  const clean = placePlain('', 'refuse');
   const repeated = '/PageMode/UseNone/PageMode/UseOC' + config('', '20 0 R');
-  expect([place(repeated, 'refuse'), place(repeated, 'merge')]).toStrictEqual([clean, clean]);
+  expect([placePlain(repeated, 'refuse'), placePlain(repeated, 'merge')]).toStrictEqual([clean, clean]);
 });
 
 it('refuses a registered optional content group reached by marked content', () => {
@@ -699,34 +700,78 @@ const manyGroups = (size: number, pages: number): LoadedDocument => {
   );
 };
 
-it('reads a source configuration once across repeated placements', () => {
-  const repeatWork = (size: number): number => {
-    const source = manyGroups(size, 1);
-    const target = createDocument();
-    return withDocumentOperation(source, () => {
+const repeatWork = (size: number): number => {
+  const source = manyGroups(size, 1);
+  const target = createDocument();
+  return withDocumentOperation(source, () => {
+    placePage(target, source, 0);
+    const first = currentMeter().used;
+    for (let index = 1; index < 100; index++) {
       placePage(target, source, 0);
+    }
+    return currentMeter().used - first;
+  });
+};
+
+it('reads a source configuration once across repeated placements', () => {
+  const small = repeatWork(2000);
+  const large = repeatWork(8000);
+  expect(large).toBeLessThanOrEqual(small + 8192);
+});
+
+const each = (size: number): number => {
+  const source = manyGroups(size, size);
+  const target = createDocument();
+  return withDocumentOperation(source, () => {
+    for (let index = 0; index < size; index++) {
+      placePage(target, source, index);
+    }
+    return currentMeter().used;
+  });
+};
+
+it('charges linear work to place every page of a layered source', () => {
+  expect(each(96)).toBeLessThanOrEqual(4.2 * each(24));
+});
+
+it('updates the target configuration index across draws without rereading its layers', () => {
+  const source = manyGroups(20, 20);
+  const additionalWork = (size: number): number => {
+    const target = manyGroups(size, 1);
+    return withDocumentOperation(target, () => {
+      append(target, placePage(target, source, 0));
       const first = currentMeter().used;
-      for (let index = 1; index < 100; index++) {
-        placePage(target, source, 0);
+      for (let index = 1; index < 20; index++) {
+        append(target, placePage(target, source, index));
       }
       return currentMeter().used - first;
     });
   };
-  const small = repeatWork(2_000);
-  const large = repeatWork(8_000);
-  expect(large).toBeLessThanOrEqual(small + 8_192);
+  expect(additionalWork(8000)).toBeLessThanOrEqual(additionalWork(2000) + 8192);
 });
 
-it('charges linear work to place every page of a layered source', () => {
-  const each = (size: number): number => {
-    const source = manyGroups(size, size);
-    const target = createDocument();
-    return withDocumentOperation(source, () => {
-      for (let index = 0; index < size; index++) {
-        placePage(target, source, index);
-      }
-      return currentMeter().used;
-    });
+const printRepeatingGroup = (groups: number): string => `<</Event/Print/Category[/Print]/OCGs[${'20 0 R '.repeat(groups)}]>>`;
+
+const targetAtEntryLimit = (on: string): LoadedDocument => {
+  return pdf(
+    [{ content: '', resources: '' }],
+    [group(20, 'Target'), { number: 25, body: printRepeatingGroup(498) }, { number: 26, body: printRepeatingGroup(997) }],
+    config(`/ON[${on}]/AS[${'25 0 R '.repeat(1000)}26 0 R]`, '20 0 R'),
+  );
+};
+
+it('checks the merged optional content entry count at the limit and one past it', () => {
+  const source = pdf([{ content: marked('A', word('A', 15)), resources: font + '/Properties<</A 20 0 R>>' }], [group(20, 'A')], config('', '20 0 R'));
+  // The AS arrays account for 999,996 entries. The target group and its ON entry add two, and the placed group adds two more.
+  const at = targetAtEntryLimit('20 0 R');
+  append(at, placePage(at, source, 0));
+  expect(visible(at)).toBe('A');
+  const over = targetAtEntryLimit('20 0 R 20 0 R');
+  const form = placePage(over, source, 0);
+  const draw = (): void => {
+    append(over, form);
   };
-  expect(each(96)).toBeLessThanOrEqual(4.2 * each(24));
-});
+  expect(draw).toThrow(ResourceLimitError);
+  expect(draw).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
+  expect(visible(over)).toBe('');
+}, 20_000);

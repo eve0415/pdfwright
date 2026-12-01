@@ -4,10 +4,11 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
+import type { ContentFeatures } from './appendContent.ts';
 import type { ContentContext } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { ObjectChange } from './editedObjects.ts';
-import type { OptionalContentVersion, FormCatalogEdit } from './formRecord.ts';
+import type { FormCatalogEdit } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, PdfImage } from './image.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
@@ -26,7 +27,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { signatureProtection } from '../metadata/signatures.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
-import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -233,7 +234,7 @@ class LoadedPdf implements LoadedDocument {
     formNumbers: new Map(),
     copiedNumbers: new Map(),
   };
-  private readonly features: { transparency: boolean; optionalContentVersion: OptionalContentVersion } = { transparency: false, optionalContentVersion: 0 };
+  private readonly features: ContentFeatures = { transparency: false, optionalContentVersion: 0 };
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
   private readonly base: SaveBase | undefined;
   private readonly maxDecodedBytes: number;
@@ -464,12 +465,13 @@ class LoadedPdf implements LoadedDocument {
 
   private readonly updateCatalog = (update: FormCatalogEdit): void => {
     const root = this.objects.trailer(this.read.trailer).get(ROOT);
-    const catalog = root?.kind === 'reference' ? this.objects.get(root) : undefined;
+    const catalog = root?.kind === 'reference' ? this.objects.resolve(root.objectNumber, root.generation) : undefined;
     if (root?.kind !== 'reference' || catalog?.kind !== 'dictionary') {
       throw new ParseError('the document catalog is not a dictionary', 0);
     }
-    if (update(catalog.entries, this.objects)) {
-      this.objects.set(root, catalog);
+    const entries = cloneDictionaryShallow(catalog.entries);
+    if (update(entries, this.objects)) {
+      this.objects.setOwned(root, { kind: 'dictionary', entries });
     }
   };
 

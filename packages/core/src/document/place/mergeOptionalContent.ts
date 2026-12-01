@@ -1,16 +1,17 @@
 import type { OptionalContentConfiguration, OptionalContentObjects } from '../../content/optionalContent.ts';
+import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
-import type { FormObjects } from '../formRecord.ts';
+import type { FormCatalogObjects, FormObjects } from '../formRecord.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { PageCopy } from './copyPage.ts';
 
-import { readOptionalContentConfiguration } from '../../content/optionalContent.ts';
+import { checkOptionalContentEntries, readOptionalContentConfiguration } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { dictionaryOf, latin1, nameOf } from '../../font/fontValues.ts';
 import { readTextString } from '../../metadata/documentInfo.ts';
-import { PdfDictionaryEntries, parsedDictionaryEntries, repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
+import { parsedDictionaryEntries, repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
@@ -18,6 +19,7 @@ import { currentMeter } from '../operation.ts';
 import { versionNumber } from '../readStructure.ts';
 
 import { groupValue } from './groupValue.ts';
+import { layerArray, layerArrayLength } from './layerArray.ts';
 import { placementHostOf } from './placementHost.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
@@ -229,12 +231,49 @@ const checkTargetReferences = (objects: OptionalContentObjects, read: Read, defa
   }
 };
 
-const checkedTarget = (objects: OptionalContentObjects, catalog: PdfDictionaryEntries | undefined, groups: ReadonlyArray<Group>, firstNewObject = Infinity) => {
+interface TargetApplication {
+  readonly index: number;
+  readonly entries: PdfDictionaryEntries;
+  readonly groups: ArrayObject;
+}
+
+interface TargetIndex {
+  revision: number | undefined;
+  value: PdfDirectObject | undefined;
+  properties: PdfDictionaryEntries | undefined;
+  defaults: PdfDictionaryEntries | undefined;
+  alternates: ReadonlyArray<PdfDictionaryEntries>;
+  readonly intents: ReadonlyArray<Intent>;
+  readonly read: Read;
+  readonly states: Map<string, State>;
+  readonly locked: Set<string>;
+  readonly values: Set<string>;
+  readonly rules: Map<string, Set<string>>;
+  readonly applications: Map<string, TargetApplication>;
+  readonly radios: Set<string>;
+  entryCount: number;
+}
+
+const targets = new WeakMap<OptionalContentObjects, TargetIndex>();
+
+const targetIndex = (objects: OptionalContentObjects, catalog: PdfDictionaryEntries | undefined, firstNewObject = Infinity, revision?: number): TargetIndex => {
+  const value = catalog?.get(PROPERTIES);
+  const known = targets.get(objects);
+  if (known !== undefined && revision !== undefined && known.revision === revision && known.value === value) {
+    return known;
+  }
   const config = configuration(objects, catalog, targetFailure);
   const read = reader(objects, targetFailure);
-  const properties = dictionaryOf(read(catalog?.get(PROPERTIES)));
+  const properties = dictionaryOf(read(value));
   const defaults = defaultEntries(read, properties);
+  const base = read(defaults?.get(BASE));
+  const name = nameOf(base);
+  // ISO 32000-1:2008, Table 101: explicit ON and OFF entries override BaseState, including Unchanged.
+  if (base !== undefined && name !== 'ON' && name !== 'OFF' && name !== 'Unchanged') {
+    conflict('the target default configuration has an unknown optional content base state');
+  }
   checkTargetReferences(objects, read, defaults, firstNewObject);
+  const intents: Array<Intent> = [config?.intents ?? view];
   const alternates = items(read, properties?.get(CONFIGS), targetFailure).map(value => {
     const entries = dictionaryOf(read(value));
     if (entries === undefined || repeatsKeys(entries)) {
@@ -242,22 +281,52 @@ const checkedTarget = (objects: OptionalContentObjects, catalog: PdfDictionaryEn
     }
     checkTargetReferences(objects, read, entries, firstNewObject);
     const names = groupIntents(read, entries);
-    const intents = names.includes('All') ? 'all' : new Set(names);
-    if (groups.some(group => group.effective !== applies(group.intents, intents))) {
-      conflict('a target alternate configuration uses a different intent for a placed group');
-    }
+    intents.push(names.includes('All') ? 'all' : new Set(names));
     return entries;
   });
-  const base = read(defaults?.get(BASE));
-  const name = nameOf(base);
-  // ISO 32000-1:2008, Table 101: explicit ON and OFF entries override BaseState. They also set a state for each placed group when the base state is Unchanged.
-  if (base !== undefined && name !== 'ON' && name !== 'OFF' && name !== 'Unchanged') {
-    conflict('the target default configuration has no fixed optional content base state');
+  const values = new Set<string>();
+  for (const ref of references(items(read, properties?.get(GROUPS), targetFailure))) {
+    if (ref.objectNumber >= firstNewObject || objects.generationOf(ref.objectNumber) === undefined) {
+      conflict('the target optional content configuration names an absent object');
+    }
+    const group = read(ref);
+    if (group?.kind === 'dictionary') {
+      values.add(groupValue(group));
+    }
   }
-  if (groups.some(group => group.effective !== applies(group.intents, config?.intents ?? view))) {
+  const knownApps = applications(read, items(read, defaults?.get(AS), targetFailure), targetFailure);
+  const slots = new Map<string, TargetApplication>();
+  for (const app of knownApps) {
+    if (!slots.has(app.signature)) {
+      slots.set(app.signature, { index: app.index, entries: app.entries, groups: pdfArray([...app.items]) });
+    }
+  }
+  const index: TargetIndex = {
+    revision,
+    value,
+    properties,
+    defaults,
+    alternates,
+    intents,
+    read,
+    states: new Map(config?.states),
+    locked: new Set(references(items(read, defaults?.get(LOCKED), targetFailure)).map(referenceKey)),
+    values,
+    rules: withUsage(knownApps),
+    applications: slots,
+    radios: new Set(references(items(read, defaults?.get(RADIO), targetFailure)).map(referenceKey)),
+    entryCount: config?.entryCount ?? 0,
+  };
+  if (revision !== undefined) {
+    targets.set(objects, index);
+  }
+  return index;
+};
+
+const checkTargetIntents = (target: TargetIndex, groups: ReadonlyArray<Group>): void => {
+  if (target.intents.some(intent => groups.some(group => group.effective !== applies(group.intents, intent)))) {
     conflict('the source and target configurations use different intents for a placed group');
   }
-  return { config, read, properties, defaults, alternates };
 };
 
 const radiosByDocument = new WeakMap<OptionalContentObjects, Map<string, object>>();
@@ -448,7 +517,7 @@ export const prepareOptionalContent = (
         if (catalog === undefined) {
           targetFailure();
         }
-        checkedTarget(parts.objects, catalog, groups, parts.objects.size);
+        checkTargetIntents(targetIndex(parts.objects, catalog, parts.objects.size, parts.objects.objectRevision), groups);
       });
     }
   } else if (groups.some(group => group.effective !== applies(group.intents, view))) {
@@ -474,11 +543,25 @@ export const prepareOptionalContent = (
   return { used, hidden, groups, originals, applications: usage, radios: [...radios.values()], addedGroups, alternateConfigurations };
 };
 
+type ArrayObject = Extract<PdfDirectObject, { kind: 'array' }>;
+
+const array = (read: Read, value: PdfDirectObject | undefined): ArrayObject | undefined => {
+  const prior = read(value);
+  if (prior === undefined || prior.kind === 'array') {
+    return prior;
+  }
+  return targetFailure();
+};
+
 const append = (read: Read, entries: PdfDictionaryEntries, key: Uint8Array, more: ReadonlyArray<PdfDirectObject>, first = false): void => {
   if (more.length > 0) {
-    const prior = items(read, entries.get(key), targetFailure);
-    entries.set(key, pdfArray(first ? [...more, ...prior] : [...prior, ...more]));
+    entries.set(key, layerArray(array(read, entries.get(key)), more, first));
   }
+};
+
+const writeStates = (read: Read, entries: PdfDictionaryEntries, on: ReadonlyArray<PdfReference>, off: ReadonlyArray<PdfReference>): void => {
+  append(read, entries, ON, on, true);
+  append(read, entries, OFF, off, true);
 };
 
 const withUsage = (known: ReadonlyArray<Application<PdfReference>>): Map<string, Set<string>> => {
@@ -547,38 +630,35 @@ const separateGroup = (read: Read, ref: PdfReference, values: Set<string>, objec
 };
 
 // ISO 32000-1:2008, Tables 100–103: register groups and project the source configuration onto their new references.
-const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog: PdfDictionaryEntries, resolver: OptionalContentObjects): boolean => {
-  const { config, read, properties, defaults, alternates } = checkedTarget(
-    resolver,
-    catalog,
-    batch.flatMap(({ placement }) => placement.groups),
-    objects.firstNewObject,
-  );
+const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog: PdfDictionaryEntries, resolver: FormCatalogObjects): boolean => {
+  const target = targetIndex(resolver, catalog, objects.firstNewObject, objects.objectRevision);
+  try {
+    for (const { placement } of batch) {
+      checkTargetIntents(target, placement.groups);
+    }
+    const changed = mergeGroups(batch, objects, catalog, target);
+    // A loaded document installs the catalog as the last edit of the draw.
+    const revision = resolver.objectRevision;
+    target.revision = revision === undefined ? undefined : revision + Number(changed);
+    return changed;
+  } catch (error: unknown) {
+    // The draw discards its object edits on failure. The next draw will rebuild the index of that state.
+    targets.delete(resolver);
+    throw error;
+  }
+};
+
+const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog: PdfDictionaryEntries, target: TargetIndex): boolean => {
+  const { read, properties, defaults, alternates, states, values, rules, applications: slots, radios } = target;
   const nextProperties = parsedDictionaryEntries([...(properties?.entries() ?? [])]);
   const nextDefault = parsedDictionaryEntries([...(defaults?.entries() ?? [])]);
   const all: Array<PdfReference> = [];
   const on: Array<PdfReference> = [];
   const off: Array<PdfReference> = [];
   const locked: Array<PdfReference> = [];
-  const states = new Map(config?.states);
-  const values = new Set<string>();
-  for (const ref of references(items(read, properties?.get(GROUPS), targetFailure))) {
-    const group = read(ref);
-    if (group?.kind === 'dictionary') {
-      values.add(groupValue(group));
-    }
-  }
-  const existingLocked = new Set(references(items(read, defaults?.get(LOCKED), targetFailure)).map(referenceKey));
-  const raw = [...items(read, defaults?.get(AS), targetFailure)];
-  const knownApps = applications(read, raw, targetFailure);
-  const rules = withUsage(knownApps);
-  const slots = new Map<string, { readonly index: number; readonly entries: PdfDictionaryEntries; readonly groups: Array<PdfDirectObject> }>();
-  for (const app of knownApps) {
-    if (!slots.has(app.signature)) {
-      slots.set(app.signature, { index: app.index, entries: app.entries, groups: [...app.items] });
-    }
-  }
-  const changed = new Set<string>();
+  const raw = array(read, defaults?.get(AS));
+  const newApps: Array<PdfDirectObject> = [];
+  const changed = new Map<number, PdfDirectObject>();
   const radioMembers = new Map<object, Array<PdfReference>>();
   for (const { placement, reference } of batch) {
     const add = new Map<number, PdfReference>();
@@ -599,13 +679,13 @@ const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog
         }
         if (group.locked) {
           locked.push(ref);
-          existingLocked.add(key);
+          target.locked.add(key);
         }
       } else {
         const before = rules.get(key);
         if (
           prior !== group.state ||
-          existingLocked.has(key) !== group.locked ||
+          target.locked.has(key) !== group.locked ||
           before?.size !== after?.size ||
           [...(after ?? [])].some(rule => !before?.has(rule))
         ) {
@@ -618,23 +698,30 @@ const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog
       if (members.length === 0) {
         continue;
       }
-      let slot = slots.get(app.signature);
+      const print = nameOf(app.event) === 'Print';
+      const slot = slots.get(app.signature);
+      const index = slot?.index ?? layerArrayLength(raw) + newApps.length;
+      const entries = parsedDictionaryEntries(
+        slot === undefined
+          ? [
+              [EVENT, app.event],
+              [CATEGORY, pdfArray([...app.categories])],
+            ]
+          : [...slot.entries.entries()],
+      );
+      const groups = layerArray(slot?.groups, members);
+      entries.set(GROUPS, groups);
+      const value = pdfDictionary(entries);
+      slots.set(app.signature, { index, entries, groups });
       if (slot === undefined) {
-        slot = {
-          index: raw.length,
-          entries: new PdfDictionaryEntries([
-            [EVENT, app.event],
-            [CATEGORY, pdfArray([...app.categories])],
-          ]),
-          groups: [],
-        };
-        slots.set(app.signature, slot);
-        raw.push(pdfDictionary());
+        newApps.push(value);
+        target.entryCount += 1 + (print ? app.categories.length : 0);
+      } else {
+        changed.set(index, value);
       }
-      for (const ref of members) {
-        slot.groups.push(ref);
+      if (print) {
+        target.entryCount += members.length * (1 + new Set(app.categories.map(category => latin1(category.bytes))).size);
       }
-      changed.add(app.signature);
     }
     for (const radio of placement.radios) {
       for (const id of radio.groups) {
@@ -651,56 +738,47 @@ const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog
   if (all.length === 0) {
     return false;
   }
+  // Each new group is read once in OCGs and once in ON or OFF.
+  target.entryCount += 2 * all.length;
+  checkOptionalContentEntries(target.entryCount);
   append(read, nextProperties, GROUPS, all);
-  append(read, nextDefault, ON, on, true);
-  append(read, nextDefault, OFF, off, true);
+  writeStates(read, nextDefault, on, off);
   append(read, nextDefault, LOCKED, locked);
   // Table 101: append the placed groups as layer-list entries in source catalog order.
   append(read, nextDefault, ORDER, all);
-  for (const signature of changed) {
-    const slot = slots.get(signature);
-    if (slot !== undefined) {
-      const entries = parsedDictionaryEntries([...slot.entries.entries()]);
-      entries.set(GROUPS, pdfArray(slot.groups));
-      raw[slot.index] = pdfDictionary(entries);
-    }
+  if (newApps.length > 0 || changed.size > 0) {
+    nextDefault.set(AS, layerArray(raw, newApps, false, changed));
   }
-  if (changed.size > 0) {
-    nextDefault.set(AS, pdfArray(raw));
-  }
-
-  const existingRadios = new Set(references(items(read, defaults?.get(RADIO), targetFailure)).map(referenceKey));
   const newRadios: Array<PdfReference> = [];
   for (const [identity, members] of radioMembers) {
     const number = objects.copies.get(identity);
     const ref = number === undefined ? undefined : pdfReference(number, 0);
-    if (ref !== undefined && existingRadios.has(referenceKey(ref))) {
-      objects.write(ref.objectNumber, pdfArray([...items(read, ref, targetFailure), ...members]));
+    if (ref !== undefined && radios.has(referenceKey(ref))) {
+      objects.write(ref.objectNumber, layerArray(array(read, ref), members));
     } else {
       const number = objects.reserve();
+      const reference = pdfReference(number, 0);
       objects.copies.set(identity, number);
       objects.write(number, pdfArray(members));
-      newRadios.push(pdfReference(number, 0));
+      radios.add(referenceKey(reference));
+      newRadios.push(reference);
     }
   }
   append(read, nextDefault, RADIO, newRadios);
   nextProperties.set(DEFAULT, pdfDictionary(nextDefault));
-  if (alternates.length > 0) {
-    nextProperties.set(
-      CONFIGS,
-      pdfArray(
-        alternates.map(entries => {
-          const next = parsedDictionaryEntries([...entries.entries()]);
-          // Table 101: explicit ON and OFF entries override the configuration's base state.
-          append(read, next, ON, on, true);
-          append(read, next, OFF, off, true);
-          return pdfDictionary(next);
-        }),
-      ),
-    );
+  const nextAlternates = alternates.map(entries => {
+    const next = parsedDictionaryEntries([...entries.entries()]);
+    writeStates(read, next, on, off);
+    return next;
+  });
+  if (nextAlternates.length > 0) {
+    nextProperties.set(CONFIGS, pdfArray(nextAlternates.map(pdfDictionary)));
   }
   const value = pdfDictionary(nextProperties);
-  readOptionalContentConfiguration(resolver, value);
   catalog.set(PROPERTIES, value);
+  target.value = value;
+  target.properties = nextProperties;
+  target.defaults = nextDefault;
+  target.alternates = nextAlternates;
   return true;
 };
