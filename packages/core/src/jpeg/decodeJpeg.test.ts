@@ -602,6 +602,9 @@ describe('jpeg header segments', () => {
     ['a quantization table of 10 values', [dqt(0, ones(10)), segment(0xe1, ones(255)), DC_ZERO, AC_EOB, GRAY_FRAME, GRAY_SCAN]],
     // ITU-T T.81 (1992), B.2.4.2 and C.2: Tc is 0 or 1, Th is 0 to 3, the counts must fit a binary code tree, and the values must be present.
     ['Huffman code lengths that oversubscribe the tree', [Q_ONE, dht(0x00, [3], [0, 1, 2]), AC_EOB, GRAY_FRAME, GRAY_SCAN]],
+    // ITU-T T.81 (1992), C.2: the code of all 1 bits of any length is reserved, so codes 0 and 1, or 0, 10 and 11, fill the tree without oversubscribing it.
+    ['a one-bit Huffman code of all 1 bits', [Q_ONE, dht(0x00, [2], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN]],
+    ['a two-bit Huffman code of all 1 bits', [Q_ONE, dht(0x00, [1, 2], [0, 1, 2]), AC_EOB, GRAY_FRAME, GRAY_SCAN]],
     ['a Huffman table with no codes', [Q_ONE, DC_ZERO, dht(0x01, [], []), AC_EOB, GRAY_FRAME, GRAY_SCAN]],
     ['a Huffman table class of 2', [Q_ONE, DC_ZERO, AC_EOB, dht(0x20, [1], [0]), GRAY_FRAME, GRAY_SCAN]],
     ['a Huffman table destination of 4', [Q_ONE, DC_ZERO, AC_EOB, dht(0x04, [1], [0]), GRAY_FRAME, GRAY_SCAN]],
@@ -634,6 +637,13 @@ describe('jpeg header segments', () => {
     ['a DNL segment between the frame and the scan', [Q_ONE, DC_ZERO, AC_EOB, GRAY_FRAME, segment(0xdc, [0, 8]), GRAY_SCAN]],
   ])('refuses %s as invalid', (_, headers) => {
     expect(failure(() => decodeJpeg(jpeg(headers, [0x3f])))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+  });
+
+  it('accepts Huffman codes that leave only the code of all 1 bits unused, and a table that assigns it which no scan selects', () => {
+    // Codes 0 and 10 leave 11 free; DC category 0 is coded as 0, then the end of block, then pad bits.
+    expect(decodedRows(jpeg([Q_ONE, dht(0x00, [1, 1], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
+    // The scan selects DC table 0, so the table at destination 1 is never used.
+    expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [2], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
   });
 
   it('refuses a repeated scan component of a three-component frame', () => {

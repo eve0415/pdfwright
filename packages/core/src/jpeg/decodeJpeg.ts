@@ -100,6 +100,8 @@ interface HuffmanDefinition {
   /** The offset of the 16 code-length counts; the values follow them. */
   readonly start: number;
   readonly symbolCount: number;
+  /** Whether the table assigns the code of all 1 bits of some length, which ITU-T T.81 (1992), C.2 reserves. */
+  readonly allOnes: boolean;
   table: HuffmanTable | undefined;
 }
 
@@ -287,9 +289,12 @@ const huffmanTables = (
     let symbolCount = 0;
     let code = 0;
     let oversubscribed = false;
+    let allOnes = false;
     for (let length = 1; length <= 16; length++) {
       const count = data[countsStart + length - 1] ?? 0;
       oversubscribed ||= code + count > 2 ** length;
+      // ITU-T T.81 (1992), C.2: the code of all 1 bits of each length is reserved as a prefix for longer codes, so the last code of a length is below it.
+      allOnes ||= count > 0 && code + count === 2 ** length;
       code = (code + count) * 2;
       symbolCount += count;
     }
@@ -302,7 +307,7 @@ const huffmanTables = (
     if (oversubscribed) {
       return invalid(position, 'Huffman code lengths oversubscribe the tree');
     }
-    const definition = { data, start: countsStart, symbolCount, table: undefined };
+    const definition = { data, start: countsStart, symbolCount, allOnes, table: undefined };
     if (tableClass === 0) {
       tables.dc[destination] = definition;
     } else {
@@ -311,12 +316,15 @@ const huffmanTables = (
   }
 };
 
-// ITU-T T.81 (1992), F.2.2.3 and Figure F.15: the smallest and largest code of each length and the offset of its first value, built once per definition.
+// ITU-T T.81 (1992), F.2.2.3 and Figure F.15: the smallest and largest code of each length and the offset of its first value, built once per definition. A table that assigns the code of all 1 bits is refused here, where a scan selects it, so a table no scan uses is not refused.
 const huffmanTable = (definition: HuffmanDefinition | undefined): HuffmanTable | undefined => {
   if (definition === undefined || definition.table !== undefined) {
     return definition?.table;
   }
   const { data, start, symbolCount } = definition;
+  if (definition.allOnes) {
+    return invalid(start, 'Huffman code of all 1 bits');
+  }
   const minimum = new Int32Array(17);
   const maximum = new Int32Array(17);
   const offsets = new Int32Array(17);

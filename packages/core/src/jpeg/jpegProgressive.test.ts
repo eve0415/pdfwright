@@ -830,7 +830,7 @@ describe('jpeg progression rules', () => {
     expect(decodedRows(coarseDc(3))).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(8).fill(255)));
     expect(decodedRows(coarseDc(-4))).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(8).fill(0)));
     expect(failure(() => decodedRows(coarseDc(4)))).toStrictEqual(INVALID);
-    // An AC first scan at Al 1 stores −16,384 as −32,768, which a correction bit would take to −32,769.
+    // An AC first scan at Al 6 stores −512 as −32,768, which a correction bit at Al 5 would take to −32,800.
     const saturated = new Int32Array(64);
     saturated[1] = -32_768 * 8;
     const samples = inverseDct(saturated);
@@ -863,21 +863,21 @@ describe('jpeg progression rules', () => {
 const coarseDc = (value: number): Uint8Array =>
   progressiveJpeg(gray(8, 8, [zigzagBlock({ 0: value * 2 ** 13 })]), [{ components: [0], start: 0, end: 0, high: 0, low: 13 }]);
 
-// A grey block whose AC first scan at Al 1 stores −16,384 at zigzag 1 as −32,768, then a refinement whose EOB is followed by `correction`.
+// A grey block whose AC first scan at Al 6 stores −512 at zigzag 1 as −32,768, then a refinement at Al 5 whose EOB is followed by `correction`.
 const saturatedAc = (correction: string): Uint8Array =>
   jpeg([
     Q_EIGHT,
     DC_ZERO.segment,
     huffman(0x10, [
       [0x00, 1],
-      [0x0f, 1],
+      [0x0a, 2],
     ]).segment,
     sof(8, 8, [[1, 0x11, 0]]),
     DC_SCAN,
     entropyBytes('0'),
-    sos([1], 1, 1, 0, 1),
-    entropyBytes('1' + magnitudeBits(-16_384, 15)),
-    sos([1], 1, 1, 1, 0),
+    sos([1], 1, 1, 0, 6),
+    entropyBytes('10' + magnitudeBits(-512, 10)),
+    sos([1], 1, 1, 6, 5),
     entropyBytes('0' + correction),
   ]);
 
