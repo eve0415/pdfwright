@@ -492,6 +492,19 @@ const wrapper = (instructions: ReadonlyArray<string>): XmpPacket['wrapper'] => {
   return { begin: instructions.some(content => content.startsWith('begin=')), end: end === 'r' || end === 'w' ? end : undefined };
 };
 
+// The longest name a finding's detail shows, in UTF-16 code units.
+const SHOWN_NAME = 256;
+
+// The namespace and local name as one text, cut to SHOWN_NAME code units with an ellipsis after the cut and never inside a surrogate pair; only the part shown is copied, so a long namespace costs no more per finding than a short one.
+const shownName = (namespace: string, localName: string): string => {
+  if (namespace.length + localName.length <= SHOWN_NAME) {
+    return `${namespace}${localName}`;
+  }
+  const kept = namespace.length >= SHOWN_NAME ? namespace.slice(0, SHOWN_NAME) : `${namespace}${localName.slice(0, SHOWN_NAME - namespace.length)}`;
+  const last = kept.charCodeAt(kept.length - 1);
+  return `${last >= 0xd8_00 && last <= 0xdb_ff ? kept.slice(0, -1) : kept}…`;
+};
+
 const findingsOf = (encoding: XmlEncoding, subjects: Subjects, properties: ReadonlyArray<ReadProperty>): Array<XmpFinding> => {
   const findings: Array<XmpFinding> = [];
   // XMP Part 3 1.6.1: "The XMP must be encoded as UTF-8".
@@ -513,7 +526,7 @@ const findingsOf = (encoding: XmlEncoding, subjects: Subjects, properties: Reado
     const count = (byName.get(localName) ?? 0) + 1;
     byName.set(localName, count);
     if (count === 2) {
-      findings.push({ code: 'duplicate-property', detail: `${namespace}${localName} occurs more than once` });
+      findings.push({ code: 'duplicate-property', detail: `${shownName(namespace, localName)} occurs more than once` });
     }
   }
   return findings;

@@ -187,6 +187,26 @@ describe('reading XMP packets', () => {
     );
   });
 
+  // XMP Part 1, 7.2: a property is named by its namespace URI and its local name, so each of two such names that repeats is a duplicate of its own, although their texts join alike.
+  it('reports each repeated expanded name once, even when two of them join to the same text', () => {
+    const result = read(packet(`<rdf:Description xmlns:p="urn:a" xmlns:q="urn:ab"><p:bc/><q:c/><q:c/><p:bc/></rdf:Description>`));
+    expect(result.ok ? result.packet.findings : result.reason).toStrictEqual([
+      { code: 'duplicate-property', detail: 'urn:abc occurs more than once' },
+      { code: 'duplicate-property', detail: 'urn:abc occurs more than once' },
+    ]);
+  });
+
+  // The namespace and local name are cut to 256 UTF-16 code units in a finding's detail, so that a packet repeating names in a long namespace cannot make its findings longer than the packet many times over.
+  it.each([
+    ['exactly 256 code units', `urn:${'n'.repeat(250)}`, 'ab', `urn:${'n'.repeat(250)}ab`],
+    ['257 code units', `urn:${'n'.repeat(250)}`, 'abc', `urn:${'n'.repeat(250)}ab…`],
+    ['a namespace longer than the cut', `urn:${'n'.repeat(400)}`, 'a', `urn:${'n'.repeat(252)}…`],
+    ['an astral character across the cut', `urn:${'n'.repeat(251)}`, '\u{20BB7}b', `urn:${'n'.repeat(251)}…`],
+  ])('cuts a name of %s in a duplicate finding', (_name, namespace, localName, shown) => {
+    const result = read(packet(`<rdf:Description xmlns:p="${namespace}"><p:${localName}/><p:${localName}/></rdf:Description>`));
+    expect(result.ok ? result.packet.findings : result.reason).toStrictEqual([{ code: 'duplicate-property', detail: `${shown} occurs more than once` }]);
+  });
+
   it('reports one finding for repeated duplicates of the same property', () => {
     const text = packet(`<rdf:Description ${PDF}>${'<pdf:Producer>P</pdf:Producer>'.repeat(4)}</rdf:Description>`);
     expect(findings(text)).toStrictEqual(['duplicate-property']);
@@ -265,7 +285,7 @@ describe('reading XMP packets', () => {
     // Each namespace is compared with the URI rather than joined to its local name, so that the assertion does not build 5,000 strings of 100,000 characters.
     expect(
       result.ok ? [result.packet.properties.map(property => [property.namespace === uri, property.localName]), result.packet.findings] : result.reason,
-    ).toStrictEqual([[...names, 'a0'].map(name => [true, name]), [{ code: 'duplicate-property', detail: `${uri}a0 occurs more than once` }]]);
+    ).toStrictEqual([[...names, 'a0'].map(name => [true, name]), [{ code: 'duplicate-property', detail: `${uri.slice(0, 256)}… occurs more than once` }]]);
   });
 
   // 60 wrapping elements that each declare 256 namespaces, and 150,000 elements inside them that each declare one more: a reader that copies the declarations in scope for every element that declares one does not finish within the test timeout.
