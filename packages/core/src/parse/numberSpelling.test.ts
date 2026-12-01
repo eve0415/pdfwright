@@ -80,7 +80,22 @@ describe('the numbers of a type 4 program that Ghostscript reads as their values
       calculatorNumber('0.000000000931322574615478515625'),
       // The first 16 characters round to another number of single precision.
       calculatorNumber('0.00000001000000099'),
-    ]).toStrictEqual([1e-14, undefined, -1e-13, undefined, 1e-15, undefined, 0.5, 0.1 + 0.2, Number.parseFloat('0.1234567890123456789'), undefined, undefined]);
+      // A number of single precision whose first 16 characters round to it: Ghostscript reads it from them, and the others whole.
+      calculatorNumber('0.10000000149011612'),
+    ]).toStrictEqual([
+      1e-14,
+      undefined,
+      -1e-13,
+      undefined,
+      1e-15,
+      undefined,
+      0.5,
+      0.1 + 0.2,
+      Number.parseFloat('0.1234567890123456789'),
+      undefined,
+      undefined,
+      Math.fround(0.1),
+    ]);
   });
 });
 

@@ -33,7 +33,7 @@ export const isPlainDecimal = (word: Characters): boolean => {
 /**
  * The value every renderer reads a number of a type 4 program as, or undefined for a word that is no plain decimal or that Ghostscript 10.05.1 reads otherwise than its value.
  * A plain decimal has a minus sign or none, digits, and a period or none, as ISO 32000-1:2008, 7.3.3 writes numbers but for the plus sign, which the renderers do not all read.
- * Ghostscript reads the first 16 characters of a number: an integer of more is refused, and a real is admitted where its period is among its first 17 characters and the characters dropped cannot change it, either because the value is the same without them, or because it is no single-precision number and rounds to the same one.
+ * Ghostscript reads the first 16 characters of a number: an integer of more is refused, and a real is admitted where its period is among its first 17 characters and the characters dropped cannot change it, either because the value is the same without them, or because it rounds to the same single-precision number, which is what Ghostscript computes with.
  */
 export const calculatorNumber = (word: string): number | undefined => {
   if (!isPlainDecimal(word)) {
@@ -48,5 +48,5 @@ export const calculatorNumber = (word: string): number | undefined => {
     return undefined;
   }
   const read = Number(word.slice(0, CALCULATOR_CHARACTERS));
-  return read === value || (Math.fround(value) !== value && Math.fround(read) === Math.fround(value)) ? value : undefined;
+  return read === value || Math.fround(read) === Math.fround(value) ? value : undefined;
 };
