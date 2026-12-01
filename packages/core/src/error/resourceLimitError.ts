@@ -151,10 +151,15 @@ export class ResourceLimitError extends PdfwrightError {
   override readonly code = 'resource-limit' as const;
 
   readonly reason: ResourceLimitReason;
+  /** The byte offset where the limit was exceeded, when the reader has one. */
+  declare readonly offset?: number;
 
-  constructor(reason: ResourceLimitReason, message: string) {
+  constructor(reason: ResourceLimitReason, message: string, offset?: number) {
     super(message, 'resource-limit');
     this.name = 'ResourceLimitError';
     this.reason = reason;
+    if (offset !== undefined) {
+      this.offset = offset;
+    }
   }
 }

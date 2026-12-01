@@ -390,6 +390,8 @@ interface LayerState {
   unusedTransparency: LineRecord | undefined;
   /** A clipping group with opacity adds an ordinary group to the model, so the layer needs a second depth check. */
   wrapsClip: boolean;
+  /** The native opening offset of each group kept in the layer. */
+  readonly groupOffsets: WeakMap<Item, number>;
 }
 
 const initialLayerState = (lock: boolean): LayerState => ({
@@ -415,6 +417,7 @@ const initialLayerState = (lock: boolean): LayerState => ({
   identities: new Map(),
   unusedTransparency: undefined,
   wrapsClip: false,
+  groupOffsets: new WeakMap(),
 });
 
 const tagged = <T>(state: LayerState, text: string, value: T): Tagged<T> => {
@@ -839,10 +842,15 @@ const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state:
 
 const pathItem = (geometry: PathGeometry, painting: Painting, locked: boolean): PathItem => ({ kind: 'path', locked, geometry, ...painting });
 
+const groupDepthError = (offset: number | undefined): ResourceLimitError => {
+  const at = offset === undefined ? '' : ` at native byte ${String(offset)}`;
+  return new ResourceLimitError('native-group-depth', `native group nesting exceeds ${String(GROUP_NESTING_LIMIT)} levels${at}`, offset);
+};
+
 // Depth counts the groups and clipping groups around a run of items, as validateDocument counts them, so the reader accepts every nesting the writer can produce and stops hostile nesting before the call stack runs out.
 const checkDepth = (offset: number, depth: number): void => {
   if (depth > GROUP_NESTING_LIMIT) {
-    throw new ResourceLimitError('native-group-depth', `native group nesting exceeds ${String(GROUP_NESTING_LIMIT)} levels at native byte ${String(offset)}`);
+    throw groupDepthError(offset);
   }
 };
 
@@ -1294,6 +1302,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
         return { skip: 'object-transparency', description: 'native clipping group with opacity and only a clipping path' };
       }
       state.wrapsClip = true;
+      state.groupOffsets.set(clip, offset);
       return { item: { kind: 'group', locked, ...end, items: [clip] } };
     }
     if (opening.text === 'u') {
@@ -1488,6 +1497,9 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       log.skip('emptied-group', offset, 'native group whose items were all left out');
       previous = { offset, mark, kept: false, named: false, emptied: true };
     } else {
+      if (read.item.kind === 'group' || read.item.kind === 'clipGroup') {
+        state.groupOffsets.set(read.item, offset);
+      }
       items.push(read.item);
       previous = { offset, mark, kept: true, named: false, emptied: false };
     }
@@ -1495,11 +1507,13 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
 };
 
 // A clipping group's opacity can add a model level after its native items have been read.
-const checkModelDepth = (items: ReadonlyArray<Item>, offset: number, depth: number): void => {
-  checkDepth(offset, depth);
+const checkModelDepth = (items: ReadonlyArray<Item>, offsets: WeakMap<Item, number>, depth: number): void => {
   for (const item of items) {
     if (item.kind === 'group' || item.kind === 'clipGroup') {
-      checkModelDepth(item.items, offset, depth + 1);
+      if (depth === GROUP_NESTING_LIMIT) {
+        throw groupDepthError(offsets.get(item));
+      }
+      checkModelDepth(item.items, offsets, depth + 1);
     }
   }
 };
@@ -1551,7 +1565,7 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   const state = initialLayerState(itemLock);
   const { items } = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
   if (state.wrapsClip) {
-    checkModelDepth(items, cursor.at(), 0);
+    checkModelDepth(items, state.groupOffsets, 0);
   }
   if (state.unusedTransparency !== undefined) {
     throw unsupported(`native transparency line ${state.unusedTransparency.text} is used by no object`, state.unusedTransparency.offset);

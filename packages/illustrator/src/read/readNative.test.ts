@@ -1697,6 +1697,11 @@ const withoutDesignItem = (index: number): IllustratorDocument =>
   });
 const latin1 = new TextDecoder('latin1');
 const lastLine = (bytes: Uint8Array, needle: string): number => latin1.decode(bytes).lastIndexOf(needle);
+const nestGroups = (count: number, lines: ReadonlyArray<string>): Array<string> => [
+  ...Array.from({ length: count }, () => ['0 Ae', 'u']).flat(),
+  ...lines,
+  ...Array<string>(count).fill('U'),
+];
 
 describe('skipped content', () => {
   const kept = filled([first], black);
@@ -2521,22 +2526,25 @@ describe('skipped content', () => {
   });
 
   it('counts both the clipping group and its opacity group against the nesting limit', () => {
-    const nested = (outer: number): Uint8Array =>
-      savedNative(
-        [[...blackFill, ...Array.from({ length: outer }, () => ['0 Ae', 'u']).flat(), ...clipBody, ...clipOpacityTrailer, ...Array<string>(outer).fill('U')]],
-        date,
-      );
+    const native = (lines: ReadonlyArray<string>): Uint8Array => savedNative([[...blackFill, ...lines]], date);
     const expected = Array.from({ length: 126 }).reduce<Item>(
       item => ({ kind: 'group', locked: false, isolated: false, opacity: 1, items: [item] }),
       clipWithOpacity(0.42),
     );
-    const { document: read, skipped } = readNative(nested(126), date);
+    const { document: read, skipped } = readNative(native(nestGroups(126, [...clipBody, ...clipOpacityTrailer])), date);
     expect(read.layers[0]?.items).toStrictEqual([expected]);
     expect(skipped).toStrictEqual([]);
 
-    const error = thrown(() => readNative(nested(127), date));
-    expect(error).toBeInstanceOf(ResourceLimitError);
-    expect(error).toMatchObject({ reason: 'native-group-depth' });
+    const enclosing = native(nestGroups(127, [...clipBody, ...clipOpacityTrailer]));
+    const enclosed = native(['0 Ae', 'q', ...nestGroups(127, savedPath(second, ['f'])), ...savedPath(fourth, ['h', 'W', 'n']), 'Q', ...clipOpacityTrailer]);
+    for (const [bytes, offset] of [
+      [enclosing, startOf(enclosing, '0 Ae\rq')],
+      [enclosed, lastLine(enclosed, '0 Ae\ru\r')],
+    ] as const) {
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error).toMatchObject({ reason: 'native-group-depth', offset });
+    }
   });
 
   it('reads clipping group opacity at the artboard count limit and refuses one more artboard', () => {
