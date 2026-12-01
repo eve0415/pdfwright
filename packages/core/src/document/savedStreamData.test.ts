@@ -74,10 +74,13 @@ const source = ({ xref, wrongLength = false }: SourceOptions): Uint8Array => {
       { xref, objects: [update], trailer: '/Root 1 0 R' },
     ]).bytes;
   }
-  return buildPdf([
-    { xref, objects, objectStreams: [{ number: 30, members: top, encoding: 'flate' }], xrefStreamEncoding: 'flate-up', trailer: '/Root 1 0 R' },
-    { xref, objects: [update], xrefStreamEncoding: 'flate-up', trailer: '/Root 1 0 R' },
-  ]).bytes;
+  return buildPdf(
+    [
+      { xref, objects, objectStreams: [{ number: 30, members: top, encoding: 'flate' }], xrefStreamEncoding: 'flate-up', trailer: '/Root 1 0 R' },
+      { xref, objects: [update], xrefStreamEncoding: 'flate-up', trailer: '/Root 1 0 R' },
+    ],
+    { nonConforming: ['original-hybrid'] },
+  ).bytes;
 };
 
 // New streams on both sides of the view length and appended content.
@@ -214,12 +217,12 @@ describe('saved stream data', () => {
       'created and reloaded incremental': '46985dae0e53d9ab7591f0f18c7249d5',
       'edited, reloaded and edited full': '975d6e8cc1e1d0237a20e01d30ecaf71',
       'edited, reloaded and edited incremental': 'd3772019adeb5e9f6b886cea29a12ab3',
-      'hybrid auto': 'e4c8e98ced924abcd693ad4dc3cc2f25',
-      'hybrid edited auto': '1053d35c1ca7aafc5175067d4c48cb13',
+      'hybrid auto': '2a2668df2d24d490d9fe8d32ec60ecb0',
+      'hybrid edited auto': '31bdd59ec3aaf5d11d2e921f7b1ed3c2',
       'hybrid edited full': 'be909fe4e2ee8430fb156317874545e1',
-      'hybrid edited incremental': '1053d35c1ca7aafc5175067d4c48cb13',
+      'hybrid edited incremental': '31bdd59ec3aaf5d11d2e921f7b1ed3c2',
       'hybrid full': '62de84b0360c335774054ef097e33540',
-      'hybrid incremental': 'e4c8e98ced924abcd693ad4dc3cc2f25',
+      'hybrid incremental': '2a2668df2d24d490d9fe8d32ec60ecb0',
       'stream auto': '253d789df8dd63278e540fa69cea75d0',
       'stream edited auto': '3e24582de3ee1d94b4a2bb0c2b9450c3',
       'stream edited full': 'ab7a3547769e1fbf63df51e8985d982f',
