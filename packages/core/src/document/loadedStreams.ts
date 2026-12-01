@@ -57,7 +57,9 @@ const resolveStream = (objects: EditedObjects, reference: PdfReference): PdfStre
     throw new InvalidArgumentError('the reference must name a stream', 'not-a-stream');
   }
   // ISO 32000-1:2008, 7.3.8.2, Table 5: F names an external file and the bytes between stream and endstream are ignored.
-  if (value.dictionary.has(EXTERNAL_FILE)) {
+  // ISO 32000-1:2008, 7.3.9 and 7.3.10: null is equivalent to an omitted entry, including through an indirect reference.
+  const file = objects.deref(value.dictionary.get(EXTERNAL_FILE));
+  if (file !== undefined && file.kind !== 'null') {
     throw new UnsupportedFeatureError('reading an external-file stream is not supported', 'external-stream');
   }
   return objects.materializeStream(reference.objectNumber, value);

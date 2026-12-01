@@ -287,6 +287,14 @@ describe('stream read refusals', () => {
     expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'external-stream' }));
   });
 
+  it('reads a stream whose F entry is null directly or through a reference', () => {
+    for (const entry of ['null', '6 0 R']) {
+      const document = loadDocument(fixture(streamBody(`/F ${entry}/Filter/AHx`, latin1Text(hex(raw))), [{ number: 6, body: 'null' }]).bytes);
+      expect(document.encodedStream(reference).data).toStrictEqual(hex(raw));
+      expect(document.decodeStream(reference)).toStrictEqual({ data: raw, remainingFilters: [], warnings: [] });
+    }
+  });
+
   it('refuses absent, free, non-stream and deleted objects', () => {
     const document = load('', raw);
     document.delete(reference);
