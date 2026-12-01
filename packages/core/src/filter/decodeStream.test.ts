@@ -12,7 +12,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
-import { decodeStream } from './decodeStream.ts';
+import { decodeStream, decodeToImage } from './decodeStream.ts';
 
 const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
@@ -530,6 +530,63 @@ const decodeWithin = (input: PdfStream, meter: WorkBudget, maxDecodedBytes = 1_0
   decodeStream(input, { maxDecodedBytes, meter, warn: ignore });
 
 const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
+
+describe('stopping at an image filter', () => {
+  it.each([
+    { name: 'an unknown filter', tail: pdfName('Other'), parameters: NULL, error: UnsupportedFeatureError, reason: 'stream-filter' },
+    {
+      name: 'Crypt outside the first position',
+      tail: pdfName('Crypt'),
+      parameters: dictionary([['Name', pdfName('StdCF')]]),
+      error: ParseError,
+      reason: 'stream-filter',
+    },
+    { name: 'a non-name filter', tail: pdfInteger(42), parameters: NULL, error: ParseError, reason: 'stream-filter' },
+    { name: 'a non-dictionary DecodeParms entry', tail: pdfName('FlateDecode'), parameters: pdfInteger(42), error: ParseError, reason: 'stream-filter' },
+    {
+      name: 'an indirect non-integer Columns',
+      tail: pdfName('FlateDecode'),
+      parameters: dictionary([['Columns', pdfReference(9, 0)]]),
+      error: ParseError,
+      reason: 'stream-filter',
+    },
+    {
+      name: 'an out-of-range Columns with a predictor',
+      tail: pdfName('LZWDecode'),
+      parameters: dictionary([
+        ['Predictor', pdfInteger(12)],
+        ['Columns', pdfInteger(0)],
+      ]),
+      error: ParseError,
+      reason: 'stream-filter',
+    },
+  ])('refuses $name after an image filter without decoding the prefix', ({ tail, parameters, error, reason }) => {
+    const data = deflateZlib(new Uint8Array(1024).fill(9));
+    const input = stream(data, [
+      ['Filter', pdfArray([pdfName('FlateDecode'), pdfName('DCTDecode'), tail])],
+      ['DecodeParms', pdfArray([NULL, NULL, parameters])],
+    ]);
+    const meter = unlimited();
+    const context = { maxDecodedBytes: 1024, meter, warn: ignore, deref };
+    expect(() => decodeToImage(input, context)).toThrow(error);
+    expect(meter.used).toBe(data.length);
+    const nextMeter = unlimited();
+    expect(() => decodeToImage(input, { ...context, meter: nextMeter })).toThrow(expect.objectContaining({ reason }));
+    expect(nextMeter.used).toBe(data.length);
+  });
+
+  it('refuses malformed parameters before the first image filter without decoding the prefix', () => {
+    const data = deflateZlib(new Uint8Array(1024).fill(9));
+    const input = stream(data, [
+      ['Filter', pdfArray([pdfName('FlateDecode'), pdfName('LZWDecode'), pdfName('DCTDecode')])],
+      ['DecodeParms', pdfArray([NULL, dictionary([['EarlyChange', pdfName('Oops')]])])],
+    ]);
+    const meter = unlimited();
+    expect(() => decodeToImage(input, { maxDecodedBytes: 1024, meter, warn: ignore })).toThrow(ParseError);
+    expect(meter.used).toBe(data.length);
+    expect(() => decodeToImage(input, { maxDecodedBytes: 1024, meter: unlimited(), warn: ignore })).toThrow(filterRefused);
+  });
+});
 
 describe('processed bytes', () => {
   const plain = Uint8Array.from({ length: 3000 }, (_, index) => (index * 7 + (index >> 4)) % 251);

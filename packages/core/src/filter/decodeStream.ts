@@ -15,7 +15,7 @@ import { decodeAscii85 } from './ascii85.ts';
 import { decodeAsciiHex } from './asciiHex.ts';
 import { BoundedOutput } from './boundedOutput.ts';
 import { decodeLzw } from './lzw.ts';
-import { undoPredictor } from './predictor.ts';
+import { undoPredictor, validatePredictor } from './predictor.ts';
 import { decodeRunLength } from './runLength.ts';
 
 export interface DecodeContext {
@@ -71,7 +71,7 @@ interface FilterLink {
 
 /**
  * Reads through `deref`, one step each, Filter and its items, then DecodeParms and its items, surplus items included, which ISO 32000-1:2008, 7.3.8.2, Table 5 pairs by position.
- * Nothing is checked here: a decode refuses a malformed filter when it reaches it, after the filters before it have run.
+ * Validation happens after resolving these entries.
  */
 const resolveFilterChain = (stream: PdfStream, deref: Deref): ReadonlyArray<FilterLink> => {
   const filters = asList(stream.dictionary.get(FILTER), deref);
@@ -81,6 +81,7 @@ const resolveFilterChain = (stream: PdfStream, deref: Deref): ReadonlyArray<Filt
 
 /** A filter's full name and its decode parameters, paired in decoding order (ISO 32000-1:2008, 7.3.8.2, Table 5). */
 export interface StreamFilter {
+  /** The full PDF filter name, with abbreviations expanded. */
   readonly name: string;
   /** A copy of the parameter dictionary, or undefined for defaults. References inside the dictionary are kept as written. Filters that use the same dictionary can share one copy in a result. */
   readonly parameters: PdfDictionaryEntries | undefined;
@@ -121,31 +122,33 @@ const IMAGE_FILTERS: ReadonlySet<string> = new Set(['DCTDecode', 'JPXDecode', 'C
 const unsupportedFilter = (name: string): UnsupportedFeatureError =>
   new UnsupportedFeatureError(`the ${name} filter is not supported for decoding`, 'stream-filter');
 
-const listedFilters = (chain: ReadonlyArray<FilterLink>, stopAt?: number): ReadonlyArray<StreamFilter> => {
+const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<StreamFilter> => {
   const copies = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
-  return chain.slice(stopAt).map((link, index) => {
-    const step = filterStep(link, stopAt === undefined ? undefined : stopAt + index);
-    if (step instanceof ParseError) {
-      throw step;
-    }
-    if (stopAt !== undefined && !IMAGE_FILTERS.has(step.name) && !DECODER_KEYS.has(step.name)) {
-      throw unsupportedFilter(step.name);
-    }
-    const { parameters } = step;
+  return filters.map(step => {
+    const { name, parameters } = step;
     if (parameters === undefined) {
-      return step;
+      return { name, parameters };
     }
     let copy = copies.get(parameters);
     if (copy === undefined) {
       copy = cloneDictionary(parameters);
       copies.set(parameters, copy);
     }
-    return { name: step.name, parameters: copy };
+    return { name, parameters: copy };
   });
 };
 
 /** Reads the stream's filter names and parameter dictionaries, without following values that a decoder would use. */
-export const readStreamFilters = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> => listedFilters(resolveFilterChain(stream, deref));
+export const readStreamFilters = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> =>
+  copyFilters(
+    resolveFilterChain(stream, deref).map(link => {
+      const step = filterStep(link);
+      if (step instanceof ParseError) {
+        throw step;
+      }
+      return step;
+    }),
+  );
 
 type DecoderValues = ReadonlyMap<string, PdfObject | undefined>;
 
@@ -153,6 +156,9 @@ interface DecoderStep extends StreamFilter {
   /** The decode parameters the filter reads, each followed one step; undefined for one the dictionary omits. */
   readonly values: DecoderValues;
 }
+
+const readDecoderValues = (step: StreamFilter, keys: ReadonlyArray<string>, deref: Deref): DecoderValues =>
+  new Map(keys.map(key => [key, deref(step.parameters?.get(pdfName(key).bytes))]));
 
 /** A filter of a chain with the decode parameters it reads, or the error a decode throws when it reaches that filter. */
 type PlannedFilter = DecoderStep | ParseError;
@@ -185,7 +191,7 @@ const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): R
       break;
     }
     const keys = DECODER_KEYS.get(step.name);
-    const values = new Map((keys ?? []).map(key => [key, deref(step.parameters?.get(pdfName(key).bytes))]));
+    const values = readDecoderValues(step, keys ?? [], deref);
     planned.push({ ...step, values });
     const refused = step.name === 'Crypt' ? cryptFilter(values.get('Name')) !== 'identity' : [...values.values()].some(value => !integerOrAbsent(value));
     if (keys === undefined || refused) {
@@ -201,6 +207,17 @@ const integerParameter = (values: DecoderValues, key: string, fallback: number):
     throw new ParseError(`the decode parameter ${key} is not an integer`, 0, 'stream-filter');
   }
   return value?.kind === 'integer' ? value.value : fallback;
+};
+
+const validateCrypt = (values: DecoderValues): void => {
+  const filter = cryptFilter(values.get('Name'));
+  if (filter === 'not-a-name') {
+    throw new ParseError('the Crypt filter Name is not a name', 0, 'stream-filter');
+  }
+  if (filter === 'other') {
+    // Every other crypt filter needs the document's security handler.
+    throw new UnsupportedFeatureError('the Crypt filter needs decryption, which pdfwright does not perform', 'crypt-filter');
+  }
 };
 
 // ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, Colors to 1, BitsPerComponent to 8 and Columns to 1.
@@ -269,15 +286,8 @@ const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: D
       return bounded(name, context, output => decodeRunLength(data, output));
     }
     case 'Crypt': {
-      const filter = cryptFilter(values.get('Name'));
-      if (filter === 'identity') {
-        return data;
-      }
-      if (filter === 'not-a-name') {
-        throw new ParseError('the Crypt filter Name is not a name', 0, 'stream-filter');
-      }
-      // Every other crypt filter needs the document's security handler; pdfwright does not decrypt.
-      throw new UnsupportedFeatureError('the Crypt filter needs decryption, which pdfwright does not perform', 'crypt-filter');
+      validateCrypt(values);
+      return data;
     }
     default: {
       throw unsupportedFilter(name);
@@ -316,19 +326,43 @@ interface FilteredData {
   readonly remainingFilters: ReadonlyArray<StreamFilter>;
 }
 
-/** Applies the filters before the first image filter and returns the filters still to apply. */
+/** Validates the chain before applying the filters up to the first image filter. */
 export const decodeToImage = (stream: PdfStream, context: DecodeContext): FilteredData => {
   context.meter.charge(stream.data.length);
   const deref = context.deref ?? direct;
   const chain = resolveFilterChain(stream, deref);
-  const steps = resolveDecoderValues(chain, deref);
-  const last = steps.at(-1);
-  // The resolver stops at the first filter the decoder cannot apply, including image filters.
-  if (last !== undefined && !(last instanceof ParseError) && IMAGE_FILTERS.has(last.name)) {
-    const data = applyFilters(stream.data, steps.slice(0, -1), context);
-    return { data, remainingFilters: listedFilters(chain, steps.length - 1) };
+  const prefix: Array<DecoderStep> = [];
+  const remaining: Array<StreamFilter> = [];
+  for (const [index, link] of chain.entries()) {
+    const step = filterStep(link, index);
+    if (step instanceof ParseError) {
+      throw step;
+    }
+    if (IMAGE_FILTERS.has(step.name)) {
+      remaining.push(step);
+      continue;
+    }
+    const keys = DECODER_KEYS.get(step.name);
+    if (keys === undefined) {
+      throw unsupportedFilter(step.name);
+    }
+    const values = readDecoderValues(step, keys, deref);
+    if (step.name === 'Crypt') {
+      validateCrypt(values);
+    } else if (step.name === 'FlateDecode' || step.name === 'LZWDecode') {
+      if (step.name === 'LZWDecode') {
+        integerParameter(values, 'EarlyChange', 1);
+      }
+      validatePredictor(predictorParameters(values));
+    }
+    if (remaining.length === 0) {
+      prefix.push({ ...step, values });
+    } else {
+      remaining.push(step);
+    }
   }
-  return { data: applyFilters(stream.data, steps, context), remainingFilters: [] };
+  const remainingFilters = copyFilters(remaining);
+  return { data: applyFilters(stream.data, prefix, context), remainingFilters };
 };
 
 /**

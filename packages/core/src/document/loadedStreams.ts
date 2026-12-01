@@ -16,7 +16,12 @@ import { currentMeter } from './operation.ts';
 export interface DecodeStreamOptions {
   /** Largest output of any filter and of the result, in bytes. Defaults to the document's maxDecodedBytes. Past it, the read throws ResourceLimitError `max-decoded-bytes`. */
   readonly maxDecodedBytes?: number;
-  /** 'refuse', the default, throws on an image filter. 'stop' returns the bytes before it and the filters still to apply. The caller owns the returned bytes in either mode. */
+  /**
+   * 'refuse', the default, throws on an image filter. 'stop' returns the bytes before the first image filter and lists that filter and the rest of the chain with copies of their decode parameters.
+   * Before applying a filter, 'stop' checks the whole chain using the same checks on both sides of the image filter.
+   * Malformed filter entries, malformed byte-decoder parameters and Crypt outside the first position throw ParseError with reason `stream-filter`.
+   * Unknown filters and unsupported predictors throw UnsupportedFeatureError with reason `stream-filter`. A first-position Crypt that needs decryption throws UnsupportedFeatureError with reason `crypt-filter`.
+   */
   readonly imageFilters?: 'refuse' | 'stop';
 }
 
