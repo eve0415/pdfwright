@@ -608,6 +608,27 @@ describe('stream data', () => {
     ]);
   });
 
+  it('copies the data of an edited stream anew for a call that copies it, rather than reusing a copy that views the edit', () => {
+    const source = load('/Contents 4 0 R', [{ number: 4, body: CONTENT }]);
+    const data = Uint8Array.from([0x71, 0x20, 0x51]);
+    source.set(pdfReference(4, 0), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data });
+    const edit = editedOf(source).changes.get(4);
+    const editData = edit !== undefined && 'value' in edit && edit.value.kind === 'stream' ? edit.value.data : undefined;
+    const target = createDocument();
+    const counts = (['view', 'copy'] as const).map(streamData => {
+      const { copied } = copyPage(target, source, 0, { streamData });
+      return [copied.objects, copied.reused];
+    });
+    const chunks = placementHostOf(target)?.copies.map(copy => (copy.kind === 'stream' ? copy.chunks.map(chunk => chunk === editData || chunk === data) : []));
+    expect([counts, chunks]).toStrictEqual([
+      [
+        [1, 0],
+        [1, 0],
+      ],
+      [[true], [false]],
+    ]);
+  });
+
   it('copies an edited stream with its own data', () => {
     const source = load('/Contents 4 0 R', [{ number: 4, body: CONTENT }]);
     const replaced = Uint8Array.from([0x71, 0x20, 0x51]);

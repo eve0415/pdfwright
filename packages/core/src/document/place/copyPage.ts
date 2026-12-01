@@ -317,8 +317,8 @@ interface WalkContext {
   readonly edited: EditedObjects;
   readonly structure: ReadonlySet<number>;
   readonly earlier: ReadonlyMap<string, SourceCopy> | undefined;
-  // Whether the copy with this id keeps stream data as views of the source, which a call that copies stream data does not reuse.
-  readonly viewsSource: (id: number) => boolean;
+  // Whether the copy with this id keeps stream data as views of the source's bytes or of an edit's data, which a call that copies stream data does not reuse.
+  readonly views: (id: number) => boolean;
   readonly copyData: boolean;
   readonly maxObjects: number;
   readonly maxBytes: number;
@@ -351,7 +351,7 @@ const isResourceless = (value: PdfObject): boolean => {
  * It counts objects to copy anew and their bytes as it goes, and throws at the first object past either cap, before resolving any more.
  */
 const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>): Walk => {
-  const { edited, structure, earlier, viewsSource, copyData, maxObjects, maxBytes } = context;
+  const { edited, structure, earlier, views, copyData, maxObjects, maxBytes } = context;
   const meter = currentMeter();
   const closure: Closure = { numbers: [], generations: [], values: [], changes: [], data: [], bytes: [], targets: [], prior: [], anew: [], index: new Map() };
   let anewObjects = 0;
@@ -456,7 +456,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
       }
     }
     const earlierCopy = earlier?.get(`${String(objectNumber)} ${String(generation)}`);
-    const prior = earlierCopy !== undefined && earlierCopy.change === change && !(copyData && viewsSource(earlierCopy.id)) ? earlierCopy : undefined;
+    const prior = earlierCopy !== undefined && earlierCopy.change === change && !(copyData && views(earlierCopy.id)) ? earlierCopy : undefined;
     if (prior === undefined) {
       anewObjects++;
       if (anewObjects > maxObjects) {
@@ -710,9 +710,9 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
         edited,
         structure: structureNumbers(edited, internals.pages, edited.trailer(internals.structure.trailer)),
         earlier: existing?.sources.get(edited),
-        viewsSource: id => {
+        views: id => {
           const copy = existing?.copies[id];
-          return copy?.kind === 'stream' && copy.chunks.some(chunk => edited.store.source.holds(chunk));
+          return copy?.kind === 'stream' && copy.views;
         },
         copyData: streamData === 'copy',
         maxObjects,
@@ -909,10 +909,10 @@ const copyObject = (input: {
     const name = latin1(key);
     return name !== LENGTH && !(xobject && DROPPED.has(name));
   });
-  // Data read unchanged from the file, the only data with a span, is taken from the source's segments as views, never copied; ByteSource holds fixed buffers only.
+  // Data read unchanged from the file, the only data with a span, is taken from the source's segments as views, never copied; ByteSource holds fixed buffers only. An edit's data is kept as the edit holds it.
   const chunks = data !== undefined ? source.store.source.views(data.start, data.end) : [value.data];
   if (streamData === 'view') {
-    return { kind: 'stream', dictionary, chunks };
+    return { kind: 'stream', dictionary, chunks, views: true };
   }
   const joined = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
   let offset = 0;
@@ -920,7 +920,7 @@ const copyObject = (input: {
     joined.set(chunk, offset);
     offset += chunk.length;
   }
-  return { kind: 'stream', dictionary, chunks: [joined] };
+  return { kind: 'stream', dictionary, chunks: [joined], views: false };
 };
 
 const retag = (entries: PdfDictionaryEntries, key: Uint8Array, tags: ReadonlyMap<string, string>): void => {
