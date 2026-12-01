@@ -784,19 +784,24 @@ describe('numbers outside the regular spelling', () => {
 
   it('reports the decoded-byte limit separately from ambiguous inline image ends', () => {
     const complete = { page: 0, complete: true, stopped: false, operations: 1, paints: 1, warnings: [] };
-    // RunLengthDecode repeats 0 for 128 bytes, then optionally copies one more byte, before EOD (ISO 32000-1:2008, 7.4.5).
-    expect(inspectRunLengthMask(1024, '\u0081\u0000\u0080')).toStrictEqual(complete);
-    // With EI in the encoded data, exceeding the image's one sample byte makes the end ambiguous.
-    expect(inspectRunLengthMask(8, '\u0003xEIx\u0080')).toStrictEqual({
+    const ambiguous = {
       ...complete,
       complete: false,
       warnings: [{ code: 'renderers-differ', detail: 'BI at offset 0 of content stream 0: renderers end the data of the inline image in other places' }],
-    });
-    expect(inspectRunLengthMask(1024, '\u0081\u0000\u0000\u0000\u0080')).toStrictEqual({
+    };
+    const limited = {
       ...complete,
       complete: false,
       warnings: [{ code: 'inline-image-decode-limit', detail: 'BI at offset 0 of content stream 0: the inline image exceeds maxDecodedBytes (128 bytes)' }],
-    });
+    };
+    // RunLengthDecode repeats 0 for 128 bytes before EOD (ISO 32000-1:2008, 7.4.5).
+    expect(inspectRunLengthMask(1024, '\u0081\u0000\u0080')).toStrictEqual(complete);
+    // These 129 bytes start with EI, so the end is ambiguous when the image's samples fit within the decode limit.
+    const withEi = '\u0001EI\u0082\u0000\u0080';
+    expect(inspectRunLengthMask(1016, withEi)).toStrictEqual(ambiguous);
+    expect(inspectRunLengthMask(1024, withEi)).toStrictEqual(ambiguous);
+    expect(inspectRunLengthMask(1032, withEi)).toStrictEqual(limited);
+    expect(inspectRunLengthMask(1024, '\u0081\u0000\u0000\u0000\u0080')).toStrictEqual(limited);
   });
 
   it('finds the stream of each inline image in steps linear in the streams and the images', () => {
