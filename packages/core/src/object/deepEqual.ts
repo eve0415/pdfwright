@@ -3,6 +3,8 @@ import type { Length } from '../length/length.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfObject } from './pdfObject.ts';
 
+import { nullEntriesOf } from './pdfDictionaryEntries.ts';
+
 /**
  * `strict`: kinds must match (integer 1 differs from real 1) and strings must share their literal or hexadecimal form.
  * `lenient`: numbers compare by value, as ISO 32000-1:2008, 7.3.3, NOTE 2 allows ("Wherever a real number is expected, an integer may be used instead"), and strings by bytes alone.
@@ -100,7 +102,7 @@ class Equality {
       return false;
     }
     // The walk below passes the left side's null entries without comparing them; it is charged for them up front.
-    this.meter?.charge(left.nullEntries);
+    this.meter?.charge(nullEntriesOf(left));
     for (const [key, value] of left.entries()) {
       this.meter?.charge(key.length);
       const other = right.get(key);

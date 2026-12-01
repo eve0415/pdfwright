@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
-import { PdfDictionaryEntries, parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
+import { PdfDictionaryEntries, nullEntriesOf, parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
 import { pdfInteger } from './pdfObject.ts';
 
 const bytes = (name: string): Uint8Array => new TextEncoder().encode(name);
@@ -59,7 +59,7 @@ describe('dictionary entries', () => {
       [bytes('B'), pdfInteger(3)],
       [bytes('C'), pdfInteger(4)],
     ]);
-    expect([entries.size, entries.nullEntries, keysOf(entries)]).toStrictEqual([2, 1, [[0x42], [0x43]]]);
+    expect([entries.size, nullEntriesOf(entries), keysOf(entries)]).toStrictEqual([2, 1, [[0x42], [0x43]]]);
   });
 
   it('validates keys from callers again once parsed entries are built', () => {
@@ -102,7 +102,7 @@ describe('properties', () => {
   const observed = (entries: PdfDictionaryEntries): Observation => ({
     entries: [...entries.entries()].map(([name, value]) => [new TextDecoder().decode(name), value]),
     size: entries.size,
-    nullEntries: entries.nullEntries,
+    nullEntries: nullEntriesOf(entries),
     lookups: names.map(name => [entries.has(bytes(name)), entries.get(bytes(name))]),
   });
 
