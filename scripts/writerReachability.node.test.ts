@@ -26,11 +26,11 @@ interface Bundled {
   readonly code: string;
 }
 
-// A consumer's bundle of one export, and the module graph the bundler built for it.
+// A consumer's bundle of one export, or of every export when the name is `*`, and the module graph the bundler built for it.
 const bundled = async (name: string, module: string): Promise<Bundled> => {
   await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-reachability-'));
   const entry = path.join(directory.path, 'entry.ts');
-  await writeFile(entry, `export { ${name} } from ${JSON.stringify(path.join(SOURCE, module))};\n`);
+  await writeFile(entry, `export ${name === '*' ? '*' : `{ ${name} }`} from ${JSON.stringify(path.join(SOURCE, module))};\n`);
   const modules: Array<string> = [];
   const bundle = await rolldown({
     input: entry,
@@ -63,5 +63,40 @@ describe('font writer reachability', () => {
     const { modules, code } = await bundled('embedFont', 'font/embed/embedFont.ts');
     expect(modules).toContain(path.join(EMBED, 'toUnicodeCMap.ts'));
     expect(code.includes(MARKER)).toBe(true);
+  });
+});
+
+// A refusal only the fixture builder throws, as a marker of its code in a bundle.
+const BUILDER_MARKER = 'which a cross-reference entry cannot hold';
+
+// The modules of the core package's source a bundle loaded, relative to its src directory.
+const sourceModules = (files: ReadonlyArray<string>): Array<string> =>
+  files.flatMap(file => (file.startsWith(`${SOURCE}${path.sep}`) ? [path.relative(SOURCE, file).split(path.sep).join('/')] : [])).toSorted();
+
+describe('fixture builder reachability', () => {
+  it('bundles the testing entry from the builder, the error classes and Flate compression only', async () => {
+    const { modules, code } = await bundled('*', 'testing.ts');
+    expect(sourceModules(modules)).toStrictEqual([
+      'bytes/byteWriter.ts',
+      'error/invalidArgumentError.ts',
+      'error/pdfwrightError.ts',
+      'flate/adler32.ts',
+      'flate/bitWriter.ts',
+      'flate/deflate.ts',
+      'flate/deflateBlock.ts',
+      'flate/huffmanEncoder.ts',
+      'flate/lz77.ts',
+      'flate/tables.ts',
+      'testing.ts',
+      'testing/pdfBuilder.ts',
+    ]);
+    expect(code.includes(BUILDER_MARKER)).toBe(true);
+  });
+
+  it('keeps the builder out of the module graph and the bundle of the main entry', async () => {
+    const { modules, code } = await bundled('*', 'index.ts');
+    expect(modules).toContain(path.join(SOURCE, 'error', 'pdfwrightError.ts'));
+    expect(sourceModules(modules).filter(file => file === 'testing.ts' || file.startsWith('testing/'))).toStrictEqual([]);
+    expect(code.includes(BUILDER_MARKER)).toBe(false);
   });
 });
