@@ -19,7 +19,7 @@ export type FunctionResolver = (value: PdfDirectObject) => PdfObject;
 const key = (name: string): Uint8Array => new TextEncoder().encode(name);
 
 /** Reads one entry of a function dictionary, following an indirect reference. */
-type EntryReader = (name: string) => PdfObject | undefined;
+export type EntryReader = (name: string) => PdfObject | undefined;
 
 const direct = (value: PdfDirectObject | undefined, resolve: FunctionResolver): PdfObject | undefined => {
   // ISO 32000-1:2008, 7.3.10: any value may be an indirect reference; 7.3.7: a null value is the same as an absent entry.
@@ -27,12 +27,12 @@ const direct = (value: PdfDirectObject | undefined, resolve: FunctionResolver): 
   return object?.kind === 'null' ? undefined : object;
 };
 
-const entryReader =
+export const entryReader =
   (entries: PdfDictionaryEntries, resolve: FunctionResolver): EntryReader =>
   name =>
     direct(entries.get(key(name)), resolve);
 
-const numeric = (value: PdfObject | undefined, name: string): number => {
+export const numeric = (value: PdfObject | undefined, name: string): number => {
   if (value?.kind === 'integer') {
     return value.value;
   }
@@ -42,7 +42,7 @@ const numeric = (value: PdfObject | undefined, name: string): number => {
   throw new ParseError(`function ${name} must be a number`, 0);
 };
 
-const numberArray = (value: PdfObject | undefined, name: string, resolve: FunctionResolver): Array<number> => {
+export const numberArray = (value: PdfObject | undefined, name: string, resolve: FunctionResolver): Array<number> => {
   if (value?.kind !== 'array') {
     throw new ParseError(`function ${name} must be an array`, 0);
   }

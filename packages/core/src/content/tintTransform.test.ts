@@ -50,6 +50,21 @@ const evaluate = (number: number, tints: ReadonlyArray<number>): string =>
     return `${space} ${result.components.map(value => String(Math.round(value * 1e6) / 1e6)).join(' ')}`;
   });
 
+// The alternate colour of a Separation with a DeviceGray alternate whose tint transform is the function given; objects 120 and 121 are the constants 0.2 and 0.8.
+const evaluateFunction = (body: string, tints: ReadonlyArray<number>): string =>
+  inOperation(() => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '[/Separation/Spot/DeviceGray 119 0 R]' },
+      { number: 119, body },
+      { number: 120, body: '<</FunctionType 2/Domain[0 1]/C0[0.2]/C1[0.2]/N 1>>' },
+      { number: 121, body: '<</FunctionType 2/Domain[0 1]/C0[0.8]/C1[0.8]/N 1>>' },
+    ];
+    const document = textPdf({ pages: [{ content: '' }], objects });
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+    const result = new TintTransforms(document, read).alternate(read(pdfReference(100, 0)), tints);
+    return result === undefined ? 'undefined' : `DeviceGray ${result.components.map(value => String(Math.round(value * 1e6) / 1e6)).join(' ')}`;
+  });
+
 describe('tint transforms', () => {
   it('evaluates the tint transform of a Separation or DeviceN space in its alternate space', () => {
     // ISO 32000-1:2008, 8.6.6.4: the tint transform "shall be called with a tint value and shall return the corresponding colour component values" of the alternate space; 8.6.6.5 calls it with one value per colorant.
@@ -117,9 +132,54 @@ describe('tint transforms', () => {
     }).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
 
-  it('gives no colour for a calculator transform that uses round or bitshift, which renderers evaluate differently on negative operands', () => {
-    // round of -0.5 is 0 in Ghostscript and MuPDF and -1 in Poppler 25.03.
+  it('gives no colour for a calculator transform that rounds -0.5, which PostScript rounds to 0 and Poppler 25.03 to -1', () => {
     expect(evaluate(109, [0])).toBe('undefined');
+  });
+
+  // Ghostscript 10.05.1 computes reals in single precision and promotes an integer sum past 32 bits to a real, Poppler 25.03 computes in double precision and wraps integers, and they round -1.5, branch at a stitching bound and read NUL differently.
+  it.each([
+    ['a comparison single precision decides otherwise', '{ pop 0.1 0.2 add 0.3 ne { 1 } { 0 } ifelse }', [0], 'undefined'],
+    ['a real single precision cannot hold', '{ pop 1.00000001 1 gt { 1 } { 0 } ifelse }', [0], 'undefined'],
+    ['exp compared at its seventh digit', '{ pop 2 0.5 exp 1.4142135 gt { 1 } { 0 } ifelse }', [0], 'undefined'],
+    ['cvi of a real past 32 bits', '{ pop 3000000000 cvi 0 gt { 1 } { 0 } ifelse }', [0], 'undefined'],
+    ['an integer sum past 32 bits', '{ pop 2147483647 1 add 0 gt { 1 } { 0 } ifelse }', [0], 'undefined'],
+    ['round of -1.5', '{ pop -1.5 round 0.25 mul 1 add }', [0], 'undefined'],
+    ['a bitshift by 32', '{ pop 1 32 bitshift 0 eq { 1 } { 0 } ifelse }', [0], 'undefined'],
+    ['NUL between words', '{ pop -1.5\u0000round 0.25 mul 1 add }', [0], 'undefined'],
+    ['round of 2.5, 3 in every reading', '{ pop 2.5 round 0.25 mul }', [0], 'DeviceGray 0.75'],
+    ['a logical right shift of -8', '{ pop -8 -1 bitshift 2147483644 eq { 1 } { 0 } ifelse }', [0], 'DeviceGray 1'],
+    ['an integer sum within 32 bits', '{ pop 16777217 16777216 sub }', [0], 'DeviceGray 1'],
+    ['a comment that names round', '{ 0.5 mul % round\n}', [0.5], 'DeviceGray 0.25'],
+    ['a product rounding changes only past the seventh digit', '{ 0.84 mul }', [1], 'DeviceGray 0.84'],
+    ['a sum single precision rounds to 1', '{ pop 0.99999999 }', [0], 'undefined'],
+  ])('evaluates a calculator transform with %s only where renderers agree', (_name, program, tints, expected) => {
+    expect(evaluateFunction(streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program), tints)).toBe(expected);
+  });
+
+  it.each([
+    ['inside a subdomain', [0.25], 'DeviceGray 0.2'],
+    ['on a bound, which Ghostscript gives the subdomain to its left', [0.5], 'undefined'],
+  ])('evaluates a stitching transform %s only where renderers agree', (_name, tints, expected) => {
+    expect(evaluateFunction('<</FunctionType 3/Domain[0 1]/Functions[120 0 R 121 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>', tints)).toBe(expected);
+  });
+
+  it('gives no colour for a stitching transform at its last bound when that is the end of its Domain, which 7.10.4 gives the last subfunction and Ghostscript the one before', () => {
+    const stitching = '<</FunctionType 3/Domain[0 1]/Functions[120 0 R 121 0 R]/Bounds[1]/Encode[0 1 0 1]>>';
+    expect([evaluateFunction(stitching, [0.5]), evaluateFunction(stitching, [1])]).toStrictEqual(['DeviceGray 0.2', 'undefined']);
+  });
+
+  it('gives no colour for a stitching transform whose Bounds 7.10.4 forbids, which Ghostscript refuses', () => {
+    expect(evaluateFunction('<</FunctionType 3/Domain[0 1]/Functions[120 0 R 121 0 R]/Bounds[0]/Encode[0 1 0 1]>>', [0.5])).toBe('undefined');
+  });
+
+  it('evaluates a sampled transform on and between its samples', () => {
+    const sampled = streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[3]/BitsPerSample 8', '\u0000\u0080\u00ff');
+    expect([0, 0.5, 0.75, 1].map(tint => evaluateFunction(sampled, [tint]))).toStrictEqual([
+      'DeviceGray 0',
+      'DeviceGray 0.501961',
+      'DeviceGray 0.75098',
+      'DeviceGray 1',
+    ]);
   });
 
   it('lets a function past its limits throw', () => {
