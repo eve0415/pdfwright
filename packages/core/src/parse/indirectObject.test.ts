@@ -117,6 +117,44 @@ const dataOf = (object: ParsedIndirectObject): Uint8Array => (object.value.kind 
 const lengthEntry = (result: Result): PdfDirectObject | undefined =>
   result.object.value.kind === 'stream' ? result.object.value.dictionary.get(pdfName('Length').bytes) : undefined;
 
+// White space longer than the segment that `splitAround` cuts out of it.
+const SPACES = 65_536;
+
+// What a parse charged and the lengths of the windows it copied.
+interface CountedRead {
+  readonly charged: number;
+  readonly copied: ReadonlyArray<number>;
+}
+
+const readCounting = (segments: ReadonlyArray<Uint8Array>, reading: 'window' | 'source', budget = Number.MAX_SAFE_INTEGER): CountedRead => {
+  const source = new CopyCountingSource(segments);
+  const meter = processedBytesBudget(budget);
+  source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+    parseIndirectObject(window, local, objectContext(context, source, reading), meter),
+  );
+  return { charged: meter.used, copied: source.copied };
+};
+
+// Cuts at `at` and 4,096 bytes later, so that the white space runs through a segment of its own.
+const splitAround = (whole: Uint8Array, at: number): Array<Uint8Array> => [whole.subarray(0, at), whole.subarray(at, at + 4096), whole.subarray(at + 4096)];
+
+// Whether a read from the source succeeds with `charged` bytes of budget, and with one byte fewer.
+const underBudgets = (segments: ReadonlyArray<Uint8Array>, charged: number): ReadonlyArray<string> =>
+  [charged, charged - 1].map(budget => {
+    try {
+      readCounting(segments, 'source', budget);
+      return 'read';
+    } catch (error: unknown) {
+      return error instanceof ResourceLimitError ? error.reason : 'other';
+    }
+  });
+
+// A one-byte stream with `spaces` spaces before endobj.
+const endobjAfterSpaces = (spaces: number): Uint8Array => encode(`1 0 obj <</Length 1>> stream\nx\nendstream${' '.repeat(spaces)}endobj\n`);
+
+// A one-byte stream with `spaces` spaces before endstream.
+const endstreamAfterSpaces = (spaces: number): Uint8Array => encode(`1 0 obj <</Length 1>> stream\nx\n${' '.repeat(spaces)}endstream\nendobj\n`);
+
 describe('indirect object parser', () => {
   it('reads the header, the value and the extent of an object', () => {
     const result = parse('xx 12 3 obj\n<</A 1>>\nendobj\n', 3, 100);
@@ -316,6 +354,32 @@ describe('indirect object parser', () => {
       return meter.used;
     };
     expect(charged('source')).toBeLessThan(charged('window'));
+  });
+
+  describe('reading an ending split across segments from the source', () => {
+    it('charges white space before endobj once, as one window does, and copies no window', () => {
+      const whole = endobjAfterSpaces(SPACES);
+      const segments = splitAround(whole, whole.length - SPACES - 'endobj\n'.length - 'endstream'.length);
+      const { charged, copied } = readCounting(segments, 'source');
+      expect([charged, copied, charged - readCounting([endobjAfterSpaces(0)], 'window').charged]).toStrictEqual([
+        readCounting([whole], 'window').charged,
+        [],
+        SPACES,
+      ]);
+      expect(underBudgets(segments, charged)).toStrictEqual(['read', 'max-processed-bytes']);
+    });
+
+    it('charges white space before endstream once and copies no window', () => {
+      const whole = endstreamAfterSpaces(SPACES);
+      const segments = splitAround(whole, whole.indexOf(0x78) + 1);
+      const { charged, copied } = readCounting(segments, 'source');
+      expect([charged, copied, charged - readCounting([endstreamAfterSpaces(0)], 'source').charged]).toStrictEqual([
+        readCounting([whole], 'source').charged,
+        [],
+        SPACES,
+      ]);
+      expect(underBudgets(segments, charged)).toStrictEqual(['read', 'max-processed-bytes']);
+    });
   });
 
   it('reading from the source, copies data that spans segments once, into an array of its own length', () => {

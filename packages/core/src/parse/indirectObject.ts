@@ -40,7 +40,7 @@ export interface IndirectObjectContext extends LexContext, FileParseLimits {
   readonly findEndstream?: (dataStart: number) => number | undefined;
   /**
    * The source the window was taken from. Stream data is then taken from it rather than from the window, as a view of the segment that holds it or as one copy when it spans segments.
-   * With a Length that holds, the bytes after the data are read from the source at their own offset, so that no window has to hold the data.
+   * With a Length that holds, the bytes after the data are read from the source at their own offset, each once however the segments split them, so that no window has to hold the data or the white space after it.
    */
   readonly source?: ByteSource;
 }
@@ -230,40 +230,88 @@ interface Ending {
   readonly objectEnd: number;
 }
 
-// Reads endstream and endobj after stream data that ends at `local` in `window`; undefined when endstream does not follow the data there.
-const endingAt = (window: LexWindow, local: number, context: LexContext, meter: WorkBudget): Ending | undefined => {
-  const lexer = new Lexer(window, local, context);
-  try {
-    const endstream = endstreamAfterData(lexer, local);
-    if (endstream === undefined) {
-      return undefined;
-    }
-    const endstreamEnd = endstream + ENDSTREAM.length;
-    lexer.seek(endstreamEnd);
-    return { endstreamEnd: lexer.base + endstreamEnd, objectEnd: lexer.base + closeObject(lexer, endstreamEnd) };
-  } finally {
-    chargeLexer(meter, lexer);
-  }
-};
+// A token read from the source, with its offsets in the source.
+type SourceToken = Pick<Token, 'kind'> & { readonly keyword: string | undefined; readonly start: number; readonly end: number };
 
-// Reads the ending of stream data that ends at `dataEnd` in `window`: in a copied window while it holds the ending, as a parse without the source does, and otherwise from the source at the ending's own offset.
-// A window that is a segment is where the source starts reading that offset, so reading it first would scan and charge the same bytes twice.
-const endingInSource = (source: ByteSource, window: LexWindow, dataEnd: number, context: LexContext, meter: WorkBudget): Ending | undefined => {
-  if (window.copied === true && dataEnd < window.bytes.length) {
+// Reads the token at `offset`, which white space and comments do not precede: in `window` while it is a copy that holds it, and otherwise from the source.
+// A read that runs out of a window is charged only by the read that succeeds, so each byte of the token is charged once however many windows it took.
+const tokenAt = (source: ByteSource, window: LexWindow, offset: number, context: LexContext, meter: WorkBudget): SourceToken => {
+  const read = (bytes: LexWindow, local: number, readContext: LexContext): SourceToken => {
+    const lexer = new Lexer(bytes, local, readContext);
+    let charged = true;
+    try {
+      const token = lexer.next();
+      return { kind: token.kind, keyword: token.kind === 'keyword' ? token.keyword : undefined, start: lexer.base + token.start, end: lexer.base + token.end };
+    } catch (error: unknown) {
+      charged = !(error instanceof WindowEndError);
+      throw error;
+    } finally {
+      if (charged) {
+        chargeLexer(meter, lexer);
+      }
+    }
+  };
+  const local = offset - window.base;
+  if (window.copied === true && local >= 0 && local < window.bytes.length) {
     const warnings: Array<LoadWarning> = [];
     try {
-      const ending = endingAt(window, dataEnd, { ...context, warn: warning => warnings.push(warning) }, meter);
+      const token = read(window, local, { ...context, warn: warning => warnings.push(warning) });
       for (const warning of warnings) {
         context.warn(warning);
       }
-      return ending;
+      return token;
     } catch (error: unknown) {
       if (!(error instanceof WindowEndError)) {
         throw error;
       }
     }
   }
-  return source.parseAt(window.base + dataEnd, context, (sourceWindow, local, sourceContext) => endingAt(sourceWindow, local, sourceContext, meter));
+  return source.parseAt(offset, context, read);
+};
+
+// The end of the white space and comments from `offset` on, each byte of which is read once and charged once.
+const blankEnd = (source: ByteSource, offset: number, meter: WorkBudget): number => {
+  const end = source.blankEnd(offset, true);
+  meter.charge(end - offset);
+  return end;
+};
+
+/**
+ * Reads the ending of stream data that ends at `dataEnd` in `window` from the source, scanning each byte once across segments, so that no window has to hold the ending; undefined when endstream does not follow the data there.
+ * It reads what a parse of one window reads and charges what that parse charges, and charges as well the white space after the end-of-line marker before endstream.
+ */
+const endingInSource = (source: ByteSource, window: LexWindow, dataEnd: number, context: LexContext, meter: WorkBudget): Ending | undefined => {
+  // ISO 32000-1:2008, 7.3.8.1: an end-of-line marker may follow the data before endstream, and Table 5 leaves it out of Length.
+  let position = window.base + dataEnd;
+  if (source.byteAt(position) === 0x0d) {
+    position++;
+  }
+  if (source.byteAt(position) === 0x0a) {
+    position++;
+  }
+  const keyword = source.blankEnd(position, false);
+  // Without endstream there, the parse reads the object from windows instead, as a parse without the source does, and that read is charged as it is there.
+  if (!ENDSTREAM.every((byte, index) => source.byteAt(keyword + index) === byte)) {
+    return undefined;
+  }
+  meter.charge(keyword - position);
+  const endstreamEnd = keyword + ENDSTREAM.length;
+  // ISO 32000-1:2008, 7.3.10: endobj closes the object, and a missing one is repaired where the next structure starts.
+  const closing = tokenAt(source, window, blankEnd(source, endstreamEnd, meter), context, meter);
+  if (closing.kind === 'keyword' && closing.keyword === 'endobj') {
+    return { endstreamEnd, objectEnd: closing.end };
+  }
+  let next = closing.kind === 'eof' || (closing.kind === 'keyword' && ['xref', 'trailer', 'startxref'].includes(closing.keyword ?? ''));
+  if (closing.kind === 'integer') {
+    const generation = tokenAt(source, window, blankEnd(source, closing.end, meter), context, meter);
+    const obj = tokenAt(source, window, blankEnd(source, generation.end, meter), context, meter);
+    next = generation.kind === 'integer' && obj.kind === 'keyword' && obj.keyword === 'obj';
+  }
+  if (!next) {
+    throw new ParseError('expected endobj', closing.start);
+  }
+  context.warn({ code: 'missing-endobj', detail: 'the object has no endobj keyword', offset: closing.start });
+  return { endstreamEnd, objectEnd: endstreamEnd };
 };
 
 // The object number once its header is read, for warnings, and whether any warning was reported.
@@ -272,7 +320,7 @@ interface ParseState {
   clean: boolean;
 }
 
-/** Parses the indirect object whose header starts at `local` in `window`, charging the parse to `meter` also when it fails; the search for an endstream keyword is not charged. */
+/** Parses the indirect object whose header starts at `local` in `window`, charging the parse to `meter` also when it fails; the search for an endstream keyword is not charged, nor, without `source`, the white space before endstream. */
 export const parseIndirectObject = (window: LexWindow, local: number, context: IndirectObjectContext, meter: WorkBudget): ParsedIndirectObject => {
   const state: ParseState = { objectNumber: undefined, clean: true };
   const lexer = new Lexer(window, local, {

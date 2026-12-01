@@ -189,4 +189,30 @@ describe('properties', () => {
       }),
     );
   });
+
+  it('ends white space and comments where a lexer of the whole input ends them, however the input is split', () => {
+    // White space, comments ended by either end-of-line byte or by the end of the input, and regular characters.
+    const text = fc.tuple(
+      fc.array(fc.constantFrom(' ', '\0', '\n', '\r', '%', '%x', 'A')).map(parts => encode(parts.join(''))),
+      fc.array(fc.nat(), { maxLength: 6 }),
+    );
+    fc.assert(
+      fc.property(text, fc.nat({ max: 3 }), ([data, cuts], from) => {
+        const points = [...new Set(cuts.map(cut => cut % (data.length + 1)))].toSorted((left, right) => left - right);
+        const source = new ByteSource([0, ...points].map((start, index) => data.subarray(start, points[index] ?? data.length)));
+        const start = from % (data.length + 1);
+        const lexer = new Lexer({ bytes: data, base: 0, final: true }, start, {
+          warn: () => undefined,
+          maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+          names: new Map(),
+        });
+        lexer.skipWhitespace();
+        let whitespaceEnd = start;
+        while (data[whitespaceEnd] === 0x00 || data[whitespaceEnd] === 0x20 || data[whitespaceEnd] === 0x0a || data[whitespaceEnd] === 0x0d) {
+          whitespaceEnd++;
+        }
+        expect([source.blankEnd(start, true), source.blankEnd(start, false)]).toStrictEqual([lexer.position, whitespaceEnd]);
+      }),
+    );
+  });
 });
