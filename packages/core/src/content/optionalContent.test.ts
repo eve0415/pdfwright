@@ -94,8 +94,14 @@ describe('optional content configuration', () => {
     expect(memberships(properties(`/OFF[${B}]`, A), [], [10, 11])).toStrictEqual(['visible', 'none optional-content']);
   });
 
-  it('warns when OCProperties has no default configuration and reads every listed group as on', () => {
-    expect(memberships(`/OCProperties<</OCGs[${A}]>>`, [], [10])).toStrictEqual(['visible optional-content']);
+  it.each([
+    ['has no default configuration', `/OCProperties<</OCGs[${A}]>>`],
+    ['has a default configuration that is not a dictionary', `/OCProperties<</OCGs[${A}]/D 5>>`],
+    ['is not a dictionary', '/OCProperties 42'],
+  ])('warns and marks a membership incomplete when OCProperties %s', (_name, catalog) => {
+    // Table 100 requires OCProperties to be a dictionary with a default configuration D; without one, which groups are off is not known.
+    const result = memberships(catalog, numbered([`<</Type/OCMD/OCGs[${A}]/P/AllOff>>`]), [10, 20]);
+    expect(result.map(summary => summary.split(' ').slice(1).join(' '))).toStrictEqual(['optional-content incomplete', 'optional-content incomplete']);
   });
 
   it.each([

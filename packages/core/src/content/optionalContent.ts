@@ -275,11 +275,9 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
   if (properties === undefined) {
     return failures === 0 ? undefined : unreadableConfiguration(unreadableWarnings());
   }
+  // Table 100 makes OCProperties a dictionary that holds the default configuration D; without either, which groups are off is not known, so what optional content hides is not either.
   if (properties.kind !== 'dictionary') {
-    return {
-      ...unreadableConfiguration([recovery('OCProperties is not a dictionary, so no group state is known and optional content is drawn')]),
-      complete: true,
-    };
+    return unreadableConfiguration([recovery('OCProperties is not a dictionary, so no group state is known and optional content is drawn')]);
   }
   const states = new Map<string, 'on' | 'off'>();
   const groups = reads.items(properties.entries.get(OCGS), failed);
@@ -336,7 +334,7 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
     intents: intents.includes('All') ? 'all' : new Set(intents),
     printCategories: printCategoriesOf,
     warnings: [...warnings, ...unreadableWarnings()],
-    complete: failures === 0,
+    complete: failures === 0 && entries !== undefined,
   };
 };
 
