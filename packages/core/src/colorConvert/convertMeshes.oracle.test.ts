@@ -20,17 +20,21 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { convertMeshShadings } from './convertMeshes.ts';
+import { convertMeshShadings as convertMeshShadingsRaw } from './convertMeshes.ts';
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
+
+const convertMeshShadings = inOperationOf(convertMeshShadingsRaw);
+const decodedData = inOperationOf(decodedDataRaw);
 
 const fixture = async (name: string): Promise<Uint8Array> =>
   Uint8Array.from(await readFile(new URL(`../../../../tests/fixtures/icc/${name}`, import.meta.url)));

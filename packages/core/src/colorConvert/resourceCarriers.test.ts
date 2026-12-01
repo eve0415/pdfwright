@@ -14,18 +14,25 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { convertIndexedSpaces } from './convertIndexed.ts';
-import { convertShadings } from './convertShadings.ts';
-import { convertSpotSpaces } from './convertSpots.ts';
+import { convertIndexedSpaces as convertIndexedSpacesRaw } from './convertIndexed.ts';
+import { convertShadings as convertShadingsRaw } from './convertShadings.ts';
+import { convertSpotSpaces as convertSpotSpacesRaw } from './convertSpots.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
-import { carrierSeen, resourceCarriers } from './resourceCarriers.ts';
+import { carrierSeen, resourceCarriers as resourceCarriersRaw } from './resourceCarriers.ts';
+
+const convertShadings = inOperationOf(convertShadingsRaw);
+const convertIndexedSpaces = inOperationOf(convertIndexedSpacesRaw);
+const convertSpotSpaces = inOperationOf(convertSpotSpacesRaw);
+const resourceCarriers = inOperationOf(resourceCarriersRaw);
+const decodedData = inOperationOf(decodedDataRaw);
 
 const source = parseIccProfile(srgbBytes);
 const destination = parseIccProfile(fograBytes);
@@ -97,7 +104,8 @@ const functionOf = (document: LoadedDocument, value: PdfDirectObject | undefined
   return createPdfFunction(resolve(value), resolve);
 };
 
-const deref = (document: LoadedDocument, value: PdfDirectObject | undefined): PdfObject | undefined => internalsOf(document)?.objects.deref(value);
+const deref = (document: LoadedDocument, value: PdfDirectObject | undefined): PdfObject | undefined =>
+  inOperation(() => internalsOf(document)?.objects.deref(value));
 
 const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
   if (value?.kind === 'dictionary') {

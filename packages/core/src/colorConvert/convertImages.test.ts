@@ -1,0 +1,169 @@
+import type { LoadedDocument } from '../document/loadDocument.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { loadDocument } from '../document/loadDocument.ts';
+import { currentMeter, withOperation } from '../document/operation.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+
+import { convertToCmyk } from './convertToCmyk.ts';
+
+const WIDTH = 64;
+// The length of the saved file of the colour-key test below.
+const SAVED_LENGTH = 182_295;
+
+// A page that draws one flat DeviceRGB image of WIDTH by `height` samples, Flate-encoded after the PNG Up predictor when `predicted`, whose dictionary declares `declared` rows, with the length of the image's encoded data.
+interface ImageDocument {
+  readonly bytes: Uint8Array;
+  readonly encoded: number;
+}
+
+const imageDocument = (height: number, predicted: boolean, declared = height): ImageDocument => {
+  const row = WIDTH * 3;
+  const samples = predicted ? new Uint8Array((row + 1) * height).map((_, index) => (index % (row + 1) === 0 ? 2 : 0)) : new Uint8Array(row * height).fill(0x80);
+  const data = deflateZlib(samples);
+  const parameters = predicted ? `/DecodeParms<</Predictor 12/Colors 3/Columns ${String(WIDTH)}>>` : '';
+  const bytes = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</Im 5 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/Im Do') },
+        {
+          number: 5,
+          body: streamBody(
+            `/Type/XObject/Subtype/Image/Width ${String(WIDTH)}/Height ${String(declared)}/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode${parameters}`,
+            latin1Text(data),
+          ),
+        },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+  return { bytes, encoded: data.length };
+};
+
+// The bytes one call on `document` charges, read from inside an operation on the same document, which the call joins.
+const charged = (document: LoadedDocument, call: () => void): number =>
+  withOperation([document], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    call();
+    return currentMeter().used;
+  });
+
+// What converting and then saving a document charges.
+const conversionCharges = (bytes: Uint8Array): readonly [number, number] => {
+  const document = loadDocument(bytes);
+  const conversion = charged(document, () =>
+    convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } }),
+  );
+  return [conversion, charged(document, () => document.save())];
+};
+
+describe('the processed bytes of image conversion', () => {
+  // Two images that differ only in height, whose encoded data have lengths of the same number of digits, so that every other charge is equal and the difference is what the image rows charge.
+  it.each([
+    { kind: 'Flate', predicted: false },
+    { kind: 'Flate with the PNG Up predictor', predicted: true },
+  ])('charges the encoded data of a $kind image each time its rows are read, and none of the rows the conversion streams', ({ predicted }) => {
+    const short = imageDocument(100, predicted);
+    const tall = imageDocument(300, predicted);
+    expect(String(short.encoded).length).toBe(String(tall.encoded).length);
+    const [shortConversion, shortSave] = conversionCharges(short.bytes);
+    const [tallConversion, tallSave] = conversionCharges(tall.bytes);
+    const encoded = tall.encoded - short.encoded;
+    // Conversion reads the rows once, to check them, and so does the save, to measure the converted stream.
+    expect([tallConversion - shortConversion, tallSave - shortSave]).toStrictEqual([encoded, encoded]);
+  });
+
+  it('reads no more of an image than its dimensions call for, refusing data that inflates past them', () => {
+    const document = loadDocument(imageDocument(300, false, 100).bytes);
+    expect(() =>
+      convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } }),
+    ).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'color-space' }));
+  });
+});
+
+// A page that draws image 5, whose dictionary entries other than its type and data are `entries`, beside `objects`.
+const drawing = (entries: string, data: Uint8Array, objects: ReadonlyArray<{ readonly number: number; readonly body: string }> = []): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</Im 5 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/Im Do') },
+        { number: 5, body: streamBody(`/Type/XObject/Subtype/Image${entries}`, latin1Text(data)) },
+        ...objects,
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+const CONVERSION = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } } as const;
+
+const reasonOf = (run: () => void): string => {
+  try {
+    run();
+    return 'done';
+  } catch (error: unknown) {
+    return error instanceof ResourceLimitError ? `${error.name} ${error.reason}` : error instanceof Error ? error.name : String(error);
+  }
+};
+
+// A flat 64 by 100 RGB image: 19,200 decoded bytes, which Flate encodes in a few dozen.
+const rgb = `/Width ${String(WIDTH)}/Height 100/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode`;
+const declared = WIDTH * 100 * 3;
+const flat = deflateZlib(new Uint8Array(declared).fill(0x80));
+
+// How converting the flat image's file ends under a maxImageBytes.
+const convertingFlat = (maxImageBytes: number): string => reasonOf(() => convertToCmyk(loadDocument(drawing(rgb, flat), { maxImageBytes }), CONVERSION));
+
+describe('maxImageBytes', () => {
+  it('charges an image once at its declared decoded size: conversion passes at that size and is refused one byte below it', () => {
+    expect([convertingFlat(declared), convertingFlat(declared - 1)]).toStrictEqual(['done', 'ResourceLimitError max-image-bytes']);
+  });
+
+  it('refuses before decoding any row: data that cannot be inflated is refused by the budget below the declared size', () => {
+    const broken = latin1Bytes('not Flate data');
+    const at = (maxImageBytes: number): string => reasonOf(() => convertToCmyk(loadDocument(drawing(rgb, broken), { maxImageBytes }), CONVERSION));
+    expect([at(declared - 1), at(declared)]).toStrictEqual(['ResourceLimitError max-image-bytes', 'ParseError']);
+  });
+
+  it('counts a soft mask with Matte as an image of its own', () => {
+    // A DeviceGray soft mask of the image's size, whose Matte says the image's samples were preblended with black.
+    const mask = {
+      number: 6,
+      body: streamBody(
+        `/Type/XObject/Subtype/Image/Width ${String(WIDTH)}/Height 100/BitsPerComponent 8/ColorSpace/DeviceGray/Matte[0 0 0]`,
+        latin1Text(new Uint8Array(WIDTH * 100).fill(0xff)),
+      ),
+    };
+    const both = declared + WIDTH * 100;
+    const at = (maxImageBytes: number): string =>
+      reasonOf(() => convertToCmyk(loadDocument(drawing(`${rgb}/SMask 6 0 R`, flat, [mask]), { maxImageBytes }), CONVERSION));
+    expect([at(both), at(both - 1)]).toStrictEqual(['done', 'ResourceLimitError max-image-bytes']);
+  });
+
+  it('charges each operation once however many times it reads the rows, and gives every read of a streamed save its own budget', () => {
+    // A colour-key mask that every sample matches, so that saving generates the converted samples and an explicit stencil, two readings of the same rows.
+    const document = loadDocument(drawing(`${rgb}/Mask[128 128 128 128 128 128]`, flat), { maxImageBytes: declared });
+    convertToCmyk(document, CONVERSION);
+    const saved = document.save();
+    expect(saved.kind).toBe('streamed');
+    const lengths = [saved.toBytes().length, saved.toBytes().length, saved.byteLength];
+    expect(lengths).toStrictEqual([SAVED_LENGTH, SAVED_LENGTH, SAVED_LENGTH]);
+  });
+
+  it('refuses a small file that declares an enormous image before decoding any of it, at the default', () => {
+    // 100,000 by 100,000 RGB samples, 30 GB decoded, declared by a file of a few hundred bytes.
+    const enormous = drawing('/Width 100000/Height 100000/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode', deflateZlib(new Uint8Array(1024)));
+    expect(reasonOf(() => convertToCmyk(loadDocument(enormous), CONVERSION))).toBe('ResourceLimitError max-image-bytes');
+  });
+});

@@ -2,12 +2,13 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from '../parse/lexer.ts';
-import { DEFAULT_MAX_OBJECT_VALUES, fileValueLimit, parseObject } from '../parse/parseObject.ts';
+import { chargeLexer, DEFAULT_MAX_OBJECT_VALUES, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 export interface HeaderLocation {
   readonly offset: number;
@@ -101,9 +102,13 @@ const readStartxref = (source: ByteSource, keyword: number, maxTokenBytes: numbe
   try {
     return source.parseAt(keyword, quiet(maxTokenBytes), (window, local, context) => {
       const lexer = new Lexer(window, local, context);
-      lexer.next();
-      const offset = lexer.next();
-      return offset.kind === 'integer' && offset.value >= 0 ? { keyword, offset: offset.value } : undefined;
+      try {
+        lexer.next();
+        const offset = lexer.next();
+        return offset.kind === 'integer' && offset.value >= 0 ? { keyword, offset: offset.value } : undefined;
+      } finally {
+        chargeLexer(currentMeter(), lexer);
+      }
     });
   } catch (error: unknown) {
     if (isTokenLimit(error)) {
@@ -161,7 +166,11 @@ const startsStreamSection = (source: ByteSource, offset: number, limits: ProbeLi
   try {
     return source.parseAt(offset, quiet(limits.maxTokenBytes), (window, local, context) => {
       const lexer = new Lexer(window, local, context);
-      return objectHeaderAt(lexer, local) && isXrefStreamDictionary(lexer, limits);
+      try {
+        return objectHeaderAt(lexer, local) && isXrefStreamDictionary(lexer, limits);
+      } finally {
+        chargeLexer(currentMeter(), lexer);
+      }
     });
   } catch (error: unknown) {
     // Reaching the probe's own nesting threshold rules out the candidate. Once an object header matches, the caller's token and value limits apply to its dictionary.

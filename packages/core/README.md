@@ -98,6 +98,45 @@ Both decoders check their size limits against the headers before decoding any sa
 | `maxTokenBytes`          |  65,536 | Source bytes in one name, number or keyword, including the slash and escape bytes in a name. Literal and hexadecimal strings are exempt. Content lexers use the default token cap.                |
 | `maxObjectStreamMembers` | 100,000 | Members declared by one object stream.                                                                                                                                                            |
 
+## Work per operation
+
+Two limits bound the work of one operation on a document, each with its own reason: `maxProcessedBytes` (`max-processed-bytes`) bounds the bytes decoded and parsed, and `maxImageBytes` (`max-image-bytes`) bounds the decoded image bytes that colour conversion reads. Past either, the operation throws `ResourceLimitError` with that reason.
+
+An operation is `loadDocument` itself, or one later call that reads the document: a `LoadedDocument` or `LoadedPage` method, `save`, or a function that takes the document, such as `convertToCmyk`, `listFonts`, `extractText`, `readMetadata` or `checkPdfX4`. Each call starts with its whole budgets, not with what earlier calls left. Parsed objects and decoded object streams that an earlier call left in the document's caches cost nothing to read again, so a repeated call can cost less than the first, or as much again once the caches have dropped what it reads. A streamed save generates its converted images again on every read, so each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one stream from `toStream`) has budgets of its own.
+
+A call made inside another call shares the outer call's budgets only when it works on the same document, as `convertToCmyk` does when it writes its output intent. A call on another document, such as one made from a content callback (`appendContent`) or a `cmapProvider` of a call on a first document, or a `loadDocument` made there, runs under its own document's limits, and the outer call's budgets resume unchanged after it. `compareDocuments` reads both of its documents under one set of budgets, the smaller of their two limits.
+
+### Processed bytes
+
+`maxProcessedBytes` defaults to 1 GiB or 64 times the file's length, whichever is larger. What counts:
+
+- Every stream decoded: its raw bytes, and the bytes each filter and predictor produces. Output produced before a decoder fails counts too, and a decoder stops as soon as its output would pass the budget. A parse is charged when it ends, so it can pass the budget by up to one object before it stops.
+- Every parse of file syntax (objects, object-stream members, trailers, cross-reference sections, recovery's scan and the re-parses a save or a comparison makes): 128 per value or dictionary key, plus 1 per byte lexed, counting a byte again each time it is lexed and a failed parse up to where it failed.
+- The content that `compareDocuments` tokenises and the Type 3 glyph procedures that font inspection reads, by the same rule.
+- The encoded data of each image colour conversion reads, every time it reads it. The decoded rows of a Flate, unfiltered or JPEG image stream through conversion with bounded memory and are not counted here: `maxImageBytes` bounds them.
+
+What does not count, and what bounds it instead:
+
+- Content that the interpreter reads, for text extraction, colorant listing and conversion, is bounded per page by `maxOperations` and `maxContentBytes`.
+- Content that `checkPdfX4` and `preparePdfX4Pages` lex outside the interpreter, and CMap programs, are lexed without the per-value charge; decoding them counts.
+- `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile`, `parseTrueTypeFont` and `createPdfFunction` called directly, and Illustrator's private data, are bounded by their own caps.
+- Writing a save's output is not counted; the objects it parses and the streams it decodes are.
+- The search for a stream's `endstream` keyword when its Length is wrong is not counted.
+
+### Image bytes
+
+`maxImageBytes` defaults to 4 GiB or 64 times the file's length, whichever is larger. Colour conversion charges it once for each image it converts in an operation, with the decoded size the image's dictionary declares (rows times bytes per row), before it decodes any of the image; however many times the operation reads the image's rows (to check them, to measure the converted stream, to write it, or to derive a colour-key stencil from them), the image counts once. A soft mask with Matte counts as an image of its own, an inline image counts each time it is converted, and an image converted again in another call or another read of a streamed save counts again. Since conversion reads an image a fixed number of times, this bounds its pixel work to a constant multiple of the limit; the image's dimensions also fix how many rows the decoder may produce.
+
+A caller converting untrusted files in a runtime with little memory or time sets both limits to what the runtime affords, for example `maxProcessedBytes: 256 * 1024 * 1024` and `maxImageBytes: 512 * 1024 * 1024`; a file's declared images then cannot make one call decode more than those bytes, whatever its size.
+
+### What stays unbounded
+
+Bytes are not time: one budget byte costs between about 0.5 and 11 ns, depending on what is parsed. A loop of many calls is bounded only by the caller, since each call has its own budgets; `@pdfwright/illustrator` reads a file through several such calls. Recovery lexes an unclosed token to the end of the file once per candidate object, which stays quadratic up to the budget. Heap is not counted directly: names take about 5 bytes per decoded byte and strings about 3 per source byte, bounded by `maxDecodedBytes` or the file's length, and recovery keeps one joined copy of a file held in segments.
+
+### When a call is refused part way
+
+A refused call leaves the document as it was: `setMetadata`, `writeGtsPdfxOutputIntent`, `preparePdfX4Pages`, `convertToCmyk` and `appendContent` undo the edits they made before the refusal. `set`, `delete`, `object`, `replaceStreamData`, `setBox` and `setLastModified` read what they need before their one edit; `addResource` numbers a new stream before it reads other pages' resources, which loading has already read once.
+
 ## Reading font files
 
 ```ts
@@ -193,6 +232,7 @@ A WOFF file's sizes are checked against `maxFontBytes` before any table is infla
 - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
 - `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
 - `max-icc-profile-bytes` — ICC profile input bytes, bounded by maxIccProfileBytes.
+- `max-image-bytes` — Decoded image bytes that colour conversion reads in one operation, bounded by maxImageBytes.
 - `max-native-bytes` — Decompressed Illustrator native data and the private-data blocks that wrap it, bounded by maxNativeBytes.
 - `max-nesting` — Nesting depth bounded by maxNesting.
 - `max-object-stream-members` — Members declared by an object stream, bounded by maxObjectStreamMembers.
@@ -200,6 +240,7 @@ A WOFF file's sizes are checked against `maxFontBytes` before any table is infla
 - `max-operations` — Content operations executed per page, bounded by maxOperations.
 - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
 - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
+- `max-processed-bytes` — Stream bytes decoded and file syntax parsed by one operation, bounded by maxProcessedBytes.
 - `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
 - `max-scans` — Scans read from a JPEG, bounded by maxScans.
 - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.

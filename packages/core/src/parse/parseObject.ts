@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LexContext, Lexer, Token } from './lexer.ts';
 
@@ -95,6 +96,7 @@ class DirectObjectParser {
   }
 
   private countValue(): void {
+    this.lexer.values++;
     if (this.limit !== undefined && ++this.nodes > this.limit.max) {
       const { max, reason } = this.limit;
       const counted = reason === 'max-object-values' ? 'values and dictionary keys' : 'values';
@@ -201,6 +203,8 @@ class DirectObjectParser {
       }
       if (this.limit?.reason === 'max-object-values') {
         this.countValue();
+      } else {
+        lexer.values++;
       }
       const token = lexer.next();
       if (token.kind === 'dictionaryClose') {
@@ -235,6 +239,14 @@ class DirectObjectParser {
     return { kind: 'dictionary', entries: parsedDictionaryEntries(entries) };
   }
 }
+
+/** Work charged per value or dictionary key parsed, measured against the bytes of an inflated stream: 61 ns per integer to 2.7 µs per distinct-key entry is 0.5 to 11 ns per charged byte, against 5 ns per inflated byte. */
+export const VALUE_WEIGHT = 128;
+
+/** Charges a lexer's work to `meter`: VALUE_WEIGHT per value and key parsed from it plus every byte it scanned. Call it once per lexer, after its last token, also when parsing failed. */
+export const chargeLexer = (meter: WorkBudget, lexer: Lexer): void => {
+  meter.charge(VALUE_WEIGHT * lexer.values + lexer.scanned);
+};
 
 /** Parses one direct object at the lexer's position; names are interned by the lexer, so equal keys share one array. */
 export const parseObject = (lexer: Lexer, maxNesting: number, values?: ValueLimit): PdfDirectObject =>

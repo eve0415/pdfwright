@@ -4,9 +4,12 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
-import { signatureProtection } from './signatures.ts';
+import { signatureProtection as signatureProtectionRaw } from './signatures.ts';
+
+const signatureProtection = inOperationOf(signatureProtectionRaw);
 
 const protection = (catalog: string, objects: ReadonlyArray<TestObject> = []): string | undefined => {
   const document = loadDocument(

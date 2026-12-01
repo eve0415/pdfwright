@@ -1,4 +1,5 @@
 import type { LoadOptions, LoadedDocument } from '../document/loadDocument.ts';
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { DocumentComparison, PdfDifference } from './pdfDifference.ts';
 
@@ -7,11 +8,14 @@ import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { compareDocuments } from './compareDocuments.ts';
 import { contentOperations } from './contentTokens.ts';
+
+const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
 const page = (entries: string, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}): LoadedDocument =>
   loadDocument(
@@ -207,22 +211,22 @@ describe('page content comparison', () => {
   });
 
   it('reads inline image data as raw bytes and ignores comments', () => {
-    const commented = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nab EI % comment\nQ'), 32);
-    const same = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nab EI\nQ'), 32);
-    const other = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nac EI\nQ'), 32);
+    const commented = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nab EI % comment\nQ'), 32, unlimited());
+    const same = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nab EI\nQ'), 32, unlimited());
+    const other = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nac EI\nQ'), 32, unlimited());
     expect(commented).toStrictEqual(same);
     expect([same.length, other[0] === same[0], other[1] === same[1], other[2] === same[2]]).toStrictEqual([3, true, false, true]);
   });
 
   it('keeps an EI sequence inside unfiltered inline image samples', () => {
-    const operations = contentOperations(latin1Bytes('BI /W 6 /H 1 /BPC 8 /CS /G ID\nA EI B EI Q'), 32);
+    const operations = contentOperations(latin1Bytes('BI /W 6 /H 1 /BPC 8 /CS /G ID\nA EI B EI Q'), 32, unlimited());
     expect(operations).toHaveLength(3);
     expect(operations[1]).toContain('412045492042');
   });
 
   it('keeps the first byte of ASCII base-85 inline image data that follows ID directly', () => {
-    const [, direct] = contentOperations(latin1Bytes('BI /F /A85 ID<~9j~> EI'), 32);
-    const [, spaced] = contentOperations(latin1Bytes('BI /F /A85 ID\n<~9j~> EI'), 32);
+    const [, direct] = contentOperations(latin1Bytes('BI /F /A85 ID<~9j~> EI'), 32, unlimited());
+    const [, spaced] = contentOperations(latin1Bytes('BI /F /A85 ID\n<~9j~> EI'), 32, unlimited());
     expect([direct, spaced]).toStrictEqual(['/46 /413835 ID3c7e396a7e3e ID', '/46 /413835 ID3c7e396a7e3e ID']);
   });
 
@@ -299,7 +303,7 @@ describe('content operations', () => {
     ['true null x', ['true null x']],
     ['false x', ['false x']],
   ])('splits %s into operations', (text, operations) => {
-    expect(contentOperations(latin1Bytes(text), 32)).toStrictEqual(operations);
+    expect(contentOperations(latin1Bytes(text), 32, unlimited())).toStrictEqual(operations);
   });
 });
 
@@ -467,5 +471,19 @@ describe('properties', () => {
         expect(compareDocuments(first, second, { include: ['content'] }).differences).toStrictEqual(expected);
       }),
     );
+  });
+});
+
+describe('processed bytes of content tokens', () => {
+  it('charges 128 per operand value and 1 per byte lexed, and a read that fails up to where it failed', () => {
+    const read = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+    const content = '1 2 m [3 4] TJ /P <</K 0>> BDC';
+    contentOperations(latin1Bytes(content), 32, read);
+    // Two numbers, an array and its two items, a name, and a dictionary with its key and value.
+    expect(read.used).toBe(9 * 128 + content.length);
+    const failed = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+    expect(() => contentOperations(latin1Bytes('1 2 (open'), 32, failed)).toThrow(expect.objectContaining({ name: 'ParseError' }));
+    // The first number is counted; looking past the second for a reference reads the string, which fails before the second is counted.
+    expect(failed.used).toBe(128 + 9);
   });
 });

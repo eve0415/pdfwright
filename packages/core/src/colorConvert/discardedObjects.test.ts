@@ -9,9 +9,12 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
-import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
+import { deleteDiscarded as deleteDiscardedRaw, discardedFunctionObjects } from './discardedObjects.ts';
+
+const deleteDiscarded = inOperationOf(deleteDiscardedRaw);
 
 interface Loaded {
   readonly document: LoadedDocument;
@@ -131,7 +134,7 @@ describe('properties', () => {
       fc.property(graphArbitrary, nodes => {
         const { internals } = loaded('', graphObjects(nodes));
         const root: PdfReference = pdfReference(functionNumber(nodes.length - 1), 0);
-        const listed = discardedFunctionObjects(internals, root).map(reference => reference.objectNumber);
+        const listed = inOperation(() => discardedFunctionObjects(internals, root)).map(reference => reference.objectNumber);
         expect(listed.toSorted((left, right) => left - right)).toStrictEqual(modelObjects(nodes));
       }),
     );

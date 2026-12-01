@@ -4,6 +4,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
@@ -481,8 +482,8 @@ export class ValueGraph {
     }
     const subtype = left.dictionary.get(SUBTYPE);
     if (subtype?.kind === 'name' && latin1(subtype.bytes) === 'Form') {
-      const operationsA = readOperations(decodedA.bytes, a.maxNesting);
-      const operationsB = readOperations(decodedB.bytes, b.maxNesting);
+      const operationsA = readOperations(decodedA.bytes, a.maxNesting, currentMeter());
+      const operationsB = readOperations(decodedB.bytes, b.maxNesting, currentMeter());
       if (!operationsA.ok) {
         this.report.undecodable(pathOf(path), 'a', operationsA.reason);
       }

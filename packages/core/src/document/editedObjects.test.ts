@@ -10,6 +10,7 @@ import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdf
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 
@@ -336,7 +337,7 @@ type Operation =
 const valueOf = (value: number): PdfObject => pdfDictionary(new PdfDictionaryEntries([[name('V'), pdfArray([pdfInteger(value)])]]));
 
 // Applies one operation, returning what a get read or the class of the error, and the reference an add returned.
-const apply = (objects: EditedObjects, generations: ReadonlyMap<number, number>, operation: Operation): PdfObject | string => {
+const applyOutsideOperation = (objects: EditedObjects, generations: ReadonlyMap<number, number>, operation: Operation): PdfObject | string => {
   try {
     switch (operation.kind) {
       case 'set': {
@@ -366,6 +367,9 @@ const apply = (objects: EditedObjects, generations: ReadonlyMap<number, number>,
   }
 };
 
+const apply = (objects: EditedObjects, generations: ReadonlyMap<number, number>, operation: Operation): PdfObject | string =>
+  inOperation(() => applyOutsideOperation(objects, generations, operation));
+
 describe('properties', () => {
   const number = fc.integer({ min: 1, max: 12 });
   const value = fc.integer({ min: -3, max: 3 });
@@ -387,7 +391,9 @@ describe('properties', () => {
           [3, 0],
           [5, 2],
         ]);
-        const model = new Map([...generations].map(([objectNumber, generation]) => [objectNumber, objects.get(ref(objectNumber, generation))]));
+        const model = new Map(
+          [...generations].map(([objectNumber, generation]) => [objectNumber, inOperation(() => objects.get(ref(objectNumber, generation)))]),
+        );
         let next = 6;
         for (const step of operations) {
           const inUse = 'number' in step && model.has(step.number);

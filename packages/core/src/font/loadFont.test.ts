@@ -6,18 +6,26 @@ import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfDictionary, pdfReference } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
-import { FontCache, fontKey, fontResourceOwner } from './loadFont.ts';
+import { FontCache as FontCacheOutsideOperation, fontKey, fontResourceOwner } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
+
+// A FontCache whose reads run inside an operation, as they do when a page's fonts are loaded.
+class FontCache extends FontCacheOutsideOperation {
+  override font(...args: Parameters<FontCacheOutsideOperation['font']>): ReturnType<FontCacheOutsideOperation['font']> {
+    return inOperation(() => super.font(...args));
+  }
+}
 
 // Object 10 is the font; the other objects are what it refers to.
 const fontOf = (font: string, objects: ReadonlyArray<TestObject> = [], provider?: CMapProvider): FontModel =>
   new FontCache(fontDocument([{ number: 10, body: font }, ...objects]), provider).font(pdfReference(10, 0), '10.0');
 
 // A string shown with no glyph limit and a codespace check count of its own.
-const shownBy = (font: FontModel, string: Uint8Array): FontString => font.glyphs(string, Number.POSITIVE_INFINITY, { checks: 0 });
+const shownBy = (font: FontModel, string: Uint8Array): FontString => inOperation(() => font.glyphs(string, Number.POSITIVE_INFINITY, { checks: 0 }));
 
 const glyphsOf = (font: FontModel, string: Uint8Array | string): ReadonlyArray<FontGlyph> => {
   const result = shownBy(font, typeof string === 'string' ? latin1Bytes(string) : string);
@@ -43,10 +51,10 @@ const descriptorObject = (flags: number, extra = ''): TestObject => ({
 describe('simple fonts', () => {
   it('refuses a string longer than its glyph budget and accepts one exactly at it', () => {
     const font = fontOf('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>');
-    const atBudget = font.glyphs(latin1Bytes('AAA'), 3, { checks: 0 });
+    const atBudget = inOperation(() => font.glyphs(latin1Bytes('AAA'), 3, { checks: 0 }));
     expect(atBudget.kind === 'glyphs' ? pick(atBudget.glyphs, 'glyphName') : atBudget.kind).toStrictEqual(['A', 'A', 'A']);
-    expect(() => font.glyphs(latin1Bytes('AAA'), 2, { checks: 0 })).toThrow(ResourceLimitError);
-    expect(() => font.glyphs(latin1Bytes('AAA'), 2, { checks: 0 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
+    expect(() => inOperation(() => font.glyphs(latin1Bytes('AAA'), 2, { checks: 0 }))).toThrow(ResourceLimitError);
+    expect(() => inOperation(() => font.glyphs(latin1Bytes('AAA'), 2, { checks: 0 }))).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
   it('names codes by a predefined encoding and takes widths from Widths', () => {
@@ -160,10 +168,10 @@ describe('composite fonts', () => {
       { number: 12, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000>>' },
     ]);
     const shown = Uint8Array.of(0, 65, 0, 66);
-    const atBudget = font.glyphs(shown, 2, { checks: 0 });
+    const atBudget = inOperation(() => font.glyphs(shown, 2, { checks: 0 }));
     expect(atBudget.kind === 'glyphs' ? pick(atBudget.glyphs, 'cid') : atBudget.kind).toStrictEqual([65, 66]);
-    expect(() => font.glyphs(shown, 1, { checks: 0 })).toThrow(ResourceLimitError);
-    expect(() => font.glyphs(shown, 1, { checks: 0 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
+    expect(() => inOperation(() => font.glyphs(shown, 1, { checks: 0 }))).toThrow(ResourceLimitError);
+    expect(() => inOperation(() => font.glyphs(shown, 1, { checks: 0 }))).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
   it('counts the codespace checks of two fonts that share a predefined CMap in the one count they are given', () => {
@@ -183,12 +191,14 @@ describe('composite fonts', () => {
     const [first, second] = [cache.font(pdfReference(10, 0), '10.0'), cache.font(pdfReference(11, 0), '11.0')];
     const codespace = { checks: 9_992_000 };
     const shown = [first, second].map(font => {
-      const result = font.glyphs(Uint8Array.of(0xff, 0xff), Number.POSITIVE_INFINITY, codespace);
+      const result = inOperation(() => font.glyphs(Uint8Array.of(0xff, 0xff), Number.POSITIVE_INFINITY, codespace));
       return result.kind === 'glyphs' ? pick(result.glyphs, 'code') : result.kind;
     });
     expect([shown, codespace.checks]).toStrictEqual([[[0xff_ff], [0xff_ff]], 10_000_000]);
-    expect(() => first.glyphs(Uint8Array.of(0x00, 0x00), Number.POSITIVE_INFINITY, codespace)).toThrow(ResourceLimitError);
-    expect(() => first.glyphs(Uint8Array.of(0x00, 0x00), Number.POSITIVE_INFINITY, codespace)).toThrow(expect.objectContaining({ reason: 'codespace-checks' }));
+    expect(() => inOperation(() => first.glyphs(Uint8Array.of(0x00, 0x00), Number.POSITIVE_INFINITY, codespace))).toThrow(ResourceLimitError);
+    expect(() => inOperation(() => first.glyphs(Uint8Array.of(0x00, 0x00), Number.POSITIVE_INFINITY, codespace))).toThrow(
+      expect.objectContaining({ reason: 'codespace-checks' }),
+    );
   });
 
   it('splits Identity-H strings into 2-byte CIDs and reads widths from W in both forms and DW', () => {
@@ -363,7 +373,7 @@ const PROGRAM =
   '000100000001000000000000636d6170000000000000001c0000003400000001000300010000000c000400280000000600000000000000413042ffff000000413042ffffffc4cfc40001000000000000';
 
 const embeddedGlyphs = (font: FontModel): ReadonlyArray<number | undefined> | string => {
-  const reading = font.embeddedCmap();
+  const reading = inOperation(() => font.embeddedCmap());
   if (reading?.kind !== 'cmap') {
     return reading?.kind ?? 'none';
   }
@@ -796,14 +806,14 @@ describe('embedded TrueType programs, by font type', () => {
       unitsPerEm: 2000,
     });
     const font = fontOf('<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 12 0 R>>', [descriptor, fontFile2(program)]);
-    const bounds = font.embeddedGlyphBounds();
-    const cmap = font.embeddedCmap();
+    const bounds = inOperation(() => font.embeddedGlyphBounds());
+    const cmap = inOperation(() => font.embeddedCmap());
     expect([bounds?.kind === 'bounds' ? bounds.bounds.bounds(1) : bounds?.kind, cmap?.kind === 'cmap' ? cmap.cmap.glyph(0x41) : cmap?.kind]).toStrictEqual([
       [0.25, -0.06, 0.45, 0.35],
       1,
     ]);
-    expect(font.embeddedGlyphBounds()).toBe(bounds);
-    expect(font.embeddedCmap()).toBe(cmap);
+    expect(inOperation(() => font.embeddedGlyphBounds())).toBe(bounds);
+    expect(inOperation(() => font.embeddedCmap())).toBe(cmap);
   });
 
   it('reads no FontFile2 program of a Type 1 font or of a CIDFontType0 descendant', () => {
@@ -812,7 +822,9 @@ describe('embedded TrueType programs, by font type', () => {
     const type1 = fontOf('<</Type/Font/Subtype/Type1/BaseFont/Test/FontDescriptor 12 0 R>>', objects);
     const cidFontType0 = fontOf(type0Font('/Identity-H', `${JAPAN1}/FontDescriptor 12 0 R`), objects);
     const trueType = fontOf('<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 12 0 R>>', objects);
-    expect([type1, cidFontType0, trueType].map(font => [font.embeddedCmap()?.kind, font.embeddedGlyphBounds()?.kind])).toStrictEqual([
+    expect(
+      [type1, cidFontType0, trueType].map(font => [inOperation(() => font.embeddedCmap())?.kind, inOperation(() => font.embeddedGlyphBounds())?.kind]),
+    ).toStrictEqual([
       [undefined, undefined],
       [undefined, undefined],
       ['cmap', 'bounds'],
@@ -828,9 +840,9 @@ describe('embedded TrueType programs, by font type', () => {
         }),
         undefined,
       ).font(pdfReference(10, 0), '10.0');
-    expect(load(program.length).embeddedCmap()?.kind).toBe('cmap');
-    expect(() => load(program.length - 1).embeddedCmap()).toThrow(ResourceLimitError);
-    expect(() => load(program.length - 1).embeddedCmap()).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(inOperation(() => load(program.length).embeddedCmap())?.kind).toBe('cmap');
+    expect(() => inOperation(() => load(program.length - 1).embeddedCmap())).toThrow(ResourceLimitError);
+    expect(() => inOperation(() => load(program.length - 1).embeddedCmap())).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 });
 

@@ -188,3 +188,32 @@ describe('properties', () => {
     );
   });
 });
+
+const type3Font = (charProcs: string): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<<${charProcs}>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>`;
+
+describe('processed bytes', () => {
+  // A glyph procedure of 2,000 path lines, each with four numbers, so that reading it costs far more than loading the file.
+  const lines = 2000;
+  const procedure = `1000 0 0 0 750 750 d1\n${'0 0 m 1 1 l S\n'.repeat(lines)}`;
+  const fileWith = (fonts: string): Uint8Array =>
+    textPdfBytes({
+      pages: [{ resources: `/Font<<${fonts}>>` }],
+      objects: [
+        { number: 110, body: type3Font('/a 111 0 R') },
+        { number: 111, body: streamBody('', procedure) },
+        { number: 112, body: type3Font('/a 111 0 R') },
+      ],
+    });
+  // Decoding the unfiltered procedure charges its bytes once, and lexing it charges each byte again and 128 for each of the six numbers of d1 and the four of each line.
+  const oneRead = 2 * procedure.length + 128 * (6 + 4 * lines);
+  const budget = Math.round(1.5 * oneRead);
+
+  it('charges every reading of a glyph procedure, including one that two fonts share', () => {
+    const one = listFonts(loadDocument(fileWith('/T3 110 0 R'), { maxProcessedBytes: budget }));
+    expect(one.fonts.map(entry => entry.type3)).toStrictEqual([{ glyphs: 'vector', procedures: 1, coloured: 0 }]);
+    expect(() => listFonts(loadDocument(fileWith('/T3 110 0 R/T4 112 0 R'), { maxProcessedBytes: budget }))).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
+    );
+  });
+});

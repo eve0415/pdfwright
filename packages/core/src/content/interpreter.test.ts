@@ -11,10 +11,13 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { FontCache } from '../font/loadFont.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
-import { interpretPage } from './interpreter.ts';
+import { interpretPage as interpretPageRaw } from './interpreter.ts';
+
+const interpretPage = inOperationOf(interpretPageRaw);
 
 interface Run {
   readonly covers: Array<CoverEvent>;

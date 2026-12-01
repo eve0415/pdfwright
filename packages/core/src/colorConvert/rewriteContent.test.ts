@@ -8,12 +8,15 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { readInlineImage } from '../testing/readInlineImage.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
 import { encodeAscii85 } from './inlineAscii85.ts';
-import { rewriteContentColors } from './rewriteContent.ts';
+import { rewriteContentColors as rewriteContentColorsRaw } from './rewriteContent.ts';
+
+const rewriteContentColors = inOperationOf(rewriteContentColorsRaw);
 
 const source = parseIccProfile(sourceBytes);
 const destination = parseIccProfile(destinationBytes);

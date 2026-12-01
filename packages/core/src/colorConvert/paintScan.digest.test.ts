@@ -7,9 +7,12 @@ import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { loadDocument } from '../document/loadDocument.ts';
 import { md5 } from '../hash/md5.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
-import { carrierScanBudget, scanPaint } from './paintScan.ts';
+import { carrierScanBudget, scanPaint as scanPaintRaw } from './paintScan.ts';
+
+const scanPaint = inOperationOf(scanPaintRaw);
 
 vi.mock(import('../hash/md5.ts'), { spy: true });
 

@@ -1,3 +1,5 @@
+import type { WorkBudget } from '../error/workBudget.ts';
+
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -49,18 +51,32 @@ const maxOutputBytes = (options?: InflateOptions): number => {
   return limit;
 };
 
-class InflateOutput {
+/** Inflated bytes under `limit`, throwing `max-output-bytes` past it, or the meter's own error past what the meter has left; the caller charges `length` to the meter. */
+export class InflateOutput {
   private readonly bytes = new ByteWriter();
   private readonly limit: number;
+  private readonly cap: number;
+  private readonly meter: WorkBudget | undefined;
 
-  constructor(limit: number) {
+  constructor(limit: number, meter: WorkBudget | undefined) {
     this.limit = limit;
+    this.meter = meter;
+    this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);
+  }
+
+  /** Bytes inflated so far. */
+  get length(): number {
+    return this.bytes.length;
   }
 
   private reserve(additional: number): void {
-    if (this.bytes.length + additional > this.limit) {
+    if (this.bytes.length + additional <= this.cap) {
+      return;
+    }
+    if (this.bytes.length + additional > this.limit || this.meter === undefined) {
       throw new ResourceLimitError('max-output-bytes', `inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
     }
+    this.meter.refuse();
   }
 
   push(byte: number): void {
@@ -170,9 +186,8 @@ const decodeCompressed = (reader: BitReader, output: InflateOutput, trees: reado
   }
 };
 
-const decodeRaw = (data: Uint8Array, limit: number): DecodedRaw => {
+const decodeRaw = (data: Uint8Array, output: InflateOutput): DecodedRaw => {
   const reader = new BitReader(data);
-  const output = new InflateOutput(limit);
   let last = 0;
   while (last === 0) {
     last = reader.readBits(1);
@@ -199,11 +214,11 @@ const decodeRaw = (data: Uint8Array, limit: number): DecodedRaw => {
 };
 
 /** Decodes a raw DEFLATE stream under the output limit. */
-export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Array => decodeRaw(data, maxOutputBytes(options)).data;
+export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Array =>
+  decodeRaw(data, new InflateOutput(maxOutputBytes(options), undefined)).data;
 
-/** Decodes a zlib stream and reports recoverable wrapper warnings. */
-export const inflateZlib = (data: Uint8Array, options?: InflateOptions): InflatedZlib => {
-  const limit = maxOutputBytes(options);
+/** Decodes a zlib stream into `output`, whose length after a failure is what was inflated before it. */
+export const inflateZlibInto = (data: Uint8Array, output: InflateOutput): InflatedZlib => {
   // RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set.
   if (data.length < 2) {
     throw new ParseError('truncated zlib header', data.length);
@@ -216,7 +231,7 @@ export const inflateZlib = (data: Uint8Array, options?: InflateOptions): Inflate
   if ((flg & 0x20) !== 0) {
     throw new UnsupportedFeatureError('preset dictionaries are unsupported');
   }
-  const decoded = decodeRaw(data.subarray(2), limit);
+  const decoded = decodeRaw(data.subarray(2), output);
   const trailerOffset = decoded.bytesConsumed + 2;
   const warnings: Array<FlateWarning> = [];
   // RFC 1950, 2.2 ends the stream with a four-byte ADLER32 field; without all four bytes there is no checksum to compare.
@@ -239,6 +254,10 @@ export const inflateZlib = (data: Uint8Array, options?: InflateOptions): Inflate
   }
   return { data: decoded.data, warnings };
 };
+
+/** Decodes a zlib stream and reports recoverable wrapper warnings. */
+export const inflateZlib = (data: Uint8Array, options?: InflateOptions): InflatedZlib =>
+  inflateZlibInto(data, new InflateOutput(maxOutputBytes(options), undefined));
 
 const decodeCompressedChunks = function* (reader: BitReader, output: ChunkedInflateOutput, trees: readonly [Huffman, Huffman]): Generator<Uint8Array> {
   // RFC 1951, 3.2.5 maps symbols 257-285 to lengths and distance symbols 0-29 to backward distances.

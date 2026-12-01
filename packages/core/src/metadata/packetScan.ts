@@ -1,5 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 
+import { currentMeter } from '../document/operation.ts';
+import { mustPropagate } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -69,9 +71,12 @@ const decodedCount = (document: DocumentInternals, objectNumber: number): number
     if (value.kind !== 'stream' || !value.dictionary.has(FILTER)) {
       return undefined;
     }
-    return count(decodeStream(value, { maxDecodedBytes: document.maxDecodedBytes, warn: ignore, deref: item => document.objects.deref(item) }));
+    return count(
+      decodeStream(value, { maxDecodedBytes: document.maxDecodedBytes, meter: currentMeter(), warn: ignore, deref: item => document.objects.deref(item) }),
+    );
   } catch (error: unknown) {
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof ResourceLimitError) {
+    // A stream that cannot be decoded within its own limits holds no packet that can be counted; the operation's budget running out ends the operation.
+    if (!mustPropagate(error) && (error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof ResourceLimitError)) {
       return 0;
     }
     throw error;

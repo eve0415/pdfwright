@@ -3,6 +3,8 @@ import type { LoadedDocument } from './loadDocument.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, SaveBase } from './readStructure.ts';
 
+import { withOperation } from './operation.ts';
+
 /** What other parts of the library read from a loaded document; the public interface does not expose it. */
 export interface DocumentInternals {
   readonly objects: EditedObjects;
@@ -11,6 +13,10 @@ export interface DocumentInternals {
   /** Where the newest trailer is in the source, when the cross-reference data was read rather than reconstructed. */
   readonly base: SaveBase | undefined;
   readonly maxDecodedBytes: number;
+  /** The bytes one operation on the document may process: stream bytes decoded and file syntax parsed. */
+  readonly maxProcessedBytes: number;
+  /** The decoded image bytes colour conversion may read in one operation on the document. */
+  readonly maxImageBytes: number;
   readonly maxNesting: number;
   /** The most steps of repeated work one colour conversion may spend on content that carriers paint. */
   readonly maxCarrierScanSteps: number;
@@ -28,3 +34,9 @@ export const registerInternals = (document: LoadedDocument, parts: DocumentInter
 
 /** The internals of a document this library loaded, or undefined for any other value. */
 export const internalsOf = (document: LoadedDocument): DocumentInternals | undefined => internals.get(document);
+
+/** Runs a public operation on `document` under the document's processed-bytes budget; a value this library did not load has no source to process. */
+export const withDocumentOperation = <T>(document: LoadedDocument, run: () => T): T => {
+  const parts = internals.get(document);
+  return parts === undefined ? run() : withOperation([document], parts, run);
+};

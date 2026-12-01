@@ -17,16 +17,21 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { readInlineImage } from '../testing/readInlineImage.ts';
 
-import { rewriteContentColors } from './rewriteContent.ts';
-import { rewritePageColors } from './rewritePage.ts';
+import { rewriteContentColors as rewriteContentColorsRaw } from './rewriteContent.ts';
+import { rewritePageColors as rewritePageColorsRaw } from './rewritePage.ts';
+
+const rewritePageColors = inOperationOf(rewritePageColorsRaw);
+const rewriteContentColors = inOperationOf(rewriteContentColorsRaw);
+const decodedData = inOperationOf(decodedDataRaw);
 
 const fixture = async (name: string): Promise<Uint8Array> =>
   Uint8Array.from(await readFile(new URL(`../../../../tests/fixtures/icc/${name}`, import.meta.url)));
@@ -119,7 +124,7 @@ const pageText = (document: ReturnType<typeof loadDocument>): string => {
   if (page.kind !== 'dictionary') {
     throw new Error('missing page');
   }
-  const stream = internals.objects.deref(page.entries.get(pdfName('Contents').bytes));
+  const stream = inOperation(() => internals.objects.deref(page.entries.get(pdfName('Contents').bytes)));
   if (stream?.kind !== 'stream') {
     throw new Error('missing content stream');
   }

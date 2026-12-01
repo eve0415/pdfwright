@@ -9,9 +9,12 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
-import { stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
+import { stitchCmykFunction as stitchCmykFunctionRaw, writeCmykFunction } from './stitchCmykFunction.ts';
+
+const stitchCmykFunction = inOperationOf(stitchCmykFunctionRaw);
 
 const documentWith = (objects: ReadonlyArray<TestObject>): LoadedDocument =>
   loadDocument(

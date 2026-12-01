@@ -6,9 +6,12 @@ import { describe, expect, it } from 'vitest';
 
 import { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
 
-import { ABSENT, COMPRESSED, FREE, IN_FILE, ObjectIndex, validateHeaders } from './objectIndex.ts';
+import { ABSENT, COMPRESSED, FREE, IN_FILE, ObjectIndex, validateHeaders as validateHeadersRaw } from './objectIndex.ts';
+
+const validateHeaders = inOperationOf(validateHeadersRaw);
 
 const entry = (objectNumber: number, type: XrefEntry['type'], [location, generation] = [0, 0]): XrefEntry => ({ objectNumber, type, location, generation });
 

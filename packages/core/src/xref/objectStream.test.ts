@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream } from './objectStream.ts';
@@ -7,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
@@ -14,6 +16,8 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
 import { decodeObjectStream, parseMember } from './objectStream.ts';
+
+const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
 interface Decoded {
   stream: DecodedObjectStream;
@@ -51,11 +55,11 @@ const objectStream = (header: string, body: string, entries: Array<[string, numb
 
 const decode = (stream: PdfObject, maxObjectStreamMembers = 100): Decoded => {
   const warnings: Array<LoadWarning> = [];
-  return { stream: decodeObjectStream(12, stream, context(warnings, maxObjectStreamMembers)), warnings };
+  return { stream: decodeObjectStream(12, stream, context(warnings, maxObjectStreamMembers), unlimited()), warnings };
 };
 
 const member = (decoded: DecodedObjectStream, objectNumber: number, index: number, warnings: Array<LoadWarning> = []): string => {
-  const value = parseMember(decoded, { objectNumber, index }, context(warnings));
+  const value = parseMember(decoded, { objectNumber, index }, context(warnings), unlimited());
   return latin1Text(serializeObject(value, { fractionDigits: 6 }));
 };
 

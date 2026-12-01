@@ -12,7 +12,7 @@ import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
 import { interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf } from '../../document/documentInternals.ts';
+import { internalsOf, withDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
@@ -504,42 +504,43 @@ const showPage = (listing: Listing, index: number): void => {
  * Lists every font dictionary the document's pages reach through their resources, one entry per font dictionary object, with its type, embedding, subset tag, encoding, ToUnicode state, the pages that reach it and the pages that show text with it.
  * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations` or `maxContentBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits throw ResourceLimitError.
  */
-export const listFonts = (document: LoadedDocument, options: ListFontsOptions = {}): FontInventory => {
-  const parts = internals(document);
-  // A value outside the type, as a caller without type checking can pass, is refused rather than read as true.
-  if (options.shownOn !== undefined && typeof options.shownOn !== 'boolean') {
-    throw new InvalidArgumentError(`listFonts: shownOn ${JSON.stringify(options.shownOn)} is not a boolean`);
-  }
-  const limits = interpreterLimits('listFonts', options);
-  const listing: Listing = {
-    document: parts,
-    fonts: new FontCache(parts, options.cmapProvider),
-    cache: createInheritedCache(),
-    limits,
-    found: new Map(),
-    pageResources: [],
-    resourcesProblems: [],
-    problems: [],
-  };
-  for (const [index, page] of parts.pages.entries()) {
-    walkPage(listing, index, page);
-  }
-  walkAcroForm(listing);
-  if (options.shownOn !== false) {
-    for (const index of parts.pages.keys()) {
-      showPage(listing, index);
+export const listFonts = (document: LoadedDocument, options: ListFontsOptions = {}): FontInventory =>
+  withDocumentOperation(document, () => {
+    const parts = internals(document);
+    // A value outside the type, as a caller without type checking can pass, is refused rather than read as true.
+    if (options.shownOn !== undefined && typeof options.shownOn !== 'boolean') {
+      throw new InvalidArgumentError(`listFonts: shownOn ${JSON.stringify(options.shownOn)} is not a boolean`);
     }
-  }
-  const built: Array<Built> = [];
-  for (const font of listing.found.values()) {
-    try {
-      built.push(buildEntry(parts, font));
-    } catch (error: unknown) {
-      if (!unreadable(error)) {
-        throw error;
+    const limits = interpreterLimits('listFonts', options);
+    const listing: Listing = {
+      document: parts,
+      fonts: new FontCache(parts, options.cmapProvider),
+      cache: createInheritedCache(),
+      limits,
+      found: new Map(),
+      pageResources: [],
+      resourcesProblems: [],
+      problems: [],
+    };
+    for (const [index, page] of parts.pages.entries()) {
+      walkPage(listing, index, page);
+    }
+    walkAcroForm(listing);
+    if (options.shownOn !== false) {
+      for (const index of parts.pages.keys()) {
+        showPage(listing, index);
       }
-      listing.problems.push({ page: Math.min(...font.pages, ...font.shownOn), reason: `font ${font.model.key} cannot be read: ${error.message}` });
     }
-  }
-  return { fonts: reusedTags(built).toSorted(order), unreadable: listing.problems };
-};
+    const built: Array<Built> = [];
+    for (const font of listing.found.values()) {
+      try {
+        built.push(buildEntry(parts, font));
+      } catch (error: unknown) {
+        if (!unreadable(error)) {
+          throw error;
+        }
+        listing.problems.push({ page: Math.min(...font.pages, ...font.shownOn), reason: `font ${font.model.key} cannot be read: ${error.message}` });
+      }
+    }
+    return { fonts: reusedTags(built).toSorted(order), unreadable: listing.problems };
+  });

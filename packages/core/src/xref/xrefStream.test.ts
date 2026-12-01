@@ -12,8 +12,11 @@ import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { fieldWidths, indexRuns, streamData } from '../save/xrefWriter.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 
-import { readXrefStream } from './xrefStream.ts';
+import { readXrefStream as readXrefStreamRaw } from './xrefStream.ts';
+
+const readXrefStream = inOperationOf(readXrefStreamRaw);
 
 // The offset a ParseError reports, or a description of the other outcome, so that one equality checks both the class and the offset.
 const parseErrorOffset = (run: () => void): { readonly offset: number } | string => {

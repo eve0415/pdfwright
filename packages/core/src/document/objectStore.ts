@@ -12,6 +12,8 @@ import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
+import { currentMeter } from './operation.ts';
+
 export interface StoreContext extends ObjectStreamContext {
   readonly generationMismatch: 'error' | 'null';
   /** Approximate budget for parsed objects kept in memory, in bytes. */
@@ -123,7 +125,12 @@ export class ObjectStore {
       const object = this.load(objectNumber);
       // Keep resolution active through Filter and DecodeParms dereferencing (ISO 32000-1:2008, 7.3.8.2, Table 5), after load has finished parsing the stream.
       this.resolving.add(objectNumber);
-      const stream = decodeObjectStream(objectNumber, object?.value ?? { kind: 'null' }, { ...this.context, deref: value => this.deref(value) });
+      const stream = decodeObjectStream(
+        objectNumber,
+        object?.value ?? { kind: 'null' },
+        { ...this.context, deref: value => this.deref(value) },
+        currentMeter(),
+      );
       this.decoded.set(objectNumber, stream);
       for (const number of this.decoded.keys()) {
         if (this.decoded.size <= DECODED_STREAMS) {
@@ -151,6 +158,7 @@ export class ObjectStore {
           this.context.warn(warning);
         },
       },
+      currentMeter(),
     );
     const member = stream.members[index];
     const source: CompressedSource = { kind: 'compressed', streamNumber, index, valueStart: member?.start ?? 0, valueEnd: member?.end ?? 0, clean };
@@ -184,6 +192,7 @@ export class ObjectStore {
     }
     this.resolving.add(objectNumber);
     try {
+      const meter = currentMeter();
       const context = {
         ...this.context,
         warn: (warning: LoadWarning): void => {
@@ -192,13 +201,18 @@ export class ObjectStore {
         },
       };
       const parsed = this.source.parseAt(entry.location, context, (window, local, lexContext) =>
-        parseIndirectObject(window, local, {
-          ...lexContext,
-          maxNesting: this.context.maxNesting,
-          maxObjectValues: this.context.maxObjectValues,
-          resolveLength: (number, generation) => this.resolveLength(number, generation),
-          lastEndstream: () => this.endstreamHint(),
-        }),
+        parseIndirectObject(
+          window,
+          local,
+          {
+            ...lexContext,
+            maxNesting: this.context.maxNesting,
+            maxObjectValues: this.context.maxObjectValues,
+            resolveLength: (number, generation) => this.resolveLength(number, generation),
+            lastEndstream: () => this.endstreamHint(),
+          },
+          meter,
+        ),
       );
       if (parsed.objectNumber !== objectNumber || parsed.generation !== entry.generation) {
         throw new ParseError(`object ${String(objectNumber)} ${String(entry.generation)} is not at its cross-reference offset`, entry.location);

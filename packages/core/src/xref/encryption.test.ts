@@ -6,10 +6,13 @@ import { EncryptedDocumentError } from '../error/encryptedDocumentError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { refuseEncryption } from './encryption.ts';
-import { readSectionChain, searchOrder } from './sectionChain.ts';
+import { readSectionChain as readSectionChainRaw, searchOrder } from './sectionChain.ts';
+
+const readSectionChain = inOperationOf(readSectionChainRaw);
 
 const ignore = (): void => {
   // Warnings are not under test here.

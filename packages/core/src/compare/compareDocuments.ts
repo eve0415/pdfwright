@@ -10,6 +10,7 @@ import type { GraphContext } from './valueGraph.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, inherited } from '../document/loadedPage.ts';
+import { withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -290,9 +291,18 @@ class Comparison {
 /**
  * Compares two loaded documents by what they show and carry, never by object numbers: page count, boxes, content, resources, fonts, page-piece data and the remaining page and document entries.
  * Each difference means the documents differ there; a caller decides which kinds an edit was allowed to produce.
+ * Both documents are read under one processed-bytes budget, the smaller of their two maxProcessedBytes.
  */
 export const compareDocuments = (a: LoadedDocument, b: LoadedDocument, options: CompareOptions = {}): DocumentComparison => {
   const sides: Sides = { a: internals(a, 'a'), b: internals(b, 'b') };
+  const limits = {
+    maxProcessedBytes: Math.min(sides.a.maxProcessedBytes, sides.b.maxProcessedBytes),
+    maxImageBytes: Math.min(sides.a.maxImageBytes, sides.b.maxImageBytes),
+  };
+  return withOperation([a, b], limits, () => compareSides(sides, options));
+};
+
+const compareSides = (sides: Sides, options: CompareOptions): DocumentComparison => {
   const include = new Set(options.include ?? AREAS);
   const comparison = new Comparison(sides, include);
   const pagesA = sides.a.pages;

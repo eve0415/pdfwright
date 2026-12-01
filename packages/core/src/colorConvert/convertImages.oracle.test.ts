@@ -19,18 +19,23 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { convertImages } from './convertImages.ts';
+import { convertImages as convertImagesRaw } from './convertImages.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
 import { convertImageRow, readImageSample } from './imageRows.ts';
 import { jpxHasRgbColor } from './jpxColor.ts';
-import { rewritePageColors } from './rewritePage.ts';
+import { rewritePageColors as rewritePageColorsRaw } from './rewritePage.ts';
+
+const convertImages = inOperationOf(convertImagesRaw);
+const decodedData = inOperationOf(decodedDataRaw);
+const rewritePageColors = inOperationOf(rewritePageColorsRaw);
 
 const fixture = async (name: string): Promise<Uint8Array> =>
   Uint8Array.from(await readFile(new URL(`../../../../tests/fixtures/icc/${name}`, import.meta.url)));

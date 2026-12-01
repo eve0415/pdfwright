@@ -1,6 +1,6 @@
-import { ParseError } from '../error/parseError.ts';
+import type { BoundedOutput } from './boundedOutput.ts';
 
-import { BoundedOutput } from './boundedOutput.ts';
+import { ParseError } from '../error/parseError.ts';
 
 const CLEAR = 256;
 const EOD = 257;
@@ -9,8 +9,8 @@ const EOD = 257;
  * ISO 32000-1:2008, 7.4.4.2: codes of 9 to 12 bits, 256 clears the table and 257 marks EOD.
  * With EarlyChange 1 (the default, Table 8) the code length grows one code early.
  */
-export const decodeLzw = (data: Uint8Array, options: { readonly earlyChange: number; readonly maxOutputBytes: number }): Uint8Array => {
-  const output = new BoundedOutput(options.maxOutputBytes, 'LZWDecode');
+export const decodeLzw = (data: Uint8Array, options: { readonly earlyChange: number; readonly output: BoundedOutput }): Uint8Array => {
+  const { output } = options;
   const early = options.earlyChange === 0 ? 0 : 1;
   const table: Array<Uint8Array> = [];
   for (let byte = 0; byte < 256; byte++) {

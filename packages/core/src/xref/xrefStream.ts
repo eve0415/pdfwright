@@ -4,6 +4,7 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { IndirectObjectContext } from '../parse/indirectObject.ts';
 import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -141,8 +142,9 @@ const readEntries = (reader: EntryReader, { index, total }: Layout): Array<XrefE
 
 /** Reads the cross-reference stream whose object header is at `offset` (ISO 32000-1:2008, 7.5.8). */
 export const readXrefStream = (source: ByteSource, offset: number, context: XrefContext): StreamSection => {
+  const meter = currentMeter();
   const object = source.parseAt(offset, context, (window, local, lexContext) =>
-    parseIndirectObject(window, local, { ...lexContext, maxNesting: context.maxNesting, maxObjectValues: context.maxObjectValues }),
+    parseIndirectObject(window, local, { ...lexContext, maxNesting: context.maxNesting, maxObjectValues: context.maxObjectValues }, meter),
   );
   const { value, source: extent } = object;
   const at = extent.objectStart;
@@ -159,7 +161,7 @@ export const readXrefStream = (source: ByteSource, offset: number, context: Xref
   if (structure.total > source.length + 1024) {
     throw new ParseError(`the cross-reference stream lists ${String(structure.total)} entries, more than the file has bytes`, at);
   }
-  const data = decodeStream(value, { maxDecodedBytes: context.maxDecodedBytes, warn: context.warn });
+  const data = decodeStream(value, { maxDecodedBytes: context.maxDecodedBytes, meter, warn: context.warn });
   const entries = readEntries({ data, widths: structure.widths, at, warn: context.warn }, structure);
   return {
     kind: 'stream',

@@ -15,7 +15,7 @@ import type { SpotConversionReport } from './convertSpots.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { PageRewriteReport } from './rewritePage.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { preparePdfX4Pages } from '../pdfx/preparePages.ts';
@@ -63,50 +63,51 @@ export interface ConversionReport {
 }
 
 /** Writes the output intent for the caller's CMYK profile, converts reachable RGB and calibrated colours to that profile, and with `pdfx` set adds missing TrimBoxes, page groups and PDF/X-4 identification. */
-export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOptions): ConversionReport => {
-  const sourceRgbProfile = parseIccProfile(options.sourceRgbProfile);
-  const outputProfile = parseIccProfile(options.outputProfile);
-  if (sourceRgbProfile.header.colorSpace !== 'RGB') {
-    throw new ValidationError('sourceRgbProfile must be an RGB ICC profile', 'color-space');
-  }
-  const policy = options.outputIntent.existing === undefined ? {} : { existing: options.outputIntent.existing };
-  checkConversionRefusals(document, outputProfile, { outputIntent: policy });
-  const conversion: RewriteColorOptions = { ...options, sourceRgbProfile, outputProfile };
-  const pdfx = options.pdfx !== undefined && options.pdfx !== false;
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
-  const previous = internals.objects.fork();
-  const version = internals.pdfX4VersionState();
-  try {
-    const outputIntent = writeGtsPdfxOutputIntent(document, { outputProfile: options.outputProfile, ...options.outputIntent, pdfx });
-    // ISO 32000-1:2008, 11.6.5.2, Table 144: a luminosity mask takes its values from the RGB content of its group, so masks are planned before any other pass converts that content.
-    const refusals: Array<UnsupportedFeatureError> = [];
-    const groups = convertTransparencyGroups(document, conversion, refusals);
-    // ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5: forms, coloured tiling patterns and Type 3 glyphs start in the graphics state of the content that paints them, so they are planned from that content before any of it is rewritten, and every refusal of the plan comes before its first write.
-    const budget = carrierScanBudget(internals.maxCarrierScanSteps);
-    const plan = scanPaint(document, conversion, budget);
-    const forms = convertForms(document, conversion, plan);
-    const page = rewritePageColors(document, conversion);
-    const images = convertImages(document, conversion, plan);
-    const indexed = convertIndexedSpaces(document, conversion);
-    const spots = convertSpotSpaces(document, conversion);
-    // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
-    const shadings = convertShadings(document, conversion, budget, plan.inherited);
-    const meshes = convertMeshShadings(document, conversion);
-    const otherCarriers = convertOtherCarriers(document, conversion, plan);
-    const pageBoxes = options.pdfx === undefined || options.pdfx === false ? undefined : preparePdfX4Pages(document, options.pdfx);
-    const metadata = options.pdfx === undefined || options.pdfx === false ? undefined : writePdfX4Metadata(document, options.pdfx);
-    // The mask planning refuses paint that the later passes also check, so its refusal waits for them and malformed paint is rejected as invalid first.
-    const [refusal] = refusals;
-    if (refusal !== undefined) {
-      throw refusal;
+export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOptions): ConversionReport =>
+  withDocumentOperation(document, () => {
+    const sourceRgbProfile = parseIccProfile(options.sourceRgbProfile);
+    const outputProfile = parseIccProfile(options.outputProfile);
+    if (sourceRgbProfile.header.colorSpace !== 'RGB') {
+      throw new ValidationError('sourceRgbProfile must be an RGB ICC profile', 'color-space');
     }
-    return { page, forms, images, indexed, spots, shadings, meshes, groups, otherCarriers, outputIntent, pageBoxes, metadata };
-  } catch (error: unknown) {
-    internals.objects.adopt(previous);
-    internals.restorePdfX4VersionState(version);
-    throw error;
-  }
-};
+    const policy = options.outputIntent.existing === undefined ? {} : { existing: options.outputIntent.existing };
+    checkConversionRefusals(document, outputProfile, { outputIntent: policy });
+    const conversion: RewriteColorOptions = { ...options, sourceRgbProfile, outputProfile };
+    const pdfx = options.pdfx !== undefined && options.pdfx !== false;
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new ValidationError('document internals are unavailable');
+    }
+    const previous = internals.objects.fork();
+    const version = internals.pdfX4VersionState();
+    try {
+      const outputIntent = writeGtsPdfxOutputIntent(document, { outputProfile: options.outputProfile, ...options.outputIntent, pdfx });
+      // ISO 32000-1:2008, 11.6.5.2, Table 144: a luminosity mask takes its values from the RGB content of its group, so masks are planned before any other pass converts that content.
+      const refusals: Array<UnsupportedFeatureError> = [];
+      const groups = convertTransparencyGroups(document, conversion, refusals);
+      // ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5: forms, coloured tiling patterns and Type 3 glyphs start in the graphics state of the content that paints them, so they are planned from that content before any of it is rewritten, and every refusal of the plan comes before its first write.
+      const budget = carrierScanBudget(internals.maxCarrierScanSteps);
+      const plan = scanPaint(document, conversion, budget);
+      const forms = convertForms(document, conversion, plan);
+      const page = rewritePageColors(document, conversion);
+      const images = convertImages(document, conversion, plan);
+      const indexed = convertIndexedSpaces(document, conversion);
+      const spots = convertSpotSpaces(document, conversion);
+      // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
+      const shadings = convertShadings(document, conversion, budget, plan.inherited);
+      const meshes = convertMeshShadings(document, conversion);
+      const otherCarriers = convertOtherCarriers(document, conversion, plan);
+      const pageBoxes = options.pdfx === undefined || options.pdfx === false ? undefined : preparePdfX4Pages(document, options.pdfx);
+      const metadata = options.pdfx === undefined || options.pdfx === false ? undefined : writePdfX4Metadata(document, options.pdfx);
+      // The mask planning refuses paint that the later passes also check, so its refusal waits for them and malformed paint is rejected as invalid first.
+      const [refusal] = refusals;
+      if (refusal !== undefined) {
+        throw refusal;
+      }
+      return { page, forms, images, indexed, spots, shadings, meshes, groups, otherCarriers, outputIntent, pageBoxes, metadata };
+    } catch (error: unknown) {
+      internals.objects.adopt(previous);
+      internals.restorePdfX4VersionState(version);
+      throw error;
+    }
+  });

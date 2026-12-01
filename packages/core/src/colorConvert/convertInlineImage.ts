@@ -8,6 +8,7 @@ import type { RewriteColorOptions } from './rewriteContent.ts';
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { chargeImage } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -20,7 +21,7 @@ import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { convertIndexedColorSpace } from './convertIndexed.ts';
-import { drainRows } from './drainRows.ts';
+import { chargedRows, drainRows } from './drainRows.ts';
 import { convertImageRow } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
@@ -198,11 +199,14 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
   const colorTransform = inlineColorTransform(values);
   // ISO 32000-1:2008, 7.4.8, Table 13: APP14 overrides an inline image's DecodeParms ColorTransform.
   const { maxDecodedBytes } = internals;
+  // This conversion of this inline image, charged at its declared size before the JPEG is parsed.
+  const read = { image: {}, declared: 3 * width * height, encoded: image.data };
+  chargeImage(read.image, read.declared);
   const jpeg = decodeJpeg(image.data, colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform });
   if (jpeg.components !== 3 || jpeg.width !== width || jpeg.height !== height) {
     return invalid('inline JPEG frame geometry differs from its dictionary');
   }
-  const rows = jpeg.rows();
+  const rows = chargedRows(read, () => jpeg.rows());
   drainRows(rows);
   const space = resolveSourceSpace(document, pdfName('DeviceRGB'), { resources, sourceRgbProfile: options.sourceRgbProfile });
   if (space.kind !== 'rgb') {
@@ -217,7 +221,7 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
       lut8LabEncoding: options.lut8LabEncoding ?? 'icc',
     });
     const deflater = createDeflateStream();
-    for (const row of jpeg.rows()) {
+    for (const row of chargedRows(read, () => jpeg.rows())) {
       yield* deflater.push(convertImageRow(row, { width, channels: 3, bits: 8, transform, decode }));
     }
     yield deflater.finish();
@@ -324,6 +328,8 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   }
   const ceiling = Math.min(internals.maxDecodedBytes, 4 * 1024 * 1024);
   const { width, height, bits, inputRow, outputBits } = geometry(values, ceiling);
+  // An inline image is converted once, here, and charged at its declared size before it is decoded.
+  chargeImage({}, inputRow * height);
   const data = decodedData(internals, { kind: 'stream', dictionary: filterDictionary(values), data: image.data });
   if (typeof data === 'string') {
     return invalid(`inline image cannot be decoded: ${data}`);

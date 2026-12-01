@@ -10,10 +10,14 @@ import { ParseError } from '../error/parseError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
 
-import { locateStartxref } from './locate.ts';
-import { readSectionChain, searchOrder } from './sectionChain.ts';
+import { locateStartxref as locateStartxrefRaw } from './locate.ts';
+import { readSectionChain as readSectionChainRaw, searchOrder } from './sectionChain.ts';
+
+const locateStartxref = inOperationOf(locateStartxrefRaw);
+const readSectionChain = inOperationOf(readSectionChainRaw);
 
 interface Chain {
   chain: SectionChain;

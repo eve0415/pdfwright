@@ -1,10 +1,14 @@
+import type { PredictorParameters } from './predictor.ts';
+
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
-import { undoPredictor } from './predictor.ts';
+import { undoPredictor as undoPredictorMetered } from './predictor.ts';
+
+const undoPredictor = (data: Uint8Array, parameters: PredictorParameters): Uint8Array => undoPredictorMetered(data, parameters, undefined);
 
 const paeth = (left: number, above: number, upperLeft: number): number => {
   const estimate = left + above - upperLeft;

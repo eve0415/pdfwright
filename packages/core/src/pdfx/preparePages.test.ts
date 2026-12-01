@@ -1283,3 +1283,45 @@ describe('pdfx page preparation', () => {
     });
   });
 });
+
+describe('processed bytes', () => {
+  // Two pages without a TrimBox whose dictionaries each hold a 64 KiB comment, so that every parse of a page is expensive and, with the cache off, every read of a page parses it again.
+  const padding = `%${'x'.repeat(64 * 1024)}\n`;
+  const pages = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R${padding}/MediaBox[0 0 612 792]/Resources<<>>>>` },
+        { number: 4, body: `<</Type/Page/Parent 2 0 R${padding}/MediaBox[0 0 612 792]/Resources<<>>>>` },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+  // What one budget gives: loading refused, the pages prepared, or the call refused with the edits that remain afterwards, read where a save would take them from.
+  const attempt = (budget: number): string => {
+    let document: LoadedDocument;
+    try {
+      document = loadDocument(pages, { maxProcessedBytes: budget, parsedObjectCacheBytes: 0 });
+    } catch (error: unknown) {
+      return `load refused: ${error instanceof ResourceLimitError ? error.reason : String(error)}`;
+    }
+    try {
+      preparePdfX4Pages(document);
+      return 'prepared';
+    } catch (error: unknown) {
+      const objects = internalsOf(document)?.objects;
+      return `refused: ${error instanceof ResourceLimitError ? error.reason : String(error)}, ${String(objects?.changes.size)} edits, ${String(objects?.fullRewriteReason)}`;
+    }
+  };
+
+  it('leaves the document unchanged when the budget runs out part way through the pages it edits', () => {
+    // Budgets from less than loading needs to well past what the call needs, in steps of a quarter of a page parse, so that some run out after the first page's TrimBox was set.
+    const budgets = Array.from({ length: 237 }, (_, step) => (64 + 16 * step) * 1024);
+    expect(new Set(budgets.map(budget => attempt(budget)))).toStrictEqual(
+      new Set(['load refused: max-processed-bytes', 'refused: max-processed-bytes, 0 edits, undefined', 'prepared']),
+    );
+  });
+});

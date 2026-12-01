@@ -40,6 +40,10 @@ export interface SaveInput {
   readonly fileIdentifier: 'derive' | readonly [Uint8Array, Uint8Array];
   /** Warnings found before serialization, such as a raised version. */
   readonly warnings: ReadonlyArray<SaveWarning>;
+  /** The processed-bytes budget of each read of a streamed result, which generates its produced streams again. */
+  readonly maxProcessedBytes: number;
+  /** The image-bytes budget of each read of a streamed result. */
+  readonly maxImageBytes: number;
 }
 
 // ISO 32000-1:2008, 7.5.4: a deleted object's entry is added to the linked list of free entries, and "The entry's generation number shall be incremented by 1"; at 65,535 "it shall never be reused".
@@ -279,7 +283,7 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const details = { mode: 'incremental', warnings } as const;
   if (input.produced.size > 0) {
     const parts = emitter.finishParts();
-    return streamedPdf(() => emittedChunks(parts), details);
+    return streamedPdf(() => emittedChunks(parts), { ...details, maxProcessedBytes: input.maxProcessedBytes, maxImageBytes: input.maxImageBytes });
   }
   return savedPdf(emitter.finish(), details);
 };

@@ -7,10 +7,13 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { pageContent } from './pageContent.ts';
+import { pageContent as pageContentRaw } from './pageContent.ts';
+
+const pageContent = inOperationOf(pageContentRaw);
 
 const stream = (number: number, data: string, dictionary = ''): TestObject => ({ number, body: streamBody(dictionary, data) });
 

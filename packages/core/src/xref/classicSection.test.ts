@@ -12,9 +12,12 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { writeTable } from '../save/xrefWriter.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
-import { readClassicSection } from './classicSection.ts';
+import { readClassicSection as readClassicSectionRaw } from './classicSection.ts';
+
+const readClassicSection = inOperationOf(readClassicSectionRaw);
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 

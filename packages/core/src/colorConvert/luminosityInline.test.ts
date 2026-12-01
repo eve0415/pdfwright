@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import { readContent } from '../content/contentOperations.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { readInlineImage } from '../testing/readInlineImage.ts';
 
-import { grayInlineImage } from './luminosityInline.ts';
+import { grayInlineImage as grayInlineImageRaw } from './luminosityInline.ts';
+
+const grayInlineImage = inOperationOf(grayInlineImageRaw);
 
 describe('luminosity inline image conversion', () => {
   it('writes a gray inline image whose zlib data ends in white space and EI so that it reads back whole', () => {

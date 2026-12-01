@@ -8,12 +8,16 @@ import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { convertForms } from './convertForms.ts';
+import { convertForms as convertFormsRaw } from './convertForms.ts';
+
+const convertForms = inOperationOf(convertFormsRaw);
+const decodedData = inOperationOf(decodedDataRaw);
 
 const fixture = async (name: string): Promise<Uint8Array> =>
   Uint8Array.from(await readFile(new URL(`../../../../tests/fixtures/icc/${name}`, import.meta.url)));
@@ -235,7 +239,7 @@ const pageText = (document: ReturnType<typeof loadDocument>): string => {
   if (page.kind !== 'dictionary' || internals === undefined) {
     throw new Error('page is missing');
   }
-  const stream = internals.objects.deref(page.entries.get(pdfName('Contents').bytes));
+  const stream = inOperation(() => internals.objects.deref(page.entries.get(pdfName('Contents').bytes)));
   if (stream?.kind !== 'stream') {
     throw new Error('page content is missing');
   }

@@ -9,11 +9,23 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
-import { ResolvedTexts } from './resolvedText.ts';
+import { ResolvedTexts as ResolvedTextsOutsideOperation } from './resolvedText.ts';
 
 const FIRST = 20;
+
+// ResolvedTexts as a comparison runs it, inside an operation.
+class ResolvedTexts extends ResolvedTextsOutsideOperation {
+  override text(...args: Parameters<ResolvedTextsOutsideOperation['text']>): string {
+    return inOperation(() => super.text(...args));
+  }
+
+  override encoding(...args: Parameters<ResolvedTextsOutsideOperation['encoding']>): string | undefined {
+    return inOperation(() => super.encoding(...args));
+  }
+}
 
 // Objects that each refer only to objects numbered above them, so that no reference leads back into a cycle.
 const acyclicObjects = fc.integer({ min: 1, max: 8 }).chain(count =>
@@ -94,7 +106,7 @@ const fewestSteps = (internals: DocumentInternals, describe: (texts: ResolvedTex
 const extraSteps = (size: number): number => {
   const ring = Array.from({ length: size }, (_, index) => `[${String(22 + ((index + 1) % size))} 0 R ${String(index)}]`);
   const internals = internalsOrThrow(['<</X 22 0 R>>', '<</Y 23 0 R>>', ...ring]);
-  const [first, second] = [FIRST, 21].map(number => internals.objects.deref(pdfReference(number, 0)));
+  const [first, second] = [FIRST, 21].map(number => inOperation(() => internals.objects.deref(pdfReference(number, 0))));
   return fewestSteps(internals, texts => [texts.text(first), texts.text(second)]) - fewestSteps(internals, texts => [texts.text(first)]);
 };
 
@@ -127,7 +139,7 @@ describe('reference cycles', () => {
     'describes the encoding of a stream whose %s leads into a cycle the same whichever object of the cycle was met first',
     key => {
       const internals = internalsOrThrow([streamBody(`/${key} 21 0 R`, 'x'), '[22 0 R 1]', '[21 0 R 2]', streamBody(`/${key} 22 0 R`, 'x')]);
-      const [stream, other] = [FIRST, 23].map(number => internals.objects.deref(pdfReference(number, 0)));
+      const [stream, other] = [FIRST, 23].map(number => inOperation(() => internals.objects.deref(pdfReference(number, 0))));
       if (stream?.kind !== 'stream' || other?.kind !== 'stream') {
         throw new Error('objects 20 and 23 are not streams');
       }
@@ -173,7 +185,7 @@ describe('reference cycles', () => {
   // A cycle of references alone reads differently in a stream encoding, so encodings are described apart from other values, and the same two-object cycle is described again for one.
   it('counts the steps of describing stream encodings toward the same limit as those of other values', () => {
     const internals = internalsOrThrow([streamBody('/Filter 21 0 R', 'x'), '[22 0 R]', '[21 0 R]']);
-    const stream = internals.objects.deref(pdfReference(FIRST, 0));
+    const stream = inOperation(() => internals.objects.deref(pdfReference(FIRST, 0)));
     if (stream?.kind !== 'stream') {
       throw new Error('object 20 is not a stream');
     }
@@ -241,7 +253,7 @@ describe('reference cycles', () => {
 
   it('describes a value asked for again without taking more steps', () => {
     const internals = internalsOrThrow(['<</Type/Encoding/X 21 0 R>>', '[21 0 R]']);
-    const value = internals.objects.deref(pdfReference(FIRST, 0));
+    const value = inOperation(() => internals.objects.deref(pdfReference(FIRST, 0)));
     const texts = new ResolvedTexts(
       internals,
       fewestSteps(internals, once => [once.text(value)]),
@@ -284,7 +296,7 @@ describe('reference cycles', () => {
   it('describes an array of many items that leads into a cycle', { timeout: 30_000 }, () => {
     const internals = internalsOrThrow(['<</X 21 0 R>>', `[${'22 0 R '.repeat(WIDE)}]`, '[22 0 R]', '<</X 24 0 R>>', '[22 0 R 22 0 R]']);
     const texts = new ResolvedTexts(internals);
-    const direct = texts.text(internals.objects.deref(pdfReference(FIRST, 0)));
+    const direct = texts.text(inOperation(() => internals.objects.deref(pdfReference(FIRST, 0))));
     expect([direct === new ResolvedTexts(internals).text(pdfReference(FIRST, 0)), direct === texts.text(pdfReference(23, 0))]).toStrictEqual([true, false]);
   });
 
@@ -294,7 +306,7 @@ describe('reference cycles', () => {
       maxObjectValues: 2 * WIDE + 1,
     });
     const texts = new ResolvedTexts(internals);
-    const direct = texts.text(internals.objects.deref(pdfReference(FIRST, 0)));
+    const direct = texts.text(inOperation(() => internals.objects.deref(pdfReference(FIRST, 0))));
     expect([direct === new ResolvedTexts(internals).text(pdfReference(FIRST, 0)), direct === texts.text(pdfReference(23, 0))]).toStrictEqual([true, false]);
   });
 });
@@ -305,7 +317,7 @@ describe('wide values', { timeout: 30_000 }, () => {
 
   it('reads an array of many items', () => {
     const internals = internalsOrThrow([`[${'1 '.repeat(WIDEST)}2]`], { maxObjectValues: WIDEST + 2 });
-    expect(new ResolvedTexts(internals).text(internals.objects.deref(pdfReference(FIRST, 0)))).toBe(`[${'n1 '.repeat(WIDEST)}n2]`);
+    expect(new ResolvedTexts(internals).text(inOperation(() => internals.objects.deref(pdfReference(FIRST, 0))))).toBe(`[${'n1 '.repeat(WIDEST)}n2]`);
   });
 
   it('reads a dictionary of many entries', () => {
@@ -314,7 +326,7 @@ describe('wide values', { timeout: 30_000 }, () => {
       [`<<${entries.join('')}>>`, `<<${entries.toReversed().join('')}>>`, `<<${entries.with(-1, `/K${String(WIDEST - 1)} 2`).join('')}>>`],
       { maxObjectValues: 2 * WIDEST + 1 },
     );
-    const texts = [FIRST, 21, 22].map(number => new ResolvedTexts(internals).text(internals.objects.deref(pdfReference(number, 0))));
+    const texts = [FIRST, 21, 22].map(number => new ResolvedTexts(internals).text(inOperation(() => internals.objects.deref(pdfReference(number, 0)))));
     expect([texts[0] === texts[1], texts[0] === texts[2]]).toStrictEqual([true, false]);
   });
 });
@@ -515,7 +527,8 @@ describe('properties', () => {
     fc.assert(
       fc.property(graphs, ({ bodies, order, direct }) => {
         const internals = internalsOrThrow(bodies.map(written));
-        const asked = (index: number) => (direct[index] === true ? internals.objects.deref(pdfReference(FIRST + index, 0)) : pdfReference(FIRST + index, 0));
+        const asked = (index: number) =>
+          direct[index] === true ? inOperation(() => internals.objects.deref(pdfReference(FIRST + index, 0))) : pdfReference(FIRST + index, 0);
         const shared = new ResolvedTexts(internals);
         const texts = order.map(index => shared.text(asked(index)));
         expect(texts).toStrictEqual(order.map(index => new ResolvedTexts(internals).text(asked(index))));

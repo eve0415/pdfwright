@@ -10,7 +10,7 @@ import type { SignatureProtection } from './signatures.ts';
 import type { ReadPacket } from './xmp/readXmp.ts';
 import type { ManagedValues } from './xmp/writeXmp.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -298,73 +298,74 @@ const prepare = (document: DocumentInternals, input: MetadataInput, options: Set
  * By default the next save must rewrite the file, so that it holds exactly one document packet; documents whose signatures a rewrite could invalidate are then refused (ValidationError signed-document).
  * Everything is validated before anything changes. The reachability walk parses every object reachable from the trailer, and a rewrite unpacks any object stream holding a changed object, such as a compressed catalog.
  */
-export const setMetadata = (document: LoadedDocument, input: MetadataInput, options: SetMetadataOptions = {}): MetadataChange => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new InvalidArgumentError('setMetadata needs a document from loadDocument');
-  }
-  const keep = options.revisions === 'keep';
-  const { state, resolved, documentId, previous, versionId, renditionClass, write, plan, graph } = prepare(internals, input, options);
-  const supersededPackets = keep ? supersededCount(internals, state, graph) : undefined;
-  // Every edit is made on a fork of the document's edits, and adopted only once all of them, and the packet, have been made without an error.
-  const objects = internals.objects.fork();
-  const staged: DocumentInternals = { ...internals, objects };
-  const placement = placeObjects(staged, state, plan);
-  const deletedOrphans = deleteOrphans(staged);
-  if (!keep) {
-    objects.requireFullRewrite('metadata-history');
-  } else if (signatureProtection(internals) !== undefined) {
-    objects.requireIncrementalSave();
-  }
-  const excluded = new Set([placement.packet.objectNumber]);
-  const metadataDate = xmpDateString(input.modificationDate);
-  // When the InstanceID is derived, the digest covers every other object the save writes, the Info dictionary included, and the packet with a fixed-width placeholder.
-  const produce = (changes: ReadonlyMap<number, ObjectChange>, fractionDigits: number): ProducedPacket => {
-    const serializeOptions = { store: objects.store, fractionDigits };
-    const serialize = ({ objectNumber, value }: { readonly objectNumber: number; readonly value: PdfObject }): Uint8Array =>
-      changedObjectBytes(objectNumber, value, serializeOptions);
-    let { instanceId } = options;
-    if (instanceId === undefined) {
-      const draft = write(managedValues(resolved, input, { documentId, instanceId: SAMPLE_INSTANCE_ID, versionId, renditionClass }));
-      const digest = createMd5()
-        .update(changesDigest(changes, excluded, serialize))
-        .update(draft.bytes)
-        .digest();
-      instanceId = deriveInstanceId({ documentId, metadataDate, previous, changes: digest });
+export const setMetadata = (document: LoadedDocument, input: MetadataInput, options: SetMetadataOptions = {}): MetadataChange =>
+  withDocumentOperation(document, () => {
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new InvalidArgumentError('setMetadata needs a document from loadDocument');
     }
-    const written = write(managedValues(resolved, input, { documentId, instanceId, versionId, renditionClass }));
-    return { value: { kind: 'stream', dictionary: placement.dictionary, data: written.bytes }, instanceId, written };
-  };
-  const current = produce(objects.changes, DEFAULT_FRACTION_DIGITS);
-  objects.set(placement.packet, current.value);
-  objects.setSaveHook((changes, context) => {
-    changes.set(placement.packet.objectNumber, { generation: placement.packet.generation, value: produce(changes, context.fractionDigits).value });
+    const keep = options.revisions === 'keep';
+    const { state, resolved, documentId, previous, versionId, renditionClass, write, plan, graph } = prepare(internals, input, options);
+    const supersededPackets = keep ? supersededCount(internals, state, graph) : undefined;
+    // Every edit is made on a fork of the document's edits, and adopted only once all of them, and the packet, have been made without an error.
+    const objects = internals.objects.fork();
+    const staged: DocumentInternals = { ...internals, objects };
+    const placement = placeObjects(staged, state, plan);
+    const deletedOrphans = deleteOrphans(staged);
+    if (!keep) {
+      objects.requireFullRewrite('metadata-history');
+    } else if (signatureProtection(internals) !== undefined) {
+      objects.requireIncrementalSave();
+    }
+    const excluded = new Set([placement.packet.objectNumber]);
+    const metadataDate = xmpDateString(input.modificationDate);
+    // When the InstanceID is derived, the digest covers every other object the save writes, the Info dictionary included, and the packet with a fixed-width placeholder.
+    const produce = (changes: ReadonlyMap<number, ObjectChange>, fractionDigits: number): ProducedPacket => {
+      const serializeOptions = { store: objects.store, fractionDigits };
+      const serialize = ({ objectNumber, value }: { readonly objectNumber: number; readonly value: PdfObject }): Uint8Array =>
+        changedObjectBytes(objectNumber, value, serializeOptions);
+      let { instanceId } = options;
+      if (instanceId === undefined) {
+        const draft = write(managedValues(resolved, input, { documentId, instanceId: SAMPLE_INSTANCE_ID, versionId, renditionClass }));
+        const digest = createMd5()
+          .update(changesDigest(changes, excluded, serialize))
+          .update(draft.bytes)
+          .digest();
+        instanceId = deriveInstanceId({ documentId, metadataDate, previous, changes: digest });
+      }
+      const written = write(managedValues(resolved, input, { documentId, instanceId, versionId, renditionClass }));
+      return { value: { kind: 'stream', dictionary: placement.dictionary, data: written.bytes }, instanceId, written };
+    };
+    const current = produce(objects.changes, DEFAULT_FRACTION_DIGITS);
+    objects.set(placement.packet, current.value);
+    objects.setSaveHook((changes, context) => {
+      changes.set(placement.packet.objectNumber, { generation: placement.packet.generation, value: produce(changes, context.fractionDigits).value });
+    });
+    const findings: Array<MetadataFinding> = [...resolved.findings];
+    // ISO 32000-1:2008, Table 15, Info: "(Optional; shall be an indirect reference)".
+    if (state.info !== undefined && state.info.reference === undefined) {
+      findings.push({ code: 'info-not-indirect', detail: 'the direct document information dictionary was replaced by an indirect one' });
+    }
+    // XMP Part 3 1.6.1: "The XMP must be encoded as UTF-8".
+    if (current.written.transcoded) {
+      findings.push({ code: 'xmp-transcoded', detail: 'the packet was re-encoded as UTF-8' });
+    }
+    internals.objects.adopt(objects);
+    previousInstanceIds.set(internals.objects, previous);
+    let saveMode: MetadataChange['saveMode'] = 'any';
+    if (internals.objects.fullRewriteReason !== undefined) {
+      saveMode = 'full-required';
+    } else if (internals.objects.needsIncrementalSave) {
+      saveMode = 'incremental-required';
+    }
+    return {
+      reconciled: resolved.reconciled,
+      removedLegacy: current.written.removedLegacy,
+      deletedOrphans,
+      documentId,
+      instanceId: current.instanceId,
+      saveMode,
+      supersededPackets,
+      findings,
+    };
   });
-  const findings: Array<MetadataFinding> = [...resolved.findings];
-  // ISO 32000-1:2008, Table 15, Info: "(Optional; shall be an indirect reference)".
-  if (state.info !== undefined && state.info.reference === undefined) {
-    findings.push({ code: 'info-not-indirect', detail: 'the direct document information dictionary was replaced by an indirect one' });
-  }
-  // XMP Part 3 1.6.1: "The XMP must be encoded as UTF-8".
-  if (current.written.transcoded) {
-    findings.push({ code: 'xmp-transcoded', detail: 'the packet was re-encoded as UTF-8' });
-  }
-  internals.objects.adopt(objects);
-  previousInstanceIds.set(internals.objects, previous);
-  let saveMode: MetadataChange['saveMode'] = 'any';
-  if (internals.objects.fullRewriteReason !== undefined) {
-    saveMode = 'full-required';
-  } else if (internals.objects.needsIncrementalSave) {
-    saveMode = 'incremental-required';
-  }
-  return {
-    reconciled: resolved.reconciled,
-    removedLegacy: current.written.removedLegacy,
-    deletedOrphans,
-    documentId,
-    instanceId: current.instanceId,
-    saveMode,
-    supersededPackets,
-    findings,
-  };
-};

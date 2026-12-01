@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 
@@ -6,10 +7,14 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { decodeStream } from './decodeStream.ts';
+
+const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
@@ -59,6 +64,7 @@ const decode = (input: PdfStream, maxDecodedBytes = 1_048_576): Decoded => {
     warn: warning => {
       warnings.push(warning);
     },
+    meter: unlimited(),
   });
   return { data, warnings };
 };
@@ -191,7 +197,7 @@ describe('stream decoding', () => {
     const chained = stream(hex, [['Filter', pdfArray([pdfName('AHx'), pdfName('FlateDecode')])]]);
     expect(decode(chained).data).toStrictEqual(text);
     const indirect = stream(hex, [['Filter', pdfReference(9, 0)]]);
-    expect(decodeStream(indirect, { maxDecodedBytes: 1_048_576, warn: ignore, deref })).toStrictEqual(deflateZlib(text));
+    expect(decodeStream(indirect, { maxDecodedBytes: 1_048_576, warn: ignore, deref, meter: unlimited() })).toStrictEqual(deflateZlib(text));
     expect(() => decode(indirect)).toThrow(ParseError);
   });
 
@@ -200,12 +206,12 @@ describe('stream decoding', () => {
       ['Filter', pdfArray([pdfReference(9, 0), pdfName('FlateDecode')])],
       ['DecodeParms', pdfArray([NULL, pdfReference(10, 0)])],
     ]);
-    expect(decodeStream(input, { maxDecodedBytes: 1_048_576, warn: ignore, deref })).toStrictEqual(upDecoded);
+    expect(decodeStream(input, { maxDecodedBytes: 1_048_576, warn: ignore, deref, meter: unlimited() })).toStrictEqual(upDecoded);
     const direct = stream(deflateZlib(upRows), [
       ['Filter', pdfName('FlateDecode')],
       ['DecodeParms', pdfReference(10, 0)],
     ]);
-    expect(decodeStream(direct, { maxDecodedBytes: 1_048_576, warn: ignore, deref })).toStrictEqual(upDecoded);
+    expect(decodeStream(direct, { maxDecodedBytes: 1_048_576, warn: ignore, deref, meter: unlimited() })).toStrictEqual(upDecoded);
   });
 
   // ISO 32000-1:2008, 7.3.8.2, Table 5: DecodeParms is a dictionary, or an array of dictionaries and nulls; a value of any other kind, or a reference left unresolved, is refused rather than read as defaults that would return the predictor rows undecoded.
@@ -232,7 +238,7 @@ describe('stream decoding', () => {
       ['Filter', pdfName('FlateDecode')],
       ['DecodeParms', value],
     ]);
-    expect(() => decodeStream(input, { maxDecodedBytes: 1_048_576, warn: ignore, deref })).toThrow(ParseError);
+    expect(() => decodeStream(input, { maxDecodedBytes: 1_048_576, warn: ignore, deref, meter: unlimited() })).toThrow(ParseError);
   });
 
   // ISO 32000-1:2008, 7.3.10 (quoted below): a DecodeParms reference to no object reads as null, which leaves the filter on its defaults.
@@ -244,14 +250,14 @@ describe('stream decoding', () => {
       ['Filter', pdfName('FlateDecode')],
       ['DecodeParms', value],
     ]);
-    expect(decodeStream(input, { maxDecodedBytes: 1_048_576, warn: ignore, deref })).toStrictEqual(upRows);
+    expect(decodeStream(input, { maxDecodedBytes: 1_048_576, warn: ignore, deref, meter: unlimited() })).toStrictEqual(upRows);
   });
 
   // ISO 32000-1:2008, 7.3.10: "An indirect reference to an undefined object shall not be considered an error by a conforming reader; it shall be treated as a reference to the null object."
   it('reads a null Filter, given directly, as a reference to the null object or as a reference to no object, as no filter', () => {
     expect(decode(stream(text, [['Filter', NULL]])).data).toStrictEqual(text);
     for (const reference of [pdfReference(11, 0), pdfReference(8, 0)]) {
-      expect(decodeStream(stream(text, [['Filter', reference]]), { maxDecodedBytes: 1_048_576, warn: ignore, deref })).toStrictEqual(text);
+      expect(decodeStream(stream(text, [['Filter', reference]]), { maxDecodedBytes: 1_048_576, warn: ignore, deref, meter: unlimited() })).toStrictEqual(text);
     }
   });
 
@@ -311,13 +317,13 @@ describe('stream decoding', () => {
     ['a reference to no object', pdfReference(8, 0)],
     ['null', NULL],
   ])('passes data through a crypt filter whose Name is %s', (_, name) => {
-    expect(decodeStream(cryptNamed(name), { maxDecodedBytes: 1_048_576, warn: ignore, deref })).toStrictEqual(text);
+    expect(decodeStream(cryptNamed(name), { maxDecodedBytes: 1_048_576, warn: ignore, deref, meter: unlimited() })).toStrictEqual(text);
   });
 
   it('refuses a crypt filter whose Name refers to a crypt filter that needs decryption', () => {
     const crypt = cryptNamed(pdfReference(13, 0));
-    expect(() => decodeStream(crypt, { maxDecodedBytes: 1_048_576, warn: ignore, deref })).toThrow(UnsupportedFeatureError);
-    expect(() => decodeStream(crypt, { maxDecodedBytes: 1_048_576, warn: ignore, deref })).toThrow(/decryption/u);
+    expect(() => decodeStream(crypt, { maxDecodedBytes: 1_048_576, warn: ignore, deref, meter: unlimited() })).toThrow(UnsupportedFeatureError);
+    expect(() => decodeStream(crypt, { maxDecodedBytes: 1_048_576, warn: ignore, deref, meter: unlimited() })).toThrow(/decryption/u);
   });
 
   it('refuses a crypt filter Name given as a reference with no resolver', () => {
@@ -372,5 +378,74 @@ describe('LZWDecode parameters', () => {
       ['DecodeParms', pngColumns4],
     ]);
     expect(decode(input).data).toStrictEqual(upDecoded);
+  });
+});
+
+const decodeWithin = (input: PdfStream, meter: WorkBudget, maxDecodedBytes = 1_048_576): Uint8Array =>
+  decodeStream(input, { maxDecodedBytes, meter, warn: ignore });
+
+const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
+
+describe('processed bytes', () => {
+  const plain = Uint8Array.from({ length: 3000 }, (_, index) => (index * 7 + (index >> 4)) % 251);
+  const deflated = deflateZlib(plain);
+  const flate = stream(deflated, [['Filter', pdfName('FlateDecode')]]);
+
+  it('charges the raw bytes and the bytes each filter produces, passing at their sum and refusing one byte less', () => {
+    const total = deflated.length + plain.length;
+    const meter = processedBytesBudget(total);
+    expect([decodeWithin(flate, meter), meter.used]).toStrictEqual([plain, total]);
+    expect(() => decodeWithin(flate, processedBytesBudget(total - 1))).toThrow(exhausted);
+  });
+
+  it('charges the predictor output on top of the inflated bytes', () => {
+    const predicted = stream(deflateZlib(upRows), [
+      ['Filter', pdfName('FlateDecode')],
+      ['DecodeParms', pngColumns4],
+    ]);
+    const total = predicted.data.length + upRows.length + upDecoded.length;
+    const meter = processedBytesBudget(total);
+    expect([decodeWithin(predicted, meter), meter.used]).toStrictEqual([upDecoded, total]);
+    expect(() => decodeWithin(predicted, processedBytesBudget(total - 1))).toThrow(exhausted);
+  });
+
+  it('charges the output a Flate stream produced before an invalid block', () => {
+    // A stored block that is not the last (RFC 1951, 3.2.4), followed by a block of the reserved type 11, which inflate refuses.
+    const stored = plain.subarray(0, 700);
+    const truncated = Uint8Array.of(0x78, 0x01, 0x00, 700 & 0xff, 700 >> 8, ~700 & 0xff, (~700 >> 8) & 0xff, ...stored, 0x07);
+    const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+    expect(() => decodeWithin(stream(truncated, [['Filter', pdfName('FlateDecode')]]), meter)).toThrow(ParseError);
+    expect(meter.used).toBe(truncated.length + stored.length);
+  });
+
+  it('charges the predictor output of a complete inflate whose rows the predictor refuses', () => {
+    // The second row's tag 5 is not a PNG filter type, so the predictor fails after it was charged.
+    const rows = Uint8Array.of(0, 1, 2, 3, 4, 5, 1, 2, 3, 4);
+    const refused = stream(deflateZlib(rows), [
+      ['Filter', pdfName('FlateDecode')],
+      ['DecodeParms', pngColumns4],
+    ]);
+    const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+    expect(() => decodeWithin(refused, meter)).toThrow(ParseError);
+    expect(meter.used).toBe(refused.data.length + rows.length + 8);
+  });
+
+  // Each filter's output passes the budget part way through, after the raw bytes were charged.
+  const midway = [
+    { filter: 'FlateDecode', data: deflated, produced: plain.length },
+    { filter: 'ASCIIHexDecode', data: latin1Bytes(`${'41'.repeat(600)}>`), produced: 600 },
+    { filter: 'ASCII85Decode', data: latin1Bytes(`${'z'.repeat(150)}~>`), produced: 600 },
+    { filter: 'RunLengthDecode', data: Uint8Array.of(129, 1, 129, 2, 129, 3, 129, 4, 129, 5, 128), produced: 640 },
+    { filter: 'LZWDecode', data: lzwLiterals(Uint8Array.from({ length: 200 }, (_, index) => 65 + (index % 26))), produced: 200 },
+  ];
+
+  it.each(midway)('refuses $filter output past the budget with the budget reason, and past maxDecodedBytes with that one', ({ filter, data, produced }) => {
+    const input = stream(data, [['Filter', pdfName(filter)]]);
+    const fits = processedBytesBudget(data.length + produced);
+    expect(decodeWithin(input, fits).length).toBe(produced);
+    expect(() => decodeWithin(input, processedBytesBudget(data.length + produced - 1))).toThrow(exhausted);
+    expect(() => decodeWithin(input, processedBytesBudget(data.length + produced), produced - 1)).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-decoded-bytes' }),
+    );
   });
 });

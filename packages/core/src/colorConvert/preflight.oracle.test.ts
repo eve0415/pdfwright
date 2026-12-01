@@ -9,9 +9,12 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { checkConversionRefusals } from './preflight.ts';
+import { checkConversionRefusals as checkConversionRefusalsRaw } from './preflight.ts';
+
+const checkConversionRefusals = inOperationOf(checkConversionRefusalsRaw);
 
 const base = buildPdf([
   {

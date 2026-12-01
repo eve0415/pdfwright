@@ -4,11 +4,14 @@ import type { ColorSelectEvent, CoverEvent, GlyphDrawnEvent, InterpretOptions, I
 
 import { describe, expect, it } from 'vitest';
 
+import { inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
-import { interpretPage } from './interpreter.ts';
+import { interpretPage as interpretPageRaw } from './interpreter.ts';
 import { OptionalContent } from './optionalContent.ts';
+
+const interpretPage = inOperationOf(interpretPageRaw);
 
 interface Run {
   readonly paints: Array<PaintEvent>;

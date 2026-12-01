@@ -6,7 +6,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 
 import { readContent } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../font/fontValues.ts';
@@ -644,11 +644,23 @@ const defaultTrim = (boxes: EffectiveBoxes, index: number): readonly [number, nu
 };
 
 /** Adds a TrimBox equal to the CropBox, reduced to the MediaBox and to an explicit BleedBox, to each page that sets neither TrimBox nor ArtBox (ISO 32000-1:2008, Table 30), and an isolated DeviceCMYK transparency group (11.4.7; 11.6.6, Table 147) to each page without a Group entry whose content uses transparency. An annotation's normal appearance stream is read as a form XObject whatever its Subtype, unless that marks it as an image (12.5.5), and one whose content cannot be decoded throws ValidationError `unreadable-resource`, as a form does. A Type 3 font that the content selects, with Tf or a graphics state Font entry, uses transparency when any of its glyph procedures does, whichever glyphs are shown, and one that cannot be decoded throws ValidationError `unreadable-resource`. A selected font, or its CharProcs, glyph procedure or Resources, that the loader refuses to read, such as a reference to another generation without `generationMismatch: 'null'`, throws the loader's error, as a form, pattern or graphics state does. Forms, patterns, glyph procedures and annotation appearance subdictionaries nested more than the document's maxNesting levels deep throw ResourceLimitError. A glyph procedure is read with the Resources of each font that shows it, and ResourceLimitError is also thrown when that takes a page more than maxDecodedBytes steps: one for each entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends, and one for each name that the glyph procedure of an entry selects and that is looked up again when that glyph was read before; one for each later font that reads a walked CharProcs dictionary with other Resources, and one for each resource name that font looks up again, up to the first that uses transparency; and one for each byte of a glyph procedure read again before its first read ends. */
-export const preparePdfX4Pages = (document: LoadedDocument, options: PdfX4PageOptions = {}): PdfX4PageChange => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable', 'unreadable-resource');
-  }
+export const preparePdfX4Pages = (document: LoadedDocument, options: PdfX4PageOptions = {}): PdfX4PageChange =>
+  withDocumentOperation(document, () => {
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new ValidationError('document internals are unavailable', 'unreadable-resource');
+    }
+    // A page read after the first edit can run out of the operation's budget, so every edit is undone on failure.
+    const previous = internals.objects.fork();
+    try {
+      return preparePages(document, internals, options);
+    } catch (error: unknown) {
+      internals.objects.adopt(previous);
+      throw error;
+    }
+  });
+
+const preparePages = (document: LoadedDocument, internals: DocumentInternals, options: PdfX4PageOptions): PdfX4PageChange => {
   const trim = new Map<number, readonly [number, number, number, number]>();
   const groups: Array<number> = [];
   for (let index = 0; index < document.pageCount; index++) {

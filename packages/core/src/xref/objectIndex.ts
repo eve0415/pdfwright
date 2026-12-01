@@ -2,7 +2,9 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from '../parse/lexer.ts';
+import { chargeLexer } from '../parse/parseObject.ts';
 
 import { MAX_GENERATION } from './xrefSection.ts';
 
@@ -188,17 +190,21 @@ const headerMatches = (source: ByteSource, offset: number, expected: { objectNum
   try {
     return source.parseAt(offset, quiet(maxTokenBytes), (window, local, context) => {
       const lexer = new Lexer(window, local, context);
-      const number = lexer.next();
-      const generation = lexer.next();
-      const keyword = lexer.next();
-      return (
-        number.kind === 'integer' &&
-        number.value === expected.objectNumber &&
-        generation.kind === 'integer' &&
-        generation.value === expected.generation &&
-        keyword.kind === 'keyword' &&
-        keyword.keyword === 'obj'
-      );
+      try {
+        const number = lexer.next();
+        const generation = lexer.next();
+        const keyword = lexer.next();
+        return (
+          number.kind === 'integer' &&
+          number.value === expected.objectNumber &&
+          generation.kind === 'integer' &&
+          generation.value === expected.generation &&
+          keyword.kind === 'keyword' &&
+          keyword.keyword === 'obj'
+        );
+      } finally {
+        chargeLexer(currentMeter(), lexer);
+      }
     });
   } catch (error: unknown) {
     if (isTokenLimit(error)) {

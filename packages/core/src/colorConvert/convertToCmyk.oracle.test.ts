@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import { runChecked, runQpdf } from '../../../../scripts/readerOracle.ts';
 import { readContent } from '../content/contentOperations.ts';
-import { pageContent } from '../content/pageContent.ts';
+import { pageContent as pageContentRaw } from '../content/pageContent.ts';
 import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
@@ -19,13 +19,17 @@ import { rect } from '../document/rect.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { pt } from '../length/length.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertToCmyk } from './convertToCmyk.ts';
+
+const decodedData = inOperationOf(decodedDataRaw);
+const pageContent = inOperationOf(pageContentRaw);
 
 const sourcePath = fileURLToPath(new URL('../../../../tests/fixtures/icc/sRGB.icm', import.meta.url));
 const outputPath = fileURLToPath(new URL('../../../../tests/fixtures/icc/fogra28l.icc', import.meta.url));

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pt } from '../length/length.ts';
@@ -17,6 +18,7 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { cmyk } from './color.ts';
+import { internalsOf } from './documentInternals.ts';
 import { entry, keys, objectText, pageContent, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
@@ -601,6 +603,60 @@ describe('properties', () => {
           expect([decoded, depth, written()]).toStrictEqual([expected, 0, before]);
         },
       ),
+    );
+  });
+});
+
+describe('appending content when the budget runs out', () => {
+  // A page whose dictionary holds a 64 KiB comment, so that every parse of it is expensive and, with the cache off, every read of it parses it again, and whose indirect Contents array, which only appending reads, holds a 256 KiB comment.
+  const padding = `%${'x'.repeat(64 * 1024)}\n`;
+  const longPadding = `%${'x'.repeat(256 * 1024)}\n`;
+  const pages = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R${padding}/MediaBox[0 0 612 792]/Resources<<>>/Contents 5 0 R>>` },
+        { number: 4, body: streamBody('', '0 0 1 1 re f') },
+        { number: 5, body: `[${longPadding}4 0 R]` },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+  // What one budget gives: loading refused, the content appended, or the call refused with the edits and objects that remain afterwards.
+  const attempt = (budget: number, content: Uint8Array | ((builder: ContentBuilder) => void)): string => {
+    let document: LoadedDocument;
+    try {
+      document = loadDocument(pages, { maxProcessedBytes: budget, parsedObjectCacheBytes: 0 });
+    } catch (error: unknown) {
+      return `load refused: ${error instanceof ResourceLimitError ? error.reason : String(error)}`;
+    }
+    const objects = internalsOf(document)?.objects;
+    const before = objects?.size;
+    try {
+      document.page(0).appendContent(content);
+      return 'appended';
+    } catch (error: unknown) {
+      return `refused: ${error instanceof ResourceLimitError ? error.reason : String(error)}, ${String(objects?.changes.size)} edits, ${String((objects?.size ?? 0) - (before ?? 0))} objects added`;
+    }
+  };
+
+  it.each([
+    { kind: 'raw content', content: latin1Bytes('0 0 1 1 re f') },
+    {
+      kind: 'drawn content',
+      content: (builder: ContentBuilder): void => {
+        builder.path(path => path.rect(0, 0, 1, 1));
+        builder.fill('nonzero');
+      },
+    },
+  ])('leaves no object or edit behind when the budget runs out part way through $kind', ({ content }) => {
+    // Budgets from less than loading needs to well past what the call needs, in steps of a quarter of a page parse.
+    const budgets = Array.from({ length: 64 }, (_, step) => (64 + 16 * step) * 1024);
+    expect(new Set(budgets.map(budget => attempt(budget, content)))).toStrictEqual(
+      new Set(['load refused: max-processed-bytes', 'refused: max-processed-bytes, 0 edits, 0 objects added', 'appended']),
     );
   });
 });

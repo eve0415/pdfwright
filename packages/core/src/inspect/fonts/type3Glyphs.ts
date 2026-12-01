@@ -4,8 +4,9 @@ import type { Type3Parts } from '../../font/fontModel.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 
-import { readContent } from '../../content/contentOperations.ts';
+import { readMeteredContent } from '../../content/contentOperations.ts';
 import { unreadable } from '../../content/unreadable.ts';
+import { currentMeter } from '../../document/operation.ts';
 import { decodedData, dictionaryOf, latin1 } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
@@ -94,7 +95,7 @@ const readProcedure = (document: DocumentInternals, value: PdfDirectObject, reso
   let coloured = false;
   let names = false;
   let first = true;
-  for (const operation of readContent(data, document.maxNesting)) {
+  for (const operation of readMeteredContent(data, document.maxNesting, currentMeter())) {
     // 9.6.5: a glyph description begins with d0, which sets its own colours, or d1.
     if (first) {
       coloured = operation.operator === 'd0';

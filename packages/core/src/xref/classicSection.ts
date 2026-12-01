@@ -3,9 +3,10 @@ import type { IndirectObjectContext } from '../parse/indirectObject.ts';
 import type { Token } from '../parse/lexer.ts';
 import type { XrefEntry, XrefSection } from './xrefSection.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { Lexer } from '../parse/lexer.ts';
-import { fileValueLimit, parseObject } from '../parse/parseObject.ts';
+import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { MAX_GENERATION, MAX_OBJECT_NUMBER } from './xrefSection.ts';
 
@@ -116,5 +117,9 @@ const parseSection = (lexer: Lexer, context: IndirectObjectContext): ClassicSect
 export const readClassicSection = (source: ByteSource, offset: number, context: IndirectObjectContext): ClassicSection =>
   source.parseAt(offset, context, (window, local, lexContext) => {
     const lexer = new Lexer(window, local, lexContext);
-    return parseSection(lexer, context);
+    try {
+      return parseSection(lexer, context);
+    } finally {
+      chargeLexer(currentMeter(), lexer);
+    }
   });

@@ -2,10 +2,13 @@ import type { ProcedureSummary } from './type3Procedures.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 
 import { objectIn } from './testing/fontDocument.ts';
-import { readProcedure } from './type3Procedures.ts';
+import { readProcedure as readProcedureRaw } from './type3Procedures.ts';
+
+const readProcedure = inOperationOf(readProcedureRaw);
 
 // The summary of a glyph procedure written as the stream object 10.
 const summaryOf = (dictionary: string, content: string): ProcedureSummary => {

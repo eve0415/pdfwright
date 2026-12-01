@@ -7,9 +7,17 @@ import { describe, expect, it } from 'vitest';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
-import { OptionalContent } from './optionalContent.ts';
+import { OptionalContent as OptionalContentOutsideOperation } from './optionalContent.ts';
+
+// Reads memberships inside an operation, as the interpreter does.
+class OptionalContent extends OptionalContentOutsideOperation {
+  override membership(value: PdfDirectObject | undefined): Membership {
+    return inOperation(() => super.membership(value));
+  }
+}
 
 // Groups A, B and C as objects 10, 11 and 12; the catalog entries decide their states.
 const GROUPS: ReadonlyArray<TestObject> = [
@@ -290,7 +298,7 @@ describe('optional content membership dictionaries', () => {
     // 200 entries read 10,000 times would pass the limit of 1,000,000 entries; one reading does not.
     const groups = Array.from({ length: 200 }, () => A).join(' ');
     const document = textPdf({ pages: [{}], objects: [...GROUPS, { number: 20, body: `<</MC0<</Type/OCMD/OCGs[${groups}]/P/AllOn>>>>` }], catalog: CATALOG });
-    const holder = document.objects.resolve(20, 0);
+    const holder = inOperation(() => document.objects.resolve(20, 0));
     const value = holder.kind === 'dictionary' ? holder.entries.get(pdfName('MC0').bytes) : undefined;
     const content = new OptionalContent(document);
     const results = new Set(Array.from({ length: 10_000 }, () => summary(content.membership(value))));

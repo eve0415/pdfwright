@@ -15,9 +15,12 @@ import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseAnnotated } from '../parse/parseObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
-import { changedObjectBytes, mergeSerialize } from './mergeSerialize.ts';
+import { changedObjectBytes as changedObjectBytesRaw, mergeSerialize } from './mergeSerialize.ts';
+
+const changedObjectBytes = inOperationOf(changedObjectBytesRaw);
 
 interface Parsed {
   node: SourceNode;

@@ -6,6 +6,7 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { md5 } from '../hash/md5.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
 import { ResolvedTexts } from './resolvedText.ts';
@@ -46,7 +47,7 @@ describe('digests of values that lead into a reference cycle', () => {
     const longHashes = (depth: number): number => {
       const internals = internalsOrThrow(body(`${'['.repeat(depth)}(${LONG})${']'.repeat(depth)}`));
       vi.mocked(md5).mockClear();
-      new ResolvedTexts(internals).text(pdfReference(20, 0));
+      inOperation(() => new ResolvedTexts(internals).text(pdfReference(20, 0)));
       return vi.mocked(md5).mock.calls.filter(([bytes]) => bytes.length >= LONG.length * 2).length;
     };
     expect([longHashes(1), longHashes(64)]).toStrictEqual([1, 1]);

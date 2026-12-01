@@ -12,6 +12,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
@@ -690,7 +691,7 @@ describe('Colorants dictionaries several DeviceN spaces share', () => {
       ];
       const document = loadDocument(textPdfBytes({ pages: [{ content: '', resources: `/ColorSpace<<${spaces}>>` }], objects }));
       // The parsed-object cache gives the listing this same dictionary.
-      const shared = internalsOf(document)?.objects.deref(pdfReference(301, 0));
+      const shared = inOperation(() => internalsOf(document)?.objects.deref(pdfReference(301, 0)));
       const walk = vi.spyOn(PdfDictionaryEntries.prototype, 'entries');
       try {
         expect(listColorants(document)[0]?.colorants).toHaveLength(count + 1);

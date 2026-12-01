@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { fontDocument } from '../testing/fontDocument.ts';
 
@@ -72,16 +73,16 @@ describe('resolved CMaps', () => {
       { number: 4, body: streamBody('/Type/CMap/CMapName/Child/UseCMap 5 0 R', '/Parent usecmap 1 begincidchar <0041> 7 endcidchar') },
       { number: 5, body: streamBody('/Type/CMap/CMapName/Parent', PARENT) },
     ]);
-    const cmap = cmapOf(new CMapResolver(internals, undefined).encoding(pdfReference(4, 0)));
+    const cmap = cmapOf(inOperation(() => new CMapResolver(internals, undefined).encoding(pdfReference(4, 0))));
     expect([cmap.cid({ value: 0x41, length: 2 }), cmap.cid({ value: 0x42, length: 2 })]).toStrictEqual([7, 166]);
   });
 
   it('resolves an Encoding name through the provider and reports a stream that does not decode as unreadable', () => {
     const internals = fontDocument([{ number: 4, body: streamBody('/Filter/FlateDecode', 'not deflate data') }]);
     const resolver = new CMapResolver(internals, provider({ Custom: PARENT }));
-    expect(cmapOf(resolver.encoding(pdfName('Custom'))).cid({ value: 0x41, length: 2 })).toBe(165);
-    expect(resolver.encoding(pdfReference(4, 0)).kind).toBe('unreadable');
-    expect(resolver.encoding({ kind: 'integer', value: 3 }).kind).toBe('unreadable');
+    expect(cmapOf(inOperation(() => resolver.encoding(pdfName('Custom')))).cid({ value: 0x41, length: 2 })).toBe(165);
+    expect(inOperation(() => resolver.encoding(pdfReference(4, 0))).kind).toBe('unreadable');
+    expect(inOperation(() => resolver.encoding({ kind: 'integer', value: 3 })).kind).toBe('unreadable');
   });
 
   it('reads a ToUnicode CMap only from a stream', () => {
@@ -89,9 +90,9 @@ describe('resolved CMaps', () => {
       { number: 4, body: streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0042> endbfchar') },
     ]);
     const resolver = new CMapResolver(internals, undefined);
-    const toUnicode = cmapOf(resolver.stream(pdfReference(4, 0)));
+    const toUnicode = cmapOf(inOperation(() => resolver.stream(pdfReference(4, 0))));
     expect(toUnicode.unicode({ value: 0x41, length: 1 })).toBe('B');
-    expect(resolver.stream(pdfName('Identity-H')).kind).toBe('unreadable');
+    expect(inOperation(() => resolver.stream(pdfName('Identity-H'))).kind).toBe('unreadable');
   });
 });
 
@@ -117,13 +118,13 @@ describe('resolved CMaps, at their limits', () => {
 
   it('reads an embedded CMap stream once', () => {
     const resolver = new CMapResolver(fontDocument([{ number: 4, body: streamBody('/Type/CMap', PARENT) }]), undefined);
-    expect(cmapOf(resolver.stream(pdfReference(4, 0)))).toBe(cmapOf(resolver.stream(pdfReference(4, 0))));
+    expect(cmapOf(inOperation(() => resolver.stream(pdfReference(4, 0))))).toBe(cmapOf(inOperation(() => resolver.stream(pdfReference(4, 0)))));
   });
 
   it('follows the usecmap of an embedded CMap stream without a UseCMap entry through the provider, keeping the problems of both', () => {
     const parent = `${PARENT} 1 begincidchar <0042> -1 endcidchar`;
     const internals = fontDocument([{ number: 4, body: streamBody('/Type/CMap', '/Parent usecmap 2 begincidchar <0041> 7 <0043> endcidchar') }]);
-    const result = new CMapResolver(internals, provider({ Parent: parent })).encoding(pdfReference(4, 0));
+    const result = inOperation(() => new CMapResolver(internals, provider({ Parent: parent })).encoding(pdfReference(4, 0)));
     const cmap = cmapOf(result);
     // The child's incomplete cidchar and the parent's negative CID are one problem each.
     expect([
@@ -135,6 +136,6 @@ describe('resolved CMaps, at their limits', () => {
 
   it('reads an embedded CMap stream whose UseCMap entry cannot be read as unreadable', () => {
     const internals = fontDocument([{ number: 4, body: streamBody('/Type/CMap/UseCMap 5', PARENT) }]);
-    expect(new CMapResolver(internals, undefined).encoding(pdfReference(4, 0)).kind).toBe('unreadable');
+    expect(inOperation(() => new CMapResolver(internals, undefined).encoding(pdfReference(4, 0))).kind).toBe('unreadable');
   });
 });

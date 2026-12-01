@@ -8,14 +8,18 @@ import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
 
-import { convertImages } from './convertImages.ts';
+import { convertImages as convertImagesRaw } from './convertImages.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
 import { imageConversionFixture, measureImageConversion } from './performanceFixture.ts';
+
+const convertImages = inOperationOf(convertImagesRaw);
+const decodedData = inOperationOf(decodedDataRaw);
 
 const joined = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
   const bytes = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));

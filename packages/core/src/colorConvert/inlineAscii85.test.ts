@@ -2,6 +2,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { decodeAscii85 } from '../filter/ascii85.ts';
+import { BoundedOutput } from '../filter/boundedOutput.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { encodeAscii85 } from './inlineAscii85.ts';
@@ -24,7 +25,7 @@ describe('inline ASCII85 encoding', () => {
       fc.property(data, bytes => {
         const text = encodeAscii85(bytes);
         expect(latin1Text(text)).toMatch(/^[!-uz]*~>$/u);
-        expect(decodeAscii85(text, 1024)).toStrictEqual(bytes);
+        expect(decodeAscii85(text, new BoundedOutput(1024, 'ASCII85Decode', undefined))).toStrictEqual(bytes);
       }),
     );
   });

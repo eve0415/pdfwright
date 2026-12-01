@@ -5,8 +5,9 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PrintingCondition } from './printingConditions.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
+import { mustPropagate } from '../document/operation.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -81,7 +82,7 @@ const sameProfile = (internals: DocumentInternals, value: PdfDirectObject | unde
     }
     return sameIdentity(parseIccProfile(bytes), destination);
   } catch (error: unknown) {
-    if (replacement && error instanceof PdfwrightError) {
+    if (replacement && error instanceof PdfwrightError && !mustPropagate(error)) {
       return false;
     }
     throw error;
@@ -94,7 +95,7 @@ const subtypeOf = (internals: DocumentInternals, value: PdfDirectObject | undefi
   try {
     return nameOf(internals.objects.deref(value)) ?? 'other';
   } catch (error: unknown) {
-    if (error instanceof ParseError || (removed && error instanceof PdfwrightError)) {
+    if (!mustPropagate(error) && (error instanceof ParseError || (removed && error instanceof PdfwrightError))) {
       return 'other';
     }
     throw error;
@@ -122,7 +123,7 @@ const unparsedBehind = (internals: DocumentInternals, intents: ReadonlyArray<Exi
       try {
         work.push(objects.resolve(value.objectNumber, value.generation));
       } catch (error: unknown) {
-        if (!(error instanceof PdfwrightError)) {
+        if (!(error instanceof PdfwrightError) || mustPropagate(error)) {
           throw error;
         }
         unparsed.push(value);
@@ -312,7 +313,25 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
 };
 
 /** Writes a GTS_PDFX output intent (ISO 32000-1:2008, 14.11.5, Table 365) whose DestOutputProfile is the caller's output-class CMYK profile; an existing intent with a different profile throws ValidationError `output-intent-conflict`, and one whose profile cannot be read throws, unless `existing` is `replace`, which removes both, keeping a profile object that other content uses or that is an object stream holding objects in use, and also removes each object that the removed intents reach, that cannot be parsed within the limits and that nothing else references, so that the document can still be saved. */
-export const writeGtsPdfxOutputIntent = (document: LoadedDocument, options: OutputIntentOptions): OutputIntentChange => {
+export const writeGtsPdfxOutputIntent = (document: LoadedDocument, options: OutputIntentOptions): OutputIntentChange =>
+  withDocumentOperation(document, () => {
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      return writeIntent(document, options);
+    }
+    // Reading the intents to remove can run out of the operation's budget after the profile is written, so every edit is undone on failure.
+    const previous = internals.objects.fork();
+    const version = internals.pdfX4VersionState();
+    try {
+      return writeIntent(document, options);
+    } catch (error: unknown) {
+      internals.objects.adopt(previous);
+      internals.restorePdfX4VersionState(version);
+      throw error;
+    }
+  });
+
+const writeIntent = (document: LoadedDocument, options: OutputIntentOptions): OutputIntentChange => {
   const prepared = prepare(document, options);
   const { existing, internals } = prepared;
   const retained = existing.filter(intent => intent.matches);
