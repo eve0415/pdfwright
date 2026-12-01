@@ -5,7 +5,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 
 /** An indirect object of a test PDF, written as given; its body may be any text, so a test can write a malformed object on purpose. */
 export interface TestObject {
-  /** The object number, a positive safe integer. */
+  /** The object number, from 1 to 4294967295, the largest a cross-reference stream entry of four bytes can name. */
   readonly number: number;
   /** The generation, from 0 to 65535; 0 by default. An object-stream member's generation is not written, since its cross-reference entry holds its index instead. */
   readonly generation?: number;
@@ -17,7 +17,7 @@ export interface TestObject {
 export interface TestObjectStream {
   /** The object number of the stream itself. */
   readonly number: number;
-  /** The objects stored in the stream, in this order, each followed by a line feed. */
+  /** The objects stored in the stream, in this order, each followed by a line feed; at most 65536, since a cross-reference entry gives a member's index two bytes. */
   readonly members: ReadonlyArray<TestObject>;
   /** Extra entries for the object stream dictionary, written as given, such as "/Extends 9 0 R" or a second "/N" that contradicts the computed one. */
   readonly dictionary?: string;
@@ -27,7 +27,7 @@ export interface TestObjectStream {
 
 /** A free cross-reference entry. */
 export interface TestFreeObject {
-  /** The object number the entry frees, a positive safe integer that no other object or free entry of the section uses. */
+  /** The object number the entry frees, from 1 to 4294967295, which no other object or free entry of the section uses. */
   readonly number: number;
   /** The generation the object number takes when it is next used, from 0 to 65535. */
   readonly generation: number;
@@ -45,7 +45,7 @@ export interface TestSection {
   readonly trailer?: string;
   /** Object streams, which need a cross-reference stream to index their members, so a classic section cannot have them. */
   readonly objectStreams?: ReadonlyArray<TestObjectStream>;
-  /** Object number of the cross-reference stream, which no object, member or free entry of the section may use; defaults to one above every other number in the file, counting up for each section that takes the default. */
+  /** Object number of the cross-reference stream, from 1 to 4294967295, which no object, member or free entry of the section may use; defaults to one above every other number in the file, explicit cross-reference stream numbers included, counting up for each section that takes the default. */
   readonly xrefStreamNumber?: number;
   /** How the cross-reference stream's data is encoded: unfiltered by default, Flate, or Flate after the PNG Up predictor over rows of 7 bytes, as most writers do. A classic section has no cross-reference stream to encode. */
   readonly xrefStreamEncoding?: 'none' | 'flate' | 'flate-up';
@@ -57,7 +57,7 @@ export interface TestPdf {
   readonly bytes: Uint8Array;
   /** The file as Latin-1 text. */
   readonly text: string;
-  /** Offset of each top-level object's header, by object number, for the newest copy. */
+  /** Offset of the header of each object the sections write at top level, object streams included and cross-reference streams not, by object number; for a number written more than once, the offset of the last copy written, whichever copy the cross-reference data indexes. */
   readonly offsets: ReadonlyMap<number, number>;
   /** Offset of each cross-reference section, oldest first, which is what each startxref names. */
   readonly sections: ReadonlyArray<number>;
@@ -189,6 +189,10 @@ const encodedStreamData = (data: string, encoding: NonNullable<TestSection['xref
   return [`/Filter/FlateDecode/DecodeParms<</Columns ${String(ROW)}/Predictor 12>>`, latin1Text(deflateZlib(pngUp(latin1Bytes(data))))];
 };
 
+// The W[1 4 2] layout of the cross-reference stream (ISO 32000-1:2008, 7.5.8.2) gives an object number four bytes, as the next free number of a free entry or the number of a member's object stream, and a member's index two bytes; a classic entry has ten digits for the former (7.5.4).
+const HIGHEST_NUMBER = 0xff_ff_ff_ff;
+const MAX_MEMBERS = 65_536;
+
 const highestNumber = (sections: ReadonlyArray<TestSection>): number => {
   let highest = 0;
   for (const section of sections) {
@@ -200,6 +204,7 @@ const highestNumber = (sections: ReadonlyArray<TestSection>): number => {
         highest = Math.max(highest, member.number);
       }
     }
+    highest = Math.max(highest, section.xrefStreamNumber ?? 0);
   }
   return highest;
 };
@@ -219,6 +224,9 @@ class TestPdfWriter {
 
   private streamNumber(section: TestSection): number {
     const number = section.xrefStreamNumber ?? this.xrefNumber++;
+    if (number > HIGHEST_NUMBER) {
+      throw new InvalidArgumentError(`section ${String(this.sections.length)} would number its cross-reference stream ${String(number)}`, 'xref-stream-number');
+    }
     this.size = Math.max(this.size, number + 1);
     return number;
   }
@@ -274,7 +282,8 @@ class TestPdfWriter {
       offset = this.text.length;
       if (first) {
         // ISO 32000-1:2008, 7.5.8.4: a reader consults the XRefStm stream only for an entry the classic section does not have, and a free entry is one it has, so the original table fills every unused number but leaves the object-stream members out.
-        for (let number = 0; number <= Math.max(...visible.keys()); number++) {
+        const highest = Math.max(...visible.keys());
+        for (let number = 0; number <= highest; number++) {
           if (!entries.has(number) && !visible.has(number)) {
             visible.set(number, { type: 0, second: 0, third: 65_535 });
           }
@@ -297,6 +306,8 @@ class TestPdfWriter {
 }
 
 // A section the writer cannot express is refused rather than written as something else. A number may still appear twice in one section, which tests of duplicate objects rely on.
+const numberable = (number: number): boolean => Number.isSafeInteger(number) && number >= 1 && number <= HIGHEST_NUMBER;
+
 const checkSection = (section: TestSection, index: number): void => {
   // ISO 32000-1:2008, 7.5.8.3: only a cross-reference stream has type 2 entries for object-stream members; a classic table would list them as free.
   if (section.xref === 'classic' && (section.objectStreams?.length ?? 0) > 0) {
@@ -306,9 +317,17 @@ const checkSection = (section: TestSection, index: number): void => {
   // ISO 32000-1:2008, 7.3.10: object numbers are positive integers and generations are non-negative; 7.5.4 limits a generation to five digits, at most 65535.
   for (const object of objects) {
     const generation = 'generation' in object ? (object.generation ?? 0) : 0;
-    if (!Number.isSafeInteger(object.number) || object.number < 1 || !Number.isInteger(generation) || generation < 0 || generation > 65_535) {
+    if (!numberable(object.number) || !Number.isInteger(generation) || generation < 0 || generation > 65_535) {
       throw new InvalidArgumentError(
         `section ${String(index)} has object ${String(object.number)} ${String(generation)}, which a cross-reference entry cannot hold`,
+        'cross-reference-entry',
+      );
+    }
+  }
+  for (const stream of section.objectStreams ?? []) {
+    if (stream.members.length > MAX_MEMBERS) {
+      throw new InvalidArgumentError(
+        `section ${String(index)} has object stream ${String(stream.number)} with ${String(stream.members.length)} members, more than a cross-reference entry can index`,
         'cross-reference-entry',
       );
     }
@@ -316,22 +335,12 @@ const checkSection = (section: TestSection, index: number): void => {
   const free = section.free ?? [];
   for (const [position, object] of free.entries()) {
     const taken = objects.some(other => other.number === object.number) || free.findIndex(other => other.number === object.number) !== position;
-    if (
-      !Number.isSafeInteger(object.number) ||
-      object.number < 1 ||
-      !Number.isInteger(object.generation) ||
-      object.generation < 0 ||
-      object.generation > 65_535 ||
-      taken
-    ) {
+    if (!numberable(object.number) || !Number.isInteger(object.generation) || object.generation < 0 || object.generation > 65_535 || taken) {
       throw new InvalidArgumentError(`section ${String(index)} cannot list object ${String(object.number)} ${String(object.generation)} as free`, 'free-entry');
     }
   }
   const stream = section.xrefStreamNumber;
-  if (
-    stream !== undefined &&
-    (section.xref === 'classic' || !Number.isSafeInteger(stream) || stream < 1 || [...objects, ...free].some(object => object.number === stream))
-  ) {
+  if (stream !== undefined && (section.xref === 'classic' || !numberable(stream) || [...objects, ...free].some(object => object.number === stream))) {
     throw new InvalidArgumentError(`section ${String(index)} cannot number its cross-reference stream ${String(stream)}`, 'xref-stream-number');
   }
   if (section.xref === 'classic' && section.xrefStreamEncoding !== undefined) {
@@ -346,6 +355,7 @@ const checkSection = (section: TestSection, index: number): void => {
  * Writes one PDF for a test: the first section is the original file and each further section an incremental update (ISO 32000-1:2008, 7.5.6) whose Prev points at the one before, with every offset, Size, First and Length the builder writes computed.
  * Bodies, trailer entries and dictionary additions are written as given, so a test can build malformed objects, a missing or wrong Root, duplicate objects and contradictory entries; edit the returned `text` for damage the sections cannot express, such as a wrong startxref or a truncated file.
  * An empty list of sections writes only the header lines.
+ * A first classic or hybrid section writes an entry for every number up to its highest, so a number in the tens of millions there makes a file longer than a JavaScript string can hold, and the engine's own error for that propagates.
  * The output is for tests: its layout follows what pdfwright's own tests need, not what a production writer emits.
  * Throws `InvalidArgumentError` for a section no cross-reference section can express, with the reason `classic-object-streams`, `cross-reference-entry`, `free-entry`, `xref-stream-number` or `classic-xref-stream-encoding`, and `not-latin1` for text with a character above U+00FF.
  */

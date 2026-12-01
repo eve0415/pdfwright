@@ -68,6 +68,27 @@ describe('sections the builder refuses', () => {
       'classic-xref-stream-encoding',
     ],
     ['a cross-reference stream numbered 0', { xref: 'stream', objects: [CATALOG], xrefStreamNumber: 0 }, 'xref-stream-number'],
+    ['an object numbered above 4294967295', { xref: 'stream', objects: [{ number: 2 ** 32, body: 'null' }] }, 'cross-reference-entry'],
+    [
+      'an object stream numbered above 4294967295',
+      { xref: 'stream', objects: [CATALOG], objectStreams: [{ number: 2 ** 32, members: [member] }] },
+      'cross-reference-entry',
+    ],
+    [
+      'an object stream of 65537 members',
+      {
+        xref: 'stream',
+        objects: [CATALOG],
+        objectStreams: [{ number: 3, members: Array.from({ length: 65_537 }, (_, index) => ({ number: 4 + index, body: 'null' })) }],
+      },
+      'cross-reference-entry',
+    ],
+    ['a cross-reference stream numbered above 4294967295', { xref: 'stream', objects: [CATALOG], xrefStreamNumber: 2 ** 32 }, 'xref-stream-number'],
+    [
+      'a default cross-reference stream number above 4294967295',
+      { xref: 'stream', objects: [CATALOG, { number: 2 ** 32 - 1, body: 'null' }] },
+      'xref-stream-number',
+    ],
   ] as const)('refuses %s', (_, section, reason) => {
     expect(() => buildPdf([section])).toThrow(InvalidArgumentError);
     expect(() => buildPdf([section])).toThrow(expect.objectContaining({ reason }));
@@ -85,6 +106,31 @@ describe('sections the builder refuses', () => {
     ]);
     expect(pdf.text.includes('9 65535 obj\n(free soon)\nendobj')).toBe(true);
     expect(pdf.offsets.get(10)).toBe(pdf.text.lastIndexOf('10 0 obj\n(reused)'));
+  });
+
+  it('indexes object stream 4294967295 and its member 65535, the largest a W[1 4 2] entry holds', () => {
+    const members = Array.from({ length: 65_536 }, (_, index) => ({ number: 3 + index, body: 'null' }));
+    const pdf = buildPdf([{ xref: 'stream', objects: [CATALOG], objectStreams: [{ number: 2 ** 32 - 1, members }], xrefStreamNumber: 2 }]);
+    const section = pdf.sections[0] ?? 0;
+    expect(rows(streamData(pdf.text, section))).toStrictEqual([
+      [0, 0, 65_535],
+      [1, pdf.offsets.get(1), 0],
+      [1, section, 0],
+      ...members.map((_, index) => [2, 2 ** 32 - 1, index]),
+      [1, pdf.offsets.get(2 ** 32 - 1), 0],
+    ]);
+    expect(pdf.size).toBe(2 ** 32);
+  });
+
+  it.each([
+    ['below', 3, 4],
+    ['above', 50, 51],
+  ])('numbers a default cross-reference stream above an explicit one %s the objects', (_, explicit, numbered) => {
+    const pdf = buildPdf([
+      { xref: 'stream', objects: [CATALOG], xrefStreamNumber: explicit, trailer: '/Root 1 0 R' },
+      { xref: 'stream', objects: [PAGES], trailer: '/Root 1 0 R' },
+    ]);
+    expect([pdf.text.indexOf(`${String(numbered)} 0 obj\n<</Type/XRef`), pdf.size]).toStrictEqual([pdf.sections[1], numbered + 1]);
   });
 });
 
@@ -256,6 +302,7 @@ describe('free lists', () => {
     ['an object in use', [{ number: 4, generation: 1 }]],
     ['object 0', [{ number: 0, generation: 1 }]],
     ['a generation above 65535', [{ number: 3, generation: 65_536 }]],
+    ['an object numbered above 4294967295', [{ number: 2 ** 32, generation: 1 }]],
     [
       'the same object twice',
       [
