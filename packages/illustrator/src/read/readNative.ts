@@ -215,10 +215,12 @@ const cmykOf = (match: RegExpExecArray, offset: number): readonly [number, numbe
 /** The paint operators that set the fill; their capitalised forms set the stroke. */
 const FILL_PAINTS: ReadonlySet<string> = new Set(['k', 'x', 'g', 'Xk', 'Xx']);
 
-/** A native number as the exact decimal its token writes, `digits` / 10^`scale`, so that a comparison or rounding never passes through binary floating point. */
+/** A native number as the exact decimal its token writes, 0.`digits` × 10^`point`, so that comparing or rounding it never passes through binary floating point and costs one pass over the token. */
 interface Decimal {
-  readonly digits: bigint;
-  readonly scale: number;
+  readonly negative: boolean;
+  /** Empty for zero; otherwise without leading or trailing zeros. */
+  readonly digits: string;
+  readonly point: number;
 }
 
 const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/u;
@@ -230,27 +232,53 @@ const decimalOf = (token: string | undefined, offset: number): Decimal => {
   if (match === null || whole.length + fraction.length === 0) {
     throw new ParseError(`expected a native decimal number, got ${token ?? 'nothing'}`, offset);
   }
-  const magnitude = BigInt(`${whole}${fraction}`);
-  return { digits: sign === '-' ? -magnitude : magnitude, scale: fraction.length - Number(exponent) };
+  const all = `${whole}${fraction}`;
+  let first = 0;
+  while (first < all.length && all.charAt(first) === '0') {
+    first++;
+  }
+  let last = all.length;
+  while (last > first && all.charAt(last - 1) === '0') {
+    last--;
+  }
+  const digits = all.slice(first, last);
+  return { negative: sign === '-' && digits !== '', digits, point: whole.length - first + Number(exponent) };
 };
 
-// Whether a decimal of `digits` with this scale is below 10^-places: its magnitude has fewer whole digits than its scale leaves room for.
-const below = ({ digits, scale }: Decimal, places: number): boolean => scale - String(digits < 0n ? -digits : digits).length >= places;
+// Whether the decimal is exactly the small whole number n.
+const equalsInteger = ({ negative, digits, point }: Decimal, n: number): boolean => {
+  if (n === 0) {
+    return digits === '';
+  }
+  const text = String(n);
+  return !negative && point === text.length && digits === text.replace(/0+$/u, '');
+};
 
-const isOne = (value: Decimal): boolean => value.scale >= 0 && !below(value, 1) && value.digits === 10n ** BigInt(value.scale);
-
-// The black of a gray level, 1 − level, rounded to native precision as formatNativeNumber writes it.
+// The black of a gray level, 1 − level, rounded to ten fractional digits half to even, as formatNativeNumber writes a native number.
 const blackOf = (level: Decimal, offset: number): number => {
-  const { digits, scale } = level;
-  // A level of 0, or one below 1e-11, rounds to black 1; any other scale is bounded by the token's length.
-  if (digits === 0n || (digits > 0n && below(level, 11))) {
+  const { negative, digits, point } = level;
+  if (digits === '') {
     return 1;
   }
-  if (digits < 0n || scale < 0 || digits > 10n ** BigInt(scale)) {
+  if (negative || (point > 0 && !equalsInteger(level, 1))) {
     throw new ParseError('native gray level is outside 0 to 1', offset);
   }
-  const denominator = 10n ** BigInt(scale);
-  return Number(formatNativeNumber({ numerator: denominator - digits, denominator }));
+  if (point > 0) {
+    return 0;
+  }
+  // A level below 1e-11 leaves a black that rounds to 1.
+  if (point <= -11) {
+    return 1;
+  }
+  const fraction = `${'0'.repeat(-point)}${digits}`;
+  const kept = 10_000_000_000 - Number(fraction.slice(0, 10).padEnd(10, '0'));
+  const rest = fraction.slice(10);
+  // 1 − level is kept − 0.rest in units of 1e-10: it rounds to kept below a half, to kept − 1 above one, and to the even of the two at a half.
+  let units = kept;
+  if (rest !== '' && (rest.charAt(0) > '5' || (rest.charAt(0) === '5' && (rest.length > 1 || kept % 2 === 1)))) {
+    units = kept - 1;
+  }
+  return Number(formatNativeNumber({ numerator: BigInt(units), denominator: 10_000_000_000n }));
 };
 
 // A PostScript literal string, whose unescaped parentheses balance (PostScript Language Reference, 3.2.2), to one level of nesting, so that a name never runs into a second command on its line.
@@ -279,7 +307,7 @@ const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
   if (named !== null) {
     const cmyk = cmykOf(named, offset);
     parseNativeLiteral(named[5] ?? '', offset);
-    if (decimalOf(named[6], offset).digits !== 0n || decimalOf(named[7], offset).digits !== 0n) {
+    if (!equalsInteger(decimalOf(named[6], offset), 0) || !equalsInteger(decimalOf(named[7], offset), 0)) {
       throw unsupported(`unsupported native named process colour ${text}`, offset);
     }
     return { kind: 'process', cmyk };
@@ -290,7 +318,7 @@ const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
     const components = numbers(custom.slice(1, 8), offset);
     const name = parseNativeLiteral(custom[8] ?? '', offset);
     const tint = real(custom[9], offset);
-    if (!isOne(decimalOf(custom[10], offset))) {
+    if (!equalsInteger(decimalOf(custom[10], offset), 1)) {
       throw unsupported(`unsupported native spot colour ${text}`, offset);
     }
     return { skip: 'paint', description: 'native spot colour with an RGB alternate', value: JSON.stringify([components, name, tint]) };
@@ -441,34 +469,33 @@ const fillRuleOf = (line: string): FillRule | undefined => {
   return undefined;
 };
 
-// A stroke style line sets any of the line cap (J), line join (j), line width (w), miter limit (M) and dash pattern (d), in that order, as observed in files saved by Illustrator 28 to 31; the PostScript operators of the same names.
-const STYLE_ENTRY = /(\S+) ([JjwM])(?: |$)|\[([^\]]*)\](\S+) d(?: |$)/uy;
+// A stroke style line sets any of the line cap (J), line join (j), line width (w), miter limit (M) and dash pattern (d), in that order, as observed in files saved by Illustrator 28 to 31; the PostScript operators of the same names, whose operands any white space separates.
+const STYLE_ENTRY = /(\S+)\s+([JjwM])(?:\s+|$)|\[([^\]]*)\]\s*(\S+)\s+d(?:\s+|$)/uy;
 
 // ISO 32000-1:2008, 8.4.3.3 and 8.4.3.4: line cap and line join styles 0, 1 and 2.
 const LINE_CAPS = ['butt', 'round', 'projecting'] as const satisfies Array<LineCap>;
 const LINE_JOINS = ['miter', 'round', 'bevel'] as const satisfies Array<LineJoin>;
 
-const styleIndex = (value: number, name: string, offset: number): 0 | 1 | 2 => {
-  if (value === 0 || value === 1 || value === 2) {
-    return value;
+const styleIndex = (value: Decimal, name: string, offset: number): 0 | 1 | 2 => {
+  for (const index of [0, 1, 2] as const) {
+    if (equalsInteger(value, index)) {
+      return index;
+    }
   }
-  throw new ParseError(`native line ${name} style ${String(value)} is not 0, 1 or 2`, offset);
-};
-
-// A stroke style operand is a decimal number, as PostScript writes one; a token such as 0x1 that only JavaScript reads as a number is malformed.
-const styleNumber = (token: string | undefined, offset: number): number => {
-  decimalOf(token, offset);
-  return real(token, offset);
+  throw new ParseError(`native line ${name} style is not 0, 1 or 2`, offset);
 };
 
 // ISO 32000-1:2008, 8.4.3.6: the dash lengths are not negative and not all 0, and an empty array paints a solid line, whatever the phase, so it is read with phase 0.
 const dashOf = (lengths: string, phaseToken: string | undefined, offset: number): DashPattern => {
-  const phase = styleNumber(phaseToken, offset);
+  decimalOf(phaseToken, offset);
+  const phase = real(phaseToken, offset);
   const trimmed = lengths.trim();
-  const array = trimmed === '' ? [] : trimmed.split(/\s+/u).map(token => styleNumber(token, offset));
-  if (array.some(length => length < 0) || (array.length > 0 && array.every(length => length === 0))) {
+  const tokens = trimmed === '' ? [] : trimmed.split(/\s+/u);
+  const decimals = tokens.map(token => decimalOf(token, offset));
+  if (decimals.some(length => length.negative) || (decimals.length > 0 && decimals.every(length => length.digits === ''))) {
     throw new ParseError('native dash lengths are negative or all 0', offset);
   }
+  const array = tokens.map(token => real(token, offset));
   return array.length === 0 ? { array, phase: 0 } : { array, phase };
 };
 
@@ -488,28 +515,30 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
       });
       continue;
     }
-    const number = styleNumber(value, offset);
+    const decimal = decimalOf(value, offset);
     if (operator === 'J') {
-      const cap = LINE_CAPS[styleIndex(number, 'cap', offset)];
+      const cap = LINE_CAPS[styleIndex(decimal, 'cap', offset)];
       entries.push(() => {
         setGraphic(state, 'cap', cap);
       });
     } else if (operator === 'j') {
-      const join = LINE_JOINS[styleIndex(number, 'join', offset)];
+      const join = LINE_JOINS[styleIndex(decimal, 'join', offset)];
       entries.push(() => {
         setGraphic(state, 'join', join);
       });
     } else if (operator === 'M') {
       // ISO 32000-1:2008, 8.4.3.5: a miter limit is at least 1.
-      if (number < 1) {
-        throw new ParseError(`native miter limit ${String(number)} is below 1`, offset);
+      if (decimal.negative || decimal.digits === '' || decimal.point < 1) {
+        throw new ParseError('native miter limit is below 1', offset);
       }
+      const limit = real(value, offset);
       entries.push(() => {
-        setGraphic(state, 'miterLimit', number);
+        setGraphic(state, 'miterLimit', limit);
       });
     } else {
+      const width = real(value, offset);
       entries.push(() => {
-        setGraphic(state, 'strokeWidth', number);
+        setGraphic(state, 'strokeWidth', width);
       });
     }
   }
