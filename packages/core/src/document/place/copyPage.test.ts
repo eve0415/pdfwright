@@ -448,6 +448,25 @@ describe('what a copy leaves behind', () => {
     ]);
   });
 
+  it('reads a Subtype held in an object of its own as a direct one when it drops entries and counts objects without Resources', () => {
+    const source = load('/Resources<</XObject<</X 6 0 R>>/Font<</T 7 0 R>>>>', [
+      { number: 6, body: streamBody('/Subtype 21 0 R/BBox[0 0 1 1]/Metadata 30 0 R/PieceInfo 31 0 R/OPI 32 0 R/Ref 33 0 R', '') },
+      {
+        number: 7,
+        body: '<</Type/Font/Subtype 22 0 R/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<<>>/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]>>',
+      },
+      { number: 21, body: '/Form' },
+      { number: 22, body: '/Type3' },
+      { number: 30, body: streamBody('/Type/Metadata/Subtype/XML', 'packet') },
+      { number: 31, body: '<<>>' },
+      { number: 32, body: '<<>>' },
+      { number: 33, body: '<<>>' },
+    ]);
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([copiedNumbers(target, source), page.leftBehind]).toStrictEqual([[6, 7, 21, 22], { severedReferences: 0, droppedEntries: 4, resourceless: 2 }]);
+  });
+
   it('counts forms, tiling patterns and Type 3 fonts without Resources of their own', () => {
     const source = load('/Resources<</XObject<</A 5 0 R/B 6 0 R>>/Pattern<</P 7 0 R/Q 8 0 R/S 11 0 R>>/Font<</T 9 0 R/U 10 0 R>>>>', [
       { number: 5, body: streamBody('/Subtype/Form/BBox[0 0 1 1]', '') },

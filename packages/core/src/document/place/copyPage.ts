@@ -345,20 +345,20 @@ const bytesLimit = (limit: number): ResourceLimitError =>
 // Whether a value is copied with a typed array of its own: a name, a string or an invalid token.
 const typed = (value: PdfObject): boolean => value.kind === 'name' || value.kind === 'string' || value.kind === 'invalid';
 
-// Whether a stream is a form or image XObject, whose DROPPED entries are left out.
-const isXObject = (dictionary: PdfDictionaryEntries): boolean => {
-  const subtype = nameText(dictionary.get(SUBTYPE));
+// Whether a stream is a form or image XObject, whose DROPPED entries are left out; a Subtype held in an object of its own is read through.
+const isXObject = (edited: EditedObjects, dictionary: PdfDictionaryEntries): boolean => {
+  const subtype = nameThrough(edited, dictionary.get(SUBTYPE));
   return subtype === 'Form' || subtype === 'Image';
 };
 
 // Whether an object paints content that looks its names up in Resources and has none of its own: a form XObject (ISO 32000-1:2008, 7.8.3), a tiling pattern (Table 75) or a Type 3 font (Table 112).
-const isResourceless = (value: PdfObject): boolean => {
+const isResourceless = (edited: EditedObjects, value: PdfObject): boolean => {
   if (value.kind === 'stream') {
     const pattern = value.dictionary.get(PATTERN_TYPE);
-    const paints = nameText(value.dictionary.get(SUBTYPE)) === 'Form' || (pattern?.kind === 'integer' && pattern.value === 1);
+    const paints = nameThrough(edited, value.dictionary.get(SUBTYPE)) === 'Form' || (pattern?.kind === 'integer' && pattern.value === 1);
     return paints && !value.dictionary.has(RESOURCES);
   }
-  return value.kind === 'dictionary' && nameText(value.entries.get(SUBTYPE)) === 'Type3' && !value.entries.has(RESOURCES);
+  return value.kind === 'dictionary' && nameThrough(edited, value.entries.get(SUBTYPE)) === 'Type3' && !value.entries.has(RESOURCES);
 };
 
 /**
@@ -414,7 +414,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
       }
     } else if (value.kind === 'stream') {
       // A stream's data is bytes, not objects (ISO 32000-1:2008, 7.3.8.1); only its dictionary references other objects.
-      const xobject = isXObject(value.dictionary);
+      const xobject = isXObject(edited, value.dictionary);
       for (const [key, item] of value.dictionary.entries()) {
         const name = latin1(key);
         if (name === LENGTH) {
@@ -515,7 +515,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
     closure.prior.push(prior);
     closure.anew.push(prior === undefined);
     closure.index.set(objectNumber, index);
-    if (isResourceless(value)) {
+    if (isResourceless(edited, value)) {
       resourceless++;
     }
     if (typed(value)) {
@@ -864,7 +864,7 @@ const copyObject = (input: {
   if (value.kind !== 'stream') {
     return { kind: 'value', value: retag(copier.value(value), holder, tag) };
   }
-  const xobject = isXObject(value.dictionary);
+  const xobject = isXObject(source, value.dictionary);
   const dictionary = copier.dictionary(value.dictionary, key => {
     const name = latin1(key);
     return name !== LENGTH && !(xobject && DROPPED.has(name));
