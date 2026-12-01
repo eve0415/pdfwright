@@ -15,6 +15,7 @@ export class ByteSource {
   readonly segments: ReadonlyArray<Uint8Array>;
   readonly length: number;
   private readonly starts: Array<number>;
+  private buffers: Set<ArrayBufferLike> | undefined;
 
   constructor(input: Uint8Array | ReadonlyArray<Uint8Array>) {
     const segments = isUint8Array(input) ? [input] : input.filter(segment => segment.length > 0);
@@ -124,6 +125,12 @@ export class ByteSource {
       views.push(segment.subarray(Math.max(start - base, 0), Math.min(end - base, segment.length)));
     }
     return views;
+  }
+
+  /** Whether `bytes` lies in the memory of a segment, so that holding it keeps no memory alive beyond the source's. */
+  holds(bytes: Uint8Array): boolean {
+    this.buffers ??= new Set(this.segments.map(segment => segment.buffer));
+    return this.buffers.has(bytes.buffer);
   }
 
   /** The bytes from `start` to `end`: a view of the segment that holds them all, or else one copy of exactly that length. */

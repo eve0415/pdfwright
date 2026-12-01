@@ -47,7 +47,7 @@ const cost = (object: StoredObject, source: ByteSource): number => {
   const span = object.source;
   const end = span.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : span.valueEnd;
   const { value } = object;
-  const data = value.kind === 'stream' && !source.segments.some(segment => segment.buffer === value.data.buffer) ? value.data.byteLength : 0;
+  const data = value.kind === 'stream' && !source.holds(value.data) ? value.data.byteLength : 0;
   return HEAP_PER_SOURCE_BYTE * (end - span.valueStart) + 128 + data;
 };
 
