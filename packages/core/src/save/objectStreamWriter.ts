@@ -37,7 +37,7 @@ export interface PackCandidate {
 }
 
 /** What the packer needs besides the candidates. */
-export interface PackOptions {
+export interface PackOptions<Candidate = PackCandidate> {
   /** The number of the first new object stream, a safe integer above every candidate's number; later streams follow it. */
   readonly firstNumber: number;
   /** The trailer the save writes, whose Root, Info and Encrypt references name objects kept top-level. */
@@ -46,7 +46,7 @@ export interface PackOptions {
    * The bytes of a candidate's value as the save would write them, asked only of candidates the other rules let in, in ascending object number.
    * The packer reads the bytes only until the stream that holds them is compressed.
    */
-  readonly serialize: (candidate: PackCandidate) => Uint8Array;
+  readonly serialize: (candidate: Candidate) => Uint8Array;
 }
 
 /** One new object stream: its number and its value, a stream whose dictionary holds Type, N, First, Filter and Length, all direct. */
@@ -56,13 +56,13 @@ export interface PackedObjectStream {
 }
 
 /** The packer's result: the new object streams, where each packed object now is, and the objects to write top-level. */
-export interface PackedObjects {
+export interface PackedObjects<Candidate = PackCandidate> {
   /** The new object streams, in ascending number from `firstNumber`. */
   readonly streams: ReadonlyArray<PackedObjectStream>;
   /** A type 2 cross-reference entry for each packed object, in ascending number. */
   readonly entries: ReadonlyArray<Entry>;
   /** The candidates left to be written as top-level objects, in ascending number. */
-  readonly topLevel: ReadonlyArray<PackCandidate>;
+  readonly topLevel: ReadonlyArray<Candidate>;
 }
 
 /** The most members an object stream holds. */
@@ -79,7 +79,7 @@ const ENCRYPT = pdfName('Encrypt').bytes;
 const LINE_FEED = 0x0a;
 
 // Refuses numbers that would make the cross-reference data ambiguous: each candidate once, as a positive safe integer, below the first new object stream.
-const validate = (candidates: ReadonlyArray<PackCandidate>, firstNumber: number): void => {
+const validate = (candidates: ReadonlyArray<{ readonly objectNumber: number }>, firstNumber: number): void => {
   if (!Number.isSafeInteger(firstNumber) || firstNumber < 1) {
     throw new InvalidArgumentError(`the first object stream number ${String(firstNumber)} is not a positive integer`, 'invalid-object-number');
   }
@@ -101,7 +101,11 @@ const validate = (candidates: ReadonlyArray<PackCandidate>, firstNumber: number)
 };
 
 // The object numbers a candidate's own properties cannot rule out: the catalog, the Info dictionary, the encryption dictionary, and every stream's indirect Length.
-const keptNumbers = (candidates: ReadonlyArray<PackCandidate>, trailer: PdfDictionaryEntries): Set<number> => {
+const keptNumbers = <Candidate>(
+  candidates: ReadonlyArray<Candidate>,
+  trailer: PdfDictionaryEntries,
+  lengthOf: (candidate: Candidate) => number | undefined,
+): Set<number> => {
   const kept = new Set<number>();
   for (const key of [ROOT, INFO, ENCRYPT]) {
     const value = trailer.get(key);
@@ -109,10 +113,10 @@ const keptNumbers = (candidates: ReadonlyArray<PackCandidate>, trailer: PdfDicti
       kept.add(value.objectNumber);
     }
   }
-  for (const { value } of candidates) {
-    const length = value.kind === 'stream' ? value.dictionary.get(LENGTH) : undefined;
-    if (length?.kind === 'reference') {
-      kept.add(length.objectNumber);
+  for (const candidate of candidates) {
+    const length = lengthOf(candidate);
+    if (length !== undefined) {
+      kept.add(length);
     }
   }
   return kept;
@@ -140,16 +144,13 @@ const parsesWhole = (value: PdfObject): boolean => {
 };
 
 // 7.5.7 rules out streams, references alone and generations other than zero. House rule: MuPDF 1.25 reports a packed null as missing from its object stream and repairs the whole file, so a null stays top-level.
-const packable = (candidate: PackCandidate, kept: ReadonlySet<number>): boolean => {
-  const { value } = candidate;
-  return (
-    value.kind !== 'stream' &&
-    value.kind !== 'reference' &&
-    value.kind !== 'null' &&
-    candidate.generation === 0 &&
-    !kept.has(candidate.objectNumber) &&
-    parsesWhole(value)
-  );
+export const canPackValue = (value: PdfObject, generation: number): boolean =>
+  value.kind !== 'stream' && value.kind !== 'reference' && value.kind !== 'null' && generation === 0 && parsesWhole(value);
+
+/** The number of the object giving a stream's indirect Length, if any. */
+export const indirectLengthNumber = (value: PdfObject): number | undefined => {
+  const length = value.kind === 'stream' ? value.dictionary.get(LENGTH) : undefined;
+  return length?.kind === 'reference' ? length.objectNumber : undefined;
 };
 
 interface Member {
@@ -240,13 +241,27 @@ class StreamBuilder {
  * InvalidArgumentError refuses, before anything is packed, a `firstNumber` that is not a positive safe integer (`invalid-object-number`) or that is above the largest object number (`object-number-limit`), and a candidate number that is not a positive safe integer (`invalid-object-number`), is not below `firstNumber` (`object-number-in-use`) or is repeated (`duplicate-object-number`).
  * The work is linear in the candidates apart from one sort of them, and at most one stream's members, about 64 KiB, and the value being placed are held at a time.
  */
-export const packObjects = (candidates: ReadonlyArray<PackCandidate>, options: PackOptions): PackedObjects => {
+export const packObjects = (candidates: ReadonlyArray<PackCandidate>, options: PackOptions): PackedObjects =>
+  packObjectCandidates(
+    candidates,
+    options,
+    candidate => canPackValue(candidate.value, candidate.generation),
+    candidate => indirectLengthNumber(candidate.value),
+  );
+
+/** Packs candidates using facts that need neither the value nor its source syntax to stay in memory. */
+export const packObjectCandidates = <Candidate extends { readonly objectNumber: number }>(
+  candidates: ReadonlyArray<Candidate>,
+  options: PackOptions<Candidate>,
+  canPack: (candidate: Candidate) => boolean,
+  lengthOf: (candidate: Candidate) => number | undefined,
+): PackedObjects<Candidate> => {
   validate(candidates, options.firstNumber);
-  const kept = keptNumbers(candidates, options.trailer);
-  const topLevel: Array<PackCandidate> = [];
+  const kept = keptNumbers(candidates, options.trailer, lengthOf);
+  const topLevel: Array<Candidate> = [];
   const builder = new StreamBuilder(options.firstNumber);
   for (const candidate of candidates.toSorted((left, right) => left.objectNumber - right.objectNumber)) {
-    if (!packable(candidate, kept)) {
+    if (kept.has(candidate.objectNumber) || !canPack(candidate)) {
       topLevel.push(candidate);
       continue;
     }

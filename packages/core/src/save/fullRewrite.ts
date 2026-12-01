@@ -4,13 +4,13 @@ import type { PdfObject } from '../object/pdfObject.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { SaveInput } from './incrementalSave.ts';
 import type { MergeContext } from './mergeSerialize.ts';
-import type { PackCandidate, PackedObjectStream, PackedObjects } from './objectStreamWriter.ts';
-import type { OriginalValue } from './originalValue.ts';
+import type { PackedObjectStream, PackedObjects } from './objectStreamWriter.ts';
 import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { versionNumber } from '../document/readStructure.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -25,7 +25,7 @@ import { PdfEmitter, emittedChunks } from './emitter.ts';
 import { writeFooter, writeHeader } from './fileFrame.ts';
 import { refuseObjectNumber } from './incrementalSave.ts';
 import { emitMerged, mergeSerialize } from './mergeSerialize.ts';
-import { MAX_MEMBER_BYTES, packObjects } from './objectStreamWriter.ts';
+import { canPackValue, indirectLengthNumber, MAX_MEMBER_BYTES, packObjectCandidates } from './objectStreamWriter.ts';
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
@@ -46,6 +46,14 @@ interface CleanObject {
   readonly generation: number;
   readonly start: number;
   readonly end: number;
+}
+
+interface RewriteCandidate {
+  readonly objectNumber: number;
+  readonly packable: boolean;
+  readonly lengthNumber: number | undefined;
+  readonly fileSpan: { readonly start: number; readonly end: number } | undefined;
+  readonly cleanMember: boolean;
 }
 
 const typeOf = (value: PdfObject): string => {
@@ -78,18 +86,15 @@ const identifiers = (trailer: PdfDictionaryEntries): readonly [Uint8Array, Uint8
  * Object streams whose members did not change are kept as they are; the others are unpacked.
  * A rewrite can pack eligible objects into new object streams.
  */
-class FullRewriter {
+export class FullRewriter {
   private readonly input: SaveInput;
   private readonly warnings: Array<SaveWarning>;
   private emitter = new PdfEmitter();
   private entries = new Map<number, Entry>();
   private readonly clean: Array<CleanObject> = [];
-  private readonly rewritten = new Map<number, { generation: number; value: PdfObject }>();
+  private readonly rewritten = new Map<number, { generation: number; value: PdfObject | undefined }>();
   private readonly dropped = new Set<number>();
-  private readonly candidates: Array<PackCandidate> | undefined;
-  private readonly fileValues = new Map<number, { start: number; end: number }>();
-  private readonly cleanMembers = new Set<number>();
-  private readonly originals = new Map<number, OriginalValue | undefined>();
+  private readonly candidates: Array<RewriteCandidate> | undefined;
   private readonly packingWarnings = new Map<number, Array<SaveWarning>>();
   private keptStreams = false;
   private version: string;
@@ -190,25 +195,31 @@ class FullRewriter {
   }
 
   private place(number: number, object: StoredObject, touched: ReadonlySet<number>): void {
-    const { source } = object;
+    const { source, value, generation } = object;
     // Cross-reference streams describe the source's layout and are never written; unpacked object streams are replaced by their members.
-    if (typeOf(object.value) === 'XRef' || touched.has(number)) {
+    if (typeOf(value) === 'XRef' || touched.has(number)) {
       return;
     }
     if (source.kind === 'file' && source.clean) {
-      this.clean.push({ objectNumber: number, generation: object.generation, start: source.objectStart, end: source.objectEnd });
-      if (this.candidates !== undefined && (object.value.kind === 'stream' || source.valueEnd - source.valueStart <= MAX_MEMBER_BYTES)) {
-        this.candidates.push({ objectNumber: number, generation: object.generation, value: object.value });
-        if (object.value.kind !== 'stream') {
-          this.fileValues.set(number, { start: source.valueStart, end: source.valueEnd });
-        }
+      this.clean.push({ objectNumber: number, generation, start: source.objectStart, end: source.objectEnd });
+      if (this.candidates !== undefined && (value.kind === 'stream' || source.valueEnd - source.valueStart <= MAX_MEMBER_BYTES)) {
+        this.candidates.push({
+          objectNumber: number,
+          packable: canPackValue(value, generation),
+          lengthNumber: indirectLengthNumber(value),
+          fileSpan: { start: source.valueStart, end: source.valueEnd },
+          cleanMember: false,
+        });
       }
     } else {
-      this.rewritten.set(number, { generation: object.generation, value: object.value });
-      if (this.candidates !== undefined && source.kind === 'compressed' && source.clean) {
-        this.cleanMembers.add(number);
-      }
+      this.rewritten.set(number, { generation, value: this.candidates === undefined ? value : undefined });
+      this.rewriteCandidate(number, generation, value, source.kind === 'compressed' && source.clean);
     }
+  }
+
+  private rewriteCandidate(number: number, generation: number, value: PdfObject, cleanMember: boolean): void {
+    // Rewritten streams get a direct Length or a freshly numbered Length object outside the candidates.
+    this.candidates?.push({ objectNumber: number, packable: canPackValue(value, generation), lengthNumber: undefined, fileSpan: undefined, cleanMember });
   }
 
   private collect(): void {
@@ -248,6 +259,7 @@ class FullRewriter {
     for (const [number, change] of changes) {
       if (!('deleted' in change)) {
         this.rewritten.set(number, change);
+        this.rewriteCandidate(number, change.generation, change.value, false);
       }
     }
   }
@@ -313,7 +325,7 @@ class FullRewriter {
 
   private mergeContext(number: number, warn: MergeContext['warn']): MergeContext {
     const { input } = this;
-    const original = this.originals.has(number) ? this.originals.get(number) : originalValue(input.store, number);
+    const original = originalValue(input.store, number);
     return {
       original: original?.node,
       bytes: original?.bytes ?? new Uint8Array(),
@@ -322,48 +334,44 @@ class FullRewriter {
     };
   }
 
-  private pack(candidates: Array<PackCandidate>): PackedObjects {
-    const { input } = this;
-    // Read originals in the same order as an ordinary rewrite, and reuse them if the layout needs to be written again.
-    for (const [number, { value, generation }] of [...this.rewritten].toSorted((left, right) => left[0] - right[0])) {
-      this.originals.set(number, originalValue(input.store, number));
-      let candidate = value;
-      if (value.kind === 'stream' && value.dictionary.get(LENGTH)?.kind === 'reference') {
-        const dictionary = parsedDictionaryEntries([...value.dictionary.entries()]);
-        // Rewritten streams get a direct Length or a freshly numbered Length object outside the candidates.
-        dictionary.delete(LENGTH);
-        candidate = { ...value, dictionary };
-      }
-      candidates.push({ objectNumber: number, value: candidate, generation });
+  private rewrittenValue(number: number, value: PdfObject | undefined): PdfObject {
+    const parsed = value ?? this.input.store.load(number)?.value;
+    if (parsed === undefined) {
+      throw new ParseError(`object ${String(number)} is missing from the source`, 0);
     }
-    return packObjects(candidates, {
-      firstNumber: input.size,
-      trailer: this.trailer(input.size),
-      serialize: ({ objectNumber, value }) => {
-        const span = this.fileValues.get(objectNumber);
-        if (span !== undefined) {
-          const [view, second] = input.store.source.views(span.start, span.end);
-          return view !== undefined && second === undefined ? view : input.store.source.copy(span.start, span.end).bytes;
-        }
-        const original = this.originals.get(objectNumber);
-        if (this.cleanMembers.has(objectNumber) && original !== undefined) {
-          return original.bytes;
-        }
-        const warnings: Array<SaveWarning> = [];
-        const writer = new ByteWriter();
-        mergeSerialize(
-          writer,
-          value,
-          this.mergeContext(objectNumber, warning => {
-            warnings.push(warning);
-          }),
-        );
-        if (warnings.length > 0) {
-          this.packingWarnings.set(objectNumber, warnings);
-        }
-        return writer.toUint8Array();
-      },
+    return parsed;
+  }
+
+  private serializeCandidate({ objectNumber, fileSpan, cleanMember }: RewriteCandidate): Uint8Array {
+    const { source } = this.input.store;
+    if (fileSpan !== undefined) {
+      const { start, end } = fileSpan;
+      const [view, second] = source.views(start, end);
+      return view !== undefined && second === undefined ? view : source.copy(start, end).bytes;
+    }
+    const warnings: Array<SaveWarning> = [];
+    const context = this.mergeContext(objectNumber, warning => {
+      warnings.push(warning);
     });
+    if (cleanMember) {
+      return context.bytes;
+    }
+    const writer = new ByteWriter();
+    mergeSerialize(writer, this.rewrittenValue(objectNumber, this.rewritten.get(objectNumber)?.value), context);
+    if (warnings.length > 0) {
+      this.packingWarnings.set(objectNumber, warnings);
+    }
+    return writer.toUint8Array();
+  }
+
+  private pack(candidates: ReadonlyArray<RewriteCandidate>): PackedObjects<RewriteCandidate> {
+    const { size } = this.input;
+    return packObjectCandidates(
+      candidates,
+      { firstNumber: size, trailer: this.trailer(size), serialize: candidate => this.serializeCandidate(candidate) },
+      candidate => candidate.packable,
+      candidate => candidate.lengthNumber,
+    );
   }
 
   private writePacked(streams: ReadonlyArray<PackedObjectStream>): void {
@@ -394,12 +402,13 @@ class FullRewriter {
       }
       this.entries.set(number, { objectNumber: number, type: 1, field: emitter.offset, generation: object.generation });
       emitter.writer.writeAscii(`${String(number)} ${String(object.generation)} obj\n`);
+      const value = this.rewrittenValue(number, object.value);
       const context = this.mergeContext(number, warn);
       const produced = input.produced.get(number);
       if (produced === undefined) {
-        emitMerged(emitter, object.value, context);
+        emitMerged(emitter, value, context);
       } else {
-        writeProducedStream(emitter, object.value, { stream: produced, context });
+        writeProducedStream(emitter, value, { stream: produced, context });
       }
       emitter.writer.writeAscii('\nendobj\n');
       if (produced !== undefined) {
@@ -618,7 +627,7 @@ class FullRewriter {
     return offset;
   }
 
-  private writeLayout(packed: PackedObjects | undefined): SaveWarning | undefined {
+  private writeLayout(packed: PackedObjects<RewriteCandidate> | undefined): SaveWarning | undefined {
     const generate = packed !== undefined;
     for (const entry of packed?.entries ?? []) {
       this.entries.set(entry.objectNumber, entry);
