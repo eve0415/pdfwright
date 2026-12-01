@@ -811,6 +811,10 @@ export const walkPaints = (
     );
     if (!walker.stopped) {
       walker.written(read);
+      // A file whose cross-reference data cannot be read is one each renderer rebuilds its own way: none of the three draws a page of a file whose trailer names no catalog, which this finds by reading every object.
+      if (parts.base === undefined) {
+        walker.ambiguous('the cross-reference data of the file was reconstructed, which renderers do each their own way');
+      }
     }
     return {
       page: pageIndex,

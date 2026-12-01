@@ -778,6 +778,48 @@ describe('numbers outside the regular spelling', () => {
     expect([result.complete, result.warnings.some(warning => warning.code === 'content-unreadable')]).toStrictEqual([false, true]);
   });
 
+  // Table 30: the Type of a page "shall be Page"; Ghostscript 10.05.1 finds no page in a leaf without it, and no renderer draws a page of a file whose trailer names no catalog.
+  it('marks the walk incomplete for a page object without a Type of Page, a null Contents entry, and a trailer without a Root', () => {
+    const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: `1 g ${FILL}` }] }));
+    const files = [
+      text,
+      text.replace('/Type/Page/Parent', '/Tipe/Page/Parent'),
+      text.replace('/Contents[4 0 R]', '/Contents null  '),
+      text.replace('/Root 1 0 R', '/Rood 1 0 R'),
+    ];
+    expect(
+      files.map(file => {
+        const result = walkPaints(loadDocument(latin1Bytes(file)), 0, none);
+        return [file.length, result.complete, result.warnings.length];
+      }),
+    ).toStrictEqual([
+      [text.length, true, 0],
+      [text.length, false, 1],
+      [text.length, false, 1],
+      [text.length, false, 1],
+    ]);
+  });
+
+  const STATE = '/ExtGState<</Z<</ca 0>>>>';
+
+  // MuPDF 1.25.1 inherits along Parent, and Ghostscript 10.05.1 and MuPDF take a null Resources entry for resources of the page's own.
+  it.each([
+    ['its own Resources', { resources: STATE }, '', '/Parent 2 0 R', true],
+    ['inherited Resources', {}, `/Resources<<${STATE}>>`, '/Parent 2 0 R', true],
+    ['a null Resources entry', { entries: '/Resources null' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false],
+    ['a Resources entry that names no object', { entries: '/Resources 99 0 R' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false],
+    ['a null Resources entry in the node above it', { resources: STATE }, '/Resources null', '/Parent 2 0 R', false],
+    // Ghostscript 10.05.1 reports an error in drawing a page whose Annots or Contents entry is null; a null entry of another key it reads as absent, as the others do.
+    ['a null Annots entry', { resources: STATE, entries: '/Annots null' }, '', '/Parent 2 0 R', false],
+    ['a null Rotate entry', { resources: STATE, entries: '/Rotate null' }, '', '/Parent 2 0 R', true],
+    ['a Parent that is not the node holding it', { resources: STATE }, '', '/Parent 1 0 R', false],
+  ])('reads a page with %s', (_name, page, root, parent, complete) => {
+    const bytes = textPdfBytes({ pages: [{ content: `/Z gs 1 0 0 rg ${FILL}`, ...page }], root });
+    const file = latin1Bytes(new TextDecoder('latin1').decode(bytes).replace('/Type/Page/Parent 2 0 R', `/Type/Page${parent}`));
+    const result = walkPaints(loadDocument(file), 0, none);
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
+  });
+
   it('gives the same answer whatever read the document before', () => {
     const bytes = textPdfBytes({
       pages: [{ content: `/S cs 0 sc /A gs ${FILL}`, resources: '/ColorSpace<</S 100 0 R>>/ExtGState<</A 101 0 R>>' }],

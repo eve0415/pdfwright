@@ -20,7 +20,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodedData, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
-import { nullEntriesOf, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
+import { nullEntriesOf, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
@@ -42,6 +42,9 @@ const EXT_G_STATE = pdfName('ExtGState').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const SHADING = pdfName('Shading').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
+const TYPE = pdfName('Type').bytes;
+const CONTENTS = pdfName('Contents').bytes;
+const PARENT = pdfName('Parent').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
 const PROPERTIES = pdfName('Properties').bytes;
 const FILL_ALPHA = pdfName('ca').bytes;
@@ -1158,6 +1161,40 @@ class Interpreter {
     if (entries !== undefined && repeatsKeys(entries) && !this.repeatedReported.has(entries)) {
       this.repeatedReported.add(entries);
       this.ambiguity('a dictionary repeats a key, which renderers read differently');
+    }
+  }
+
+  // 7.7.3.3, Table 30: the Type of a page object "shall be Page"; Ghostscript 10.05.1 finds no page in a leaf of the page tree without it. Reported for a handler that asks.
+  pageType(page: PdfObject | undefined): void {
+    const type = dictionaryOf(page)?.get(TYPE);
+    if (this.handlers.ambiguous !== undefined && !(type?.kind === 'name' && latin1(type.bytes) === 'Page')) {
+      this.ambiguity('the page object has no Type of Page');
+    }
+  }
+
+  // 7.7.3.4 inherits Resources from the nodes the page tree reaches the page through, and a null entry is an absent one (7.3.7); MuPDF 1.25.1 inherits along the Parent entries instead, and Ghostscript 10.05.1 and MuPDF read a Resources entry that is null or names no object as resources of their own. Reported for a handler that asks, for a page or a node above it whose Parent is not the node that holds it or whose Resources entry is null or not a dictionary.
+  inheritance(nodes: ReadonlyArray<PdfReference>, read: ReadonlyArray<PdfObject | undefined>): void {
+    if (this.handlers.ambiguous === undefined) {
+      return;
+    }
+    for (const index of nodes.keys()) {
+      const node = dictionaryOf(read[index]);
+      const resources = node?.get(RESOURCES);
+      const parent = node?.get(PARENT);
+      const above = nodes[index + 1];
+      const held = above === undefined ? parent === undefined : parent?.kind === 'reference' && parent.objectNumber === above.objectNumber;
+      const nullResources = node !== undefined && storesNull(node, RESOURCES);
+      if (!held || nullResources || (resources !== undefined && this.quietly(resources)?.kind !== 'dictionary')) {
+        this.ambiguity(
+          'the page or a page tree node above it has a Parent that is not the node holding it, or a Resources entry that is null or not a dictionary',
+        );
+        return;
+      }
+      // Ghostscript 10.05.1 reports an error in drawing a page whose Contents or Annots entry is null.
+      if (index === 0 && node !== undefined && (storesNull(node, CONTENTS) || storesNull(node, ANNOTS))) {
+        this.ambiguity('the page has a null Contents or Annots entry, at which Ghostscript reports an error in drawing the page');
+        return;
+      }
     }
   }
 
@@ -2646,9 +2683,16 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   };
   try {
     // The page, the page tree nodes it inherits from and the catalog, which renderers read differently where one repeats a key.
-    for (const reference of [page.reference, ...ancestorsOf(page), document.structure.trailer.get(ROOT)]) {
-      interpreter.repeatedKeys(interpreter.quietly(reference));
+    const nodes = [page.reference, ...ancestorsOf(page)];
+    const read: Array<PdfObject | undefined> = [];
+    for (const reference of [...nodes, document.structure.trailer.get(ROOT)]) {
+      const object = interpreter.quietly(reference);
+      interpreter.repeatedKeys(object);
+      read.push(object);
     }
+    // The page and the nodes above it as they were just read, so that the checks of a handler that asks read none of them again.
+    interpreter.pageType(read[0]);
+    interpreter.inheritance(nodes, read);
     interpreter.commentsAcrossStreams(content.streams);
     interpreter.run(content.streams, scope);
     interpreter.finish();

@@ -248,6 +248,7 @@ const CASES: ReadonlyArray<Case> = [
     name: 'white, then an inline image mask whose data no white space parts from EI, then black',
     page: { content: `1 g q 8 0 0 1 0 0 cm BI /IM true /W 8 /H 1 ID AEI 0 g ${AREA} f Q` },
   },
+  { name: 'white on a page whose Resources entry is null', page: { content: `1 g ${AREA} f`, entries: '/Resources null' } },
 
   {
     name: 'white in a colour space whose name ends in a null byte and another, beside a black spot of the name before the byte',
@@ -404,6 +405,8 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['white written with a plus sign and zeros before its digit', true, false, false, false],
   // 8.9.7 does not say how the end of inline image data is found; all three renderers end it at an EI no white space precedes, and paint the black the walk reads as image data.
   ['white, then an inline image mask whose data no white space parts from EI, then black', false, true, true, true],
+  // The renderers draw these white; Ghostscript reads a null Resources entry as resources of the page's own, where inherited ones would apply.
+  ['white on a page whose Resources entry is null', false, false, false, false],
   // Ghostscript and Poppler end a name at a null byte; the walk is incomplete.
   ['white in a colour space whose name ends in a null byte and another, beside a black spot of the name before the byte', false, true, false, true],
   // 7.3.4.2 reads a carriage return and line feed in a literal string as one byte; MuPDF and Poppler read two, and the walk is incomplete.
