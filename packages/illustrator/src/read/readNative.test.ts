@@ -1244,6 +1244,13 @@ describe('skipped content', () => {
     expect(error).toMatchObject({ offset: offsetOf(bytes, '0 placeholder 0 0 0 Xy') });
   });
 
+  // A group emptied by skips is still the object its named appearance belongs to, so it counts once as an appearance and its text is not counted.
+  it('counts an emptied group with a named appearance once, as an appearance', () => {
+    const { bytes, items, skipped } = readBody([...blackFill, '0 Ae', 'u', ...savedText, 'U', '9 () XW', '1 (placeholder) XW', ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: offsetOf(bytes, '0 Ae\ru\r') }]);
+  });
+
   // Skipping the lines from 1 Xw to 0 Xw would leave the black fill in effect for the path after it.
   it('keeps the paint a hidden object sets in effect after it', () => {
     const { items, skipped } = readBody([...blackFill, '1 Xw', '0 1 0 0 k', ...savedPath(second, ['f']), '0 Xw', ...savedPath(first, ['f'])]);

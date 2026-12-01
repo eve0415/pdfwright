@@ -1047,6 +1047,8 @@ interface Previous {
   readonly kept: boolean;
   /** Whether a named appearance followed it already. */
   readonly named: boolean;
+  /** Whether it is a group left out because skips emptied it, rather than for a kind of its own. */
+  readonly emptied: boolean;
 }
 
 const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: SkipLog): ScopeItems => {
@@ -1056,13 +1058,15 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
   let previous: Previous | undefined;
   // Whether a line other than an art dictionary stands between the previous object and the cursor.
   let apart = false;
-  // A named appearance belongs to the object right before it, which is left out whole, with any construct counted inside it; an object already left out stays counted under the kind found first.
+  // A named appearance belongs to the object right before it, which is left out whole, with any construct counted inside it; an object already left out for a kind of its own stays counted under that kind.
   const leaveOutPrevious = (last: Previous): void => {
-    previous = { ...last, kept: false, named: true };
-    if (!last.kept) {
+    previous = { ...last, kept: false, named: true, emptied: false };
+    if (!last.kept && !last.emptied) {
       return;
     }
-    items.pop();
+    if (last.kept) {
+      items.pop();
+    }
     log.rollback(last.mark);
     log.skip('appearance', last.offset, 'native object with a named appearance');
   };
@@ -1116,14 +1120,14 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       const { skip, description } = 'skip' in read && !hidden ? read : HIDDEN;
       log.rollback(mark);
       log.skip(skip, offset, description);
-      previous = { offset, mark, kept: false, named };
+      previous = { offset, mark, kept: false, named, emptied: false };
     } else if ((read.item.kind === 'group' || read.item.kind === 'clipGroup') && read.item.items.length === 0 && log.mark() > mark) {
       // validateDocument rejects an empty group, and a clipping group is written with an item before its clipping path.
       log.skip('emptied-group', offset, 'native group whose items were all left out');
-      previous = { offset, mark, kept: false, named: false };
+      previous = { offset, mark, kept: false, named: false, emptied: true };
     } else {
       items.push(read.item);
-      previous = { offset, mark, kept: true, named: false };
+      previous = { offset, mark, kept: true, named: false, emptied: false };
     }
   }
 };
