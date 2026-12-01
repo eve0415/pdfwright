@@ -6,16 +6,21 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
+import { decodeStream } from '../filter/decodeStream.ts';
 import { inflateZlib } from '../flate/inflate.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { serializeObject } from '../serialize/serializeObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { readClassicSection as readClassicSectionRaw } from '../xref/classicSection.ts';
 import { readXrefStream as readXrefStreamRaw } from '../xref/xrefStream.ts';
 
-import { byteWidth, coveringStreamData, fieldWidths, indexRuns, streamData, writeCoveringTable, writeTable } from './xrefWriter.ts';
+import { byteWidth, coveringStreamData, fieldWidths, indexRuns, predictedCoveringStream, streamData, writeCoveringTable, writeTable } from './xrefWriter.ts';
 
 const readClassicSection = inOperationOf(readClassicSectionRaw);
 const readXrefStream = inOperationOf(readXrefStreamRaw);
@@ -139,6 +144,101 @@ describe('cross-reference writing', () => {
     ] as const);
     const widths = [2, 2] as const;
     expect(inflateZlib(coveringStreamData(entries, size, widths)).data).toStrictEqual(streamData(filled(entries, size), widths));
+  });
+});
+
+// The dictionary entries and the decompressed, still predicted rows as hexadecimal, one row per item.
+const predictedParts = (entries: ReadonlyMap<number, Entry>, size: number): readonly [string, Array<string>] => {
+  const { dictionary, data } = predictedCoveringStream(entries, size);
+  const head = latin1Text(serializeObject({ kind: 'dictionary', entries: new PdfDictionaryEntries(dictionary) }, { fractionDigits: 0 }));
+  const rows = inflateZlib(data).data;
+  const columns = rows.length / size;
+  return [
+    head,
+    Array.from({ length: size }, (_, row) =>
+      Array.from(rows.subarray(row * columns, (row + 1) * columns), byte => byte.toString(16).padStart(2, '0')).join(' '),
+    ),
+  ];
+};
+
+// The entries readXrefStream gives for the predicted stream written as a whole object.
+const readPredicted = (entries: ReadonlyMap<number, Entry>, size: number): ReadonlyArray<XrefEntry> => {
+  const { dictionary, data } = predictedCoveringStream(entries, size);
+  const value = serializeObject(
+    {
+      kind: 'stream',
+      dictionary: new PdfDictionaryEntries([[pdfName('Type').bytes, pdfName('XRef')], [pdfName('Size').bytes, pdfInteger(size)], ...dictionary]),
+      data,
+    },
+    { fractionDigits: 0 },
+  );
+  return readXrefStream(new ByteSource(latin1Bytes(`9 0 obj\n${latin1Text(value)}\nendobj\n`)), 0, context).entries;
+};
+
+describe('predicted cross-reference streams', () => {
+  it('writes one-byte offsets as rows that each subtract the row above, wrapping below zero', () => {
+    const entries = new Map([
+      [0, entryOf(0, 0, 0, 65_535)],
+      [1, entryOf(1, 1, 200, 0)],
+      [2, entryOf(2, 2, 3, 1)],
+    ]);
+    // ISO 32000-1:2008, 7.4.4.4: each row starts with the PNG algorithm tag, 2 for Up, and each byte is the difference from the byte above it, the row above the first being zeros.
+    expect(predictedParts(entries, 4)).toStrictEqual([
+      '<</W[1 1 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 4>>>>',
+      ['02 00 00 ff ff', '02 01 c8 01 01', '02 01 3b 00 01', '02 fe fd ff fe'],
+    ]);
+    expect(readPredicted(entries, 4)).toStrictEqual(filled(entries, 4).map(entry => asRead(entry)));
+  });
+
+  it.each([
+    [255, '<</W[1 1 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 4>>>>', ['02 00 00 ff ff', '02 01 ff 01 01']],
+    [256, '<</W[1 2 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 5>>>>', ['02 00 00 00 ff ff', '02 01 01 00 01 01']],
+    [65_535, '<</W[1 2 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 5>>>>', ['02 00 00 00 ff ff', '02 01 ff ff 01 01']],
+    [65_536, '<</W[1 3 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 6>>>>', ['02 00 00 00 00 ff ff', '02 01 01 00 00 01 01']],
+    [2 ** 24 - 1, '<</W[1 3 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 6>>>>', ['02 00 00 00 00 ff ff', '02 01 ff ff ff 01 01']],
+    [2 ** 24, '<</W[1 4 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 7>>>>', ['02 00 00 00 00 00 ff ff', '02 01 01 00 00 00 01 01']],
+  ])('writes an offset of %i in a second field as wide as it needs', (offset, head, rows) => {
+    const entries = new Map([[1, entryOf(1, 1, offset, 0)]]);
+    expect([predictedParts(entries, 2), readPredicted(entries, 2)]).toStrictEqual([[head, rows], filled(entries, 2).map(entry => asRead(entry))]);
+  });
+
+  it('gives an entry at size no row and no width, as the unpredicted writer does', () => {
+    const entries = new Map([
+      [0, entryOf(0, 0, 0, 65_535)],
+      [1, entryOf(1, 1, 15, 0)],
+      [2, entryOf(2, 1, 65_536, 0)],
+    ]);
+    expect(predictedParts(entries, 2)).toStrictEqual([
+      '<</W[1 1 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 4>>>>',
+      ['02 00 00 ff ff', '02 01 0f 01 01'],
+    ]);
+  });
+
+  it.each([
+    [65_535, '<</W[1 1 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 4>>>>'],
+    [65_536, '<</W[1 1 3]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 5>>>>'],
+  ])('widens the third field for an object stream index of %i', (index, head) => {
+    const entries = new Map([[1, entryOf(1, 2, 7, index)]]);
+    expect([predictedParts(entries, 2)[0], readPredicted(entries, 2)]).toStrictEqual([head, filled(entries, 2).map(entry => asRead(entry))]);
+  });
+
+  // Tagged rows of 6 bytes fill a 64 KiB piece after 10,922 rows, so these sizes end just before, at and after one or two piece boundaries.
+  it.each([10_921, 10_922, 10_923, 21_844, 21_845])('predicts %i rows from the row above across piece boundaries', size => {
+    const entries = new Map([
+      [0, entryOf(0, 0, 7, 65_535)],
+      [7, entryOf(7, 0, 0, 1)],
+      [10_921, entryOf(10_921, 1, 65_000, 0)],
+      [10_922, entryOf(10_922, 2, 9, 4)],
+      [size - 1, entryOf(size - 1, 1, 300, 0)],
+    ]);
+    const { dictionary, data } = predictedCoveringStream(entries, size);
+    const decoded = decodeStream(
+      { kind: 'stream', dictionary: new PdfDictionaryEntries(dictionary), data },
+      { maxDecodedBytes: 1 << 20, meter: processedBytesBudget(Number.MAX_SAFE_INTEGER), warn: ignore },
+    );
+    const expected = streamData(filled(entries, size), [2, 2]);
+    // Every byte is compared; the first that differs is reported instead of a diff of some hundred thousand bytes.
+    expect([decoded.length, decoded.findIndex((byte, index) => byte !== expected[index])]).toStrictEqual([expected.length, -1]);
   });
 });
 

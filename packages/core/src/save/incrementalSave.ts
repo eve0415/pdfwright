@@ -16,6 +16,7 @@ import { FREE } from '../xref/objectIndex.ts';
 import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { PdfEmitter, emittedChunks } from './emitter.ts';
+import { writeFooter } from './fileFrame.ts';
 import { emitMerged, mergeSerialize } from './mergeSerialize.ts';
 import { annotateOriginal, originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
@@ -277,8 +278,8 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const entries = [...written.entries, ...freeEntries(store, written.freed)].toSorted((left, right) => left.objectNumber - right.objectNumber);
   const request = { appendStart, previousSection: newest.offset, entries, warn };
   const xrefOffset = structure.lastSectionKind === 'stream' ? writeStreamSection(emitter, input, request) : writeClassicSection(emitter, input, request);
-  // 7.5.5: the file ends with startxref, the offset of the last cross-reference section, and %%EOF.
-  emitter.writer.writeAscii(`\nstartxref\n${String(xrefOffset - (input.base?.shift ?? 0))}\n%%EOF\n`);
+  // The offset of the last cross-reference section counts from the header, like the sections it was read from.
+  writeFooter(emitter.writer, xrefOffset - (input.base?.shift ?? 0));
   const details = { mode: 'incremental', warnings } as const;
   if (input.produced.size > 0) {
     const parts = emitter.finishParts();

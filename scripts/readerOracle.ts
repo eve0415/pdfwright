@@ -106,11 +106,14 @@ export const boxFromText = (what: string, scope: string, pattern: RegExp): Reado
   return fourNumbers(match.slice(1), what);
 };
 
+// qpdf JSON writes an indirect reference as the string "n g R", whether it names a box or a number inside one.
+const isReference = (value: unknown): value is string => typeof value === 'string' && /^\d+ \d+ R$/u.test(value);
+
 // The entries of a JSON object, or none for anything else.
 const entries = (value: unknown): ReadonlyMap<string, unknown> =>
   new Map(typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.entries(value) : []);
 
-/** The box of page 1 in the output of `qpdf --json=2 --json-key=pages --json-key=qpdf`, following one indirect reference; undefined when qpdf lists no pages or page 1 has no such box. */
+/** The box of page 1 in the output of `qpdf --json=2 --json-key=pages --json-key=qpdf`, following an indirect reference to the box and to each number in it; undefined when qpdf lists no pages or page 1 has no such box. */
 export const qpdfPageBox = (json: unknown, name = '/TrimBox'): ReadonlyArray<number> | undefined => {
   const pages = entries(json).get('pages');
   const sections = entries(json).get('qpdf');
@@ -131,8 +134,12 @@ export const qpdfPageBox = (json: unknown, name = '/TrimBox'): ReadonlyArray<num
   if (box === undefined) {
     return undefined;
   }
-  const value = typeof box === 'string' ? entries(objects.get(`obj:${box}`)).get('value') : box;
-  return fourNumbers(Array.isArray(value) ? value : [value], 'qpdf');
+  const value = isReference(box) ? entries(objects.get(`obj:${box}`)).get('value') : box;
+  const items: Array<unknown> = [];
+  for (const item of Array.isArray(value) ? value : [value]) {
+    items.push(isReference(item) ? entries(objects.get(`obj:${item}`)).get('value') : item);
+  }
+  return fourNumbers(items, 'qpdf');
 };
 
 const NOTICE = /warning|error|repair|damaged|recover|reconstruct/iu;
