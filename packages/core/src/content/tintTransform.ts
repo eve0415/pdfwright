@@ -1,5 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
-import type { BoundedFunction } from '../function/boundedFunction.ts';
+import type { Bounded, BoundedFunction } from '../function/boundedFunction.ts';
 import type { FunctionResolver, PdfFunction } from '../function/pdfFunction.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
@@ -32,6 +32,17 @@ const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const NEAR = 2 ** -12;
 const SIZE = pdfName('Size').bytes;
 const RANGE = pdfName('Range').bytes;
+
+/**
+ * Whether a component of an alternate colour is the one every renderer computes, within what the walk reports: its bounds lie within the component's range, so that no renderer clamps it, and either every arithmetic gives the same value, or every one gives a value strictly inside the range within NEAR × the range of the others, which differ by rounding only.
+ */
+export const agrees = (value: number, bounds: Bounded | undefined, minimum: number, maximum: number): boolean =>
+  bounds !== undefined &&
+  bounds.low >= minimum &&
+  bounds.high <= maximum &&
+  bounds.low <= value &&
+  value <= bounds.high &&
+  (bounds.low === bounds.high || (bounds.low > minimum && bounds.high < maximum && bounds.high - bounds.low <= (maximum - minimum) * NEAR));
 
 /** Evaluates the tint transforms of Separation and DeviceN colour spaces, building each space's function once and charging each evaluation to the operation's processed bytes. */
 export class TintTransforms {
@@ -100,8 +111,8 @@ export class TintTransforms {
   }
 
   /**
-   * The colour that `tints` in a Separation or DeviceN space give in its alternate space (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5): the tint transform "shall be called with a tint value and shall return the corresponding colour component values", one value for each colorant, and its outputs are clipped to the alternate space's ranges.
-   * Undefined for another space, a number of tints the space does not take, a transform that cannot be read or evaluated or gives a number of outputs the alternate space does not take, and a colour renderers can compute differently (see `Bounded`): a component they may put at an end of its range unless all put it at the same end, which a renderer computing in single precision, with 32-bit integers or by another rounding of PostScript round, or one that places an input on a stitching bound in the subdomain to its left, could do. A transform past the limits of PDF functions, or evaluations past the operation's processed bytes, throw ResourceLimitError.
+   * The colour that `tints` in a Separation or DeviceN space give in its alternate space (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5): the tint transform "shall be called with a tint value and shall return the corresponding colour component values", one value for each colorant.
+   * Undefined for another space, a number of tints the space does not take, a transform that cannot be read or evaluated or gives a number of outputs the alternate space does not take, a transform outside the regular class of `createBoundedFunctionReader` or a tint it does not admit, and a component that `agrees` does not accept. A transform past the limits of PDF functions, or evaluations past the operation's processed bytes, throw ResourceLimitError.
    */
   alternate(space: PdfObject | undefined, tints: ReadonlyArray<number>): AlternateColour | undefined {
     const family = colorSpaceFamily(this.read, space);
@@ -131,16 +142,8 @@ export class TintTransforms {
     if (outputs.length * 2 !== ranges.length || bounded?.length !== outputs.length) {
       return undefined;
     }
-    const components = outputs.map((value, index) => Math.min(Math.max(value, ranges[index * 2] ?? 0), ranges[index * 2 + 1] ?? 1));
-    // A component every arithmetic computes alike, or one they all compute strictly inside its range and within 2^-12 of the range of each other, where they differ by rounding only.
-    const agreed = components.every((value, index) => {
-      const minimum = ranges[index * 2] ?? 0;
-      const maximum = ranges[index * 2 + 1] ?? 1;
-      const { low: from = 0, high: to = 0 } = bounded[index] ?? {};
-      const low = Math.min(Math.max(from, minimum), maximum);
-      const high = Math.min(Math.max(to, minimum), maximum);
-      return low <= value && value <= high && (low === high || (low > minimum && high < maximum && high - low <= (maximum - minimum) * NEAR));
-    });
+    const components = [...outputs];
+    const agreed = components.every((value, index) => agrees(value, bounded[index], ranges[index * 2] ?? 0, ranges[index * 2 + 1] ?? 1));
     return agreed ? { space: alternate, components } : undefined;
   }
 }

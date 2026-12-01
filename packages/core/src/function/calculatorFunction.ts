@@ -24,15 +24,14 @@ const error = (message: string, reason: ParseReason): ParseError => new ParseErr
 /** A word of a calculator program, or the words a pair of braces delimits. */
 export type CalculatorWord = string | { readonly kind: 'procedure'; readonly words: ReadonlyArray<CalculatorWord> };
 
-/** The number a word of a calculator program writes, in the PostScript integer or real syntax that 7.10.5.1 refers to, and whether it is an integer; undefined for another word. */
-export const calculatorNumber = (word: string): { readonly value: number; readonly integer: boolean } | undefined =>
-  /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/u.test(word) ? { value: Number(word), integer: /^[+-]?\d+$/u.test(word) } : undefined;
-
 const literal = (word: string): Token => {
   if (word === 'true' || word === 'false') {
     return word === 'true';
   }
-  return calculatorNumber(word)?.value ?? word;
+  if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/u.test(word)) {
+    return Number(word);
+  }
+  return word;
 };
 
 // 7.10.5.1: braces "shall delimit expressions that are executed conditionally by the if and ifelse operators", "boolean { expression } if" and "boolean { expression1 } { expression2 } ifelse", and "no 'procedure objects' shall be involved"; braces anywhere else are not a calculator function, and renderers run them differently.
