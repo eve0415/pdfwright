@@ -248,8 +248,8 @@ const checkedTarget = (objects: OptionalContentObjects, catalog: PdfDictionaryEn
   });
   const base = read(defaults?.get(BASE));
   const name = nameOf(base);
-  // ISO 32000-1:2008, Table 101: explicit ON and OFF entries override BaseState. Unchanged has no fixed initial state.
-  if (base !== undefined && name !== 'ON' && name !== 'OFF') {
+  // ISO 32000-1:2008, Table 101: explicit ON and OFF entries override BaseState. They also set a state for each placed group when the base state is Unchanged.
+  if (base !== undefined && name !== 'ON' && name !== 'OFF' && name !== 'Unchanged') {
     conflict('the target default configuration has no fixed optional content base state');
   }
   if (groups.some(group => group.effective !== applies(group.intents, config?.intents ?? view))) {

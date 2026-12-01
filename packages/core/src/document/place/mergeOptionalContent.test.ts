@@ -367,7 +367,7 @@ it.each([
 });
 
 it.each([
-  ['/BaseState/Unchanged', 'optional-content-conflict'],
+  ['/BaseState/Unknown', 'optional-content-conflict'],
   ['/Intent/Design', 'optional-content-conflict'],
 ] as const)('refuses a target configuration with %s when it cannot preserve the source layer state', (d, reason) => {
   const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
@@ -375,7 +375,7 @@ it.each([
   const place = (): PdfForm => placePage(target, source, 0);
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason }));
-  expect(properties(target)).toStrictEqual({ OCGs: ['Target'], D: d.includes('Intent') ? { Intent: 'Design' } : { BaseState: 'Unchanged' } });
+  expect(properties(target)).toStrictEqual({ OCGs: ['Target'], D: d.includes('Intent') ? { Intent: 'Design' } : { BaseState: 'Unknown' } });
 });
 
 it('rechecks the target configuration when drawing and can retry after restoring it', () => {
@@ -610,5 +610,15 @@ it.each([
     expected === undefined ? undefined : pdfName(expected),
     warnings,
     'A',
+  ]);
+});
+
+it('sets both placed states in a target with BaseState Unchanged', () => {
+  const source = pdf([basicPage], layers, config('/BaseState/OFF/ON[20 0 R]'));
+  const target = pdf([{ content: '', resources: '' }], [group(20, 'Target')], config('/BaseState/Unchanged/OFF[20 0 R]', '20 0 R'));
+  append(target, placePage(target, source, 0));
+  expect([visible(target), properties(target)]).toStrictEqual([
+    'A',
+    { OCGs: ['Target', 'A', 'B'], D: { BaseState: 'Unchanged', ON: ['A'], OFF: ['B', 'Target'], Order: ['A', 'B'] } },
   ]);
 });

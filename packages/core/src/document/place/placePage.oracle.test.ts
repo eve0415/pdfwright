@@ -499,3 +499,18 @@ it.each([
   expect(await renderLayerPage(dir.path, 'placed', placed)).toStrictEqual(original);
   expect(loadDocument(placed).catalog().get(pdfName('Version').bytes)).toStrictEqual(pdfName(version));
 });
+
+it('preserves ON and OFF artwork when the target base state is Unchanged', async () => {
+  const source = twoLayerSource('/BaseState/OFF/ON[20 0 R]');
+  const target = layeredPage(
+    `${marks(64, 'T')} ${marks(80, 'Other')}`,
+    '/Properties<</T 20 0 R/Other 21 0 R>>',
+    layerCatalog('20 0 R 21 0 R', '/BaseState/Unchanged/OFF[20 0 R]'),
+    [layer(20, 'Target hidden'), layer(21, 'Target shown')],
+  );
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-unchanged-'));
+  const original = await renderLayerPage(dir.path, 'source', source);
+  const before = await renderLayerPage(dir.path, 'target', target);
+  const placed = await renderLayerPage(dir.path, 'placed', addLayerPages(loadDocument(target), [source]));
+  expect(placed).toStrictEqual(combineLayerRasters(original, before));
+});
