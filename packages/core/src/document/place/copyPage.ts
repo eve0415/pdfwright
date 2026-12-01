@@ -31,7 +31,7 @@ export interface CopyPageOptions {
   readonly streamData?: 'view' | 'copy';
   /** The most objects one call copies anew; past it ResourceLimitError with reason `max-copied-objects` is thrown before anything is copied. Default 1,000,000. */
   readonly maxCopiedObjects?: number;
-  /** The most heap bytes the objects one call copies anew are estimated to take; past it ResourceLimitError with reason `max-copied-bytes` is thrown before anything is copied. Default 1 GiB or the source's length, whichever is larger. */
+  /** The most heap bytes the objects one call copies anew, with a direct Resources and Group, are estimated to take; past it ResourceLimitError with reason `max-copied-bytes` is thrown before anything is copied. Default 1 GiB or the source's length, whichever is larger. */
   readonly maxCopiedBytes?: number;
 }
 
@@ -44,7 +44,7 @@ export interface CopiedPage {
   /** The copy ids of the page's content streams, in order. */
   readonly contents: ReadonlyArray<number>;
   readonly boxes: EffectiveBoxes;
-  /** Objects copied anew, the heap bytes they are estimated to take, and objects found already copied and reused. */
+  /** Objects copied anew, the heap bytes they and a direct Resources and Group, which every call copies, are estimated to take, and objects found already copied and reused. */
   readonly copied: { readonly objects: number; readonly bytes: number; readonly reused: number };
   /** What the copy leaves out, counted over every object the page reaches, reused ones included: references copied as null because they name document structure, entries left out of form and image XObjects, and forms, tiling patterns and Type 3 fonts without Resources of their own, which look their names up in the resources of whatever paints them. */
   readonly leftBehind: { readonly severedReferences: number; readonly droppedEntries: number; readonly resourceless: number };
@@ -314,6 +314,8 @@ interface Walk {
   readonly closure: Closure;
   readonly anewObjects: number;
   readonly anewBytes: number;
+  // The bytes of the roots that are direct values, which every call copies.
+  readonly rootBytes: number;
   readonly severedReferences: number;
   readonly droppedEntries: number;
   readonly resourceless: number;
@@ -329,6 +331,17 @@ interface WalkContext {
   readonly maxObjects: number;
   readonly maxBytes: number;
 }
+
+// The bytes a root copies: a direct value is copied whole on every call, as an object read from the file would be; a reference copies nothing itself.
+const rootBytesOf = (roots: ReadonlyArray<PdfDirectObject>): number => {
+  let bytes = 0;
+  for (const root of roots) {
+    if (root.kind !== 'reference') {
+      bytes += heapEstimate(serializedLength(root));
+    }
+  }
+  return bytes;
+};
 
 const objectsLimit = (limit: number): ResourceLimitError =>
   new ResourceLimitError('max-copied-objects', `the page reaches more than maxCopiedObjects (${String(limit)}) objects to copy`);
@@ -360,8 +373,12 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
   const { edited, structure, earlier, views, copyData, maxObjects, maxBytes } = context;
   const meter = currentMeter();
   const closure: Closure = { numbers: [], generations: [], values: [], changes: [], data: [], bytes: [], targets: [], prior: [], anew: [], index: new Map() };
+  const rootBytes = rootBytesOf(roots);
   let anewObjects = 0;
-  let anewBytes = 0;
+  let anewBytes = rootBytes;
+  if (anewBytes > maxBytes) {
+    throw bytesLimit(maxBytes);
+  }
   let severedReferences = 0;
   let droppedEntries = 0;
   let resourceless = 0;
@@ -508,7 +525,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
       closure.targets[owner]?.push(target);
     }
   }
-  return { closure, anewObjects, anewBytes, severedReferences, droppedEntries, resourceless };
+  return { closure, anewObjects, anewBytes, rootBytes, severedReferences, droppedEntries, resourceless };
 };
 
 /**
@@ -729,7 +746,7 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
     const { closure } = walk;
     markAnew(closure);
     let objects = 0;
-    let bytes = 0;
+    let bytes = walk.rootBytes;
     for (const [index, isAnew] of closure.anew.entries()) {
       if (isAnew) {
         objects++;

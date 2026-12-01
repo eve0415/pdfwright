@@ -153,11 +153,13 @@ describe('the objects a page reaches', () => {
     ]);
     const target = createDocument();
     const page = copyPage(target, source, 0);
+    // The direct Resources is copied on every call: what it takes is what it takes on a page that reaches no object.
+    const resources = copyPage(createDocument(), load('/Resources<</Font<</F1 5 0 R/F2 5 0 R>>>>', []), 0).copied.bytes;
     expect([copiesOf(target), page.resources === undefined ? '' : syntax(page.resources), page.contents, page.copied, page.leftBehind]).toStrictEqual([
       [FONT, '<<>> stream BT /F1 9 Tf ET'],
       '<</Font<</F1 0 0 R/F2 0 0 R>>>>',
       [1],
-      { objects: 2, bytes: heap(FONT) + heap(CONTENT), reused: 0 },
+      { objects: 2, bytes: heap(FONT) + heap(CONTENT) + resources, reused: 0 },
       { severedReferences: 0, droppedEntries: 0, resourceless: 0 },
     ]);
   });
@@ -768,6 +770,20 @@ describe('the limits of one copy', () => {
     expect([bytes, at(bytes), at(bytes - 1)]).toStrictEqual([heap(CONTENT) + heap(FONT) + heap('<</Font<</F1 5 0 R>>>>'), String(bytes), 'max-copied-bytes']);
   });
 
+  it('counts the direct Resources and Group of a page against maxCopiedBytes', () => {
+    const page = `/Resources<</ProcSet[/PDF]/Note(${'x'.repeat(1000)})>>/Group<</S/Transparency/CS/DeviceCMYK>>`;
+    const at = (maxCopiedBytes: number): string => {
+      try {
+        const { copied } = copyPage(createDocument(), load(page, []), 0, { maxCopiedBytes });
+        return `${String(copied.objects)} ${String(copied.bytes)}`;
+      } catch (error: unknown) {
+        return error instanceof ResourceLimitError ? error.reason : String(error);
+      }
+    };
+    const { bytes } = copyPage(createDocument(), load(page, []), 0).copied;
+    expect([bytes > 40_000, at(bytes), at(bytes - 1)]).toStrictEqual([true, `0 ${String(bytes)}`, 'max-copied-bytes']);
+  });
+
   it('counts against the limits the objects copied anew only because they reach an edited one', () => {
     const resources = heap('<</Font<</F1 5 0 R>>>>');
     const [, bytes = 0] = recopy({}).split(' ').map(Number);
@@ -1001,19 +1017,22 @@ describe('properties', () => {
   it('copies exactly what an independent search reaches, and nothing more when copied again', () => {
     fc.assert(
       fc.property(graphs, graph => {
+        const page = `/Resources<</Properties<<${graph.roots.map((root, index) => `/R${String(index)} ${String(FIRST + root)} 0 R`).join('')}>>>>`;
         const source = load(
-          `/Resources<</Properties<<${graph.roots.map((root, index) => `/R${String(index)} ${String(FIRST + root)} 0 R`).join('')}>>>>`,
+          page,
           graph.objects.map((object, index) => ({ number: FIRST + index, body: body(object) })),
         );
         const target = createDocument();
         const first = copyPage(target, source, 0);
         const again = copyPage(target, source, 0);
         const { numbers, severed } = reachable(graph);
+        // The direct Resources is all a second call copies.
+        const resources = copyPage(createDocument(), load(page, []), 0).copied.bytes;
         expect([copiedNumbers(target, source), first.copied.objects, first.leftBehind.severedReferences, again.copied]).toStrictEqual([
           numbers,
           numbers.length,
           severed,
-          { objects: 0, bytes: 0, reused: numbers.length },
+          { objects: 0, bytes: resources, reused: numbers.length },
         ]);
       }),
     );
