@@ -373,6 +373,16 @@ describe('illustrator document validation', () => {
       expect(validates({ ...document, title })).toThrow(ValidationError);
       expect(validates({ ...document, title })).toThrow(/^title /u);
     });
+
+    // The first and last surrogate code units, each alone, and a pair in the wrong order.
+    it.each([
+      { case: 'a lone U+D800', title: 'A\uD800B' },
+      { case: 'a lone U+DFFF', title: 'A\uDFFFB' },
+      { case: 'a low surrogate before a high one', title: 'A\uDC00\uD800B' },
+    ])('refuses a title with $case as a model error', ({ title }) => {
+      expect(validates({ ...document, title })).toThrow(ValidationError);
+      expect(validates({ ...document, title })).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    });
   });
 
   describe('coordinates', () => {
