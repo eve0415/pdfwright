@@ -14,7 +14,7 @@ import { embedFont } from '../font/embed/embedFont.ts';
 import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
-import { PdfDictionaryEntries, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -460,6 +460,19 @@ describe('object streams in loaded saves', () => {
     const saved = document.save({ ...generate, invalidateSignatures: true });
     expect(reload(saved).structure.lastSectionKind).toBe('stream');
     expectSamePages(reload(saved), document);
+  });
+
+  it.each([generate, { ...generate, mode: 'auto' } as const])('refuses automatic packing after adding a signature with %j', options => {
+    const document = loadDocument(buildPdf([classic()], pdf14).bytes);
+    expect(document.save(options).mode).toBe('full');
+    const reference = document.object(signedSource('').get(pdfReference(7, 0)));
+    const form = pdfDictionary(new PdfDictionaryEntries([[pdfName('Fields').bytes, pdfArray([reference])]]));
+    const catalog = document.catalog();
+    catalog.set(pdfName('AcroForm').bytes, form);
+    document.set(pdfReference(1, 0), pdfDictionary(catalog));
+    const save = () => document.save(options);
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'signed-document' }));
   });
 
   it('packs an explicit full rewrite of a signed source under the ordinary signature policy', () => {
