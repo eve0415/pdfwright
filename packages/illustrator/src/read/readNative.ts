@@ -632,8 +632,10 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   return false;
 };
 
-/** How a path object ends: painted, as a clipping path (`h W n`, or `H W N` for one left open), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
-type PathEnding = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'unpainted' | 'guide';
+/** How a path object ends: painted, as a clipping path (`h W n`, or `H W N` for one left open), as a clipping path that also fills (`h W f`), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
+type PathEnding = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'filled-clip' | 'unpainted' | 'guide';
+
+const isClipEnding = (ending: PathEnding): boolean => ending === 'clip' || ending === 'filled-clip';
 
 interface PathObject {
   readonly subpath: Subpath;
@@ -666,6 +668,10 @@ const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   }
   if ((text === 'h' || text === 'H') && peekLine(cursor) === 'W') {
     cursor.takeLine();
+    if (text === 'h' && peekLine(cursor) === 'f') {
+      cursor.takeLine();
+      return { ending: 'filled-clip', closed: true, operator };
+    }
     expectLine(cursor, text === 'h' ? 'n' : 'N');
     return { ending: 'clip', closed: text === 'h', operator };
   }
@@ -741,6 +747,13 @@ const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state:
     const fillRule = usedFillRule(state, offset);
     const signature = `clip ${fillRule} ${String(lock)}`;
     return subpath.segments.length === 0 ? { ...POINT_PATH, signature } : { painting: undefined, fillRule, locked: lock, signature };
+  }
+  if (ending === 'filled-clip') {
+    // A clipping path that also fills paints its own area under the items it clips, which a clipping group in the model cannot do; every value the fill uses is still refused when it is unset or ambiguous.
+    const fillRule = usedFillRule(state, offset);
+    used(state, 'transparency', offset);
+    fillOf(state, offset);
+    return { skip: 'filled-clip', description: 'native clipping path that also fills', signature: `filled-clip ${fillRule} ${String(lock)}` };
   }
   // Every value the operator uses is refused when it is unset or ambiguous, before any of them decides that the path is left out.
   const transparency = used(state, 'transparency', offset).value;
@@ -890,7 +903,7 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
     throw unsupported('compound path members are drawn differently', mismatch.object.operator.offset);
   }
   if (unholdable !== undefined) {
-    return { ...unholdable, clip: members.some(member => member.object.ending === 'clip') };
+    return { ...unholdable, clip: members.some(member => isClipEnding(member.object.ending)) };
   }
   if (first === undefined) {
     throw unsupported('compound path has no members', opening);
@@ -1220,11 +1233,11 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
     const drawing = drawingOf(object, state);
     // A 1 Xw between the anchor count and the first point hides the path it stands in, as a lock line there locks it.
     if (state.hidden) {
-      return object.ending === 'clip' ? { clip: HIDDEN, at: object.operator.offset } : HIDDEN;
+      return isClipEnding(object.ending) ? { clip: HIDDEN, at: object.operator.offset } : HIDDEN;
     }
     if ('skip' in drawing) {
       // A clipping path left out takes its clipping group with it.
-      return object.ending === 'clip' ? { clip: drawing, at: object.operator.offset } : drawing;
+      return isClipEnding(object.ending) ? { clip: drawing, at: object.operator.offset } : drawing;
     }
     const geometry: PathGeometry = { subpaths: [object.subpath], fillRule: drawing.fillRule };
     return drawing.painting === undefined ? { clip: { geometry }, at: object.operator.offset } : { item: pathItem(geometry, drawing.painting, drawing.locked) };

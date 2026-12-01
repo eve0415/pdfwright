@@ -1384,9 +1384,19 @@ describe('grammar of files saved by Illustrator', () => {
       at: 'h\rW\rn\rU',
     },
     {
-      name: 'a clipping path that also fills',
-      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 'f']), 'Q', '9 () XW'],
-      at: 'f\rQ',
+      name: 'a clipping path that also strokes',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 's']), 'Q', '9 () XW'],
+      at: 's\rQ',
+    },
+    {
+      name: 'an open clipping path that also fills',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['H', 'W', 'F']), 'Q', '9 () XW'],
+      at: 'F\rQ',
+    },
+    {
+      name: 'compound clipping path members of which one also fills',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', '*u', ...savedPath(second, ['h', 'W', 'f']), ...savedPath(third, ['h', 'W', 'n']), '*U', 'Q', '9 () XW'],
+      at: 'h\rW\rn\r*U',
     },
     {
       name: 'a clipping group with opacity',
@@ -1481,6 +1491,18 @@ describe('skipped content', () => {
       start: '13 10 m',
     },
     { name: 'a filled path of a single point', kind: 'point-path', lines: savedPath([[14, 10]], ['f']), start: '14 10 m' },
+    {
+      name: 'a clipping group whose clipping path also fills',
+      kind: 'filled-clip',
+      lines: ['0 Ae', 'q', ...savedPath(outline(15), ['f']), ...savedPath(outline(16), ['h', 'W', 'f']), 'Q', '9 () XW'],
+      start: '0 Ae\rq\r15 10 m',
+    },
+    {
+      name: 'a clipping group whose compound clipping path also fills',
+      kind: 'filled-clip',
+      lines: ['0 Ae', 'q', ...savedPath(outline(17), ['f']), '0 Ae', '*u', ...savedPath(outline(18), ['h', 'W', 'f']), ...savedPath(outline(19), ['h', 'W', 'f']), '*U', 'Q', '9 () XW'],
+      start: '0 Ae\rq\r17 10 m',
+    },
     {
       name: 'a path with a named appearance',
       kind: 'appearance',
