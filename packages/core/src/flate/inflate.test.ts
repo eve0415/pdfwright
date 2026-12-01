@@ -685,6 +685,12 @@ describe('stored block copies', () => {
     const mixed = writer.finish();
     const expected = Uint8Array.of(17, 23, 91, 17, 23, 91, 17, 42, 81, 65);
     expect([inflateRaw(mixed), chunked(zlib(mixed, expected))]).toStrictEqual([expected, expected]);
+    // RFC 1950, 2.2: the stream ends after the four bytes of its ADLER32 trailer, whatever follows it, and has no end where they are cut short.
+    const whole = zlib(mixed, expected);
+    const ends = [whole, Uint8Array.of(...whole, 0x20, 0x45), whole.subarray(0, whole.length - 1)].map(
+      bytes => inflateZlibInto(bytes, new InflateOutput(expected.length, undefined)).end,
+    );
+    expect(ends).toStrictEqual([whole.length, whole.length, undefined]);
 
     const payload = Uint8Array.of(11, 27, 93, 201);
     const small = new BitWriter();
@@ -711,7 +717,8 @@ describe('stored block copies', () => {
     for (const budget of [false, true]) {
       const completeMeter = processedBytesBudget(payload.length);
       const complete = new InflateOutput(payload.length, completeMeter);
-      expect(inflateZlibInto(zlib(raw, payload), complete)).toStrictEqual({ data: payload, warnings: [] });
+      const wrapped = zlib(raw, payload);
+      expect(inflateZlibInto(wrapped, complete)).toStrictEqual({ data: payload, warnings: [], end: wrapped.length });
       completeMeter.charge(complete.length);
       expect(completeMeter.used).toBe(payload.length);
       for (let limit = 0; limit < payload.length; limit++) {

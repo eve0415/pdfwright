@@ -41,6 +41,11 @@ interface InflatedZlib {
   warnings: Array<FlateWarning>;
 }
 
+interface InflatedZlibWithEnd extends InflatedZlib {
+  /** The offset after the ADLER32 trailer, or undefined where the data ends before it (RFC 1950, 2.2). */
+  readonly end: number | undefined;
+}
+
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 const maxOutputBytes = (options?: InflateOptions): number => {
@@ -233,8 +238,8 @@ const decodeRaw = (data: Uint8Array, output: InflateOutput): DecodedRaw => {
 export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Array =>
   decodeRaw(data, new InflateOutput(maxOutputBytes(options), undefined)).data;
 
-/** Decodes a zlib stream into `output`, whose length after a failure is what was inflated before it. */
-export const inflateZlibInto = (data: Uint8Array, output: InflateOutput): InflatedZlib => {
+/** Decodes a zlib stream into `output`, whose length after a failure is what was inflated before it, and tells where the stream ends. */
+export const inflateZlibInto = (data: Uint8Array, output: InflateOutput): InflatedZlibWithEnd => {
   // RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set.
   if (data.length < 2) {
     throw new ParseError('truncated zlib header', data.length);
@@ -268,12 +273,14 @@ export const inflateZlibInto = (data: Uint8Array, output: InflateOutput): Inflat
       warnings.push({ code: 'trailing-data', offset: trailerOffset + 4 });
     }
   }
-  return { data: decoded.data, warnings };
+  return { data: decoded.data, warnings, end: data.length - trailerOffset < 4 ? undefined : trailerOffset + 4 };
 };
 
 /** Decodes a zlib stream and reports recoverable wrapper warnings. */
-export const inflateZlib = (data: Uint8Array, options?: InflateOptions): InflatedZlib =>
-  inflateZlibInto(data, new InflateOutput(maxOutputBytes(options), undefined));
+export const inflateZlib = (data: Uint8Array, options?: InflateOptions): InflatedZlib => {
+  const { data: inflated, warnings } = inflateZlibInto(data, new InflateOutput(maxOutputBytes(options), undefined));
+  return { data: inflated, warnings };
+};
 
 const decodeCompressedChunks = function* (reader: BitReader, output: ChunkedInflateOutput, trees: readonly [Huffman, Huffman]): Generator<Uint8Array> {
   // RFC 1951, 3.2.5 maps symbols 257-285 to lengths and distance symbols 0-29 to backward distances.

@@ -12,7 +12,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
-import { decodeStream, decodeToImage } from './decodeStream.ts';
+import { decodeStream, decodeToImage, decodeWithEnds } from './decodeStream.ts';
 
 const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
@@ -678,5 +678,40 @@ describe('processed bytes', () => {
     expect(() => decodeWithin(input, processedBytesBudget(data.length + produced), produced - 1)).toThrow(
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-decoded-bytes' }),
     );
+  });
+});
+
+// What decoding with ends gives: for each filter its input length, end and output length, and the filters left.
+const ends = (input: PdfStream, finalLimit?: number): ReadonlyArray<unknown> => {
+  const { steps, remainingFilters } = decodeWithEnds(input, { maxDecodedBytes: 1_000_000, meter: unlimited(), warn: ignore }, finalLimit);
+  return [steps.map(step => [step.input.length, step.end, step.data.length]), remainingFilters.map(filter => filter.name)];
+};
+
+describe('decoding with the end of each filter', () => {
+  // A zlib stream of eight bytes, written as hexadecimal digits with white space after its >.
+  const zlib = deflateZlib(latin1Bytes('ABCDEFGH'));
+  const chained = (): PdfStream =>
+    stream(latin1Bytes(`${new TextDecoder().decode(hexText(zlib))}>\n `), [['Filter', pdfArray([pdfName('AHx'), pdfName('Fl')])]]);
+
+  it('gives each filter its input, the end of its data and its output, up to the first image filter', () => {
+    const image = stream(latin1Bytes(`${new TextDecoder().decode(hexText(Uint8Array.of(0xff, 0xd8)))}>`), [
+      ['Filter', pdfArray([pdfName('AHx'), pdfName('DCT'), pdfName('Fl')])],
+    ]);
+    expect([ends(chained()), ends(image)]).toStrictEqual([
+      [
+        [
+          [zlib.length * 2 + 3, zlib.length * 2 + 1, zlib.length],
+          [zlib.length, zlib.length, 8],
+        ],
+        [],
+      ],
+      [[[5, 5, 2]], ['DCTDecode', 'FlateDecode']],
+    ]);
+  });
+
+  it('bounds the output of the last filter by the limit given, and refuses a byte more', () => {
+    expect(ends(chained(), 8)).toStrictEqual(ends(chained()));
+    expect(() => ends(chained(), 7)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(() => ends(chained(), 7)).toThrow(ResourceLimitError);
   });
 });

@@ -10,6 +10,12 @@ const writeGroup = (output: BoundedOutput, value: number, count: number): void =
   }
 };
 
+/** Where ASCII85Decode data ends: the offset after its EOD marker `~>`, or undefined where no `~` comes or the first is not followed by `>` (ISO 32000-1:2008, 7.4.3). */
+export const ascii85End = (data: Uint8Array): number | undefined => {
+  const tilde = data.indexOf(0x7e);
+  return tilde >= 0 && data[tilde + 1] === 0x3e ? tilde + 2 : undefined;
+};
+
 /**
  * Decodes ASCII85Decode data into `output`, which refuses output past its limit; ParseError for a character outside the encoding or a group above 2^32 - 1.
  * ISO 32000-1:2008, 7.4.3: characters ! through u carry base-85 digits, z stands for four zero bytes, ~> ends the data and white space is ignored.

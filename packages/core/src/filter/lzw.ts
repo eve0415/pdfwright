@@ -5,11 +5,17 @@ import { ParseError } from '../error/parseError.ts';
 const CLEAR = 256;
 const EOD = 257;
 
+/** LZWDecode output, and the offset after the byte that holds the end of the EOD code, or undefined where the data has none. */
+export interface DecodedLzw {
+  readonly data: Uint8Array;
+  readonly end: number | undefined;
+}
+
 /**
  * ISO 32000-1:2008, 7.4.4.2: codes of 9 to 12 bits, 256 clears the table and 257 marks EOD.
  * With EarlyChange 1 (the default, Table 8) the code length grows one code early.
  */
-export const decodeLzw = (data: Uint8Array, options: { readonly earlyChange: number; readonly output: BoundedOutput }): Uint8Array => {
+export const decodeLzwWithEnd = (data: Uint8Array, options: { readonly earlyChange: number; readonly output: BoundedOutput }): DecodedLzw => {
   const { output } = options;
   const early = options.earlyChange === 0 ? 0 : 1;
   const table: Array<Uint8Array> = [];
@@ -30,7 +36,7 @@ export const decodeLzw = (data: Uint8Array, options: { readonly earlyChange: num
       buffer %= divisor;
       bits -= width;
       if (code === EOD) {
-        return output.toUint8Array();
+        return { data: output.toUint8Array(), end: offset + 1 };
       }
       if (code === CLEAR) {
         table.length = 258;
@@ -56,5 +62,9 @@ export const decodeLzw = (data: Uint8Array, options: { readonly earlyChange: num
       }
     }
   }
-  return output.toUint8Array();
+  return { data: output.toUint8Array(), end: undefined };
 };
+
+/** Decodes LZWDecode data into `options.output` (`decodeLzwWithEnd`). */
+export const decodeLzw = (data: Uint8Array, options: { readonly earlyChange: number; readonly output: BoundedOutput }): Uint8Array =>
+  decodeLzwWithEnd(data, options).data;
