@@ -40,8 +40,10 @@ const runtimeExports = async (indexUrl: URL): Promise<Array<string>> => {
   return typeof entry === 'object' && entry !== null ? Object.keys(entry) : [];
 };
 
+const packages = await workspacePackages(path.dirname(import.meta.dirname));
+
 // Every entry the manifests export, so a new subpath is checked as soon as an exports map names it.
-const entries = (await workspacePackages(path.dirname(import.meta.dirname))).flatMap(({ directory, entries: list }) =>
+const entries = packages.flatMap(({ directory, entries: list }) =>
   list.map(({ specifier, source }) => ({ specifier, indexUrl: pathToFileURL(path.join(directory, source)) })),
 );
 
@@ -56,4 +58,24 @@ describe('public API docs', () => {
     expect(runtime.filter(name => !parsed.has(name))).toStrictEqual([]);
     await expect(undocumented(index, indexUrl)).resolves.toStrictEqual([]);
   });
+});
+
+// The source module, declaration file and module the package's tsdown entry map builds for each entry name, in the form the exports maps name them.
+const builtEntries = async (directory: string): Promise<Array<string>> => {
+  const loaded: unknown = await import(pathToFileURL(path.join(directory, 'tsdown.config.ts')).href);
+  const config = typeof loaded === 'object' && loaded !== null && 'default' in loaded ? loaded.default : undefined;
+  if (typeof config !== 'object' || config === null || !('entry' in config) || typeof config.entry !== 'object' || config.entry === null) {
+    throw new TypeError(`${directory}/tsdown.config.ts has no entry map`);
+  }
+  return Object.entries(config.entry).map(([name, source]) => `${String(source)} -> dist/${name}.d.ts, dist/${name}.js`);
+};
+
+describe('built entries', () => {
+  it.each(packages.filter(candidate => !candidate.private))(
+    'builds exactly the files the exports maps of $name publish, each from its source entry',
+    async ({ directory, entries: list }) => {
+      const published = list.map(({ source, types, module }) => `${source} -> ${String(types)}, ${String(module)}`);
+      expect((await builtEntries(directory)).toSorted()).toStrictEqual(published.toSorted());
+    },
+  );
 });
