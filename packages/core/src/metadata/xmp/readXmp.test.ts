@@ -2,7 +2,7 @@ import type { ReadXmp, XmpProperty } from './readXmp.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { RDF_NAMESPACE, readXmp } from './readXmp.ts';
+import { RDF_NAMESPACE, parseXmp } from './readXmp.ts';
 
 const RDF = 'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"';
 const DC = 'xmlns:dc="http://purl.org/dc/elements/1.1/"';
@@ -12,7 +12,7 @@ const PDF = 'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"';
 const packet = (body: string, rdfAttributes = ''): string =>
   `<?xpacket begin="\u{FEFF}" id="W5M0MpCehiHzreSzNTczkc9d"?>\n<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF ${RDF}${rdfAttributes}>${body}</rdf:RDF></x:xmpmeta>\n<?xpacket end="w"?>`;
 
-const read = (text: string): ReadXmp => readXmp(new TextEncoder().encode(text));
+const read = (text: string): ReadXmp => parseXmp(new TextEncoder().encode(text));
 
 const properties = (text: string): ReadonlyArray<XmpProperty> => {
   const result = read(text);
@@ -55,7 +55,7 @@ const utf16Packet = (text: string): Uint8Array => {
 };
 
 const encodingFindings = (bytes: Uint8Array): ReadonlyArray<string> => {
-  const result = readXmp(bytes);
+  const result = parseXmp(bytes);
   return result.ok ? [result.packet.encoding, ...result.packet.findings.map(finding => finding.code)] : [result.reason];
 };
 
@@ -170,9 +170,9 @@ describe('reading XMP packets', () => {
     expect([findings(duplicated), encodingFindings(utf16)]).toStrictEqual([['duplicate-property'], ['utf-16be', 'xmp-not-utf8']]);
   });
 
-  it('refuses a packet above the token cap passed to readXmp', () => {
+  it('refuses a packet above the token cap passed to parseXmp', () => {
     const text = packet(`<rdf:Description xmlns:p="urn:p">${'<p:x/>'.repeat(8193)}</rdf:Description>`);
-    expect(readXmp(new TextEncoder().encode(text), 8192)).toStrictEqual({ ok: false, reason: 'too-many-tokens' });
+    expect(parseXmp(new TextEncoder().encode(text), 8192)).toStrictEqual({ ok: false, reason: 'too-many-tokens' });
   });
 
   it('reports one finding for repeated duplicates of the same property', () => {
@@ -191,7 +191,7 @@ describe('reading XMP packets', () => {
       refusal(packet('<rdf:Description><u:a/></rdf:Description>')),
       refusal(packet(`<rdf:Description xmlns:q=""/>`)),
       refusal(packet(`<rdf:Description xmlns=""/>`)),
-      readXmp(Uint8Array.of(0x3c, 0xff)),
+      parseXmp(Uint8Array.of(0x3c, 0xff)),
     ]).toStrictEqual([
       'not-well-formed',
       'doctype',
@@ -252,7 +252,7 @@ describe('reading XMP packets', () => {
       ...mark,
       ...encode(packet(`<rdf:Description rdf:about="" ${PDF} pdf:Producer="\u{20BB7}"><pdf:Keywords>\u{20BB7}山</pdf:Keywords></rdf:Description>`)),
     ]);
-    const result = readXmp(bytes);
+    const result = parseXmp(bytes);
     const spans = result.ok ? result.packet.properties.map(property => [...bytes.subarray(property.span.start, property.span.end)]) : [];
     expect(spans).toStrictEqual([encode('pdf:Producer="\u{20BB7}"'), encode('<pdf:Keywords>\u{20BB7}山</pdf:Keywords>')]);
   });

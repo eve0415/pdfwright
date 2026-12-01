@@ -6,7 +6,7 @@ import type { XmlSpan } from './xmlTokenizer.ts';
 import { ValidationError } from '../../error/validationError.ts';
 import { MAPPED_ROWS, PDFX_ID_NAMESPACE, XMP_MM_NAMESPACE, XMP_NAMESPACE } from '../mapping.ts';
 
-import { readXmp } from './readXmp.ts';
+import { parseXmp } from './readXmp.ts';
 import { managedDescription } from './writeXmp.ts';
 import { DEFAULT_XML_LIMITS } from './xmlTokenizer.ts';
 
@@ -127,7 +127,7 @@ const emptiedDescriptions = (packet: ReadPacket, text: string, removed: Readonly
 
 // A splice defect must not ship a packet that disagrees with Info, so the result is read back and each managed property compared with its value.
 const readsBack = (bytes: Uint8Array, expected: ReadonlyMap<string, XmpValue | undefined>, maxTokens: number): boolean => {
-  const read = readXmp(bytes, maxTokens);
+  const read = parseXmp(bytes, maxTokens);
   if (!read.ok) {
     return false;
   }

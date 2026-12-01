@@ -523,7 +523,7 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPac
  * Reads an XMP packet (XMP Part 1 7): the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements with their spans.
  * Values that are not simple text or arrays of simple items are reported as opaque and never interpreted.
  */
-export const readXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMITS.maxTokens): ReadXmp => {
+export const parseXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMITS.maxTokens): ReadXmp => {
   const decoded = decodeXml(bytes);
   if (!decoded.ok) {
     return { ok: false, reason: decoded.reason };

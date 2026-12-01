@@ -23,7 +23,7 @@ import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 import { readInfoValues } from './documentInfo.ts';
 import { mapMetadata } from './mapping.ts';
 import { scanPackets } from './packetScan.ts';
-import { readXmp } from './xmp/readXmp.ts';
+import { parseXmp } from './xmp/readXmp.ts';
 import { DEFAULT_XML_LIMITS } from './xmp/xmlTokenizer.ts';
 
 /** Limits XML parsing to 160,000 XMP tokens by default; a larger packet is reported unreadable and an invalid limit raises InvalidArgumentError without a reason under XMP Part 1, 7.4. */
@@ -148,7 +148,7 @@ export class MetadataReader {
       this.report('metadata-filtered', `the metadata stream ${String(reference.objectNumber)} is filtered`);
     }
     try {
-      return readXmp(
+      return parseXmp(
         decodeStream(value, {
           maxDecodedBytes: this.document.maxDecodedBytes,
           meter: currentMeter(),

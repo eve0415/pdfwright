@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../../error/validationError.ts';
 
-import { readXmp } from './readXmp.ts';
+import { parseXmp } from './readXmp.ts';
 import { newPacket } from './writeXmp.ts';
 
 const VALUES: ManagedValues = {
@@ -27,7 +27,7 @@ const VALUES: ManagedValues = {
 const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 
 const readBack = (bytes: Uint8Array): ReadonlyArray<readonly [string, unknown]> => {
-  const result = readXmp(bytes);
+  const result = parseXmp(bytes);
   return result.ok ? result.packet.properties.map(property => [`${property.namespace}${property.localName}`, property.value] as const) : [];
 };
 
@@ -88,7 +88,7 @@ describe('writing XMP packets', () => {
 });
 
 const valueOf = (bytes: Uint8Array, localName: string): XmpValue | undefined => {
-  const read = readXmp(bytes);
+  const read = parseXmp(bytes);
   return read.ok ? read.packet.properties.find(property => property.localName === localName)?.value : undefined;
 };
 

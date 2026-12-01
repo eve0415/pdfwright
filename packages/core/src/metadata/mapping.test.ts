@@ -5,13 +5,13 @@ import type { XmpPacket } from './xmp/readXmp.ts';
 import { describe, expect, it } from 'vitest';
 
 import { mapMetadata } from './mapping.ts';
-import { readXmp } from './xmp/readXmp.ts';
+import { parseXmp } from './xmp/readXmp.ts';
 
 const NAMESPACES =
   'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:pdf="http://ns.adobe.com/pdf/1.3/"';
 
 const packet = (body: string): XmpPacket | undefined => {
-  const result = readXmp(new TextEncoder().encode(`<rdf:RDF ${NAMESPACES}><rdf:Description rdf:about="">${body}</rdf:Description></rdf:RDF>`));
+  const result = parseXmp(new TextEncoder().encode(`<rdf:RDF ${NAMESPACES}><rdf:Description rdf:about="">${body}</rdf:Description></rdf:RDF>`));
   return result.ok ? result.packet : undefined;
 };
 

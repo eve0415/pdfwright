@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../../error/validationError.ts';
 
-import { readXmp } from './readXmp.ts';
+import { parseXmp } from './readXmp.ts';
 import { splicePacket } from './splicePacket.ts';
 import { managedDescription, newPacket } from './writeXmp.ts';
 import { tokenizeXml } from './xmlTokenizer.ts';
@@ -30,12 +30,12 @@ const VALUES: ManagedValues = {
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
 
 const splice = (text: string | Uint8Array): ReturnType<typeof splicePacket> | undefined => {
-  const read = readXmp(typeof text === 'string' ? encode(text) : text);
+  const read = parseXmp(typeof text === 'string' ? encode(text) : text);
   return read.ok ? splicePacket(read.packet, VALUES) : undefined;
 };
 
 const properties = (bytes: Uint8Array | undefined): ReadonlyArray<readonly [string, unknown]> => {
-  const read = readXmp(bytes ?? new Uint8Array());
+  const read = parseXmp(bytes ?? new Uint8Array());
   return read.ok ? read.packet.properties.map(property => [`${property.namespace}${property.localName}`, property.value] as const) : [];
 };
 
@@ -128,7 +128,7 @@ describe('splicing managed properties into an existing packet', () => {
 
   it('copies 2,000 repeated unmanaged properties and reads the result back under the cap it is given', () => {
     const repeated = '<pdf:X>1</pdf:X>'.repeat(2000);
-    const read = readXmp(
+    const read = parseXmp(
       encode(`<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:pdf="http://ns.adobe.com/pdf/1.3/">${repeated}</rdf:Description></rdf:RDF>`),
     );
     const packet = read.ok ? read.packet : undefined;
@@ -155,7 +155,7 @@ describe('splicing managed properties into an existing packet', () => {
   it('leaves the property of a kept key byte for byte and rewrites the others', () => {
     const title = '<dc:title xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Alt><rdf:li xml:lang="x-default">Kept &amp; title</rdf:li></rdf:Alt></dc:title>';
     const source = `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:pdf="http://ns.adobe.com/pdf/1.3/">${title}<pdf:Producer>Old</pdf:Producer></rdf:Description></rdf:RDF>`;
-    const read = readXmp(encode(source));
+    const read = parseXmp(encode(source));
     const result = read.ok ? splicePacket(read.packet, { ...VALUES, title: undefined }, { kept: new Set(['Title']) }) : undefined;
     const text = new TextDecoder().decode(result?.bytes);
     expect([
@@ -177,7 +177,7 @@ describe('splicing managed properties into an existing packet', () => {
     ['a legacy property', '<pdf:Title>Legacy</pdf:Title>', 'Title'],
     ['a second occurrence of a managed property', '<pdf:Producer>New producer</pdf:Producer>', 'Producer'],
   ])('refuses a result that still holds %s', (_name, property, omitted) => {
-    const read = readXmp(
+    const read = parseXmp(
       encode(`<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:pdf="http://ns.adobe.com/pdf/1.3/">${property}</rdf:Description></rdf:RDF>`),
     );
     const packet = read.ok ? { ...read.packet, properties: read.packet.properties.filter(item => item.localName !== omitted) } : undefined;
@@ -216,7 +216,7 @@ describe('splicing managed properties into an existing packet', () => {
 
     const subjectAndBytes = (body: string): readonly [string | undefined, string, string] => {
       const once = splice(`${start}\n${body}\n</rdf:RDF>`)?.bytes;
-      const read = readXmp(once ?? new Uint8Array());
+      const read = parseXmp(once ?? new Uint8Array());
       return [read.ok ? read.packet.subject : undefined, new TextDecoder().decode(once), new TextDecoder().decode(splice(once ?? new Uint8Array())?.bytes)];
     };
 
@@ -285,7 +285,7 @@ describe('splicing managed properties into an existing packet', () => {
   it('gives the new rdf:Description the subject of the packet, quotes and white space included', () => {
     const subject = 'uuid:a"b\tc\nd';
     const result = splice(`<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="uuid:a&quot;b&#9;c&#10;d"/></rdf:RDF>`);
-    const read = readXmp(result?.bytes ?? new Uint8Array());
+    const read = parseXmp(result?.bytes ?? new Uint8Array());
     expect(read.ok ? [read.packet.subject, read.packet.findings] : read.reason).toStrictEqual([subject, []]);
   });
 });
@@ -313,7 +313,7 @@ describe('properties', () => {
       fc.property(fc.array(description, { maxLength: 3 }), text, (descriptions, title) => {
         const values = { ...VALUES, title };
         const spliceWith = (bytes: Uint8Array | undefined): Uint8Array | undefined => {
-          const read = readXmp(bytes ?? new Uint8Array());
+          const read = parseXmp(bytes ?? new Uint8Array());
           return read.ok ? splicePacket(read.packet, values).bytes : undefined;
         };
         const once = spliceWith(encode(`<rdf:RDF xmlns:rdf="${RDF}">\n${descriptions.join('\n')}\n</rdf:RDF>`));
@@ -326,7 +326,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(unmanaged, managed, text, text, (others, ours, title, producer) => {
         const body = [...others.map(([name, value]) => `<p:${name}>${escaped(value)}</p:${name}>`), ...ours].join('');
-        const read = readXmp(
+        const read = parseXmp(
           encode(
             `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:p="urn:p" xmlns:pdf="http://ns.adobe.com/pdf/1.3/">${body}</rdf:Description></rdf:RDF>`,
           ),
