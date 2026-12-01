@@ -673,8 +673,8 @@ describe('copies compared by digest', () => {
   it.each([
     ['equal', '<</L 2/K 1>>', []],
     ['different', '<</L 2/K 3>>', [12]],
-  ])('compares copies across blocks of kept spans when the spans exceed maxDecodedBytes, with %s values', (_, second, ambiguous) => {
-    // Streams 3, 4 and 5 hold objects 11 to 13, each a span of 12 bytes; stream 6 holds their latest copies, spelled with the keys in the other order. At a maxDecodedBytes of 60, the 36 bytes of stream 6's spans do not fit with the 36 of the others, so the two groups of streams are kept in two blocks.
+  ])('compares copies kept from earlier streams whose spans together exceed maxDecodedBytes, with %s values', (_, second, ambiguous) => {
+    // Streams 3, 4 and 5 hold objects 11 to 13, each a span of 12 bytes; stream 6 holds their latest copies, spelled with the keys in the other order. At a maxDecodedBytes of 60, the spans of streams 3 to 6 total 72 bytes, more than one stream may decode to.
     const text = [
       '%PDF-1.5\n',
       objectStreamText(3, [[11, '<</K 1/L 2>>']]),
@@ -726,6 +726,29 @@ describe('copies compared by digest', () => {
 
   it('compares copies of a stream whose data differs only in its bytes by that data', () => {
     expect(['abcd', 'abce', 'abc'].map(later => reconstruct(streamCopies('abcd', later)).reconstruction.ambiguous)).toStrictEqual([[], [1], [1]]);
+  });
+
+  it.each([4, 8])('decodes each of %i object streams once more when every pair of them shares an object of 100 KB', count => {
+    const text = 'a'.repeat(100_000);
+    // Each pair of streams shares one object, spelled with its keys in one order in the earlier stream and the other in the later, so each pair is read again. The first pair's values hold strings whose digests collide, so that object differs.
+    const spelling = (earlier: boolean, first: boolean): string => {
+      const other = first ? (earlier ? COLLIDING[0] : COLLIDING[1]) : '1';
+      return earlier ? `<</A (${text})/B ${other}>>` : `<</B ${other}/A (${text})>>`;
+    };
+    const pairs = Array.from({ length: count }, (_, left) =>
+      Array.from({ length: count - left - 1 }, (__, offset) => [left, left + 1 + offset] as const),
+    ).flat();
+    const file = (padding: number): string =>
+      `%PDF-1.5\n${Array.from({ length: count }, (_, stream) =>
+        objectStreamText(
+          100 + stream,
+          pairs.flatMap(([left, right], index) => (left === stream || right === stream ? [[11 + index, spelling(left === stream, index === 0)] as const] : [])),
+          { padding },
+        ),
+      ).join('')}`;
+    // The spans total more than maxDecodedBytes. Only the padding after the last member differs between the files, and each decode charges it once: the scan decodes each stream once, and the comparisons once more.
+    expect((chargedBy(file(100_000)) - chargedBy(file(0))) / 100_000).toBe(count * 2);
+    expect(reconstruct(file(0)).reconstruction.ambiguous).toStrictEqual([11]);
   });
 
   it('compares copies of a stream whose Length is indirect by the data the scan found before endstream', () => {
@@ -853,16 +876,13 @@ describe('properties', () => {
         const ambiguous = numbers.filter((number, index) =>
           copies.some(copy => copy.number === number && !deepEqual(copy.value, latest[index]?.value ?? copy.value, 'strict')),
         );
-        // Every generated stream decodes to fewer than 100 bytes, and a maxDecodedBytes of 100 splits the spans to compare into blocks of several streams.
-        for (const maxDecodedBytes of [1_048_576, 100]) {
-          const { reconstruction, warnings } = reconstruct(text, 100, maxDecodedBytes);
-          expect([located(reconstruction), reconstruction.ambiguous, reconstruction.unreadable, warnings]).toStrictEqual([
-            latest.map(copy => copy.located),
-            ambiguous,
-            [],
-            [],
-          ]);
-        }
+        const { reconstruction, warnings } = reconstruct(text);
+        expect([located(reconstruction), reconstruction.ambiguous, reconstruction.unreadable, warnings]).toStrictEqual([
+          latest.map(copy => copy.located),
+          ambiguous,
+          [],
+          [],
+        ]);
       }),
     );
   });

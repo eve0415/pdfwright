@@ -327,20 +327,13 @@ interface ExtendsLink {
   readonly extends: number | undefined;
 }
 
-/** Object streams grouped into blocks for comparisons: the block of each stream, the range of its rows in the sorted sides, and the streams of each block. */
-interface SpanBlocks {
-  readonly of: ReadonlyMap<number, number>;
-  readonly ranges: ReadonlyMap<number, { readonly from: number; readonly to: number }>;
-  readonly members: ReadonlyArray<ReadonlyArray<number>>;
-}
-
-/** The spans of one object stream that comparisons read again, copied out of its decoded data so that the data can be dropped. */
+/** The spans of one object stream that comparisons read after the stream's decoded data is dropped, copied out of it. */
 class KeptSpans {
   private readonly starts: Float64Array;
   private readonly offsets: Float64Array;
   private readonly bytes: Uint8Array;
 
-  // `rows` are copies in this stream, sorted by start.
+  // `copies` are copies in this stream, sorted by start.
   constructor(data: Uint8Array, copies: ReadonlyArray<Copy>) {
     const distinct = copies.filter((copy, index) => index === 0 || copy.start !== copies[index - 1]?.start);
     this.starts = Float64Array.from(distinct, copy => copy.start);
@@ -376,30 +369,34 @@ interface Replayed {
   readonly value: PdfObject;
 }
 
-// How many blocks of kept spans a replay holds: the two that a pair of copies needs.
-const KEPT_BLOCKS = 2;
-
-/** Reads copies again to compare them: top-level copies from the file, members from the kept spans of their block. */
+/** Reads copies again to compare them: top-level copies from the file, members of the stream decoded now from its data, and members of earlier streams from their kept spans. */
 class Replay {
   private readonly scanner: Scanner;
-  private readonly blocks: SpanBlocks;
-  private readonly sides: Int32Array;
-  // Kept spans by block and stream, least recently used block first.
-  private readonly kept = new Map<number, Map<number, KeptSpans>>();
+  private current: { readonly carrier: number; readonly data: Uint8Array } | undefined;
+  private readonly kept = new Map<number, KeptSpans>();
   // The value read again last on each side of a comparison, and its span.
   private copyValue: Replayed | undefined;
   private latestValue: Replayed | undefined;
 
-  constructor(scanner: Scanner, blocks: SpanBlocks, sides: Int32Array) {
+  constructor(scanner: Scanner) {
     this.scanner = scanner;
-    this.blocks = blocks;
-    this.sides = sides;
   }
 
-  // Whether two copies hold equal values: equal when their bytes are, and otherwise when their values are. `lower` is the lower of their blocks, kept first so that it stays kept for the pairs after.
-  equal(copy: Copy, newest: Copy, lower: number): boolean {
-    this.keep(lower);
-    this.keep(this.blockOf(copy) === lower ? this.blockOf(newest) : this.blockOf(copy));
+  /** Makes the decoded data of object stream `carrier` the one read from now on, in place of the one before. */
+  decoded(carrier: number, data: Uint8Array): void {
+    this.current = { carrier, data };
+  }
+
+  keep(carrier: number, spans: KeptSpans): void {
+    this.kept.set(carrier, spans);
+  }
+
+  release(carrier: number): void {
+    this.kept.delete(carrier);
+  }
+
+  // Whether two copies hold equal values: equal when their bytes are, and otherwise when their values are.
+  equal(copy: Copy, newest: Copy): boolean {
     const meter = currentMeter();
     // Top-level copies had their bytes compared before their digests.
     if ((copy.carrier !== TOP_LEVEL || newest.carrier !== TOP_LEVEL) && sameBytes(this.spanBytes(copy), this.spanBytes(newest), meter)) {
@@ -410,40 +407,14 @@ class Replay {
     return deepEqual(this.copyValue.value, this.latestValue.value, 'strict', meter);
   }
 
-  private blockOf(copy: Copy): number {
-    return copy.carrier === TOP_LEVEL ? TOP_LEVEL : (this.blocks.of.get(copy.carrier) ?? TOP_LEVEL);
-  }
-
-  private keep(block: number): void {
-    if (block === TOP_LEVEL) {
-      return;
-    }
-    const held = this.kept.get(block);
-    if (held !== undefined) {
-      this.kept.delete(block);
-      this.kept.set(block, held);
-      return;
-    }
-    for (const [oldest] of this.kept) {
-      if (this.kept.size < KEPT_BLOCKS) {
-        break;
-      }
-      this.kept.delete(oldest);
-    }
-    const streams = new Map<number, KeptSpans>();
-    for (const carrier of this.blocks.members[block] ?? []) {
-      const range = this.blocks.ranges.get(carrier);
-      const rows = range === undefined ? [] : Array.from(this.sides.subarray(range.from, range.to), row => this.scanner.copies.get(row));
-      streams.set(carrier, new KeptSpans(this.scanner.decodeAgain(carrier).data, rows));
-    }
-    this.kept.set(block, streams);
-  }
-
   private spanBytes(copy: Copy): Uint8Array {
     if (copy.carrier === TOP_LEVEL) {
       return this.scanner.fileSpan(copy);
     }
-    const kept = this.kept.get(this.blockOf(copy))?.get(copy.carrier);
+    if (this.current?.carrier === copy.carrier) {
+      return this.current.data.subarray(copy.start, copy.end);
+    }
+    const kept = this.kept.get(copy.carrier);
     if (kept === undefined) {
       throw new ParseError(`the spans of object stream ${String(copy.location)} are not kept`, 0);
     }
@@ -794,81 +765,97 @@ class Scanner {
 
   /**
    * The objects with a pair of copies, `earlier[i]` and `latest[i]`, whose values differ although their digests are equal.
-   * The spans of object-stream members that the pairs name are kept as bytes, in blocks of object streams whose spans total at most maxDecodedBytes, and each stream is decoded once for each block that needs it. When the spans fit in one block, every stream is decoded once more in all.
-   * Pairs are taken in order of their blocks, then of their streams and spans, so that each block stays kept for every pair that needs it, and a pair of spans recurring across objects is compared once.
+   * Each object stream holding a copy in a pair is decoded once more, in the order the scan found them, and a pair is compared when the later of its two streams is decoded. A copy in an earlier stream is read from its span's bytes, kept from that stream's decode until the last pair that reads it is compared.
+   * Pairs are taken in order of their later stream, then of their streams and spans, so that a pair of spans recurring across objects is compared once.
    */
   private confirm(earlier: ReadonlyArray<number>, latest: ReadonlyArray<number>): Set<number> {
     const { copies } = this;
-    const sides = Int32Array.from({ length: earlier.length * 2 }, (_, index) => (index < earlier.length ? earlier[index] : latest[index - earlier.length]) ?? 0)
-      .filter(row => copies.carrier(row) !== TOP_LEVEL)
-      .sort((left, right) => copies.carrier(left) - copies.carrier(right) || copies.start(left) - copies.start(right));
-    const blocks = this.blocks(sides);
-    const blockOf = (row: number): number => (copies.carrier(row) === TOP_LEVEL ? TOP_LEVEL : (blocks.of.get(copies.carrier(row)) ?? TOP_LEVEL));
+    const rowsOf = (index: number): readonly [number, number] => [earlier[index] ?? 0, latest[index] ?? 0];
+    // The stream whose decode completes a pair: the later of its two, or TOP_LEVEL when both copies are top-level.
+    const laterOf = (index: number): number => Math.max(copies.carrier(earlier[index] ?? 0), copies.carrier(latest[index] ?? 0));
     const order = Array.from(earlier, (_, index) => index).toSorted((left, right) => {
       const [leftEarlier, leftLatest, rightEarlier, rightLatest] = [earlier[left] ?? 0, latest[left] ?? 0, earlier[right] ?? 0, latest[right] ?? 0];
       return (
-        Math.min(blockOf(leftEarlier), blockOf(leftLatest)) - Math.min(blockOf(rightEarlier), blockOf(rightLatest)) ||
-        Math.max(blockOf(leftEarlier), blockOf(leftLatest)) - Math.max(blockOf(rightEarlier), blockOf(rightLatest)) ||
+        laterOf(left) - laterOf(right) ||
         copies.carrier(leftLatest) - copies.carrier(rightLatest) ||
         copies.carrier(leftEarlier) - copies.carrier(rightEarlier) ||
         copies.start(leftLatest) - copies.start(rightLatest) ||
         copies.start(leftEarlier) - copies.start(rightEarlier)
       );
     });
-    const replay = new Replay(this, blocks, sides);
+    // The copies in streams before a pair's later one, which are kept, sorted by stream and start, and how many pairs read each stream's kept spans.
+    const keptRows: Array<number> = [];
+    const readers = new Map<number, number>();
+    const streams = new Set<number>();
+    for (const index of order) {
+      const later = laterOf(index);
+      for (const row of rowsOf(index)) {
+        const carrier = copies.carrier(row);
+        if (carrier !== TOP_LEVEL) {
+          streams.add(carrier);
+        }
+        if (carrier !== TOP_LEVEL && carrier < later) {
+          keptRows.push(row);
+          readers.set(carrier, (readers.get(carrier) ?? 0) + 1);
+        }
+      }
+    }
+    const sortedKept = keptRows.toSorted((left, right) => copies.carrier(left) - copies.carrier(right) || copies.start(left) - copies.start(right));
+    const replay = new Replay(this);
     const differing = new Set<number>();
     let previous: { earlier: Copy; latest: Copy; equal: boolean } | undefined;
-    for (const index of order) {
-      const copy = copies.get(earlier[index] ?? 0);
-      const newest = copies.get(latest[index] ?? 0);
-      if (differing.has(copy.objectNumber)) {
-        continue;
+    let position = 0;
+    let keptPosition = 0;
+    for (const stream of [TOP_LEVEL, ...[...streams].toSorted((left, right) => left - right)]) {
+      if (stream !== TOP_LEVEL) {
+        const { data } = this.decodeAgain(stream);
+        replay.decoded(stream, data);
+        const from = keptPosition;
+        while (keptPosition < sortedKept.length && copies.carrier(sortedKept[keptPosition] ?? 0) === stream) {
+          keptPosition++;
+        }
+        if (keptPosition > from) {
+          replay.keep(
+            stream,
+            new KeptSpans(
+              data,
+              sortedKept.slice(from, keptPosition).map(row => copies.get(row)),
+            ),
+          );
+        }
       }
-      const repeated =
-        previous !== undefined &&
-        previous.earlier.carrier === copy.carrier &&
-        previous.earlier.start === copy.start &&
-        previous.latest.carrier === newest.carrier &&
-        previous.latest.start === newest.start;
-      const equal = repeated ? previous?.equal === true : replay.equal(copy, newest, Math.min(blockOf(earlier[index] ?? 0), blockOf(latest[index] ?? 0)));
-      previous = { earlier: copy, latest: newest, equal };
-      if (!equal) {
-        differing.add(copy.objectNumber);
+      for (; position < order.length && laterOf(order[position] ?? 0) === stream; position++) {
+        const index = order[position] ?? 0;
+        const [copy, newest] = rowsOf(index).map(row => copies.get(row));
+        if (copy === undefined || newest === undefined) {
+          continue;
+        }
+        if (!differing.has(copy.objectNumber)) {
+          const repeated =
+            previous !== undefined &&
+            previous.earlier.carrier === copy.carrier &&
+            previous.earlier.start === copy.start &&
+            previous.latest.carrier === newest.carrier &&
+            previous.latest.start === newest.start;
+          const equal = repeated ? previous?.equal === true : replay.equal(copy, newest);
+          previous = { earlier: copy, latest: newest, equal };
+          if (!equal) {
+            differing.add(copy.objectNumber);
+          }
+        }
+        // A stream's kept spans are dropped once every pair that reads them is compared.
+        for (const side of [copy, newest]) {
+          const left = (readers.get(side.carrier) ?? 0) - 1;
+          if (side.carrier !== TOP_LEVEL && side.carrier < stream) {
+            readers.set(side.carrier, left);
+            if (left === 0) {
+              replay.release(side.carrier);
+            }
+          }
+        }
       }
     }
     return differing;
-  }
-
-  // Groups the object streams that `sides`, rows sorted by stream and start, name into blocks in stream order, each holding spans of at most maxDecodedBytes in all unless one stream's spans alone are more.
-  private blocks(sides: Int32Array): SpanBlocks {
-    const of = new Map<number, number>();
-    const ranges = new Map<number, { readonly from: number; readonly to: number }>();
-    const members: Array<Array<number>> = [];
-    let size = 0;
-    for (let from = 0; from < sides.length;) {
-      const carrier = this.copies.carrier(sides[from] ?? 0);
-      let to = from;
-      let bytes = 0;
-      let lastStart = -1;
-      while (to < sides.length && this.copies.carrier(sides[to] ?? 0) === carrier) {
-        const copy = this.copies.get(sides[to] ?? 0);
-        if (copy.start !== lastStart) {
-          bytes += copy.end - copy.start;
-          lastStart = copy.start;
-        }
-        to++;
-      }
-      if (members.length === 0 || (size > 0 && size + bytes > this.context.maxDecodedBytes)) {
-        members.push([]);
-        size = 0;
-      }
-      members.at(-1)?.push(carrier);
-      of.set(carrier, members.length - 1);
-      ranges.set(carrier, { from, to });
-      size += bytes;
-      from = to;
-    }
-    return { of, ranges, members };
   }
 
   /** Object stream `carrier` parsed again from the file and decoded again as the scan decoded it, without the warnings the scan reported. */
