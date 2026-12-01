@@ -7,6 +7,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { pt } from '../../length/length.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
 
 import { embedFont } from './embedFont.ts';
 import { splitByFont } from './splitByFont.ts';
@@ -65,6 +66,26 @@ describe('splitByFont', () => {
     expect(splitByFont('\u{845B}\u{845B}\u{E0101}', [FIRST, SECOND])).toStrictEqual([{ font: 0, text: '\u{845B}\u{845B}\u{E0101}' }]);
   });
 
+  it('takes a font whose format 14 subtable alone maps a variation sequence, as show draws it, and no font for an unpaired surrogate with a selector', () => {
+    // U+6821 is in no Unicode subtable of this font, but its sequence with VS17 maps to glyph 2.
+    const variantOnly = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'VariantOnly',
+        glyphs: GLYPHS,
+        characters: [[0x41, 1]],
+        variations: [
+          { selector: 0xe_01_00, defaults: [], glyphs: [[0x68_21, 2]] },
+          { selector: 0xfe_0f, defaults: [], glyphs: [[0xd8_00, 3]] },
+        ],
+      }),
+    );
+    expect(splitByFont('\u{6821}\u{E0100}\u{6821}', [FIRST, variantOnly])).toStrictEqual([
+      { font: 1, text: '\u{6821}\u{E0100}' },
+      { font: undefined, text: '\u{6821}' },
+    ]);
+    expect(splitByFont('\u{D800}\u{FE0F}', [variantOnly])).toStrictEqual([{ font: undefined, text: '\u{D800}\u{FE0F}' }]);
+  });
+
   it('keeps a variation selector with nothing before it in the run that follows, losing no character', () => {
     expect(splitByFont('\u{E0100}A', [FIRST])).toStrictEqual([{ font: 0, text: '\u{E0100}A' }]);
     expect(splitByFont('A\u{E0100}\u{FE00}C', [FIRST, SECOND])).toStrictEqual([
@@ -72,6 +93,28 @@ describe('splitByFont', () => {
       { font: 1, text: 'C' },
     ]);
     expect(splitByFont('', [FIRST])).toStrictEqual([]);
+  });
+
+  it('looks each distinct character up in each font once, however often the text repeats it', () => {
+    // A call-through counter on each font's Unicode subtable counts the lookups.
+    let lookups = 0;
+    const fonts = Array.from({ length: 40 }, (_, index) => {
+      const font = parseTrueTypeFont(syntheticTrueType({ name: `Count${String(index)}`, glyphs: GLYPHS, characters: [[0x41 + index, 1]] }));
+      const cmap = trueTypeInternalsOf(font)?.cmap;
+      if (cmap !== undefined) {
+        const glyph = cmap.glyph.bind(cmap);
+        Object.defineProperty(cmap, 'glyph', {
+          value: (codePoint: number): number | undefined => {
+            lookups++;
+            return glyph(codePoint);
+          },
+        });
+      }
+      return font;
+    });
+    // No font maps ?, so each of the two scans looks it up in all 40 fonts, once.
+    expect(splitByFont('?'.repeat(10_000), fonts)).toStrictEqual([{ font: undefined, text: '?'.repeat(10_000) }]);
+    expect(lookups).toBe(80);
   });
 
   it('refuses a font this library did not read', () => {
