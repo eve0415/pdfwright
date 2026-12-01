@@ -212,6 +212,8 @@ export interface PaintEvent {
   readonly colorSpaces: ReadonlyArray<ColorSpaceUse>;
   /** Resources active in the content stream, including Default* device-colour replacements. */
   readonly resources: PdfDictionaryEntries | undefined;
+  /** The resources of the page and of each stream drawing the content, outermost first, ending with `resources`; renderers differ in which of them a Default colour space comes from (8.6.5.6). */
+  readonly resourceChain: ReadonlyArray<PdfDictionaryEntries | undefined>;
   /** For each of `colorSpaces`, the index of the operation's own space it belongs to: its own index for the fill, stroke, image or shading space, the index of the Pattern space for a space a pattern paints in. */
   readonly spaceOf: ReadonlyArray<number>;
   /** The graphics state the paint happened in. */
@@ -578,6 +580,8 @@ const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
 /** The resources a content stream uses and how its events are attributed. */
 interface Scope {
   readonly resources: PdfDictionaryEntries | undefined;
+  /** The resources of the page and of each stream drawing this one, outermost first, ending with `resources`. */
+  readonly resourceChain: ReadonlyArray<PdfDictionaryEntries | undefined>;
   /** The key of the nearest indirect object holding the resource dictionary, which names direct fonts (see `fontKey`). */
   readonly owner: string;
   readonly context: PaintContext;
@@ -885,6 +889,7 @@ class Interpreter {
         kind,
         colorSpaces,
         resources: scope.resources,
+        resourceChain: scope.resourceChain,
         spaceOf,
         state,
         context: scope.context,
@@ -1095,8 +1100,10 @@ class Interpreter {
     } else if (resources?.kind === 'reference') {
       owner = referenceKey(resources);
     }
+    const current = own ?? this.page.resources;
     return {
-      resources: own ?? this.page.resources,
+      resources: current,
+      resourceChain: [...parent.resourceChain, current],
       owner,
       context: { sources: [...parent.context.sources, source], colour },
       label: () => `${source.kind} ${key}`,
@@ -2148,6 +2155,7 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   }
   const scope: Scope = {
     resources,
+    resourceChain: [resources],
     owner,
     context: { sources: [{ kind: 'page' }], colour: 'used' },
     label: stream => `content stream ${String(content.indexes[stream] ?? stream)}`,

@@ -73,6 +73,12 @@ const form = (number: number, content: string, dictionary = ''): TestObject => (
   body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<>>${dictionary}`, content),
 });
 
+// A Type 3 font, object 100, whose glyphs a and b have the procedures given.
+const TYPE3 = (procedures: string): TestObject => ({
+  number: 100,
+  body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<<${procedures}>>/Encoding<</Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[1000 1000]/Resources<<>>>>`,
+});
+
 describe('the paints of a page', () => {
   it('reports a fill and stroke as two paints, fill first, each in its own colour', () => {
     expect(described({ content: `0 0 1 RG 1 0 0 rg ${FILL.replace(' f', ' B')}` })).toStrictEqual(['fill DeviceRGB 1 0 0', 'stroke DeviceRGB 0 0 1']);
@@ -119,14 +125,14 @@ describe('the paints of a page', () => {
     expect([paints.map(paint => describePaint(paint)), paints.map(paint => (paint.mark === 'colour' ? paint.colour.substituted : undefined))]).toStrictEqual([
       [
         'fill DeviceCMYK 0 0 0 1',
-        'fill Separation(Spot) 1 -> DeviceCMYK 0 0.5 1 0',
+        'fill unknown default-colour-space [Separation(Spot) 1 -> DeviceCMYK 0 0.5 1 0]',
         'fill DeviceRGB 1 0 0',
         'fill DeviceRGB 0 0 1',
         'fill DeviceRGB 1 0 0',
         'fill unknown colour-unresolved',
         'fill Lab 0 0 10',
       ],
-      [false, true, false, false, false, undefined, false],
+      [false, undefined, false, false, false, undefined, false],
     ]);
   });
 
@@ -137,6 +143,44 @@ describe('the paints of a page', () => {
       'fill Separation(Ink) 0 -> DeviceGray 0',
       'fill unknown colour-unresolved [DeviceN(A,B) 0 0]',
     ]);
+  });
+});
+
+describe('Default colour spaces', () => {
+  // ISO 32000-1:2008, 8.6.5.6 reads the Default space from "the current resource dictionary"; Ghostscript 10.05.1 takes the nearest of the streams drawing the content, Poppler 25.03 that of the stream that selected the colour, and MuPDF 1.25.1 ignores one that is not CIE-based.
+  const SPOT = '[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>]';
+  const ICC: TestObject = { number: 110, body: streamBody('/N 1', '') };
+  const page = (content: string, resources = ''): TestPage => ({
+    content,
+    resources: `/ColorSpace<</DefaultGray ${SPOT}>>/XObject<</A 100 0 R/I 103 0 R>>/Font<</T3 102 0 R>>${resources}`,
+    entries: '/Annots[104 0 R]',
+  });
+  const objects: ReadonlyArray<TestObject> = [
+    form(100, `1 g ${FILL}`),
+    { ...TYPE3('/a 105 0 R'), number: 102 },
+    { number: 103, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ColorSpace<</DefaultGray 111 0 R>>>>', `1 g ${FILL}`) },
+    { number: 104, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 100 0 R>>>>' },
+    { number: 105, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 750 750 re f') },
+    ICC,
+    { number: 111, body: '[/ICCBased 110 0 R]' },
+  ];
+
+  it('reports a device colour that a Default space replaces with a space other than ICCBased as unknown, carrying the replaced colour', () => {
+    expect(described(page(`0 g ${FILL}`), objects)).toStrictEqual(['fill unknown default-colour-space [Separation(Spot) 0 -> DeviceCMYK 0 0 0 0]']);
+  });
+
+  it('reports a device colour as unknown where the Default spaces of the streams drawing it differ', () => {
+    // The form, the annotation appearance and the d1 glyph procedure have Resources of their own without DefaultGray, which the page sets.
+    expect(described(page('/A Do 1 g BT /T3 10 Tf (a) Tj ET'), objects, { annotations: 'printable' })).toStrictEqual([
+      'fill unknown default-colour-space [DeviceGray 1]',
+      'fill unknown default-colour-space [DeviceGray 1]',
+      'fill unknown default-colour-space [DeviceGray 1]',
+    ]);
+  });
+
+  it('reports a device colour that every stream drawing it replaces with one ICCBased space as that space', () => {
+    const { paints } = walk({ content: '/I Do', resources: '/ColorSpace<</DefaultGray 111 0 R>>/XObject<</I 103 0 R>>' }, objects);
+    expect(paints.map(paint => [describePaint(paint), paint.mark === 'colour' && paint.colour.substituted])).toStrictEqual([['fill ICCBased 1', true]]);
   });
 });
 
@@ -227,11 +271,6 @@ describe('paints whose colour is unknown', () => {
   });
 });
 
-// A Type 3 font, object 100, whose glyphs a and b have the procedures given.
-const TYPE3 = (procedures: string): TestObject => ({
-  number: 100,
-  body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<<${procedures}>>/Encoding<</Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[1000 1000]/Resources<<>>>>`,
-});
 
 describe('patterns and Type 3 glyphs', () => {
   it("paints an uncoloured tiling pattern's cell in the colour scn gave, whatever colour its cell sets", () => {

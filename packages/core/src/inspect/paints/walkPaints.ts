@@ -11,7 +11,6 @@ import type {
 } from '../../content/interpreter.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
-import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
@@ -121,6 +120,10 @@ export type UnknownReason =
   | 'none-colorant'
   /** An annotation without a normal appearance to draw, or a widget whose appearance a reader constructs (12.7.2, NeedAppearances), which renderers draw differently. */
   | 'no-appearance'
+  /**
+   * A device colour that a Default colour space replaces with a space other than ICCBased, which MuPDF 1.25.1 does not apply, or that the Default spaces of the streams drawing it would replace differently: ISO 32000-1:2008, 8.6.5.6 reads the Default space from the current resource dictionary, Ghostscript 10.05.1 from the nearest stream drawing the content that has one, and Poppler 25.03 from the stream that selected the colour.
+   */
+  | 'default-colour-space'
   /** A blend mode other than Normal, which composites the colour with what is below. */
   | 'blend-mode'
   /** A transfer function, which changes the colour a device receives (10.4). */
@@ -198,6 +201,8 @@ const IDENTITY: PaintCommon['transform'] = Object.freeze([1, 0, 0, 1, 0, 0] as c
 // The paint kinds that paint in the current colour, which a d1 glyph procedure gives the fill colour of the text (Table 113).
 const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'text', 'image-mask', 'inline-image-mask']);
 
+type ResourceChain = PaintEvent['resourceChain'];
+
 const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean =>
   left === right ||
   (left !== undefined &&
@@ -241,7 +246,7 @@ class PaintWalker {
   private readonly sourceSnapshots = new WeakMap<ReadonlyArray<ContentSource>, ReadonlyArray<PaintSource>>();
   private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
   private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], PaintCommon['transform']>();
-  private readonly resolutions = new WeakMap<ColorSpaceUse, Map<PdfDictionaryEntries | undefined, Outcome | typeof CELLS>>();
+  private readonly resolutions = new WeakMap<ColorSpaceUse, Map<ResourceChain, Outcome | typeof CELLS>>();
   private readonly blended = new WeakMap<Outcome, Outcome>();
   private readonly transferred = new WeakMap<Outcome, Outcome>();
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
@@ -345,13 +350,10 @@ class PaintWalker {
   }
 
   // A colour in a space that is not Indexed or Pattern: a device space replaced by its Default space, components clamped to the space's ranges, and a spot space's alternate colour; `alternate` is set for the alternate space itself, which 8.6.6.4 says "may be any device or CIE-based colour space but may not be another special colour space".
-  private colourIn(
-    given: PdfObject | undefined,
-    components: ReadonlyArray<number>,
-    resources: PdfDictionaryEntries | undefined,
-    alternateSpace = false,
-  ): Outcome {
-    const space = this.defaults.device(given, resources);
+  private colourIn(given: PdfObject | undefined, components: ReadonlyArray<number>, chain: ResourceChain, alternateSpace = false): Outcome {
+    // 8.6.5.6: the Default space of "the current resource dictionary", which renderers read from other streams drawing the content too.
+    const space = this.defaults.device(given, chain.at(-1));
+    const agreed = chain.every(resources => this.defaults.device(given, resources) === space);
     const described = this.describe(space);
     const ranges = componentRanges(this.read, space);
     if (described === undefined || ranges === undefined || ranges.length !== components.length * 2) {
@@ -359,8 +361,10 @@ class PaintWalker {
     }
     const clamped = Object.freeze(components.map((value, index) => Math.min(Math.max(value, ranges[index * 2] ?? 0), ranges[index * 2 + 1] ?? 1)));
     const substituted = space !== given;
+    let doubted = !agreed || (substituted && described.family !== 'ICCBased');
     if (described.family !== 'Separation' && described.family !== 'DeviceN') {
-      return Object.freeze({ mark: 'colour', colour: Object.freeze({ space: described, components: clamped, substituted, alternate: undefined }) });
+      const colour: PaintColour = Object.freeze({ space: described, components: clamped, substituted, alternate: undefined });
+      return Object.freeze(doubted ? { mark: 'unknown', unknownBecause: 'default-colour-space', colour } : { mark: 'colour', colour });
     }
     if (alternateSpace) {
       return UNRESOLVED;
@@ -369,8 +373,11 @@ class PaintWalker {
     let alternate: PaintColour | undefined;
     if (evaluated !== undefined) {
       // 8.6.5.6 replaces the alternate space by a Default space "only if the alternate colour space is actually selected", as it is where the alternate is painted.
-      const resolved = this.colourIn(evaluated.space, evaluated.components, resources, true);
-      alternate = resolved.mark === 'colour' ? resolved.colour : undefined;
+      const resolved = this.colourIn(evaluated.space, evaluated.components, chain, true);
+      if (resolved.mark === 'colour' || (resolved.mark === 'unknown' && resolved.unknownBecause === 'default-colour-space')) {
+        alternate = resolved.colour;
+        doubted ||= resolved.mark === 'unknown';
+      }
     }
     const colour: PaintColour = Object.freeze({ space: described, components: clamped, substituted, alternate });
     // 8.6.6.4: "The special colorant name None shall not produce any visible output", which renderers do not all follow.
@@ -380,7 +387,10 @@ class PaintWalker {
     ) {
       return Object.freeze({ mark: 'unknown', unknownBecause: 'none-colorant', colour });
     }
-    return Object.freeze(alternate === undefined ? { mark: 'unknown', unknownBecause: 'colour-unresolved', colour } : { mark: 'colour', colour });
+    if (alternate === undefined) {
+      return Object.freeze({ mark: 'unknown', unknownBecause: 'colour-unresolved', colour });
+    }
+    return Object.freeze(doubted ? { mark: 'unknown', unknownBecause: 'default-colour-space', colour } : { mark: 'colour', colour });
   }
 
   // What a paint in a Pattern space marks: nothing without a pattern, its cell's paints for a tiling pattern (8.7.3.1), in the colour scn gave for an uncoloured one (8.7.3.3), and an unknown colour for a shading pattern.
@@ -399,10 +409,10 @@ class PaintWalker {
     return type === 2 ? SHADING : UNRESOLVED;
   }
 
-  // The outcome of a colour space use, read once for each use and resource dictionary, since colour operators make a use and paints share it.
-  private resolve(use: ColorSpaceUse, resources: PdfDictionaryEntries | undefined): Outcome | typeof CELLS {
+  // The outcome of a colour space use, read once for each use and chain of resource dictionaries, since colour operators make a use and paints share it.
+  private resolve(use: ColorSpaceUse, chain: ResourceChain): Outcome | typeof CELLS {
     let byResources = this.resolutions.get(use);
-    const known = byResources?.get(resources);
+    const known = byResources?.get(chain);
     if (known !== undefined) {
       return known;
     }
@@ -415,16 +425,16 @@ class PaintWalker {
       const [index] = use.components;
       const looked = index === undefined || use.components.length !== 1 ? undefined : this.palettes.lookup(use.space, index);
       if (looked !== undefined && use.space?.kind === 'array') {
-        resolution = this.colourIn(this.read(use.space.items[1]), looked, resources);
+        resolution = this.colourIn(this.read(use.space.items[1]), looked, chain);
       }
     } else {
-      resolution = this.colourIn(use.space, use.components, resources);
+      resolution = this.colourIn(use.space, use.components, chain);
     }
     if (byResources === undefined) {
       byResources = new Map();
       this.resolutions.set(use, byResources);
     }
-    byResources.set(resources, resolution);
+    byResources.set(chain, resolution);
     return resolution;
   }
 
@@ -490,7 +500,7 @@ class PaintWalker {
   // What one of an event's own spaces marks; undefined for a tiling pattern, whose cell's paints follow.
   private outcomeOf(event: PaintEvent, operation: PaintOperation, owner: number, use: ColorSpaceUse | undefined): Outcome | undefined {
     // A tiling pattern's paint is not a paint of its own, whatever would make it leave no mark: its cell's paints say that themselves.
-    const resolution = use === undefined || operation === 'image' || operation === 'shading' ? undefined : this.resolve(use, event.resources);
+    const resolution = use === undefined || operation === 'image' || operation === 'shading' ? undefined : this.resolve(use, event.resourceChain);
     if (resolution === CELLS) {
       return undefined;
     }
