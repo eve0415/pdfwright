@@ -140,8 +140,10 @@ describe('packObjects', () => {
       [],
       [3],
     ],
-  ])('keeps %s top-level', (_, objects, trailer, topLevel) => {
-    const packed = pack([...objects, CONTROL], trailer);
+    // House rule: MuPDF reports a packed null as missing from its object stream and repairs the file.
+    ['a null', [candidate(3, NULL)], [], [3]],
+  ])('keeps %s top-level, listed in ascending number', (_, objects, trailer, topLevel) => {
+    const packed = pack([CONTROL, ...objects].toReversed(), trailer);
     expect([numbers(packed.topLevel), packed.entries]).toStrictEqual([topLevel, [compressed(9, 500, 0)]]);
   });
 
@@ -197,17 +199,67 @@ describe('packObjects', () => {
   });
 
   it.each([
-    ['0', [candidate(0, NULL)], 1],
-    ['a negative number', [candidate(-1, NULL)], 500],
-    ['a fraction', [candidate(1.5, NULL)], 500],
-    ['the first new number', [candidate(500, NULL)], 500],
-    ['a number twice', [candidate(4, NULL), candidate(4, pdfInteger(1))], 500],
-  ])('refuses a candidate numbered %s', (_, candidates, firstNumber) => {
+    ['0', [candidate(0, pdfInteger(1))], 1, 'invalid-object-number'],
+    ['a negative number', [candidate(-1, pdfInteger(1))], 500, 'invalid-object-number'],
+    ['a fraction', [candidate(1.5, pdfInteger(1))], 500, 'invalid-object-number'],
+    ['the first new number', [candidate(500, pdfInteger(1))], 500, 'object-number-in-use'],
+    ['the first new number, though it stays top-level', [candidate(500, pdfReference(1, 0))], 500, 'object-number-in-use'],
+    ['twice, both packable', [candidate(4, pdfInteger(1)), candidate(4, pdfInteger(2))], 500, 'duplicate-object-number'],
+    ['twice, in generations 0 and 1', [candidate(2, pdfInteger(1)), candidate(2, pdfInteger(2), 1)], 500, 'duplicate-object-number'],
+    ['twice, neither packable', [candidate(3, stream([], 'q Q')), candidate(3, pdfReference(1, 0))], 500, 'duplicate-object-number'],
+  ])('refuses a candidate numbered %s', (_, candidates, firstNumber, reason) => {
     expect(() => pack(candidates, [], firstNumber)).toThrow(InvalidArgumentError);
+    expect(() => pack(candidates, [], firstNumber)).toThrow(expect.objectContaining({ reason }));
   });
 
-  it('accepts a candidate numbered one below the first new number', () => {
-    expect(pack([candidate(499, NULL)]).entries).toStrictEqual([compressed(499, 500, 0)]);
+  it.each([
+    [2.5, 'invalid-object-number'],
+    [Number.NaN, 'invalid-object-number'],
+    [0, 'invalid-object-number'],
+    [MAX_OBJECT_NUMBER + 1, 'object-number-limit'],
+  ])('refuses a first object stream number of %d before packing anything', (firstNumber, reason) => {
+    const serialized: Array<number> = [];
+    const run = (): PackedObjects =>
+      packObjects([candidate(1, pdfInteger(1))], {
+        firstNumber,
+        trailer: new PdfDictionaryEntries(),
+        serialize: value => {
+          serialized.push(value.objectNumber);
+          return serialize(value);
+        },
+      });
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason }));
+    expect(serialized).toStrictEqual([]);
+  });
+
+  it('accepts a candidate numbered one below the first new number, and no candidates at all', () => {
+    expect([pack([candidate(499, pdfInteger(1))]).entries, pack([], [], 1)]).toStrictEqual([
+      [compressed(499, 500, 0)],
+      { streams: [], entries: [], topLevel: [] },
+    ]);
+  });
+
+  // The serializer overwrites every value it returned more than 100 calls ago, so a packer that still read one would write the overwritten bytes.
+  it('reads no member once its stream is compressed, so it holds one stream of members at a time', () => {
+    const returned: Array<Uint8Array> = [];
+    const values = Array.from({ length: 1000 }, (_, index) => pdfString(latin1Bytes(`member ${String(index).padStart(4, '0')}`)));
+    const packed = packObjects(
+      values.map((value, index) => candidate(index + 1, value)),
+      {
+        firstNumber: 2000,
+        trailer: new PdfDictionaryEntries(),
+        serialize: value => {
+          returned.at(-101)?.fill(0x3f);
+          const bytes = serialize(value);
+          returned.push(bytes);
+          return bytes;
+        },
+      },
+    );
+    const data = packed.streams.map(({ value }) => latin1Text(inflateZlib(value.data).data));
+    expect([data.length, data.filter(text => text.includes('?')), returned.length]).toStrictEqual([10, [], 1000]);
+    expect(data[9]?.endsWith('(member 0999)')).toBe(true);
   });
 
   it('numbers a stream at the largest object number, and refuses one past it', () => {
@@ -254,9 +306,9 @@ describe('packObjects', () => {
       [
         [245, 100],
         [246, 100],
-        [247, 42],
+        [247, 41],
       ],
-      [1, 14],
+      [1, 9, 14],
     ]);
     expect([...objects.keys()].map(objectNumber => latin1Text(serializeObject(document.get(pdfReference(objectNumber, 0)), OPTIONS)))).toStrictEqual(
       values.map(value => latin1Text(serializeObject(value, OPTIONS))),
@@ -320,7 +372,7 @@ describe('properties', () => {
         expect([read, [...packedNumbers, ...numbers(packed.topLevel)].toSorted((left, right) => left - right), numbers(packed.topLevel)]).toStrictEqual([
           packedNumbers.map(objectNumber => latin1Text(serializeObject(values[objectNumber - 1] ?? NULL, OPTIONS))),
           numbers(candidates),
-          numbers(candidates.filter(({ value }) => value.kind === 'reference')),
+          numbers(candidates.filter(({ value }) => value.kind === 'reference' || value.kind === 'null')),
         ]);
       }),
     );
