@@ -13,6 +13,9 @@ export const emittedChunks = function* (parts: ReadonlyArray<EmittedPart>): Gene
   }
 };
 
+// Stream data at least this long is emitted as a view of its own; shorter data costs less to copy than a chunk of its own.
+const MIN_VIEW_BYTES = 16_384;
+
 /** Collects output as chunks: views of existing bytes, and new bytes written into a buffer; `offset` is the position of the next byte. */
 export class PdfEmitter {
   private readonly chunks: Array<EmittedPart> = [];
@@ -23,7 +26,8 @@ export class PdfEmitter {
     return this.flushed + this.writer.length;
   }
 
-  private flush(): void {
+  /** Ends the current chunk, so that the next byte starts a new one; `writer` is then a new buffer. */
+  flush(): void {
     if (this.writer.length === 0) {
       return;
     }
@@ -41,6 +45,15 @@ export class PdfEmitter {
     this.flush();
     this.chunks.push(bytes);
     this.flushed += bytes.length;
+  }
+
+  /** Emits stream data: as a view of its own when it is at least 16,384 bytes long, which replaces `writer`, and otherwise copied into the buffer. */
+  data(bytes: Uint8Array): void {
+    if (bytes.length >= MIN_VIEW_BYTES) {
+      this.view(bytes);
+    } else {
+      this.writer.writeBytes(bytes);
+    }
   }
 
   /** Reserves the measured space of a repeatable stream without retaining its bytes. */

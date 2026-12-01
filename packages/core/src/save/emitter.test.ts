@@ -38,6 +38,20 @@ describe('emitted parts', () => {
     expect([...emittedChunks(parts)].map(chunk => [...chunk])).toStrictEqual([[1, 2, 3], [0x61, 0x62], [4, 5], [6, 7, 8], [0x7a]]);
   });
 
+  it('emits data of 16,384 bytes or more as a view and copies shorter data into the buffer', () => {
+    const emitter = new PdfEmitter();
+    const long = new Uint8Array(16_384).fill(1);
+    const short = new Uint8Array(16_383).fill(2);
+    emitter.writer.writeAscii('a');
+    emitter.data(long);
+    emitter.data(short);
+    emitter.writer.writeAscii('b');
+    const offset = emitter.offset;
+    const chunks = emitter.finish();
+    expect([offset, chunks.length, chunks[1] === long]).toStrictEqual([32_769, 3, true]);
+    expect(chunks.map(chunk => [...chunk])).toStrictEqual([[0x61], [...long], [...short, 0x62]]);
+  });
+
   it('produces a reserved stream and refuses to finish it without streaming', () => {
     const emitter = new PdfEmitter();
     emitter.produced(1, function* () {

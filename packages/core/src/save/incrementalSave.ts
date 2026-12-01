@@ -16,7 +16,7 @@ import { FREE } from '../xref/objectIndex.ts';
 import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { PdfEmitter, emittedChunks } from './emitter.ts';
-import { mergeSerialize } from './mergeSerialize.ts';
+import { emitMerged, mergeSerialize } from './mergeSerialize.ts';
 import { annotateOriginal, originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
@@ -101,13 +101,12 @@ const writeObjects = (emitter: PdfEmitter, input: SaveInput, warn: (warning: Sav
       continue;
     }
     written.entries.push({ objectNumber, type: 1, field: emitter.offset - shift, generation: change.generation });
-    const { writer } = emitter;
-    writer.writeAscii(`${String(objectNumber)} ${String(change.generation)} obj\n`);
+    emitter.writer.writeAscii(`${String(objectNumber)} ${String(change.generation)} obj\n`);
     const original = originalValue(input.store, objectNumber);
     const context = { original: original?.node, bytes: original?.bytes ?? new Uint8Array(), fractionDigits: input.fractionDigits, warn };
     const produced = input.produced.get(objectNumber);
     if (produced === undefined) {
-      mergeSerialize(writer, change.value, context);
+      emitMerged(emitter, change.value, context);
     } else {
       writeProducedStream(emitter, change.value, { stream: produced, context });
       emitter.writer.writeAscii('\nendobj\n');
@@ -115,7 +114,7 @@ const writeObjects = (emitter: PdfEmitter, input: SaveInput, warn: (warning: Sav
       writeLengthObject(emitter, produced);
       continue;
     }
-    writer.writeAscii('\nendobj\n');
+    emitter.writer.writeAscii('\nendobj\n');
   }
   return written;
 };
