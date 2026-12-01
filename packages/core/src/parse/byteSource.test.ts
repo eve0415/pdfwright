@@ -66,6 +66,17 @@ describe('segmented byte source', () => {
     expect(joined(source.views(0, source.length))).toBe(text);
   });
 
+  it('counts the segments a range of the source spans as views returns them, empty ranges and the whole source included', () => {
+    const source = new ByteSource(chunked(encode(text), 10));
+    const all: Array<readonly [number, number]> = [];
+    for (let start = 0; start <= text.length; start++) {
+      for (let end = start - 1; end <= text.length; end++) {
+        all.push([start, end]);
+      }
+    }
+    expect(all.map(([start, end]) => source.segmentsSpanned(start, end))).toStrictEqual(all.map(([start, end]) => source.views(start, end).length));
+  });
+
   it('serves the segment that contains an offset and copies a window across segments', () => {
     const source = new ByteSource(chunked(bytes, 10));
     const window = source.window(15);

@@ -112,6 +112,16 @@ export class ByteSource {
     return { bytes, base: from, final: to >= this.length, sourceLength: this.length, copied: true };
   }
 
+  /** How many segments hold the bytes from `start` to `end`: the number of views `views` returns for them, without making them. */
+  segmentsSpanned(start: number, end: number): number {
+    const first = Math.max(start, 0);
+    const last = Math.min(end, this.length) - 1;
+    if (first > last || this.segments.length === 0) {
+      return 0;
+    }
+    return this.segmentIndex(last) - this.segmentIndex(first) + 1;
+  }
+
   /** Views of the original segments covering `start` to `end`. */
   views(start: number, end: number): Array<Uint8Array> {
     const views: Array<Uint8Array> = [];
