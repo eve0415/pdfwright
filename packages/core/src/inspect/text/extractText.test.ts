@@ -1396,14 +1396,21 @@ describe('optional content', () => {
     ['paints only where optional content hides it', '1000 0 d0 /OC /Off BDC 0 0 1000 1000 re f EMC', [false, 'optional-content']],
     ['paints where optional content shows it too', '1000 0 d0 /OC /Off BDC 0 0 1000 1000 re f EMC 0 0 500 500 re f', [true, undefined]],
     ['paints visibly only at alpha 0', '1000 0 d0 /OC /Off BDC 0 0 1000 1000 re f EMC /Clear gs 0 0 500 500 re f', [false, 'alpha']],
-  ])('reads a d0 Type 3 glyph whose procedure %s', (_name, procedure, expected) => {
+    // The paints of a soft mask's group make the mask, not the glyph.
+    ['sets a soft mask and paints only where optional content hides it', '1000 0 d0 /Mask gs /OC /Off BDC 0 0 1000 1000 re f EMC', [false, 'optional-content']],
+    ['sets a soft mask and paints only at alpha 0', '1000 0 d0 /Clear gs /Mask gs 0 0 1000 1000 re f', [false, 'alpha']],
+    // Table 113: a d1 glyph's colour is the text's, but its shape is what its procedure paints.
+    ['is d1 and paints only where optional content hides it', '1000 0 0 0 1000 1000 d1 /OC /Off BDC 0 0 1000 1000 re f EMC', [false, 'optional-content']],
+    ['is d1 and paints where optional content shows it too', '1000 0 0 0 1000 1000 d1 /OC /Off BDC 0 0 1000 1000 re f EMC 0 0 500 500 re f', [true, undefined]],
+  ])('reads a Type 3 glyph whose procedure %s', (_name, procedure, expected) => {
     // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so what it paints decides whether the glyph is seen.
     const font: ReadonlyArray<TestObject> = [
       {
         number: 105,
-        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Properties<</Off 121 0 R>>/ExtGState<</Clear<</ca 0/CA 0>>>>>>>>',
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Properties<</Off 121 0 R>>/ExtGState<</Clear<</ca 0/CA 0>>/Mask<</SMask<</S/Luminosity/G 107 0 R>>>>>>>>>>',
       },
       { number: 106, body: streamBody('', procedure) },
+      { number: 107, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 1000 1000 re f') },
     ];
     const page = read('BT /T 10 Tf (a) Tj ET', font, {}, `${RESOURCES}/Font<</T 105 0 R>>`);
     expect(page.glyphs.map(glyph => [glyph.visible, glyph.invisibleBecause])).toStrictEqual([expected]);

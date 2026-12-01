@@ -91,7 +91,7 @@ export interface PageGlyph {
   /** Tr, 0 to 7 (ISO 32000-1:2008, 9.3.6, Table 106). */
   readonly renderMode: number;
   /**
-   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), and for a Type 3 glyph other than a d1 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
+   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), and for a Type 3 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
    * Text painted under a soft mask stays visible, with `softMasked` set.
    */
   readonly visible: boolean;
@@ -430,15 +430,19 @@ class TextCollector {
     this.type3 = { sequence: event.sequence, glyphs: pending };
   }
 
-  // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so whether it is hidden or seen at alpha 0 is what its own paints say, as for a procedure that declares neither; a d1 glyph's shape is painted with the text's colour and fill alpha.
+  // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so whether it is hidden or seen at alpha 0 is what its own paints say, as for a procedure that declares neither; a d1 glyph's shape is painted with the text's colour and fill alpha, and only where its procedure paints, so a procedure that paints only in hidden content draws nothing.
   drawn(event: GlyphDrawnEvent): void {
     const glyph = this.type3?.sequence === event.text ? this.type3.glyphs[event.glyph] : undefined;
     const record = glyph === undefined ? undefined : this.glyphs[glyph.index];
-    if (glyph === undefined || record === undefined || event.described === 'd1' || event.paints === 0) {
+    if (glyph === undefined || record === undefined || event.paints === 0) {
       return;
     }
     const hidden = glyph.visibility.hidden || event.visiblePaints === 0;
-    const invisibleBecause = invisibility(glyph.state, { ...glyph.visibility, hidden, seen: event.seenPaints > 0 });
+    if (event.described === 'd1' && !hidden) {
+      return;
+    }
+    const seen = event.described === 'd1' ? undefined : event.seenPaints > 0;
+    const invisibleBecause = invisibility(glyph.state, { ...glyph.visibility, hidden, seen });
     this.glyphs[glyph.index] = { ...record, visible: invisibleBecause === undefined, invisibleBecause };
   }
 
