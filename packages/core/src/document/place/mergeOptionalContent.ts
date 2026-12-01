@@ -205,15 +205,23 @@ const defaultEntries = (read: Read, properties: PdfDictionaryEntries | undefined
 
 // References to absent objects read as null (ISO 32000-1:2008, 7.3.10).
 // Allocating a new number must not turn an existing configuration entry into a reference to that object.
-const checkTargetReferences = (objects: OptionalContentObjects, read: Read, defaults: PdfDictionaryEntries | undefined, firstNewObject: number): void => {
-  const pending = [ON, OFF, LOCKED, ORDER, RADIO, AS].map(key => defaults?.get(key));
-  const visited = new Set<string>();
+const checkTargetReference = (objects: OptionalContentObjects, value: PdfDirectObject | undefined, firstNewObject: number): void => {
+  if (value?.kind === 'reference' && (value.objectNumber >= firstNewObject || objects.generationOf(value.objectNumber) === undefined)) {
+    conflict('the target optional content configuration names an absent object');
+  }
+};
+
+const checkTargetReferences = (
+  objects: OptionalContentObjects,
+  read: Read,
+  pending: Array<PdfDirectObject>,
+  visited: Set<string>,
+  firstNewObject: number,
+): void => {
   while (pending.length > 0) {
     const item = pending.pop();
     if (item?.kind === 'reference') {
-      if (item.objectNumber >= firstNewObject || objects.generationOf(item.objectNumber) === undefined) {
-        conflict('the target optional content configuration names an absent object');
-      }
+      checkTargetReference(objects, item, firstNewObject);
       const key = referenceKey(item);
       if (visited.has(key)) {
         continue;
@@ -225,8 +233,11 @@ const checkTargetReferences = (objects: OptionalContentObjects, read: Read, defa
       for (const member of items(read, value, targetFailure)) {
         pending.push(member);
       }
-    } else if (value?.kind === 'dictionary' && nameOf(read(value.entries.get(TYPE))) !== 'OCG') {
-      pending.push(value.entries.get(GROUPS), value.entries.get(EVENT), value.entries.get(CATEGORY));
+    } else if (value?.kind === 'dictionary') {
+      for (const [, member] of value.entries.entries()) {
+        currentMeter().charge(VALUE_WEIGHT);
+        pending.push(member);
+      }
     }
   }
 };
@@ -248,6 +259,7 @@ interface TargetIndex {
   alternates: ReadonlyArray<PdfDictionaryEntries>;
   readonly intents: ReadonlyArray<Intent>;
   readonly read: Read;
+  readonly checkAddedGroups: (groups: ReadonlyArray<PdfReference>) => void;
   readonly states: Map<string, State>;
   readonly locked: Set<string>;
   readonly values: Set<string>;
@@ -274,6 +286,7 @@ const targetIndex = (objects: FormCatalogObjects, catalog: PdfDictionaryEntries,
     },
     resolve: (number, generation) => objects.resolve(number, generation),
   };
+  checkTargetReference(tracked, catalogValue, firstNewObject);
   const config = configuration(tracked, catalog, targetFailure);
   const read = reader(tracked, targetFailure);
   const properties = dictionaryOf(read(catalogValue));
@@ -284,28 +297,41 @@ const targetIndex = (objects: FormCatalogObjects, catalog: PdfDictionaryEntries,
   if (base !== undefined && name !== 'ON' && name !== 'OFF' && name !== 'Unchanged') {
     conflict('the target default configuration has an unknown optional content base state');
   }
-  checkTargetReferences(tracked, read, defaults, firstNewObject);
   const intents: Array<Intent> = [config?.intents ?? view];
   const alternates = items(read, properties?.get(CONFIGS), targetFailure).map(value => {
     const entries = dictionaryOf(read(value));
     if (entries === undefined || repeatsKeys(entries)) {
       return targetFailure();
     }
-    checkTargetReferences(tracked, read, entries, firstNewObject);
     const names = groupIntents(read, entries);
     intents.push(names.includes('All') ? 'all' : new Set(names));
     return entries;
   });
+  const groupList = properties?.get(GROUPS);
+  checkTargetReference(tracked, groupList, firstNewObject);
+  const visited = new Set([catalogValue, groupList].flatMap(value => (value?.kind === 'reference' ? [referenceKey(value)] : [])));
+  const pending = [...(properties?.entries() ?? [])].flatMap(([key, value]) => (latin1(key) === 'OCGs' ? [] : [value]));
   const values = new Set<string>();
-  for (const ref of references(items(read, properties?.get(GROUPS), targetFailure))) {
-    if (ref.objectNumber >= firstNewObject || tracked.generationOf(ref.objectNumber) === undefined) {
-      conflict('the target optional content configuration names an absent object');
+  for (const item of items(read, groupList, targetFailure)) {
+    if (item.kind !== 'reference') {
+      pending.push(item);
+      continue;
     }
-    const group = read(ref);
+    checkTargetReference(tracked, item, firstNewObject);
+    const label = referenceKey(item);
+    if (visited.has(label)) {
+      continue;
+    }
+    visited.add(label);
+    const group = read(item);
     if (group?.kind === 'dictionary') {
       values.add(groupValue(group));
+      pending.push(group);
+    } else if (group?.kind === 'array') {
+      pending.push(group);
     }
   }
+  checkTargetReferences(tracked, read, pending, visited, firstNewObject);
   const knownApps = applications(read, items(read, defaults?.get(AS), targetFailure), targetFailure);
   const slots = new Map<string, TargetApplication>();
   for (const app of knownApps) {
@@ -325,6 +351,9 @@ const targetIndex = (objects: FormCatalogObjects, catalog: PdfDictionaryEntries,
     alternates,
     intents,
     read,
+    checkAddedGroups: groups => {
+      checkTargetReferences(tracked, read, [...groups], visited, Infinity);
+    },
     states: new Map(config?.states),
     locked: new Set(references(items(read, defaults?.get(LOCKED), targetFailure)).map(referenceKey)),
     values,
@@ -804,6 +833,7 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
   if (all.length === 0) {
     return false;
   }
+  target.checkAddedGroups(all);
   // Each new group is read once in OCGs and once in ON or OFF.
   target.entryCount += 2 * all.length;
   checkOptionalContentEntries(target.entryCount);

@@ -526,6 +526,74 @@ it.each(['ON', 'OFF', 'Locked', 'RBGroups', 'Order', 'AS'])('checks the object n
   }
 });
 
+const targetWithOptionalContent = (entry: string, extra: ReadonlyArray<TestObject> = []): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: `<</Type/Catalog/Pages 2 0 R${entry}>>` },
+          { number: 2, body: '<</Type/Pages/Count 1/Kids[3 0 R]>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>' },
+          group(10, 'Target A'),
+          group(11, 'Target B'),
+          group(12, 'Target C'),
+          ...extra,
+        ],
+      },
+    ]).bytes,
+  );
+
+it.each([
+  ['OCProperties', '/OCProperties 13 0 R'],
+  ['OCGs array', '/OCProperties<</OCGs 13 0 R/D<<>>>>'],
+  ['base state', config('/BaseState 13 0 R', '10 0 R')],
+  ['group usage', config('', '10 0 R 11 0 R 12 0 R')],
+] as const)('refuses a target whose %s names the first unassigned object', (entry, catalog) => {
+  const target = targetWithOptionalContent(catalog);
+  if (entry === 'group usage') {
+    target.set(
+      { kind: 'reference', objectNumber: 12, generation: 0 },
+      pdfDictionary(
+        new PdfDictionaryEntries([
+          [key('Type'), pdfName('OCG')],
+          [key('Usage'), { kind: 'reference', objectNumber: 13, generation: 0 }],
+        ]),
+      ),
+    );
+  }
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const place = (): PdfForm => placePage(target, source, 0);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
+it('refuses a dangling Configs reference and places again after saving a valid one', () => {
+  const catalog = config('/OFF[11 0 R]', '10 0 R 11 0 R 12 0 R', '/Configs 13 0 R');
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const place = (): PdfForm => placePage(targetWithOptionalContent(catalog), source, 0);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+  const target = targetWithOptionalContent(catalog, [
+    { number: 13, body: '[14 0 R]' },
+    { number: 14, body: '<</BaseState/OFF/ON[10 0 R]>>' },
+  ]);
+  append(target, placePage(target, source, 0));
+  const reloaded = loadDocument(target.save({ mode: 'full' }).chunks);
+  const second = pdf([basicPage], [group(20, 'C'), group(21, 'D')], config('/OFF[20 0 R]'));
+  append(reloaded, placePage(reloaded, second, 0));
+  const result = loadDocument(reloaded.save().chunks);
+  expect([visible(result), properties(result)]).toStrictEqual([
+    'AB',
+    {
+      OCGs: ['Target A', 'Target B', 'Target C', 'A', 'B', 'C', 'D'],
+      D: { ON: ['D', 'A'], OFF: ['C', 'B', 'Target B'] },
+      Configs: [{ BaseState: 'OFF', ON: ['D', 'A', 'Target A'], OFF: ['C', 'B'] }],
+    },
+  ]);
+});
+
 it('writes placed states before the target’s existing state entries', () => {
   const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
   const target = pdf([{ content: '', resources: '' }], [group(20, 'Target')], config('/ON[/Unknown 20 0 R]/OFF[/Unknown]', '20 0 R'));
