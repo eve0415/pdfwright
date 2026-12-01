@@ -131,6 +131,17 @@ const CASES: ReadonlyArray<Case> = [
     page: { content: 'BT /F 40 Tf 3 Tr 20 30 Td (II) Tj ET', resources: '/Font<</F 30 0 R>>' },
     objects: [{ number: 30, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }],
   },
+  {
+    name: 'black text in render mode 0.5',
+    page: { content: 'BT /F 40 Tf 0.5 Tr 20 30 Td (II) Tj ET', resources: '/Font<</F 30 0 R>>' },
+    objects: [{ number: 30, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }],
+  },
+  {
+    name: 'a white glyph procedure that begins before d1, in black text',
+    page: { content: 'BT /T3 60 Tf 20 20 Td 0 g (a) Tj ET', resources: '/Font<</T3 20 0 R>>' },
+    objects: type3('1 g 1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f'),
+  },
+  { name: 'red at alpha -1', page: { content: `/A gs 1 0 0 rg ${AREA} f`, resources: '/ExtGState<</A<</ca -1>>>>' } },
   { name: 'white text in an embedded font', bytes: () => embeddedText(false) },
   { name: 'black text in an embedded font', bytes: () => embeddedText(true) },
 ];
@@ -195,6 +206,11 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['an Indexed index past hival into a white entry', false, false, false, true],
   ['a clipping path only', true, false, false, false],
   ['black text in render mode 3', true, false, false, false],
+  // Table 105: the mode "shall be an integer"; all three renderers fill, and the walk is incomplete.
+  ['black text in render mode 0.5', false, true, true, true],
+  // Table 112: the first operator is d0 or d1; Ghostscript and MuPDF paint the glyph in the text colour, Poppler in its own, and the walk reports it as unknown.
+  ['a white glyph procedure that begins before d1, in black text', false, true, true, false],
+  ['red at alpha -1', true, false, false, false],
   ['white text in an embedded font', true, false, false, false],
   ['black text in an embedded font', false, true, true, true],
 ];
