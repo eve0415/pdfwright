@@ -6,6 +6,7 @@ import type { BufferedSavedPdf } from './savedPdf.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { streamViews } from '../object/streamViews.ts';
 import { PdfEmitter } from '../save/emitter.ts';
 import { writeFooter, writeHeader } from '../save/fileFrame.ts';
 import { refuseObjectNumber } from '../save/incrementalSave.ts';
@@ -44,7 +45,14 @@ const writeObject = (emitter: PdfEmitter, { objectNumber, generation, value }: I
   emitter.writer.writeAscii(`${String(objectNumber)} ${String(generation)} obj\n`);
   if (value.kind === 'stream') {
     writeStreamHead(emitter.writer, value, options);
-    emitter.data(value.data);
+    const views = streamViews(value);
+    if (views === undefined) {
+      emitter.data(value.data);
+    } else {
+      for (const chunk of views.chunks) {
+        emitter.view(chunk);
+      }
+    }
     emitter.writer.writeAscii(STREAM_END);
   } else {
     writePdfObject(emitter.writer, value, options);

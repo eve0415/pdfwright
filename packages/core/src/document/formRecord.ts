@@ -1,0 +1,76 @@
+import type { PdfObject } from '../object/pdfObject.ts';
+import type { LoadedDocument } from './loadDocument.ts';
+import type { BoxName } from './loadedPage.ts';
+import type { PdfDocument } from './pdfDocument.ts';
+
+import { ValidationError } from '../error/validationError.ts';
+
+/** What a placement preserves from the source page and what it leaves behind. */
+export interface PlacementReport {
+  /** The selected box and its bounds after intersecting it with MediaBox, in source coordinates. */
+  readonly box: BoxName;
+  readonly bbox: readonly [number, number, number, number];
+  /** The clockwise page rotation, normalized to one revolution. */
+  readonly rotate: 0 | 90 | 180 | 270;
+  readonly userUnit: number;
+  /** The form's transparency group, if any; added means the page had no group. */
+  readonly group: { readonly isolated: boolean; readonly knockout: boolean; readonly colorSpace: string | undefined; readonly added: boolean } | undefined;
+  /** Where the effective resources come from; shared denotes an indirect resources dictionary used by more than one page. */
+  readonly resources: 'own' | 'inherited' | 'shared';
+  /** New copied objects, their estimated heap bytes including direct roots, and objects reused from earlier placements. */
+  readonly copied: { readonly objects: number; readonly bytes: number; readonly reused: number };
+  /** Colorant names declared by copied colour space objects, in PDF byte order. */
+  readonly colorants: ReadonlyArray<string>;
+  /** Whether a copied graphics state enables stroking or nonstroking overprint. */
+  readonly overprint: boolean;
+  /** The source's output intent names, which stay with that document. */
+  readonly outputIntents: ReadonlyArray<{ readonly subtype: string; readonly outputConditionIdentifier: string }>;
+  /** Optional content groups reached, including hidden groups. Placement accepts no registered groups. */
+  readonly optionalContent: { readonly groups: number; readonly hidden: number };
+  /** Printable annotations, page structure and entries left behind, and objects that use the caller's resources. */
+  readonly leftBehind: {
+    readonly printableAnnotations: number;
+    readonly structure: boolean;
+    readonly severedReferences: number;
+    readonly droppedEntries: number;
+    readonly resourceless: number;
+  };
+}
+
+/** A placed page, with its upright width and height in PDF points, usable by content drawn in its target document. */
+export interface PdfForm {
+  readonly kind: 'PdfForm';
+  readonly width: number;
+  readonly height: number;
+  readonly placement: PlacementReport;
+}
+
+/** Allocates an object number before visiting its references, so cycles and shared objects require one number each. */
+export interface FormObjects {
+  readonly reserve: () => number;
+  readonly write: (number: number, value: PdfObject) => void;
+  readonly copies: Map<object, number>;
+}
+
+/** The page form and the objects it reaches, written on the first draw that needs them. */
+export interface FormRecord {
+  readonly build: (objects: FormObjects) => number;
+}
+
+type FormRecords = WeakMap<PdfForm, FormRecord>;
+const documents = new WeakMap<PdfDocument | LoadedDocument, FormRecords>();
+
+export const registerFormRecords = (document: PdfDocument | LoadedDocument, records: FormRecords): void => {
+  documents.set(document, records);
+};
+
+export const formRecordsOf = (document: PdfDocument | LoadedDocument): FormRecords | undefined => documents.get(document);
+
+/** Returns the form's record if this document owns it. */
+export const formRecord = (records: FormRecords, form: PdfForm): FormRecord => {
+  const record = records.get(form);
+  if (record === undefined) {
+    throw new ValidationError('form was not placed into this document', 'foreign-form');
+  }
+  return record;
+};

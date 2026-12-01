@@ -1,6 +1,7 @@
 import type { Length } from '../length/length.ts';
 import type { DeviceColor } from './color.ts';
 import type { PdfFont } from './fontRecord.ts';
+import type { PdfForm } from './formRecord.ts';
 import type { PdfGroup } from './group.ts';
 import type { PdfImage } from './image.ts';
 import type { Separation } from './separation.ts';
@@ -76,6 +77,7 @@ export interface ContentHooks {
   imageMask?: (image: PdfImage) => boolean;
   groupSummary?: (group: PdfGroup) => ContentSummary;
   registerGroup?: (group: PdfGroup) => string;
+  registerForm?: (form: PdfForm) => { readonly name: string; readonly reset: string };
   registerFont?: (font: PdfFont) => string;
   encodeText?: (font: PdfFont, text: string) => Uint8Array;
   // The blending colour space paint is composited in; DeviceCMYK when omitted.
@@ -117,6 +119,8 @@ export interface ContentBuilder {
   graphicsState: (options: GraphicsStateOptions) => void;
   /** Paints an image XObject into the unit square under `matrix`; a stencil paints with the current nonstroking colour (ISO 32000-1:2008, 8.9.5.1, Table 89), so it takes `PaintOptions` as a fill does, and an image with its own colour space ignores them. */
   image: (image: PdfImage, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
+  /** Draws a placed page under `matrix` and the current clip and transform, with the other graphics parameters reset to their page-initial values. Restores the caller's state on return. */
+  form: (form: PdfForm, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber]) => void;
   group: (group: PdfGroup, matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber], options?: PaintOptions) => void;
   /**
    * Writes a text object, BT and ET around what `draw` writes (ISO 32000-1:2008, 9.4).
@@ -539,6 +543,17 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       emit('cm', matrix);
       push(`/${name} Do\n`);
       emit('Q');
+    },
+    form: (form, matrix): void => {
+      outsideText();
+      // ISO 32000-1:2008, 8.10.1 and Tables 52–53: Do saves the caller's graphics state; a page starts with the initial graphics parameters.
+      reach(depth + 2);
+      const transform = matrix.map(number).join(' ');
+      const resource = hooks.registerForm?.(form);
+      if (resource === undefined) {
+        throw new ValidationError('a placed form needs a target document', 'foreign-form');
+      }
+      push(`q\n${transform} cm\n/${resource.reset} gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/${resource.name} Do\nQ\n`);
     },
     group: (group, matrix, options): void => {
       outsideText();

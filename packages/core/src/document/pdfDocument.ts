@@ -30,6 +30,7 @@ import { writeDocument } from '../write/writeDocument.ts';
 import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
+import { registerFormRecords } from './formRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
@@ -334,7 +335,17 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       return {
         draw: (render): void => {
           // Writer policy: without a page group the blending space is the device's own, and print devices are DeviceCMYK.
-          const hooks = createContentHooks(record, records, { blendingSpace: normalized.group?.colorSpace ?? 'DeviceCMYK' });
+          const commitForms: Array<() => void> = [];
+          const hooks = createContentHooks(record, records, {
+            blendingSpace: normalized.group?.colorSpace ?? 'DeviceCMYK',
+            useForm: use => {
+              if (!use.drawn) {
+                commitForms.push(() => {
+                  use.drawn = true;
+                });
+              }
+            },
+          });
           hooks.maxDepth = 27;
           const session = createContentBuilder(fractionDigits, hooks);
           // A draw that fails leaves no font in the page's resources, as it leaves no units on the fonts, unless a draw it made on this page committed and may name them.
@@ -353,6 +364,9 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
             throw error;
           }
           record.contents.push(isolateContent(data));
+          for (const commit of commitForms) {
+            commit();
+          }
         },
         pieceInfo: (input): void => {
           record.pieceInfo = pieceInfoRecord(input.lastModified, input.data);
@@ -392,7 +406,21 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       const imageNumbers = imageAllocation.numbers;
       const groupNumbers = allocateGroupNumbers(groups, imageAllocation.nextNumber);
       const fontNumbers = allocateFontNumbers(handles.fontHost.fonts, [...pages, ...groups], imageAllocation.nextNumber + groups.length);
-      const resourceNumbers: ResourceNumbers = { imageNumbers, groupNumbers, fontNumbers };
+      const resourceNumbers: ResourceNumbers = { imageNumbers, groupNumbers, fontNumbers, formNumbers: new Map(), copiedNumbers: new Map() };
+      const formObjects: Array<IndirectObject> = [];
+      let nextFormNumber = imageAllocation.nextNumber + groups.length + fontNumbers.size * 6;
+      for (const record of [...pages, ...groups]) {
+        for (const [form, use] of record.forms) {
+          if (use.drawn && !resourceNumbers.formNumbers.has(form)) {
+            const number = form.build({
+              copies: resourceNumbers.copiedNumbers,
+              reserve: () => nextFormNumber++,
+              write: (objectNumber, value) => formObjects.push({ objectNumber, generation: 0, value }),
+            });
+            resourceNumbers.formNumbers.set(form, number);
+          }
+        }
+      }
       let nextContentNumber = contentStart;
       for (let index = 0; index < pages.length; index++) {
         const record = pages[index];
@@ -430,6 +458,9 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           objects.push({ objectNumber: numbers[index] ?? 0, generation: 0, value });
         }
       }
+      for (const object of formObjects) {
+        objects.push(object);
+      }
       const trailer = new PdfDictionaryEntries([[pdfName('Root').bytes, pdfReference(1, 0)]]);
       if (options.info !== undefined) {
         const info = documentInfoDictionary(options.info);
@@ -452,5 +483,6 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
     },
   };
   registerFontHost(document, handles.fontHost);
+  registerFormRecords(document, records.forms);
   return document;
 };

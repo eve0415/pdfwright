@@ -47,3 +47,9 @@ export const placementHostFor = (target: PdfDocument | LoadedDocument): Placemen
   hosts.set(target, host);
   return host;
 };
+
+/** Looks up prepared copies without retaining the source objects used to make them. */
+export const copyLookup =
+  (previous: ReadonlyArray<CopiedObject> | undefined, copied: ReadonlyArray<CopiedObject>, base: number): ((id: number) => CopiedObject | undefined) =>
+  id =>
+    id >= base ? copied[id - base] : previous?.[id];

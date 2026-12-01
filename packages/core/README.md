@@ -22,6 +22,37 @@ Calling `save()` or `save(undefined)` defaults to `objectStreams: 'preserve'`, w
 
 Both modes use the same trailer `ID` when `fileIdentifier` is supplied or an XMP packet is written. The XMP identifier is derived from the objects before packing so it can be used in the packet and the trailer. In other cases the identifier hashes the serialized body and trailer fields, so it depends on the layout written. Repeated saves with the same options produce the same bytes. `toStream()` reads the saved chunks, and stream data of 16,384 bytes or more remains a view of its stored array.
 
+## Placing a PDF page
+
+Use `placePage` to copy a loaded page's artwork and resources into a form, then draw it with `content.form`. The form occupies `[0, 0, width, height]` in PDF points after the source page's rotation and UserUnit. The placement matrix applies in the target's user space under the current transform and clip. The draw starts the form with page-initial colours, line, text and transparency settings and restores the surrounding graphics state afterwards.
+
+```ts
+import { createDocument, loadDocument, placePage, pt, rect } from '@pdfwright/core';
+
+const source = loadDocument(sourceBytes);
+const target = createDocument();
+const form = placePage(target, source, 0, { box: 'TrimBox' });
+const page = target.addPage({ mediaBox: rect(pt(0), pt(0), pt(form.width + 20), pt(form.height + 20)) });
+page.draw(content => {
+  content.form(form, [1, 0, 0, 1, 10, 10]);
+});
+const pdf = target.save();
+```
+
+A loaded target uses `target.page(index).appendContent` to draw the form. The target may be the source document. A form belongs to its target, where later placements can reuse unchanged copied objects.
+
+| Option             | Behaviour                                                                                                                                                                                                                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `box`              | `CropBox` by default. `MediaBox`, `BleedBox`, `TrimBox` and `ArtBox` are also accepted. The chosen boundary is intersected with MediaBox.                                                                                                                                                           |
+| `group`            | `isolated` by default. It isolates transparency from the target backdrop and keeps the page group's colour space and knockout setting. `as-page` keeps the original group policy.                                                                                                                   |
+| `streamData`       | `view` by default. Stream views can retain the source buffers for the lifetime of the target. `copy` gives the target its own stream bytes. One content stream keeps its encoding. Multiple content streams are decoded, joined and compressed together under the source's `maxDecodedBytes` limit. |
+| `maxCopiedObjects` | Up to 1,000,000 new objects by default.                                                                                                                                                                                                                                                             |
+| `maxCopiedBytes`   | Estimated heap bytes for newly copied objects and direct roots. The default is the greater of 1 GiB and the source file length.                                                                                                                                                                     |
+
+Placement throws `UnsupportedFeatureError` for optional content (`optional-content`), external-file streams (`external-stream`), or streams whose data is generated on save (`produced-stream`). Save and reload the source to place a page with a generated stream. Exceeding a copy limit throws `ResourceLimitError`. A box with an empty intersection throws `ValidationError` with reason `page-box-empty`.
+
+`form.placement` reports the chosen box, transparency, resources and the copy counts. Annotations, document structure, source output intents and page metadata stay in the source. The copy drops XMP metadata and application data, structure links, OPI data, reference XObject targets and associated files from copied image and form XObjects. Device colour values are preserved and print in the target's output condition.
+
 ## Decoding images
 
 `decodeJpeg` and `decodePng` decode image files with web-standard APIs only, so the same bytes decode to the same samples in browsers, Workers, Node, Deno and Bun. Neither converts colour: each returns the file's samples together with the colour information the file carries, for the caller to apply.

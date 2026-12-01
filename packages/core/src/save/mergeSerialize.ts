@@ -9,6 +9,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { streamViews } from '../object/streamViews.ts';
 import { isRegular } from '../parse/characterClass.ts';
 import { STREAM_END, needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
 
@@ -133,7 +134,7 @@ class MergeWriter {
 const mergeStreamHead = (writer: ByteWriter, value: Extract<PdfObject, { kind: 'stream' }>, context: MergeContext): void => {
   const entries = parsedDictionaryEntries([...value.dictionary.entries()]);
   // Table 5, Length: "The number of bytes from the beginning of the line following the keyword stream to the last byte just before the keyword endstream".
-  entries.set(LENGTH, pdfInteger(value.data.length));
+  entries.set(LENGTH, pdfInteger(streamViews(value)?.length ?? value.data.length));
   if (context.original !== undefined && deepEqual({ kind: 'dictionary', entries }, context.original.value, 'strict')) {
     writer.writeBytes(context.bytes.subarray(context.original.start, context.original.end));
   } else {
@@ -149,7 +150,9 @@ export const mergeSerialize = (writer: ByteWriter, value: PdfObject, context: Me
     return;
   }
   mergeStreamHead(writer, value, context);
-  writer.writeBytes(value.data);
+  for (const chunk of streamViews(value)?.chunks ?? [value.data]) {
+    writer.writeBytes(chunk);
+  }
   writer.writeAscii(STREAM_END);
 };
 
@@ -160,7 +163,14 @@ export const emitMerged = (emitter: PdfEmitter, value: PdfObject, context: Merge
     return;
   }
   mergeStreamHead(emitter.writer, value, context);
-  emitter.data(value.data);
+  const views = streamViews(value);
+  if (views === undefined) {
+    emitter.data(value.data);
+  } else {
+    for (const chunk of views.chunks) {
+      emitter.view(chunk);
+    }
+  }
   emitter.writer.writeAscii(STREAM_END);
 };
 

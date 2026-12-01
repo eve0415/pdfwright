@@ -6,7 +6,8 @@ import type { ObjectStore } from './objectStore.ts';
 
 import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
+import { cloneDictionary, cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
+import { streamFromViews, streamViews } from '../object/streamViews.ts';
 import { withTrailerChanges } from '../save/trailerCopy.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 
@@ -42,6 +43,12 @@ const WRITER_KEYS = new Set(['Size', 'Prev', 'XRefStm', 'ID']);
 
 // A copy of a value an edit gives, keeping a stream's data unless its memory is shared or resizable.
 const keptObject = (value: PdfObject): PdfObject => {
+  if (value.kind === 'stream') {
+    const views = streamViews(value);
+    if (views !== undefined) {
+      return streamFromViews(cloneDictionary(value.dictionary), views.chunks);
+    }
+  }
   const copy = cloneObject(value);
   return copy.kind === 'stream' ? { ...copy, data: fixedBytes(copy.data) } : copy;
 };

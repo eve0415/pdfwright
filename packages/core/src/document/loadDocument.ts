@@ -39,6 +39,7 @@ import { createDocumentHandles } from './documentHandles.ts';
 import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
+import { registerFormRecords } from './formRecord.ts';
 import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
@@ -207,7 +208,13 @@ class LoadedPdf implements LoadedDocument {
   private readonly objects: EditedObjects;
   private readonly pages: ReadonlyArray<PageEntry>;
   private readonly handles: ReturnType<typeof createDocumentHandles>;
-  private readonly placed: ResourceNumbers = { imageNumbers: new Map(), groupNumbers: new Map(), fontNumbers: new Map() };
+  private readonly placed: ResourceNumbers = {
+    imageNumbers: new Map(),
+    groupNumbers: new Map(),
+    fontNumbers: new Map(),
+    formNumbers: new Map(),
+    copiedNumbers: new Map(),
+  };
   private readonly features = { transparency: false };
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
   private readonly base: SaveBase | undefined;
@@ -226,6 +233,7 @@ class LoadedPdf implements LoadedDocument {
     this.log = parts.warnings;
     this.pages = parts.pages;
     registerFontHost(this, this.handles.fontHost);
+    registerFormRecords(this, this.handles.records.forms);
     registerInternals(this, {
       objects: this.objects,
       pages: this.pages,
@@ -305,6 +313,8 @@ class LoadedPdf implements LoadedDocument {
     const images = new Map(this.placed.imageNumbers);
     const groups = new Map(this.placed.groupNumbers);
     const fonts = new Map(this.placed.fontNumbers);
+    const forms = new Map(this.placed.formNumbers);
+    const copies = new Map(this.placed.copiedNumbers);
     const fontBuilds = new Map(this.fontBuilds);
     const { transparency } = this.features;
     try {
@@ -318,6 +328,8 @@ class LoadedPdf implements LoadedDocument {
       }
       this.placed.imageNumbers = images;
       this.placed.groupNumbers = groups;
+      this.placed.formNumbers = forms;
+      this.placed.copiedNumbers = copies;
       // The fonts' objects go with the objects undone, as the units the failed content recorded went.
       this.placed.fontNumbers = fonts;
       this.fontBuilds.clear();

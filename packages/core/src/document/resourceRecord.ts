@@ -1,6 +1,7 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentHooks, ContentSummary, GraphicsStateOptions } from './contentBuilder.ts';
 import type { FontRecord, PdfFont } from './fontRecord.ts';
+import type { FormRecord, PdfForm } from './formRecord.ts';
 import type { GroupAttributes, PdfGroup } from './group.ts';
 import type { ImageRecord, PdfImage } from './image.ts';
 import type { PieceInfoRecord } from './pieceInfo.ts';
@@ -8,17 +9,25 @@ import type { Separation, SeparationRecord } from './separation.ts';
 
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 
+import { formRecord } from './formRecord.ts';
 import { colorantKey, separationObject } from './separation.ts';
 
 // The resources one content stream uses, registered while it is built and named in the order they are first used; shared by created and loaded documents.
+
+interface FormUse {
+  readonly name: string;
+  drawn: boolean;
+}
 
 export interface ResourceRecord {
   graphicsStates: Map<string, { name: string; options: GraphicsStateOptions }>;
   separations: Map<string, { name: string; separation: SeparationRecord }>;
   images: Map<ImageRecord, string>;
   groups: Map<GroupRecord, string>;
+  forms: Map<FormRecord, FormUse>;
+  pageInitialState?: string;
   fonts: Map<FontRecord, string>;
 }
 
@@ -36,6 +45,7 @@ export interface DocumentRecords {
   separations: WeakMap<Separation, SeparationRecord>;
   images: WeakMap<PdfImage, ImageRecord>;
   groups: WeakMap<PdfGroup, GroupRecord>;
+  forms: WeakMap<PdfForm, FormRecord>;
   fonts: WeakMap<PdfFont, FontRecord>;
   /** The FontHost's commit counts, which showing text updates. */
   fontCommits: { uses: number; draws: number; appends: number };
@@ -49,6 +59,8 @@ export interface ImageObjectNumbers {
 export interface ResourceNumbers {
   imageNumbers: Map<ImageRecord, ImageObjectNumbers>;
   groupNumbers: Map<GroupRecord, number>;
+  formNumbers: Map<FormRecord, number>;
+  copiedNumbers: Map<object, number>;
   /** The six object numbers of each written font, its Type 0 font first. */
   fontNumbers: Map<FontRecord, readonly [number, number, number, number, number, number]>;
 }
@@ -85,6 +97,7 @@ export const createResourceRecord = (): ResourceRecord => ({
   separations: new Map(),
   images: new Map(),
   groups: new Map(),
+  forms: new Map(),
   fonts: new Map(),
 });
 
@@ -127,9 +140,11 @@ export type RegisteredResource =
   | { readonly kind: 'separation'; readonly record: SeparationRecord }
   | { readonly kind: 'image'; readonly record: ImageRecord }
   | { readonly kind: 'group'; readonly record: GroupRecord }
+  | { readonly kind: 'form'; readonly record: FormRecord }
   | { readonly kind: 'font'; readonly record: FontRecord };
 
 export interface HookOptions {
+  readonly useForm?: (use: FormUse) => void;
   readonly blendingSpace: BlendingSpace;
   /** A name the content's resources already give this resource, which is used instead of a new one. */
   readonly existing?: (resource: RegisteredResource) => string | undefined;
@@ -158,7 +173,7 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       if (existing !== undefined) {
         return existing.name;
       }
-      const assigned = name('GS', resources.graphicsStates.size + 1);
+      const assigned = name('GS', resources.graphicsStates.size + (resources.pageInitialState === undefined ? 1 : 2));
       resources.graphicsStates.set(key, { name: assigned, options: stateOptions });
       return assigned;
     },
@@ -190,9 +205,21 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       if (existing !== undefined) {
         return existing;
       }
-      const assigned = options.existing?.({ kind: 'group', record }) ?? name('Fm', resources.groups.size + 1);
+      const assigned = options.existing?.({ kind: 'group', record }) ?? name('Fm', resources.groups.size + resources.forms.size + 1);
       resources.groups.set(record, assigned);
       return assigned;
+    },
+    registerForm: form => {
+      const record = formRecord(records.forms, form);
+      let use = resources.forms.get(record);
+      if (use === undefined) {
+        const assigned = options.existing?.({ kind: 'form', record }) ?? name('Fm', resources.groups.size + resources.forms.size + 1);
+        use = { name: assigned, drawn: options.useForm === undefined };
+        resources.forms.set(record, use);
+      }
+      options.useForm?.(use);
+      resources.pageInitialState ??= name('GS', resources.graphicsStates.size + 1);
+      return { name: use.name, reset: resources.pageInitialState };
     },
     registerFont: font => {
       const record = fontRecord(records, font);
@@ -214,8 +241,48 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
   };
 };
 
+// ISO 32000-1:2008, Tables 52, 53 and 58: the ExtGState parameters with page-initial values, including the default transfer, black generation, undercolour removal and halftone functions.
+const pageInitialState = (): PdfDirectObject => {
+  const no = { kind: 'boolean', value: false } as const;
+  const yes = { kind: 'boolean', value: true } as const;
+  const defaultFunction = pdfName('Default');
+  const values: ReadonlyArray<readonly [string, PdfDirectObject]> = [
+    ['LW', pdfInteger(1)],
+    ['LC', pdfInteger(0)],
+    ['LJ', pdfInteger(0)],
+    ['ML', pdfInteger(10)],
+    ['D', pdfArray([pdfArray([]), pdfInteger(0)])],
+    ['RI', pdfName('RelativeColorimetric')],
+    ['OP', no],
+    ['op', no],
+    ['OPM', pdfInteger(0)],
+    ['FL', pdfInteger(1)],
+    ['SA', no],
+    ['BM', pdfName('Normal')],
+    ['SMask', pdfName('None')],
+    ['CA', pdfInteger(1)],
+    ['ca', pdfInteger(1)],
+    ['AIS', no],
+    ['TK', yes],
+    ['TR2', defaultFunction],
+    ['BG2', defaultFunction],
+    ['UCR2', defaultFunction],
+    ['HT', defaultFunction],
+  ];
+  return pdfDictionary(new PdfDictionaryEntries(values.map(([name, value]) => [pdfName(name).bytes, value] as const)));
+};
+
 export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumbers): PdfDirectObject | undefined => {
-  if (record.graphicsStates.size === 0 && record.separations.size === 0 && record.images.size === 0 && record.groups.size === 0 && record.fonts.size === 0) {
+  const forms = [...record.forms].filter(([, use]) => use.drawn);
+  const reset = forms.length === 0 ? undefined : record.pageInitialState;
+  if (
+    record.graphicsStates.size === 0 &&
+    record.separations.size === 0 &&
+    record.images.size === 0 &&
+    record.groups.size === 0 &&
+    forms.length === 0 &&
+    record.fonts.size === 0
+  ) {
     return undefined;
   }
   const resources = new PdfDictionaryEntries();
@@ -226,14 +293,17 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
     }
     resources.set(pdfName('ColorSpace').bytes, pdfDictionary(colorSpaces));
   }
-  if (record.graphicsStates.size > 0) {
+  if (record.graphicsStates.size > 0 || reset !== undefined) {
     const states = new PdfDictionaryEntries();
     for (const state of record.graphicsStates.values()) {
       states.set(pdfName(state.name).bytes, pdfDictionary(graphicsStateDictionary(state.options)));
     }
+    if (reset !== undefined) {
+      states.set(pdfName(reset).bytes, pageInitialState());
+    }
     resources.set(pdfName('ExtGState').bytes, pdfDictionary(states));
   }
-  if (record.images.size > 0 || record.groups.size > 0) {
+  if (record.images.size > 0 || record.groups.size > 0 || forms.length > 0) {
     const xObjects = new PdfDictionaryEntries();
     for (const [image, name] of record.images) {
       const number = numbers.imageNumbers.get(image)?.parent;
@@ -246,6 +316,13 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
       const number = numbers.groupNumbers.get(group);
       if (number === undefined) {
         throw new ValidationError('group reference is missing');
+      }
+      xObjects.set(pdfName(name).bytes, pdfReference(number, 0));
+    }
+    for (const [form, { name }] of forms) {
+      const number = numbers.formNumbers.get(form);
+      if (number === undefined) {
+        throw new ValidationError('form reference is missing');
       }
       xObjects.set(pdfName(name).bytes, pdfReference(number, 0));
     }

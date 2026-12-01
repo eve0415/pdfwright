@@ -7,6 +7,7 @@ import { MAX_INTEGER, formatInteger, formatNumber } from '../number/formatNumber
 import { assertNameBytes } from '../object/nameBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { streamViews } from '../object/streamViews.ts';
 import { isRegular } from '../parse/characterClass.ts';
 
 export interface SerializeOptions {
@@ -170,7 +171,7 @@ const writeDirectObject = (writer: ByteWriter, object: PdfDirectObject, options:
 /** Writes a stream's dictionary, with Length set to the length of its data, and the keyword stream with its end-of-line marker; the data and `STREAM_END` follow. */
 export const writeStreamHead = (writer: ByteWriter, object: Extract<PdfObject, { kind: 'stream' }>, options: SerializeOptions): void => {
   const entries = new PdfDictionaryEntries(object.dictionary.entries());
-  entries.set(pdfName('Length').bytes, pdfInteger(object.data.length));
+  entries.set(pdfName('Length').bytes, pdfInteger(streamViews(object)?.length ?? object.data.length));
   writeDirectObject(writer, { kind: 'dictionary', entries }, options);
   // ISO 32000-1:2008, 7.3.8.1 permits LF after stream and recommends an EOL after data before endstream.
   writer.writeAscii('\nstream\n');
@@ -185,7 +186,9 @@ export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: S
     return;
   }
   writeStreamHead(writer, object, options);
-  writer.writeBytes(object.data);
+  for (const chunk of streamViews(object)?.chunks ?? [object.data]) {
+    writer.writeBytes(chunk);
+  }
   writer.writeAscii(STREAM_END);
 };
 

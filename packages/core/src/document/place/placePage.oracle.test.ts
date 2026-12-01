@@ -1,0 +1,144 @@
+import type { LoadedDocument } from '../../index.ts';
+
+import { mkdtempDisposable, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { expect, it } from 'vitest';
+
+import { runChecked, runQpdf } from '../../../../../scripts/readerOracle.ts';
+import { createDocument, embedFont, extractText, loadDocument, parseTrueTypeFont, placePage, pt, rect, rgb } from '../../index.ts';
+import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+
+const FONT = parseTrueTypeFont(
+  syntheticTrueType({ name: 'Placemark', characters: [[65, 1]], glyphs: [{ advance: 550 }, { advance: 640, box: [40, 0, 500, 690] }] }),
+);
+
+const source = (rotate: number, unit: number): LoadedDocument => {
+  const document = loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Count 1/Kids[3 0 R]>>' },
+          {
+            number: 3,
+            body: `<</Type/Page/Parent 2 0 R/MediaBox[10 20 130 100]/Rotate ${String(rotate)}/UserUnit ${String(unit)}/Group<</S/Transparency/CS/DeviceRGB/I false>>/Contents[4 0 R 5 0 R]/Resources<</XObject<</Im 8 0 R>>/Shading<</Shade 6 0 R>>/ExtGState<</Blend 7 0 R>>>>>>`,
+          },
+          { number: 4, body: streamBody('', '17 75.25 m 110 75.25 l S\n21 81 19 8 re f\nq /Blend gs 1 0 0 rg') },
+          { number: 5, body: streamBody('', '17 28 23 13 re f Q\nq 50 28 22 20 re W n /Shade sh Q\nq 23 0 0 18 86 30 cm /Im Do Q') },
+          {
+            number: 6,
+            body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[50 28 72 48]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 1]/C1[0 1 0]/N 1>>/Extend[true true]>>',
+          },
+          { number: 7, body: '<</Type/ExtGState/BM/Difference>>' },
+          {
+            number: 8,
+            body: streamBody(
+              '/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/SMask 9 0 R/Filter/ASCIIHexDecode',
+              'ff00ff008000>',
+            ),
+          },
+          {
+            number: 9,
+            body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/ASCIIHexDecode', '40e0>'),
+          },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+  const font = embedFont(document, FONT, { embeddingRights: 'granted' });
+  document.page(0).appendContent(
+    content => {
+      content.text(text => {
+        text.font(font, 21);
+        text.matrix(1, 0, 0, 1, 23, 50);
+        text.show('AAA');
+      });
+    },
+    { isolate: false },
+  );
+  return loadDocument(document.save({ mode: 'full' }).chunks);
+};
+
+interface Raster {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8Array;
+}
+
+const pixels = (ppm: Uint8Array): Raster => {
+  const header = new TextDecoder().decode(ppm.subarray(0, 100)).match(/^P6\s+(?:#[^\n]*\n)*(\d+)\s+(\d+)\s+255\s/u);
+  if (header === null) {
+    throw new Error('expected a binary RGB PPM');
+  }
+  const width = Number(header[1]);
+  const height = Number(header[2]);
+  const data = ppm.subarray(header[0].length);
+  expect(data.length).toBe(3 * width * height);
+  return { width, height, data };
+};
+
+type Renderer = 'ghostscript' | 'mupdf' | 'poppler';
+
+const render = async (renderer: Renderer, file: string, dpi: string): Promise<ReturnType<typeof pixels>> => {
+  switch (renderer) {
+    case 'ghostscript':
+      return pixels((await runChecked('gs', ['-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=ppmraw', `-r${dpi}`, '-sOutputFile=-', file])).stdout);
+    case 'mupdf':
+      return pixels((await runChecked('mutool', ['draw', '-q', '-r', dpi, '-c', 'rgb', '-F', 'ppm', '-o', '-', file, '1'])).stdout);
+    case 'poppler':
+      return pixels((await runChecked('pdftoppm', ['-r', dpi, '-singlefile', file])).stdout);
+  }
+};
+
+it.each([
+  ['ghostscript', 90, 1],
+  ['mupdf', 180, 2],
+  ['poppler', 270, 1],
+] as const)('renders the source and placement at equal size in %s with Rotate %s and UserUnit %s', async (renderer, rotate, unit) => {
+  const original = source(rotate, unit);
+  const target = createDocument();
+  const form = placePage(target, original, 0);
+  target.addPage({ mediaBox: rect(pt(0), pt(0), pt(form.width), pt(form.height)), group: { colorSpace: 'DeviceRGB' } }).draw(content => {
+    content.fillColor(rgb(1, 1, 1));
+    content.path(p => p.rect(0, 0, form.width, form.height));
+    content.fill('nonzero');
+    content.path(p => p.rect(0, 0, form.width, form.height));
+    content.clip('nonzero');
+    content.lineWidth(11);
+    content.fillColor(rgb(0, 1, 0));
+    content.strokeColor(rgb(0, 0, 1));
+    content.text(text => {
+      text.characterSpacing(13);
+      text.horizontalScaling(60);
+      text.rise(9);
+    });
+    content.transform(2, 0, 0, 0.5, 12, 7);
+    content.form(form, [0.5, 0, 0, 2, -6, -14]);
+  });
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-'));
+  const input = path.join(dir.path, 'source.pdf');
+  const output = path.join(dir.path, 'placed.pdf');
+  await writeFile(input, original.save({ mode: 'full' }).toBytes());
+  await writeFile(output, target.save().toBytes());
+  await runQpdf(['--check', input]);
+  await runQpdf(['--check', output]);
+  const expected = await render(renderer, input, '144');
+  const actual = await render(renderer, output, '144');
+  expect([actual.width, actual.height]).toStrictEqual([expected.width, expected.height]);
+  // Poppler antialiases edges inside placed transparency groups differently from page edges at 144 dpi.
+  let outsideTolerance = 0;
+  for (let i = 0; i < expected.data.length; i += 3) {
+    if ([0, 1, 2].some(channel => Math.abs((expected.data[i + channel] ?? 0) - (actual.data[i + channel] ?? 0)) > 6)) {
+      outsideTolerance++;
+    }
+  }
+  expect(outsideTolerance / (expected.width * expected.height)).toBeLessThanOrEqual(0.015);
+  expect(extractText(loadDocument(target.save().chunks), 0).glyphs.map(glyph => glyph.text)).toStrictEqual(
+    extractText(original, 0).glyphs.map(glyph => glyph.text),
+  );
+});

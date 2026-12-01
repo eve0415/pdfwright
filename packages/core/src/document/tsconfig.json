@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["*.oracle.test.ts"]
+  "include": ["**/*.oracle.test.ts"]
 }

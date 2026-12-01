@@ -70,21 +70,33 @@ describe('font writer reachability', () => {
     },
   );
 
-  it('keeps the page copier in document/place out of the module graph of every export of every package entry', async () => {
+  it('reaches the page copier through the package entries that import core', async () => {
     const entries = (await workspacePackages(ROOT)).flatMap(workspace =>
       workspace.entries.map(entry => [entry.specifier, path.join(workspace.directory, entry.source)] as const),
     );
     const reached = [];
     for (const [specifier, file] of entries) {
       const { modules } = await bundledFile('*', file);
-      reached.push([specifier, modules.includes(file), modules.filter(module => module.startsWith(PLACE))]);
+      reached.push([specifier, modules.includes(file), modules.filter(module => module.startsWith(PLACE)).toSorted()]);
     }
-    expect(reached).toStrictEqual(entries.map(([specifier]) => [specifier, true, []]));
+    expect(reached).toStrictEqual(
+      entries.map(([specifier]) => [
+        specifier,
+        true,
+        specifier !== '@pdfwright/core/testing' ? ['copyPage.ts', 'placePage.ts', 'placementHost.ts'].map(file => path.join(PLACE, file)).toSorted() : [],
+      ]),
+    );
   });
 
-  it('finds document/place in the module graph of copyPage', async () => {
-    const { modules } = await bundled('copyPage', 'document/place/copyPage.ts');
-    expect(modules).toContain(path.join(PLACE, 'placementHost.ts'));
+  it('bundles the page copier only when placePage is imported from the main entry', async () => {
+    const placement = await bundled('placePage', 'index.ts');
+    const loading = await bundled('loadDocument', 'index.ts');
+    expect(placement.modules).toContain(path.join(PLACE, 'copyPage.ts'));
+    expect([placement.code.includes('max-copied-objects'), loading.code.includes('max-copied-objects'), loading.code.includes(MARKER)]).toStrictEqual([
+      true,
+      false,
+      false,
+    ]);
   });
 
   it('keeps readContentOperations to the lexer and parser and the content reader, without the interpreter or a document', async () => {

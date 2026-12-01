@@ -118,6 +118,7 @@ describe('public API', () => {
         'pdfReference',
         'pdfString',
         'pdfX4Rules',
+        'placePage',
         'pngToRgba8',
         'preparePdfX4Pages',
         'pt',

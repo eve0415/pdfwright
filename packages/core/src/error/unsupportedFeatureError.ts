@@ -7,6 +7,7 @@ export type UnsupportedFeatureReason =
   | 'device-n-components'
   | 'device-n-stitching'
   | 'external-stream'
+  | 'optional-content'
   | 'font-cff'
   | 'font-cmap'
   | 'font-collection'

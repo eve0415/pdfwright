@@ -1,0 +1,516 @@
+import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { FormObjects, FormRecord, PdfForm, PlacementReport } from '../formRecord.ts';
+import type { LoadedDocument } from '../loadDocument.ts';
+import type { BoxName, EffectiveBoxes } from '../loadedPage.ts';
+import type { PdfDocument } from '../pdfDocument.ts';
+import type { CopyPageOptions, PageCopy } from './copyPage.ts';
+import type { CopiedObject } from './placementHost.ts';
+
+import { readOptionalContentConfiguration } from '../../content/optionalContent.ts';
+import { unreadable } from '../../content/unreadable.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { ValidationError } from '../../error/validationError.ts';
+import { decodeStream } from '../../filter/decodeStream.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
+import { dictionaryOf, nameOf, numberOf } from '../../font/fontValues.ts';
+import { readTextString } from '../../metadata/documentInfo.ts';
+import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
+import { streamFromViews } from '../../object/streamViews.ts';
+import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
+import { formRecordsOf } from '../formRecord.ts';
+import { createInheritedCache, inherited } from '../loadedPage.ts';
+import { currentMeter } from '../operation.ts';
+import { versionNumber } from '../readStructure.ts';
+
+import { preparePageCopy } from './copyPage.ts';
+
+const key = (name: string): Uint8Array => pdfName(name).bytes;
+const groupPolicies: ReadonlySet<string> = new Set(['isolated', 'as-page']);
+const boxNames = new Set<BoxName>(['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']);
+const TYPE = key('Type');
+const SUBTYPE = key('Subtype');
+const GROUP = key('Group');
+const RESOURCES = key('Resources');
+const OC = key('OC');
+const S = key('S');
+const CS = key('CS');
+const I = key('I');
+const K = key('K');
+const FILTER = key('Filter');
+const DECODE_PARMS = key('DecodeParms');
+const XOBJECT = pdfName('XObject');
+const TRUE = { kind: 'boolean', value: true } as const;
+
+/** Selects the page boundary and transparency policy and bounds the objects copied into a target. */
+export interface PlacePageOptions extends CopyPageOptions {
+  /** The box to place, intersected with MediaBox. Default 'CropBox'. */
+  readonly box?: BoxName;
+  /** 'isolated' (default) isolates the page's transparency from the backdrop; 'as-page' keeps the page's Group unchanged. */
+  readonly group?: 'isolated' | 'as-page';
+}
+
+interface Geometry {
+  readonly bbox: PlacementReport['bbox'];
+  readonly rotate: PlacementReport['rotate'];
+  readonly userUnit: number;
+  readonly width: number;
+  readonly height: number;
+  readonly matrix: ReadonlyArray<number>;
+}
+
+const geometry = (boxes: EffectiveBoxes, box: BoxName): Geometry => {
+  const [left, bottom, right, top] = boxes[box].rect;
+  const [ml, mb, mr, mt] = boxes.MediaBox.rect;
+  // ISO 32000-1:2008, 14.11.2: page boundaries are effectively reduced to their intersection with MediaBox.
+  const bbox = [Math.max(left, ml), Math.max(bottom, mb), Math.min(right, mr), Math.min(top, mt)] as const;
+  const [x0, y0, x1, y1] = bbox;
+  if (x0 >= x1 || y0 >= y1) {
+    throw new ValidationError(`the page's ${box} has no area inside MediaBox`, 'page-box-empty');
+  }
+  // ISO 32000-1:2008, Table 30: Rotate is clockwise in multiples of 90, and UserUnit is a positive number of PDF points.
+  const rotate = ((boxes.rotate % 360) + 360) % 360;
+  if (rotate !== 0 && rotate !== 90 && rotate !== 180 && rotate !== 270) {
+    throw new ParseError('page Rotate is not a multiple of 90', 0);
+  }
+  const { userUnit } = boxes;
+  const width = (x1 - x0) * userUnit;
+  const height = (y1 - y0) * userUnit;
+  if (userUnit <= 0 || !Number.isFinite(width) || !Number.isFinite(height)) {
+    throw new ParseError('page UserUnit does not give finite positive dimensions', 0);
+  }
+  // ISO 32000-1:2008, 8.10.1 and Table 95: Matrix maps the form's BBox from form space to user space.
+  const matrices = {
+    0: [1, 0, 0, 1, -x0, -y0],
+    90: [0, -1, 1, 0, -y0, x1],
+    180: [-1, 0, 0, -1, x1, y1],
+    270: [0, 1, -1, 0, y1, -x0],
+  };
+  const quarterTurn = rotate === 90 || rotate === 270;
+  return {
+    bbox,
+    rotate,
+    userUnit,
+    width: quarterTurn ? height : width,
+    height: quarterTurn ? width : height,
+    matrix: matrices[rotate].map(value => (value === 0 ? 0 : value * userUnit)),
+  };
+};
+
+const deref = (page: PageCopy, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
+  if (value?.kind !== 'reference') {
+    return value;
+  }
+  const object = page.at(value.objectNumber);
+  return object?.kind === 'value' ? object.value : undefined;
+};
+
+const enabled = (value: PdfDirectObject | undefined): boolean => value?.kind === 'boolean' && value.value;
+
+const unsupportedOptionalContent = (): UnsupportedFeatureError =>
+  new UnsupportedFeatureError('a page with optional content cannot be placed', 'optional-content');
+
+const catalogOf = (page: PageCopy): PdfDictionaryEntries | undefined => {
+  const { objects, structure } = page.source;
+  return dictionaryOf(objects.deref(objects.trailer(structure.trailer).get(key('Root'))));
+};
+
+const checkOptionalContent = (page: PageCopy, catalog: PdfDictionaryEntries | undefined): void => {
+  // ISO 32000-1:2008, 8.11.3 and 8.11.4: an unregistered group can lose its visibility state, including when an OCMD names it.
+  const configuration = readOptionalContentConfiguration(page.source.objects, catalog?.get(key('OCProperties')));
+  if (configuration !== undefined && (!configuration.readable || !configuration.complete || configuration.repeated)) {
+    throw unsupportedOptionalContent();
+  }
+  const oc = page.page.get(OC);
+  if (oc !== undefined && oc.kind !== 'null') {
+    throw unsupportedOptionalContent();
+  }
+  if (configuration !== undefined) {
+    for (const number of page.references) {
+      currentMeter().charge(VALUE_WEIGHT);
+      const generation = page.source.objects.generationOf(number);
+      if (configuration.states.has(`${String(number)} ${String(generation)}`)) {
+        throw unsupportedOptionalContent();
+      }
+    }
+  }
+};
+
+const blends = (page: PageCopy, value: PdfDirectObject | undefined): boolean => {
+  const mode = deref(page, value);
+  const modes = mode?.kind === 'array' ? mode.items : [mode];
+  return modes.some(item => {
+    const name = nameOf(deref(page, item));
+    return name !== undefined && name !== 'Normal' && name !== 'Compatible';
+  });
+};
+
+interface Features {
+  readonly transparency: boolean;
+  readonly overprint: boolean;
+  readonly colorants: ReadonlyArray<string>;
+}
+
+// Scan copied dictionaries without decoding painting streams, so a single content stream can keep its encoding.
+const featuresOf = (page: PageCopy): Features => {
+  const pending: Array<PdfDirectObject | undefined> = [page.copy.resources, page.copy.group];
+  for (const id of page.copy.contents) {
+    pending.push({ kind: 'reference', objectNumber: id, generation: 0 });
+  }
+  const visited = new Set<number>();
+  const colorants = new Set<string>();
+  let transparency = false;
+  let overprint = false;
+  const scan = (entries: PdfDictionaryEntries, isStream: boolean): void => {
+    const entry = (name: Uint8Array): PdfDirectObject | undefined => deref(page, entries.get(name));
+    if (nameOf(entry(TYPE)) === 'OCMD') {
+      throw unsupportedOptionalContent();
+    }
+    // ISO 32000-1:2008, Tables 58, 89, 95 and 147: graphics states, images and nested forms can introduce transparency.
+    if (isStream) {
+      const subtype = nameOf(entry(SUBTYPE));
+      transparency ||=
+        subtype === 'Image' &&
+        ((entry(key('SMask'))?.kind ?? 'null') !== 'null' ||
+          // SMask is a stream reference; deref only resolves direct objects.
+          entries.get(key('SMask'))?.kind === 'reference' ||
+          (numberOf(entry(key('SMaskInData'))) ?? 0) > 0);
+      const group = entry(GROUP);
+      transparency ||= subtype === 'Form' && group?.kind === 'dictionary' && nameOf(deref(page, group.entries.get(S))) === 'Transparency';
+    } else {
+      const mask = entry(key('SMask'));
+      transparency ||=
+        blends(page, entries.get(key('BM'))) ||
+        (numberOf(entry(key('CA'))) ?? 1) < 1 ||
+        (numberOf(entry(key('ca'))) ?? 1) < 1 ||
+        (mask !== undefined && mask.kind !== 'null' && nameOf(mask) !== 'None');
+      overprint ||= enabled(entry(key('OP'))) || enabled(entry(key('op')));
+    }
+    // Both indirect and direct resource dictionaries can carry these values.
+    for (const [, value] of entries.entries()) {
+      pending.push(value);
+    }
+  };
+  const addColorant = (value: PdfDirectObject | undefined): void => {
+    const name = nameOf(deref(page, value));
+    if (name !== undefined) {
+      colorants.add(name);
+    }
+  };
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (value === undefined) {
+      continue;
+    }
+    currentMeter().charge(VALUE_WEIGHT);
+    if (value.kind === 'reference') {
+      if (visited.has(value.objectNumber)) {
+        continue;
+      }
+      visited.add(value.objectNumber);
+      const object = page.at(value.objectNumber);
+      if (object?.kind === 'stream') {
+        scan(object.dictionary, true);
+      } else if (object?.kind === 'value') {
+        pending.push(object.value);
+      }
+    } else if (value.kind === 'dictionary') {
+      scan(value.entries, false);
+    } else if (value.kind === 'array') {
+      // ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5: the second entry names the Separation or DeviceN colorants.
+      const kind = nameOf(deref(page, value.items[0]));
+      if (kind === 'Separation') {
+        addColorant(value.items[1]);
+      } else if (kind === 'DeviceN') {
+        const names = deref(page, value.items[1]);
+        if (names?.kind === 'array') {
+          for (const name of names.items) {
+            addColorant(name);
+          }
+        }
+      }
+      for (const item of value.items) {
+        pending.push(item);
+      }
+    }
+  }
+  return { transparency, overprint, colorants: [...colorants].toSorted() };
+};
+
+interface FormGroup {
+  readonly value: PdfDirectObject | undefined;
+  readonly report: PlacementReport['group'];
+}
+
+const formGroup = (page: PageCopy, policy: NonNullable<PlacePageOptions['group']>, transparency: boolean): FormGroup => {
+  const source = deref(page, page.copy.group);
+  if (source?.kind !== 'dictionary' && source !== undefined && source.kind !== 'null') {
+    throw new ParseError('the page Group is not a dictionary', 0);
+  }
+  const original = source?.kind === 'dictionary' ? source.entries : undefined;
+  if (original === undefined && (policy === 'as-page' || !transparency)) {
+    return { value: undefined, report: undefined };
+  }
+  // ISO 32000-1:2008, 11.4.7: a page group composites onto the medium as if isolated.
+  const isolated = policy === 'isolated' || enabled(deref(page, original?.get(I)));
+  const knockout = enabled(deref(page, original?.get(K)));
+  const space = deref(page, original?.get(CS));
+  const colorSpace = nameOf(space?.kind === 'array' ? deref(page, space.items[0]) : space);
+  const report = { isolated, knockout, colorSpace, added: original === undefined };
+  if (policy === 'as-page') {
+    return { value: page.copy.group, report };
+  }
+  const entries = new PdfDictionaryEntries(original?.entries() ?? [[S, pdfName('Transparency')]]);
+  entries.set(I, TRUE);
+  return { value: pdfDictionary(entries), report };
+};
+
+interface FormContents {
+  readonly chunks: ReadonlyArray<Uint8Array>;
+  readonly entries: ReadonlyArray<readonly [Uint8Array, PdfDirectObject]>;
+}
+
+const formContents = (page: PageCopy): FormContents => {
+  if (page.hasNonStreamContents()) {
+    throw new ParseError('a member of the page Contents is not a stream', 0);
+  }
+  const [single] = page.copy.contents;
+  if (single === undefined) {
+    return { chunks: [], entries: [] };
+  }
+  if (page.copy.contents.length === 1) {
+    const stream = page.at(single);
+    if (stream?.kind !== 'stream') {
+      throw new ParseError('page Contents does not resolve to a stream', 0);
+    }
+    const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
+    for (const name of [FILTER, DECODE_PARMS]) {
+      const value = stream.dictionary.get(name);
+      if (value !== undefined) {
+        entries.push([name, value]);
+      }
+    }
+    return { chunks: stream.chunks, entries };
+  }
+  const streams: Array<Uint8Array> = [];
+  const { maxDecodedBytes } = page.source;
+  let total = 0;
+  for (const [index, id] of page.copy.contents.entries()) {
+    const stream = page.at(id);
+    if (stream?.kind !== 'stream') {
+      throw new ParseError(`content stream ${String(index)} does not resolve to a stream`, 0);
+    }
+    const data = streamFromViews(stream.dictionary, stream.chunks).data;
+    let decoded: Uint8Array;
+    try {
+      decoded = decodeStream(
+        { kind: 'stream', dictionary: stream.dictionary, data },
+        {
+          maxDecodedBytes,
+          meter: currentMeter(),
+          deref: value => deref(page, value),
+          warn: () => {
+            // Recovered decoder warnings leave the content usable.
+          },
+        },
+      );
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      throw new ParseError(`content stream ${String(index)} cannot be read: ${error.message}`, 0);
+    }
+    total += decoded.length;
+    if (total > maxDecodedBytes) {
+      throw new ResourceLimitError('max-decoded-bytes', `the content of a page decodes to more than maxDecodedBytes (${String(maxDecodedBytes)} bytes)`);
+    }
+    streams.push(decoded);
+  }
+  // ISO 32000-1:2008, Table 30: the streams are concatenated at lexical token boundaries, retaining state across streams.
+  const length = total + streams.length - 1;
+  currentMeter().charge(length);
+  const joined = new Uint8Array(length);
+  let offset = 0;
+  for (const [index, stream] of streams.entries()) {
+    if (index > 0) {
+      joined[offset++] = 0x0a;
+    }
+    joined.set(stream, offset);
+    offset += stream.length;
+  }
+  return { chunks: [deflateZlib(joined)], entries: [[FILTER, pdfName('FlateDecode')]] };
+};
+
+const resourceOrigin = (page: PageCopy): PlacementReport['resources'] => {
+  if (page.inheritedResources) {
+    return 'inherited';
+  }
+  const reference = page.resourceReference;
+  if (reference?.kind === 'reference') {
+    const cache = createInheritedCache();
+    for (const entry of page.source.pages) {
+      if (entry === page.entry) {
+        continue;
+      }
+      currentMeter().charge(VALUE_WEIGHT);
+      try {
+        const other = inherited(page.source.objects, entry, { key: RESOURCES, cache })?.value;
+        if (other?.kind === 'reference' && other.objectNumber === reference.objectNumber && other.generation === reference.generation) {
+          return 'shared';
+        }
+      } catch (error: unknown) {
+        if (!unreadable(error)) {
+          throw error;
+        }
+      }
+    }
+  }
+  return 'own';
+};
+
+const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined): PlacementReport['outputIntents'] => {
+  // ISO 32000-1:2008, Table 365: S identifies the conformance standard and OutputConditionIdentifier is a text string.
+  const { objects, structure } = page.source;
+  const array = objects.deref(catalog?.get(key('OutputIntents')));
+  if (array?.kind !== 'array') {
+    return [];
+  }
+  const version = Math.max(versionNumber(structure.headerVersion), versionNumber(nameOf(objects.deref(catalog?.get(key('Version')))) ?? ''));
+  const result: Array<PlacementReport['outputIntents'][number]> = [];
+  for (const item of array.items) {
+    currentMeter().charge(VALUE_WEIGHT);
+    const intent = dictionaryOf(objects.deref(item));
+    const subtype = nameOf(objects.deref(intent?.get(S)));
+    const identifier = objects.deref(intent?.get(key('OutputConditionIdentifier')));
+    if (subtype !== undefined && identifier?.kind === 'string') {
+      result.push({ subtype, outputConditionIdentifier: readTextString(identifier.bytes, version).text });
+    }
+  }
+  return result;
+};
+
+const printableAnnotations = (page: PageCopy): number => {
+  // ISO 32000-1:2008, Table 165: bit 3 of F enables printing and bit 2 hides the annotation everywhere.
+  const { objects } = page.source;
+  const annotations = objects.deref(page.page.get(key('Annots')));
+  let count = 0;
+  if (annotations?.kind === 'array') {
+    for (const item of annotations.items) {
+      currentMeter().charge(VALUE_WEIGHT);
+      const flags = numberOf(objects.deref(dictionaryOf(objects.deref(item))?.get(key('F')))) ?? 0;
+      if ((flags & 6) === 4) {
+        count++;
+      }
+    }
+  }
+  return count;
+};
+
+/** Remaps copy ids to the target's object numbers and writes only the objects the form actually references. */
+const materialize = (at: PageCopy['at'], entries: PdfDictionaryEntries, chunks: ReadonlyArray<Uint8Array>, objects: FormObjects): number => {
+  const pending: Array<{ readonly number: number; readonly copy: CopiedObject }> = [];
+  const map = (value: PdfDirectObject): PdfDirectObject => {
+    if (value.kind === 'reference') {
+      const copy = at(value.objectNumber);
+      if (copy === undefined) {
+        throw new ValidationError('a placed form is missing a copied object');
+      }
+      let number = objects.copies.get(copy);
+      if (number === undefined) {
+        number = objects.reserve();
+        objects.copies.set(copy, number);
+        pending.push({ number, copy });
+      }
+      return pdfReference(number, 0);
+    }
+    if (value.kind === 'array') {
+      return pdfArray(value.items.map(map));
+    }
+    if (value.kind === 'dictionary') {
+      return pdfDictionary(dictionary(value.entries));
+    }
+    return value;
+  };
+  const dictionary = (entries: PdfDictionaryEntries): PdfDictionaryEntries =>
+    parsedDictionaryEntries([...entries.entries()].map(([name, value]) => [name, map(value)] as const));
+  const root = objects.reserve();
+  objects.write(root, streamFromViews(dictionary(entries), chunks));
+  for (const { number, copy } of pending) {
+    objects.write(number, copy.kind === 'value' ? map(copy.value) : streamFromViews(dictionary(copy.dictionary), copy.chunks));
+  }
+  return root;
+};
+
+// The record retains the copied objects and stream chunks; its builder needs no source document.
+const formRecord = (at: PageCopy['at'], entries: PdfDictionaryEntries, chunks: ReadonlyArray<Uint8Array>): FormRecord => ({
+  build: objects => materialize(at, entries, chunks, objects),
+});
+
+/**
+ * Places a zero-based page of a loaded PDF as a Form XObject for use with `content.form` in the target.
+ * The caller may place into a created or loaded document, including the source itself. The form's size includes source rotation and UserUnit.
+ * Throws UnsupportedFeatureError for optional content, external-file streams or streams generated on save; ResourceLimitError past a copy cap or decoding limit; ValidationError for a box with no area; and ParseError for unreadable page data.
+ */
+export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: PlacePageOptions = {}): PdfForm => {
+  const records = formRecordsOf(target);
+  if (records === undefined) {
+    throw new InvalidArgumentError('placePage: the target was not made by createDocument or loadDocument');
+  }
+  const box = options.box ?? 'CropBox';
+  const policy = options.group ?? 'isolated';
+  if (!boxNames.has(box)) {
+    throw new InvalidArgumentError('placePage: box must name a page boundary');
+  }
+  if (!groupPolicies.has(policy)) {
+    throw new InvalidArgumentError(`placePage: unsupported group policy ${JSON.stringify(policy)}`);
+  }
+  const { handle, record } = preparePageCopy(target, source, pageIndex, options, page => {
+    const { bbox, rotate, userUnit, width, height, matrix } = geometry(page.copy.boxes, box);
+    const catalog = catalogOf(page);
+    checkOptionalContent(page, catalog);
+    const { colorants, overprint, transparency } = featuresOf(page);
+    const group = formGroup(page, policy, transparency);
+    const contents = formContents(page);
+    const resources = deref(page, page.copy.resources);
+    if (resources !== undefined && resources.kind !== 'null' && resources.kind !== 'dictionary') {
+      throw new ParseError('the effective page Resources is not a dictionary', 0);
+    }
+    // ISO 32000-1:2008, 8.10.2, Table 95: BBox, Matrix and Resources describe the page in the form's coordinate system.
+    const entries = new PdfDictionaryEntries([
+      [TYPE, XOBJECT],
+      [SUBTYPE, pdfName('Form')],
+      [key('BBox'), pdfArray(bbox.map(pdfReal))],
+      [key('Matrix'), pdfArray(matrix.map(pdfReal))],
+      [RESOURCES, resources?.kind === 'dictionary' && page.copy.resources !== undefined ? page.copy.resources : pdfDictionary()],
+      ...contents.entries,
+    ]);
+    if (group.value !== undefined) {
+      entries.set(GROUP, group.value);
+    }
+    const report: PlacementReport = {
+      box,
+      bbox,
+      rotate,
+      userUnit,
+      group: group.report,
+      resources: resourceOrigin(page),
+      copied: page.copy.copied,
+      colorants,
+      overprint,
+      outputIntents: outputIntents(page, catalog),
+      optionalContent: { groups: 0, hidden: 0 },
+      leftBehind: {
+        ...page.copy.leftBehind,
+        printableAnnotations: printableAnnotations(page),
+        structure: page.page.has(key('StructParents')) || (catalog?.has(key('StructTreeRoot')) ?? false),
+      },
+    };
+    const handle: PdfForm = Object.freeze({ kind: 'PdfForm', width, height, placement: report });
+    return { handle, record: formRecord(page.at, entries, contents.chunks) };
+  });
+  records.set(handle, record);
+  return handle;
+};

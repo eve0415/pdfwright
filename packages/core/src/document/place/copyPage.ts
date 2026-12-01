@@ -17,6 +17,7 @@ import { formatLength } from '../../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../../number/formatNumber.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { streamViews } from '../../object/streamViews.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
@@ -24,7 +25,7 @@ import { effectiveBoxes, inherited } from '../loadedPage.ts';
 import { heapEstimate, syntaxLength } from '../objectStore.ts';
 import { currentMeter } from '../operation.ts';
 
-import { placementHostFor, placementHostOf } from './placementHost.ts';
+import { copyLookup, placementHostFor, placementHostOf } from './placementHost.ts';
 
 /** How `copyPage` copies a page's objects. */
 export interface CopyPageOptions {
@@ -570,7 +571,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
     let data: StreamData | undefined;
     if (value.kind === 'stream') {
       // Copied data takes its length and one typed array. Data kept as views takes a typed array for each segment it spans, and is joined into one array when that would take more than the data; an edit's data is shared, not copied.
-      const length = span === undefined ? value.data.length : span.end - span.start;
+      const length = span === undefined ? (streamViews(value)?.length ?? value.data.length) : span.end - span.start;
       const views = span === undefined ? 0 : edited.store.source.segmentsSpanned(span.start, span.end) * TYPED_ARRAY_BYTES;
       const join = copyData || views > length;
       bytes += join ? length + TYPED_ARRAY_BYTES : views;
@@ -774,6 +775,19 @@ class ValueCopier {
   }
 }
 
+/** The source page and copies available before committing a placement. */
+export interface PageCopy {
+  readonly source: NonNullable<ReturnType<typeof internalsOf>>;
+  readonly entry: PageEntry;
+  readonly page: PdfDictionaryEntries;
+  readonly inheritedResources: boolean;
+  readonly resourceReference: PdfDirectObject | undefined;
+  readonly copy: CopiedPage;
+  readonly at: (id: number) => CopiedObject | undefined;
+  readonly references: Iterable<number>;
+  readonly hasNonStreamContents: () => boolean;
+}
+
 /**
  * Copies the objects a page of `source` reaches into the placement host of `target`, without changing either document's objects.
  * The roots are the page's effective Resources (ISO 32000-1:2008, 7.7.3.4 and Table 30), its Group and its content streams; the page dictionary itself is not copied, so none of its other entries is followed.
@@ -787,7 +801,17 @@ class ValueCopier {
  * A copied font whose subset tag a font of the target holds is given another tag. A loaded target's own fonts are listed once per target, on the first copy that needs them, as embedFont lists them, so a font added to the target after that is not seen.
  * Throws InvalidArgumentError for a document this library did not load or create, a page index out of range or an invalid option; UnsupportedFeatureError for a stream generated on save or held in an external file; ResourceLimitError past either cap; ParseError for an object that does not parse. A call that throws copies nothing.
  */
-export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: CopyPageOptions = {}): CopiedPage => {
+export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: CopyPageOptions = {}): CopiedPage =>
+  preparePageCopy(target, source, pageIndex, options, ({ copy }) => copy);
+
+/** Prepares a caller's placement from the staged copies before committing them to the target. */
+export const preparePageCopy = <T>(
+  target: PdfDocument | LoadedDocument,
+  source: LoadedDocument,
+  pageIndex: number,
+  options: CopyPageOptions,
+  prepare: (page: PageCopy) => T,
+): T => {
   const internals = internalsOf(source);
   if (internals === undefined) {
     throw new InvalidArgumentError('copyPage: the source was not read by loadDocument');
@@ -816,7 +840,8 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
     if (page.kind !== 'dictionary') {
       throw new ParseError(`page ${String(entry.reference.objectNumber)} ${String(entry.reference.generation)} R is not a dictionary`, 0);
     }
-    const resources = inherited(edited, entry, { key: RESOURCES })?.value;
+    const foundResources = inherited(edited, entry, { key: RESOURCES });
+    const resources = foundResources?.value;
     const group = page.entries.get(GROUP);
     const contents = contentStreams(edited, page.entries.get(CONTENTS));
     const roots: Array<PdfDirectObject> = [];
@@ -894,7 +919,26 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
       copied: { objects, bytes, reused: closure.numbers.length - objects },
       leftBehind: { severedReferences: walk.severedReferences, droppedEntries: walk.droppedEntries, resourceless: walk.resourceless },
     };
-    return { result, closure, ids, copies, tags };
+    const prepared = prepare({
+      source: internals,
+      entry,
+      page: page.entries,
+      inheritedResources: foundResources?.from !== undefined,
+      resourceReference: resources,
+      copy: result,
+      at: copyLookup(existing?.copies, copies, base),
+      references: closure.index.keys(),
+      hasNonStreamContents: () =>
+        contents.some(member => {
+          if (member.kind !== 'reference') {
+            return member.kind !== 'null';
+          }
+          const index = current(edited, member) ? closure.index.get(member.objectNumber) : undefined;
+          const value = index === undefined ? undefined : closure.values[index];
+          return index === SEVERED || (value !== undefined && value.kind !== 'stream' && value.kind !== 'null');
+        }),
+    });
+    return { prepared, closure, ids, copies, tags };
   });
 
   // Nothing above changed the host; everything below cannot fail.
@@ -930,12 +974,12 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
   for (const tag of staged.tags.names.values()) {
     fontHost.existingTags.add(tag);
   }
-  return staged.result;
+  return staged.prepared;
 };
 
 // ISO 32000-1:2008, Table 30, Contents: "a single stream or an array of streams". An indirect array is read through, as appending content reads it; its members are the roots, not the array object.
 const contentStreams = (edited: EditedObjects, contents: PdfDirectObject | undefined): ReadonlyArray<PdfDirectObject> => {
-  if (contents === undefined) {
+  if (contents === undefined || contents.kind === 'null') {
     return [];
   }
   if (contents.kind === 'reference') {
@@ -989,7 +1033,7 @@ const copyObject = (input: {
   });
   // Data read unchanged from the file, the only data with a span, is taken from the source's segments as views; ByteSource holds fixed buffers only. An edit's data is kept as the edit holds it.
   const span = data?.span;
-  const chunks = span === undefined ? [value.data] : source.store.source.views(span.start, span.end);
+  const chunks = span === undefined ? (streamViews(value)?.chunks ?? [value.data]) : source.store.source.views(span.start, span.end);
   if (data?.join !== true) {
     return { kind: 'stream', dictionary, chunks, views: true };
   }

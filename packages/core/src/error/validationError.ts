@@ -24,6 +24,8 @@ export type ValidationReason =
   | 'font-embedding-restricted'
   | 'glyph-missing'
   | 'text-object'
+  | 'foreign-form'
+  | 'page-box-empty'
   | 'illustrator-spot-identity'
   | 'illustrator-model'
   | 'illustrator-page-count'
