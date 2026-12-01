@@ -218,6 +218,27 @@ const CASES: ReadonlyArray<Case> = [
     name: 'an Indexed index of -2 into a white entry',
     page: { content: `/I cs -2 sc ${AREA} f`, resources: '/ColorSpace<</I[/Indexed/DeviceGray 1<FF00>]>>' },
   },
+  ...[
+    ['a spot at tint 0 below the Domain of a calculator transform that branches on it', '[0.5 1]', '{ 0.5 lt { 0 } { 1 } ifelse }'],
+    ['a spot at tint 0 whose calculator transform compares an integer with a real', '[0 1]', '{ pop 16777217 16777216.0 gt { 1 } { 0 } ifelse }'],
+    ['a spot at tint 0 whose calculator transform takes the sine of 2^70', '[0 1]', '{ pop 1073741824.0 dup mul 1024.0 mul sin 0 lt { 1 } { 0 } ifelse }'],
+  ].map(([name = '', domain = '', program = '']): Case => ({
+    name,
+    page: { content: `/S cs 0 sc ${AREA} f`, resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 30 0 R]>>' },
+    objects: [{ number: 30, body: streamBody(`/FunctionType 4/Domain${domain}/Range[0 1]`, program) }],
+  })),
+  {
+    name: 'a spot at tint 0 through a stitching function that scales its Domain [-49 0]',
+    page: {
+      content: `/S cs 0 sc ${AREA} f`,
+      resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray<</FunctionType 3/Domain[-49 0]/Bounds[]/Encode[0 1]/Functions[30 0 R]>>]>>',
+    },
+    objects: [{ number: 30, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 lt { 0 } { 1 } ifelse }') }],
+  },
+  {
+    name: 'an Indexed index of 0.49999999 into a white entry',
+    page: { content: `/I cs 0.49999999 sc ${AREA} f`, resources: '/ColorSpace<</I[/Indexed/DeviceGray 1<FF00>]>>' },
+  },
 ];
 
 type Renderer = 'gs' | 'mupdf' | 'poppler';
@@ -311,6 +332,13 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['red at alpha 0 beside an OP of 1', false, true, false, false],
   // Poppler paints black from index -1.5 down; the walk leaves the colour unresolved.
   ['an Indexed index of -2 into a white entry', false, false, false, true],
+  // Ghostscript and Poppler skip the clipping to the Domain, compare an integer with a real in single precision and reduce sin differently, and Poppler scales a stitching Domain otherwise; MuPDF draws no ink for a spot at tint 0. The walk gives none of these a colour.
+  ['a spot at tint 0 below the Domain of a calculator transform that branches on it', false, true, false, true],
+  ['a spot at tint 0 whose calculator transform compares an integer with a real', false, true, false, false],
+  ['a spot at tint 0 whose calculator transform takes the sine of 2^70', false, true, false, true],
+  ['a spot at tint 0 through a stitching function that scales its Domain [-49 0]', false, false, false, true],
+  // Ghostscript and MuPDF read 0.49999999 as 0.5 and select entry 1; the walk is incomplete.
+  ['an Indexed index of 0.49999999 into a white entry', false, true, true, false],
 ];
 
 describe('the paint check against Ghostscript, MuPDF and Poppler', () => {
