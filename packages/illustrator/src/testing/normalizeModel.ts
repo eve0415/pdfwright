@@ -1,6 +1,7 @@
 import type {
   Artboard,
   Coordinate,
+  DashPattern,
   Fill,
   IllustratorDocument,
   Item,
@@ -32,11 +33,12 @@ const subpath = (value: Subpath): Subpath => {
     }
     return { kind: 'curve', control1: point(segment.control1), control2: point(segment.control2), to: point(segment.to), anchor: segment.anchor ?? 'corner' };
   });
+  const closed = value.closed ?? true;
   const last = segments.at(-1)?.to;
-  if (last !== undefined && (last[0] !== start[0] || last[1] !== start[1])) {
+  if (closed && last !== undefined && (last[0] !== start[0] || last[1] !== start[1])) {
     segments.push({ kind: 'line', to: start, anchor: 'corner' });
   }
-  return { start, segments };
+  return { start, segments, closed };
 };
 
 const geometry = (value: PathGeometry): PathGeometry => ({ subpaths: value.subpaths.map(subpath), fillRule: value.fillRule ?? 'nonzero' });
@@ -55,7 +57,18 @@ const paint = (value: Paint): Paint => {
 };
 
 const fill = (value: Fill): Fill => ({ paint: paint(value.paint), overprint: value.overprint ?? false });
-const stroke = (value: Stroke): Stroke => ({ paint: paint(value.paint), width: number(value.width), overprint: value.overprint ?? false });
+const dash = (value: DashPattern | undefined): DashPattern =>
+  value === undefined || value.array.length === 0 ? { array: [], phase: 0 } : { array: value.array.map(number), phase: number(value.phase) };
+
+const stroke = (value: Stroke): Stroke => ({
+  paint: paint(value.paint),
+  width: number(value.width),
+  overprint: value.overprint ?? false,
+  cap: value.cap ?? 'butt',
+  join: value.join ?? 'miter',
+  miterLimit: value.miterLimit ?? 10,
+  dash: dash(value.dash),
+});
 
 const path = (value: PathItem): PathItem => {
   const normalized = geometry(value.geometry);

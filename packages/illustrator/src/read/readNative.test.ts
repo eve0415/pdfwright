@@ -566,6 +566,8 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
 
 type Points = ReadonlyArray<readonly [number, number]>;
 const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+// The stroke style the reader gives a stroke painted under 0 J 0 j 10 M []0 d, which is also the model's default.
+const solidStyle = { cap: 'butt', join: 'miter', miterLimit: 10, dash: { array: [], phase: 0 } } as const;
 const magenta = { kind: 'process', cmyk: [0, 1, 0, 0] } as const;
 // Each outline has its own coordinates, so a needle naming one of its points finds only that outline.
 const outline = (x: number): Points => [
@@ -577,8 +579,9 @@ const outline = (x: number): Points => [
 const [first, second, third, fourth] = [outline(1), outline(2), outline(3), outline(4)];
 const subpathOf = (points: Points): Subpath => {
   const [start = [0, 0], ...rest] = points;
-  return { start, segments: rest.map(to => ({ kind: 'line', to, anchor: 'corner' })) };
+  return { start, segments: rest.map(to => ({ kind: 'line', to, anchor: 'corner' })), closed: true };
 };
+const openSubpathOf = (points: Points): Subpath => ({ ...subpathOf(points), closed: false });
 const filled = (points: ReadonlyArray<Points>, paint: Paint, fillRule: FillRule = 'nonzero'): PathItem => ({
   kind: 'path',
   locked: false,
@@ -611,7 +614,7 @@ const clipped = (inside: string, after: ReadonlyArray<string>): Array<string> =>
 const fillAndStroke = (fill: string, stroke: string): Array<string> => [...blackFill, '0 R', defaultStyle, fill, stroke, ...savedPath(first, ['b'])];
 // A spot colour with an RGB alternate, which the model cannot hold.
 const rgbSpotLine = '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1 Xx';
-const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false } });
+const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false, ...solidStyle } });
 const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => [
   '0 R',
   '0 0 0 1 K',
@@ -714,7 +717,12 @@ describe('grammar of files saved by Illustrator', () => {
   it('reads the second layer of that fixture once it sets every value itself', () => {
     const body = ['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...savedPath(second, ['s'])];
     expect(read(['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...savedPath(first, ['b'])], body)[1]).toStrictEqual([
-      { kind: 'path', locked: false, geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' }, stroke: { paint: black, width: 1, overprint: false } },
+      {
+        kind: 'path',
+        locked: false,
+        geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' },
+        stroke: { paint: black, width: 1, overprint: false, ...solidStyle },
+      },
     ]);
   });
 
@@ -777,7 +785,7 @@ describe('grammar of files saved by Illustrator', () => {
             kind: 'path',
             locked: false,
             geometry: { subpaths: [subpathOf(first)], fillRule: 'nonzero' },
-            stroke: { paint: black, width: 2, overprint: false },
+            stroke: { paint: black, width: 2, overprint: false, ...solidStyle },
           },
         ],
       ]);
@@ -787,13 +795,97 @@ describe('grammar of files saved by Illustrator', () => {
       expect(read(stroked(['1 J 1 j 4 M [3 2 ]0 d'], 'f'))).toStrictEqual([[filled([first], black)]]);
     });
 
-    it.each(['1 J', '1 j', '10.5 M', '9.5 M', '[3 2 ]0 d'])('refuses a stroke painted under %s with native-stroke-style', style => {
+    // Cap and join styles 1 and 2 differ, so a table read off by one fails; a miter limit of exactly 1 is the least ISO 32000-1:2008, 8.4.3.5 allows.
+    it.each([
+      { case: 'round caps', style: ['2 w', '1 J'], expected: { cap: 'round' } },
+      { case: 'projecting caps', style: ['2 w', '2 J'], expected: { cap: 'projecting' } },
+      { case: 'round joins', style: ['2 w', '1 j'], expected: { join: 'round' } },
+      { case: 'bevel joins', style: ['2 w', '2 j'], expected: { join: 'bevel' } },
+      { case: 'a miter limit of 4', style: ['2 w', '4 M'], expected: { miterLimit: 4 } },
+      { case: 'a miter limit of 1', style: ['2 w', '1 M'], expected: { miterLimit: 1 } },
+      { case: 'a dash with a phase', style: ['2 w', '[3 2 1 ]1.5 d'], expected: { dash: { array: [3, 2, 1], phase: 1.5 } } },
+      {
+        case: 'every style on one line',
+        style: ['2 J 1 j 2 w 4 M [3 2 ]0 d'],
+        expected: { cap: 'projecting', join: 'round', miterLimit: 4, dash: { array: [3, 2], phase: 0 } },
+      },
+    ])('reads a stroke painted under $case', ({ style, expected }) => {
+      expect(read(stroked(style))).toStrictEqual([
+        [
+          {
+            kind: 'path',
+            locked: false,
+            geometry: { subpaths: [subpathOf(first)], fillRule: 'nonzero' },
+            stroke: { paint: black, width: 2, overprint: false, ...solidStyle, ...expected },
+          },
+        ],
+      ]);
+    });
+
+    it.each(['3 J', '-1 j', '0.9999 M', '[0 0 ]0 d', '[3 -1 ]0 d'])('refuses the stroke style %s outside ISO 32000-1 as malformed', style => {
       const bytes = savedNative([stroked([style])], date);
       const error = thrown(() => readNative(bytes, date));
-      expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: 'native-stroke-style' });
-      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r1 10 L\r'))));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ offset: startOf(bytes, style) });
     });
+
+    // The two dashes are one pattern written with other digits, so the members are drawn alike.
+    it('reads compound path members stroked under one dash written two ways', () => {
+      const body = [
+        '0 R',
+        '0 0 0 1 K',
+        ...blackFill,
+        defaultStyle,
+        '0 Ae',
+        '*u',
+        '[3 2 ]0 d',
+        ...savedPath(first, ['s']),
+        '[3.0 2 ]0 d',
+        ...savedPath(second, ['s']),
+        '*U',
+      ];
+      expect(read(body)).toStrictEqual([
+        [
+          {
+            kind: 'path',
+            locked: false,
+            geometry: { subpaths: [subpathOf(first), subpathOf(second)], fillRule: 'nonzero' },
+            stroke: { paint: black, width: 1, overprint: false, ...solidStyle, dash: { array: [3, 2], phase: 0 } },
+          },
+        ],
+      ]);
+    });
+
+    it.each([
+      { case: 'dashes', change: '[3 2 ]0 d' },
+      { case: 'caps', change: '1 J' },
+      { case: 'joins', change: '2 j' },
+      { case: 'miter limits', change: '4 M' },
+    ])('refuses compound path members stroked under different $case', ({ change }) => {
+      const body = ['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, '0 Ae', '*u', ...savedPath(first, ['s']), change, ...savedPath(second, ['s']), '*U'];
+      const bytes = savedNative([body], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toHaveProperty('message', expect.stringMatching(/drawn differently/u));
+    });
+
+    it('refuses a stroke whose dash a clipping group may restore to another pattern', () => {
+      const bytes = savedNative([['0 R', '0 0 0 1 K', defaultStyle, ...clipped('[3 2 ]0 d', []).slice(0, -1), 's']], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toHaveProperty('message', expect.stringMatching(/dash state was last set inside a clipping group/u));
+    });
+  });
+
+  // S, B and F leave the subpath open; a last point on the start does not close it.
+  it.each([
+    { operator: 'S', painting: { stroke: { paint: black, width: 1, overprint: false, ...solidStyle } } },
+    { operator: 'B', painting: { fill: { paint: black, overprint: false }, stroke: { paint: black, width: 1, overprint: false, ...solidStyle } } },
+    { operator: 'F', painting: { fill: { paint: black, overprint: false } } },
+  ])('reads a path ended with $operator as open, even when its last point is its start', ({ operator, painting }) => {
+    const loop: Points = [...first, first[0] ?? [0, 0]];
+    const item = read(['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...savedPath(loop, [operator])])[0]?.[0];
+    expect(item).toStrictEqual({ kind: 'path', locked: false, geometry: { subpaths: [openSubpathOf(loop)], fillRule: 'nonzero' }, ...painting });
   });
 
   // v puts the first control point on the current point and y puts the second on the end point; lower case marks a smooth anchor.
@@ -806,11 +898,19 @@ describe('grammar of files saved by Illustrator', () => {
       { kind: 'curve', control1: [20, 2], control2: [10, 10], to: [10, 10], anchor: 'corner' },
     ];
     expect(read(body)).toStrictEqual([
-      [{ kind: 'path', locked: false, geometry: { subpaths: [{ start: [10, 10], segments }], fillRule: 'nonzero' }, fill: { paint: black, overprint: false } }],
+      [
+        {
+          kind: 'path',
+          locked: false,
+          geometry: { subpaths: [{ start: [10, 10], segments, closed: true }], fillRule: 'nonzero' },
+          fill: { paint: black, overprint: false },
+        },
+      ],
     ]);
   });
 
-  it('reads F as a fill, in a compound path whose members mix f and F and include a group', () => {
+  // F fills without closing its subpath, so those subpaths read open; the fill encloses the same area either way.
+  it('reads F as an open fill, in a compound path whose members mix f and F and include a group', () => {
     const body = [
       ...blackFill,
       '0 Ae',
@@ -824,7 +924,13 @@ describe('grammar of files saved by Illustrator', () => {
       '*U',
       ...savedPath(fourth, ['F']),
     ];
-    expect(read(body)).toStrictEqual([[filled([first, second, third], black), filled([fourth], black)]]);
+    const compound = filled([first, second, third], black);
+    expect(read(body)).toStrictEqual([
+      [
+        { ...compound, geometry: { ...compound.geometry, subpaths: [subpathOf(first), openSubpathOf(second), openSubpathOf(third)] } },
+        { ...filled([fourth], black), geometry: { subpaths: [openSubpathOf(fourth)], fillRule: 'nonzero' } },
+      ],
+    ]);
   });
 
   it('reads art dictionaries, state lines and appearance lines around group and clipping-group ends', () => {
@@ -858,7 +964,7 @@ describe('grammar of files saved by Illustrator', () => {
     ];
     expect(read(body)).toStrictEqual([
       [
-        { kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(second)], fillRule: 'nonzero' }, items: [filled([first], black)] },
+        { kind: 'clipGroup', locked: false, clip: { subpaths: [openSubpathOf(second)], fillRule: 'nonzero' }, items: [filled([first], black)] },
         { kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([third], black)] },
         { kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(first)], fillRule: 'nonzero' }, items: [filled([fourth], black)] },
       ],
@@ -947,7 +1053,12 @@ describe('grammar of files saved by Illustrator', () => {
       const body = [...blackFill, '0 R', '0 0 0 1 K', defaultStyle, rgbSpot, ...savedPath(first, ['f']), ...savedPath(second, ['s'])];
       const { bytes, items, skipped } = readBody(body);
       expect(items).toStrictEqual([
-        { kind: 'path', locked: false, geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' }, stroke: { paint: black, width: 1, overprint: false } },
+        {
+          kind: 'path',
+          locked: false,
+          geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' },
+          stroke: { paint: black, width: 1, overprint: false, ...solidStyle },
+        },
       ]);
       expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '1 10 m') }]);
       const error = refusal(bytes);
@@ -1006,18 +1117,23 @@ describe('grammar of files saved by Illustrator', () => {
     });
 
     // The stroke style is a refusal, which comes before the path is left out for its paint.
-    it('refuses the stroke style of a path stroked with a spot colour whose alternate is RGB', () => {
-      const bytes = savedNative(
-        [fillAndStroke('0 0 0 1 k', rgbSpot.replace(' Xx', ' XX')).map(line => (line === defaultStyle ? '1 J 0 j 1 w 10 M []0 d' : line))],
-        date,
-      );
-      expect(thrown(() => readNative(bytes, date))).toMatchObject({ reason: 'native-stroke-style' });
+    // A value the state leaves unset is refused before the path is left out for its paint.
+    it('refuses an unset stroke width of a path stroked with a spot colour whose alternate is RGB', () => {
+      const bytes = savedNative([[...blackFill, '0 R', rgbSpot.replace(' Xx', ' XX'), ...savedPath(first, ['s'])]], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toHaveProperty('message', expect.stringMatching(/strokeWidth state is not set/u));
     });
 
     it('reads a stroked path while the fill is a spot colour whose alternate is RGB', () => {
       const { items, skipped } = readBody(['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, rgbSpot, ...savedPath(first, ['s'])]);
       expect(items).toStrictEqual([
-        { kind: 'path', locked: false, geometry: { subpaths: [subpathOf(first)], fillRule: 'nonzero' }, stroke: { paint: black, width: 1, overprint: false } },
+        {
+          kind: 'path',
+          locked: false,
+          geometry: { subpaths: [subpathOf(first)], fillRule: 'nonzero' },
+          stroke: { paint: black, width: 1, overprint: false, ...solidStyle },
+        },
       ]);
       expect(skipped).toStrictEqual([]);
     });
@@ -1085,7 +1201,7 @@ describe('grammar of files saved by Illustrator', () => {
           kind: 'path',
           locked: false,
           geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' },
-          stroke: { paint: { kind: 'process', cmyk: [0, 0.5, 0, 0] }, width: 1, overprint: false },
+          stroke: { paint: { kind: 'process', cmyk: [0, 0.5, 0, 0] }, width: 1, overprint: false, ...solidStyle },
         },
       ]);
       expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '3 As') }]);
@@ -1368,11 +1484,7 @@ describe('skipped content', () => {
 
   // How a hidden member is drawn is checked before it is left out, as for a hidden path outside a compound path.
   it.each([
-    {
-      case: 'a dashed stroke',
-      member: ['0 R', '0 0 0 1 K', defaultStyle, '[3 2 ]0 d', '1 Xw', ...savedPath(fourth, ['s']), '0 Xw'],
-      reason: 'native-stroke-style',
-    },
+    { case: 'a stroke width its layer has not set', member: ['0 R', '0 0 0 1 K', '1 Xw', ...savedPath(fourth, ['s']), '0 Xw'], reason: undefined },
     { case: 'a fill unlike the other members', member: ['1 Xw', '0 1 0 0 k', ...savedPath(fourth, ['f']), '0 Xw'], reason: undefined },
   ])('refuses a compound path with a hidden member and $case', ({ member, reason }) => {
     const bytes = savedNative([[...blackFill, '0 Ae', '*u', ...savedPath(second, ['f']), ...member, '*U']], date);
@@ -1558,7 +1670,7 @@ describe('skipped content', () => {
   it('restores the transparency a text object sets for itself and keeps the stroke width it sets', () => {
     const text = [...savedText.slice(0, -2), '0 0.5 0 0 0 Xy', '2 w', '0 0 Xd', '6 () XW'];
     const { items, skipped } = readBody(['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, ...text, ...savedPath(first, ['b'])]);
-    expect(items).toStrictEqual([{ ...kept, stroke: { paint: black, width: 2, overprint: false } }]);
+    expect(items).toStrictEqual([{ ...kept, stroke: { paint: black, width: 2, overprint: false, ...solidStyle } }]);
     expect(skipped).toMatchObject([{ kind: 'text', count: 1 }]);
   });
 

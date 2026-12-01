@@ -1,10 +1,13 @@
 import type {
   Artboard,
+  DashPattern,
   Fill,
   FillRule,
   IllustratorDocument,
   Item,
   Layer,
+  LineCap,
+  LineJoin,
   Paint,
   PathGeometry,
   PathItem,
@@ -311,10 +314,10 @@ interface GraphicState {
   overprintFill: boolean | undefined;
   overprintStroke: boolean | undefined;
   strokeWidth: number | undefined;
-  cap: number | undefined;
-  join: number | undefined;
+  cap: LineCap | undefined;
+  join: LineJoin | undefined;
   miterLimit: number | undefined;
-  dashed: boolean | undefined;
+  dash: Tagged<DashPattern> | undefined;
   transparency: Tagged<Transparency> | undefined;
 }
 
@@ -329,7 +332,7 @@ const GRAPHIC_KEYS = [
   'cap',
   'join',
   'miterLimit',
-  'dashed',
+  'dash',
   'transparency',
 ] as const satisfies Array<GraphicKey>;
 
@@ -363,7 +366,7 @@ const initialLayerState = (lock: boolean): LayerState => ({
     cap: undefined,
     join: undefined,
     miterLimit: undefined,
-    dashed: undefined,
+    dash: undefined,
     transparency: undefined,
   },
   lock,
@@ -390,8 +393,8 @@ const setGraphic = <K extends GraphicKey>(state: LayerState, key: K, value: Grap
   state.ambiguous.delete(key);
 };
 
-// A value that compares in constant time: the identity of a paint or transparency line, or the value itself.
-const identityOf = (graphic: GraphicState, key: GraphicKey): number | boolean | undefined => {
+// A value that compares in constant time: the identity of a paint, dash or transparency line, or the value itself.
+const identityOf = (graphic: GraphicState, key: GraphicKey): number | string | boolean | undefined => {
   const value = graphic[key];
   return typeof value === 'object' ? value.id : value;
 };
@@ -441,14 +444,26 @@ const fillRuleOf = (line: string): FillRule | undefined => {
 // A stroke style line sets any of the line cap (J), line join (j), line width (w), miter limit (M) and dash pattern (d), in that order, as observed in files saved by Illustrator 28 to 31; the PostScript operators of the same names.
 const STYLE_ENTRY = /(\S+) ([JjwM])(?: |$)|\[([^\]]*)\](\S+) d(?: |$)/uy;
 
-const styleKey = (operator: string): 'cap' | 'join' | 'strokeWidth' | 'miterLimit' => {
-  if (operator === 'J') {
-    return 'cap';
+// ISO 32000-1:2008, 8.4.3.3 and 8.4.3.4: line cap and line join styles 0, 1 and 2.
+const LINE_CAPS = ['butt', 'round', 'projecting'] as const satisfies Array<LineCap>;
+const LINE_JOINS = ['miter', 'round', 'bevel'] as const satisfies Array<LineJoin>;
+
+const styleIndex = (value: number, name: string, offset: number): 0 | 1 | 2 => {
+  if (value === 0 || value === 1 || value === 2) {
+    return value;
   }
-  if (operator === 'j') {
-    return 'join';
+  throw new ParseError(`native line ${name} style ${String(value)} is not 0, 1 or 2`, offset);
+};
+
+// ISO 32000-1:2008, 8.4.3.6: the dash lengths are not negative and not all 0, and an empty array paints a solid line, whatever the phase, so it is read with phase 0.
+const dashOf = (lengths: string, phaseToken: string | undefined, offset: number): DashPattern => {
+  const phase = real(phaseToken, offset);
+  const trimmed = lengths.trim();
+  const array = trimmed === '' ? [] : numbers(trimmed.split(/ +/u), offset);
+  if (array.some(length => length < 0) || (array.length > 0 && array.every(length => length === 0))) {
+    throw new ParseError('native dash lengths are negative or all 0', offset);
   }
-  return operator === 'w' ? 'strokeWidth' : 'miterLimit';
+  return array.length === 0 ? { array, phase: 0 } : { array, phase };
 };
 
 const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolean => {
@@ -459,19 +474,36 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
     if (match === null) {
       return false;
     }
-    const [, value, operator, dash, phase] = match;
+    const [, value, operator, lengths, phase] = match;
     if (operator === undefined) {
-      real(phase, offset);
-      // ISO 32000-1:2008, 8.4.3.6: an empty dash array paints a solid line, whatever the phase.
-      const dashed = (dash ?? '').trim() !== '';
+      const dash = dashOf(lengths ?? '', phase, offset);
       entries.push(() => {
-        setGraphic(state, 'dashed', dashed);
+        setGraphic(state, 'dash', tagged(state, `dash ${JSON.stringify(dash)}`, dash));
+      });
+      continue;
+    }
+    const number = real(value, offset);
+    if (operator === 'J') {
+      const cap = LINE_CAPS[styleIndex(number, 'cap', offset)];
+      entries.push(() => {
+        setGraphic(state, 'cap', cap);
+      });
+    } else if (operator === 'j') {
+      const join = LINE_JOINS[styleIndex(number, 'join', offset)];
+      entries.push(() => {
+        setGraphic(state, 'join', join);
+      });
+    } else if (operator === 'M') {
+      // ISO 32000-1:2008, 8.4.3.5: a miter limit is at least 1.
+      if (number < 1) {
+        throw new ParseError(`native miter limit ${String(number)} is below 1`, offset);
+      }
+      entries.push(() => {
+        setGraphic(state, 'miterLimit', number);
       });
     } else {
-      const number = real(value, offset);
-      const key = styleKey(operator);
       entries.push(() => {
-        setGraphic(state, key, number);
+        setGraphic(state, 'strokeWidth', number);
       });
     }
   }
@@ -565,7 +597,7 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   return false;
 };
 
-/** How a path object ends: painted, as a clipping path (`h W n`, or `H W N` for one left open, which clips the same area), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
+/** How a path object ends: painted, as a clipping path (`h W n`, or `H W N` for one left open), unpainted (`n`, `N` or `H` alone), or as a guide (`(op) *`). */
 type PathEnding = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'unpainted' | 'guide';
 
 interface PathObject {
@@ -574,39 +606,39 @@ interface PathObject {
   readonly operator: LineRecord;
 }
 
-const PAINT_ENDINGS = new Map<string, PathEnding>([
-  ['f', 'fill'],
-  ['F', 'fill'],
-  ['s', 'stroke'],
-  ['b', 'fill-stroke'],
+// The lower-case operators close the subpath before painting it and the upper-case ones leave it open, as the PostScript-derived operators of Illustrator's native format do: f and F fill, s and S stroke, b and B fill and stroke. Filling or clipping encloses the same area either way (ISO 32000-1:2008, 8.5.3.1), so only a stroke draws the difference.
+const PAINT_ENDINGS = new Map<string, { readonly ending: PathEnding; readonly closed: boolean }>([
+  ['f', { ending: 'fill', closed: true }],
+  ['F', { ending: 'fill', closed: false }],
+  ['s', { ending: 'stroke', closed: true }],
+  ['S', { ending: 'stroke', closed: false }],
+  ['b', { ending: 'fill-stroke', closed: true }],
+  ['B', { ending: 'fill-stroke', closed: false }],
 ]);
 
 interface PathEndingRead {
   readonly ending: PathEnding;
+  readonly closed: boolean;
   readonly operator: LineRecord;
 }
 
-// F fills without closing the subpath, which encloses the same area as f, since filling closes every subpath; ISO 32000-1:2008, 8.5.3.1.
 const parsePathEnding = (cursor: Cursor): PathEndingRead => {
   const operator = cursor.takeRecord();
   const { text, offset } = operator;
   const painted = PAINT_ENDINGS.get(text);
   if (painted !== undefined) {
-    return { ending: painted, operator };
+    return { ...painted, operator };
   }
   if ((text === 'h' || text === 'H') && peekLine(cursor) === 'W') {
     cursor.takeLine();
     expectLine(cursor, text === 'h' ? 'n' : 'N');
-    return { ending: 'clip', operator };
-  }
-  if (text === 'S' || text === 'B') {
-    throw unsupported(`open stroked native path ${text} is unsupported`, offset);
+    return { ending: 'clip', closed: text === 'h', operator };
   }
   if (text === 'n' || text === 'N' || text === 'H') {
-    return { ending: 'unpainted', operator };
+    return { ending: 'unpainted', closed: text === 'n', operator };
   }
   if (/^\(.*\) \*$/u.test(text)) {
-    return { ending: 'guide', operator };
+    return { ending: 'guide', closed: true, operator };
   }
   throw unsupported(`unsupported native path operator ${text}`, offset);
 };
@@ -622,7 +654,8 @@ const parsePathObject = (cursor: Cursor, state: LayerState): PathObject => {
     // State lines between the anchor count and the first point set state like any other.
   }
   const subpath = parseSubpath(cursor);
-  return { subpath, ...parsePathEnding(cursor) };
+  const { ending, closed, operator } = parsePathEnding(cursor);
+  return { subpath: { ...subpath, closed }, ending, operator };
 };
 
 interface Painting {
@@ -637,16 +670,16 @@ const fillOf = (state: LayerState, offset: number): Fill | Unholdable => {
   return 'skip' in paint ? paint : { paint, overprint };
 };
 
-// A stroke, or the paint the model cannot hold that it would stroke with; its style, width and overprint are checked first.
+// A stroke, or the paint the model cannot hold that it would stroke with; its width, overprint and style are checked first.
 const strokeOf = (state: LayerState, offset: number): Stroke | Unholdable => {
   const paint = used(state, 'stroke', offset).value;
-  // The model strokes with butt caps, miter joins, a miter limit of 10 and a solid line.
-  if (used(state, 'cap', offset) !== 0 || used(state, 'join', offset) !== 0 || used(state, 'miterLimit', offset) !== 10 || used(state, 'dashed', offset)) {
-    throw new UnsupportedFeatureError(`unsupported native stroke style at native byte ${String(offset)}`, 'native-stroke-style');
-  }
   const width = used(state, 'strokeWidth', offset);
   const overprint = used(state, 'overprintStroke', offset);
-  return 'skip' in paint ? paint : { paint, width, overprint };
+  const cap = used(state, 'cap', offset);
+  const join = used(state, 'join', offset);
+  const miterLimit = used(state, 'miterLimit', offset);
+  const dash = used(state, 'dash', offset).value;
+  return 'skip' in paint ? paint : { paint, width, overprint, cap, join, miterLimit, dash };
 };
 
 /** What a path object's operator draws with: its painting, or none for a clipping path, its fill rule and its lock. */
@@ -686,7 +719,17 @@ const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerSta
     fillRule,
     lock,
     fill === undefined ? null : [identityOf(graphic, 'fill'), graphic.overprintFill],
-    stroke === undefined ? null : [identityOf(graphic, 'stroke'), graphic.strokeWidth, graphic.overprintStroke],
+    stroke === undefined
+      ? null
+      : [
+          identityOf(graphic, 'stroke'),
+          graphic.strokeWidth,
+          graphic.overprintStroke,
+          graphic.cap,
+          graphic.join,
+          graphic.miterLimit,
+          identityOf(graphic, 'dash'),
+        ],
   ]);
   // A path painted with a paint the model cannot hold is left out, after every value it uses has been checked.
   if (fill !== undefined && 'skip' in fill) {
