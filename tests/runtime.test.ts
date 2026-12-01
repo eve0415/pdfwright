@@ -7,7 +7,7 @@ import { readManifest } from '../scripts/packageManifest.ts';
 
 // Vite expands the globs when it transforms this file, so a package added later is loaded here too; an entry outside them fails the comparison with the exports maps.
 const manifests = import.meta.glob('../packages/*/package.json', { eager: true });
-const entries = import.meta.glob('../packages/*/src/index.ts', { eager: true });
+const entries = { ...import.meta.glob('../packages/*/src/index.ts', { eager: true }), ...import.meta.glob('../packages/*/src/testing.ts', { eager: true }) };
 
 /** `../packages/<name>` for a path inside a package. */
 const packageDirectory = (file: string): string => file.split('/').slice(0, 3).join('/');

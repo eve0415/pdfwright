@@ -542,6 +542,33 @@ The checker reports `not-checked` for the PDF/X-4 version limit, PDF 1.7-only ke
 
 The checker labels [“PDF/X in a Nutshell” (PDF Association, 2017)](https://pdfa.org/wp-content/uploads/2017/05/PDFX-in-a-Nutshell.pdf) as an industry explainer and [CGATS, “Application Notes for PDF/X Standards,” Version 4 (2006)](https://printtechnologies.org/standards/files/pdf-x-application-notes_v4-sep06.pdf) as predecessor guidance for PDF/X-1a, PDF/X-2 and PDF/X-3. Those sources are the basis of the checks that do not cite ISO 15930-7; they do not replace it.
 
+## Fixture PDFs for tests
+
+`@pdfwright/core/testing` exports `buildPdf`, which writes a small PDF for a test from a list of sections and computes every offset, `Size`, `First` and `Length` it writes. The first section is the original file and each later one an incremental update. A section has a classic cross-reference table, a cross-reference stream or a hybrid of the two, and can hold free entries and object streams, unfiltered or compressed with Flate; a cross-reference stream is unfiltered, compressed with Flate, or compressed with Flate after the PNG Up predictor. Object bodies, trailer entries and dictionary additions are written as given, so a test can write malformed objects, duplicate objects or contradictory entries, and the returned `text` and `offsets` let it damage the file further, for example by moving `startxref` or cutting the file short. `latin1Bytes`, `latin1Text` and `streamBody` put binary data such as a compressed stream into an object body. A section no cross-reference section can express throws `InvalidArgumentError` whose `reason` names the refusal.
+
+```ts
+import { loadDocument } from '@pdfwright/core';
+import { buildPdf, latin1Bytes } from '@pdfwright/core/testing';
+
+const pdf = buildPdf([
+  {
+    xref: 'classic',
+    objects: [
+      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+      { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+    ],
+    trailer: '/Root 1 0 R',
+  },
+]);
+loadDocument(pdf.bytes).structure.status; // 'intact'
+
+// startxref now points past the end of the file, so loading has to rebuild the cross-reference data.
+const damaged = latin1Bytes(pdf.text.replace(/startxref\n\d+/u, 'startxref\n999999'));
+loadDocument(damaged).structure.status; // 'reconstructed'
+```
+
+The subpath is for tests. The files it writes follow what pdfwright's own tests need rather than what a production writer emits, and its API may change in any minor release. Importing `@pdfwright/core` does not load it, and importing it loads only the builder, Flate compression and the error classes, which are the same classes the main entry exports.
+
 ## Other exports
 
 - `createColorTransform` and `parseIccProfile` evaluate and inspect ICC colour profiles, and `srgbColorSource` and `srgbProfileBytes` supply the bundled sRGB profile.

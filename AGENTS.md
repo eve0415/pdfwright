@@ -4,7 +4,7 @@ pdfwright is a TypeScript PDF library for print production, licensed MIT OR Apac
 
 ## Layout
 
-- `packages/core` is `@pdfwright/core`, the core package.
+- `packages/core` is `@pdfwright/core`, the core package. Its subpath `@pdfwright/core/testing` exports `buildPdf`, the fixture builder this repository's tests use, from `src/testing/pdfBuilder.ts`.
 - `packages/illustrator` is `@pdfwright/illustrator`, which writes Illustrator-layered PDFs from a print-production artwork model.
 - `tests/` holds tests that span packages. `runtime.test.ts` asserts that every Vitest project runs its test bodies in the runtime it names, with the property-test setup loaded, and that every entry the packages' exports maps name loads there. `publicApi.test.ts` imports each entry by its specifier, pins the names of its value exports and runs one round trip through each. Both compare their lists with the exports maps, so a new subpath fails them until it is added. `setupFastCheck.ts` is the setup file every project loads.
 - `scripts/` holds repository scripts, which run on Node.
