@@ -634,7 +634,7 @@ const thrice = async <T>(read: () => T | Promise<T>): Promise<Array<T>> => [awai
 
 // The CMYK colour that the FOGRA28 profile gives sRGB 128 128 128, as converted samples, and the length of the saved file that holds it.
 const CMYK_GREY = [36, 29, 34, 132];
-const SAVED_LENGTH = 182_459;
+const SAVED_LENGTH = 182_504;
 
 describe('streamed saves', () => {
   // A flat RGB image, which converts to one CMYK colour; its conversion is generated again on every read of the save.

@@ -15,13 +15,12 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
-import { comparison } from '../testing/byteComparison.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { readClassicSection as readClassicSectionRaw } from '../xref/classicSection.ts';
 import { readXrefStream as readXrefStreamRaw } from '../xref/xrefStream.ts';
 
-import { byteWidth, coveringStreamData, fieldWidths, indexRuns, predictedCoveringStream, streamData, writeCoveringTable, writeTable } from './xrefWriter.ts';
+import { byteWidth, fieldWidths, indexRuns, predictedCoveringStream, streamData, writeCoveringTable, writeTable } from './xrefWriter.ts';
 
 const readClassicSection = inOperationOf(readClassicSectionRaw);
 const readXrefStream = inOperationOf(readXrefStreamRaw);
@@ -134,19 +133,6 @@ describe('cross-reference writing', () => {
     const runs = [[], [0, 1, 2, 5, 6], [4]].map(numbers => integers(indexRuns(numbers.map(objectNumber => entryOf(objectNumber, 1, 0, 0)))));
     expect(runs).toStrictEqual([[], [0, 3, 5, 2], [4, 1]]);
   });
-
-  // Rows of 5 bytes fill a 64 KiB piece after 13,107 rows, so these sizes end just before, at and after one or more piece boundaries.
-  it.each([13_106, 13_107, 13_108, 26_214, 26_215, 40_000])('compresses a covering stream of %i rows to the rows written one by one', size => {
-    const entries = new Map([
-      [0, { objectNumber: 0, type: 0, field: 7, generation: 65_535 }],
-      [7, { objectNumber: 7, type: 0, field: 0, generation: 1 }],
-      [13_107, { objectNumber: 13_107, type: 1, field: 65_000, generation: 0 }],
-      [size - 1, { objectNumber: size - 1, type: 2, field: 9, generation: 4 }],
-    ] as const);
-    const widths = [2, 2] as const;
-    const expected = streamData(filled(entries, size), widths);
-    expect(comparison(inflateZlib(coveringStreamData(entries, size, widths)).data, expected)).toStrictEqual([expected.byteLength, -1]);
-  });
 });
 
 // The dictionary entries and the decompressed, still predicted rows as hexadecimal, one row per item.
@@ -204,7 +190,7 @@ describe('predicted cross-reference streams', () => {
     expect([predictedParts(entries, 2), readPredicted(entries, 2)]).toStrictEqual([[head, rows], filled(entries, 2).map(entry => asRead(entry))]);
   });
 
-  it('gives an entry at size no row and no width, as the unpredicted writer does', () => {
+  it('gives an entry at size no row and no width', () => {
     const entries = new Map([
       [0, entryOf(0, 0, 0, 65_535)],
       [1, entryOf(1, 1, 15, 0)],
@@ -271,23 +257,17 @@ describe('properties', () => {
     );
   });
 
-  it('compresses a covering stream to the rows of every number with the gaps filled, across piece boundaries', () => {
+  it('reads back every entry of a predicted cross-reference stream with the gaps filled', () => {
     fc.assert(
       fc.property(
-        fc.integer({ min: 1, max: 30_000 }),
-        fc.uniqueArray(fc.tuple(fc.nat({ max: 29_999 }), fc.constantFrom(0, 1, 2), fc.nat({ max: 2 ** 24 - 1 }), fc.nat({ max: 65_535 })), {
+        fc.integer({ min: 1, max: 200 }),
+        fc.uniqueArray(fc.tuple(fc.nat({ max: 199 }), fc.constantFrom(0, 1, 2), fc.nat({ max: 2 ** 32 - 1 }), fc.nat({ max: 65_535 })), {
           selector: ([objectNumber]) => objectNumber,
           maxLength: 30,
         }),
         (size, rows) => {
-          const entries = new Map(
-            rows
-              .filter(([objectNumber]) => objectNumber < size)
-              .map(([objectNumber, type, field, generation]) => [objectNumber, entryOf(objectNumber, type, field, generation)]),
-          );
-          const widths = fieldWidths([...entries.values(), { objectNumber: 0, ...UNUSED }]);
-          const expected = streamData(filled(entries, size), widths);
-          expect(comparison(inflateZlib(coveringStreamData(entries, size, widths)).data, expected)).toStrictEqual([expected.byteLength, -1]);
+          const entries = new Map(rows.map(([objectNumber, type, field, generation]) => [objectNumber, entryOf(objectNumber, type, field, generation)]));
+          expect(readPredicted(entries, size)).toStrictEqual(filled(entries, size).map(entry => asRead(entry)));
         },
       ),
     );

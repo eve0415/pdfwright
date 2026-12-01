@@ -16,7 +16,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 import { STREAM_END } from '../serialize/serializeObject.ts';
 import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
@@ -31,14 +31,13 @@ import { canPackValue, indirectLengthNumber, MAX_MEMBER_BYTES, packObjectCandida
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
-import { coveringStreamData, fieldWidths, idArray, predictedCoveringStream, writeCoveringTable } from './xrefWriter.ts';
+import { idArray, predictedCoveringStream, writeCoveringTable } from './xrefWriter.ts';
 
 const TYPE = pdfName('Type').bytes;
 const LINEARIZED = pdfName('Linearized').bytes;
 const H = pdfName('H').bytes;
 const S = pdfName('S').bytes;
 const N = pdfName('N').bytes;
-const FILTER = pdfName('Filter').bytes;
 const LENGTH = pdfName('Length').bytes;
 // The longest gap between two unchanged objects that is checked for white space and comments, so that they can be copied as one run.
 const MAX_GAP = 4096;
@@ -533,7 +532,7 @@ export class FullRewriter {
     return writer.toUint8Array();
   }
 
-  private writePredictedCrossReference(xrefNumber: number, offset: number, dictionary: PdfDictionaryEntries): number | SaveWarning {
+  private writeCrossReferenceStream(xrefNumber: number, offset: number, dictionary: PdfDictionaryEntries, generate: boolean): number | SaveWarning {
     const { data, dictionary: fields } = predictedCoveringStream(this.entries, xrefNumber + 1);
     for (const [key, value] of fields) {
       dictionary.set(key, value);
@@ -541,8 +540,6 @@ export class FullRewriter {
     const header = String(xrefNumber) + ' 0 obj\n';
     const streamStart = '\nstream\n';
     const streamEnd = STREAM_END + '\nendobj';
-    const footer = new ByteWriter();
-    writeFooter(footer, offset);
     // A derived identifier is hexadecimal and has a fixed length. Check the layout before hashing the body, which may have produced streams.
     const { fileIdentifier, structure } = this.input;
     const previous = fileIdentifier === 'derive' ? identifiers(structure.trailer) : undefined;
@@ -552,14 +549,18 @@ export class FullRewriter {
     }
     dictionary.set(LENGTH, pdfInteger(data.length));
     let bytes = this.serializeDictionary(dictionary);
-    const length = offset + header.length + bytes.length + streamStart.length + data.length + streamEnd.length + footer.length;
-    const cutoff = Math.floor(length / 3);
-    if (xrefNumber > cutoff) {
-      return {
-        code: 'object-streams-skipped',
-        objectNumber: xrefNumber,
-        detail: 'object ' + String(xrefNumber) + ' would exceed the reader compatibility cutoff of ' + String(cutoff) + ' for the packed file',
-      };
+    if (generate) {
+      const footer = new ByteWriter();
+      writeFooter(footer, offset);
+      const length = offset + header.length + bytes.length + streamStart.length + data.length + streamEnd.length + footer.length;
+      const cutoff = Math.floor(length / 3);
+      if (xrefNumber > cutoff) {
+        return {
+          code: 'object-streams-skipped',
+          objectNumber: xrefNumber,
+          detail: 'object ' + String(xrefNumber) + ' would exceed the reader compatibility cutoff of ' + String(cutoff) + ' for the packed file',
+        };
+      }
     }
     if (previous !== undefined) {
       dictionary.delete(TRAILER_KEYS.id);
@@ -619,28 +620,9 @@ export class FullRewriter {
       emitter.writer.writeBytes(this.serializeDictionary(trailer));
       return offset;
     }
-    const dictionary = parsedDictionaryEntries([[TYPE, pdfName('XRef')], ...trailer.entries()]);
-    if (generate) {
-      return this.writePredictedCrossReference(xrefNumber, offset, dictionary);
-    }
-    // Object 0 carries generation 65,535, so the widths also hold the unused entries' generation.
-    const widths = fieldWidths([...this.entries.values()]);
     // Table 17, Index: "Default value: [0 Size]", the range the stream covers, so it is left out.
-    dictionary.set(TRAILER_KEYS.w, pdfArray([pdfInteger(1), pdfInteger(widths[0]), pdfInteger(widths[1])]));
-    dictionary.set(FILTER, pdfName('FlateDecode'));
-    const data = coveringStreamData(this.entries, size, widths);
-    const pair = this.identifier(this.serializeDictionary(dictionary));
-    if (pair !== undefined) {
-      dictionary.set(TRAILER_KEYS.id, idArray(pair));
-    }
-    emitter.writer.writeAscii(`${String(xrefNumber)} 0 obj\n`);
-    mergeSerialize(
-      emitter.writer,
-      { kind: 'stream', dictionary, data },
-      { original: undefined, bytes: new Uint8Array(), fractionDigits: this.input.fractionDigits, warn: ignore },
-    );
-    emitter.writer.writeAscii('\nendobj');
-    return offset;
+    const dictionary = parsedDictionaryEntries([[TYPE, pdfName('XRef')], ...trailer.entries()]);
+    return this.writeCrossReferenceStream(xrefNumber, offset, dictionary, generate);
   }
 
   private writeLayout(packed: PackedObjects<RewriteCandidate> | undefined, reread?: OperationBudgets): SaveWarning | undefined {

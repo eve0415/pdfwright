@@ -11,9 +11,10 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { ByteSource } from '../parse/byteSource.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { inOperation } from '../testing/inOperation.ts';
-import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
 import { cmyk } from './color.ts';
@@ -163,13 +164,29 @@ const converted = (): SavedPdf => {
 const cut = (bytes: Uint8Array, size: number): Array<Uint8Array> =>
   Array.from({ length: Math.ceil(bytes.length / size) }, (_, index) => bytes.subarray(index * size, (index + 1) * size));
 
+// Appending to a fixed Flate cross-reference stream pins the update's absolute offsets independently of full-rewrite compression.
+const flateXrefBase = (saved: SavedPdf): LoadedDocument => {
+  const offset = 226_964;
+  const data = Uint8Array.fromHex(
+    '789c63606060fdff9f9181819f810148d60249c69cc760f606a01c0303dbffff40921d4c7280494e302900d6f513a43e370244ca3581d9df407a190d41ec7546601304c1ea85c0a430986400e975cc03a9bc670ed69b032499949f004966d30920b2f434882cd307938960720a030300a86123be',
+  );
+  const stream = streamBody('/Type/XRef/Size 29/Root 1 0 R/W[1 3 2]/Filter/FlateDecode', latin1Text(data));
+  const trailer = latin1Bytes(`28 0 obj\n${stream}\nendobj\nstartxref\n${String(offset)}\n%%EOF\n`);
+  return loadDocument([...new ByteSource(saved.chunks).views(0, offset), trailer]);
+};
+
 const corpus = (): Array<readonly [string, SavedPdf]> => {
   const classic = source({ xref: 'classic' });
   const fromCreated = created();
   const editedFull = loadDocument(classic);
   edit(editedFull);
-  const reloaded = loadDocument(editedFull.save({ mode: 'full' }).chunks);
-  reloaded.set(pdfReference(FIRST_STREAM + 2, 0), plain(seededBytes(16_385, 90), 90));
+  const rewritten = editedFull.save({ mode: 'full' });
+  const reloaded = loadDocument(rewritten.chunks);
+  const appendBase = flateXrefBase(rewritten);
+  const reference = pdfReference(FIRST_STREAM + 2, 0);
+  const replacement = plain(seededBytes(16_385, 90), 90);
+  reloaded.set(reference, replacement);
+  appendBase.set(reference, replacement);
   return [
     ['created', fromCreated],
     ['converted', converted()],
@@ -180,7 +197,7 @@ const corpus = (): Array<readonly [string, SavedPdf]> => {
     ...loadedSaves('classic in 997-byte segments', cut(classic, 997)),
     ...loadedSaves('classic in 16,384-byte segments', cut(classic, 16_384)),
     ...loadedSaves('created and reloaded', fromCreated.chunks, add),
-    ['edited, reloaded and edited incremental', reloaded.save({ mode: 'incremental' })],
+    ['edited, reloaded and edited incremental', appendBase.save({ mode: 'incremental' })],
     ['edited, reloaded and edited full', reloaded.save({ mode: 'full' })],
   ];
 };
@@ -195,53 +212,53 @@ describe('saved stream data', () => {
 
   it('saves the bytes recorded for every kind of input, edit and mode, whatever the length of the stream data', () => {
     const digests = Object.fromEntries(corpus().map(([name, saved]) => [name, digest(saved)]));
-    // Recorded while the writers copied all stream data into their output buffers: emitting data as views changes no byte.
+    // Each digest covers the complete file, including any bytes emitted as views.
     expect(digests).toStrictEqual({
       'classic auto': '0ea7936c03773b41df87e5cc5af00c5c',
       'classic edited auto': 'c47d940e83e6505a96ea92e966df09df',
-      'classic edited full': '7eada17791903303979b3c1b6d0c8c73',
+      'classic edited full': 'cf20d277e773919be9f3d31ad18f3c12',
       'classic edited incremental': 'c47d940e83e6505a96ea92e966df09df',
-      'classic full': 'be13e378ad4afe52856ce3df809c7588',
+      'classic full': '789d71c9db94cc058de999bb4996a43e',
       'classic in 16,384-byte segments auto': '0ea7936c03773b41df87e5cc5af00c5c',
       'classic in 16,384-byte segments edited auto': 'c47d940e83e6505a96ea92e966df09df',
-      'classic in 16,384-byte segments edited full': '7eada17791903303979b3c1b6d0c8c73',
+      'classic in 16,384-byte segments edited full': 'cf20d277e773919be9f3d31ad18f3c12',
       'classic in 16,384-byte segments edited incremental': 'c47d940e83e6505a96ea92e966df09df',
-      'classic in 16,384-byte segments full': 'be13e378ad4afe52856ce3df809c7588',
+      'classic in 16,384-byte segments full': '789d71c9db94cc058de999bb4996a43e',
       'classic in 16,384-byte segments incremental': '0ea7936c03773b41df87e5cc5af00c5c',
       'classic in 997-byte segments auto': '0ea7936c03773b41df87e5cc5af00c5c',
       'classic in 997-byte segments edited auto': 'c47d940e83e6505a96ea92e966df09df',
-      'classic in 997-byte segments edited full': '7eada17791903303979b3c1b6d0c8c73',
+      'classic in 997-byte segments edited full': 'cf20d277e773919be9f3d31ad18f3c12',
       'classic in 997-byte segments edited incremental': 'c47d940e83e6505a96ea92e966df09df',
-      'classic in 997-byte segments full': 'be13e378ad4afe52856ce3df809c7588',
+      'classic in 997-byte segments full': '789d71c9db94cc058de999bb4996a43e',
       'classic in 997-byte segments incremental': '0ea7936c03773b41df87e5cc5af00c5c',
       'classic incremental': '0ea7936c03773b41df87e5cc5af00c5c',
-      converted: '82a671567918e521fab15f619fee08ce',
+      converted: 'd92c194257b8eb1be8cb3187fb7e1ddf',
       created: '46985dae0e53d9ab7591f0f18c7249d5',
       'created and reloaded auto': '46985dae0e53d9ab7591f0f18c7249d5',
       'created and reloaded edited auto': '587b7ad0e5471e24420e183b48db90d1',
-      'created and reloaded edited full': 'a70638ffc09c24db4bc21093a8ed46de',
+      'created and reloaded edited full': 'b4c8423e50bcb82413be8e0c76a66288',
       'created and reloaded edited incremental': '587b7ad0e5471e24420e183b48db90d1',
-      'created and reloaded full': '0eba255debfce15d3f53a85207a6a508',
+      'created and reloaded full': '0945a57d2d629374ccb8460a406a9d69',
       'created and reloaded incremental': '46985dae0e53d9ab7591f0f18c7249d5',
-      'edited, reloaded and edited full': '975d6e8cc1e1d0237a20e01d30ecaf71',
+      'edited, reloaded and edited full': 'e4dd98230763091236251ada7929dec7',
       'edited, reloaded and edited incremental': 'd3772019adeb5e9f6b886cea29a12ab3',
       'hybrid auto': '2a2668df2d24d490d9fe8d32ec60ecb0',
       'hybrid edited auto': '31bdd59ec3aaf5d11d2e921f7b1ed3c2',
-      'hybrid edited full': 'be909fe4e2ee8430fb156317874545e1',
+      'hybrid edited full': '77b8bb920b7c87218dd7180098a2ca36',
       'hybrid edited incremental': '31bdd59ec3aaf5d11d2e921f7b1ed3c2',
-      'hybrid full': '62de84b0360c335774054ef097e33540',
+      'hybrid full': 'a2d7f7882235b360bc7a49f24135711b',
       'hybrid incremental': '2a2668df2d24d490d9fe8d32ec60ecb0',
       'stream auto': '253d789df8dd63278e540fa69cea75d0',
       'stream edited auto': '3e24582de3ee1d94b4a2bb0c2b9450c3',
-      'stream edited full': 'ab7a3547769e1fbf63df51e8985d982f',
+      'stream edited full': '0323b10cc713687500ae8549baa5de85',
       'stream edited incremental': '3e24582de3ee1d94b4a2bb0c2b9450c3',
-      'stream full': '5ef5274ef7405e027b1d99ab67e4dca3',
+      'stream full': '7054b811b0a59509ecedf803be1bac6c',
       'stream incremental': '253d789df8dd63278e540fa69cea75d0',
       'wrong length auto': '4ffaeb037213b3e5bc89c207e2a4c031',
       'wrong length edited auto': 'c6fc19d459641374bf4962999844a145',
-      'wrong length edited full': '7eada17791903303979b3c1b6d0c8c73',
+      'wrong length edited full': 'cf20d277e773919be9f3d31ad18f3c12',
       'wrong length edited incremental': 'c6fc19d459641374bf4962999844a145',
-      'wrong length full': '2fbb8fe6c93f7b04a67a052a775b94c6',
+      'wrong length full': '2bec1bb92a240b4492352c3fc1d4804f',
       'wrong length incremental': '4ffaeb037213b3e5bc89c207e2a4c031',
     });
   });
