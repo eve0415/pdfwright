@@ -332,6 +332,8 @@ class LoadedPdf implements LoadedDocument {
       index: page.index,
       reference: page.reference,
       boxes: () => this.operation(() => page.boxes()),
+      box: name => this.operation(() => page.box(name)),
+      userUnit: () => this.operation(() => page.userUnit()),
       resources: () => this.operation(() => page.resources()),
       setBox: (box, rect) => {
         this.operation(() => {

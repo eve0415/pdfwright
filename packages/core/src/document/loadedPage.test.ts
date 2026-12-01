@@ -164,6 +164,50 @@ const inheriting = (pages: number): Uint8Array =>
     },
   ]).bytes;
 
+// A page whose ArtBox and BleedBox are malformed, so reading them as well would throw.
+const boxedPage = (extra: string) => load(`/MediaBox[0 0 100 70]/ArtBox[0 0 x]/BleedBox 5${extra}`).page(0);
+
+describe('one page box', () => {
+  it.each([
+    { case: 'a TrimBox of its own', extra: '/CropBox[1 1 99 69]/TrimBox[3 3 97 67]', name: 'TrimBox', rect: [3, 3, 97, 67], explicit: true },
+    { case: 'no TrimBox, from the CropBox', extra: '/CropBox[1 1 99 69]', name: 'TrimBox', rect: [1, 1, 99, 69], explicit: false },
+    { case: 'no TrimBox and no CropBox, from the MediaBox', extra: '', name: 'TrimBox', rect: [0, 0, 100, 70], explicit: false },
+    { case: 'no CropBox, from the MediaBox', extra: '', name: 'CropBox', rect: [0, 0, 100, 70], explicit: false },
+    { case: 'the MediaBox', extra: '/CropBox[1 1 99 69]', name: 'MediaBox', rect: [0, 0, 100, 70], explicit: true },
+  ] as const)('reads $case without reading the boxes it does not need', ({ extra, name, rect: expected, explicit }) => {
+    expect(boxedPage(extra).box(name)).toStrictEqual({ rect: expected, explicit });
+    expect(() => boxedPage(extra).boxes()).toThrow(ParseError);
+  });
+
+  it('reads a MediaBox from an ancestor', () => {
+    const inherited = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 40 30]>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<<>>/ArtBox[0 0 x]>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    ).page(0);
+    expect(inherited.box('TrimBox')).toStrictEqual({ rect: [0, 0, 40, 30], explicit: false });
+  });
+
+  it.each([
+    { case: 'none', extra: '', unit: 1 },
+    { case: 'a UserUnit of 2.5', extra: '/UserUnit 2.5', unit: 2.5 },
+  ])('reads the UserUnit when the page has $case', ({ extra, unit }) => {
+    expect(boxedPage(extra).userUnit()).toBe(unit);
+  });
+
+  it('refuses a UserUnit that is no number', () => {
+    expect(() => boxedPage('/UserUnit(x)').userUnit()).toThrow(ParseError);
+  });
+});
+
 describe('page resources', () => {
   // ISO 32000-1:2008, 7.7.3.3, Table 30: Resources is a dictionary. A page whose Resources is damaged loads, and reading its resources throws.
   it.each([
