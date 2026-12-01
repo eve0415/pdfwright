@@ -172,8 +172,8 @@ export class IndexedPalettes {
 
   /**
    * The colour an index selects in an Indexed space, in its base space (ISO 32000-1:2008, 8.6.6.3): each byte of the entry "shall be scaled to the range of the corresponding colour component in the base colour space; that is, 0 corresponds to the minimum value in the range for that component, and 255 corresponds to the maximum".
-   * 8.6.6.3 does not define an index that is not an integer from 0 to hival. Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 all paint the nearest entry, rounding a half up, and entry 0 for an index below 0, and so does this; past hival Poppler paints black where the others paint the last entry, so such an index gives undefined.
-   * Also undefined for another space, and a table too short for the entry or that cannot be read.
+   * 8.6.6.3: "If the value is a real number, it shall be rounded to the nearest integer; if it is outside the range 0 to hival, it shall be adjusted to the nearest value within that range". Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 all round a half up and paint entry 0 below 0, and so does this; past hival Poppler paints black where the others paint the last entry, so such an index gives undefined rather than a colour one of them does not paint.
+   * Also undefined for another space, a hival past 255, which 8.6.6.3 forbids, and a table too short for the entry or that cannot be read.
    */
   lookup(space: PdfObject | undefined, value: number): ReadonlyArray<number> | undefined {
     if (space?.kind !== 'array' || colorSpaceFamily(this.read, space) !== 'Indexed') {
@@ -182,7 +182,7 @@ export class IndexedPalettes {
     const [, hival] = componentRanges(this.read, space) ?? [];
     const ranges = componentRanges(this.read, this.read(space.items[1]));
     const index = Math.max(0, Math.floor(value + 0.5));
-    if (hival === undefined || ranges === undefined || !Number.isFinite(value) || index > hival) {
+    if (hival === undefined || hival > 255 || ranges === undefined || !Number.isFinite(value) || index > hival) {
       return undefined;
     }
     const table = this.table(space);

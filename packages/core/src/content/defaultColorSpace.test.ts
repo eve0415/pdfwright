@@ -32,6 +32,7 @@ const SPACES: ReadonlyArray<TestObject> = [
       '/S7[/Indexed 101 0 R 1 103 0 R]',
       '/S8[/Indexed/DeviceRGB 1<000000FF80>]',
       '/S9[/ICCBased 104 0 R]',
+      `/S10[/Indexed/DeviceGray 256<${'FF'.repeat(257)}>]`,
       '>>>>',
     ].join(''),
   },
@@ -63,9 +64,11 @@ const inside =
     inOperation(body);
   };
 
-const lookup = (name: string, index: number): ReadonlyArray<number> | undefined => {
+// Looks indexes up in the named spaces through one set of palettes, so that palettes kept for one space and read for another would show.
+const palettes = (): ((name: string, index: number) => ReadonlyArray<number> | undefined) => {
   const { document, read, space } = fixture();
-  return new IndexedPalettes(document, read).lookup(space(name), index);
+  const shared = new IndexedPalettes(document, read);
+  return (name, index) => shared.lookup(space(name), index);
 };
 
 // A colour space as PDF syntax, with references kept as written.
@@ -146,6 +149,7 @@ describe('indexed palettes', () => {
   it(
     'reads an index through its palette, scaled to the range of each base component',
     inside(() => {
+      const lookup = palettes();
       // ISO 32000-1:2008, 8.6.6.3: each byte "shall be scaled to the range of the corresponding colour component in the base colour space; that is, 0 corresponds to the minimum value in the range for that component, and 255 corresponds to the maximum".
       expect([lookup('S4', 1), lookup('S5', 1), lookup('S4', 0), lookup('S6', 0), lookup('S7', 1)]).toStrictEqual([
         [1, 128 / 255, 0],
@@ -160,6 +164,7 @@ describe('indexed palettes', () => {
   it(
     'reads a fractional index as the nearest entry, rounding a half up, and an index below 0 as entry 0, as renderers paint them',
     inside(() => {
+      const lookup = palettes();
       // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 agree on each of these.
       expect([lookup('S4', 0.49), lookup('S4', 0.5), lookup('S4', 1.4), lookup('S4', -0.3), lookup('S4', -1)]).toStrictEqual([
         [0, 0, 0],
@@ -172,11 +177,13 @@ describe('indexed palettes', () => {
   );
 
   it(
-    'gives no colour for an index that rounds past hival, or one the palette is too short for',
+    'gives no colour for an index that rounds past hival, a hival past 255, or a palette too short for the entry',
     inside(() => {
-      // Past hival, Poppler 25.03 paints black where the others paint the last entry. The palette of S8 holds 5 bytes, one short of the second entry.
-      expect([lookup('S4', 1.49), lookup('S4', 1.5), lookup('S4', Number.NaN), lookup('S8', 1), lookup('S8', 0)]).toStrictEqual([
+      const lookup = palettes();
+      // 8.6.6.3 adjusts an index past hival "to the nearest value within that range", as Ghostscript 10.05.1 and MuPDF 1.25.1 paint it, but Poppler 25.03 paints black. 8.6.6.3 also says "hival shall be no greater than 255". The palette of S8 holds 5 bytes, one short of the second entry.
+      expect([lookup('S4', 1.49), lookup('S4', 1.5), lookup('S4', Number.NaN), lookup('S10', 255), lookup('S8', 1), lookup('S8', 0)]).toStrictEqual([
         [1, 128 / 255, 0],
+        undefined,
         undefined,
         undefined,
         undefined,
