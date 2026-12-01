@@ -86,7 +86,7 @@ describe('deterministic output across runtimes', () => {
   it('pins documents with embedded fonts, created and appended', () => {
     const [created, appended] = fontPdfs();
     expect(fontPdfs()).toStrictEqual([created, appended]);
-    expect([digest(created), digest(appended)]).toStrictEqual(['6f1bd9299247c31c00d59cc307ec77e3', 'f541e2f5aa6ebd8b29f7616c160e3b5f']);
+    expect([digest(created), digest(appended)]).toStrictEqual(['91f5f8485b337d95bf200d880bbed251', 'ce59e7b4678bf028151936a99ea05fff']);
   });
 
   it('pins a production page, fresh XMP, metadata edit and CMYK conversion', () => {

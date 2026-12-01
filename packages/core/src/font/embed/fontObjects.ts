@@ -67,7 +67,7 @@ export const fontObjects = (
   const whole = font.embedding?.noSubsetting === true;
   const program = whole ? wholeProgram(internals) : subsetProgram(internals, font.glyphCount, glyphClosure(internals, font.glyphCount, units.glyphs));
   const name = baseFontName(font.postScriptName, font.familyName);
-  const tag = whole ? undefined : subsetTag(units.glyphs, name, taken);
+  const tag = whole ? undefined : subsetTag(program, name, taken);
   const fontName = pdfName(tag === undefined ? name : `${tag}+${name}`);
   const scale = 1000 / font.unitsPerEm;
   const scaled = (value: number): PdfDirectObject => pdfReal(value * scale);

@@ -20,19 +20,19 @@ describe('baseFontName', () => {
 });
 
 describe('subsetTag', () => {
-  it("takes six letters from the first six bytes of the MD5 of the sorted glyph IDs and the name, each byte's remainder by 26 after A", () => {
-    const digest = md5(Uint8Array.from([0, 1, 0, 3, 1, 0, ...new TextEncoder().encode('Test')]));
+  it("takes six letters from the first six bytes of the MD5 of the program and the name, each byte's remainder by 26 after A", () => {
+    const program = Uint8Array.of(0, 1, 0, 0, 7, 9);
+    const digest = md5(Uint8Array.of(0, 1, 0, 0, 7, 9, ...new TextEncoder().encode('Test')));
     const expected = String.fromCodePoint(...[...digest.subarray(0, 6)].map(byte => 0x41 + (byte % 26)));
-    expect(subsetTag([256, 3, 1, 3], 'Test', new Set())).toBe(expected);
-    expect(subsetTag([1, 3, 256], 'Test', new Set())).toBe(expected);
-    expect(subsetTag([1, 3, 256], 'Test2', new Set())).not.toBe(expected);
-    expect(subsetTag([1, 3, 257], 'Test', new Set())).not.toBe(expected);
+    expect(subsetTag(program, 'Test', new Set())).toBe(expected);
+    expect(subsetTag(program, 'Test2', new Set())).not.toBe(expected);
+    expect(subsetTag(Uint8Array.of(0, 1, 0, 0, 7, 8), 'Test', new Set())).not.toBe(expected);
   });
 
   it('moves a tag another font holds to the next tags in base-26 order, carrying past Z and wrapping after ZZZZZZ', () => {
-    const tag = subsetTag([1], 'Test', new Set());
-    expect(subsetTag([1], 'Test', new Set([tag]))).toBe(nextTag(tag));
-    expect(subsetTag([1], 'Test', new Set([tag, nextTag(tag)]))).toBe(nextTag(nextTag(tag)));
+    const tag = subsetTag(Uint8Array.of(1), 'Test', new Set());
+    expect(subsetTag(Uint8Array.of(1), 'Test', new Set([tag]))).toBe(nextTag(tag));
+    expect(subsetTag(Uint8Array.of(1), 'Test', new Set([tag, nextTag(tag)]))).toBe(nextTag(nextTag(tag)));
     expect(nextTag('ABCDEF')).toBe('ABCDEG');
     expect(nextTag('ABCDEZ')).toBe('ABCDFA');
     expect(nextTag('AZZZZZ')).toBe('BAAAAA');

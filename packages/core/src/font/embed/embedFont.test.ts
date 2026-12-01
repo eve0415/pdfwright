@@ -487,6 +487,24 @@ describe('embedFont', () => {
       expect(extractText(loadDocument(document.save().toBytes()), 1).glyphs.map(glyph => [glyph.text, glyph.gid])).toStrictEqual([['B', 2]]);
     });
 
+    it('gives a font a tag apart from a font of the same name and glyph IDs that the file already holds with other outlines', () => {
+      const created = createDocument();
+      const first = embedFont(created, FONT);
+      created.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
+        showText(content, first, 10, [10, 10], 'AB');
+      });
+      const document = loadDocument(created.save().toBytes());
+      // Another release of the font: the same PostScript name and glyph IDs, with another advance for A.
+      const release = fontOf({ glyphs: OPTIONS.glyphs.map((glyph, index) => (index === 1 ? { ...glyph, advance: 1300 } : glyph)) });
+      const second = embedFont(document, release);
+      document.page(0).appendContent(content => {
+        showText(content, second, 10, [10, 50], 'AB');
+      });
+      const fonts = listFonts(loadDocument(document.save().toBytes())).fonts;
+      expect(fonts.map(font => font.problems)).toStrictEqual([[], []]);
+      expect(new Set(fonts.map(font => (font.subset.state === 'subset' ? font.subset.tag : ''))).size).toBe(2);
+    });
+
     it('reuses the name an earlier append gave the font on the same page', () => {
       const document = loadDocument(sourcePdf());
       const handle = embedFont(document, FONT);

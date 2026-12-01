@@ -40,18 +40,15 @@ export const nextTag = (tag: string): string => {
 };
 
 /**
- * The subset tag of ISO 32000-1:2008, 9.6.4, "a tag followed by a plus sign … The tag shall consist of exactly six uppercase letters": 'A' plus each of the first six bytes modulo 26 of the MD5 of the distinct glyph IDs, sorted and written as two bytes each, followed by the name.
+ * The subset tag of ISO 32000-1:2008, 9.6.4, "a tag followed by a plus sign … The tag shall consist of exactly six uppercase letters": 'A' plus each of the first six bytes modulo 26 of the MD5 of the subset program followed by the name.
+ * The program decides the tag, so two subsets with other outlines or other glyphs get other tags, as 9.6.4 asks of "different subsets in the same PDF file", also against fonts a loaded file already holds, unless their digests happen to agree; equal programs get equal tags.
  * A tag in `taken` moves to the next tag in base-26 order that is not.
  */
-export const subsetTag = (glyphs: Iterable<number>, name: string, taken: ReadonlySet<string>): string => {
-  const sorted = [...new Set(glyphs)].toSorted((left, right) => left - right);
+export const subsetTag = (program: Uint8Array, name: string, taken: ReadonlySet<string>): string => {
   const nameBytes = new TextEncoder().encode(name);
-  const input = new Uint8Array(2 * sorted.length + nameBytes.length);
-  for (const [index, glyph] of sorted.entries()) {
-    input[2 * index] = glyph >> 8;
-    input[2 * index + 1] = glyph & 0xff;
-  }
-  input.set(nameBytes, 2 * sorted.length);
+  const input = new Uint8Array(program.length + nameBytes.length);
+  input.set(program);
+  input.set(nameBytes, program.length);
   let tag = String.fromCodePoint(...[...md5(input).subarray(0, 6)].map(byte => 0x41 + (byte % 26)));
   while (taken.has(tag)) {
     tag = nextTag(tag);
