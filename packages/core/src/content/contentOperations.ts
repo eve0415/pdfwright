@@ -12,7 +12,7 @@ import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
 import { WindowEndError } from '../parse/windowEndError.ts';
 
-import { inlineImageData } from './inlineImageData.ts';
+import { InlineImageEnds, inlineImageData } from './inlineImageData.ts';
 
 // An operator cannot consume an unbounded stack, even when the stream has few or no operators.
 export const MAX_CONTENT_OPERANDS = 16_384;
@@ -41,11 +41,11 @@ export interface InlineImage {
   /** The key and value operands between BI and ID, in order and unchecked, keys abbreviated or not (Tables 93 and 94). */
   readonly parameters: ReadonlyArray<ContentOperand>;
   /**
-   * The data between ID and EI as stored, not decoded, and a view of the bytes of the stream that holds ID, never a copy.
+   * The data between ID and EI as stored, not decoded: a view of the bytes of the stream that holds ID as they were given, or of the copy made of content whose memory is shared or resizable.
    * It starts after the one white-space character that follows ID, or at the byte after ID when none does.
-   * Unfiltered data whose W, H and BPC (or IM) and a device CS give its length, each row padded to a whole byte (8.9.3), ends there when white space and EI follow it, so that EI bytes among the samples do not end it.
-   * Data whose first filter is DCTDecode ends at the first EI between white-space characters after the JPEG's end marker, when its markers can be followed that far.
-   * Other data ends before the white-space character that precedes the first EI followed by white space or the end of the stream, or runs to the end of the stream when no EI follows.
+   * Unfiltered data whose W, H, BPC and CS (a device colour space or Indexed, by name), or W, H and IM, give its length, each row padded to a whole byte (8.9.3), ends there when white space and EI follow, so that EI bytes among the samples do not end it.
+   * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's end marker, when its markers lead there and white space and EI follow it, so that EI bytes in a COM segment or the scan data do not end it.
+   * Other data, and data those rules do not end, ends before the white-space character that precedes the first EI followed by white space or the end of the stream, or runs to the end of the stream when no EI follows.
    */
   readonly data: Uint8Array;
 }
@@ -228,7 +228,7 @@ class OperationReader {
 
   *read(bytes: Uint8Array, stream: number, last: boolean): Generator<SpannedContentOperation> {
     const context = quiet(this.names);
-    const jpegWalk = { remaining: bytes.length };
+    const imageEnds = new InlineImageEnds(bytes);
     let start = 0;
     if (this.open !== undefined) {
       const resumed = this.resume(this.open, bytes, last, context);
@@ -280,7 +280,7 @@ class OperationReader {
           // ISO 32000-1:2008, 8.9.7: "BI and ID shall bracket a series of key-value pairs specifying the characteristics of the image, such as its dimensions and colour space; the image data shall follow between the ID and EI operators".
           if (operator === 'ID') {
             const parameters = this.take();
-            const data = inlineImageData(lexer, directValues(parameters), jpegWalk);
+            const data = inlineImageData(lexer, directValues(parameters), imageEnds);
             yield {
               operator: 'BI',
               operands: image.operands,
@@ -438,13 +438,13 @@ const limit = (value: unknown, fallback: number, name: string): number => {
  * Malformed numbers are kept as `invalid` operands, and closing delimiters with nothing open as `stray-delimiter` operands.
  * Operands left after the last operator are the generator's return value.
  *
- * Content that cannot be read throws ParseError, with no `reason`: an unterminated literal or hexadecimal string, a hexadecimal string holding a character that is not a hexadecimal digit, an array or dictionary that the end of the content interrupts or that holds a closing delimiter of the other kind, a `)`, a brace or one of the file-syntax keywords `R`, `obj`, `endobj`, `stream`, `endstream`, `xref`, `trailer` and `startxref`, and a dictionary key that is not a name or has no value.
- * Its `offset` is where reading failed in the stream; for an array or dictionary operand that continues into later streams, it counts from the operand's start in its first stream as if the streams' pieces of it were joined with one byte between them.
+ * Content that cannot be read throws ParseError, with no `reason`: an unterminated literal or hexadecimal string, a hexadecimal string holding a character that is not a hexadecimal digit, an array or dictionary that the end of the content interrupts or that holds a delimiter that does not belong there, such as `)`, `>`, a brace or the closing delimiter of the other kind, or one of the file-syntax keywords `R`, `obj`, `endobj`, `stream`, `endstream`, `xref`, `trailer` and `startxref`, and a dictionary key that is not a name or has no value.
+ * Its `offset` is that of the string, token or hexadecimal character that cannot be read, in its stream; for an array or dictionary operand that continues into later streams, it counts from the operand's start in its first stream as if the streams' pieces of it were joined with one byte between them.
  * Limits throw ResourceLimitError: `max-nesting` past `maxNesting`, `max-operations` past `maxOperations`, `content-operands` for more than 16,384 operands before one operator, `object-values` for more than 16,384 values in one array or dictionary operand, itself included and dictionary keys not, and `max-token-bytes` for a name, number or operator of more than 65,536 source bytes.
  * Parsing nests a call for each level of nesting, so a `maxNesting` far above the default can exhaust the runtime's call stack on deeply nested content, which throws the runtime's RangeError.
  * The options are checked when the function is called: a limit that is not a non-negative integer, or content that is not a Uint8Array or an array of them, throws InvalidArgumentError.
  *
- * Memory does not grow with the operations read, except that an array or dictionary operand that continues into later streams is joined into one copy of its bytes; stopping early, as a `break` out of a `for...of` loop does, reads nothing further. The work is linear in the content's length.
+ * Memory does not grow with the operations read, with two exceptions: an array or dictionary operand that continues into later streams is joined into one copy of its bytes, and a stream whose inline images need it gets tables for finding their ends, at most a quarter of the stream's length (one bit per byte once a DCT image's JPEG markers lead to no end marker, and 4 bytes per 64 once a run of white space after measured data, or JPEG scan data, crosses a 64-byte boundary). Stopping early, as a `break` out of a `for...of` loop does, reads nothing further. The work is linear in the content's length.
  * The content is not copied: inline image data is a view of it, so the content must not change until iteration ends, nor while the data is in use. Content whose memory is a SharedArrayBuffer or a resizable ArrayBuffer is copied when the function is called. Every other value read is a new object, and no two operations share one.
  * No document is read, so nothing counts toward a document's operation limits.
  */

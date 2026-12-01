@@ -113,16 +113,16 @@ for (const { operator, operands } of readContentOperations(content)) {
 }
 ```
 
-Operators are yielded as written, BX, EX and unknown operators included. An inline image comes as one BI operation whose `inlineImage` holds its parameters and its data as stored, not decoded; unfiltered data is measured from its parameters, data whose first filter is DCTDecode ends after the JPEG's end marker, and other data ends at the first `EI` between white-space characters (8.9.7). Operands left after the last operator are the generator's return value.
+Operators are yielded as written, BX, EX and unknown operators included. An inline image comes as one BI operation whose `inlineImage` holds its parameters and its data as stored, not decoded; unfiltered data is measured from its parameters, data whose first filter is DCTDecode ends after the JPEG's end marker when white space and `EI` follow it, and other data ends at the first `EI` between white-space characters (8.9.7). Operands left after the last operator are the generator's return value.
 
 | `ReadContentOptions` option |    Default | Past it                                                                 |
 | --------------------------- | ---------: | ----------------------------------------------------------------------- |
 | `maxNesting`                |        256 | `ResourceLimitError` `max-nesting`                                      |
 | `maxOperations`             | 10,000,000 | `ResourceLimitError` `max-operations`, before that operation is yielded |
 
-Fixed caps also apply: 16,384 operands before one operator (`content-operands`), 16,384 values in one operand (`object-values`) and 65,536 bytes in one name, number or operator (`max-token-bytes`). Content that cannot be read, such as an unterminated string, throws `ParseError` with the offset where reading failed; malformed numbers and closing delimiters with nothing open are kept as operands. Options are checked when the function is called, and a value that is not a non-negative integer throws `InvalidArgumentError`.
+Fixed caps also apply: 16,384 operands before one operator (`content-operands`), 16,384 values in one operand (`object-values`) and 65,536 bytes in one name, number or operator (`max-token-bytes`). Content that cannot be read, such as an unterminated string, throws `ParseError` with the offset of what cannot be read; malformed numbers and closing delimiters with nothing open are kept as operands. Options are checked when the function is called, and a value that is not a non-negative integer throws `InvalidArgumentError`.
 
-Memory does not grow with the operations read, and stopping early reads nothing further. The content is not copied: inline image data is a view of it, so the content must not change while the generator or the data is in use, except that content whose memory is a `SharedArrayBuffer` or a resizable `ArrayBuffer` is copied when the function is called. Every other value is new, and no two operations share an array.
+Memory does not grow with the operations read, and stopping early reads nothing further. Two things take more: an array or dictionary operand that continues into a later stream is joined into one copy of its bytes, and a stream whose inline images need it gets tables for finding where they end, at most a quarter of the stream's length. The content is not copied: inline image data is a view of it, so the content must not change while the generator or the data is in use, except that content whose memory is a `SharedArrayBuffer` or a resizable `ArrayBuffer` is copied when the function is called. Every other value is new, and no two operations share an array.
 
 ## Document parsing limits
 

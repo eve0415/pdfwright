@@ -61,19 +61,6 @@ const unfilteredImageLength = (parameters: ReadonlyArray<PdfDirectObject>): numb
   return Number.isSafeInteger(rowBits) && Number.isSafeInteger(length) ? length : undefined;
 };
 
-const exactInlineEnd = (bytes: Uint8Array, start: number, length: number): number | undefined => {
-  if (start + length >= bytes.length) {
-    return undefined;
-  }
-  let end = start + length;
-  while (end < bytes.length && isWhitespace(bytes[end] ?? 0)) {
-    end++;
-  }
-  return end > start + length && bytes[end] === 0x45 && bytes[end + 1] === 0x49 && (end + 2 >= bytes.length || isWhitespace(bytes[end + 2] ?? 0))
-    ? end + 2
-    : undefined;
-};
-
 // ISO 32000-1:2008, 8.9.7, Table 94 abbreviates DCTDecode as DCT; the first filter of a chain is the one the stored bytes are encoded with (7.4.1).
 const firstFilterIsDct = (parameters: ReadonlyArray<PdfDirectObject>): boolean => {
   const filter = inlineParameter(parameters, ['F', 'Filter']);
@@ -90,27 +77,110 @@ const MARKER = 0xff;
 // ITU-T T.81 (1992), B.1.1.3: RSTm (0xD0 to 0xD7), SOI, EOI and TEM stand alone; every other marker begins a segment with a length.
 const isRestart = (code: number): boolean => code >= 0xd0 && code <= 0xd7;
 
-/** Bytes the JPEG walks of one content stream may still visit, so that walks that fail cannot together visit more than the stream's length. */
-export interface JpegWalkBudget {
-  remaining: number;
-}
+// Bytes per entry of the tables of run ends.
+const BLOCK = 64;
 
 /**
- * The end of the JPEG that starts at `start`, after its EOI marker, or undefined when the bytes are not a JPEG that ends within them and within `budget`, which is charged the bytes walked.
- * Marker segments are skipped by their length (ITU-T T.81 (1992), B.1.1.4) and entropy-coded data up to the next marker that is not a stuffed 0xFF00 or an RSTm (B.1.1.5), so that bytes inside a COM segment or the scan data never end it.
+ * For each block of BLOCK bytes, the end of a run that starts at the block's first byte, filled in when first needed.
+ * Each lookup reads at most one block's bytes, and each table entry is computed once, so the lookups of one stream read each byte a bounded number of times however many images ask.
  */
-const jpegEnd = (bytes: Uint8Array, start: number, budget: JpegWalkBudget): number | undefined => {
-  const limit = Math.min(bytes.length, start + budget.remaining);
-  let position = start + 2;
-  let end: number | undefined;
-  if (bytes[start] === MARKER && bytes[start + 1] === 0xd8) {
-    while (position + 1 < limit) {
+class RunEnds {
+  private readonly bytes: Uint8Array;
+  // Whether the run continues past `position`.
+  private readonly continues: (bytes: Uint8Array, position: number) => boolean;
+  private table: Int32Array | undefined = undefined;
+
+  constructor(bytes: Uint8Array, continues: (bytes: Uint8Array, position: number) => boolean) {
+    this.bytes = bytes;
+    this.continues = continues;
+  }
+
+  /** The first position at or after `from` where the run stops, or the stream's length. */
+  end(from: number): number {
+    const { bytes, continues } = this;
+    let position = from;
+    const blockEnd = Math.min(bytes.length, (Math.floor(from / BLOCK) + 1) * BLOCK);
+    while (position < blockEnd && continues(bytes, position)) {
+      position++;
+    }
+    return position < blockEnd || position >= bytes.length ? position : this.fromBlock(position / BLOCK);
+  }
+
+  private fromBlock(block: number): number {
+    const { bytes, continues } = this;
+    const table = (this.table ??= new Int32Array(Math.ceil(bytes.length / BLOCK)).fill(-1));
+    const known = table[block] ?? -1;
+    if (known >= 0) {
+      return known;
+    }
+    let position = block * BLOCK;
+    while (position < bytes.length && continues(bytes, position)) {
+      position++;
+      // A later block whose end is known ends this run too.
+      const later = position % BLOCK === 0 ? (table[position / BLOCK] ?? -1) : -1;
+      if (later >= 0) {
+        position = later;
+        break;
+      }
+    }
+    // Every block that starts inside the run ends where it does; the blocks from a known one on are filled already.
+    for (let index = block; index === block || (index * BLOCK < position && (table[index] ?? 0) < 0); index++) {
+      table[index] = position;
+    }
+    return position;
+  }
+}
+
+const whitespaceContinues = (bytes: Uint8Array, position: number): boolean => isWhitespace(bytes[position] ?? 0);
+
+// ITU-T T.81 (1992), B.1.1.5: entropy-coded data runs to the next marker that is not a stuffed 0xFF00 or an RSTm; the last byte of the stream cannot start a marker.
+const scanContinues = (bytes: Uint8Array, position: number): boolean =>
+  position + 1 < bytes.length && !(bytes[position] === MARKER && bytes[position + 1] !== 0 && !isRestart(bytes[position + 1] ?? 0));
+
+/**
+ * What the searches for the ends of one content stream's inline images learn, so that together they stay linear in the stream's length: where white-space runs and JPEG scan data end, and the marker positions from which a JPEG walk found no end.
+ * A walk from a marker position always ends the same way, so a later walk that reaches a position an earlier walk failed from stops there.
+ * The tables take at most 4 bytes per 64 bytes of the stream each, and the record of failed walks one bit per byte, each allocated only when first needed.
+ */
+export class InlineImageEnds {
+  private readonly bytes: Uint8Array;
+  private readonly whitespace: RunEnds;
+  private readonly scans: RunEnds;
+  private failed: Uint8Array | undefined = undefined;
+
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes;
+    this.whitespace = new RunEnds(bytes, whitespaceContinues);
+    this.scans = new RunEnds(bytes, scanContinues);
+  }
+
+  /** The position of the EI that the white space starting at `from` leads to, followed by white space or the end of the stream, or undefined when no white space or no such EI follows. */
+  eiAfter(from: number): number | undefined {
+    const { bytes } = this;
+    const end = this.whitespace.end(from);
+    return end > from && bytes[end] === 0x45 && bytes[end + 1] === 0x49 && (end + 2 >= bytes.length || isWhitespace(bytes[end + 2] ?? 0)) ? end : undefined;
+  }
+
+  /**
+   * The position of the EI after the JPEG that starts at `start`, or undefined when the bytes are not a JPEG whose markers lead to an EOI that white space and EI follow.
+   * Marker segments are skipped by their length (ITU-T T.81 (1992), B.1.1.4) and entropy-coded data up to the next marker (B.1.1.5), so that bytes inside a COM segment or the scan data never end it.
+   */
+  jpegEi(start: number): number | undefined {
+    const { bytes } = this;
+    if (bytes[start] !== MARKER || bytes[start + 1] !== 0xd8) {
+      return undefined;
+    }
+    const markers: Array<number> = [];
+    let position = start + 2;
+    let found: number | undefined;
+    while (position + 1 < bytes.length && !this.failedFrom(position)) {
+      markers.push(position);
       const code = bytes[position + 1] ?? 0;
       if (bytes[position] !== MARKER) {
         break;
       }
       if (code === 0xd9) {
-        end = position + 2;
+        found = this.eiAfter(position + 2);
         break;
       }
       // B.1.1.2: "Any marker may optionally be preceded by any number of fill bytes, which are bytes assigned code X'FF'".
@@ -123,40 +193,54 @@ const jpegEnd = (bytes: Uint8Array, start: number, budget: JpegWalkBudget): numb
         continue;
       }
       const length = (bytes[position + 2] ?? 0) * 256 + (bytes[position + 3] ?? 0);
-      if (position + 3 >= limit || length < 2) {
+      if (position + 3 >= bytes.length || length < 2) {
         break;
       }
       position += 2 + length;
-      if (code === 0xda) {
-        while (position + 1 < limit && !(bytes[position] === MARKER && bytes[position + 1] !== 0 && !isRestart(bytes[position + 1] ?? 0))) {
-          position++;
-        }
+      if (code === 0xda && position < bytes.length) {
+        position = this.scans.end(position);
       }
     }
+    if (found === undefined) {
+      this.fail(markers);
+    }
+    return found;
   }
-  // The walk has read up to the two bytes of the marker it stopped at.
-  budget.remaining -= Math.min(position + 2, limit) - start;
-  return end;
-};
+
+  private failedFrom(position: number): boolean {
+    return this.failed !== undefined && ((this.failed[position >> 3] ?? 0) & (1 << (position & 7))) !== 0;
+  }
+
+  private fail(markers: ReadonlyArray<number>): void {
+    const failed = (this.failed ??= new Uint8Array(Math.ceil(this.bytes.length / 8) + 1));
+    for (const position of markers) {
+      failed[position >> 3] = (failed[position >> 3] ?? 0) | (1 << (position & 7));
+    }
+  }
+}
 
 // ISO 32000-1:2008, 8.9.7: "Unless the image uses ASCIIHexDecode or ASCII85Decode as one of its filters, the ID operator shall be followed by a single white-space character, and the next character shall be interpreted as the first byte of image data."
 /**
  * Reads the data of an inline image whose parameters the lexer has just read up to and including ID, and leaves the lexer after the EI that ends it.
- * Unfiltered data is measured from width, height, components and bits per component, so that an EI sequence inside the samples does not end it.
- * Data whose first filter is DCTDecode ends at the first EI between white-space characters after the JPEG's EOI marker, so that an EI sequence inside a COM segment or the scan data does not end it; when the JPEG's markers cannot be followed to EOI within `budget`, the scan for EI starts at the data.
- * Other data ends at the first EI between white-space characters.
+ * Unfiltered data is measured from width, height, components and bits per component, so that an EI sequence inside the samples does not end it, when white space and EI follow the measured length.
+ * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's EOI marker, so that an EI sequence inside a COM segment or the scan data does not end it, when white space and EI follow EOI.
+ * Other data, and data that these do not end, ends before the white-space character that precedes the first EI between white-space characters.
  */
-export const inlineImageData = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, budget: JpegWalkBudget): Uint8Array => {
+export const inlineImageData = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): Uint8Array => {
   const { bytes } = lexer;
   const start = lexer.position + (isWhitespace(bytes[lexer.position] ?? 0) ? 1 : 0);
   const length = unfilteredImageLength(parameters);
-  const exact = length === undefined ? undefined : exactInlineEnd(bytes, start, length);
+  const exact = length === undefined || start + length >= bytes.length ? undefined : ends.eiAfter(start + length);
   if (exact !== undefined && length !== undefined) {
-    lexer.seek(exact);
+    lexer.seek(exact + 2);
     return bytes.subarray(start, start + length);
   }
-  const from = firstFilterIsDct(parameters) ? (jpegEnd(bytes, start, budget) ?? start) : start;
-  for (let position = from; position + 1 < bytes.length; position++) {
+  const jpeg = firstFilterIsDct(parameters) ? ends.jpegEi(start) : undefined;
+  if (jpeg !== undefined) {
+    lexer.seek(jpeg + 2);
+    return bytes.subarray(start, jpeg - 1);
+  }
+  for (let position = start; position + 1 < bytes.length; position++) {
     if (
       bytes[position] === 0x45 &&
       bytes[position + 1] === 0x49 &&

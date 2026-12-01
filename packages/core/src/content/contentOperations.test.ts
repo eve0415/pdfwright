@@ -252,17 +252,49 @@ describe('content operations', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 8.9.7 sets no bound on the white space before EI, so 65 spaces still end the measured samples, which hold bytes that read as text operators.
+  it('ends measured samples at the EI that a long run of white space separates from them', () => {
+    const samples = '\nEI\nBT /F1 10 Tf 10 120 Td (INSIDE) Tj ET\n';
+    const content = `BT (BEFORE) Tj ET q BI /W ${String(samples.length)} /H 1 /BPC 8 /CS /G ID ${samples}${' '.repeat(65)}EI Q BT (AFTER) Tj ET`;
+    const at = (text: string, from = 0): number => content.indexOf(text, from);
+    expect(publicRead(content)).toStrictEqual({
+      read: [
+        { operator: 'BT', operands: [], stream: 0, offset: 0 },
+        { operator: 'Tj', operands: [{ kind: 'string', bytes: latin1Bytes('BEFORE'), encoding: 'literal' }], stream: 0, offset: at('Tj') },
+        { operator: 'ET', operands: [], stream: 0, offset: at('ET') },
+        { operator: 'q', operands: [], stream: 0, offset: at('q ') },
+        {
+          operator: 'BI',
+          operands: [],
+          inlineImage: {
+            parameters: [name('W'), integer(samples.length), name('H'), integer(1), name('BPC'), integer(8), name('CS'), name('G')],
+            data: latin1Bytes(samples),
+          },
+          stream: 0,
+          offset: at('BI'),
+        },
+        { operator: 'Q', operands: [], stream: 0, offset: at('Q') },
+        { operator: 'BT', operands: [], stream: 0, offset: at('BT', at('Q')) },
+        { operator: 'Tj', operands: [{ kind: 'string', bytes: latin1Bytes('AFTER'), encoding: 'literal' }], stream: 0, offset: at('Tj', at('Q')) },
+        { operator: 'ET', operands: [], stream: 0, offset: at('ET', at('Q')) },
+      ],
+      returned: [],
+    });
+  });
+
   describe('a DCT inline image', () => {
     it('reads past an EI sequence in a COM segment to the EI after the end of the JPEG', () => {
       expect(imageData(`q ${dctImage(jpeg(' EI '))} Q`)).toStrictEqual(['q', jpeg(' EI '), 'Q']);
     });
 
-    // The first walk skips by a segment length past the end of the stream, which leaves the budget the bytes before the first image, fewer than the second JPEG's.
-    it('follows the markers of the JPEGs in one stream for at most its length in all, and scans for EI after that', () => {
+    // The first walk skips by a segment length past the end of the stream and finds no end.
+    it('reads a JPEG after one whose markers lead nowhere as it reads it in a stream of its own', () => {
       const unending = '\u00FF\u00D8\u00FF\u00FE\u00FF\u00FF';
       const second = jpeg(' EI '.padEnd(64, 'c'));
-      expect(imageData(`${dctImage(unending)} ${dctImage(second)} Q`)).toStrictEqual([unending, second.slice(0, 6), second.slice(10), 'EI', 'Q']);
-      expect(imageData([dctImage(unending), `${dctImage(second)} Q`])).toStrictEqual([unending, second, 'Q']);
+      expect([imageData(`${dctImage(unending)} ${dctImage(second)} Q`), imageData([dctImage(unending), `${dctImage(second)} Q`])]).toStrictEqual([
+        [unending, second, 'Q'],
+        [unending, second, 'Q'],
+      ]);
     });
   });
 
@@ -619,6 +651,76 @@ describe('readContentOperations', () => {
     it('accepts the largest safe integer as maxOperations', () => {
       expect(operators(publicRead('q Q', { maxOperations: Number.MAX_SAFE_INTEGER }))).toStrictEqual(['q', 'Q']);
     });
+  });
+});
+
+// A view of `bytes` that counts the bytes read through it by index.
+interface Counted {
+  readonly view: Uint8Array;
+  readonly reads: () => number;
+}
+
+const counted = (bytes: Uint8Array): Counted => {
+  let reads = 0;
+  const view = new Proxy(bytes, {
+    get: (target, key) => {
+      if (typeof key === 'string' && /^\d+$/u.test(key)) {
+        reads++;
+        return target[Number(key)];
+      }
+      if (key === 'subarray' || key === 'slice') {
+        return key === 'subarray' ? target.subarray.bind(target) : target.slice.bind(target);
+      }
+      return key === 'length' ? target.length : undefined;
+    },
+  });
+  return { view, reads: () => reads };
+};
+
+const padded = (value: number): string => String(value).padStart(7, '0');
+
+// Images whose measured length lands in one shared run of white space that EI does not follow, each one earlier in the run than the one before.
+const measuredUnit = (length: number): string => `BI /W ${padded(length)} /H 1 /BPC 8 /CS /G ID x\nEI\n`;
+
+const sharedRun = (images: number): string => {
+  const size = measuredUnit(0).length;
+  const dataStart = measuredUnit(0).indexOf('ID') + 3;
+  return `${Array.from({ length: images }, (_, index) => measuredUnit(images * size + images - index - index * size - dataStart)).join('')}${' '.repeat(images * 40)}Z`;
+};
+
+// DCT images whose COM segments skip from each one to the next, so that every walk would otherwise follow the rest of the chain.
+const comChain = (images: number): string => {
+  const head = 'BI /F /DCT ID ';
+  const tail = 'x\nEI\n';
+  return `${`${head}\u00FF\u00D8\u00FF\u00FE\u0000${String.fromCodePoint(2 + tail.length + head.length + 2)}${tail}`.repeat(images)}Q`;
+};
+
+// DCT images whose SOS headers skip into one long run of scan data, each one earlier in it than the one before.
+const sharedScan = (images: number): string => {
+  const head = 'BI /F /DCT ID ';
+  const size = head.length + 10;
+  const unit = (index: number): string => {
+    const length = images * size + images - index - (index * size + head.length + 2) - 2;
+    return `${head}\u00FF\u00D8\u00FF\u00DA${String.fromCodePoint(length >> 8, length & 255)}\nEI\n`;
+  };
+  return `${Array.from({ length: images }, (_, index) => unit(index)).join('')}${' '.repeat(images * 20)}\u00FF\u00D9 Z`;
+};
+
+describe('work on hostile inline images', () => {
+  // Each image ends at the EI after its x, as the scan for EI finds it; the content ends with one more operator.
+  it.each([
+    ['measured lengths that land in one run of white space', sharedRun, ['Z']],
+    ['JPEG walks that follow one chain of COM segments', comChain, ['Q']],
+    ['JPEG walks that scan one run of entropy-coded data', sharedScan, ['\u00FF\u00D9', 'Z']],
+  ])('reads each byte a bounded number of times for %s, at 250 images and at 1,000', (_, make, after) => {
+    const perByte = [250, 1000].map(images => {
+      const bytes = latin1Bytes(make(images));
+      const { view, reads } = counted(bytes);
+      const read = [...readContent(view, 256)].map(({ operator }) => operator);
+      expect(read).toStrictEqual([...Array.from({ length: images }, () => 'BI'), ...after]);
+      return reads() / bytes.length;
+    });
+    expect(perByte.map(value => value <= 4)).toStrictEqual([true, true]);
   });
 });
 
