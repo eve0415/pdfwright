@@ -937,6 +937,87 @@ describe('optional content', () => {
     ]).toStrictEqual(['Gold spot p= s=colour-space-only d=resources,hidden-optional-content', 'Gold spot p= s=invisible-text d=resources']);
   });
 
+  // 8.7.3.3: an uncoloured pattern paints its cell's shape in the base colour, and Table 113 a d1 glyph's shape in the colour of the text; where the cell or procedure paints only hidden content, neither colour reaches the page.
+  it.each([
+    [
+      'an uncoloured tiling pattern whose cell paints only in hidden content',
+      'Tile',
+      '/CSp cs 1 /P2 scn 0 0 10 10 re f',
+      '/OC /Off BDC 0 0 10 10 re f EMC',
+      'p= s=colour-space-only d=resources,hidden-optional-content',
+    ],
+    [
+      'an uncoloured tiling pattern whose cell paints',
+      'Tile',
+      '/CSp cs 1 /P2 scn 0 0 10 10 re f',
+      '/OC /Off BDC 0 0 5 5 re f EMC 0 0 10 10 re f',
+      'p=fill,pattern s= d=hidden-optional-content',
+    ],
+    [
+      'a d1 glyph whose procedure paints only in hidden content',
+      'Gold',
+      '/CS1 cs 1 scn BT /D1 10 Tf (a) Tj ET',
+      '/OC /Off BDC 0 0 1000 1000 re f EMC',
+      'p= s=colour-space-only d=resources,hidden-optional-content',
+    ],
+    [
+      'a d1 glyph whose procedure paints',
+      'Gold',
+      '/CS1 cs 1 scn BT /D1 10 Tf (a) Tj ET',
+      '/OC /Off BDC 0 0 500 500 re f EMC 0 0 1000 1000 re f',
+      'p=text,type3-glyph s= d=',
+    ],
+  ])('reports the colour of %s', (_name, colorant, content, procedure, expected) => {
+    const objects: ReadonlyArray<TestObject> = [
+      ...GROUPS,
+      {
+        number: 170,
+        body: streamBody(`/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<${PROPERTIES}>>`, procedure),
+      },
+      { number: 171, body: type3Font(PROPERTIES).replace('111 0 R', '172 0 R') },
+      { number: 172, body: streamBody('', `1000 0 0 0 1000 1000 d1 ${procedure}`) },
+    ];
+    const [page] = listColorants(
+      loadDocument(
+        textPdfBytes({
+          pages: [
+            {
+              content,
+              resources: `/ColorSpace<</CS1 ${separation('Gold')}/CSp[/Pattern ${separation('Tile')}]>>${PROPERTIES}/Pattern<</P2 170 0 R>>/Font<</D1 171 0 R>>`,
+            },
+          ],
+          objects,
+          catalog: CATALOG,
+        }),
+      ),
+    );
+    const use = page?.colorants.find(found => latin1Text(found.name) === colorant);
+    expect(use === undefined ? undefined : describeUse(use)).toBe(`${colorant} spot ${expected}`);
+  });
+
+  it('reports a colorant only in a soft mask of an annotation that does not print as main does, whatever the mode', () => {
+    // Inside a soft mask's group, the reason soft-mask is given alone, as it was before optional content was read.
+    const mask = streamBody(
+      `/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</ColorSpace<</CSm ${separation('Gold')}>>>>`,
+      '/CSm cs 1 scn 0 0 10 10 re f',
+    );
+    const appearance = streamBody(
+      '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</ExtGState<</M<</SMask<</S/Luminosity/G 174 0 R>>>>>>>>',
+      '/M gs 0 0 10 10 re f',
+    );
+    const bytes = textPdfBytes({
+      pages: [{ content: '', resources: PROPERTIES, entries: '/Annots[<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 6/AP<</N 173 0 R>>>>]' }],
+      objects: [...GROUPS, { number: 173, body: appearance }, { number: 174, body: mask }],
+      catalog: CATALOG,
+    });
+    const goldOf = (options: ListColorantsOptions): Array<string> =>
+      (listColorants(loadDocument(bytes), options)[0]?.colorants ?? []).filter(use => latin1Text(use.name) === 'Gold').map(use => describeUse(use));
+    expect([goldOf({}), goldOf({ optionalContent: 'ignore' })]).toStrictEqual([
+      ['Gold spot p= s= d=resources,soft-mask'],
+      ['Gold spot p= s= d=resources,soft-mask'],
+    ]);
+  });
+
   it('reports text at alpha 0 in a form its own OC entry hides as hidden, not as invisible text', () => {
     // Selected in the skipped form, the space is not selected at all, and its alpha-0 text claims no plate either.
     const form: TestObject = {

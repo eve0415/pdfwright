@@ -1,5 +1,5 @@
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { ColorSelectEvent, ColorSpaceUse, PaintContext, PaintEvent, InterpreterLimits, TextShowEvent } from '../../content/interpreter.ts';
+import type { ColorSelectEvent, ColorSpaceUse, DrawnEvent, PaintContext, PaintEvent, InterpreterLimits, TextShowEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
@@ -218,6 +218,8 @@ class PageScan {
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
   readonly warnings: Array<InspectWarning> = [];
   private readonly reported = new Set<string>();
+  // The marks of paints whose colour an uncoloured tiling cell or a d1 glyph procedure shapes, by the paint's sequence and its own space, until the cell or procedure has run.
+  private readonly shaped = new Map<string, Array<{ readonly space: PdfObject | undefined; readonly paint: () => void }>>();
   complete = true;
 
   constructor(document: DocumentInternals) {
@@ -370,12 +372,43 @@ class PageScan {
         continue;
       }
       const by: Array<PaintedBy> = owner === index ? [operation, ...painters] : [operation, 'pattern', ...painters];
-      this.placed(place, this.paintedSpace(space.space, event.resources), use => {
-        for (const painter of by) {
-          use.painted.add(painter);
-        }
-      });
+      const painted = this.paintedSpace(space.space, event.resources);
+      const paint = (): void => {
+        this.placed(place, painted, use => {
+          for (const painter of by) {
+            use.painted.add(painter);
+          }
+        });
+      };
+      // 8.7.3.3 paints an uncoloured cell's shape in the base colour, and Table 113 a d1 glyph's shape in the colour of the text, so that colour marks the page only where the cell or procedure paints; what it paints is known once it has run.
+      const shaped = (event.kind === 'text' && event.state.font?.type3 !== undefined) || (owner !== index && this.isTiling(event.colorSpaces[owner]));
+      if (place.length === 0 && shaped) {
+        const key = `${String(event.sequence)} ${String(owner)}`;
+        const waiting = this.shaped.get(key) ?? [];
+        waiting.push({ space: painted, paint });
+        this.shaped.set(key, waiting);
+      } else {
+        paint();
+      }
     }
+  }
+
+  // A paint whose cell or procedure made paints, all of them hidden by optional content, leaves no mark; one that made none, or any visible, marks as the paint says.
+  drawn(event: DrawnEvent): void {
+    const key = `${String(event.paint)} ${String(event.space)}`;
+    const waiting = this.shaped.get(key) ?? [];
+    this.shaped.delete(key);
+    for (const { space, paint } of waiting) {
+      if (event.paints > 0 && event.visiblePaints === 0) {
+        this.placed(['hidden-optional-content'], space, () => undefined);
+      } else {
+        paint();
+      }
+    }
+  }
+
+  private isTiling(use: ColorSpaceUse | undefined): boolean {
+    return numberOf(this.read(dictionaryOf(use?.pattern?.value)?.get(PATTERN_TYPE))) === 1;
   }
 
   // 8.11.3.1: graphics state operations in hidden content "shall still be applied", so a selection there selects, unless it is in an object a reader may skip whole.
@@ -464,6 +497,13 @@ class PageScan {
   }
 
   result(): Array<ColorantUse> {
+    // A paint whose cell or procedure never ran marks as the paint says.
+    for (const waiting of this.shaped.values()) {
+      for (const { paint } of waiting) {
+        paint();
+      }
+    }
+    this.shaped.clear();
     return [...this.uses.values()]
       .map(use => {
         const selected = new Set(use.selected);
@@ -556,6 +596,9 @@ const scanPage = (context: Scan, index: number): PageColorants => {
     },
     text: event => {
       scan.text(event);
+    },
+    drawn: event => {
+      scan.drawn(event);
     },
   });
   for (const warning of result.warnings) {
