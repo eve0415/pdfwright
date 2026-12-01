@@ -1087,7 +1087,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       throw unsupported('sublayers are unsupported', offset);
     }
     if (line.startsWith('%_') || isNamedAppearance(line)) {
-      // An object with an effect is written as the art the effect draws, then its source art commented out with %_, then its named appearance, as observed in files saved by Illustrator 28 to 31; one without an effect has the named appearance right after it.
+      // An object with an effect is written as a group holding the art the effect draws, then its source art commented out with %_, then its named appearance, as observed in files saved by Illustrator 28 to 31; one without an effect has the named appearance right after it.
       if (previous === undefined || previous.named || apart) {
         throw unsupported(line.startsWith('%_') ? `unknown native layer operator ${line}` : 'named native appearances are unsupported', offset);
       }

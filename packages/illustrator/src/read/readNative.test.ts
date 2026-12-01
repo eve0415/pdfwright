@@ -995,7 +995,7 @@ describe('skipped content', () => {
     {
       name: 'a group with an effect',
       kind: 'appearance',
-      lines: savedEffect(['0 Ae', 'u', ...savedPath(outline(11), ['f']), 'U'], savedPath(outline(12), ['n'])),
+      lines: savedEffect(savedPath(outline(11), ['f']), savedPath(outline(12), ['n'])),
       start: '0 Ae\ru\r11 10 m',
     },
   ] as const satisfies Array<{ name: string; kind: SkippedNativeKind; lines: ReadonlyArray<string>; start: string }>;
@@ -1350,7 +1350,7 @@ describe('skipped content', () => {
 
   // The art an effect draws sets magenta, which stays in effect; the source art's commented-out cyan sets nothing.
   it('leaves out an object with an effect while its drawn art sets state and its source art does not', () => {
-    const effect = savedEffect(['0 Ae', 'u', '0 1 0 0 k', ...savedPath(second, ['f']), 'U'], ['1 0 0 0 k', ...savedPath(fourth, ['f'])]);
+    const effect = savedEffect(['0 1 0 0 k', ...savedPath(second, ['f'])], ['1 0 0 0 k', ...savedPath(fourth, ['f'])]);
     const { bytes, items, skipped } = readBody([...blackFill, ...effect, ...savedPath(first, ['f'])]);
     expect(items).toStrictEqual([filled([first], magenta)]);
     expect(skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: offsetOf(bytes, '0 Ae\ru\r') }]);

@@ -43,9 +43,12 @@ export const savedText: ReadonlyArray<string> = [
 /** Plugin art as those saves write it: `0 Ae`, a placeholder name with three numbers and `XP`, an art dictionary and `9 () XW`. */
 export const savedPluginArt: ReadonlyArray<string> = ['0 Ae', '(placeholder) 0 1 2 XP', ...artDictionary, '9 () XW'];
 
-/** An object with an effect as those saves write it: the art the effect draws, ended with `0 0 Xd` and `6 () XW`, then the source art commented out with `%_`, then the named appearance. */
+/** An object with an effect as those saves write it: a group holding the art the effect draws, ended with `0 0 Xd` and `6 () XW`, then the source art commented out with `%_`, then the named appearance. */
 export const savedEffect = (drawn: ReadonlyArray<string>, source: ReadonlyArray<string>): Array<string> => [
+  '0 Ae',
+  'u',
   ...drawn,
+  'U',
   '0 0 Xd',
   '6 () XW',
   ...source.map(line => `%_${line}`),
