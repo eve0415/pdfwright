@@ -14,6 +14,7 @@ import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfString } from '../object/pdfObject.ts';
 import { iccProfileBytes, matrixLutTag } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 
 import { checkPdfX4, pdfX4Rules } from './checkPdfX4.ts';
 import { preparePdfX4Pages } from './preparePages.ts';
@@ -150,6 +151,13 @@ const info = ['Info', pdfLiteralString('x')] as const;
 const lzwImage = 'BI /W 1 /H 1 /BPC 8 /CS /G /F /LZW ID\nX\nEI';
 
 describe('pdfx structural checker', () => {
+  it('checks a stream at the resolution limit and reports an over-deep stream as unreadable', () => {
+    const catalog = '/Private 10 0 R';
+    const report = (extra: ReadonlyArray<TestObject>) => checkPdfX4(raw({ catalog, extra }, { parsedObjectCacheBytes: 0 }));
+    expect(report(streamResolutionChain(10, 32))).toStrictEqual(report([{ number: 10, body: streamBody('', '') }]));
+    expect(report(streamResolutionChain(10, 33))).toStrictEqual(report([{ number: 10, body: '<</Broken (unterminated' }]));
+  });
+
   it('reports every rule of pdfX4Rules once, in order, with its source and authority', () => {
     const report = checkPdfX4(prepared());
     expect(report.findings.map(({ rule, source: from, authority }) => ({ id: rule, source: from, authority }))).toStrictEqual(pdfX4Rules);

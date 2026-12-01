@@ -5,7 +5,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
 
 import { currentMeter } from '../document/operation.ts';
-import { ParseError } from '../error/parseError.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -376,7 +376,7 @@ export class ValueGraph {
       }
       return resolved?.kind === 'null' ? undefined : resolved;
     } catch (error: unknown) {
-      if (!(error instanceof ParseError)) {
+      if (!isUnreadableObject(error)) {
         throw error;
       }
       // The comparison by value reports it; the comparison by stored bytes walks the same objects.

@@ -10,7 +10,7 @@ import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
 import { mustPropagate } from '../document/operation.ts';
-import { ParseError } from '../error/parseError.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodedData } from '../font/fontValues.ts';
@@ -238,7 +238,7 @@ const globalCheck = (context: Context, forbidden: (value: PdfObject, name: NameR
     try {
       return read();
     } catch (error: unknown) {
-      if (!(error instanceof ParseError)) {
+      if (!isUnreadableObject(error)) {
         throw error;
       }
       unresolved.push(error.message);

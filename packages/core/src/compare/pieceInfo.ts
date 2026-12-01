@@ -4,7 +4,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { PdfDifference, PieceOwner, ValuePath } from './pdfDifference.ts';
 import type { GraphContext } from './valueGraph.ts';
 
-import { ParseError } from '../error/parseError.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { originalValue } from '../save/originalValue.ts';
 
@@ -46,7 +46,7 @@ const read = (document: DocumentInternals, value: PdfDirectObject | undefined): 
   try {
     return document.objects.deref(value);
   } catch (error: unknown) {
-    if (error instanceof ParseError) {
+    if (isUnreadableObject(error)) {
       return undefined;
     }
     throw error;

@@ -6,7 +6,7 @@ import type { PdfDifference } from './pdfDifference.ts';
 import type { ResolvedTexts } from './resolvedText.ts';
 
 import { currentMeter } from '../document/operation.ts';
-import { ParseError } from '../error/parseError.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
@@ -39,7 +39,7 @@ const contentReferences = (document: DocumentInternals, page: PageEntry): Array<
 
 type Decoded = { readonly ok: true; readonly bytes: Uint8Array } | { readonly ok: false; readonly reason: string };
 
-/** Decodes a stream for comparison; data that cannot be decoded is reported rather than skipped, and resource limits propagate. */
+/** Decodes a stream for comparison; data that cannot be decoded is reported rather than skipped, and resource limits other than stream resolution depth propagate. */
 export const decodeForComparison = (document: DocumentInternals, stream: PdfObject | undefined): Decoded => {
   if (stream?.kind !== 'stream') {
     return { ok: false, reason: 'not a stream' };
@@ -55,7 +55,7 @@ export const decodeForComparison = (document: DocumentInternals, stream: PdfObje
       }),
     };
   } catch (error: unknown) {
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+    if (isUnreadableObject(error) || error instanceof UnsupportedFeatureError) {
       return { ok: false, reason: error.message };
     }
     throw error;
@@ -128,7 +128,7 @@ const readReferences = (
   try {
     return contentReferences(document, entry);
   } catch (error: unknown) {
-    if (!(error instanceof ParseError)) {
+    if (!isUnreadableObject(error)) {
       throw error;
     }
     differences.push({ kind: 'undecodable', where: ['page', page, 'Contents'], document: side, reason: error.message });

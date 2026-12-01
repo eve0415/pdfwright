@@ -18,6 +18,7 @@ export const fontSet = (fonts: DocumentFonts, page: PageEntry, resources: PdfDir
   const found = new Map<string, FontIdentity>();
   const unreadable = walkResources(fonts.document, page, {
     resources,
+    tolerateStreamResolutionDepth: true,
     font: ({ dictionary, value }) => {
       const identity = fonts.identity(dictionary, value);
       found.set(JSON.stringify(identity), identity);

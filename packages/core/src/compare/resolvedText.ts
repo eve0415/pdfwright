@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
-import { ParseError } from '../error/parseError.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5, md5 } from '../hash/md5.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -288,7 +288,7 @@ const readable = (read: () => string): string | undefined => {
   try {
     return read();
   } catch (error: unknown) {
-    if (error instanceof ParseError) {
+    if (isUnreadableObject(error)) {
       return undefined;
     }
     throw error;

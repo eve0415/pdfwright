@@ -10,6 +10,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 
 import { scanPackets as scanPacketsRaw } from './packetScan.ts';
 import { readMetadata } from './readMetadata.ts';
@@ -74,6 +75,13 @@ const scanOne = (objects: ReadonlyArray<TestObject>, packetRoles: PacketRoles, o
   );
 
 describe('locating packets in file bytes', () => {
+  it('counts raw packet headers in streams at and beyond the resolution limit', () => {
+    const packetRoles = { document: undefined, components: new Set<number>(), orphans: new Set<number>() };
+    const expected = { document: 0, components: 0, orphans: 0, superseded: 0, insideOtherStreams: 1 };
+    expect(scanOne(streamResolutionChain(10, 32, '', PACKET), packetRoles)).toStrictEqual(expected);
+    expect(scanOne(streamResolutionChain(10, 33, '', PACKET), packetRoles)).toStrictEqual(expected);
+  });
+
   it('attributes each packet to the object whose bytes hold it, decoding filtered metadata streams', () => {
     const document = loadDocument(source());
     expect(scanPackets(internals(document), roles(3, [6], [4]))).toStrictEqual({

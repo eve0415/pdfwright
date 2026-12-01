@@ -12,6 +12,7 @@ import { internalsOf, withDocumentOperation } from '../document/documentInternal
 import { documentVersion } from '../document/documentVersion.ts';
 import { currentMeter } from '../document/operation.ts';
 import { mustPropagate } from '../document/operation.ts';
+import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -117,7 +118,7 @@ export class MetadataReader {
     try {
       return this.document.objects.deref(value);
     } catch (error: unknown) {
-      if (error instanceof ParseError || (error instanceof ResourceLimitError && error.reason === 'stream-resolution-depth')) {
+      if (isUnreadableObject(error)) {
         return undefined;
       }
       throw error;
