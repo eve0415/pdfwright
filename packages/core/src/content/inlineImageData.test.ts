@@ -1,9 +1,10 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { JpegWalkBudget } from './inlineImageData.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { pdfName } from '../object/pdfObject.ts';
+import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
@@ -16,11 +17,11 @@ const quiet = (): void => {
 };
 
 // Reads the data after the first ID in the text and returns it with the text that follows EI.
-const read = (text: string, parameters: ReadonlyArray<PdfDirectObject>): readonly [string, string] => {
+const read = (text: string, parameters: ReadonlyArray<PdfDirectObject>, budget: JpegWalkBudget = { remaining: text.length }): readonly [string, string] => {
   const bytes = latin1Bytes(text);
   const lexer = new Lexer({ bytes, base: 0, final: true }, 0, { warn: quiet, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
   lexer.seek(text.indexOf('ID') + 2);
-  const data = inlineImageData(lexer, parameters);
+  const data = inlineImageData(lexer, parameters, budget);
   return [latin1Text(data), latin1Text(bytes.subarray(lexer.position))];
 };
 
@@ -36,6 +37,12 @@ const image = (width: number, height: number, bits: number, space = 'G'): Array<
 ];
 
 const gray = (width: number, height: number, bits: number): Array<PdfDirectObject> => image(width, height, bits);
+
+// ITU-T T.81 (1992), B.1.1.4: a marker segment's two length bytes count themselves and the parameters after them.
+const segment = (marker: number, payload: string): string => `ÿ${String.fromCodePoint(marker)}\u0000${String.fromCodePoint(payload.length + 2)}${payload}`;
+// SOI, a COM segment, SOS, entropy-coded data with a stuffed byte and a restart marker, then EOI.
+const jpeg = (comment: string, scan: string): string => `ÿØ${segment(0xfe, comment)}${segment(0xda, '\u0001\u0001\u0000\u0000?\u0000')}${scan}ÿ\u0000xÿÐyÿÙ`;
+const dct = (filter: PdfDirectObject): Array<PdfDirectObject> => [pdfName('F'), filter, ...gray(1, 1, 8)];
 
 describe('inline image data', () => {
   it('measures unfiltered data from width, height, components and bits, so EI inside the samples does not end it', () => {
@@ -93,6 +100,47 @@ describe('inline image data', () => {
     ['negative width and height', 'ID\nA EI B EI Q', gray(-6, -1, 8), ['A', ' B EI Q']],
   ] as const)('scans for EI when the parameters have %s', (_, text, parameters, expected) => {
     expect(read(text, parameters)).toStrictEqual(expected);
+  });
+
+  describe('DCT-encoded data', () => {
+    it.each([
+      ['a COM segment', jpeg(' EI ', 'A'), pdfName('DCT')],
+      ['the entropy-coded data', jpeg('c', ' EI '), pdfName('DCTDecode')],
+      ['a COM segment, DCT first in a filter array', jpeg('\nEI\n', 'A'), pdfArray([pdfName('DCT'), pdfName('Fl')])],
+    ] as const)('ends the data at the end of the JPEG, past an EI sequence inside %s', (_, data, filter) => {
+      expect(read(`ID ${data}\nEI Q`, dct(filter))).toStrictEqual([data, ' Q']);
+    });
+
+    it('keeps bytes after the end of the JPEG up to the EI that follows it', () => {
+      const data = jpeg(' EI ', 'A');
+      expect(read(`ID ${data}xy EI Q`, dct(pdfName('DCT')))).toStrictEqual([`${data}xy`, ' Q']);
+    });
+
+    it.each([
+      ['no end marker', `ÿØ${segment(0xfe, ' EI ')}`],
+      ['no start marker', `ÿà EI ÿÙ`],
+      ['a segment length below 2', `ÿØÿþ\u0000\u0001 EI ÿÙ`],
+    ])('scans for EI from the start of the data when it has %s', (_, data) => {
+      const cut = data.indexOf(' EI ');
+      expect(read(`ID ${data}\nEI Q`, dct(pdfName('DCT')))).toStrictEqual([data.slice(0, cut), data.slice(cut + 3).concat('\nEI Q')]);
+    });
+
+    it('charges the bytes it walks to the budget and scans for EI from the start of the data once the JPEG does not end within it', () => {
+      const data = jpeg(' EI ', 'A');
+      const cut = data.indexOf(' EI ');
+      // The walk reads the whole JPEG, its EOI marker the last two bytes.
+      const whole = { remaining: data.length };
+      const short = { remaining: data.length - 1 };
+      expect(read(`ID ${data}\nEI Q`, dct(pdfName('DCT')), whole)).toStrictEqual([data, ' Q']);
+      expect(read(`ID ${data}\nEI Q`, dct(pdfName('DCT')), short)).toStrictEqual([data.slice(0, cut), `${data.slice(cut + 3)}\nEI Q`]);
+      expect([whole.remaining, short.remaining]).toStrictEqual([0, 0]);
+    });
+
+    it('scans for EI from the start of the data when DCT is not the first filter', () => {
+      const data = jpeg(' EI ', 'A');
+      const cut = data.indexOf(' EI ');
+      expect(read(`ID ${data}\nEI Q`, dct(pdfArray([pdfName('A85'), pdfName('DCT')])))).toStrictEqual([data.slice(0, cut), `${data.slice(cut + 3)}\nEI Q`]);
+    });
   });
 
   it.each([

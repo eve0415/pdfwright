@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { latin1Bytes } from '../testing/pdfBuilder.ts';
+import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
 import { readContent, readContentSpans } from './contentOperations.ts';
 
@@ -49,6 +49,13 @@ const array = (...values: ReadonlyArray<number>): ContentOperand => ({
   kind: 'array',
   items: values.map((value): PdfDirectObject => ({ kind: 'integer', value })),
 });
+
+// SOI, a COM segment and EOI.
+const jpeg = (comment: string): string => `\u00FF\u00D8\u00FF\u00FE\u0000${String.fromCodePoint(comment.length + 2)}${comment}\u00FF\u00D9`;
+const dctImage = (data: string): string => `BI /W 1 /H 1 /BPC 8 /CS /G /F /DCT ID ${data}\nEI`;
+// The operators read, each inline image as its data.
+const imageData = (content: string | ReadonlyArray<string>): Array<string> =>
+  operations(content).flatMap(({ operator, inlineImage }) => (inlineImage === undefined ? [operator] : [latin1Text(inlineImage.data)]));
 
 describe('content operations', () => {
   it('reads each operator with its parsed operands and offset', () => {
@@ -237,6 +244,20 @@ describe('content operations', () => {
       },
       { operator: 'Q', operands: [], stream: 0, offset: 42 },
     ]);
+  });
+
+  describe('a DCT inline image', () => {
+    it('reads past an EI sequence in a COM segment to the EI after the end of the JPEG', () => {
+      expect(imageData(`q ${dctImage(jpeg(' EI '))} Q`)).toStrictEqual(['q', jpeg(' EI '), 'Q']);
+    });
+
+    // The first walk skips by a segment length past the end of the stream, which leaves the budget the bytes before the first image, fewer than the second JPEG's.
+    it('follows the markers of the JPEGs in one stream for at most its length in all, and scans for EI after that', () => {
+      const unending = '\u00FF\u00D8\u00FF\u00FE\u00FF\u00FF';
+      const second = jpeg(' EI '.padEnd(64, 'c'));
+      expect(imageData(`${dctImage(unending)} ${dctImage(second)} Q`)).toStrictEqual([unending, second.slice(0, 6), second.slice(10), 'EI', 'Q']);
+      expect(imageData([dctImage(unending), `${dctImage(second)} Q`])).toStrictEqual([unending, second, 'Q']);
+    });
   });
 
   it('reports byte spans for rewriting without changing ordinary reads', () => {

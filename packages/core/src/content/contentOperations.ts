@@ -192,6 +192,7 @@ class OperationReader {
 
   *read(bytes: Uint8Array, stream: number, last: boolean): Generator<SpannedContentOperation> {
     const context = quiet();
+    const jpegWalk = { remaining: bytes.length };
     let start = 0;
     if (this.open !== undefined) {
       const resumed = this.resume(this.open, bytes, last, context);
@@ -243,7 +244,7 @@ class OperationReader {
           // ISO 32000-1:2008, 8.9.7: "BI and ID shall bracket a series of key-value pairs specifying the characteristics of the image, such as its dimensions and colour space; the image data shall follow between the ID and EI operators".
           if (operator === 'ID') {
             const parameters = this.take();
-            const data = inlineImageData(lexer, directValues(parameters));
+            const data = inlineImageData(lexer, directValues(parameters), jpegWalk);
             yield {
               operator: 'BI',
               operands: image.operands,
