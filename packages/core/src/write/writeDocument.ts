@@ -5,6 +5,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
 import { PdfEmitter } from '../save/emitter.ts';
+import { writeFooter, writeHeader } from '../save/fileFrame.ts';
 import { STREAM_END, serializeObject, writePdfObject, writeStreamHead } from '../serialize/serializeObject.ts';
 
 import { fileIdentifier } from './fileIdentifier.ts';
@@ -35,10 +36,7 @@ export const writeDocument = (objects: ReadonlyArray<IndirectObject>, trailer: P
 
   // Each object is a chunk of its own, and long stream data a view of its own.
   const emitter = new PdfEmitter();
-  // ISO 32000-1:2008, 7.5.2 requires a PDF header and a comment with four bytes whose values are at least 128 when the file contains binary data.
-  emitter.writer.writeAscii('%PDF-1.7\n%');
-  emitter.writer.writeBytes(new Uint8Array([0xe2, 0xe3, 0xcf, 0xd3]));
-  emitter.writer.writeByte(0x0a);
+  writeHeader(emitter.writer, '1.7');
   emitter.flush();
   const offsets: Array<number> = [];
   for (const object of ordered) {
@@ -75,6 +73,6 @@ export const writeDocument = (objects: ReadonlyArray<IndirectObject>, trailer: P
   entries.set(pdfName('ID').bytes, pdfArray([pdfString(identifiers[0], 'hex'), pdfString(identifiers[1], 'hex')]));
   writer.writeAscii('trailer\n');
   writePdfObject(writer, { kind: 'dictionary', entries }, options);
-  writer.writeAscii(`\nstartxref\n${String(xrefOffset)}\n%%EOF\n`);
+  writeFooter(writer, xrefOffset);
   return savedPdf(emitter.finish());
 };

@@ -18,6 +18,7 @@ import { locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 
 import { PdfEmitter, emittedChunks } from './emitter.ts';
+import { writeFooter, writeHeader } from './fileFrame.ts';
 import { refuseObjectNumber } from './incrementalSave.ts';
 import { emitMerged, mergeSerialize } from './mergeSerialize.ts';
 import { originalValue } from './originalValue.ts';
@@ -492,15 +493,12 @@ class FullRewriter {
       this.warn({ code: 'version-raised', detail: `the header version is raised from ${this.version} to 1.5 for the cross-reference stream` });
       this.version = '1.5';
     }
-    // ISO 32000-1:2008, 7.5.2: a header, then a comment with four bytes of 128 or more, since the file holds binary data.
-    this.emitter.writer.writeAscii(`%PDF-${this.version}\n%`);
-    this.emitter.writer.writeBytes(Uint8Array.of(0xe2, 0xe3, 0xcf, 0xd3));
-    this.emitter.writer.writeByte(0x0a);
+    writeHeader(this.emitter.writer, this.version);
     this.writeRuns();
     this.writeRewritten();
+    // Writing the cross-reference section can move the emitter to a new writer, so the footer's writer is read after it.
     const xrefOffset = this.writeCrossReference();
-    // 7.5.5: the file ends with startxref, the offset of the cross-reference section, and %%EOF.
-    this.emitter.writer.writeAscii(`\nstartxref\n${String(xrefOffset)}\n%%EOF\n`);
+    writeFooter(this.emitter.writer, xrefOffset);
     const details = { mode: 'full', warnings: this.warnings } as const;
     if (this.input.produced.size > 0) {
       const parts = this.emitter.finishParts();
