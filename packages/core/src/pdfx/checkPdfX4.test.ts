@@ -158,6 +158,28 @@ describe('pdfx structural checker', () => {
     expect(report(streamResolutionChain(10, 33))).toStrictEqual(report([{ number: 10, body: '<</Broken (unterminated' }]));
   });
 
+  it('leaves the LZW rule unchecked when rereading a filter exceeds the stream resolution limit', () => {
+    // Object 11 warms the cache for object 10, then object 60 evicts the whole chain before the rule reads Filter.
+    const catalog = '/Private[60 0 R 50 0 R 11 0 R]';
+    const filter = { number: 50, body: streamBody('/Filter 10 0 R', '') };
+    const filler = { number: 60, body: `(${'x'.repeat(10_000)})` };
+    const report = (depth: number) =>
+      checkPdfX4(raw({ catalog, extra: [...streamResolutionChain(10, depth), filter, filler] }, { parsedObjectCacheBytes: 128 * 1024 }));
+    const atLimit = report(32);
+    expect(report(33)).toStrictEqual({
+      ...atLimit,
+      findings: atLimit.findings.map(finding =>
+        finding.rule === 'X4-LZW'
+          ? {
+              ...finding,
+              status: 'not-checked',
+              detail: 'PDF/X-4 restricts LZWDecode filter, and this rule cannot check every occurrence because 1 references could not be resolved',
+            }
+          : finding,
+      ),
+    });
+  });
+
   describe('output profile streams that cannot be read', () => {
     const data = latin1Text(rgbProfile('prtr', ['B2A0']));
     const intent = '/OutputIntents[<</S/GTS_PDFX/OutputConditionIdentifier(FOGRA39)/DestOutputProfile 10 0 R>>]';
