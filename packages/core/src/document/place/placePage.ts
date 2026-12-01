@@ -134,7 +134,7 @@ const blends = (page: PageCopy, value: PdfDirectObject | undefined): boolean => 
 interface Features {
   readonly transparency: boolean;
   readonly membership: boolean;
-  readonly layers: boolean;
+  readonly layers: ReadonlySet<number | undefined>;
   readonly overprint: boolean;
   readonly colorants: ReadonlyArray<Uint8Array>;
 }
@@ -150,12 +150,14 @@ const featuresOf = (page: PageCopy): Features => {
   let transparency = false;
   let overprint = false;
   let membership = false;
-  let layers = false;
-  const scan = (entries: PdfDictionaryEntries, isStream: boolean): void => {
+  const layers = new Set<number | undefined>();
+  const scan = (entries: PdfDictionaryEntries, isStream: boolean, id?: number): void => {
     const entry = (name: Uint8Array): PdfDirectObject | undefined => deref(page, entries.get(name));
     const type = nameOf(entry(TYPE));
     membership ||= type === 'OCMD';
-    layers ||= type === 'OCG';
+    if (type === 'OCG') {
+      layers.add(id);
+    }
     // ISO 32000-1:2008, Tables 58, 89, 95 and 147: graphics states, images and nested forms can introduce transparency.
     if (isStream) {
       const subtype = nameOf(entry(SUBTYPE));
@@ -201,6 +203,8 @@ const featuresOf = (page: PageCopy): Features => {
       const object = page.at(value.objectNumber);
       if (object?.kind === 'stream') {
         scan(object.dictionary, true);
+      } else if (object?.kind === 'value' && object.value.kind === 'dictionary') {
+        scan(object.value.entries, false, value.objectNumber);
       } else if (object?.kind === 'value') {
         pending.push(object.value);
       }

@@ -349,10 +349,21 @@ it('leaves layers from an undrawn form outside the saved catalog', () => {
   expect(properties(loadDocument(target.save().chunks))).toBeUndefined();
 });
 
-it('keeps unlisted groups outside the target configuration', () => {
-  const source = pdf([basicPage], layers, config('', '20 0 R'));
-  const { document } = placement(source);
-  expect([visible(source), visible(document), properties(document)]).toStrictEqual(['AB', 'AB', { OCGs: ['A'], D: { ON: ['A'], Order: ['A'] } }]);
+it.each([
+  ['direct marking', '', '/A 20 0 R', 'A', config('', '21 0 R')],
+  ['membership', '/OCGs[20 0 R]', '/M 22 0 R', 'M', config('', '21 0 R')],
+  ['visibility expression', '/OCGs[21 0 R]/VE[/Not 20 0 R]', '/M 22 0 R', 'M', config('', '21 0 R')],
+  ['group without a configuration', '', '/A 20 0 R', 'A', ''],
+  ['membership without a configuration', '/OCGs[]', '/M 22 0 R', 'M', ''],
+] as const)('refuses unregistered optional content through %s', (_, members, resources, property, catalog) => {
+  const source = pdf(
+    [{ content: marked(property, '10 10 12 12 re f'), resources: `/Properties<<${resources}>>` }],
+    [...layers, { number: 22, body: `<</Type/OCMD${members}>>` }],
+    catalog,
+  );
+  const place = (): PdfForm => placePage(createDocument(), source, 0);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
 });
 
 it.each([

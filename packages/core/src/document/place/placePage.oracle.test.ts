@@ -446,3 +446,24 @@ it('preserves placed visibility when the target applies an alternate configurati
   const placed = await renderLayerPage(dir.path, 'placed', addLayerPages(loadDocument(target), [source]));
   expect(placed).toStrictEqual(combineLayerRasters(original, before));
 });
+
+it.each([
+  ['unlisted membership', '/OCGs[21 0 R]/P/AllOff', layerCatalog('20 0 R', '')],
+  ['unlisted expression operand', '/OCGs[20 0 R]/VE[/Not 21 0 R]', layerCatalog('20 0 R', '')],
+  ['missing configuration', '/OCGs[21 0 R]/P/AllOff', ''],
+] as const)('refuses to put %s into another layer configuration', async (_, membership, catalog) => {
+  const source = layeredPage(`${marks(8, 'M')} ${marks(32)}`, '/Properties<</M 22 0 R>>', catalog, [
+    layer(20, 'A'),
+    layer(21, 'Unlisted'),
+    { number: 22, body: `<</Type/OCMD${membership}>>` },
+  ]);
+  const target = layeredPage('', '', layerCatalog('20 0 R', '/BaseState/OFF'), [layer(20, 'Target')]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-unlisted-layer-'));
+  const original = await renderLayerPage(dir.path, 'source', source);
+  const blank = await renderLayerPage(dir.path, 'target', target);
+  expect(original.map(raster => [raster.width, raster.height])).toStrictEqual(blank.map(raster => [raster.width, raster.height]));
+  expect(original.map(({ width, data }) => data[(84 * width + 38) * 3])).toStrictEqual(layerModes.map(() => 0));
+  const place = (): Uint8Array => addLayerPages(loadDocument(target), [source]);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
