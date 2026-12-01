@@ -22,11 +22,11 @@ export interface ReadIllustratorPdfOptions {
 
 /** What `readIllustratorPdf` recovers from the first page's Illustrator page-piece data. */
 export interface IllustratorPdfContents {
-  /** The layer artwork in model coordinates, measured from the artboard's lower-left corner wherever the native copy puts it, with every optional field materialized and every number at the native copy's precision. */
+  /** The layer artwork in model coordinates, measured from the first artboard's lower-left corner wherever the native copy puts it, with every artboard in page order, with every optional field materialized and every number at the native copy's precision. */
   readonly document: IllustratorDocument;
   /** The native content left out of `document` because the model cannot hold it, one entry per kind, ordered by first offset; empty when nothing was left out, as for this package's output. */
   readonly skipped: ReadonlyArray<SkippedNativeContent>;
-  /** The origin the native copy's `%AI3_Cropmarks` declares, or `undefined` when the artboard has neither its lower-left nor its upper-left corner at the native origin. */
+  /** Where the native copy puts the first artboard: `'artboard-bottom-left'` or `'artboard-top-left'` when that corner is at the native origin, `undefined` when neither is. */
   readonly nativeOrigin: NativeOrigin | undefined;
   /** The native header comments through `%%EndComments`, keyed by the text before the first colon, with values as written, so bounding boxes stay in native coordinates. */
   readonly header: ReadonlyMap<string, string>;
@@ -74,7 +74,7 @@ export const readIllustratorPdfParts = (
 /**
  * Reads the Illustrator-native layer copy of a PDF's first page back into an `IllustratorDocument`, with the native header and the container facts a test asserts on.
  *
- * A PDF without Illustrator page-piece data raises `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, a block filter other than FlateDecode and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, or an `options.unsupportedContent` other than `'skip'` and `'refuse'` raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.
+ * A PDF without Illustrator page-piece data raises `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, a block filter other than FlateDecode and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels and more than 1000 artboards in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, or an `options.unsupportedContent` other than `'skip'` and `'refuse'` raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.
  */
 export const readIllustratorPdf = (pdf: Uint8Array, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {
   const supplied: unknown = options;

@@ -8,7 +8,17 @@ import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
-import { artDictionary, savedEffect, savedNative, savedPath, savedPluginArt, savedPluginArtWithSource, savedText } from '../testing/nativeBuilder.ts';
+import {
+  artDictionary,
+  artboardEntry,
+  savedEffect,
+  savedNative,
+  savedPath,
+  savedPluginArt,
+  savedPluginArtWithSource,
+  savedText,
+  withArtboards,
+} from '../testing/nativeBuilder.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 
 import { tokenizeNative } from './nativeTokenizer.ts';
@@ -97,6 +107,12 @@ const edited = (bytes: Uint8Array, needle: string, replacement: string | Uint8Ar
   output.set(inserted, index);
   output.set(bytes.subarray(index + encoder.encode(needle).length), index + inserted.length);
   return output;
+};
+
+// Moves the one artboard of native data this package wrote to the given edges, left, bottom, right and top, in its artboard array and its cropmarks alike.
+const moved = (bytes: Uint8Array, edges: readonly [number, number, number, number]): Uint8Array => {
+  const [left, bottom, right, top] = edges;
+  return withArtboards(bytes, [artboardEntry({ left, bottom, right, top })], edges);
 };
 
 const thrown = (action: () => void): Error | undefined => {
@@ -428,7 +444,7 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
 
   // Left −30.25 and bottom 15.5 differ in sign and size, so adding instead of subtracting either corner, or taking one axis's corner for the other, moves every point.
   it('reads coordinates from the lower-left corner of an artboard away from the native origin', () => {
-    const read = readNative(edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: -30.25 15.5 69.75 85.5'), date);
+    const read = readNative(moved(savedBytes, [-30.25, 15.5, 69.75, 85.5]), date);
     const shiftedPath: Item = {
       kind: 'path',
       geometry: {
@@ -451,7 +467,7 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
 
   // 0.3 − 0.1 and 100.1 − 0.1 are not exact in binary floating point, so a reader that does not round the restored value reads 0.19999999999999998 and 99.99999999999999.
   it('rounds coordinates restored from an artboard away from the native origin to native precision', () => {
-    const text = edited(edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: 0.1 0.1 100.1 70.1'), '\r2 3 m\r', '\r0.3 0.3 m\r');
+    const text = edited(moved(savedBytes, [0.1, 0.1, 100.1, 70.1]), '\r2 3 m\r', '\r0.3 0.3 m\r');
     const read = readNative(text, date).document;
     expect(read.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
     expect(read.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [0.2, 0.2]);
@@ -465,7 +481,7 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
 
   describe('restored x range', () => {
     // The artboard's left edge is −1, so the reader adds 1 to every native x and refuses a sum of 1e15 or more, which native numbers cannot hold.
-    const leftShifted = edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', '%AI3_Cropmarks: -1 0 99 70');
+    const leftShifted = moved(savedBytes, [-1, 0, 99, 70]);
 
     it('refuses a native x that restores to 1e15', () => {
       const text = edited(leftShifted, '\r2 3 m\r', '\r999999999999999 3 m\r');
@@ -521,22 +537,17 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     expect(error).toMatchObject({ offset: offsetOf(twoWide, 'XI\n') });
   });
 
-  it('refuses native data with two artboards', () => {
-    const second = edited(savedBytes, '/String (ArtboardUUID) ,\r', '/String (ArtboardUUID) ,\r%_(second) /String (ArtboardUUID) ,\r');
-    const error = thrown(() => readNative(second, date));
-    expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-artboards' });
-  });
-
-  it('refuses a second artboard dictionary that has no ArtboardUUID', () => {
+  // An entry the array holds is an artboard whatever else it holds, and a key it does not read, such as a second ArtboardUUID, changes nothing.
+  it('reads a second artboard dictionary in the array, and ignores a repeated key it does not read', () => {
     const second = edited(
       savedBytes,
       '%_; (ArtboardArray) ,\r',
-      '%_/Dictionary :\r%_0 0 /RealPointRelToROrigin\r%_ (PositionPoint1) ,\r%_; ,\r%_; (ArtboardArray) ,\r',
+      '%_/Dictionary :\r%_150 70 /RealPointRelToROrigin\r%_ (PositionPoint1) ,\r%_200 30 /RealPointRelToROrigin\r%_ (PositionPoint2) ,\r%_(x) /String (ArtboardUUID) ,\r%_(y) /String (ArtboardUUID) ,\r%_; ,\r%_; (ArtboardArray) ,\r',
     );
-    const error = thrown(() => readNative(second, date));
-    expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-artboards' });
+    expect(readNative(second, date).document.artboards).toStrictEqual([
+      { x: 0, y: 0, width: 100, height: 70 },
+      { x: 150, y: 30, width: 50, height: 40 },
+    ]);
   });
 
   // Artboards are counted in the document data only, so header text that spells an artboard key counts none.
@@ -566,11 +577,7 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
       fc.assert(
         fc.property(decimal, decimal, (x, left) => {
           const corner = Number(left);
-          const text = edited(
-            edited(savedBytes, '%AI3_Cropmarks: 0 0 100 70', `%AI3_Cropmarks: ${left} 0 ${String(corner + 100)} 70`),
-            '\r2 3 m\r',
-            `\r${x} 3 m\r`,
-          );
+          const text = edited(moved(savedBytes, [corner, 0, corner + 100, 70]), '\r2 3 m\r', `\r${x} 3 m\r`);
           expect(readNative(text, date).document.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [
             Number(formatNativeNumber(Number(x) - corner)),
             3,
@@ -2578,6 +2585,130 @@ describe('skipped content', () => {
           expect(withConstruct.skipped).toStrictEqual([{ kind, count: 1, firstOffset: startOf(withConstruct.bytes, start) }]);
         }),
       );
+    });
+  });
+});
+
+// Native data with `count` artboards in a row, 200 points apart.
+const many = (count: number): Uint8Array =>
+  withArtboards(
+    savedNative([[]], date),
+    Array.from({ length: count }, (_, index) => artboardEntry({ left: index * 200, bottom: 0, right: index * 200 + 100, top: 70 })),
+    [0, 0, 100, 70],
+  );
+
+describe('several artboards', () => {
+  // Three artboards whose order is neither by position nor by size, the second of them selected and in the cropmarks, so that coordinates measured from the first, from the selected one or from the cropmarks all differ.
+  const front = { left: -40.5, bottom: 12.25, right: 59.5, top: 82.25 };
+  const back = { left: 200.75, bottom: -150.5, right: 260.75, top: -110.5, name: 'Back', selected: true };
+  const side = { left: -300, bottom: 300.125, right: -250, top: 330.125 };
+  const three = (body: ReadonlyArray<string>, cropmarks: readonly [number, number, number, number] = [200.75, -150.5, 260.75, -110.5]): Uint8Array =>
+    withArtboards(savedNative([body], date), [front, back, side].map(artboardEntry), cropmarks);
+  const body = [
+    ...blackFill,
+    ...savedPath(
+      [
+        [-38.5, 15.25],
+        [-18.5, 15.25],
+        [-18.5, 35.25],
+      ],
+      ['f'],
+    ),
+  ];
+
+  it('reads every artboard in array order, each corner and every item measured from the first artboard', () => {
+    const { document: read, nativeOrigin } = readNative(three(body), date);
+    expect(read.artboards).toStrictEqual([
+      { x: 0, y: 0, width: 100, height: 70 },
+      { x: 241.25, y: -162.75, width: 60, height: 40, name: 'Back' },
+      { x: -259.5, y: 287.875, width: 50, height: 30 },
+    ]);
+    expect(read.layers[0]?.items).toStrictEqual([
+      {
+        kind: 'path',
+        locked: false,
+        geometry: {
+          subpaths: [
+            {
+              start: [2, 3],
+              segments: [
+                { kind: 'line', to: [22, 3], anchor: 'corner' },
+                { kind: 'line', to: [22, 23], anchor: 'corner' },
+              ],
+              closed: true,
+            },
+          ],
+          fillRule: 'nonzero',
+        },
+        fill: { paint: black, overprint: false },
+      },
+    ]);
+    expect(nativeOrigin).toBeUndefined();
+  });
+
+  // The model's origin is the first artboard's lower-left corner, so the origin the reader names is that artboard's, wherever the cropmarks are.
+  it.each([
+    { case: 'at the native origin', first: { left: 0, bottom: 0, right: 100, top: 70 }, origin: 'artboard-bottom-left' },
+    { case: 'below the native origin', first: { left: 0, bottom: -70, right: 100, top: 0 }, origin: 'artboard-top-left' },
+    { case: 'away from the native origin', first: { left: 0.5, bottom: 0, right: 100.5, top: 70 }, origin: undefined },
+  ] as const)('names the origin of a first artboard $case when the cropmarks are the second', ({ first, origin }) => {
+    const bytes = withArtboards(savedNative([[]], date), [first, back].map(artboardEntry), [200.75, -150.5, 260.75, -110.5]);
+    expect(readNative(bytes, date).nativeOrigin).toBe(origin);
+  });
+
+  it('reads the cropmarks when they are the first artboard as when they are another', () => {
+    expect(readNative(three(body, [-40.5, 12.25, 59.5, 82.25]), date).document).toStrictEqual(readNative(three(body), date).document);
+  });
+
+  it.each([
+    { case: 'match no artboard', cropmarks: [200.75, -150.5, 260.75, -110.25] },
+    { case: 'take the edges of one artboard in another order', cropmarks: [200.75, -110.5, 260.75, -150.5] },
+  ] as const)('refuses cropmarks that $case', ({ cropmarks }) => {
+    const bytes = three(body, cropmarks);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI3_Cropmarks'))));
+  });
+
+  // An entry that lacks or repeats a position point, or holds a dictionary of its own, places no artboard the reader can trust.
+  const entry = artboardEntry(back);
+  it.each([
+    {
+      case: 'no PositionPoint2',
+      lines: entry.filter(line => !line.includes('PositionPoint2') && !line.startsWith('%_260.75')),
+      at: '%_/Dictionary :',
+    },
+    { case: 'a second PositionPoint1', lines: [...entry.slice(0, 4), ...entry.slice(2, 4), ...entry.slice(4)], at: '%_/Dictionary :' },
+    { case: 'a dictionary inside it', lines: [...entry.slice(0, 2), '%_/Dictionary :', '%_; ,', ...entry.slice(2)], at: '%_; ,' },
+  ])('refuses an artboard entry with $case', ({ lines, at }) => {
+    const bytes = withArtboards(savedNative([[]], date), [artboardEntry(back), lines], [200.75, -150.5, 260.75, -110.5]);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    // The line is the second entry's, found after the first entry's closing line.
+    const second = offsetAfter(bytes, '%_; ,\r');
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(second + new TextDecoder().decode(bytes.subarray(second)).indexOf(`${at}\r`))));
+  });
+
+  it.each([
+    { case: 'right edge at its left edge', box: { ...back, right: 200.75 } },
+    { case: 'top edge below its bottom edge', box: { ...back, top: -151 } },
+  ])('refuses an artboard whose $case', ({ box }) => {
+    const bytes = withArtboards(savedNative([[]], date), [artboardEntry(front), artboardEntry(box)], [-40.5, 12.25, 59.5, 82.25]);
+    expect(thrown(() => readNative(bytes, date))).toBeInstanceOf(UnsupportedFeatureError);
+  });
+
+  describe('count', () => {
+    it('reads 1000 artboards', () => {
+      const read = readNative(many(1000), date).document.artboards;
+      expect(read).toHaveLength(1000);
+      expect(read[999]).toStrictEqual({ x: 199_800, y: 0, width: 100, height: 70 });
+    });
+
+    it('refuses 1001 artboards with ResourceLimitError', () => {
+      const error = thrown(() => readNative(many(1001), date));
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error).toMatchObject({ reason: 'native-artboard-count' });
     });
   });
 });

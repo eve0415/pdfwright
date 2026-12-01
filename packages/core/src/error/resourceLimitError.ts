@@ -59,6 +59,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-xmp-bytes` — Bytes of an XMP packet `readXmp` reads, bounded by maxXmpBytes.
  * - `max-xmp-tokens` — XML tokens in an XMP packet `readXmp` reads, bounded by maxXmpTokens.
  * - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
+ * - `native-artboard-count` — Artboards in Illustrator native data.
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
  * - `object-values` — Values in one content operand, including its root value.
  * - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
@@ -127,6 +128,7 @@ export type ResourceLimitReason =
   | 'max-xmp-bytes'
   | 'max-xmp-tokens'
   | 'mesh-working-bytes'
+  | 'native-artboard-count'
   | 'native-group-depth'
   | 'object-values'
   | 'optional-content-entries'
