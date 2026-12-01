@@ -627,8 +627,15 @@ interface CompoundMember {
   readonly hidden: boolean;
 }
 
-// Reads compound path members through the line that closes them, flattening a group member (0 Ae u … U) into its paths, as observed in files saved by Illustrator 28 to 31.
-const readCompoundMembers = (cursor: Cursor, state: LayerState, closing: '*U' | 'U', depth: number, members: Array<CompoundMember>): void => {
+// Reads compound path members through the line that closes them, flattening a group member (0 Ae u … U) into its paths, as observed in files saved by Illustrator 28 to 31; every path of a group member hidden at its 0 Ae is hidden, whatever Xw lines stand inside it.
+const readCompoundMembers = (
+  cursor: Cursor,
+  state: LayerState,
+  closing: '*U' | 'U',
+  depth: number,
+  members: Array<CompoundMember>,
+  hiddenGroup: boolean,
+): void => {
   checkDepth(cursor, depth);
   for (;;) {
     const line = peekLine(cursor);
@@ -645,9 +652,10 @@ const readCompoundMembers = (cursor: Cursor, state: LayerState, closing: '*U' | 
     }
     const opener = cursor.peekOffset(1);
     if (line === '0 Ae' && opener?.kind === 'line' && opener.text === 'u') {
+      const hidden = hiddenGroup || state.hidden;
       cursor.takeLine();
       cursor.takeLine();
-      readCompoundMembers(cursor, state, 'U', depth + 1, members);
+      readCompoundMembers(cursor, state, 'U', depth + 1, members, hidden);
       while (peekLine(cursor) === '%_/ArtDictionary :') {
         skipArtDictionary(cursor);
       }
@@ -658,7 +666,7 @@ const readCompoundMembers = (cursor: Cursor, state: LayerState, closing: '*U' | 
       const hiddenBefore = state.hidden;
       const object = parsePathObject(cursor, state);
       // How a hidden member is drawn is still checked, and compared with the other members.
-      members.push({ object, drawing: drawingOf(object, state), hidden: hiddenBefore || state.hidden });
+      members.push({ object, drawing: drawingOf(object, state), hidden: hiddenGroup || hiddenBefore || state.hidden });
     } else {
       throw unsupported(`unsupported compound path member ${line}`, offset);
     }
@@ -679,7 +687,7 @@ interface UnholdableCompound extends Unholdable {
 const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): CompoundPath | UnholdableCompound => {
   const members: Array<CompoundMember> = [];
   const opening = cursor.at();
-  readCompoundMembers(cursor, state, '*U', depth, members);
+  readCompoundMembers(cursor, state, '*U', depth, members, false);
   const drawn: Array<{ readonly object: PathObject; readonly drawing: Drawing }> = [];
   let unholdable: Unholdable | undefined;
   for (const { object, drawing, hidden } of members) {

@@ -1203,6 +1203,22 @@ describe('skipped content', () => {
     expect(skipped).toMatchObject([{ kind: 'text', count: 1 }]);
   });
 
+  // The group's own 0 Xw does not make the group visible: every path in a hidden group is hidden, so the compound path or clipping group it belongs to goes whole.
+  it.each([
+    { name: 'a compound path', ending: ['f'], wrap: (compound: ReadonlyArray<string>): Array<string> => [...compound], start: '0 Ae\r*u\r' },
+    {
+      name: 'a compound clipping path',
+      ending: ['h', 'W', 'n'],
+      wrap: (compound: ReadonlyArray<string>): Array<string> => ['0 Ae', 'q', ...savedPath(third, ['f']), ...compound, 'Q', '9 () XW'],
+      start: '0 Ae\rq\r',
+    },
+  ])('leaves out $name whole when a member group is hidden', ({ ending, wrap, start }) => {
+    const compound = ['0 Ae', '*u', ...savedPath(second, ending), '1 Xw', '0 Ae', 'u', '0 Xw', ...savedPath(fourth, ending), 'U', '9 () XW', '*U'];
+    const { bytes, items, skipped } = readBody([...blackFill, ...wrap(compound), ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, start) }]);
+  });
+
   // Skipping the lines from 1 Xw to 0 Xw would leave the black fill in effect for the path after it.
   it('keeps the paint a hidden object sets in effect after it', () => {
     const { items, skipped } = readBody([...blackFill, '1 Xw', '0 1 0 0 k', ...savedPath(second, ['f']), '0 Xw', ...savedPath(first, ['f'])]);
