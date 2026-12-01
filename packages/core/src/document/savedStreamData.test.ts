@@ -254,10 +254,11 @@ const createdWith = (data: readonly [Uint8Array, Uint8Array]): SavedPdf => {
   return document.save();
 };
 
-// The classic source with its first stream's data set to the first of `data` and a new stream of the second, saved in `mode`.
+// The classic source with its first stream's data set to the first of `data`, a page resource of the first, and a new stream of the second, saved in `mode`.
 const loadedWith = (data: readonly [Uint8Array, Uint8Array], mode: 'incremental' | 'full'): SavedPdf => {
   const document = loadDocument(source({ xref: 'classic' }));
   document.set(pdfReference(FIRST_STREAM, 0), plain(data[0], 1));
+  document.page(0).addResource('XObject', plain(data[0], 3));
   document.object(plain(data[1], 2));
   return document.save({ mode, fileIdentifier: IDENTIFIER });
 };
