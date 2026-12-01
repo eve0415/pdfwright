@@ -11,6 +11,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { comparison } from '../testing/byteComparison.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
@@ -290,7 +291,7 @@ describe('a save already returned', () => {
     document.replaceStreamData(pdfReference(FIRST_STREAM + 5, 0), seededBytes(30_000, 101), { filter: 'FlateDecode' });
     const viewed = [storedData(document, FIRST_STREAM + 4), storedData(document, FIRST_STREAM + 5)];
     const saves = [document.save({ mode: 'incremental' }), document.save({ mode: 'full' })];
-    const before = saves.map(saved => saved.toBytes());
+    const before = saves.map(saved => ({ saved, bytes: saved.toBytes() }));
     edit(document);
     document.set(pdfReference(FIRST_STREAM + 4, 0), plain(seededBytes(16_385, 102), 102));
     document.replaceStreamData(pdfReference(FIRST_STREAM + 5, 0), seededBytes(30_000, 103), { filter: 'FlateDecode' });
@@ -300,22 +301,27 @@ describe('a save already returned', () => {
       [true, true],
       [true, true],
     ]);
-    expect(saves.map(saved => saved.toBytes())).toStrictEqual(before);
+    for (const { saved, bytes } of before) {
+      expect(comparison(saved.toBytes(), bytes)).toStrictEqual([bytes.byteLength, -1]);
+    }
   });
 
   it('changes with stream data of 16,384 bytes or more that the caller gave and then changed, and not with shorter data', () => {
     const long = seededBytes(16_384, 110);
     const short = seededBytes(16_383, 111);
     const changedLong = new Uint8Array(16_384).fill(0x41);
-    const saves = [createdWith([long, short]), loadedWith([long, short], 'incremental'), loadedWith([long, short], 'full')];
+    const builders = [
+      createdWith,
+      (data: readonly [Uint8Array, Uint8Array]) => loadedWith(data, 'incremental'),
+      (data: readonly [Uint8Array, Uint8Array]) => loadedWith(data, 'full'),
+    ];
+    const saves = builders.map(build => ({ build, saved: build([long, short]) }));
     long.set(changedLong);
     short.fill(0x42);
-    const expected = [
-      createdWith([changedLong, seededBytes(16_383, 111)]),
-      loadedWith([changedLong, seededBytes(16_383, 111)], 'incremental'),
-      loadedWith([changedLong, seededBytes(16_383, 111)], 'full'),
-    ];
-    expect(saves.map(saved => saved.toBytes())).toStrictEqual(expected.map(saved => saved.toBytes()));
+    for (const { build, saved } of saves) {
+      const expected = build([changedLong, seededBytes(16_383, 111)]).toBytes();
+      expect(comparison(saved.toBytes(), expected)).toStrictEqual([expected.byteLength, -1]);
+    }
   });
 
   it('copies an input and stream data held in resizable memory, so that resizing or changing it afterwards changes neither the document nor a save', () => {
@@ -340,9 +346,12 @@ describe('a save already returned', () => {
       }
       bytes.fill(0x41);
     }
-    expect(saved.map(save => [save.byteLength, save.toBytes()])).toStrictEqual(
-      saves(source({ xref: 'classic' }), long).map(save => [save.byteLength, save.toBytes()]),
-    );
+    const expected = saves(source({ xref: 'classic' }), long).map(save => [save.byteLength, save.toBytes()] as const);
+    const actual = saved.map((save, index) => {
+      const bytes = expected[index]?.[1];
+      return [save.byteLength, bytes === undefined ? undefined : comparison(save.toBytes(), bytes)];
+    });
+    expect(actual).toStrictEqual(expected.map(([length, bytes]) => [length, [bytes.byteLength, -1]]));
   });
 
   it('shares stream data with the chunks that toStream reads, so that changing such a chunk changes the document', async () => {

@@ -8,10 +8,11 @@ import { describe, expect, inject, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { md5 } from '../hash/md5.ts';
+import { comparison } from '../testing/byteComparison.ts';
 
 import { ZlibDeflater, createDeflateStream, deflateRaw, deflateZlib } from './deflate.ts';
 import { inflateRaw, inflateZlib } from './inflate.ts';
-import { comparison, concat, foxText, largeData, randomData, seededInput } from './testData.ts';
+import { concat, foxText, largeData, randomData, seededInput } from './testData.ts';
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -230,7 +231,8 @@ describe('incremental deflate output', () => {
         parts.push(...stream.push(input.subarray(offset, offset + 19_871)));
       }
       parts.push(stream.finish());
-      expect(concat(parts)).toStrictEqual(deflateZlib(input, { level }));
+      const expected = deflateZlib(input, { level });
+      expect(comparison(concat(parts), expected)).toStrictEqual([expected.byteLength, -1]);
       expect(Math.max(...parts.map(part => part.length))).toBeLessThanOrEqual(1024 * 1024 + 64);
     }
   }, 60_000);
@@ -259,7 +261,9 @@ describe('properties', () => {
   it('inflates what it deflates at every level', () => {
     fc.assert(
       fc.property(input, level, (data, chosen) => {
-        expect(inflateZlib(deflateZlib(data, { level: chosen }))).toStrictEqual({ data, warnings: [] });
+        const { data: decoded, ...fields } = inflateZlib(deflateZlib(data, { level: chosen }));
+        expect(fields).toStrictEqual({ warnings: [] });
+        expect(comparison(decoded, data)).toStrictEqual([data.byteLength, -1]);
       }),
     );
   });
@@ -269,7 +273,9 @@ describe('properties', () => {
       fc.property(input, level, (data, chosen) => {
         const raw = deflateRaw(data, { level: chosen });
         const zlib = deflateZlib(data, { level: chosen });
-        expect([inflateRaw(raw), inflateRawPako(raw), inflatePako(zlib), inflateFflate(zlib)]).toStrictEqual([data, data, data, data]);
+        for (const decoded of [inflateRaw(raw), inflateRawPako(raw), inflatePako(zlib), inflateFflate(zlib)]) {
+          expect(comparison(decoded, data)).toStrictEqual([data.byteLength, -1]);
+        }
       }),
     );
   });
@@ -294,7 +300,8 @@ describe('properties', () => {
         }
         streamed.push(stream.finish());
         const whole = deflateZlib(data, { level: chosen });
-        expect([deflater.finish(), concat(streamed)]).toStrictEqual([whole, whole]);
+        expect(comparison(deflater.finish(), whole)).toStrictEqual([whole.byteLength, -1]);
+        expect(comparison(concat(streamed), whole)).toStrictEqual([whole.byteLength, -1]);
       }),
     );
   });

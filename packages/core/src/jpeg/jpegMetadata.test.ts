@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import { InvalidArgumentError, ParseError, ResourceLimitError, decodeJpeg, parseIccProfile } from '../index.ts';
+import { comparison } from '../testing/byteComparison.ts';
 
 // The JPEGs below are written by hand: one 8×8 grey data unit whose DC difference and AC end-of-block are one-bit Huffman codes, so every sample is 128.
 const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
@@ -128,14 +129,15 @@ describe('decodeJpeg public surface', () => {
     expect(chunks.length).toBeGreaterThan(2);
     const segments = chunks.map((chunk, index) => iccSegment(index + 1, chunks.length, chunk));
     const profile = profileOf(grayJpeg(segments.toReversed().flat()));
-    expect(profile).toStrictEqual(fograBytes);
+    expect(comparison(profile, fograBytes)).toStrictEqual([fograBytes.byteLength, -1]);
     expect(parseIccProfile(profile).header.colorSpace).toBe('CMYK');
   });
 
   it('refuses an ICC profile longer than maxDecodedBytes before reassembling it', () => {
     const chunks = iccChunks(fograBytes, 65_519);
     const jpeg = grayJpeg(chunks.flatMap((chunk, index) => iccSegment(index + 1, chunks.length, chunk)));
-    expect(decodeJpeg(jpeg, { maxDecodedBytes: fograBytes.length }).iccProfile).toStrictEqual(fograBytes);
+    const profile = decodeJpeg(jpeg, { maxDecodedBytes: fograBytes.length }).iccProfile;
+    expect(profile === undefined ? undefined : comparison(profile, fograBytes)).toStrictEqual([fograBytes.byteLength, -1]);
     expect(() => decodeJpeg(jpeg, { maxDecodedBytes: fograBytes.length - 1 })).toThrow(ResourceLimitError);
     expect(() => decodeJpeg(jpeg, { maxDecodedBytes: fograBytes.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });

@@ -9,6 +9,7 @@ import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { setMetadata } from '../metadata/setMetadata.ts';
+import { comparison } from '../testing/byteComparison.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { rgb } from './color.ts';
@@ -101,7 +102,7 @@ describe('deterministic output across runtimes', () => {
     const edited = loadDocument(fresh);
     setMetadata(edited, { title: 'Print proof revised', modificationDate: date });
     const conversion = conversionBytes();
-    expect(conversionBytes()).toStrictEqual(conversion);
+    expect(comparison(conversionBytes(), conversion)).toStrictEqual([conversion.byteLength, -1]);
     expect([digest(createProductionPage().saved.toBytes()), digest(fresh), digest(edited.save().toBytes()), digest(conversion)]).toStrictEqual([
       'fac5c91c811a7e539f37d64065e1436b',
       '81c417fa8d4b03ae352c7e99b4ba6260',

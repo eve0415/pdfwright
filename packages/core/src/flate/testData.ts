@@ -38,14 +38,3 @@ export const concat = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
   }
   return joined;
 };
-
-/** The length of each array and the first index where they differ, or -1, so a mismatch in megabytes of output prints two numbers rather than a byte-by-byte diff. */
-export const comparison = (actual: Uint8Array, expected: Uint8Array): [number, number] => {
-  const shorter = Math.min(actual.length, expected.length);
-  for (let index = 0; index < shorter; index++) {
-    if (actual[index] !== expected[index]) {
-      return [actual.length, index];
-    }
-  }
-  return [actual.length, actual.length === expected.length ? -1 : shorter];
-};

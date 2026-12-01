@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { comparison } from '../testing/byteComparison.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
@@ -402,7 +403,8 @@ describe('properties', () => {
     const data = fc.oneof(seeded(12_000, 255), seeded(2000, 1));
     fc.assert(
       fc.property(data, fc.constantFrom(0, 1), fc.boolean(), (bytes, earlyChange, clearWhenFull) => {
-        expect(decodeLzw(packCodes(lzwEncode(bytes, earlyChange, clearWhenFull)), { earlyChange, maxOutputBytes: LIMIT })).toStrictEqual(bytes);
+        const decoded = decodeLzw(packCodes(lzwEncode(bytes, earlyChange, clearWhenFull)), { earlyChange, maxOutputBytes: LIMIT });
+        expect(comparison(decoded, bytes)).toStrictEqual([bytes.byteLength, -1]);
       }),
     );
   });

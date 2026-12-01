@@ -16,6 +16,7 @@ import fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
+import { comparison } from '../../../core/src/testing/byteComparison.ts';
 import { attachPrivateData } from '../container/privateData.ts';
 import {
   SHAPED_DATE,
@@ -570,7 +571,8 @@ describe('private-data block bytes', () => {
   });
 
   it('reads Flate metadata of exactly the limit', () => {
-    expect(readIllustratorContainer(withMetadata(limit), decompress, maxNativeBytes).metaData).toStrictEqual(new Uint8Array(limit));
+    const { metaData } = readIllustratorContainer(withMetadata(limit), decompress, maxNativeBytes);
+    expect(metaData === undefined ? undefined : comparison(metaData, new Uint8Array(limit))).toStrictEqual([limit, -1]);
   });
 
   it('refuses Flate metadata one byte past the limit', () => {
@@ -612,7 +614,9 @@ describe('properties', () => {
           const frame = compression === 'zstandard' ? encodeZstandardFrame(bytes) : encodeRawFrame(bytes);
           const total = 20 + frame.length;
           const lengths = Array.from({ length: Math.ceil(total / 65_536) }, (_, index) => Math.min(65_536, total - index * 65_536));
-          expect([facts.native, facts.metaData, facts.blockLengths]).toStrictEqual([bytes, bytes.slice(0, metaDataLength), lengths]);
+          expect(comparison(facts.native, bytes)).toStrictEqual([bytes.byteLength, -1]);
+          expect(facts.metaData === undefined ? undefined : comparison(facts.metaData, bytes.subarray(0, metaDataLength))).toStrictEqual([metaDataLength, -1]);
+          expect(facts.blockLengths).toStrictEqual(lengths);
         },
       ),
     );

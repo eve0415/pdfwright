@@ -4,6 +4,7 @@ import { ValidationError, pdfDate } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { comparison } from '../../../core/src/testing/byteComparison.ts';
 import { readNative } from '../read/readNative.ts';
 
 import { nameBasedUuid } from './nameBasedUuid.ts';
@@ -217,7 +218,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(model, original => {
         const first = writeNative(original).bytes;
-        expect(writeNative(readNative(first, date).document).bytes).toStrictEqual(first);
+        expect(comparison(writeNative(readNative(first, date).document).bytes, first)).toStrictEqual([first.byteLength, -1]);
       }),
     );
   });

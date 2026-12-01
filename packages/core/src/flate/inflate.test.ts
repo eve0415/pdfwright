@@ -10,13 +10,14 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
+import { comparison } from '../testing/byteComparison.ts';
 
 import { adler32 } from './adler32.ts';
 import { BitWriter } from './bitWriter.ts';
 import { deflateZlib } from './deflate.ts';
 import { canonicalCodes } from './huffmanEncoder.ts';
 import { InflateOutput, inflateChunks, inflateRaw, inflateZlib, inflateZlibInto } from './inflate.ts';
-import { comparison, concat, foxText, largeData, randomData, seededInput } from './testData.ts';
+import { concat, foxText, largeData, randomData, seededInput } from './testData.ts';
 
 const dataSet = (): Array<Uint8Array> => [new Uint8Array(), new Uint8Array([123]), foxText(), randomData()];
 
@@ -383,7 +384,13 @@ describe('malformed deflate data', () => {
         },
       }),
     ]);
-    expect([inflateRaw(raw), inflateZlib(wrapped), chunks, warnings]).toStrictEqual([expected, { data: expected, warnings: [] }, expected, []]);
+    const rawData = inflateRaw(raw);
+    const { data, ...fields } = inflateZlib(wrapped);
+    for (const actual of [rawData, data, chunks]) {
+      expect(comparison(actual, expected)).toStrictEqual([expected.byteLength, -1]);
+    }
+    expect(fields).toStrictEqual({ warnings: [] });
+    expect(warnings).toStrictEqual([]);
   });
 
   it.each(malformedHeaders)('inflateZlib and inflateChunks refuse a zlib header with %s', (_, data, errorClass, fields) => {
@@ -493,7 +500,7 @@ describe('chunked zlib inflate', () => {
     ];
     expect(chunks.length).toBeGreaterThan(1);
     expect(Math.max(...chunks.map(chunk => chunk.length))).toBeLessThanOrEqual(65_536);
-    expect(concat(chunks)).toStrictEqual(input);
+    expect(comparison(concat(chunks), input)).toStrictEqual([input.byteLength, -1]);
     expect(warnings).toStrictEqual([]);
     expect(() => [...inflateChunks(compressed, { maxOutputBytes: 1000 })]).toThrow(ResourceLimitError);
     expect(() => [...inflateChunks(compressed, { maxOutputBytes: 1000 })]).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
@@ -524,7 +531,7 @@ describe('chunked zlib inflate', () => {
   it('accepts maxOutputBytes equal to the decoded length and refuses one byte less', () => {
     const input = Uint8Array.from({ length: 70_000 }, (_, index) => index & 255);
     const compressed = deflateZlib(input);
-    expect(concat([...inflateChunks(compressed, { maxOutputBytes: 70_000 })])).toStrictEqual(input);
+    expect(comparison(concat([...inflateChunks(compressed, { maxOutputBytes: 70_000 })]), input)).toStrictEqual([input.byteLength, -1]);
     expect(() => [...inflateChunks(compressed, { maxOutputBytes: 69_999 })]).toThrow(ResourceLimitError);
     expect(() => [...inflateChunks(compressed, { maxOutputBytes: 69_999 })]).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
   });
@@ -601,7 +608,10 @@ describe('properties', () => {
           ]);
           return { data: joined, warnings };
         });
-        expect(pieces).toStrictEqual(whole);
+        const actual =
+          'value' in pieces && 'value' in whole ? { ...pieces, value: { ...pieces.value, data: comparison(pieces.value.data, whole.value.data) } } : pieces;
+        const expected = 'value' in whole ? { ...whole, value: { ...whole.value, data: [whole.value.data.byteLength, -1] } } : whole;
+        expect(actual).toStrictEqual(expected);
       }),
     );
   });
@@ -657,7 +667,12 @@ describe('stored block copies', () => {
       const raw = writer.finish();
       const expected = concat(parts);
       const wrapped = zlib(raw, expected);
-      expect([inflateRaw(raw), inflateZlib(wrapped), chunked(wrapped)]).toStrictEqual([expected, { data: expected, warnings: [] }, expected]);
+      const rawData = inflateRaw(raw);
+      const { data, ...fields } = inflateZlib(wrapped);
+      for (const actual of [rawData, data, chunked(wrapped)]) {
+        expect(comparison(actual, expected)).toStrictEqual([expected.byteLength, -1]);
+      }
+      expect(fields).toStrictEqual({ warnings: [] });
     }
     const writer = new BitWriter();
     stored(writer, Uint8Array.of(17, 23, 91), false);

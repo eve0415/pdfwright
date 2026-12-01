@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { comparison } from '../testing/byteComparison.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
 import { matchToken, tokenize } from './lz77.ts';
@@ -62,13 +63,15 @@ describe('LZ77 tokens', () => {
   it('uses a match exactly 32,768 bytes back', () => {
     const data = repeatedAfter(32_768);
     const list = tokens(data, 9);
-    expect([replay(list), farMatches(list)]).toStrictEqual([data, [[258, 32_768]]]);
+    expect(comparison(replay(list), data)).toStrictEqual([data.byteLength, -1]);
+    expect(farMatches(list)).toStrictEqual([[258, 32_768]]);
   });
 
   it('does not use a repeat 32,769 bytes back', () => {
     const data = repeatedAfter(32_769);
     const list = tokens(data, 9);
-    expect([replay(list), farMatches(list)]).toStrictEqual([data, []]);
+    expect(comparison(replay(list), data)).toStrictEqual([data.byteLength, -1]);
+    expect(farMatches(list)).toStrictEqual([]);
   });
 
   // RFC 1951, 3.2.5: match lengths run from 3 to 258.
@@ -109,7 +112,7 @@ describe('properties', () => {
     const input = fc.oneof(seededInput(2048), seededInput(4096, 3));
     fc.assert(
       fc.property(input, fc.integer({ min: 0, max: 9 }), (data, level) => {
-        expect(replay(tokens(data, level))).toStrictEqual(data);
+        expect(comparison(replay(tokens(data, level)), data)).toStrictEqual([data.byteLength, -1]);
       }),
     );
   });

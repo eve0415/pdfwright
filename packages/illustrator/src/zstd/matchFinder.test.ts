@@ -4,6 +4,8 @@ import { InvalidArgumentError } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { comparison } from '../../../core/src/testing/byteComparison.ts';
+
 import { createMatchFinder } from './matchFinder.ts';
 
 const reconstruct = (parse: MatchParse, history: Uint8Array = new Uint8Array()): Uint8Array => {
@@ -104,7 +106,7 @@ describe('zstandard match finder', () => {
     const parses = parseAll(input);
     const sequences = parses.flatMap(parse => parse.sequences);
     expect(sequences.filter(sequence => sequence.offset === 2_097_151 && sequence.matchLength >= 32)).toHaveLength(1);
-    expect(reconstructAll(parses, input.length)).toStrictEqual(input);
+    expect(comparison(reconstructAll(parses, input.length), input)).toStrictEqual([input.byteLength, -1]);
   });
 
   it('does not reuse a pattern 2,097,152 bytes back', () => {
@@ -112,7 +114,7 @@ describe('zstandard match finder', () => {
     const parses = parseAll(input);
     const offsets = parses.flatMap(parse => parse.sequences.map(sequence => sequence.offset));
     expect(Math.max(...offsets)).toBeLessThanOrEqual(2_097_151);
-    expect(reconstructAll(parses, input.length)).toStrictEqual(input);
+    expect(comparison(reconstructAll(parses, input.length), input)).toStrictEqual([input.byteLength, -1]);
   });
 
   it('emits a four-byte match but not three bytes at the block end', () => {
@@ -239,7 +241,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(input, blockSizes, (bytes, sizes) => {
         const parses = parseAll(bytes, sizes);
-        expect(reconstructAll(parses, bytes.length)).toStrictEqual(bytes);
+        expect(comparison(reconstructAll(parses, bytes.length), bytes)).toStrictEqual([bytes.byteLength, -1]);
         for (const { literals, sequences, trailingLiterals } of parses) {
           expect(literals.length).toBe(sequences.reduce((sum, sequence) => sum + sequence.literalLength, trailingLiterals));
           for (const { matchLength, offset } of sequences) {

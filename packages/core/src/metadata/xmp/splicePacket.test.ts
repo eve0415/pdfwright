@@ -4,6 +4,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../../error/validationError.ts';
+import { comparison } from '../../testing/byteComparison.ts';
 
 import { parseXmp } from './readXmp.ts';
 import { splicePacket } from './splicePacket.ts';
@@ -131,17 +132,18 @@ describe('splicing managed properties into an existing packet', () => {
     const read = parseXmp(
       encode(`<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:pdf="http://ns.adobe.com/pdf/1.3/">${repeated}</rdf:Description></rdf:RDF>`),
     );
-    const packet = read.ok ? read.packet : undefined;
-    const result = packet === undefined ? undefined : splicePacket(packet, VALUES);
-    const text = new TextDecoder().decode(result?.bytes);
+    if (!read.ok) {
+      throw new Error('missing XMP packet');
+    }
+    const { packet } = read;
+    const result = splicePacket(packet, VALUES);
+    const text = new TextDecoder().decode(result.bytes);
     const tokens = tokenizeXml(text);
     const count = tokens.ok ? tokens.tokens.length : 0;
-    expect([result?.transcoded, text.split('<pdf:X>').length - 1]).toStrictEqual([false, 2000]);
-    expect(packet === undefined ? undefined : splicePacket(packet, VALUES, { maxTokens: count }).bytes).toStrictEqual(result?.bytes);
-    expect(() => (packet === undefined ? undefined : splicePacket(packet, VALUES, { maxTokens: count - 1 }))).toThrow(ValidationError);
-    expect(() => (packet === undefined ? undefined : splicePacket(packet, VALUES, { maxTokens: count - 1 }))).toThrow(
-      expect.objectContaining({ reason: 'xmp-unreadable' }),
-    );
+    expect([result.transcoded, text.split('<pdf:X>').length - 1]).toStrictEqual([false, 2000]);
+    expect(comparison(splicePacket(packet, VALUES, { maxTokens: count }).bytes, result.bytes)).toStrictEqual([result.bytes.byteLength, -1]);
+    expect(() => splicePacket(packet, VALUES, { maxTokens: count - 1 })).toThrow(ValidationError);
+    expect(() => splicePacket(packet, VALUES, { maxTokens: count - 1 })).toThrow(expect.objectContaining({ reason: 'xmp-unreadable' }));
   });
 
   it('re-encodes a packet in another encoding as UTF-8', () => {
@@ -317,7 +319,11 @@ describe('properties', () => {
           return read.ok ? splicePacket(read.packet, values).bytes : undefined;
         };
         const once = spliceWith(encode(`<rdf:RDF xmlns:rdf="${RDF}">\n${descriptions.join('\n')}\n</rdf:RDF>`));
-        expect([once !== undefined, spliceWith(once)]).toStrictEqual([true, once]);
+        const twice = spliceWith(once);
+        if (once === undefined || twice === undefined) {
+          throw new Error('missing spliced XMP packet');
+        }
+        expect(comparison(twice, once)).toStrictEqual([once.byteLength, -1]);
       }),
     );
   });

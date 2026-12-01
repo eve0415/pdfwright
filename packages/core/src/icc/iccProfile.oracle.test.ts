@@ -16,6 +16,7 @@ import { readContent } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { comparison } from '../testing/byteComparison.ts';
 
 import { parseIccProfile } from './iccProfile.ts';
 
@@ -45,7 +46,7 @@ describe('committed ICC fixtures', () => {
   ])('parses $name, keeps its bytes and computes its profile ID', async ({ name, version, profileClass, colorSpace, pcs, headerId }) => {
     const bytes = await fixture(name);
     const profile = parseIccProfile(bytes);
-    expect(profile.bytes).toStrictEqual(bytes);
+    expect(comparison(profile.bytes, bytes)).toStrictEqual([bytes.byteLength, -1]);
     const { header } = profile;
     expect({ version: header.version, profileClass: header.profileClass, colorSpace: header.colorSpace, pcs: header.pcs }).toStrictEqual({
       version,
