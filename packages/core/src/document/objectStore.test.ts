@@ -1,5 +1,4 @@
 import type { PdfObject } from '../object/pdfObject.ts';
-import type { LexContext, LexWindow } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { XrefEntry } from '../xref/xrefSection.ts';
@@ -9,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
@@ -18,6 +18,7 @@ import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
 import { ObjectStore as ObjectStoreOutsideOperation } from './objectStore.ts';
+import { currentMeter, withOperation } from './operation.ts';
 
 const readSectionChain = inOperationOf(readSectionChainRaw);
 
@@ -78,16 +79,6 @@ class SearchGuard extends Uint8Array {
   }
 }
 
-// Records the offset of every object the store parses from the source.
-class CountingSource extends ByteSource {
-  readonly parsed: Array<number> = [];
-
-  override parseAt<T>(offset: number, context: LexContext, parse: (window: LexWindow, local: number, context: LexContext) => T): T {
-    this.parsed.push(offset);
-    return super.parseAt(offset, context, parse);
-  }
-}
-
 // An ObjectStore whose reads run inside an operation, as they do when a loaded document makes them.
 class ObjectStore extends ObjectStoreOutsideOperation {
   override parse(...args: Parameters<ObjectStoreOutsideOperation['parse']>): ReturnType<ObjectStoreOutsideOperation['parse']> {
@@ -101,14 +92,73 @@ class ObjectStore extends ObjectStoreOutsideOperation {
 
 const literal = (text: string): PdfObject => ({ kind: 'string', bytes: new TextEncoder().encode(text), encoding: 'literal' });
 
-// Five object streams 10 to 14, each holding one member numbered ten above it.
-const fiveStreams = buildPdf([
-  {
-    xref: 'stream',
-    objects: [],
-    objectStreams: [0, 1, 2, 3, 4].map(index => ({ number: 10 + index, members: [{ number: 20 + index, body: `(member ${String(index)})` }] })),
-  },
-]);
+// Object streams 10 and 11 whose DecodeParms is object 7, a null, so that every decode, and nothing else, resolves object 7 once.
+// Stream 10 holds objects 20 and 21, stream 11 holds 22 and 23, each a four-byte string; object 1 is an in-file string. With `encoding: 'flate'` the streams are compressed, so their decoded data is not a view of the file.
+const twoStreams = (encoding: 'flate' | 'none') =>
+  buildPdf([
+    {
+      xref: 'stream',
+      objects: [
+        { number: 1, body: '(x1)' },
+        { number: 7, body: 'null' },
+      ],
+      objectStreams: [10, 11].map(number => {
+        const stream = {
+          number,
+          members: [0, 1].map(index => ({ number: 2 * number + index, body: `(${String.fromCodePoint(0x61 + number - 10)}${String(index + 1)})` })),
+          dictionary: '/DecodeParms 7 0 R',
+        };
+        return encoding === 'flate' ? { ...stream, encoding } : stream;
+      }),
+    },
+  ]);
+
+const DECODE_PARMS = 7;
+
+interface CountingStore {
+  readonly store: ObjectStore;
+  readonly decodes: () => number;
+}
+
+// A store over twoStreams that counts the decodes of its object streams by the lookups of their DecodeParms.
+const countingStore = (parsedObjectCacheBytes: number, encoding: 'flate' | 'none' = 'none'): CountingStore => {
+  const pdf = twoStreams(encoding);
+  let decodes = 0;
+  class DecodeCountingStore extends ObjectStore {
+    override resolve(objectNumber: number, generation: number): PdfObject {
+      if (objectNumber === DECODE_PARMS) {
+        decodes++;
+      }
+      return super.resolve(objectNumber, generation);
+    }
+  }
+  const warnings: Array<LoadWarning> = [];
+  const context = contextOf(warnings, { parsedObjectCacheBytes });
+  const source = new ByteSource(pdf.bytes);
+  const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
+  return { store: new DecodeCountingStore(source, ObjectIndex.fromSections(searchOrder(chain)), context), decodes: () => decodes };
+};
+
+// The bytes and decodes that eight rounds of reading a member of stream 10 and then one of stream 11 cost under an empty cache budget, in one operation.
+const readInTurn = (maxProcessedBytes: number) => {
+  const { store, decodes } = countingStore(0, 'flate');
+  return withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    for (let round = 0; round < 8; round++) {
+      store.resolve(20 + (round % 2), 0);
+      store.resolve(22 + (round % 2), 0);
+    }
+    return { used: currentMeter().used, decodes: decodes() };
+  });
+};
+
+// The decodes that resolving `sequence` in order costs a store with the given budget.
+const decodesFor = (parsedObjectCacheBytes: number, sequence: ReadonlyArray<number>, encoding: 'flate' | 'none' = 'none'): number => {
+  const { store, decodes } = countingStore(parsedObjectCacheBytes, encoding);
+  for (const number of sequence) {
+    store.resolve(number, 0);
+  }
+  return decodes();
+};
 
 const ignore = (): void => {
   // The stream error is the only result under test.
@@ -287,16 +337,41 @@ describe('object store', () => {
     expect(roomy.resolve(1, 0)).toBe(kept);
   });
 
+  it('counts one decode for each member read from a stream not already decoded, and none for parsing the stream object again', () => {
+    const { store, decodes } = countingStore(0);
+    store.resolve(20, 0);
+    // The stream object itself, which the empty budget does not keep, is parsed again without being decoded.
+    store.resolve(10, 0);
+    expect([decodes(), store.resolve(21, 0)]).toStrictEqual([1, literal('a2')]);
+  });
+
   it.each([
-    { order: 'four streams, then the first again', sequence: [0, 1, 2, 3, 0], decodes: 1 },
-    { order: 'five streams, then the first again', sequence: [0, 1, 2, 3, 4, 0], decodes: 2 },
-    { order: 'four streams, the first again, a fifth, then the first again', sequence: [0, 1, 2, 3, 0, 4, 0], decodes: 1 },
-  ])('keeps the four most recently used object streams decoded: $order', ({ sequence, decodes }) => {
-    const source = new CountingSource(fiveStreams.bytes);
-    const { store } = storeFrom(fiveStreams.bytes, lastSection(fiveStreams.sections), { source, parsedObjectCacheBytes: 0 });
-    source.parsed.length = 0;
-    expect(sequence.map(index => store.resolve(20 + index, 0))).toStrictEqual(sequence.map(index => literal(`member ${String(index)}`)));
-    expect(source.parsed.filter(offset => offset === fiveStreams.offsets.get(10))).toHaveLength(decodes);
+    ['a member of the same stream', [20, 21], 1],
+    ['an in-file object, then a member of the same stream', [20, 1, 21], 1],
+    ['a member of the other stream, then a member of the first again', [20, 22, 21], 3],
+    ['members of the two streams in turn', [20, 22, 21, 23], 4],
+  ])('keeps the stream in use decoded under an empty budget: %s', (_, sequence, decodes) => {
+    expect(decodesFor(0, sequence)).toBe(decodes);
+  });
+
+  it.each([
+    // Unfiltered data is a view of the file and costs nothing: stream 10 costs 64 for each of its two members, and object 22, `(b1)`, costs 40 for each of its 4 bytes plus 128.
+    ['none' as const, 128 + 288],
+    // Decoded Flate data is a copy and costs its 21 bytes as well: a 10-byte header, a newline, and two 4-byte members each followed by a newline.
+    ['flate' as const, 21 + 128 + 288],
+  ])(
+    'keeps an earlier decoded stream at a budget of its bytes and those of the member read after it, and decodes it again one byte under, with encoding %s',
+    (encoding, budget) => {
+      // Reading 20, then 22, leaves the cache holding only stream 10 decoded and object 22, whose costs add up to the budget.
+      expect([decodesFor(budget, [20, 22, 21], encoding), decodesFor(budget - 1, [20, 22, 21], encoding)]).toStrictEqual([2, 3]);
+    },
+  );
+
+  it('charges each decode that reading two streams in turn costs to the operation, and stops at its budget', () => {
+    const { used, decodes } = readInTurn(Number.MAX_SAFE_INTEGER);
+    expect([decodes, readInTurn(used).used]).toStrictEqual([16, used]);
+    expect(() => readInTurn(used - 1)).toThrow(ResourceLimitError);
+    expect(() => readInTurn(used - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('refuses an object stream whose in-use entry has a generation other than 0', () => {
