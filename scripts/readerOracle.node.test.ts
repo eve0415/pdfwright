@@ -79,6 +79,15 @@ describe('page 1 boxes in qpdf JSON', () => {
     ]);
   });
 
+  it('follows an indirect number inside a box, and refuses one whose object is missing', () => {
+    const json = qpdfJson(
+      { '/TrimBox': [10, 10, '2 0 R', 180], '/BleedBox': '12 0 R' },
+      { 'obj:2 0 R': { value: 190 }, 'obj:12 0 R': { value: [0, '2 0 R', '5 0 R', 9] } },
+    );
+    expect(qpdfPageBox(json)).toStrictEqual([10, 10, 190, 180]);
+    expect(() => qpdfPageBox(json, '/BleedBox')).toThrow(/not four numbers/u);
+  });
+
   it('reports no box when page 1 has none, even when another page does, and when qpdf lists no pages', () => {
     expect(qpdfPageBox(qpdfJson({}))).toBeUndefined();
     expect(qpdfPageBox({ pages: [], qpdf: [{}, { 'obj:3 0 R': { value: { '/TrimBox': [9, 9, 99, 99] } } }] })).toBeUndefined();
