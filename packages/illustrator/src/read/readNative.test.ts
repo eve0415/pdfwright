@@ -338,6 +338,18 @@ describe('native grammar refusals', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
   });
 
+  it.each([
+    { case: 'without %%EndSetup', needle: '%%EndSetup\r', replacement: 'placeholderUnknown\r' },
+    { case: 'with %%EndSetup after its first layer', needle: '%%EndSetup\r', replacement: '' },
+  ])('refuses native data $case', ({ needle, replacement }) => {
+    const once = edited(nativeBytes, needle, replacement);
+    const bytes = replacement === '' ? edited(once, '%AI5_EndLayer--\r', '%AI5_EndLayer--\r%%EndSetup\r') : once;
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_BeginLayer'))));
+  });
+
   it('refuses native data without %AI3_Cropmarks', () => {
     const text = edited(nativeBytes, '%AI3_Cropmarks: 0 0 100 70\r', '');
     expect(() => readNative(text, date)).toThrow(UnsupportedFeatureError);

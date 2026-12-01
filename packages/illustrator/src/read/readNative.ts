@@ -1500,7 +1500,12 @@ const isLine = (record: NativeRecord | undefined, text: string): boolean => reco
 // The page's artwork lies between %%EndSetup and %%PageTrailer, all of it in top-level layers, as in this package's output and as observed in files saved by Illustrator 28 to 31; a record there other than a comment would be artwork no layer holds, so it is refused rather than left out unreported.
 const refuseOutsideLayers = (records: ReadonlyArray<NativeRecord>, spans: ReadonlyArray<LayerSpan>): void => {
   const setupEnd = records.findIndex(record => isLine(record, '%%EndSetup'));
-  let index = setupEnd === -1 ? (spans[0]?.start ?? records.length) : setupEnd + 1;
+  const [first] = spans;
+  // Without %%EndSetup before the first layer nothing tells setup from artwork, so the data is refused rather than read with what lies before the layer unchecked.
+  if (setupEnd === -1 || (first !== undefined && setupEnd > first.start)) {
+    throw unsupported('native data has no %%EndSetup before its layers', records[first?.start ?? 0]?.offset ?? 0);
+  }
+  let index = setupEnd + 1;
   for (const span of [...spans, { start: records.length, end: records.length }]) {
     for (; index < span.start; index++) {
       const record = records[index];
