@@ -381,3 +381,40 @@ it('preserves visibility at the last existing object and refuses a dangling targ
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
 });
+
+it('preserves placed and target visibility across unknown target state entries', async () => {
+  const source = twoLayerSource('/OFF[21 0 R]');
+  const target = layeredPage(marks(64, 'T'), '/Properties<</T 20 0 R>>', layerCatalog('20 0 R', '/BaseState/OFF/ON[/Unknown 20 0 R]'), [layer(20, 'Target')]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-order-'));
+  const original = await renderLayerPage(dir.path, 'source', source);
+  const before = await renderLayerPage(dir.path, 'target', target);
+  const placed = await renderLayerPage(dir.path, 'placed', addLayerPages(loadDocument(target), [source]));
+  expect(placed).toStrictEqual(combineLayerRasters(original, before));
+});
+
+const combineLayerRasters = (first: ReadonlyArray<Raster>, second: ReadonlyArray<Raster>): ReadonlyArray<Raster> =>
+  first.map(({ width, height, data }, index) => ({
+    width,
+    height,
+    data: data.map((byte, offset) => Math.min(byte, second[index]?.data[offset] ?? 255)),
+  }));
+
+it('refuses source visibility that differs after an unknown source state entry', async () => {
+  const source = twoLayerSource('/OFF[/Unknown 21 0 R]');
+  const control = twoLayerSource('/OFF[21 0 R]');
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-source-layer-order-'));
+  const original = await renderLayerPage(dir.path, 'source', source);
+  const expected = await renderLayerPage(dir.path, 'control', control);
+  expect(original.map((raster, index) => raster.data.every((byte, offset) => byte === expected[index]?.data[offset]))).toStrictEqual([
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+    false,
+  ]);
+  const place = (): Uint8Array => placeLayerPage(source, 'merge');
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});

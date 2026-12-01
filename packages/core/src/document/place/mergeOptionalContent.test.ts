@@ -511,3 +511,20 @@ it.each(['ON', 'OFF', 'Locked', 'RBGroups', 'Order', 'AS'])('checks the object n
     expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
   }
 });
+
+it('writes placed states before the target’s existing state entries', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const target = pdf([{ content: '', resources: '' }], [group(20, 'Target')], config('/ON[/Unknown 20 0 R]/OFF[/Unknown]', '20 0 R'));
+  append(target, placePage(target, source, 0));
+  expect(properties(target)).toStrictEqual({
+    OCGs: ['Target', 'A', 'B'],
+    D: { ON: ['A', 'Unknown', 'Target'], OFF: ['B', 'Unknown'], Order: ['A', 'B'] },
+  });
+});
+
+it.each(['/Unknown', '21 1 R'])('refuses source state entries with %s before a listed group', unknown => {
+  const source = pdf([basicPage], layers, config(`/OFF[${unknown} 20 0 R]`, '20 0 R 21 0 R 21 1 R'));
+  const place = (): PdfForm => placePage(createDocument(), source, 0);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});

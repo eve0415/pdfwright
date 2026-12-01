@@ -136,6 +136,22 @@ const configuration = (
   return value;
 };
 
+// Some readers stop reading ON or OFF at its first member that is not a listed group.
+const checkSourceStates = (read: Read, defaults: PdfDictionaryEntries | undefined, config: OptionalContentConfiguration | undefined): void => {
+  for (const entry of [ON, OFF]) {
+    let invalid = false;
+    for (const item of items(read, defaults?.get(entry), refuse)) {
+      const listed = item.kind === 'reference' && config?.states.has(referenceKey(item)) === true;
+      const group = listed ? dictionaryOf(read(item)) : undefined;
+      if (group === undefined || nameOf(read(group.get(TYPE))) !== 'OCG') {
+        invalid = true;
+      } else if (invalid) {
+        conflict('a source state array names an unlisted group before a listed group');
+      }
+    }
+  }
+};
+
 const applies = (group: ReadonlyArray<string>, configured: Intent): boolean => configured === 'all' || group.some(intent => configured.has(intent));
 
 // ISO 32000-1:2008, 8.11.2.3 and Table 98: a group is considered only when its intent matches the configuration's.
@@ -264,6 +280,9 @@ export const prepareOptionalContent = (
   const read = reader(objects, refuse);
   const properties = dictionaryOf(read(catalog?.get(PROPERTIES)));
   const defaults = defaultEntries(read, properties);
+  if (used && policy === 'merge') {
+    checkSourceStates(read, defaults, config);
+  }
   const originals = new Map<number, PdfReference>();
   const groups: Array<Group> = [];
   const copied = new Map<string, number>();
@@ -344,9 +363,10 @@ export const prepareOptionalContent = (
   return { used, groups, originals, applications: usage, radios: [...radios.values()], addedGroups, alternateConfigurations };
 };
 
-const append = (read: Read, entries: PdfDictionaryEntries, key: Uint8Array, more: ReadonlyArray<PdfDirectObject>): void => {
+const append = (read: Read, entries: PdfDictionaryEntries, key: Uint8Array, more: ReadonlyArray<PdfDirectObject>, first = false): void => {
   if (more.length > 0) {
-    entries.set(key, pdfArray([...items(read, entries.get(key), targetFailure), ...more]));
+    const prior = items(read, entries.get(key), targetFailure);
+    entries.set(key, pdfArray(first ? [...more, ...prior] : [...prior, ...more]));
   }
 };
 
@@ -485,8 +505,8 @@ const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog
     return false;
   }
   append(read, nextProperties, GROUPS, all);
-  append(read, nextDefault, ON, on);
-  append(read, nextDefault, OFF, off);
+  append(read, nextDefault, ON, on, true);
+  append(read, nextDefault, OFF, off, true);
   append(read, nextDefault, LOCKED, locked);
   // Table 101: append the placed groups as layer-list entries in source catalog order.
   append(read, nextDefault, ORDER, all);
