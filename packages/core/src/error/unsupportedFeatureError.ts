@@ -20,7 +20,6 @@ export type UnsupportedFeatureReason =
   | 'jpeg-components'
   | 'jpeg-lossless'
   | 'jpeg-process'
-  | 'jpeg-progressive'
   | 'jpx-color-space'
   | 'luminosity-compressed-rgb-image'
   | 'native-appearance'

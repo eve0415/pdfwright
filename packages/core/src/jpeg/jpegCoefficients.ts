@@ -1,4 +1,4 @@
-import type { Frame, ScanComponent } from './jpegSyntax.ts';
+import type { Component, Frame, ScanComponent } from './jpegSyntax.ts';
 
 import { EntropyReader, invalid, ZIGZAG } from './jpegSyntax.ts';
 
@@ -45,7 +45,7 @@ export const nonInterleavedGrid = (frame: Frame, index: number): BlockGrid => {
 export const coefficientBytes = (frame: Frame): number => paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows * 64 * COEFFICIENT_BYTES, 0);
 
 /** The blocks one scan codes: every block of its MCUs when it interleaves components (A.2.3), its component's own grid when it does not (A.2.2). */
-export const scanBlocks = (frame: Frame, components: ReadonlyArray<ScanComponent>): number => {
+export const scanBlocks = (frame: Frame, components: ReadonlyArray<{ readonly index: number; readonly component: Component }>): number => {
   const [only] = components;
   if (components.length === 1 && only !== undefined) {
     const grid = nonInterleavedGrid(frame, only.index);

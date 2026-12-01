@@ -1,11 +1,14 @@
+import { execFile } from 'node:child_process';
 import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
 
 import { magick, runChecked } from '../../../../scripts/readerOracle.ts';
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
 import { decodeJpeg } from './decodeJpeg.ts';
@@ -171,6 +174,57 @@ const cjpeg = async (args: ReadonlyArray<string>, input: Uint8Array): Promise<Ui
   return stdout;
 };
 
+// jpegtran with plain options, which writes a sequential file unless `-progressive` is among them.
+const jpegtran = async (args: ReadonlyArray<string>, input: Uint8Array): Promise<Uint8Array> => {
+  const { stdout, stderr } = await runChecked('jpegtran', args, input);
+  expect(stderr).toBe('');
+  return stdout;
+};
+
+interface Segment {
+  readonly marker: number;
+  readonly payload: Uint8Array;
+}
+
+// The marker segments of a file up to EOI, with the entropy-coded data after each SOS skipped. ITU-T T.81 (1992), B.1.1.4 and B.1.1.5: the data runs to the next marker that is not a stuffed 0xFF00 or an RSTm.
+const segments = (jpeg: Uint8Array): Array<Segment> => {
+  const found: Array<Segment> = [];
+  let offset = 2;
+  while (offset + 4 <= jpeg.length && jpeg[offset + 1] !== 0xd9) {
+    const marker = jpeg[offset + 1] ?? 0;
+    const length = (jpeg[offset + 2] ?? 0) * 256 + (jpeg[offset + 3] ?? 0);
+    found.push({ marker, payload: jpeg.subarray(offset + 4, offset + 2 + length) });
+    offset += 2 + length;
+    while (
+      marker === 0xda &&
+      offset + 1 < jpeg.length &&
+      !(jpeg[offset] === 0xff && jpeg[offset + 1] !== 0 && !((jpeg[offset + 1] ?? 0) >= 0xd0 && (jpeg[offset + 1] ?? 0) <= 0xd7))
+    ) {
+      offset++;
+    }
+  }
+  return found;
+};
+
+// The marker of the frame header: SOF0 and SOF1 are sequential, SOF2 progressive, ITU-T T.81 (1992), Table B.1.
+const frameMarker = (jpeg: Uint8Array): number | undefined => segments(jpeg).find(({ marker }) => marker >= 0xc0 && marker <= 0xc3)?.marker;
+
+// Ns, then Csj and Tdj, Taj for each component, then Ss, Se and Ah, Al, ITU-T T.81 (1992), B.2.3.
+const scanHeaders = (jpeg: Uint8Array): Array<{ components: number; start: number; end: number; high: number; low: number }> =>
+  segments(jpeg)
+    .filter(({ marker }) => marker === 0xda)
+    .map(({ payload }) => {
+      const components = payload[0] ?? 0;
+      const approximation = payload[3 + components * 2] ?? 0;
+      return {
+        components,
+        start: payload[1 + components * 2] ?? 0,
+        end: payload[2 + components * 2] ?? 0,
+        high: Math.floor(approximation / 16),
+        low: approximation % 16,
+      };
+    });
+
 // The sampling factor bytes of a baseline frame header, ITU-T T.81 (1992), B.2.2.
 const samplingFactors = (jpeg: Uint8Array): Array<string> => {
   const frame = markerOffset(jpeg, 0xc0);
@@ -324,12 +378,18 @@ describe('jpeg decoding against ImageMagick libjpeg', () => {
     }
   });
 
-  it('returns the ICC profile ImageMagick embeds and refuses its progressive output', async () => {
+  it('returns the ICC profile ImageMagick embeds and decodes its progressive output as its sequential transcode', async () => {
     const profilePath = path.resolve(import.meta.dirname, '../../../../tests/fixtures/icc/sRGB-v4.icc');
     const jpeg = await magick(['-size', '32x32', '-depth', '8', 'rgb:-', '-profile', profilePath, '-quality', '90', 'jpeg:-'], rgb());
     expect(decodeJpeg(jpeg).iccProfile).toStrictEqual(new Uint8Array(await readFile(profilePath)));
     const progressive = await magick(['-size', '32x32', '-depth', '8', 'rgb:-', '-interlace', 'JPEG', '-quality', '90', 'jpeg:-'], rgb());
-    expect(() => decodeJpeg(progressive)).toThrow(UnsupportedFeatureError);
+    const sequential = await jpegtran([], progressive);
+    expect(frameMarker(progressive)).toBe(0xc2);
+    expect([0xc0, 0xc1]).toContain(frameMarker(sequential));
+    expect([decodeJpeg(progressive).progressive, decodeJpeg(sequential).progressive]).toStrictEqual([true, false]);
+    const actual = decoded(progressive);
+    expect(actual).toStrictEqual(decoded(sequential));
+    expect(maximumDifference(actual, (await djpegRaster(progressive)).samples)).toBeLessThanOrEqual(2);
   });
 });
 
@@ -462,5 +522,232 @@ describe('jpeg sampling factors and four components against libjpeg-turbo', () =
     expect(decoded(bare)).toStrictEqual(actual);
     expect(maximumDifference(decoded(bare), await magickStoredCmyk(bare))).toBeLessThanOrEqual(2);
     expect(rowsWith(bare, 1)).toStrictEqual(decoded(ycck));
+  });
+});
+
+const picture = netpbm(37, 21, rgb(37, 21));
+const SUBSAMPLED = ['-sample', '2x2,1x1,1x1'];
+
+// ITU-T T.81 (1992), G.1.1.1.1: the DC scans of the components come first, then each AC band of a component in a scan of its own; a band is refined only after its first scan.
+const SPECTRAL_SELECTION = `0 1 2: 0-0, 0, 0;
+0: 6-63, 0, 0;
+0: 1-5, 0, 0;
+2: 33-63, 0, 0;
+2: 1-32, 0, 0;
+1: 1-63, 0, 0;
+`;
+
+// Al falls from 3 to 0 for the DC of all three components in an interleaved scan and for the AC of each component, whose first scans split the band of component 0.
+const SUCCESSIVE_APPROXIMATION = `0 1 2: 0-0, 0, 3;
+0: 1-5, 0, 3;
+2: 1-63, 0, 3;
+1: 1-63, 0, 3;
+0: 6-63, 0, 3;
+0 1 2: 0-0, 3, 2;
+0: 1-63, 3, 2;
+1: 1-63, 3, 2;
+2: 1-63, 3, 2;
+0 1 2: 0-0, 2, 1;
+0: 1-63, 2, 1;
+1: 1-63, 2, 1;
+2: 1-63, 2, 1;
+0 1 2: 0-0, 1, 0;
+0: 1-63, 1, 0;
+1: 1-63, 1, 0;
+2: 1-63, 1, 0;
+`;
+
+// Each component's DC first scan codes its own blocks, and the refinements then interleave the three components, whose MCUs cover more blocks than the single-component scans.
+const SINGLE_DC_THEN_INTERLEAVED_REFINEMENTS = `0: 0-0, 0, 2;
+1: 0-0, 0, 2;
+2: 0-0, 0, 2;
+0 1 2: 0-0, 2, 1;
+0 1 2: 0-0, 1, 0;
+0: 1-63, 0, 0;
+1: 1-63, 0, 0;
+2: 1-63, 0, 0;
+`;
+
+const GRAY_SUCCESSIVE_APPROXIMATION = `0: 0-0, 0, 1;
+0: 1-9, 0, 2;
+0: 10-63, 0, 2;
+0: 1-63, 2, 1;
+0: 0-0, 1, 0;
+0: 1-63, 1, 0;
+`;
+
+describe('jpeg progressive frames against libjpeg-turbo', () => {
+  it.each([
+    { name: 'a grey file cjpeg writes progressive', channels: 1, restarts: false, make: async () => cjpeg(['-grayscale', '-progressive'], picture) },
+    { name: 'a 4:2:0 RGB file cjpeg writes progressive', channels: 3, restarts: false, make: async () => cjpeg(['-progressive', ...SUBSAMPLED], picture) },
+    { name: 'a 4:4:4 RGB file cjpeg writes progressive', channels: 3, restarts: false, make: async () => cjpeg(['-progressive', '-sample', '1x1'], picture) },
+    {
+      name: 'a 4:2:0 RGB file jpegtran makes progressive',
+      channels: 3,
+      restarts: false,
+      make: async () => jpegtran(['-progressive'], await cjpeg(SUBSAMPLED, picture)),
+    },
+    {
+      name: 'a 4:2:0 RGB file jpegtran makes progressive with a restart after every MCU',
+      channels: 3,
+      restarts: true,
+      make: async () => jpegtran(['-progressive', '-restart', '1B'], await cjpeg(SUBSAMPLED, picture)),
+    },
+    {
+      name: 'a 4:2:2 RGB file jpegtran makes progressive with a restart after every MCU row',
+      channels: 3,
+      restarts: true,
+      make: async () => jpegtran(['-progressive', '-restart', '1'], await cjpeg(['-sample', '2x1,1x1,1x1'], picture)),
+    },
+    {
+      name: 'a grey file jpegtran makes progressive with a restart every two MCU rows',
+      channels: 1,
+      restarts: true,
+      make: async () => jpegtran(['-progressive', '-restart', '2'], await cjpeg(['-grayscale'], picture)),
+    },
+    {
+      name: 'a 4:2:0 RGB file in spectral selection scans only, in bands out of zigzag order',
+      channels: 3,
+      restarts: false,
+      scans: 6,
+      make: async () => rescanned(await cjpeg(SUBSAMPLED, picture), SPECTRAL_SELECTION),
+    },
+    {
+      name: 'a 4:2:2 RGB file refined from Al 3 down to 0',
+      channels: 3,
+      restarts: false,
+      scans: 17,
+      make: async () => rescanned(await cjpeg(['-sample', '2x1,1x1,1x1'], picture), SUCCESSIVE_APPROXIMATION),
+    },
+    {
+      name: 'a 4:2:0 RGB file with one DC scan per component and interleaved DC refinements',
+      channels: 3,
+      restarts: false,
+      scans: 8,
+      make: async () => rescanned(await cjpeg(SUBSAMPLED, picture), SINGLE_DC_THEN_INTERLEAVED_REFINEMENTS),
+    },
+    {
+      name: 'a 4:2:0 RGB file with one DC scan per component and interleaved DC refinements and a restart after every MCU',
+      channels: 3,
+      restarts: true,
+      scans: 8,
+      make: async () => rescanned(await cjpeg(SUBSAMPLED, picture), SINGLE_DC_THEN_INTERLEAVED_REFINEMENTS, ['-restart', '1B']),
+    },
+    {
+      name: 'a grey file refined from Al 2 down to 0 over split bands',
+      channels: 1,
+      restarts: false,
+      scans: 6,
+      make: async () => rescanned(await cjpeg(['-grayscale'], picture), GRAY_SUCCESSIVE_APPROXIMATION),
+    },
+  ])('decodes $name as djpeg and the same coefficients in a sequential file do', async ({ channels, restarts, scans, make }) => {
+    const jpeg = await make();
+    expect(frameMarker(jpeg)).toBe(0xc2);
+    const headers = scanHeaders(jpeg);
+    expect(headers.length).toBeGreaterThan(1);
+    expect(headers).toHaveLength(scans ?? headers.length);
+    // The progression is complete: every coefficient of every component ends at Al 0.
+    expect(headers.at(-1)?.low).toBe(0);
+    expect(structure(jpeg).some(marker => marker >= 0xd0 && marker <= 0xd7)).toBe(restarts);
+    expect(segments(jpeg).some(({ marker }) => marker === 0xdd)).toBe(restarts);
+    const image = decodeJpeg(jpeg);
+    expect({ progressive: image.progressive, scans: image.scans, components: image.components }).toStrictEqual({
+      progressive: true,
+      scans: headers.length,
+      components: channels,
+    });
+    const sequential = await jpegtran([], jpeg);
+    expect([0xc0, 0xc1]).toContain(frameMarker(sequential));
+    expect(decodeJpeg(sequential).progressive).toBe(false);
+    const actual = decoded(jpeg);
+    expect(actual).toHaveLength(37 * 21 * channels);
+    expect(actual).toStrictEqual(decoded(sequential));
+    const reference = await djpegRaster(jpeg);
+    expect({ width: reference.width, height: reference.height, channels: reference.channels }).toStrictEqual({ width: 37, height: 21, channels });
+    expect(maximumDifference(actual, reference.samples)).toBeLessThanOrEqual(channels === 1 ? 1 : 2);
+  });
+
+  it.each([
+    { name: 'an Adobe YCCK', transform: 2, make: async () => cmykJpeg('2x2,1x1,1x1,2x2') },
+    { name: 'an Adobe CMYK', transform: 0, make: async () => withTransform(await cmykJpeg('2x2,1x1,1x1,2x2'), 0) },
+  ])('decodes $name file jpegtran makes progressive as its sequential transcode and as libjpeg does', async ({ transform, make }) => {
+    const jpeg = await jpegtran(['-progressive'], await make());
+    expect(frameMarker(jpeg)).toBe(0xc2);
+    const image = decodeJpeg(jpeg);
+    expect({
+      progressive: image.progressive,
+      components: image.components,
+      colorSpace: image.colorSpace,
+      adobeColorTransform: image.adobeColorTransform,
+      invertedCmyk: image.invertedCmyk,
+    }).toStrictEqual({ progressive: true, components: 4, colorSpace: 'cmyk', adobeColorTransform: transform, invertedCmyk: true });
+    // ITU-T T.81 (1992), G.1.1.1.1: a DC refinement may interleave up to four components.
+    expect(scanHeaders(jpeg).some(({ components, start, end, high }) => components === 4 && start === 0 && end === 0 && high > 0)).toBe(true);
+    const sequential = await jpegtran([], jpeg);
+    expect([0xc0, 0xc1]).toContain(frameMarker(sequential));
+    const actual = decoded(jpeg);
+    expect(actual).toHaveLength(37 * 21 * 4);
+    expect(actual).toStrictEqual(decoded(sequential));
+    const stored = await magickStoredCmyk(jpeg);
+    expect(stored).toHaveLength(37 * 21 * 4);
+    expect(maximumDifference(actual, stored)).toBeLessThanOrEqual(2);
+    expect(maximumDifference(djpegRgbFromStored(actual), (await djpegRaster(jpeg)).samples)).toBeLessThanOrEqual(3);
+  });
+});
+
+const execFileAsync = promisify(execFile);
+
+// djpeg's exit status for `jpeg` with `options`, read from a file so that a refusal is a status and not a failed run.
+const djpegStatus = async (jpeg: Uint8Array, options: ReadonlyArray<string>): Promise<number> => {
+  await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-jpeg-status-'));
+  const file = path.join(directory.path, 'input.jpg');
+  await writeFile(file, jpeg);
+  try {
+    await execFileAsync('djpeg', [...options, '-pnm', file], { encoding: 'buffer' });
+  } catch (error: unknown) {
+    if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'number') {
+      return error.code;
+    }
+    throw error;
+  }
+  return 0;
+};
+
+// A grey 8 × 8 progression of one DC scan and then, for each AC position in turn, a first scan at Al 7 and its seven refinements: 505 scans, of which the first `count` are written. Every coefficient is 0, the DC table's only code 0 is category 0 and the AC table's only code 0 is EOB0 (symbol 0x00), so that the single byte 0x7f holds each scan's one coded bit.
+const longProgression = (count: number): Uint8Array => {
+  const scan = (start: number, end: number, high: number, low: number): Array<number> => [...jpegSegment(0xda, [1, 1, 0, start, end, high * 16 + low]), 0x7f];
+  const scans = [
+    scan(0, 0, 0, 0),
+    ...Array.from({ length: 63 }, (_, index) => Array.from({ length: 8 }, (_, step) => scan(index + 1, index + 1, step === 0 ? 0 : 8 - step, 7 - step))).flat(),
+  ];
+  return Uint8Array.from([
+    255,
+    0xd8,
+    ...jpegSegment(0xdb, [0, ...Array.from({ length: 64 }, () => 8)]),
+    ...jpegSegment(0xc4, [0x00, 1, ...Array.from({ length: 15 }, () => 0), 0x00]),
+    ...jpegSegment(0xc4, [0x10, 1, ...Array.from({ length: 15 }, () => 0), 0x00]),
+    ...jpegSegment(0xc2, [8, 0, 8, 0, 8, 1, 1, 0x11, 0]),
+    ...scans.slice(0, count).flat(),
+    255,
+    0xd9,
+  ]);
+};
+
+describe('jpeg progressive scan limit against libjpeg-turbo', () => {
+  it('accepts 500 scans as djpeg -maxscans 500 does', async () => {
+    const jpeg = longProgression(500);
+    expect(scanHeaders(jpeg)).toHaveLength(500);
+    expect(decodeJpeg(jpeg).scans).toBe(500);
+    expect(decoded(jpeg)).toStrictEqual(new Uint8Array(64).fill(128));
+    expect(await djpegStatus(jpeg, ['-strict', '-maxscans', '500'])).toBe(0);
+  });
+
+  it('refuses 501 scans as djpeg -maxscans 500 does', async () => {
+    const jpeg = longProgression(501);
+    expect(scanHeaders(jpeg)).toHaveLength(501);
+    expect(() => decodeJpeg(jpeg)).toThrow(expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-scans' }));
+    expect(await djpegStatus(jpeg, ['-strict', '-maxscans', '500'])).toBe(1);
+    // Without the limit djpeg reads the same file, so the refusal is the limit and not a malformed file.
+    expect(await djpegStatus(jpeg, ['-strict', '-maxscans', '501'])).toBe(0);
   });
 });

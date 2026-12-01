@@ -4,7 +4,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
-import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError, decodeJpeg, parseIccProfile } from '../index.ts';
+import { InvalidArgumentError, ParseError, ResourceLimitError, decodeJpeg, parseIccProfile } from '../index.ts';
 
 // The JPEGs below are written by hand: one 8×8 grey data unit whose DC difference and AC end-of-block are one-bit Huffman codes, so every sample is 128.
 const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
@@ -132,6 +132,14 @@ describe('decodeJpeg public surface', () => {
     expect(parseIccProfile(profile).header.colorSpace).toBe('CMYK');
   });
 
+  it('refuses an ICC profile longer than maxDecodedBytes before reassembling it', () => {
+    const chunks = iccChunks(fograBytes, 65_519);
+    const jpeg = grayJpeg(chunks.flatMap((chunk, index) => iccSegment(index + 1, chunks.length, chunk)));
+    expect(decodeJpeg(jpeg, { maxDecodedBytes: fograBytes.length }).iccProfile).toStrictEqual(fograBytes);
+    expect(() => decodeJpeg(jpeg, { maxDecodedBytes: fograBytes.length - 1 })).toThrow(ResourceLimitError);
+    expect(() => decodeJpeg(jpeg, { maxDecodedBytes: fograBytes.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
   it.each([
     ['a missing chunk', [iccSegment(1, 2, Uint8Array.of(1))]],
     ['a repeated chunk', [iccSegment(1, 2, Uint8Array.of(1)), iccSegment(1, 2, Uint8Array.of(1)), iccSegment(2, 2, Uint8Array.of(2))]],
@@ -187,8 +195,10 @@ describe('decodeJpeg public surface', () => {
     }
   });
 
-  it('refuses progressive JPEG and reports truncation by reason', () => {
-    expect(() => decodeJpeg(grayJpeg([], 0xc2))).toThrow(UnsupportedFeatureError);
+  it('refuses a progressive scan that codes DC and AC coefficients together and reports truncation by reason', () => {
+    // ITU-T T.81 (1992), Table B.3: a progressive scan whose band starts at 0 ends at 0; the same scan header is sequential under SOF0.
+    expect(decodeReason(grayJpeg([], 0xc2))).toBe('image-invalid');
+    expect([...decodeJpeg(grayJpeg()).rows()]).toStrictEqual(UNIFORM_ROWS);
     const bytes = grayJpeg();
     expect(decodeReason(bytes.subarray(0, 20))).toBe('image-truncated');
     expect(decodeReason(Uint8Array.of(0x89, 0x50, 0x4e, 0x47))).toBe('image-invalid');
