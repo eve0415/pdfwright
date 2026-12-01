@@ -14,7 +14,9 @@ import {
   extractText,
   loadDocument,
   parseTrueTypeFont,
+  pdfDictionary,
   pdfName,
+  pdfReference,
   placePage,
   pt,
   rect,
@@ -539,4 +541,38 @@ it('refuses to separate equal groups with inconsistent source visibility', async
   const place = (): Uint8Array => placeLayerPage(equal, 'merge');
   expect(place).toThrow(UnsupportedFeatureError);
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
+it('renders the layers from successive draws after refusing a changed registration', async () => {
+  const source = twoLayerSource('/OFF[21 0 R]');
+  const second = layeredPage(
+    `${marks(64, 'C')} ${marks(80, 'D')}`,
+    '/Properties<</C 20 0 R/D 21 0 R>>',
+    layerCatalog('20 0 R 21 0 R', '/BaseState/OFF/ON[21 0 R]'),
+    [layer(20, 'C'), layer(21, 'D')],
+  );
+  const document = loadDocument(source);
+  const target = loadDocument(layeredPage('', '', '', []));
+  const firstForm = placePage(target, document, 0);
+  target.page(0).appendContent(content => {
+    content.form(firstForm, [1, 0, 0, 1, 0, 0]);
+  });
+  addLayerPages(target, [second]);
+  const changed = loadDocument(twoLayerSource('/OFF[21 0 R]/Locked[21 0 R]'));
+  document.set(pdfReference(1, 0), pdfDictionary(changed.catalog()));
+  const next = placePage(target, document, 0);
+  const draw = (): void => {
+    target.page(0).appendContent(content => {
+      content.form(next, [1, 0, 0, 1, 0, 0]);
+    });
+  };
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-draws-'));
+  const expected = combineLayerRasters(await renderLayerPage(dir.path, 'first', source), await renderLayerPage(dir.path, 'second', second));
+  expect(draw).toThrow(UnsupportedFeatureError);
+  expect(draw).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+  expect(await renderLayerPage(dir.path, 'placed', target.save().toBytes())).toStrictEqual(expected);
+  expect([firstForm.placement.optionalContent, next.placement.optionalContent]).toStrictEqual([
+    { addedGroups: ['A', 'B'], hidden: 1, alternateConfigurations: 0 },
+    { addedGroups: [], hidden: 1, alternateConfigurations: 0 },
+  ]);
 });
