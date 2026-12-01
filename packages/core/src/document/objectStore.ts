@@ -43,12 +43,12 @@ export interface StoredObject {
 // Heap bytes per source byte of a parsed dictionary, rounded up from the 10-entry page dictionary measured at 5,619 bytes of heap for about 150 source bytes.
 const HEAP_PER_SOURCE_BYTE = 40;
 
-// Stream data is free while it is a view of the source, whose segments' buffers are `sourceBuffers`; data copied out of a window counts in full.
-const objectCost = (object: StoredObject, sourceBuffers: ReadonlySet<ArrayBufferLike>): number => {
+// Stream data is free while it is a view of the source; data copied because it spans segments counts in full.
+const objectCost = (object: StoredObject, source: ByteSource): number => {
   const span = object.source;
   const end = span.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : span.valueEnd;
   const { value } = object;
-  const data = value.kind === 'stream' && !sourceBuffers.has(value.data.buffer) ? value.data.byteLength : 0;
+  const data = value.kind === 'stream' && !source.holds(value.data) ? value.data.byteLength : 0;
   return HEAP_PER_SOURCE_BYTE * (end - span.valueStart) + 128 + data;
 };
 
@@ -98,12 +98,9 @@ export class ObjectStore {
   private readonly duplicateKeys = new Set<number>();
   private readonly dangling = new Set<string>();
   private lastEndstream: number | undefined;
-  // The buffers of the source's segments, collected once so that telling a view of the source from a copy costs no walk of the segments.
-  private readonly sourceBuffers: ReadonlySet<ArrayBufferLike>;
 
   constructor(source: ByteSource, index: ObjectIndex, context: StoreContext) {
     this.source = source;
-    this.sourceBuffers = new Set(source.segments.map(segment => segment.buffer));
     this.index = index;
     this.context = context;
   }
@@ -120,7 +117,7 @@ export class ObjectStore {
     if (earlier !== undefined) {
       this.cached -= earlier.cost;
     }
-    const cost = objectCost(object, this.sourceBuffers);
+    const cost = objectCost(object, this.source);
     this.cache.set(object.objectNumber, { object, cost });
     this.cached += cost;
     this.trim(object.objectNumber);
@@ -139,7 +136,7 @@ export class ObjectStore {
 
   // Decoded data is free while it is a view of the source, as stream data is; each member costs its entry in the member table, and the stream its own entry, so that no stream is free.
   private decodedCost(stream: DecodedObjectStream): number {
-    const data = this.sourceBuffers.has(stream.data.buffer) ? 0 : stream.data.byteLength;
+    const data = this.source.holds(stream.data) ? 0 : stream.data.byteLength;
     return BYTES_PER_STREAM + data + BYTES_PER_MEMBER * stream.members.length;
   }
 

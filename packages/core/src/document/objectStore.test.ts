@@ -559,12 +559,16 @@ describe('object store', () => {
       return segment;
     });
     const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { source: new ByteSource(segments), parsedObjectCacheBytes: 1_048_576 });
-    reads = 0;
-    // Members of the five Flate streams in rotation: from the fifth read on, every read moves one decoded stream into the cache.
-    for (let round = 0; round < 4; round++) {
+    // Members of the five Flate streams in rotation: from the fifth read on, every read moves one decoded stream into the spare pool. The first round may collect the segments' buffers once.
+    const round = (index: number): void => {
       for (const stream of [10, 11, 12, 13, 14]) {
-        store.resolve(2 * stream + (round % 2), 0);
+        store.resolve(2 * stream + (index % 2), 0);
       }
+    };
+    round(0);
+    reads = 0;
+    for (const index of [1, 2, 3]) {
+      round(index);
     }
     expect(reads).toBe(0);
   });
