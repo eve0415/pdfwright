@@ -515,3 +515,28 @@ it('preserves ON and OFF artwork when the target base state is Unchanged', async
   const placed = await renderLayerPage(dir.path, 'placed', addLayerPages(loadDocument(target), [source]));
   expect(placed).toStrictEqual(combineLayerRasters(original, before));
 });
+
+const equalSource = (usage: string): Uint8Array =>
+  layeredPage(`${marks(8, 'A')} ${marks(32, 'B')}`, '/Properties<</A 20 0 R/B 21 0 R>>', layerCatalog('20 0 R 21 0 R', '/OFF[20 0 R]'), [
+    layer(20, 'Layer'),
+    layer(21, 'Layer', usage),
+  ]);
+
+it('refuses to separate equal groups with inconsistent source visibility', async () => {
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-source-collision-'));
+  const equal = equalSource('');
+  const original = await renderLayerPage(dir.path, 'equal', equal);
+  const distinguished = await renderLayerPage(dir.path, 'distinct', equalSource('/Usage<<>>'));
+  expect(original.map((page, index) => page.data.every((byte, offset) => byte === distinguished[index]?.data[offset]))).toStrictEqual([
+    true,
+    true,
+    false,
+    false,
+    false,
+    true,
+    true,
+  ]);
+  const place = (): Uint8Array => placeLayerPage(equal, 'merge');
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});

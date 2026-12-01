@@ -775,3 +775,10 @@ it('checks the merged optional content entry count at the limit and one past it'
   expect(draw).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
   expect(visible(over)).toBe('');
 }, 20_000);
+
+it('refuses a reached group when equal groups have opposite states in the source', () => {
+  const source = pdf([basicPage], [group(20, 'Layer'), group(21, 'Layer')], config('/OFF[20 0 R]'));
+  const place = (): PdfForm => placePage(createDocument(), source, 0);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});

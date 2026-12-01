@@ -355,6 +355,7 @@ interface SourceRadio {
 }
 
 interface SourceRules {
+  readonly ambiguous: ReadonlySet<string>;
   readonly locked: ReadonlySet<string>;
   readonly applications: ReadonlyMap<string, ReadonlyArray<ConfigApplication>>;
   readonly radios: ReadonlyMap<string, ReadonlyArray<SourceRadio>>;
@@ -404,12 +405,45 @@ const byGroup = <T extends { readonly groups: ReadonlyArray<PdfReference> }>(rul
   return index;
 };
 
+// Equal group dictionaries in one source can be resolved as a single group by a reader.
+const ambiguousSourceGroups = (source: SourceIndex, usage: SourceRules['applications']): ReadonlySet<string> => {
+  const byValue = new Map<string, { readonly state: State; readonly signatures: ReadonlyArray<string>; readonly labels: Set<string>; differs: boolean }>();
+  for (const ref of references(items(source.read, source.properties?.get(GROUPS), refuse))) {
+    const label = referenceKey(ref);
+    const state = source.config?.states.get(label);
+    const group = source.read(ref);
+    if (state === undefined || group?.kind !== 'dictionary') {
+      continue;
+    }
+    const value = groupValue(group);
+    const signatures = [...new Set(usage.get(label)?.map(rule => rule.signature))].sort();
+    const known = byValue.get(value);
+    if (known === undefined) {
+      byValue.set(value, { state, signatures, labels: new Set([label]), differs: false });
+    } else {
+      known.labels.add(label);
+      known.differs ||= known.state !== state || known.signatures.length !== signatures.length || known.signatures.some((rule, i) => rule !== signatures[i]);
+    }
+  }
+  const ambiguous = new Set<string>();
+  for (const value of byValue.values()) {
+    if (value.differs) {
+      for (const label of value.labels) {
+        ambiguous.add(label);
+      }
+    }
+  }
+  return ambiguous;
+};
+
 const sourceRules = (objects: OptionalContentObjects, source: SourceIndex): SourceRules => {
   if (source.rules === undefined) {
     const { read, defaults } = source;
+    const usage = byGroup(applications(read, items(read, defaults?.get(AS), refuse), refuse));
     source.rules = {
+      ambiguous: ambiguousSourceGroups(source, usage),
       locked: new Set(references(items(read, defaults?.get(LOCKED), refuse)).map(referenceKey)),
-      applications: byGroup(applications(read, items(read, defaults?.get(AS), refuse), refuse)),
+      applications: usage,
       radios: byGroup(
         items(read, defaults?.get(RADIO), refuse).map((item, index) => {
           const groups = references(items(read, item, refuse));
@@ -480,6 +514,9 @@ export const prepareOptionalContent = (
   const version =
     rules === undefined ? 0 : Math.max(versionNumber(page.source.structure.headerVersion), versionNumber(nameOf(read(catalog?.get(VERSION))) ?? ''));
   for (const { reference, label, id, state } of reached.sort((left, right) => left.order - right.order)) {
+    if (rules?.ambiguous.has(label) === true) {
+      conflict('equal source optional content groups have different states or usage');
+    }
     const object = read(reference);
     const entries = object?.kind === 'dictionary' ? object.entries : undefined;
     if (entries === undefined || repeatsKeys(entries) || nameOf(read(entries.get(TYPE))) !== 'OCG') {
