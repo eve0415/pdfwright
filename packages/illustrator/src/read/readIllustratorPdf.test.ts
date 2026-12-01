@@ -24,7 +24,7 @@ import { describe, expect, it } from 'vitest';
 import { writeNative } from '../native/writeNative.ts';
 import { illustratorShapedPdf, privateDataBlocks, privateDataTextHeader, splitBlocks, zlibWrapped, zstandardWrapped } from '../testing/illustratorShapedPdf.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
-import { savedNative, savedPath } from '../testing/nativeBuilder.ts';
+import { artboardEntry, savedNative, savedPath, withArtboards } from '../testing/nativeBuilder.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 import { rawZstandardFrame } from '../testing/rawZstandardFrame.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
@@ -396,5 +396,49 @@ describe('refusals', () => {
     });
     expect(error).toBeInstanceOf(ParseError);
     expect(error).toMatchObject({ offset: truncated.lastIndexOf(13) + 1 });
+  });
+});
+
+describe('pages of several artboards', () => {
+  // Artboard 1 is 100 × 70 and artboard 2 is 60 × 40, so pages in the wrong order differ in size.
+  const native = withArtboards(
+    savedNative([[]], date),
+    [artboardEntry({ left: 0, bottom: 0, right: 100, top: 70 }), artboardEntry({ left: 150, bottom: 30, right: 210, top: 70, name: 'Back' })],
+    [0, 0, 100, 70],
+  );
+  const read = (pageBoxes: ReadonlyArray<string>): (() => IllustratorDocument['artboards']) => {
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(native) }], pageBoxes });
+    return () => readIllustratorPdf(pdf, { zstandard: decompress }).document.artboards;
+  };
+
+  it.each([
+    { case: 'with the trim boxes of their artboards', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 66 46]/TrimBox[3 3 63 43]'] },
+    { case: 'a page half of 0.01 point wider than its artboard', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60.005 40]'] },
+  ])('reads one page for each artboard $case', ({ pages }) => {
+    expect(read(pages)()).toStrictEqual([
+      { x: 0, y: 0, width: 100, height: 70 },
+      { x: 150, y: 30, width: 60, height: 40, name: 'Back' },
+    ]);
+  });
+
+  it.each([
+    { case: 'one page for two artboards', pages: ['/MediaBox[0 0 100 70]'] },
+    { case: 'three pages for two artboards', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60 40]', '/MediaBox[0 0 60 40]'] },
+    { case: 'pages in the other order', pages: ['/MediaBox[0 0 60 40]', '/MediaBox[0 0 100 70]'] },
+    { case: 'a page more than half of 0.01 point wider than its artboard', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60.006 40]'] },
+    {
+      case: 'a page whose media box is its artboard and whose trim box is smaller',
+      pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60 40]/TrimBox[1 1 59 39]'],
+    },
+  ])('refuses $case with ValidationError', ({ pages }) => {
+    expect(read(pages)).toThrow(ValidationError);
+  });
+
+  it('reads one artboard whatever the pages are', () => {
+    const single = illustratorShapedPdf({
+      streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(savedNative([[]], date)) }],
+      pageBoxes: ['/MediaBox[0 0 10 10]', '/MediaBox[0 0 20 20]'],
+    });
+    expect(readIllustratorPdf(single, { zstandard: decompress }).document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
   });
 });

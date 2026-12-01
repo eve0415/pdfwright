@@ -13,6 +13,8 @@ import {
 
 import { isUint8Array } from '../isUint8Array.ts';
 
+import { ARTBOARD_LIMIT } from './readNative.ts';
+
 /** Decodes one complete Zstandard frame (RFC 8878, 3.1.1) and returns its decompressed content. */
 export type ZstandardDecompressor = (frame: Uint8Array) => Uint8Array;
 
@@ -44,6 +46,9 @@ export interface ContainerFacts {
   readonly applicationDate: Uint8Array;
   readonly metaData: Uint8Array | undefined;
   readonly native: Uint8Array;
+  readonly pageCount: number;
+  /** The width and height of each page's TrimBox, scaled by its UserUnit, for as many pages as the native reader accepts artboards. */
+  readonly pageTrimSizes: ReadonlyArray<readonly [width: number, height: number]>;
 }
 
 const decoder = new TextDecoder();
@@ -309,5 +314,12 @@ export const readIllustratorContainer = (
     applicationDate,
     metaData: privateData.has(key('AIMetaData')) ? stream(loaded, privateData.get(key('AIMetaData')), 'AIMetaData', blockLimit) : undefined,
     native,
+    pageCount: loaded.pageCount,
+    // ISO 32000-1:2008, 14.11.2: the TrimBox, which defaults to the CropBox, bounds the finished page; 7.7.3.4: UserUnit scales its default units.
+    pageTrimSizes: Array.from({ length: Math.min(loaded.pageCount, ARTBOARD_LIMIT) }, (_, index) => {
+      const { TrimBox, userUnit } = loaded.page(index).boxes();
+      const [left, bottom, right, top] = TrimBox.rect;
+      return [(right - left) * userUnit, (top - bottom) * userUnit] as const;
+    }),
   };
 };

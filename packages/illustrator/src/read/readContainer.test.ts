@@ -72,6 +72,8 @@ describe('Illustrator container reader', () => {
       applicationDate: encoder.encode(SHAPED_DATE),
       metaData,
       native,
+      pageCount: 1,
+      pageTrimSizes: [[200, 200]],
     });
   });
 
