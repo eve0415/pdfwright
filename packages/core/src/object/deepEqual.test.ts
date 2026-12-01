@@ -103,6 +103,9 @@ describe('structural equality', () => {
       [false, 4],
       [false, 1],
     ]);
+    // A dictionary entry also charges the bytes of the key it looks up: the dictionary, its value and the 3 bytes of /Key.
+    const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+    expect([deepEqual(dictionary([['Key', pdfInteger(1)]]), dictionary([['Key', pdfInteger(1)]]), 'strict', meter), meter.used]).toStrictEqual([true, 5]);
   });
 
   it('compares streams by dictionary and data', () => {
