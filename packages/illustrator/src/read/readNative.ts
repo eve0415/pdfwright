@@ -1097,7 +1097,7 @@ interface ItemScope {
 }
 
 /**
- * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
+ * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object, except a transparency line other than the neutral one, which is refused, since it may belong to the object. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
  */
 const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending'], first: boolean): Appearance | Unholdable => {
   const neutral = { opacity: 1, isolated: false };
@@ -1112,7 +1112,9 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   }
   const before = state.graphic.transparency;
   const beforeAmbiguous = state.ambiguous.has('transparency');
+  // A transparency line here may be the object's own, so it is not yet taken to replace a line no object has used.
   const beforeUnused = state.unusedTransparency;
+  state.unusedTransparency = undefined;
   let transparency: LineRecord | undefined;
   // The writer's layer opacity lines end the layer, not the group.
   while (!isWriterLayerTrailer(cursor)) {
@@ -1131,6 +1133,11 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     if (transparency !== undefined && transparency.text !== '0 1 0 0 0 Xy') {
       throw unsupported(`native transparency line ${transparency.text} after an object's end has no 0 0 Xd`, transparency.offset);
     }
+    // The neutral line stays in effect for the objects after the object, so it replaces a line no object has used.
+    if (transparency !== undefined && beforeUnused !== undefined) {
+      throw unsupported(`native transparency line ${beforeUnused.text} is used by no object`, beforeUnused.offset);
+    }
+    state.unusedTransparency ??= beforeUnused;
     return neutral;
   }
   state.loose = false;

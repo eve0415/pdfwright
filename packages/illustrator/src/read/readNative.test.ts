@@ -2364,6 +2364,54 @@ describe('skipped content', () => {
     expect(skipped).toStrictEqual([{ kind: 'plugin-art', count: 1, firstOffset: offsetOf(bytes, '0 Ae\r(place') }]);
   });
 
+  // An object's own transparency line, followed by 0 0 Xd, neither replaces nor uses the line in effect before it, which the path after the object uses.
+  it.each([
+    {
+      name: 'a group of text with an opacity',
+      object: ['0 Ae', 'u', ...savedText, 'U', '0 0.3 0 0 0 Xy', '0 0 Xd', '6 () XW'],
+      kinds: ['emptied-group', 'text', 'object-transparency'],
+    },
+    {
+      name: 'text with the neutral transparency line',
+      object: [...savedText.slice(0, -2), '0 1 0 0 0 Xy', ...savedText.slice(-2)],
+      kinds: ['text', 'object-transparency'],
+    },
+    {
+      name: 'plugin art with an opacity',
+      object: ['0 Ae', '(placeholder) 0 1 2 XP', '0 0.3 0 0 0 Xy', '0 0 Xd', '6 () XW'],
+      kinds: ['plugin-art', 'object-transparency'],
+    },
+  ])('keeps a transparency line in effect after $name for the path after it', ({ object, kinds }) => {
+    const { items, skipped } = readBody([...blackFill, '0 0.5 0 0 0 Xy', ...object, ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([]);
+    expect(skipped.map(({ kind, count }) => ({ kind, count }))).toStrictEqual(kinds.map(kind => ({ kind, count: 1 })));
+  });
+
+  it('keeps a transparency line set last inside a group with an opacity in effect after the group', () => {
+    const { items, skipped } = readBody([
+      ...blackFill,
+      '0 Ae',
+      'u',
+      ...savedPath(second, ['f']),
+      '0 0.5 0 0 0 Xy',
+      'U',
+      '0 0.3 0 0 0 Xy',
+      '0 0 Xd',
+      '6 () XW',
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([{ kind: 'group', locked: false, opacity: 0.3, isolated: false, items: [filled([second], black)] }]);
+    expect(skipped.map(({ kind, count }) => ({ kind, count }))).toStrictEqual([{ kind: 'object-transparency', count: 1 }]);
+  });
+
+  it('refuses a transparency line that the neutral line after a group without 0 0 Xd replaces', () => {
+    const bytes = savedNative([[...blackFill, '0 0.5 0 0 0 Xy', '0 Ae', 'u', ...savedText, 'U', '0 1 0 0 0 Xy', ...savedPath(first, ['f'])]], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.5 0 0 0 Xy'))));
+  });
+
   it('reads a group and a path after it with the neutral transparency line between them', () => {
     expect(read([...blackFill, '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 1 0 0 0 Xy', ...savedPath(first, ['f'])])).toStrictEqual([
       [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([second], black)] }, kept],
