@@ -20,9 +20,9 @@ export const writeIllustratorPdfExample = (): Uint8Array => {
   };
   const bounds = { x: mm(10), y: mm(10), width: mm(30), height: mm(10) };
   const alpha = Uint8Array.of(255, 128, 0);
-  const white: SpotColor = { name: 'White', alternate: [0, 0, 0, 0.1] };
-  const primer: SpotColor = { name: 'Primer', alternate: [0, 0, 0, 0.2] };
-  const cut: SpotColor = { name: 'Cut', alternate: [0, 1, 0, 0] };
+  const white: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } };
+  const primer: SpotColor = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
+  const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
   const whiteImage: RasterItem = { kind: 'raster', width: 3, height: 1, bounds, color: { space: 'spot', spot: white }, alpha };
   const primerImage: RasterItem = { kind: 'raster', width: 3, height: 1, bounds, color: { space: 'spot', spot: primer }, alpha };
   const artwork: RasterItem = {

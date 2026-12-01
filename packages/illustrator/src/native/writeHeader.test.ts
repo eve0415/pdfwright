@@ -9,7 +9,7 @@ import { documentColors, writeHeader } from './writeHeader.ts';
 import { writePalette } from './writePalette.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
-const spot: SpotColor = { name: 'White', alternate: [0.2, 0, 0, 0] };
+const spot: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } };
 const rectangle: PathItem = {
   kind: 'path',
   geometry: {
@@ -71,7 +71,7 @@ describe('native header comments', () => {
   });
 
   it('keeps neutral provenance, visible process plates and sorted spot comments', () => {
-    const cut: SpotColor = { name: 'Cut', alternate: [0, 1, 0, 0] };
+    const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
     const twoSpots: IllustratorDocument = {
       ...document,
       layers: [...document.layers, { name: 'Cut', items: [{ ...rectangle, fill: { paint: { kind: 'spot', spot: cut } } }] }],
@@ -90,8 +90,8 @@ describe('native header comments', () => {
 
   it('sorts header and palette colorants by their name bytes and writes the same literal in both', () => {
     const colors: ReadonlyArray<SpotColor> = [
-      { name: String.raw`é(\)`, nameBytes: Uint8Array.of(0xc3, 0xa9, 0x28, 0x5c, 0x29), alternate: [0.2, 0, 0, 0] },
-      { name: '�', nameBytes: Uint8Array.of(0x80), alternate: [0, 1, 0, 0] },
+      { name: String.raw`é(\)`, nameBytes: Uint8Array.of(0xc3, 0xa9, 0x28, 0x5c, 0x29), alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } },
+      { name: '�', nameBytes: Uint8Array.of(0x80), alternate: { space: 'cmyk', components: [0, 1, 0, 0] } },
     ];
     const model = {
       ...document,
@@ -277,7 +277,7 @@ const codePointOrder = (left: string, right: string): number => {
 
 describe('document colours', () => {
   const processPath = (cmyk: readonly [number, number, number, number]): PathItem => ({ ...rectangle, fill: { paint: { kind: 'process', cmyk } } });
-  const cut: SpotColor = { name: 'Cut', alternate: [0, 1, 0, 0] };
+  const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
 
   it.each([
     ['takes process plates from raster samples by channel', [{ name: 'A', items: [raster([0, 0, 0, 0, 0, 0, 9, 0])] }], [], ['Yellow']],
@@ -322,7 +322,7 @@ describe('document colours', () => {
 describe('properties', () => {
   const pool: ReadonlyArray<SpotColor> = ['White', 'cut', 'Ａ', '😀', 'Cut', 'Cutter', 'ＣＵＴ'].map((name, index) => ({
     name,
-    alternate: [index / 10, 0, 0, 0],
+    alternate: { space: 'cmyk', components: [index / 10, 0, 0, 0] },
   }));
   const plate = fc.constantFrom(0, 0.5, 1);
   const paint = fc.oneof(

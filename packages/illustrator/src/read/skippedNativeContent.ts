@@ -11,7 +11,6 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `'guide'`: a guide, a path ended with `(op) *`.
  * - `'hidden-object'`: an object, group or clipping group after an item-level `1 Xw`, until `0 Xw`.
  * - `'object-transparency'`: a painted path or a raster under an `Xy` transparency line other than the neutral one, a group whose transparency has a blending mode or knockout, a clipping group with unsupported transparency, or a clipping group with opacity that holds only its clipping path.
- * - `'paint'`: a path that fills or strokes with a spot colour whose alternate is RGB, `c m y k r g b (name) t 1 Xx` or `XX`.
  * - `'plugin-art'`: plugin art, `(name) a b c XP` after `0 Ae`, with its source art commented out with `%_` as a group and the group of art it draws before it when it is kept with its source art; a clipping group whose clipping path that group holds is left out whole.
  * - `'point-path'`: a path, or a compound path with a member, whose subpath is a single point, a move with no segment.
  * - `'raster-colour'`: a raster in a named process colour, `1 [c m y k /DeviceCMYK (name) /Process] XC`.
@@ -27,7 +26,6 @@ export type SkippedNativeKind =
   | 'guide'
   | 'hidden-object'
   | 'object-transparency'
-  | 'paint'
   | 'plugin-art'
   | 'point-path'
   | 'raster-colour'
@@ -57,7 +55,6 @@ const REFUSAL_REASONS = {
   guide: 'native-guide',
   'hidden-object': 'native-hidden-object',
   'object-transparency': 'native-object-transparency',
-  paint: 'native-paint',
   'plugin-art': 'native-plugin-art',
   'point-path': 'native-point-path',
   'raster-colour': 'native-raster-colour',

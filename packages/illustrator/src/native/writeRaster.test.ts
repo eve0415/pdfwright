@@ -17,7 +17,7 @@ const cmyk: RasterItem = {
   color: { space: 'cmyk', samples: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]) },
   alpha: new Uint8Array([255, 0]),
 };
-const white: SpotColor = { name: 'White', alternate: [0.2, 0, 0, 0] };
+const white: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } };
 
 const render = (item: RasterItem, options: NativeRasterOptions): Uint8Array => {
   const writer = createNativeWriter();

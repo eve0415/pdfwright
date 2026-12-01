@@ -1,7 +1,20 @@
 import type { Artboard, Bleed, Fill, IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
-import type { LoadedDocument, PdfDictionaryEntries, PdfObject } from '@pdfwright/core';
+import type { LoadedDocument, PdfObject } from '@pdfwright/core';
 
-import { ValidationError, createDocument, inflateZlib, loadDocument, pdfDate } from '@pdfwright/core';
+import {
+  PdfDictionaryEntries,
+  ValidationError,
+  createDocument,
+  inflateZlib,
+  loadDocument,
+  pdfArray,
+  pdfDate,
+  pdfDictionary,
+  pdfInteger,
+  pdfName,
+  pdfNameFromBytes,
+  pdfReal,
+} from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { drawPage } from './drawPage.ts';
@@ -16,7 +29,7 @@ const outline: Subpath = {
   ],
 };
 const fill: Fill = { paint: { kind: 'process', cmyk: [0, 0, 1, 0] } };
-const stroke: Stroke = { paint: { kind: 'spot', spot: { name: 'Cut', alternate: [0, 1, 0, 0] } }, width: 0 };
+const stroke: Stroke = { paint: { kind: 'spot', spot: { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } } }, width: 0 };
 const path: PathItem = { kind: 'path', geometry: { subpaths: [outline] }, fill, stroke };
 
 const latin1 = new TextDecoder('latin1');
@@ -211,8 +224,8 @@ describe('visible Illustrator page', () => {
   it('draws spot rasters as Separation images sharing a soft mask', () => {
     const alpha = new Uint8Array([255, 128, 0]);
     const bounds = { x: 0, y: 0, width: 30, height: 10 };
-    const white = { name: 'White', alternate: [0, 0, 0, 0.1] } as const;
-    const primer = { name: 'Primer', alternate: [0, 0, 0, 0.2] } as const;
+    const white = { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } } as const;
+    const primer = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } } as const;
     const document = createDocument();
     drawPage(
       document,
@@ -243,8 +256,8 @@ describe('visible Illustrator page', () => {
   });
 
   it('gives a spot raster without samples full tint in every pixel', () => {
-    const varnish: SpotColor = { name: 'Varnish', alternate: [0, 0, 0, 0.2] };
-    const primer: SpotColor = { name: 'Primer', alternate: [0, 0, 0, 0.3] };
+    const varnish: SpotColor = { name: 'Varnish', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
+    const primer: SpotColor = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.3] } };
     const loaded = render(model([{ name: 'Art', items: [spotRaster(varnish), spotRaster(primer, Uint8Array.of(10, 20, 30))] }]));
     const images = [...(dictionaryOf(loaded, loaded.page(0).resources().get(key('XObject')))?.entries() ?? [])].flatMap(([, value]) => {
       const image = resolved(loaded, value);
@@ -263,7 +276,7 @@ describe('visible Illustrator page', () => {
 
   it('names a Separation by the spot colour name bytes when the spot has them', () => {
     // ISO 32000-1:2008, 8.6.6.4: the colorant name of a Separation colour space is a name object, which holds bytes rather than text.
-    const spot: SpotColor = { name: 'Wei�', nameBytes: Uint8Array.of(0x57, 0x65, 0x69, 0xdf), alternate: [0, 0, 0, 0] };
+    const spot: SpotColor = { name: 'Wei�', nameBytes: Uint8Array.of(0x57, 0x65, 0x69, 0xdf), alternate: { space: 'cmyk', components: [0, 0, 0, 0] } };
     const loaded = render(model([{ name: 'Art', items: [{ kind: 'path', geometry: path.geometry, fill: { paint: { kind: 'spot', spot } } }] }]));
     const spaces = [...(dictionaryOf(loaded, loaded.page(0).resources().get(key('ColorSpace')))?.entries() ?? [])].map(([, value]) => {
       const space = resolved(loaded, value);
@@ -271,6 +284,32 @@ describe('visible Illustrator page', () => {
       return colorant?.kind === 'name' ? [...colorant.bytes] : [];
     });
     expect(spaces).toStrictEqual([[0x57, 0x65, 0x69, 0xdf]]);
+  });
+
+  it('writes the Separation for an RGB spot with its colorant name bytes and tint transform', () => {
+    const spot: SpotColor = {
+      name: 'Plum� #7',
+      nameBytes: Uint8Array.of(0x50, 0x6c, 0x75, 0x6d, 0xe9, 0x20, 0x23, 0x37),
+      alternate: { space: 'rgb', components: [0.52, 0.31, 0.67], nativeCmyk: [0.17, 0.46, 0.09, 0.26] },
+    };
+    const loaded = render(model([{ name: 'Art', items: [{ kind: 'path', geometry: path.geometry, fill: { paint: { kind: 'spot', spot } } }] }]));
+    const spaces = dictionaryOf(loaded, loaded.page(0).resources().get(key('ColorSpace')));
+    expect([...(spaces?.entries() ?? [])].map(([, value]) => resolved(loaded, value))).toStrictEqual([
+      pdfArray([
+        pdfName('Separation'),
+        pdfNameFromBytes(Uint8Array.of(0x50, 0x6c, 0x75, 0x6d, 0xe9, 0x20, 0x23, 0x37)),
+        pdfName('DeviceRGB'),
+        pdfDictionary(
+          new PdfDictionaryEntries([
+            [key('FunctionType'), pdfInteger(2)],
+            [key('Domain'), pdfArray([pdfInteger(0), pdfInteger(1)])],
+            [key('C0'), pdfArray([pdfInteger(1), pdfInteger(1), pdfInteger(1)])],
+            [key('C1'), pdfArray([pdfReal(0.52), pdfReal(0.31), pdfReal(0.67)])],
+            [key('N'), pdfInteger(1)],
+          ]),
+        ),
+      ]),
+    ]);
   });
 
   it('sets fill and stroke overprint on their own channels', () => {

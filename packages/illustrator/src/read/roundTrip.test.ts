@@ -14,7 +14,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 
-import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, md5, mm, pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, createDocument, listColorants, loadDocument, md5, mm, pdfDate, pt, rect, rgb } from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -37,7 +37,7 @@ const outline: Subpath = {
     { kind: 'line', to: [mm(5), mm(25)] },
   ],
 };
-const cut: Stroke = { paint: { kind: 'spot', spot: { name: 'ＣＵＴ', alternate: [0, 1, 0, 0] } }, width: 0 };
+const cut: Stroke = { paint: { kind: 'spot', spot: { name: 'ＣＵＴ', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } } }, width: 0 };
 const die: PathItem = { kind: 'path', geometry: { subpaths: [outline] }, stroke: cut };
 const moves = (native: Uint8Array): Array<string> => [...new TextDecoder().decode(native).matchAll(/(?<=\r)\S+ \S+(?= m\r)/gu)].map(match => match[0]);
 const model: IllustratorDocument = {
@@ -275,7 +275,7 @@ const board = (items: ReadonlyArray<Item>): IllustratorDocument => ({
 
 const encodeName = (name: string): Uint8Array => new TextEncoder().encode(name);
 const colorantBytes = (spot: SpotColor): Uint8Array => spot.nameBytes ?? encodeName(spot.name);
-const spotAlternate = [0, 1, 0, 0] as const;
+const spotAlternate = { space: 'cmyk', components: [0, 1, 0, 0] } as const;
 const namedSpot = (name: string): SpotColor => ({ name, alternate: spotAlternate });
 const byteNamedSpot = (name: string, nameBytes: Uint8Array): SpotColor => ({ name, nameBytes, alternate: spotAlternate });
 const spotArtwork = (spot: SpotColor): ReadonlyArray<Item> => {
@@ -294,6 +294,62 @@ const spotArtwork = (spot: SpotColor): ReadonlyArray<Item> => {
 };
 const pageNames = (pdf: Uint8Array): ReadonlyArray<Uint8Array> =>
   listColorants(loadDocument(pdf)).flatMap(page => page.colorants.map(colorant => colorant.name));
+const spotAlternates = (pdf: Uint8Array) =>
+  listColorants(loadDocument(pdf)).flatMap(page => page.colorants.map(({ name, alternates }) => ({ name, alternates })));
+
+it('round trips RGB spot fills and strokes with their native CMYK components and swatches', () => {
+  const fillSpot: SpotColor = {
+    name: 'Apricot Glaze',
+    alternate: { space: 'rgb', nativeCmyk: [0.061234567891234, 0.192, 0.0000000317, 0.473], components: [0.582, 0.746, 0.953] },
+  };
+  const strokeSpot: SpotColor = {
+    name: 'Iris Ink',
+    alternate: { space: 'rgb', nativeCmyk: [0.035, 0.168, 0.291, 0.452], components: [0.639, 0.78123456789123, 0.867] },
+  };
+  const model = board([
+    {
+      kind: 'path',
+      geometry: {
+        subpaths: [
+          {
+            start: [3, 7],
+            segments: [
+              { kind: 'line', to: [37, 7] },
+              { kind: 'line', to: [21, 29] },
+            ],
+          },
+        ],
+      },
+      fill: { paint: { kind: 'spot', spot: fillSpot, tint: 0.625 } },
+      stroke: { paint: { kind: 'spot', spot: strokeSpot, tint: 0.1875 }, width: 2 },
+    },
+  ]);
+  const pdf = writeIllustratorPdf(model);
+  const expected = createDocument();
+  const expectedFill = expected.separation({ name: fillSpot.name, alternate: rgb(0.582, 0.746, 0.953) });
+  const expectedStroke = expected.separation({ name: strokeSpot.name, alternate: rgb(0.639, 0.78123, 0.867) });
+  expected.addPage({ mediaBox: rect(pt(0), pt(0), pt(40), pt(40)) }).draw(content => {
+    content.fillColor(expectedFill, 0.625);
+    content.strokeColor(expectedStroke, 0.1875);
+    content.path(p => p.rect(3, 7, 34, 22));
+    content.fillAndStroke('nonzero');
+  });
+  expect(spotAlternates(pdf)).toStrictEqual(spotAlternates(expected.save().toBytes()));
+  const result = readIllustratorPdf(pdf);
+  expect(result.document).toStrictEqual(normalizeModel(model));
+  expect(result.skipped).toStrictEqual([]);
+  const native = new TextDecoder().decode(result.native);
+  expect(native.match(/(?:^|\r)[^\r]* X[xX](?=\r)/gu)?.map(line => line.trim())).toStrictEqual([
+    '0.0612345679 0.192 0.0000000317 0.473 0.582 0.746 0.953 (Apricot Glaze) 0 1 Xx',
+    '0.035 0.168 0.291 0.452 0.639 0.7812345679 0.867 (Iris Ink) 0 1 Xx',
+    '0.0612345679 0.192 0.0000000317 0.473 0.582 0.746 0.953 (Apricot Glaze) 0.375 1 Xx',
+    '0.035 0.168 0.291 0.452 0.639 0.7812345679 0.867 (Iris Ink) 0.8125 1 XX',
+  ]);
+  expect(native).toContain(
+    '%%DocumentCustomColors: (Apricot Glaze)\r%%+ (Iris Ink)\r%%RGBCustomColor: 0.582 0.746 0.953 (Apricot Glaze)\r%%+ 0.639 0.7812345679 0.867 (Iris Ink)\r',
+  );
+  expect(writeNative(result.document).bytes).toStrictEqual(result.native);
+});
 
 describe('spot colour names', () => {
   it('preserves the bytes in path fills, strokes, raster colorants and PDF Separations', () => {
@@ -533,7 +589,10 @@ const defaultStyleFields = fc.record(
   { requiredKeys: [] },
 );
 // One alternate per spot name, because the model refuses one name with two alternates.
-const spotArbitrary = fc.constantFrom<SpotColor>({ name: 'Cut', alternate: [0, 1, 0, 0] }, { name: 'White', alternate: [0.2, 0, 0, 0] });
+const spotArbitrary = fc.constantFrom<SpotColor>(
+  { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } },
+  { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } },
+);
 
 // Any code point but a C0 control, U+007F or a surrogate, with the literal string's delimiters and escape drawn often.
 const titleCharacter = fc.oneof(

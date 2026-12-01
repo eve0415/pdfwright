@@ -38,7 +38,7 @@ const geometry = {
   ],
 } as const;
 const [square] = geometry.subpaths;
-const white = { name: 'White', alternate: [0.2, 0, 0, 0] } as const;
+const white = { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } } as const;
 const document: IllustratorDocument = {
   artboards: [{ width: 100, height: 70, name: 'Board' }],
   bleed: 3,
@@ -653,8 +653,6 @@ const clipped = (inside: string, after: ReadonlyArray<string>): Array<string> =>
 ];
 // A path filled and stroked with the given paint lines, after every other value they use, and the item it reads as.
 const fillAndStroke = (fill: string, stroke: string): Array<string> => [...blackFill, '0 R', defaultStyle, fill, stroke, ...savedPath(first, ['b'])];
-// A spot colour with an RGB alternate, which the model cannot hold.
-const rgbSpotLine = '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1 Xx';
 const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false, ...solidStyle } });
 const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => [
   '0 R',
@@ -1211,64 +1209,64 @@ describe('grammar of files saved by Illustrator', () => {
       ]);
     });
 
-    const rgbSpot = rgbSpotLine;
+    const rgbSpot = '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 0.375 1 Xx';
+    const copper: Paint = {
+      kind: 'spot',
+      spot: { name: 'Copper Wash', alternate: { space: 'rgb', nativeCmyk: [0.07, 0.19, 0.31, 0.43], components: [0.56, 0.68, 0.82] } },
+      tint: 0.625,
+    };
 
-    it('leaves out a path filled with a spot colour whose alternate is RGB, and reads a stroked path after it', () => {
-      const body = [...blackFill, '0 R', '0 0 0 1 K', defaultStyle, rgbSpot, ...savedPath(first, ['f']), ...savedPath(second, ['s'])];
-      const { bytes, items, skipped } = readBody(body);
-      expect(items).toStrictEqual([
-        {
-          kind: 'path',
-          locked: false,
-          geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' },
-          stroke: { paint: black, width: 1, overprint: false, ...solidStyle },
-        },
+    it('reads RGB spot fills and strokes with distinct alternates and complementary tints', () => {
+      const ink = '0.04 0.17 0.28 0.49 0.62 0.74 0.96 (Slate Ink) 0.8125 1 XX';
+      const bytes = savedNative([fillAndStroke(rgbSpot, ink)], date);
+      const result = readNative(bytes, date, 'refuse');
+      expect(result.document.layers.map(layer => layer.items)).toStrictEqual([
+        [
+          painted(copper, {
+            kind: 'spot',
+            spot: { name: 'Slate Ink', alternate: { space: 'rgb', nativeCmyk: [0.04, 0.17, 0.28, 0.49], components: [0.62, 0.74, 0.96] } },
+            tint: 0.1875,
+          }),
+        ],
       ]);
-      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '1 10 m') }]);
-      const error = refusal(bytes);
-      expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: 'native-paint' });
-      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '1 10 m'))));
+      expect(result.skipped).toStrictEqual([]);
     });
 
-    it('leaves out a path stroked with a spot colour whose alternate is RGB', () => {
-      const { bytes, items, skipped } = readBody(fillAndStroke('0 0 0 1 k', rgbSpot.replace(' Xx', ' XX')));
-      expect(items).toStrictEqual([]);
-      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '1 10 m') }]);
+    it('reads a compound path whose RGB spot fill is written with two decimal spellings', () => {
+      const body = [...blackFill, '0 Ae', '*u', rgbSpot, ...savedPath(first, ['f']), rgbSpot.replace('0.07', '0.070'), ...savedPath(second, ['f']), '*U'];
+      expect(read(body)).toStrictEqual([[filled([first, second], copper)]]);
     });
 
-    it('leaves out a compound path whose members are filled with a spot colour whose alternate is RGB, counted once', () => {
-      const body = [
-        ...blackFill,
-        '0 Ae',
-        '*u',
-        rgbSpot,
-        ...savedPath(first, ['f']),
-        ...savedPath(second, ['f']),
-        '*U',
-        '0 0 0 1 k',
-        ...savedPath(third, ['f']),
-      ];
-      const { bytes, items, skipped } = readBody(body);
-      expect(items).toStrictEqual([filled([third], black)]);
-      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '0 Ae\r*u') }]);
+    it('reads component and tint endpoints in both RGB spot paints', () => {
+      const expected = {
+        kind: 'spot',
+        spot: { name: 'Glaze', alternate: { space: 'rgb', nativeCmyk: [0, 1, 0.23, 0.37], components: [1, 0, 0.76] } },
+      } as const;
+      const components = '0 1 0.23 0.37 1 0 0.76 (Glaze)';
+      expect(read(fillAndStroke(`${components} 0 1 Xx`, `${components} 1 1 XX`))).toStrictEqual([
+        [painted({ ...expected, tint: 1 }, { ...expected, tint: 0 })],
+      ]);
     });
 
-    // The second line writes the first one's value with other digits.
-    it('leaves out a compound path whose members are filled with one spot colour whose alternate is RGB written two ways, counted once', () => {
-      const body = [
-        ...blackFill,
-        '0 Ae',
-        '*u',
-        rgbSpot,
-        ...savedPath(first, ['f']),
-        rgbSpot.replace('0.1 0.2', '0.10 0.20'),
-        ...savedPath(second, ['f']),
-        '*U',
-      ];
-      const { bytes, items, skipped } = readBody(body);
-      expect(items).toStrictEqual([]);
-      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '0 Ae\r*u') }]);
+    it.each([
+      { line: '0.07 0.19 0.31 0.43 (Copper Wash) 0.375 1 Xx', reason: 'native-spot-operands' },
+      { line: 'XX', reason: 'native-spot-operands' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 0.375 1 2 XX', reason: 'native-spot-operands' },
+      { line: '0.07 0.19 0.31 0.43 nope 0.68 0.82 (Copper Wash) 0.375 1 XX', reason: 'native-spot-operands' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 /Copper 0.375 1 Xx', reason: 'native-spot-operands' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 0.375 true Xx', reason: 'native-spot-operands' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) false 1 XX', reason: 'native-spot-operands' },
+      { line: '-0.0000000001 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 0.375 1 Xx', reason: 'native-spot-range' },
+      { line: '0.07 0.19 0.31 1.0000000001 0.56 0.68 0.82 (Copper Wash) 0.375 1 XX', reason: 'native-spot-range' },
+      { line: '0.07 0.19 0.31 0.43 0.56 -1e-400 0.82 (Copper Wash) 0.375 1 Xx', reason: 'native-spot-range' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 1.00000000000000001 (Copper Wash) 0.375 1 XX', reason: 'native-spot-range' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) -0.0000000001 1 Xx', reason: 'native-spot-range' },
+      { line: '0.07 0.19 0.31 0.43 0.56 0.68 0.82 (Copper Wash) 1.0000000001 1 XX', reason: 'native-spot-range' },
+    ])('refuses malformed RGB spot operands in $line', ({ line, reason }) => {
+      const bytes = savedNative([[...blackFill, line]], date);
+      const run = () => readNative(bytes, date);
+      expect(run).toThrow(ParseError);
+      expect(run).toThrow(expect.objectContaining({ reason, offset: startOf(bytes, line) }));
     });
 
     it('refuses compound path members painted differently when one paint is a spot colour whose alternate is RGB', () => {
@@ -1280,8 +1278,6 @@ describe('grammar of files saved by Illustrator', () => {
       expect(error).toHaveProperty('message', expect.stringMatching(/drawn differently/u));
     });
 
-    // The stroke style is a refusal, which comes before the path is left out for its paint.
-    // A value the state leaves unset is refused before the path is left out for its paint.
     it('refuses an unset stroke width of a path stroked with a spot colour whose alternate is RGB', () => {
       const bytes = savedNative([[...blackFill, '0 R', rgbSpot.replace(' Xx', ' XX'), ...savedPath(first, ['s'])]], date);
       const error = thrown(() => readNative(bytes, date));
@@ -1307,7 +1303,6 @@ describe('grammar of files saved by Illustrator', () => {
       { case: 'a named process colour with a flag', line: '0.1 0.2 0.3 0.4 (placeholder) 0 1 XK' },
       { case: 'a spot colour with RGB components and flag 0', line: '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 0 Xx' },
       { case: 'an RGB paint', line: '1 0 0.5 Xa' },
-      { case: 'a spot colour in the four-number form with a flag', line: '0.1 0.2 0.3 0.4 (placeholder) 0 0 XX' },
       { case: 'two named process colours on one line', line: '0 0 0 1 (placeholder) 0 0 Xk 0 1 0 0 (other) 0 0 Xk' },
       { case: 'two spot colours on one line', line: '0 0 0 1 (placeholder) 0 x 0 1 0 0 (other) 0 x' },
       { case: 'a named process colour with a tint below the smallest double', line: '0 0 0 1 (placeholder) 1e-400 0 Xk' },
@@ -1342,7 +1337,12 @@ describe('grammar of files saved by Illustrator', () => {
     it('reads a spot colour whose name holds parentheses, escaped and balanced', () => {
       const name = String.raw`(Spot \( (inner) x)`;
       expect(read(fillAndStroke(`0.1 0.2 0.3 0.4 ${name} 0 x`, '0 G'))).toStrictEqual([
-        [painted({ kind: 'spot', spot: { name: 'Spot ( (inner) x', alternate: [0.1, 0.2, 0.3, 0.4] }, tint: 1 }, { kind: 'process', cmyk: [0, 0, 0, 1] })],
+        [
+          painted(
+            { kind: 'spot', spot: { name: 'Spot ( (inner) x', alternate: { space: 'cmyk', components: [0.1, 0.2, 0.3, 0.4] } }, tint: 1 },
+            { kind: 'process', cmyk: [0, 0, 0, 1] },
+          ),
+        ],
       ]);
     });
 
@@ -1353,7 +1353,11 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = edited(fixture, '(placeholder)', replacement);
       expect(readNative(bytes, date).document.layers[0]?.items).toStrictEqual([
         painted(
-          { kind: 'spot', spot: { name: '��A', nameBytes: Uint8Array.of(0xff, 0x80, 0x41), alternate: [0.1, 0.2, 0.3, 0.4] }, tint: 1 },
+          {
+            kind: 'spot',
+            spot: { name: '��A', nameBytes: Uint8Array.of(0xff, 0x80, 0x41), alternate: { space: 'cmyk', components: [0.1, 0.2, 0.3, 0.4] } },
+            tint: 1,
+          },
           { kind: 'process', cmyk: [0, 0, 0, 1] },
         ),
       ]);
@@ -1365,38 +1369,13 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = edited(fixture, '(placeholder)', Uint8Array.of(0x28, 0x80, 0x29));
       expect(readNative(bytes, date).document.layers[0]?.items).toStrictEqual([
         painted(
-          { kind: 'spot', spot: { name: '�', nameBytes: Uint8Array.of(0x80), alternate: [0.1, 0.2, 0.3, 0.4] }, tint: 1 },
+          { kind: 'spot', spot: { name: '�', nameBytes: Uint8Array.of(0x80), alternate: { space: 'cmyk', components: [0.1, 0.2, 0.3, 0.4] } }, tint: 1 },
           { kind: 'process', cmyk: [0, 0, 0, 1] },
         ),
       ]);
     });
 
-    // The stroke set inside the path left out stays in effect for the path after it, which sets no state.
-    it('keeps the stroke set by a path left out for its paint in effect after it', () => {
-      const body = [
-        ...blackFill,
-        '0 R',
-        defaultStyle,
-        '0 0 0 1 K',
-        '3 As',
-        '0 0.5 0 0 K',
-        rgbSpotLine,
-        ...savedPath(first, ['b']),
-        ...savedPath(second, ['s']),
-      ];
-      const { bytes, items, skipped } = readBody(body);
-      expect(items).toStrictEqual([
-        {
-          kind: 'path',
-          locked: false,
-          geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' },
-          stroke: { paint: { kind: 'process', cmyk: [0, 0.5, 0, 0] }, width: 1, overprint: false, ...solidStyle },
-        },
-      ]);
-      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '3 As') }]);
-    });
-
-    it.each(['0x1 g', '0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk', '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) O 1 XX'])('refuses %s as malformed', line => {
+    it.each(['0x1 g', '0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk'])('refuses %s as malformed', line => {
       const bytes = savedNative([[...blackFill, line]], date);
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(ParseError);
@@ -1724,12 +1703,6 @@ describe('skipped content', () => {
       kind: 'object-transparency',
       lines: ['0 0.5 0 0 0 Xy', ...savedPath(outline(8), ['f']), '0 1 0 0 0 Xy'],
       start: '8 10 m',
-    },
-    {
-      name: 'a path filled with a spot colour whose alternate is RGB',
-      kind: 'paint',
-      lines: ['0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1 Xx', ...savedPath(outline(13), ['f']), '0 0 0 1 k'],
-      start: '13 10 m',
     },
     { name: 'a filled path of a single point', kind: 'point-path', lines: savedPath([[14, 10]], ['f']), start: '14 10 m' },
     {
@@ -3230,7 +3203,12 @@ describe('names that spell artboard keys', () => {
   const named = (changes: Partial<IllustratorDocument>, layerName = 'Art'): IllustratorDocument => ({
     artboards: [{ width: 100, height: 70, name: 'Board' }],
     bleed: 3,
-    layers: [{ name: layerName, items: [{ kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: { name: 'Spot', alternate: [0, 0, 0, 1] } } } }] }],
+    layers: [
+      {
+        name: layerName,
+        items: [{ kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: { name: 'Spot', alternate: { space: 'cmyk', components: [0, 0, 0, 1] } } } } }],
+      },
+    ],
     lastModified: date,
     ...changes,
   });
@@ -3244,7 +3222,16 @@ describe('names that spell artboard keys', () => {
       case: 'a spot named BleedRightValue',
       model: named({
         layers: [
-          { name: 'Art', items: [{ kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: { name: 'BleedRightValue', alternate: [0, 0, 0, 1] } } } }] },
+          {
+            name: 'Art',
+            items: [
+              {
+                kind: 'path',
+                geometry,
+                fill: { paint: { kind: 'spot', spot: { name: 'BleedRightValue', alternate: { space: 'cmyk', components: [0, 0, 0, 1] } } } },
+              },
+            ],
+          },
         ],
       }),
     },

@@ -55,11 +55,43 @@ const optionalBoolean = (value: unknown, name: string): void => {
   }
 };
 
-const unitInterval = (value: number, name: string): void => {
-  if (!Number.isFinite(value) || value < 0 || value > 1) {
+const unitInterval = (value: unknown, name: string): void => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
     throw new ValidationError(`${name} must be between 0 and 1`, 'illustrator-model');
   }
 };
+
+const spotComponents = (value: unknown, length: number, name: string): void => {
+  if (!Array.isArray(value) || value.length !== length) {
+    throw new ValidationError(`${name} must hold ${String(length)} components`, 'illustrator-model');
+  }
+  for (const component of value) {
+    unitInterval(component, name);
+  }
+};
+
+const checkAlternate = (alternate: unknown): void => {
+  if (typeof alternate !== 'object' || alternate === null) {
+    throw new ValidationError('spot alternate must be an object', 'illustrator-model');
+  }
+  const space = 'space' in alternate ? alternate.space : undefined;
+  const components = 'components' in alternate ? alternate.components : undefined;
+  if (space === 'cmyk') {
+    knownFields(alternate, ['space', 'components'], 'CMYK spot alternate');
+    spotComponents(components, 4, 'spot CMYK alternate');
+  } else if (space === 'rgb') {
+    knownFields(alternate, ['space', 'components', 'nativeCmyk'], 'RGB spot alternate');
+    spotComponents(components, 3, 'spot RGB alternate');
+    spotComponents('nativeCmyk' in alternate ? alternate.nativeCmyk : undefined, 4, 'spot native CMYK components');
+  } else {
+    throw new ValidationError('spot alternate space must be cmyk or rgb', 'illustrator-model');
+  }
+};
+
+const sameAlternate = (left: SpotColor['alternate'], right: SpotColor['alternate']): boolean =>
+  left.space === right.space &&
+  left.components.every((component, index) => component === right.components[index]) &&
+  (left.space !== 'rgb' || (right.space === 'rgb' && left.nativeCmyk.every((component, index) => component === right.nativeCmyk[index])));
 
 // Native strings are written as UTF-8 in a literal string on one native line, which a C0 control or U+007F could end or break.
 const nativeText = (value: unknown, name: string): string => {
@@ -218,11 +250,10 @@ export const validateDocument = (document: IllustratorDocument): void => {
     if (spot.nameBytes !== undefined && spot.name !== decodeSpotName(nameBytes).name) {
       throw new ValidationError('spot.name must match the decoded colorant bytes in spot.nameBytes', 'illustrator-model');
     }
-    for (const component of spot.alternate) {
-      unitInterval(component, 'spot alternate');
-    }
+    checkAlternate(spot.alternate);
     const earlier = spots.get(key);
-    if (earlier !== undefined && earlier.alternate.some((component, index) => component !== spot.alternate[index])) {
+    // The writer uses one native palette swatch and one page Separation per colorant name.
+    if (earlier !== undefined && !sameAlternate(earlier.alternate, spot.alternate)) {
       throw new ValidationError('spot colorant bytes have conflicting definitions', 'illustrator-spot-identity');
     }
     spots.set(key, spot);
@@ -362,6 +393,9 @@ export const validateDocument = (document: IllustratorDocument): void => {
     } else {
       knownFields(item.color, ['space', 'spot', 'samples'], 'spot raster');
       checkSpot(item.color.spot);
+      if (item.color.spot.alternate.space === 'rgb') {
+        throw new UnsupportedFeatureError('spot rasters require a CMYK alternate', 'illustrator-raster-spot-alternate');
+      }
       if (item.color.samples !== undefined && item.color.samples.length !== pixels) {
         throw new ValidationError('spot sample length does not match dimensions', 'illustrator-model');
       }

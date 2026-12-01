@@ -40,7 +40,11 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   const matrix = `[ ${tokens.join(' ')} ]`;
   if (item.color.space === 'spot') {
     writer.line('0 O');
-    writer.line(...item.color.spot.alternate.map(component => formatNativeNumber(component)), { literalBytes: spotNameBytes(item.color.spot) }, '0 x');
+    writer.line(
+      ...item.color.spot.alternate.components.map(component => formatNativeNumber(component)),
+      { literalBytes: spotNameBytes(item.color.spot) },
+      '0 x',
+    );
   }
   writer.line('0 1 0 0 0 Xy');
   writer.line('0 J 0 j 1 w 10 M []0 d');
@@ -52,7 +56,7 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
     writer.line('/DeviceCMYK XN');
   } else {
     writer.line(
-      `1 [${item.color.spot.alternate.map(component => formatNativeNumber(component)).join(' ')} /DeviceCMYK`,
+      `1 [${item.color.spot.alternate.components.map(component => formatNativeNumber(component)).join(' ')} /DeviceCMYK`,
       { literalBytes: spotNameBytes(item.color.spot) },
       '/Separation] XC',
     );

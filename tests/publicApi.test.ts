@@ -1,4 +1,5 @@
 import type { CreatedSaveOptions, ObjectStreamMode, PdfObject, SaveOptions } from '@pdfwright/core';
+import type { SpotColor } from '@pdfwright/illustrator';
 
 import {
   InvalidArgumentError,
@@ -225,7 +226,7 @@ describe('@pdfwright/core', () => {
       content.fillColor(cmyk(0, 0, 0, 0));
       content.path(path => path.rect(10, 10, 20, 20));
       content.fill('nonzero');
-      content.strokeColor(cut, 0.5);
+      content.strokeColor(cut, 0.375);
       content.path(path => path.rect(10, 10, 80, 80));
       content.stroke();
     });
@@ -237,7 +238,7 @@ describe('@pdfwright/core', () => {
       }
       return undefined;
     });
-    expect([paints, walk.complete, walk.paints]).toStrictEqual([['fill DeviceCMYK 0 0 0 0', 'stroke Separation 0.5 0 0.5 0 0'], true, 2]);
+    expect([paints, walk.complete, walk.paints]).toStrictEqual([['fill DeviceCMYK 0 0 0 0', 'stroke Separation 0.375 0 0.375 0 0'], true, 2]);
   });
 
   it('embeds a font once per document and refuses one whose fsType restricts embedding', () => {
@@ -366,12 +367,36 @@ describe('@pdfwright/core/testing', () => {
 });
 
 describe('@pdfwright/illustrator', () => {
-  it('reads back the layers and artboard it wrote', () => {
+  it('reads back the layers, artboard and RGB spot paint it wrote', () => {
     const lastModified = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
+    const spot: SpotColor = {
+      name: 'Mulberry 38',
+      alternate: { space: 'rgb', components: [0.72, 0.36, 0.64], nativeCmyk: [0.12, 0.43, 0.07, 0.28] },
+    };
+    const paint = { kind: 'spot', spot, tint: 0.4375 } as const;
     const bytes = writeIllustratorPdf({
       artboards: [{ width: 100, height: 70 }],
       layers: [
-        { name: 'Die', items: [] },
+        {
+          name: 'Artwork',
+          items: [
+            {
+              kind: 'path',
+              geometry: {
+                subpaths: [
+                  {
+                    start: [8, 6],
+                    segments: [
+                      { kind: 'line', to: [24, 6] },
+                      { kind: 'line', to: [16, 22] },
+                    ],
+                  },
+                ],
+              },
+              fill: { paint },
+            },
+          ],
+        },
         { name: 'Cut', visible: false, items: [] },
       ],
       lastModified,
@@ -379,9 +404,11 @@ describe('@pdfwright/illustrator', () => {
 
     const read = readIllustratorPdf(bytes, { zstandard: decompress });
     expect(read.skipped).toStrictEqual([]);
-    expect(read.document.layers.map(({ name, visible }) => ({ name, visible }))).toStrictEqual([
-      { name: 'Die', visible: true },
-      { name: 'Cut', visible: false },
+    expect(
+      read.document.layers.map(({ name, visible, items }) => ({ name, visible, fills: items.map(item => (item.kind === 'path' ? item.fill : item)) })),
+    ).toStrictEqual([
+      { name: 'Artwork', visible: true, fills: [{ paint, overprint: false }] },
+      { name: 'Cut', visible: false, fills: [] },
     ]);
     expect([read.document.artboards, read.document.lastModified]).toStrictEqual([[{ x: 0, y: 0, width: 100, height: 70 }], lastModified]);
     expect(loadDocument(bytes).page(0).boxes().MediaBox.rect).toStrictEqual([0, 0, 100, 70]);

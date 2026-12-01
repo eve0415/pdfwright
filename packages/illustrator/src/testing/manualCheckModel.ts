@@ -108,10 +108,14 @@ const roundedDie = (): PathGeometry => {
 
 /** Builds the synthetic six-layer artwork used for Illustrator 30.8.2 manual checks. */
 export const manualCheckModel = (): IllustratorDocument => {
-  const cut: SpotColor = { name: 'Cut', alternate: [0, 1, 0, 0] };
-  const legacyCut: SpotColor = { name: '�b�t�s', nameBytes: Uint8Array.of(0x82, 0x62, 0x82, 0x74, 0x82, 0x73), alternate: [0, 1, 0, 0] };
-  const white: SpotColor = { name: 'White', alternate: [0.2, 0, 0, 0] };
-  const primer: SpotColor = { name: 'Primer', alternate: [0, 0, 0, 0.2] };
+  const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
+  const legacyCut: SpotColor = {
+    name: '�b�t�s',
+    nameBytes: Uint8Array.of(0x82, 0x62, 0x82, 0x74, 0x82, 0x73),
+    alternate: { space: 'cmyk', components: [0, 1, 0, 0] },
+  };
+  const white: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } };
+  const primer: SpotColor = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
   const clip = roundedDie();
   const rasterWidth = 30;
   const rasterHeight = 20;
@@ -197,7 +201,7 @@ export const manualCheckModel = (): IllustratorDocument => {
             fill: { paint: { kind: 'spot', spot: white } },
             stroke: { paint: { kind: 'spot', spot: cut }, width: 1 },
           },
-          { kind: 'path', geometry: circle(65, 35, 8), fill: { paint: { kind: 'spot', spot: white, tint: 0.5 } } },
+          { kind: 'path', geometry: circle(65, 35, 8), fill: { paint: { kind: 'spot', spot: white, tint: 0.375 } } },
           { kind: 'path', geometry: rectangle([45, 15, 55, 25]), fill: { paint: { kind: 'spot', spot: cut }, overprint: true } },
         ],
       },
@@ -222,7 +226,7 @@ const nested = (left: number): ReadonlyArray<Subpath> => [
 
 /** Builds compound paths and clips under both fill rules for the Illustrator compound-path check. */
 export const compoundManualCheckModel = (): IllustratorDocument => {
-  const cut: SpotColor = { name: 'Cut', alternate: [0, 1, 0, 0] };
+  const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
   const outlineWithHole = [...roundedDie().subpaths, ...circle(50, 35, 12).subpaths];
   const arch: Subpath = { start: point(10, 25), segments: [{ kind: 'quadratic', control: point(15, 38), to: point(20, 25) }] };
   const black = { paint: { kind: 'process', cmyk: [0, 0, 0, 0.6] } } as const;

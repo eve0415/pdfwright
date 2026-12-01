@@ -3,19 +3,21 @@ import type { Fill, IllustratorDocument, PathGeometry, PathItem, SpotColor, Subp
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { text } from 'node:stream/consumers';
 
 import { loadDocument, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
-import { readPlate, renderPlates } from '../../../../scripts/plateOracle.ts';
+import { parseTiff, readPlate, renderPlates, renderRgbPixel, sampleIndex } from '../../../../scripts/plateOracle.ts';
+import { readerReports } from '../../../../scripts/readerOracle.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
-const white: SpotColor = { name: 'White', alternate: [0, 0, 0, 0.1] };
-const primer: SpotColor = { name: 'Primer', alternate: [0, 0, 0, 0.2] };
+const white: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } };
+const primer: SpotColor = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
 const rectangle = (left: number, bottom: number, paint: Fill): PathItem => ({
   kind: 'path',
   geometry: {
@@ -65,6 +67,22 @@ const checkQpdf = async (file: string): Promise<number> => {
   return child.exitCode ?? -1;
 };
 
+const renderRgbTiff = async (tool: string, args: Array<string>, output: string) => {
+  const child = spawn(tool, args);
+  const [, stdout, stderr] = await Promise.all([once(child, 'close'), text(child.stdout), text(child.stderr)]);
+  if (child.exitCode !== 0 || `${stdout}${stderr}`.includes('Page drawing error')) {
+    throw new Error(`${tool} exited ${String(child.exitCode)}: ${stdout}${stderr}`);
+  }
+  const image = parseTiff(await readFile(output));
+  if (image.samplesPerPixel !== 3) {
+    throw new Error(`${tool} did not write an RGB TIFF`);
+  }
+  return (x: number, y: number): ReadonlyArray<number> => {
+    const offset = sampleIndex(image, x, y);
+    return [...image.data.subarray(offset, offset + 3)];
+  };
+};
+
 const renderedInk = (plate: Plate, [minX, minY, maxX, maxY]: readonly [number, number, number, number]) => {
   let ink = 0;
   let escaped = 0;
@@ -83,6 +101,68 @@ const renderedInk = (plate: Plate, [minX, minY, maxX, maxY]: readonly [number, n
 };
 
 describe('visible-page render oracle', () => {
+  it('renders RGB spot alternates in composite and their fill and stroke tints on separate plates', async () => {
+    const fillSpot: SpotColor = {
+      name: 'Saffron Glaze',
+      alternate: { space: 'rgb', nativeCmyk: [0.06, 0.18, 0.33, 0.47], components: [0.57, 0.71, 0.94] },
+    };
+    const strokeSpot: SpotColor = {
+      name: 'Spruce Ink',
+      alternate: { space: 'rgb', nativeCmyk: [0.08, 0.13, 0.29, 0.41], components: [0.61, 0.79, 0.93] },
+    };
+    const filled = rectangle(4, 4, { paint: { kind: 'spot', spot: fillSpot, tint: 0.625 } });
+    const stroked: PathItem = { ...filled, stroke: { paint: { kind: 'spot', spot: strokeSpot, tint: 0.1875 }, width: 2 } };
+    const fullTint = rectangle(12, 12, { paint: { kind: 'spot', spot: fillSpot } });
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-spot-'));
+    try {
+      const file = path.join(directory, 'spot.pdf');
+      await writeFile(file, writeIllustratorPdf({ ...model, layers: [{ name: 'Glaze', items: [stroked, fullTint] }] }));
+      const readers = await readerReports(file);
+      expect(readers.map(({ tool, code, notices }) => [tool, code, notices])).toStrictEqual([
+        ['qpdf', 0, []],
+        ['mutool', 0, []],
+        ['gs', 0, []],
+        ['poppler', 0, []],
+      ]);
+      const files = await renderPlates(file, path.join(directory, 'plates'), true);
+      const samples = async (name: string): Promise<ReadonlyArray<number>> => {
+        const plate = await readPlate(files, new TextEncoder().encode(name));
+        return [plate.inkAt(7, 13), plate.inkAt(7, 9), plate.inkAt(15, 5), plate.inkAt(1, 1)];
+      };
+      expect(await samples(fillSpot.name)).toStrictEqual([159, 0, 255, 0]);
+      expect(await samples(strokeSpot.name)).toStrictEqual([0, 48, 0, 0]);
+
+      const gsFile = path.join(directory, 'gs.tif');
+      const popplerFile = path.join(directory, 'poppler');
+      const muFile = path.join(directory, 'mupdf.pam');
+      const gsPixel = await renderRgbTiff(
+        'gs',
+        ['-q', '-dBATCH', '-dNOPAUSE', '-sDEVICE=tiff24nc', '-sCompression=none', '-r72', `-sOutputFile=${gsFile}`, file],
+        gsFile,
+      );
+      const popplerPixel = await renderRgbTiff(
+        'pdftoppm',
+        ['-r', '72', '-singlefile', '-tiff', '-tiffcompression', 'none', file, popplerFile],
+        `${popplerFile}.tif`,
+      );
+      // The RGB alternate interpolates from white at tint 0 to its components at tint 1.
+      for (const { x, y, rgb } of [
+        { x: 7, y: 13, rgb: [186, 209, 245] },
+        { x: 15, y: 5, rgb: [145, 181, 240] },
+      ]) {
+        const pixels = { Ghostscript: gsPixel(x, y), MuPDF: await renderRgbPixel(file, muFile, x, y), Poppler: popplerPixel(x, y) };
+        for (const [renderer, pixel] of Object.entries(pixels)) {
+          expect(
+            Math.max(...pixel.map((channel, index) => Math.abs(channel - (rgb[index] ?? Number.NaN)))),
+            `${renderer} at (${String(x)}, ${String(y)}): ${pixel.join(', ')}`,
+          ).toBeLessThanOrEqual(2);
+        }
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('renders spot coverage as tint times alpha', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-raster-'));
     try {

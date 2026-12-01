@@ -197,15 +197,12 @@ const parseSubpath = (cursor: Cursor): Subpath => {
   return { start, segments };
 };
 
-/** A construct the model cannot hold: the kind it is skipped as, what a refusal of it says, and, for a path painted with a paint the model cannot hold, how it is drawn, which a compound path compares across its members. */
+/** A construct the model cannot hold and, for a path, the drawing signature a compound path compares across its members. */
 interface Unholdable {
   readonly skip: RefusedNativeKind;
   readonly description: string;
   readonly signature?: string;
 }
-
-/** A paint line's value: a paint the model holds, or a paint it cannot hold, which leaves out each object that paints with it, with its value as text, so that two lines of an equal value are one paint. */
-type PaintRead = Paint | (Unholdable & { readonly value: string });
 
 const cmykOf = (match: RegExpExecArray, offset: number): readonly [number, number, number, number] => [
   real(match[1], offset),
@@ -227,12 +224,11 @@ interface Decimal {
 
 const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/u;
 
-const decimalOf = (token: string | undefined, offset: number): Decimal => {
-  real(token, offset);
+const decimalOf = (token: string | undefined, offset: number, reason?: 'native-spot-operands'): Decimal => {
   const match = DECIMAL.exec(token ?? '');
   const [, sign = '', whole = '', fraction = '', exponent = '0'] = match ?? [];
-  if (match === null || whole.length + fraction.length === 0) {
-    throw new ParseError(`expected a native decimal number, got ${token ?? 'nothing'}`, offset);
+  if (match === null || whole.length + fraction.length === 0 || !Number.isFinite(Number(token))) {
+    throw new ParseError(`expected a finite native decimal number, got ${token ?? 'nothing'}`, offset, reason);
   }
   const all = `${whole}${fraction}`;
   let first = 0;
@@ -291,7 +287,32 @@ const CUSTOM_PAINT = new RegExp(String.raw`^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) 
 
 const readSpotName = (literal: string, offset: number): Pick<SpotColor, 'name' | 'nameBytes'> => decodeSpotName(parseNativeLiteralBytes(literal, offset));
 
-const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
+// Check the decimal before conversion to a number so values immediately outside an endpoint cannot round onto it.
+const spotUnit = (token: string | undefined, offset: number): number => {
+  const decimal = decimalOf(token, offset, 'native-spot-operands');
+  if (decimal.negative || (decimal.digits !== '' && decimal.point > 0 && !equalsInteger(decimal, 1))) {
+    throw new ParseError('native RGB spot component or tint is outside 0 to 1', offset, 'native-spot-range');
+  }
+  return Number(token) || 0;
+};
+
+const readRgbSpot = ({ text, offset }: LineRecord): Paint => {
+  const custom = CUSTOM_PAINT.exec(text);
+  if (custom === null) {
+    throw new ParseError('expected seven components, a name, a tint and a flag in native RGB spot paint', offset, 'native-spot-operands');
+  }
+  const nativeCmyk = [spotUnit(custom[1], offset), spotUnit(custom[2], offset), spotUnit(custom[3], offset), spotUnit(custom[4], offset)] as const;
+  const components = [spotUnit(custom[5], offset), spotUnit(custom[6], offset), spotUnit(custom[7], offset)] as const;
+  const name = readSpotName(custom[8] ?? '', offset);
+  const inverseTint = spotUnit(custom[9], offset);
+  // Flag 1 selects the RGB alternate. The ink tint is the complement of the native operand, as for the CMYK spot operators.
+  if (!equalsInteger(decimalOf(custom[10], offset, 'native-spot-operands'), 1)) {
+    throw unsupported(`unsupported native spot colour ${text}`, offset);
+  }
+  return { kind: 'spot', spot: { ...name, alternate: { space: 'rgb', components, nativeCmyk } }, tint: 1 - inverseTint };
+};
+
+const parsePaint = ({ text, offset }: LineRecord): Paint => {
   const process = /^(\S+) (\S+) (\S+) (\S+) [kK]$/u.exec(text);
   if (process !== null) {
     return { kind: 'process', cmyk: cmykOf(process, offset) };
@@ -303,7 +324,7 @@ const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
   }
   const spot = SPOT_PAINT.exec(text);
   if (spot !== null) {
-    const color: SpotColor = { ...readSpotName(spot[5] ?? '', offset), alternate: cmykOf(spot, offset) };
+    const color: SpotColor = { ...readSpotName(spot[5] ?? '', offset), alternate: { space: 'cmyk', components: cmykOf(spot, offset) } };
     return { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) };
   }
   // A named process colour: its CMYK components, its name, then two numbers. As observed in files saved by Illustrator 28 to 31, both numbers are 0 and the page paints the components in DeviceCMYK without naming a colorant; what either paints when it is not 0 is not known, so such a line is refused.
@@ -315,17 +336,6 @@ const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
       throw unsupported(`unsupported native named process colour ${text}`, offset);
     }
     return { kind: 'process', cmyk };
-  }
-  // A spot colour written with CMYK and RGB components, its name, a tint and a flag. As observed in files saved by Illustrator 28 to 31, the flag is 1 and the page defines the colorant with a DeviceRGB alternate made of the RGB components, which a SpotColor cannot hold; what a flag of 0 paints is not known, so such a line is refused.
-  const custom = CUSTOM_PAINT.exec(text);
-  if (custom !== null) {
-    const components = numbers(custom.slice(1, 8), offset);
-    const name = spotNameKey(parseNativeLiteralBytes(custom[8] ?? '', offset));
-    const tint = real(custom[9], offset);
-    if (!equalsInteger(decimalOf(custom[10], offset), 1)) {
-      throw unsupported(`unsupported native spot colour ${text}`, offset);
-    }
-    return { skip: 'paint', description: 'native spot colour with an RGB alternate', value: JSON.stringify([components, name, tint]) };
   }
   throw unsupported(`unsupported native paint ${text}`, offset);
 };
@@ -341,8 +351,8 @@ type Transparency = { readonly kind: 'neutral' } | { readonly kind: 'alpha-is-sh
 
 /** The paint, stroke and transparency state a painting operator uses. Each value is unset at the start of a layer, and an operator that uses an unset value is refused. */
 interface GraphicState {
-  fill: Tagged<PaintRead> | undefined;
-  stroke: Tagged<PaintRead> | undefined;
+  fill: Tagged<Paint> | undefined;
+  stroke: Tagged<Paint> | undefined;
   overprintFill: boolean | undefined;
   overprintStroke: boolean | undefined;
   strokeWidth: number | undefined;
@@ -632,12 +642,13 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
     state.fillRule = rule;
     return true;
   }
-  const paintOperator = / (k|K|x|X|g|G|Xk|XK|Xx|XX|Xa|XA)$/u.exec(line)?.[1];
-  if (paintOperator !== undefined) {
-    const paint = parsePaint(cursor.takeRecord());
+  const paintOperator = /(?:^| )(X[xX])$| (k|K|x|X|g|G|Xk|XK|Xa|XA)$/u.exec(line);
+  if (paintOperator !== null) {
+    const record = cursor.takeRecord();
+    const paint = paintOperator[1] === undefined ? parsePaint(record) : readRgbSpot(record);
     // A paint is identified by its value, so that the same colour written two ways is one paint.
-    const key = 'skip' in paint ? `unholdable ${paint.value}` : JSON.stringify(paint);
-    setGraphic(state, FILL_PAINTS.has(paintOperator) ? 'fill' : 'stroke', tagged(state, key, paint));
+    const channel = FILL_PAINTS.has(paintOperator[1] ?? paintOperator[2] ?? '') ? 'fill' : 'stroke';
+    setGraphic(state, channel, tagged(state, JSON.stringify(paint), paint));
     return true;
   }
   if (TRANSPARENCY_LINE.test(line)) {
@@ -737,15 +748,13 @@ interface Painting {
   readonly stroke?: Stroke;
 }
 
-// A fill, or the paint the model cannot hold that it would fill with; the overprint is refused first when it is unset.
-const fillOf = (state: LayerState, offset: number): Fill | Unholdable => {
+const fillOf = (state: LayerState, offset: number): Fill => {
   const paint = used(state, 'fill', offset).value;
   const overprint = used(state, 'overprintFill', offset);
-  return 'skip' in paint ? paint : { paint, overprint };
+  return { paint, overprint };
 };
 
-// A stroke, or the paint the model cannot hold that it would stroke with; its width, overprint and style are checked first.
-const strokeOf = (state: LayerState, offset: number): Stroke | Unholdable => {
+const strokeOf = (state: LayerState, offset: number): Stroke => {
   const paint = used(state, 'stroke', offset).value;
   const width = used(state, 'strokeWidth', offset);
   const overprint = used(state, 'overprintStroke', offset);
@@ -753,7 +762,7 @@ const strokeOf = (state: LayerState, offset: number): Stroke | Unholdable => {
   const join = used(state, 'join', offset);
   const miterLimit = used(state, 'miterLimit', offset);
   const dash = used(state, 'dash', offset).value;
-  return 'skip' in paint ? paint : { paint, width, overprint, cap, join, miterLimit, dash };
+  return { paint, width, overprint, cap, join, miterLimit, dash };
 };
 
 /** What a path object's operator draws with: its painting, or none for a clipping path, its fill rule and its lock. */
@@ -821,13 +830,6 @@ const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state:
           identityOf(graphic, 'dash'),
         ],
   ]);
-  // A path painted with a paint the model cannot hold is left out, after every value it uses has been checked.
-  if (fill !== undefined && 'skip' in fill) {
-    return { ...fill, signature };
-  }
-  if (stroke !== undefined && 'skip' in stroke) {
-    return { ...stroke, signature };
-  }
   if (subpath.segments.length === 0) {
     return { ...POINT_PATH, signature };
   }
@@ -972,16 +974,11 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   const declaration = cursor.takeRecord();
   const separation = SEPARATION_DECLARATION.exec(declaration.text);
   const process = PROCESS_DECLARATION.exec(declaration.text);
-  let spot: { readonly nameBytes: Uint8Array; readonly alternate: SpotColor['alternate'] } | undefined;
+  let spot: { readonly nameBytes: Uint8Array; readonly components: readonly [number, number, number, number] } | undefined;
   if (separation !== null) {
     spot = {
       nameBytes: parseNativeLiteralBytes(separation[5] ?? '', declaration.offset),
-      alternate: [
-        real(separation[1], declaration.offset),
-        real(separation[2], declaration.offset),
-        real(separation[3], declaration.offset),
-        real(separation[4], declaration.offset),
-      ],
+      components: cmykOf(separation, declaration.offset),
     };
     // In files saved by Illustrator 28 to 31, the page draws a spot raster with overprint exactly where the fill overprint in effect before it is 1 O, which a raster in the model cannot do. Those files set no overprint before a CMYK raster, and this package writes none there, so a CMYK raster knocks out whatever overprint an earlier path set.
     if (used(state, 'overprintFill', declaration.offset)) {
@@ -1049,14 +1046,14 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
     throw new ParseError('raster colour plane does not hold one byte for each component of each pixel', data.offset);
   }
   // A spot raster is read when the fill in effect, which this package and files saved by Illustrator 28 to 31 write before it, is the same colorant at full tint; reading one from its declaration alone is outside this reader, and that refusal comes before any skip.
-  const paint = spot === undefined ? undefined : used(state, 'fill', ending.offset).value;
-  const fill = paint === undefined || 'skip' in paint ? undefined : paint;
+  const fill = spot === undefined ? undefined : used(state, 'fill', ending.offset).value;
   if (
     spot !== undefined &&
     (fill?.kind !== 'spot' ||
       (fill.tint ?? 1) !== 1 ||
       spotNameKey(spotNameBytes(fill.spot)) !== spotNameKey(spot.nameBytes) ||
-      fill.spot.alternate.some((component, index) => component !== spot.alternate[index]))
+      fill.spot.alternate.space !== 'cmyk' ||
+      fill.spot.alternate.components.some((component, index) => component !== spot.components[index]))
   ) {
     throw unsupported('unsupported native spot raster', ending.offset);
   }

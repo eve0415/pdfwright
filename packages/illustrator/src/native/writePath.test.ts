@@ -7,8 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { createNativeWriter } from './nativeWriter.ts';
 import { writePath } from './writePath.ts';
 
-const white: SpotColor = { name: 'White', alternate: [0.2, 0, 0, 0] };
-const cut: SpotColor = { name: 'Cut', alternate: [0, 1, 0, 0] };
+const white: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } };
+const cut: SpotColor = { name: 'Cut', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } };
 const rectangle: PathItem = {
   kind: 'path',
   geometry: {
