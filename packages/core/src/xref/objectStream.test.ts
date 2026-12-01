@@ -179,6 +179,28 @@ describe('object streams', () => {
     ).toStrictEqual([]);
   });
 
+  it('walks back over the white space before each distinct member offset once, and charges the bytes walked', () => {
+    // Members 11 and 13 share offset 0, whose `1` ends 3 spaces before offset 4; 12 and 15 share offset 4, whose `(ab)` ends 2 spaces before offset 10; the span of 14 at offset 10 is 3 spaces.
+    const stream = objectStream('11 0 13 0 12 4 15 4 14 10 ', '1   (ab)     ');
+    const decodeUnder = (limit: number) => {
+      const meter = processedBytesBudget(limit);
+      return { members: decodeObjectStream(12, stream, context([]), meter).members, used: meter.used };
+    };
+    // 39 bytes of raw data, 25 bytes of header scanned, and 3 + 2 + 3 bytes of white space each walked once.
+    expect(decodeUnder(72)).toStrictEqual({
+      members: [
+        { objectNumber: 11, start: 26, end: 27 },
+        { objectNumber: 13, start: 26, end: 27 },
+        { objectNumber: 12, start: 30, end: 34 },
+        { objectNumber: 15, start: 30, end: 34 },
+        { objectNumber: 14, start: 36, end: 36 },
+      ],
+      used: 72,
+    });
+    expect(() => decodeUnder(71)).toThrow(ResourceLimitError);
+    expect(() => decodeUnder(71)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('reads as many members as maxObjectStreamMembers and refuses one more', () => {
     // House limit, not a PDF rule.
     const stream = objectStream('11 0 12 1 ', '56');
