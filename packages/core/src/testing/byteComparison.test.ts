@@ -18,6 +18,18 @@ describe('byte comparison', () => {
     expect(comparison(actual, expected)).toStrictEqual([8, 3]);
   });
 
+  it('reports a difference at the first byte', () => {
+    expect(comparison(Uint8Array.of(7, 2, 3), Uint8Array.of(1, 2, 3))).toStrictEqual([3, 0]);
+  });
+
+  it('reports a difference at the last byte of equal-length views', () => {
+    expect(comparison(Uint8Array.of(1, 2, 7), Uint8Array.of(1, 2, 3))).toStrictEqual([3, 2]);
+  });
+
+  it('reports two empty arrays as equal', () => {
+    expect(comparison(new Uint8Array(0), new Uint8Array(0))).toStrictEqual([0, -1]);
+  });
+
   it('reports where an otherwise identical shorter view ends in either order', () => {
     const actual = Int16Array.of(-2, 0, 4);
     const prefix = actual.slice(0, 2);
@@ -33,5 +45,26 @@ describe('byte comparison', () => {
 
   it('reports differing array types with identical bytes', () => {
     expect(comparison(Uint8Array.of(0, 0), Uint16Array.of(0))).toStrictEqual([2, 'array type']);
+  });
+
+  describe.each([
+    { kind: 'a plain array', value: [1] },
+    { kind: 'a plain object', value: { byteLength: 1 } },
+    { kind: 'undefined', value: undefined },
+  ])('with $kind', ({ value }) => {
+    // @ts-expect-error Exercise the runtime guard with an invalid actual argument.
+    const compareActual = () => comparison(value, Uint8Array.of(1));
+    // @ts-expect-error Exercise the runtime guard with an invalid expected argument.
+    const compareExpected = () => comparison(Uint8Array.of(1), value);
+
+    it('rejects an invalid actual argument', () => {
+      expect(compareActual).toThrow(TypeError);
+      expect(compareActual).toThrow(/\bactual\b/);
+    });
+
+    it('rejects an invalid expected argument', () => {
+      expect(compareExpected).toThrow(TypeError);
+      expect(compareExpected).toThrow(/\bexpected\b/);
+    });
   });
 });
