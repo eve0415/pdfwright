@@ -11,12 +11,19 @@ export interface PredictorParameters {
   readonly columns: number;
 }
 
-const validate = (parameters: PredictorParameters): void => {
-  const { colors, bitsPerComponent, columns } = parameters;
+// ISO 32000-1:2008, 7.4.4.4, Table 10 gives 1 for no prediction and 2 for TIFF Predictor 2. A value of 10 or higher uses PNG prediction.
+export const validatePredictor = ({ predictor, colors, bitsPerComponent, columns }: PredictorParameters): void => {
+  if (predictor === 1) {
+    return;
+  }
   // Table 8: Colors "1 or greater (PDF 1.3)"; BitsPerComponent "Valid values are 1, 2, 4, 8, and (PDF 1.5) 16"; Columns "The number of samples in each row".
   if (!Number.isSafeInteger(colors) || colors < 1 || !Number.isSafeInteger(columns) || columns < 1 || ![1, 2, 4, 8, 16].includes(bitsPerComponent)) {
-    throw new ParseError('predictor parameters outside ISO 32000-1 Table 8', 0);
+    throw new ParseError('predictor parameters outside ISO 32000-1 Table 8', 0, 'stream-filter');
   }
+  if (predictor === 2 || predictor >= 10) {
+    return;
+  }
+  throw new UnsupportedFeatureError(`predictor ${String(predictor)} is not defined by ISO 32000-1 Table 10`, 'stream-filter');
 };
 
 // RFC 2083, 6.6: the Paeth predictor picks whichever of left, above and upper left is closest to left + above - upper left, preferring them in that order.
@@ -31,9 +38,21 @@ const paeth = (left: number, above: number, upperLeft: number): number => {
   return toAbove <= toUpperLeft ? above : upperLeft;
 };
 
+const pngRowBytes = ({ colors, bitsPerComponent, columns }: PredictorParameters): number => Math.ceil((colors * bitsPerComponent * columns) / 8);
+
+/** Largest predictor input that can decode to maxDecodedBytes, including any PNG row tags. */
+export const predictorInputLimit = (parameters: PredictorParameters, maxDecodedBytes: number): number => {
+  if (parameters.predictor < 10) {
+    return maxDecodedBytes;
+  }
+  validatePredictor(parameters);
+  // The decoder accepts a partial last row, including a tag followed by no samples.
+  return Math.min(Number.MAX_SAFE_INTEGER, maxDecodedBytes + Math.floor(maxDecodedBytes / pngRowBytes(parameters)) + 1);
+};
+
 // ISO 32000-1:2008, 7.4.4.4: "The postprediction data for each PNG-predicted row shall begin with an explicit algorithm tag", and the PNG group predicts each byte from the corresponding byte of earlier samples.
 const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkBudget | undefined): Uint8Array => {
-  const rowBytes = Math.ceil((parameters.colors * parameters.bitsPerComponent * parameters.columns) / 8);
+  const rowBytes = pngRowBytes(parameters);
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const rowCount = Math.ceil(data.length / (rowBytes + 1));
   meter?.charge(data.length - rowCount);
@@ -128,13 +147,9 @@ export const undoPredictor = (data: Uint8Array, parameters: PredictorParameters,
   if (parameters.predictor === 1) {
     return data;
   }
-  validate(parameters);
-  // Table 10 gives 2 for TIFF Predictor 2; 7.4.4.4: "For LZWDecode and FlateDecode, a Predictor value greater than or equal to 10 shall indicate that a PNG predictor is in use".
+  validatePredictor(parameters);
   if (parameters.predictor === 2) {
     return undoTiff(data, parameters, meter);
   }
-  if (parameters.predictor >= 10) {
-    return undoPng(data, parameters, meter);
-  }
-  throw new UnsupportedFeatureError(`predictor ${String(parameters.predictor)} is not defined by ISO 32000-1 Table 10`);
+  return undoPng(data, parameters, meter);
 };

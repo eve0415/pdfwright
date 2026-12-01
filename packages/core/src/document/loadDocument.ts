@@ -9,6 +9,7 @@ import type { ObjectChange } from './editedObjects.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, PdfImage } from './image.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
+import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
 import type { OperationLimits } from './operation.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, LoadSession, ReadStructure, SaveBase } from './readStructure.ts';
@@ -39,6 +40,7 @@ import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
+import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
 import { enumeratePages } from './pageTree.ts';
@@ -112,6 +114,18 @@ export interface LoadedDocument {
   page: (index: number) => LoadedPage;
   /** A fresh copy of the object on every call, changes included; null for free and absent objects. */
   get: (reference: PdfReference) => PdfObject;
+  /**
+   * Decodes a stream through its filters in order.
+   * A mismatched generation in the source throws GenerationMismatchError under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
+   * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
+   */
+  decodeStream: (reference: PdfReference, options?: DecodeStreamOptions) => DecodedStream;
+  /**
+   * Reads a stream's encoded bytes and filter chain.
+   * A mismatched generation in the source throws GenerationMismatchError under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
+   * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
+   */
+  encodedStream: (reference: PdfReference) => EncodedStream;
   /** Replaces an object in use, keeping its number and generation; the value is copied, except a stream's data, which is kept unless its memory is shared or resizable and must not change afterwards, since saves return data of 16,384 bytes or more as a view of it. */
   set: (reference: PdfReference, value: PdfObject) => void;
   /** Replaces a stream's decoded bytes and writes its data with FlateDecode, keeping its reference and unrelated dictionary entries. */
@@ -365,6 +379,14 @@ class LoadedPdf implements LoadedDocument {
 
   get(reference: PdfReference): PdfObject {
     return this.operation(() => this.objects.get(reference));
+  }
+
+  decodeStream(reference: PdfReference, options?: DecodeStreamOptions): DecodedStream {
+    return this.operation(() => readDecodedStream(this.objects, reference, this.maxDecodedBytes, options));
+  }
+
+  encodedStream(reference: PdfReference): EncodedStream {
+    return this.operation(() => readEncodedStream(this.objects, reference));
   }
 
   set(reference: PdfReference, value: PdfObject): void {

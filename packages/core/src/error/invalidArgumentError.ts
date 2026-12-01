@@ -1,6 +1,10 @@
 import { PdfwrightError } from './pdfwrightError.ts';
 
-/** Why an argument was refused, for the refusals callers are expected to handle by reason. */
+/**
+ * Why an argument was refused, for the refusals callers are expected to handle by reason.
+ * `not-a-stream` is a stream read whose reference resolves to a different kind of object or is absent.
+ * `stream-options` is a decoded stream read with invalid options.
+ */
 export type InvalidArgumentReason =
   | 'metadata-history'
   | 'signed-document'
@@ -8,7 +12,9 @@ export type InvalidArgumentReason =
   | 'object-number-limit'
   | 'invalid-object-number'
   | 'object-number-in-use'
-  | 'duplicate-object-number';
+  | 'duplicate-object-number'
+  | 'not-a-stream'
+  | 'stream-options';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
 export class InvalidArgumentError extends PdfwrightError {

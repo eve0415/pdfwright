@@ -36,6 +36,8 @@ export type ObjectChange = { readonly generation: number; readonly value: PdfObj
 /** Recreates a changed stream's encoded bytes without retaining the complete result. */
 export type StreamProducer = () => Generator<Uint8Array>;
 
+type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
+
 const WRITER_KEYS = new Set(['Size', 'Prev', 'XRefStm', 'ID']);
 
 // A copy of a value an edit gives, keeping a stream's data unless its memory is shared or resizable.
@@ -124,21 +126,30 @@ export class EditedObjects implements ObjectResolver {
 
   /** A copy of the object that shares nothing with the document, stream data included; the source object is parsed once and cached, so its warnings are reported once. */
   get(reference: PdfReference): PdfObject {
-    const producer = this.producedStreams.get(reference.objectNumber);
-    if (producer !== undefined) {
-      const value = this.resolve(reference.objectNumber, reference.generation);
-      if (value.kind === 'stream') {
-        const chunks = [...producer()];
-        const data = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
-        let offset = 0;
-        for (const chunk of chunks) {
-          data.set(chunk, offset);
-          offset += chunk.length;
-        }
-        return copyObject({ kind: 'stream', dictionary: value.dictionary, data });
+    const value = this.resolve(reference.objectNumber, reference.generation);
+    if (value.kind === 'stream') {
+      const stream = this.materializeStream(reference.objectNumber, value);
+      if (stream !== value) {
+        return cloneObject(stream);
       }
     }
-    return copyObject(this.resolve(reference.objectNumber, reference.generation));
+    return copyObject(value);
+  }
+
+  /** Runs the producer of a resolved stream, when it has one, and joins its chunks into one array. */
+  materializeStream(objectNumber: number, stream: PdfStream): PdfStream {
+    const producer = this.producedStreams.get(objectNumber);
+    if (producer === undefined) {
+      return stream;
+    }
+    const chunks = [...producer()];
+    const data = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of chunks) {
+      data.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return { ...stream, data };
   }
 
   /** Replaces an image with a stream generated on each save and on direct reads. */

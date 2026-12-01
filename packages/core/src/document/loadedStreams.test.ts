@@ -1,0 +1,428 @@
+import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { LoadOptions } from './loadDocument.ts';
+import type { DecodeStreamOptions } from './loadedStreams.ts';
+
+import { unzlibSync } from 'fflate';
+import { describe, expect, it } from 'vitest';
+
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
+import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
+import { pageContent } from '../content/pageContent.ts';
+import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+
+import { internalsOf, withDocumentOperation } from './documentInternals.ts';
+import { loadDocument } from './loadDocument.ts';
+import { currentMeter } from './operation.ts';
+
+const reference = pdfReference(4, 0);
+const filter = pdfName('Filter').bytes;
+const columns = pdfName('Columns').bytes;
+
+const fixture = (body: string, others: ReadonlyArray<TestObject> = [], resources = '') =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      free: [{ number: 5, generation: 1 }],
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<${resources}>>/Contents 4 0 R>>` },
+        { number: 4, body },
+        ...others,
+      ],
+    },
+  ]);
+
+const load = (entries: string, data: Uint8Array, options?: LoadOptions) => loadDocument(fixture(streamBody(entries, latin1Text(data))).bytes, options);
+
+// Literal LZW codes between Clear and EOD, all 9 bits wide (ISO 32000-1:2008, 7.4.4.2).
+const lzw = (bytes: Uint8Array): Uint8Array => {
+  const bits = [256, ...bytes, 257].map(code => code.toString(2).padStart(9, '0')).join('');
+  const chunks = bits.match(/.{1,8}/gu) ?? [];
+  return Uint8Array.from(chunks, chunk => Number.parseInt(chunk.padEnd(8, '0'), 2));
+};
+
+const hex = (bytes: Uint8Array): Uint8Array => latin1Bytes(`${[...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`);
+const raw = latin1Bytes('ABCD');
+const predictorRows = Uint8Array.of(2, 10, 20, 30, 2, 2, 4, 6);
+const predicted = Uint8Array.of(10, 20, 30, 12, 24, 36);
+const predictor = '/DecodeParms<</Predictor 12/Columns 3>>';
+const ascii85 = latin1Bytes('5sdq,~>');
+const runLength = Uint8Array.of(3, ...raw, 128);
+
+describe('loaded stream decoding', () => {
+  it.each([
+    { name: 'FlateDecode', data: deflateZlib(raw), expected: raw },
+    { name: 'LZWDecode', data: lzw(raw), expected: raw },
+    { name: 'ASCIIHexDecode', data: hex(raw), expected: raw },
+    { name: 'ASCII85Decode', data: ascii85, expected: raw },
+    { name: 'RunLengthDecode', data: runLength, expected: raw },
+    { name: 'Crypt', data: raw, expected: raw, parms: '/DecodeParms<</Name/Identity>>' },
+    { name: 'FlateDecode', data: deflateZlib(predictorRows), expected: predicted, parms: predictor },
+    { name: 'LZWDecode', data: lzw(predictorRows), expected: predicted, parms: predictor },
+  ])('decodes $name with decode parameters $parms', ({ name, data, expected, parms }) => {
+    const document = load(`/Filter/${name}${parms ?? ''}`, data);
+    expect(document.decodeStream(reference)).toStrictEqual({ data: expected, remainingFilters: [], warnings: [] });
+    expect(document.encodedStream(reference).data).toStrictEqual(data);
+  });
+
+  it('uses filter order, expands abbreviations and resolves indirect Length, filters and parameter entries', () => {
+    const encoded = hex(lzw(deflateZlib(predictorRows)));
+    const file = fixture(`<</Filter 6 0 R/DecodeParms 7 0 R/Length 8 0 R>>\nstream\n${latin1Text(encoded)}\nendstream`, [
+      { number: 6, body: '[/AHx/LZW 9 0 R]' },
+      { number: 7, body: '[null null 10 0 R]' },
+      { number: 8, body: String(encoded.length) },
+      { number: 9, body: '/Fl' },
+      { number: 10, body: '<</Columns 11 0 R/Predictor 12>>' },
+      { number: 11, body: '3' },
+    ]);
+    const document = loadDocument(file.bytes);
+    const stored = document.encodedStream(reference);
+    expect(stored.filters).toStrictEqual([
+      { name: 'ASCIIHexDecode', parameters: undefined },
+      { name: 'LZWDecode', parameters: undefined },
+      {
+        name: 'FlateDecode',
+        parameters: new PdfDictionaryEntries([
+          [columns, pdfReference(11, 0)],
+          [pdfName('Predictor').bytes, pdfInteger(12)],
+        ]),
+      },
+    ]);
+    expect(stored.dictionary.get(filter)).toStrictEqual(pdfReference(6, 0));
+    expect(stored.data).toStrictEqual(encoded);
+    expect(stored.data.buffer).toBe(file.bytes.buffer);
+    expect(document.decodeStream(reference)).toStrictEqual({ data: predicted, remainingFilters: [], warnings: [] });
+  });
+
+  it('returns the same bytes as a page content read and keeps a caller’s changes out of later reads', () => {
+    const document = load('/Filter[/Crypt/RL]', runLength);
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new Error('expected document internals');
+    }
+    const read = inOperationOf(pageContent);
+    const page = internals.pages[0];
+    if (page === undefined) {
+      throw new Error('expected a page');
+    }
+    const decoded = document.decodeStream(reference);
+    expect(decoded.data).toStrictEqual(raw);
+    expect(read(internals, page)).toStrictEqual({ streams: [decoded.data], indexes: [0], problems: [] });
+    decoded.data.fill(0);
+    expect(document.decodeStream(reference).data).toStrictEqual(raw);
+    expect(read(internals, page)).toStrictEqual({ streams: [raw], indexes: [0], problems: [] });
+  });
+
+  it.each(['', '/Filter/Crypt'])('gives the caller independent pass-through bytes for %s', entries => {
+    const document = load(entries, raw);
+    const stored = document.encodedStream(reference);
+    const decoded = document.decodeStream(reference);
+    expect(decoded).toStrictEqual({ data: raw, remainingFilters: [], warnings: [] });
+    decoded.data.fill(0);
+    expect(stored.data).toStrictEqual(raw);
+    expect(document.decodeStream(reference).data).toStrictEqual(raw);
+  });
+
+  it('lists a repaired Flate checksum in the result', () => {
+    const data = deflateZlib(raw);
+    data[data.length - 1] = (data.at(-1) ?? 0) ^ 1;
+    const document = load('/Filter/FlateDecode', data);
+    const warnings = document.warnings;
+    const decoded = document.decodeStream(reference);
+    expect(decoded.data).toStrictEqual(raw);
+    expect(decoded.warnings.map(warning => warning.code)).toStrictEqual(['flate-checksum-mismatch']);
+    expect(document.warnings).toStrictEqual(warnings);
+  });
+
+  it('uses a higher or lower caller limit, with the boundary on filter output', () => {
+    const document = load('/Filter/FlateDecode', deflateZlib(raw), { maxDecodedBytes: raw.length - 1 });
+    expect(() => document.decodeStream(reference)).toThrow(ResourceLimitError);
+    expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(document.decodeStream(reference, { maxDecodedBytes: raw.length }).data).toStrictEqual(raw);
+    const larger = load('/Filter/FlateDecode', deflateZlib(raw), { maxDecodedBytes: raw.length + 1 });
+    expect(larger.decodeStream(reference, { maxDecodedBytes: raw.length }).data).toStrictEqual(raw);
+    expect(() => larger.decodeStream(reference, { maxDecodedBytes: raw.length - 1 })).toThrow(ResourceLimitError);
+    expect(() => larger.decodeStream(reference, { maxDecodedBytes: raw.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it('stops decoding Flate output at the caller limit', () => {
+    const plain = Uint8Array.of(83, 26, 95, 181, 49, 20, 222, 45);
+    const data = deflateZlib(plain);
+    const document = load('/Filter/FlateDecode', data);
+    expect(document.encodedStream(reference).data).toStrictEqual(data);
+    expect(document.decodeStream(reference, { maxDecodedBytes: plain.length }).data).toStrictEqual(plain);
+    const options = { maxDecodedBytes: plain.length - 1 };
+    const read = () => document.decodeStream(reference, options);
+    expect(read).toThrow(ResourceLimitError);
+    withDocumentOperation(document, () => {
+      const meter = currentMeter();
+      const before = meter.used;
+      expect(read).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+      expect(meter.used - before).toBe(data.length + options.maxDecodedBytes);
+    });
+  });
+
+  it.each([{ maxDecodedBytes: -1 }, { maxDecodedBytes: 0.5 }, { maxDecodedBytes: Number.POSITIVE_INFINITY }])(
+    'refuses an invalid decoded-size limit of $maxDecodedBytes',
+    options => {
+      const document = load('', raw);
+      expect(() => document.decodeStream(reference, options)).toThrow(InvalidArgumentError);
+      expect(() => document.decodeStream(reference, options)).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+    },
+  );
+
+  it('refuses an invalid image-filter policy', () => {
+    const document = load('', raw);
+    const options = Object.defineProperty({ imageFilters: 'stop' } satisfies DecodeStreamOptions, 'imageFilters', { value: 'decode' });
+    expect(() => document.decodeStream(reference, options)).toThrow(InvalidArgumentError);
+    expect(() => document.decodeStream(reference, options)).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+  });
+
+  it('charges decoded output and raw input in each operation, and only parses for an encoded read', () => {
+    const data = deflateZlib(new Uint8Array(16_384).fill(9));
+    const budget = data.length + 16_384;
+    const fits = load('/Filter/FlateDecode', data, { maxProcessedBytes: budget });
+    const short = load('/Filter/FlateDecode', data, { maxProcessedBytes: budget - 1 });
+    for (const document of [fits, short]) {
+      // Leave the stream cached, so the upcoming calls pay only for decoding.
+      expect(document.encodedStream(reference).data).toStrictEqual(data);
+    }
+    expect(fits.decodeStream(reference).data).toStrictEqual(new Uint8Array(16_384).fill(9));
+    expect(() => short.decodeStream(reference)).toThrow(ResourceLimitError);
+    expect(() => short.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+
+    const wire = new Uint8Array(budget + 1).fill(9);
+    const large = load('', wire, { maxProcessedBytes: budget });
+    expect(large.encodedStream(reference).data).toStrictEqual(wire);
+    expect(() => large.decodeStream(reference)).toThrow(ResourceLimitError);
+    expect(() => large.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+});
+
+describe('image filters', () => {
+  it.each(['DCTDecode', 'JPXDecode', 'CCITTFaxDecode', 'JBIG2Decode'])('refuses %s by default and stops on request', name => {
+    const file = fixture(streamBody(`/Filter/${name}`, latin1Text(raw)));
+    const document = loadDocument(file.bytes);
+    expect(() => document.decodeStream(reference)).toThrow(UnsupportedFeatureError);
+    expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+    const decoded = document.decodeStream(reference, { imageFilters: 'stop', maxDecodedBytes: raw.length });
+    expect(decoded).toStrictEqual({ data: raw, remainingFilters: [{ name, parameters: undefined }], warnings: [] });
+    decoded.data.fill(0);
+    expect(document.encodedStream(reference).data).toStrictEqual(raw);
+    expect(document.decodeStream(reference, { imageFilters: 'stop' }).data).toStrictEqual(raw);
+    const tooSmall = () => document.decodeStream(reference, { imageFilters: 'stop', maxDecodedBytes: raw.length - 1 });
+    expect(tooSmall).toThrow(ResourceLimitError);
+    expect(tooSmall).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it('decodes ASCII85 before DCT and returns a copy of the remaining filter and its parameters', () => {
+    const document = loadDocument(
+      fixture(streamBody('/Filter[/ASCII85Decode/DCTDecode]/DecodeParms[null<</ColorTransform 6 0 R>>]', latin1Text(ascii85)), [{ number: 6, body: '1' }])
+        .bytes,
+    );
+    expect(() => document.decodeStream(reference, { imageFilters: 'refuse' })).toThrow(UnsupportedFeatureError);
+    expect(() => document.decodeStream(reference, { imageFilters: 'refuse' })).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+    const options: DecodeStreamOptions = { imageFilters: 'stop' };
+    const stopped = document.decodeStream(reference, options);
+    const key = pdfName('ColorTransform').bytes;
+    const expected = { data: raw, remainingFilters: [{ name: 'DCTDecode', parameters: new PdfDictionaryEntries([[key, pdfReference(6, 0)]]) }], warnings: [] };
+    expect(stopped).toStrictEqual(expected);
+    stopped.remainingFilters[0]?.parameters?.set(key, pdfInteger(0));
+    expect(document.decodeStream(reference, options)).toStrictEqual(expected);
+  });
+
+  it('keeps every supported filter after the first image filter in order', () => {
+    const document = load('/Filter[/DCTDecode/RL/JPXDecode]', raw);
+    expect(document.decodeStream(reference, { imageFilters: 'stop' })).toStrictEqual({
+      data: raw,
+      remainingFilters: ['DCTDecode', 'RunLengthDecode', 'JPXDecode'].map(name => ({ name, parameters: undefined })),
+      warnings: [],
+    });
+  });
+});
+
+describe('stream read refusals', () => {
+  it('lists an unknown filter but refuses to decode it, including after an image filter', () => {
+    for (const image of ['', '/DCT']) {
+      const document = load(`/Filter[${image}/Other]`, raw);
+      expect(document.encodedStream(reference).filters.map(item => item.name)).toStrictEqual(image === '' ? ['Other'] : ['DCTDecode', 'Other']);
+      expect(() => document.decodeStream(reference, { imageFilters: 'stop' })).toThrow(UnsupportedFeatureError);
+      expect(() => document.decodeStream(reference, { imageFilters: 'stop' })).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+    }
+  });
+
+  it('lists a non-Identity Crypt filter but refuses decryption', () => {
+    const document = load('/Filter/Crypt/DecodeParms<</Name/StdCF>>', raw);
+    expect(document.encodedStream(reference).filters).toStrictEqual([
+      { name: 'Crypt', parameters: new PdfDictionaryEntries([[pdfName('Name').bytes, pdfName('StdCF')]]) },
+    ]);
+    expect(() => document.decodeStream(reference)).toThrow(UnsupportedFeatureError);
+    expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'crypt-filter' }));
+  });
+
+  it.each(['/Filter[42]', '/Filter/FlateDecode/DecodeParms 42', '/Filter[/DCTDecode 42]'])('refuses a malformed filter chain %s', entries => {
+    const document = load(entries, raw);
+    expect(() => document.encodedStream(reference)).toThrow(ParseError);
+    expect(() => document.encodedStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+    expect(() => document.decodeStream(reference, { imageFilters: 'stop' })).toThrow(ParseError);
+    expect(() => document.decodeStream(reference, { imageFilters: 'stop' })).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+  });
+
+  it.each([
+    { entries: '/Filter/FlateDecode/DecodeParms<</Columns/Oops>>', data: deflateZlib(raw) },
+    { entries: '/Filter/Crypt/DecodeParms<</Name 42>>', data: raw },
+    { entries: '/Filter[/AHx/Crypt]', data: hex(raw) },
+  ])('lists $entries and refuses it while decoding', ({ entries, data }) => {
+    const document = load(entries, data);
+    expect(document.encodedStream(reference).data).toStrictEqual(data);
+    expect(() => document.decodeStream(reference)).toThrow(ParseError);
+    expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+  });
+
+  it('refuses external streams before using their embedded filter chain', () => {
+    const document = load('/F(file)/Filter 42', raw);
+    expect(() => document.encodedStream(reference)).toThrow(UnsupportedFeatureError);
+    expect(() => document.encodedStream(reference)).toThrow(expect.objectContaining({ reason: 'external-stream' }));
+    expect(() => document.decodeStream(reference)).toThrow(UnsupportedFeatureError);
+    expect(() => document.decodeStream(reference)).toThrow(expect.objectContaining({ reason: 'external-stream' }));
+  });
+
+  it('reads a stream whose F entry is null directly or through a reference', () => {
+    for (const entry of ['null', '6 0 R']) {
+      const document = loadDocument(fixture(streamBody(`/F ${entry}/Filter/AHx`, latin1Text(hex(raw))), [{ number: 6, body: 'null' }]).bytes);
+      expect(document.encodedStream(reference).data).toStrictEqual(hex(raw));
+      expect(document.decodeStream(reference)).toStrictEqual({ data: raw, remainingFilters: [], warnings: [] });
+    }
+  });
+
+  it('refuses absent, free, non-stream and deleted objects', () => {
+    const document = load('', raw);
+    document.delete(reference);
+    for (const ref of [pdfReference(99, 0), pdfReference(5, 1), pdfReference(3, 0), reference]) {
+      expect(() => document.encodedStream(ref)).toThrow(InvalidArgumentError);
+      expect(() => document.encodedStream(ref)).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
+      expect(() => document.decodeStream(ref)).toThrow(InvalidArgumentError);
+      expect(() => document.decodeStream(ref)).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
+    }
+  });
+
+  it('uses the document’s generation policy', () => {
+    const wrong = pdfReference(reference.objectNumber, 1);
+    const document = load('', raw);
+    const offset = fixture(streamBody('', latin1Text(raw))).offsets.get(reference.objectNumber);
+    expect(() => document.encodedStream(wrong)).toThrow(GenerationMismatchError);
+    expect(() => document.encodedStream(wrong)).toThrow(expect.objectContaining({ offset }));
+    expect(() => document.decodeStream(wrong)).toThrow(GenerationMismatchError);
+    expect(() => document.decodeStream(wrong)).toThrow(expect.objectContaining({ offset }));
+    const tolerant = load('', raw, { generationMismatch: 'null' });
+    expect(() => tolerant.encodedStream(wrong)).toThrow(InvalidArgumentError);
+    expect(() => tolerant.encodedStream(wrong)).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
+    expect(() => tolerant.decodeStream(wrong)).toThrow(InvalidArgumentError);
+    expect(() => tolerant.decodeStream(wrong)).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
+  });
+
+  it('reads mismatched references to edited objects as absent under the default generation policy', () => {
+    const document = load('', raw);
+    document.replaceStreamData(reference, predicted, { filter: 'FlateDecode' });
+    expect(document.decodeStream(reference)).toStrictEqual({ data: predicted, remainingFilters: [], warnings: [] });
+    const wrong = pdfReference(reference.objectNumber, reference.generation + 1);
+    for (const read of [() => document.encodedStream(wrong), () => document.decodeStream(wrong)]) {
+      expect(read).toThrow(InvalidArgumentError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
+    }
+  });
+});
+
+describe('encoded stream ownership', () => {
+  it('keeps the written Length when it differs from the stored byte count', () => {
+    const document = loadDocument(fixture(`<</Length 99>>\nstream\n${latin1Text(raw)}\nendstream`).bytes);
+    const stored = document.encodedStream(reference);
+    expect(stored.dictionary.get(pdfName('Length').bytes)).toStrictEqual(pdfInteger(99));
+    expect(stored.data).toStrictEqual(raw);
+  });
+
+  it('returns the parse’s copy of a stream across segments and decodes it independently', () => {
+    const data = deflateZlib(predictorRows);
+    const file = fixture(streamBody('/Filter/FlateDecode', latin1Text(data)));
+    const split = file.text.indexOf('\nstream\n') + '\nstream\n'.length + 3;
+    const document = loadDocument([file.bytes.subarray(0, split), file.bytes.subarray(split)]);
+    const stored = document.encodedStream(reference);
+    expect(stored.data).toStrictEqual(data);
+    expect(stored.data.buffer).not.toBe(file.bytes.buffer);
+    expect(document.encodedStream(reference).data).toBe(stored.data);
+    expect(document.decodeStream(reference).data).toStrictEqual(unzlibSync(stored.data));
+  });
+
+  it('reads replaced data and dictionaries, without copying a stream’s supplied bytes', () => {
+    const document = load('/Filter/ASCIIHexDecode', hex(raw));
+    document.replaceStreamData(reference, predictorRows, { filter: 'FlateDecode' });
+    const replaced = document.encodedStream(reference);
+    expect(replaced.dictionary.get(filter)).toStrictEqual(pdfName('FlateDecode'));
+    expect(replaced.data).toStrictEqual(deflateZlib(predictorRows));
+    expect(document.decodeStream(reference).data).toStrictEqual(predictorRows);
+
+    const data = lzw(predictorRows);
+    const parms = pdfName('DecodeParms').bytes;
+    const dictionary = new PdfDictionaryEntries([
+      [filter, pdfName('LZWDecode')],
+      [
+        parms,
+        {
+          kind: 'dictionary',
+          entries: new PdfDictionaryEntries([
+            [columns, pdfInteger(3)],
+            [pdfName('Predictor').bytes, pdfInteger(12)],
+          ]),
+        },
+      ],
+    ]);
+    document.set(reference, { kind: 'stream', dictionary, data });
+    const stored = document.encodedStream(reference);
+    expect(stored.data).toBe(data);
+    expect(stored.dictionary).toStrictEqual(dictionary);
+    stored.dictionary.delete(filter);
+    stored.filters[0]?.parameters?.set(columns, pdfInteger(1));
+    expect(document.encodedStream(reference).dictionary).toStrictEqual(dictionary);
+    expect(document.decodeStream(reference).data).toStrictEqual(predicted);
+
+    const added = document.object({ kind: 'stream', dictionary, data });
+    expect(document.encodedStream(added).data).toBe(data);
+    expect(document.decodeStream(added).data).toStrictEqual(predicted);
+  });
+
+  it('reads the generated bytes of an image converted to CMYK', () => {
+    const image = pdfReference(6, 0);
+    const file = fixture(
+      streamBody('', '/Im Do'),
+      [{ number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB', '\u00ff\0\0\0\u007f\u00ff') }],
+      '/XObject<</Im 6 0 R>>',
+    );
+    const document = loadDocument(file.bytes);
+    convertToCmyk(document, {
+      sourceRgbProfile: srgbBytes,
+      outputProfile: fograBytes,
+      outputIntent: { outputConditionIdentifier: 'FOGRA28' },
+    });
+    const stored = document.encodedStream(image);
+    const generated = document.get(image);
+    if (generated.kind !== 'stream') {
+      throw new Error('expected a converted image stream');
+    }
+    expect(stored.dictionary.get(pdfName('ColorSpace').bytes)).toStrictEqual(pdfName('DeviceCMYK'));
+    expect(stored.data).toStrictEqual(generated.data);
+    expect(document.encodedStream(image).data).not.toBe(stored.data);
+    expect(document.decodeStream(image).data).toStrictEqual(unzlibSync(generated.data));
+  });
+});
