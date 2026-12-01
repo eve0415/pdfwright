@@ -502,11 +502,16 @@ describe('tiling pattern cells against Ghostscript, MuPDF and Poppler', () => {
 });
 
 // Group On (object 150) is on and Off (151) off; the spot OC, in magenta, is what every case paints or selects.
-const OC_CATALOG = '/OCProperties<</OCGs[150 0 R 151 0 R]/D<</OFF[151 0 R]>>>>';
-const OC_RESOURCES = `/ColorSpace<</CSoc ${separation('OC')}>>/Properties<</On 150 0 R/Off 151 0 R>>/XObject<</Fm 160 0 R/Im 161 0 R>>/Shading<</Sh 162 0 R>>/Pattern<</P 163 0 R>>/Font<</T3 164 0 R>>`;
+const OC_CATALOG = '/OCProperties<</OCGs[150 0 R 151 0 R 152 0 R]/D<</OFF[151 0 R]>>>>';
+const OC_RESOURCES = `/ColorSpace<</CSoc ${separation('OC')}>>/Properties<</On 150 0 R/Off 151 0 R/Unprinted 152 0 R>>/XObject<</Fm 160 0 R/Im 161 0 R>>/Shading<</Sh 162 0 R>>/Pattern<</P 163 0 R/SP 166 0 R>>/Font<</T3 164 0 R>>`;
 const ocObjects = (formEntry: string, imageEntry: string): ReadonlyArray<TestObject> => [
   { number: 150, body: '<</Type/OCG/Name(On)>>' },
   { number: 151, body: '<</Type/OCG/Name(Off)>>' },
+  { number: 152, body: '<</Type/OCG/Name(Unprinted)/Usage<</Print<</PrintState/OFF>>>>>>' },
+  {
+    number: 166,
+    body: `<</Type/Pattern/PatternType 2/Shading<</ShadingType 2/ColorSpace ${separation('OC')}/Coords[0 0 100 0]/Function<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>>>>>`,
+  },
   {
     number: 160,
     body: streamBody(
@@ -596,6 +601,22 @@ const OPTIONAL_CONTENT_CASES: ReadonlyArray<OptionalContentCase> = [
     reported: SKIPPED_HIDDEN,
     plate: false,
     ink: NO_INK,
+  },
+  // Ghostscript makes a plate for the shading a shading pattern paints in once scn chooses the pattern, painting or not, which pdfwright does not report as a selection, hidden or not.
+  {
+    name: 'a fill with a shading pattern in hidden marked content',
+    content: '/OC /Off BDC /Pattern cs /SP scn 10 10 50 50 re f EMC',
+    reported: SKIPPED_HIDDEN,
+    plate: true,
+    ink: NO_INK,
+  },
+  // 8.11.4.5 has a printing application use the default configuration alone, as MuPDF and Poppler do; Ghostscript applies the group's own PrintState OFF, keeping the plate blank, and pdfwright warns of it.
+  {
+    name: 'a fill in a group whose own PrintState is OFF',
+    content: '/OC /Unprinted BDC /CSoc cs 1 scn 10 10 50 50 re f EMC',
+    reported: 'p=fill s= d=',
+    plate: true,
+    ink: { gs: false, mupdf: true, poppler: true },
   },
   // Ghostscript draws an annotation whose OC entry hides it, and makes its plate; MuPDF and Poppler leave it out.
   {
