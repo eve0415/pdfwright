@@ -119,7 +119,7 @@ What does not count, and what bounds it instead:
 
 - Content that the interpreter reads, for text extraction, colorant listing and conversion, is bounded per page by `maxOperations` and `maxContentBytes`.
 - Content that `checkPdfX4` and `preparePdfX4Pages` lex outside the interpreter, and CMap programs, are lexed without the per-value charge; decoding them counts.
-- `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile` and `createPdfFunction` called directly, and Illustrator's private data, are bounded by their own caps.
+- `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile`, `parseTrueTypeFont` and `createPdfFunction` called directly, and Illustrator's private data, are bounded by their own caps.
 - Writing a save's output is not counted; the objects it parses and the streams it decodes are.
 - The search for a stream's `endstream` keyword when its Length is wrong is not counted.
 
