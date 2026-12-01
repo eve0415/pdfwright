@@ -433,6 +433,36 @@ describe('content renderers draw differently', () => {
     expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
   });
 
+  it('marks the walk incomplete where a stream without Resources names a resource the stream drawing it gives another value', () => {
+    // 7.8.3 gives a form without Resources the page's; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 give it those of the stream that draws it.
+    const bare = (number: number, content: string): TestObject => ({ number, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', content) });
+    const drawing = (states: string): TestObject => ({
+      number: 101,
+      body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</XObject<</B 102 0 R>>/ExtGState<<${states}>>>>`, '/B Do'),
+    });
+    const result = (states: string): readonly [boolean, number] => {
+      const { walk: walked } = walk({ content: '/A Do', resources: '/XObject<</A 101 0 R/B 102 0 R>>/ExtGState<</Z 103 0 R>>' }, [
+        drawing(states),
+        bare(102, `/Z gs 1 0 0 rg ${FILL}`),
+        { number: 103, body: '<</ca 0>>' },
+      ]);
+      return [walked.complete, walked.warnings.filter(warning => warning.code === 'renderers-differ').length];
+    };
+    expect([result('/Z<</ca 1>>'), result('/Z 103 0 R')]).toStrictEqual([
+      [false, 1],
+      [true, 0],
+    ]);
+  });
+
+  it('marks the walk incomplete where a tiling pattern without Resources names a resource, which renderers do not find', () => {
+    const pattern: TestObject = {
+      number: 101,
+      body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10', `/Z gs 1 0 0 rg ${FILL}`),
+    };
+    const { walk: walked } = walk({ content: `/Pattern cs /P scn ${FILL}`, resources: '/Pattern<</P 101 0 R>>/ExtGState<</Z<</ca 0>>>>' }, [pattern]);
+    expect([walked.complete, walked.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([false, 1]);
+  });
+
   it('marks the walk incomplete for printable annotation flags that are not an integer, and not for those that are', () => {
     const page: TestPage = { content: '', entries: '/Annots[100 0 R]' };
     const flagged = (flags: string): PaintWalk =>

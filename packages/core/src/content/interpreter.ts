@@ -342,7 +342,7 @@ export interface InterpretHandlers {
   /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
   readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
   /**
-   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource named like a colour space family that cs or CS selects (Table 74).
+   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource named like a colour space family that cs or CS selects (Table 74), and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
@@ -606,6 +606,8 @@ interface Scope {
   readonly resources: PdfDictionaryEntries | undefined;
   /** The resources of the page and of each stream drawing this one, outermost first, ending with `resources`. */
   readonly resourceChain: ReadonlyArray<PdfDictionaryEntries | undefined>;
+  /** The resources renderers give the stream: its own, or for a stream without them those of the nearest stream drawing it that has them, where 7.8.3 gives the page's, and none for a tiling pattern, whose Resources Table 75 requires. */
+  readonly inherited: PdfDictionaryEntries | undefined;
   /** The key of the nearest indirect object holding the resource dictionary, which names direct fonts (see `fontKey`). */
   readonly owner: string;
   readonly context: PaintContext;
@@ -787,6 +789,10 @@ class Interpreter {
     const entries = dictionaryOf(this.deref(scope.resources?.get(category)));
     const value = entries?.get(name);
     const resolved = this.deref(value);
+    // 7.8.3 reads a form or Type 3 font without Resources in the page's; renderers read it in the stream that draws it.
+    if (scope.inherited !== scope.resources && this.deref(dictionaryOf(this.deref(scope.inherited?.get(category)))?.get(name)) !== resolved) {
+      this.ambiguity(`${where}: the ${latin1(category)} resource ${latin1(name)} differs in the stream drawing this one, whose resources renderers use`);
+    }
     // A value that cannot be parsed has been reported by deref; one that is absent or null is not defined.
     if (value !== undefined && resolved === undefined) {
       return undefined;
@@ -1139,6 +1145,7 @@ class Interpreter {
     return {
       resources: current,
       resourceChain: [...parent.resourceChain, current],
+      inherited: own ?? (source.kind === 'tiling-pattern' ? undefined : parent.inherited),
       owner,
       context: { sources: [...parent.context.sources, source], colour },
       label: () => `${source.kind} ${key}`,
@@ -2209,6 +2216,7 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   const scope: Scope = {
     resources,
     resourceChain: [resources],
+    inherited: resources,
     owner,
     context: { sources: [{ kind: 'page' }], colour: 'used' },
     label: stream => `content stream ${String(content.indexes[stream] ?? stream)}`,
