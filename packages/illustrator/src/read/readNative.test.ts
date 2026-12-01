@@ -770,6 +770,28 @@ describe('grammar of files saved by Illustrator', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
   });
 
+  // Before q the layer has set no transparency, so Q may restore it to unset, and a path after Q that the line inside the clipping group would leave readable is refused all the same.
+  it('refuses a path after Q that uses a transparency the layer sets only inside the clipping group', () => {
+    const body = [
+      '0 O',
+      '0 0 0 1 k',
+      '0 XR',
+      '0 Ae',
+      'q',
+      '0 1 0 0 0 Xy',
+      ...savedPath(first, ['f']),
+      ...savedPath(second, ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      ...savedPath(third, ['f']),
+    ];
+    const bytes = savedNative([body], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+  });
+
   // The group's own transparency line stands before 0 0 Xd, so the path after the group is painted under the neutral line set before it.
   it('keeps the transparency in effect before a group after the group opacity lines', () => {
     const body = [...blackFill, '0 Ae', 'u', ...savedPath(first, ['f']), 'U', '0 0.5 0 0 0 Xy', '0 0 Xd', '6 () XW', ...savedPath(second, ['f'])];
