@@ -46,7 +46,7 @@ export interface DecodedJpeg {
 
 /** Limits and the PDF colour transform default for `decodeJpeg`. */
 export interface DecodeJpegOptions {
-  /** Largest width × height × components accepted, 16 MiB by default; a larger image throws ResourceLimitError before any sample is decoded. */
+  /** Largest width × height × components accepted, 16 MiB by default; a larger image throws ResourceLimitError before any sample is decoded. It also bounds the ICC profile reassembled from APP2 segments, on its own, which throws ResourceLimitError before it is allocated. */
   readonly maxDecodedBytes?: number;
   /** Maximum storage for one MCU row, 4 MiB by default; a wider image throws ResourceLimitError before any sample is decoded. */
   readonly maxRowBytes?: number;
@@ -909,7 +909,7 @@ const indexScan = (input: { readonly state: ParserState; readonly data: Uint8Arr
   const { end, restarts } = scanEnd(data, start, frame.height, state.steps);
   state.steps.charge(end - start);
   if (first) {
-    state.iccProfile = assembleIccProfile(state.iccChunks, bounds.start);
+    state.iccProfile = assembleIccProfile(state.iccChunks, bounds.start, limits.maxDecodedBytes);
   }
   const restartInterval = state.restartInterval;
   if (progressive !== undefined) {

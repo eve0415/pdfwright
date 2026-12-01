@@ -132,6 +132,14 @@ describe('decodeJpeg public surface', () => {
     expect(parseIccProfile(profile).header.colorSpace).toBe('CMYK');
   });
 
+  it('refuses an ICC profile longer than maxDecodedBytes before reassembling it', () => {
+    const chunks = iccChunks(fograBytes, 65_519);
+    const jpeg = grayJpeg(chunks.flatMap((chunk, index) => iccSegment(index + 1, chunks.length, chunk)));
+    expect(decodeJpeg(jpeg, { maxDecodedBytes: fograBytes.length }).iccProfile).toStrictEqual(fograBytes);
+    expect(() => decodeJpeg(jpeg, { maxDecodedBytes: fograBytes.length - 1 })).toThrow(ResourceLimitError);
+    expect(() => decodeJpeg(jpeg, { maxDecodedBytes: fograBytes.length - 1 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
   it.each([
     ['a missing chunk', [iccSegment(1, 2, Uint8Array.of(1))]],
     ['a repeated chunk', [iccSegment(1, 2, Uint8Array.of(1)), iccSegment(1, 2, Uint8Array.of(1)), iccSegment(2, 2, Uint8Array.of(2))]],

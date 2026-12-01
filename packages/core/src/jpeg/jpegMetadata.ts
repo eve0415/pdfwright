@@ -1,4 +1,5 @@
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 /** The eight values of the TIFF and Exif Orientation tag: 1 is upright, 2 to 8 name a mirror and/or rotation of the stored rows (TIFF 6.0, Section 8, Orientation). */
 export type ExifOrientation = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
@@ -55,8 +56,8 @@ export const readIccChunk = (data: Uint8Array, bounds: Bounds, chunks: IccChunks
   chunks.chunks.set(sequence, data.subarray(header + 2, bounds.end));
 };
 
-/** Concatenates the ICC chunks in sequence order, or returns undefined when the file has none. */
-export const assembleIccProfile = (chunks: IccChunks, offset: number): Uint8Array | undefined => {
+/** Concatenates the ICC chunks in sequence order, or returns undefined when the file has none; a profile longer than `maxBytes` throws ResourceLimitError before it is allocated. */
+export const assembleIccProfile = (chunks: IccChunks, offset: number, maxBytes: number): Uint8Array | undefined => {
   if (chunks.count === 0) {
     return undefined;
   }
@@ -66,6 +67,9 @@ export const assembleIccProfile = (chunks: IccChunks, offset: number): Uint8Arra
     const part = chunks.chunks.get(sequence) ?? invalidIcc(offset, `chunk ${String(sequence)} of ${String(chunks.count)} is missing`);
     parts.push(part);
     length += part.length;
+  }
+  if (length > maxBytes) {
+    throw new ResourceLimitError('max-decoded-bytes', 'JPEG ICC profile exceeds maxDecodedBytes');
   }
   const profile = new Uint8Array(length);
   let position = 0;
