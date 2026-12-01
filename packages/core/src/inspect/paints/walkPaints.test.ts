@@ -467,6 +467,51 @@ describe('content renderers draw differently', () => {
     expect([walked.complete, walked.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([false, 1]);
   });
 
+  // Ghostscript 10.05.1 drops a graphics state parameter dictionary with an entry of a type or value it refuses, its alpha constants with it, where MuPDF 1.25.1, Poppler 25.03 and the walk ignore the entry alone.
+  it.each([
+    ['OP 1', '<</OP 1/ca 0>>', false],
+    ['TR null', '<</TR null/ca 0>>', false],
+    ['TR with three functions', '<</TR[/Identity/Identity/Identity]/ca 0>>', false],
+    ['ML 0', '<</ML 0/ca 0>>', false],
+    ['LJ 9', '<</LJ 9/ca 0>>', false],
+    ['a dash of zeros', '<</D[[0 0]0]/ca 0>>', false],
+    ['HT /Foo', '<</HT/Foo/ca 0>>', false],
+    ['Font 5', '<</Font 5/ca 0>>', false],
+    ['SMask /Foo', '<</SMask/Foo/ca 0>>', false],
+    ['BM /Foo', '<</BM/Foo/ca 0>>', false],
+    ['ca past 2^31', '<</ca -3000000000.0>>', false],
+    ['only BM /Foo, which changes nothing', '<</BM/Foo>>', true],
+    [
+      'entries Ghostscript accepts',
+      '<</OP true/op false/OPM 1/ML 10/LJ 1/LC 3/D[[3]0]/HT/Default/SMask/None/BM/Multiply/TR/Identity/RI/Foo/AIS 0/ca 0>>',
+      true,
+    ],
+  ])('reads a graphics state with %s', (_name, state, complete) => {
+    const { walk: result } = walk({ content: `/S gs 1 0 0 rg ${FILL}`, resources: `/ExtGState<</S ${state}>>` });
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
+  });
+
+  // MuPDF 1.25.1 reads a stream's dictionary where a dictionary is required, and Ghostscript 10.05.1 or Poppler 25.03 ignore it; Poppler looks a family name up in the resources of every stream drawing the content.
+  it.each([
+    ['an ExtGState that is a stream', { content: `/S gs 1 0 0 rg ${FILL}`, resources: '/ExtGState<</S 104 0 R>>' }],
+    ['a resource category that is a stream', { content: `/S gs 1 0 0 rg ${FILL}`, resources: '/ExtGState 105 0 R' }],
+    ['a transparency Group that is a stream', { content: '/G Do', resources: '/XObject<</G 106 0 R>>' }],
+    [
+      'a family name a stream drawing the content defines as a ColorSpace resource',
+      { content: '/E Do', resources: '/XObject<</E 107 0 R>>/ColorSpace<</DeviceGray/DeviceRGB>>' },
+    ],
+  ])('marks the walk incomplete for %s', (_name, page) => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 104, body: streamBody('/ca 0', '') },
+      { number: 105, body: streamBody('/S<</ca 0>>', '') },
+      { number: 106, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<>>/Group 108 0 R', FILL) },
+      form(107, `/DeviceGray cs 1 sc ${FILL}`),
+      { number: 108, body: streamBody('/S/Transparency', '') },
+    ];
+    const { walk: result } = walk(page, objects);
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([false, 1]);
+  });
+
   it('marks the walk incomplete for printable annotation flags that are not an integer, and not for those that are', () => {
     const page: TestPage = { content: '', entries: '/Annots[100 0 R]' };
     const flagged = (flags: string): PaintWalk =>

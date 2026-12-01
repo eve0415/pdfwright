@@ -17,6 +17,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodedData, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
+import { nullEntriesOf } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
@@ -60,6 +61,7 @@ const COMPONENT_COUNT = pdfName('N').bytes;
 const RECT = pdfName('Rect').bytes;
 const OPTIONAL_CONTENT = pdfName('OC').bytes;
 const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
+const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const TRANSFER = pdfName('TR').bytes;
 const TRANSFER_2 = pdfName('TR2').bytes;
 const ROOT = pdfName('Root').bytes;
@@ -342,7 +344,7 @@ export interface InterpretHandlers {
   /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
   readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
   /**
-   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource named like a colour space family that cs or CS selects (Table 74), and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
+   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
@@ -584,6 +586,72 @@ export const glyphDisplacement = (glyph: FontGlyph, writingMode: 0 | 1, state: G
 export const adjustmentDisplacement = (adjustment: number, writingMode: 0 | 1, state: GraphicsState): readonly [number, number] =>
   writingMode === 1 ? [0, (-adjustment / 1000) * state.fontSize] : [(-adjustment / 1000) * state.fontSize * state.horizontalScaling, 0];
 
+// Table 58: the type and values of each graphics state parameter. Ghostscript 10.05.1 drops a whole dictionary with an entry it refuses, where MuPDF 1.25.1 and Poppler 25.03 ignore the entry alone; it accepts the others below with any value.
+const isNumber = (value: PdfObject | undefined): boolean => (value?.kind === 'integer' || value?.kind === 'real') && !outside32Bits(numberOf(value));
+const isFunction = (value: PdfObject | undefined): boolean => {
+  const type = numberOf(dictionaryOf(value)?.get(FUNCTION_TYPE));
+  return type === 0 || type === 2 || type === 3 || type === 4;
+};
+const isNamed = (value: PdfObject | undefined, names: ReadonlyArray<string>): boolean => value?.kind === 'name' && names.includes(latin1(value.bytes));
+const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean> =
+  new Map<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean>([
+    ['LW', isNumber],
+    ['FL', isNumber],
+    ['SM', isNumber],
+    ['CA', isNumber],
+    ['ca', isNumber],
+    ['ML', value => isNumber(value) && (numberOf(value) ?? 0) > 0],
+    ['LC', value => value?.kind === 'integer'],
+    ['LJ', value => value?.kind === 'integer' && value.value >= 0 && value.value <= 2],
+    ['OPM', value => value?.kind === 'integer' && (value.value === 0 || value.value === 1)],
+    ['OP', value => value?.kind === 'boolean'],
+    ['op', value => value?.kind === 'boolean'],
+    ['SA', value => value?.kind === 'boolean'],
+    ['RI', value => value?.kind === 'name'],
+    [
+      'D',
+      (value, read) => {
+        const [dashes, phase, ...rest] = value?.kind === 'array' ? value.items.map(item => read(item)) : [];
+        const lengths = dashes?.kind === 'array' ? dashes.items.map(item => numberOf(read(item))) : undefined;
+        return (
+          rest.length === 0 &&
+          isNumber(phase) &&
+          lengths !== undefined &&
+          lengths.every(length => length !== undefined && length >= 0) &&
+          (lengths.length === 0 || lengths.some(length => length !== 0))
+        );
+      },
+    ],
+    [
+      'Font',
+      (value, read) => {
+        const [font, size, ...rest] = value?.kind === 'array' ? value.items : [];
+        return rest.length === 0 && dictionaryOf(read(font)) !== undefined && isNumber(read(size));
+      },
+    ],
+    ['BG', value => value !== undefined && value.kind !== 'null'],
+    ['UCR', value => value !== undefined && value.kind !== 'null'],
+    ['BG2', value => isFunction(value) || isNamed(value, ['Default'])],
+    ['UCR2', value => isFunction(value) || isNamed(value, ['Default'])],
+    [
+      'TR',
+      (value, read) =>
+        value?.kind === 'name' ||
+        isFunction(value) ||
+        (value?.kind === 'array' && value.items.length === 4 && value.items.every(item => isFunction(read(item)) || read(item)?.kind === 'name')),
+    ],
+    [
+      'TR2',
+      (value, read) =>
+        value?.kind === 'name' ||
+        isFunction(value) ||
+        (value?.kind === 'array' && value.items.length === 4 && value.items.every(item => isFunction(read(item)) || read(item)?.kind === 'name')),
+    ],
+    ['HT', value => value !== undefined && value.kind !== 'null' && (value.kind !== 'name' || isNamed(value, ['Default']))],
+    ['SMask', value => value?.kind !== 'name' || isNamed(value, ['None'])],
+    ['BM', value => value?.kind === 'array' || (value?.kind === 'name' && BLEND_MODES.has(latin1(value.bytes)))],
+  ]);
+
 // Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
 const outside32Bits = (value: number | undefined): boolean => value !== undefined && Math.abs(value) >= 2_147_483_648;
 
@@ -708,6 +776,7 @@ class Interpreter {
   private readonly optionalContent: OptionalContent | undefined;
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new Set<InspectWarning>();
+  private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
   // The open text object, numbered in order of BT, and the count of those begun.
   private textObject: number | undefined = undefined;
   private textObjects = 0;
@@ -787,7 +856,9 @@ class Interpreter {
 
   // A named resource of a category (7.8.3); a name the resource dictionary does not define is reported.
   private resource({ scope, where }: Step, category: Uint8Array, name: Uint8Array): PdfDirectObject | undefined {
-    const entries = dictionaryOf(this.deref(scope.resources?.get(category)));
+    const categoryObject = this.deref(scope.resources?.get(category));
+    this.dictionaryExpected(categoryObject, where, `the ${latin1(category)} resources`);
+    const entries = dictionaryOf(categoryObject);
     const value = entries?.get(name);
     const resolved = this.deref(value);
     // 7.8.3 reads a form or Type 3 font without Resources in the page's; renderers read it in the stream that draws it.
@@ -888,6 +959,54 @@ class Interpreter {
   // Content renderers draw differently, reported to a handler that asks for it.
   private ambiguity(detail: string): void {
     stopAt(this.handlers.ambiguous?.(detail));
+  }
+
+  // A stream where a dictionary is required: this reads its dictionary, as MuPDF 1.25.1 does, where Ghostscript 10.05.1 or Poppler 25.03 ignore it.
+  dictionaryExpected(value: PdfObject | undefined, where: string, what: string): void {
+    if (value?.kind === 'stream') {
+      this.ambiguity(`${where}: ${what} is a stream where a dictionary is required`);
+    }
+  }
+
+  // A graphics state parameter dictionary with an entry Ghostscript refuses, which it drops whole, where another entry or a refused alpha constant is applied here; read once a dictionary, only for a handler that asks, and without reporting what cannot be read, which the entries' own readers report.
+  private checkParameters(parameters: PdfDictionaryEntries, where: string): void {
+    if (this.handlers.ambiguous === undefined) {
+      return;
+    }
+    let refused = this.refusedParameters.get(parameters);
+    if (refused === undefined) {
+      const read = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+        try {
+          return this.document.objects.deref(value);
+        } catch (error: unknown) {
+          if (!unreadable(error)) {
+            throw error;
+          }
+          return undefined;
+        }
+      };
+      // 7.3.7 reads a null value as an absent entry; Ghostscript refuses it, as it refuses a reference to an object that does not exist.
+      let bad = nullEntriesOf(parameters) > 0;
+      let applied = false;
+      for (const [key, value] of parameters.entries()) {
+        const name = latin1(key);
+        const check = PARAMETER_CHECKS.get(name);
+        if (check === undefined) {
+          continue;
+        }
+        if (check(read(value), read)) {
+          applied = true;
+        } else {
+          bad = true;
+          applied ||= name === 'ca' || name === 'CA';
+        }
+      }
+      refused = bad && applied;
+      this.refusedParameters.set(parameters, refused);
+    }
+    if (refused) {
+      this.ambiguity(`${where}: a graphics state parameter dictionary has an entry Ghostscript refuses, which drops the whole dictionary there`);
+    }
   }
 
   // Table 89: an image mask's BitsPerComponent "is optional, but if specified, its value shall be 1"; Ghostscript paints the samples of another as an image.
@@ -1074,8 +1193,10 @@ class Interpreter {
   }
 
   // 11.6.6: a group XObject is a form whose Group dictionary has the subtype Transparency (Table 147, S).
-  private isTransparencyGroup(stream: PdfStream): boolean {
-    const group = dictionaryOf(this.deref(stream.dictionary.get(GROUP)));
+  private isTransparencyGroup(stream: PdfStream, where: string): boolean {
+    const value = this.deref(stream.dictionary.get(GROUP));
+    this.dictionaryExpected(value, where, 'the Group of a form');
+    const group = dictionaryOf(value);
     const subtype = this.deref(group?.get(MASK_SUBTYPE));
     return subtype?.kind === 'name' && latin1(subtype.bytes) === latin1(TRANSPARENCY);
   }
@@ -1135,6 +1256,7 @@ class Interpreter {
   ): Scope {
     const resolved = this.deref(resources);
     const own = resolved === undefined || resolved.kind === 'null' ? undefined : dictionaryOf(resolved);
+    this.dictionaryExpected(resolved, `${source.kind} ${reference === undefined ? parent.owner : referenceKey(reference)}`, 'its Resources');
     const key = reference === undefined ? parent.owner : referenceKey(reference);
     let owner = holder ?? key;
     if (own === undefined) {
@@ -1255,7 +1377,7 @@ class Interpreter {
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, base.ctm);
     const box = this.rectangleOf(stream.dictionary.get(BBOX));
     const clip = box === undefined ? base.clip : base.clip.intersect(rectanglePath(box, ctm), 'nonzero');
-    const state: GraphicsState = this.isTransparencyGroup(stream) ? enterGroup({ ...base, ctm, clip }) : { ...base, ctm, clip };
+    const state: GraphicsState = this.isTransparencyGroup(stream, where) ? enterGroup({ ...base, ctm, clip }) : { ...base, ctm, clip };
     const reference = value?.kind === 'reference' ? value : undefined;
     const parent: Scope = { ...parentScope, context: { sources: drawing.parent, colour: drawing.colour } };
     const scope = this.childScope(parent, { stream, reference, source, colour: drawing.colour, state, hidden: drawing.hidden, skippable: drawing.skippable });
@@ -1378,7 +1500,12 @@ class Interpreter {
   private graphicsStateParameters(step: Step, name: Uint8Array): void {
     const { scope, where } = step;
     const value = this.resource(step, EXT_G_STATE, name);
-    const parameters = dictionaryOf(this.deref(value));
+    const object = this.deref(value);
+    const parameters = dictionaryOf(object);
+    this.dictionaryExpected(object, where, `the ExtGState resource ${latin1(name)}`);
+    if (parameters !== undefined) {
+      this.checkParameters(parameters, where);
+    }
     if (value !== undefined && parameters === undefined) {
       this.warn('resource-missing', `${where}: the ExtGState resource ${latin1(name)} is not a dictionary`, true);
     }
@@ -1693,8 +1820,12 @@ class Interpreter {
     const family = latin1(name);
     if (FAMILIES.has(family)) {
       // Table 74: a family name is the space itself; Poppler 25.03 looks it up in the ColorSpace resources first.
-      const shadowed = this.deref(dictionaryOf(this.deref(step.scope.resources?.get(COLOR_SPACE)))?.get(name));
-      if (shadowed !== undefined && shadowed.kind !== 'null' && !(shadowed.kind === 'name' && latin1(shadowed.bytes) === family)) {
+      // Poppler 25.03 looks it up in the resources of every stream drawing the content too.
+      const shadowed = [...step.scope.resourceChain, step.scope.inherited].some(resources => {
+        const value = this.deref(dictionaryOf(this.deref(resources?.get(COLOR_SPACE)))?.get(name));
+        return value !== undefined && value.kind !== 'null' && !(value.kind === 'name' && latin1(value.bytes) === family);
+      });
+      if (shadowed) {
         this.ambiguity(`${step.where}: a ColorSpace resource is named ${family}`);
       }
       const space = pdfName(family);
@@ -1815,7 +1946,9 @@ class Interpreter {
       }
       const [tag, list] = values;
       const named = list?.kind === 'name' ? this.resource(step, PROPERTIES, list.bytes) : undefined;
-      const properties = list?.kind === 'name' ? dictionaryOf(this.deref(named)) : dictionaryOf(list);
+      const listed = list?.kind === 'name' ? this.deref(named) : list;
+      this.dictionaryExpected(listed, step.where, 'the property list');
+      const properties = dictionaryOf(listed);
       // 8.11.3.2: the sequence is optional content "only if the tag is OC and the dictionary operand is a valid optional content group or optional content membership dictionary", which "shall be a named resource listed in the Properties subdictionary".
       const optional = operator === 'BDC' && named !== undefined && this.optionalContent !== undefined && latin1(nameBytes(tag)) === 'OC';
       const visibility = optional ? this.visibility(named) : 'none';
@@ -2176,7 +2309,9 @@ const pageResources = (
   try {
     const found = inherited(document.objects, page, { key: RESOURCES, cache });
     const owner = pageResourcesOwner(found, page);
-    const resources = found === undefined ? undefined : dictionaryOf(document.objects.deref(found.value));
+    const object = found === undefined ? undefined : document.objects.deref(found.value);
+    interpreter.dictionaryExpected(object, 'the page', 'its Resources');
+    const resources = dictionaryOf(object);
     if (found !== undefined && resources === undefined) {
       interpreter.warn('resource-missing', 'the Resources of the page is not a dictionary', true);
     }
