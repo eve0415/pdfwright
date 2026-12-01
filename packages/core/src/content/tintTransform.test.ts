@@ -190,6 +190,14 @@ describe('tint transforms', () => {
     ]).toStrictEqual(['undefined', 'undefined', 'DeviceGray 1']);
   });
 
+  it('gives no colour for a transform that repeats a key, of which Ghostscript reads the first, or whose FunctionType is a real, which Poppler refuses', () => {
+    expect([
+      evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[0]/C0[1]/C1[0]/N 1>>', [0]),
+      evaluateFunction('<</FunctionType 2.0/Domain[0 1]/C0[1]/C1[0]/N 1>>', [0]),
+      evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>', [0]),
+    ]).toStrictEqual(['undefined', 'undefined', 'DeviceGray 1']);
+  });
+
   it('gives no colour where an input clipped to a Domain bound single precision cannot hold decides a branch', () => {
     // Tint 0 is clipped to 0.7, which Ghostscript and Poppler read as 0.699999988079071044921875.
     const program = streamBody('/FunctionType 4/Domain[0.7 1]/Range[0 1]', '{ 0.699999988079071044921875 gt { 1 } { 0 } ifelse }');

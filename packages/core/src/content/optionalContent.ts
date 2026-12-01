@@ -5,6 +5,7 @@ import type { InspectWarning } from './inspectWarning.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { nameOf } from '../font/fontValues.ts';
+import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { unreadable } from './unreadable.ts';
@@ -58,6 +59,8 @@ export interface OptionalContentConfiguration {
   /** At most one warning of each kind, so that copying them into each membership costs a constant. */
   readonly warnings: ReadonlyArray<InspectWarning>;
   readonly complete: boolean;
+  /** Whether the catalog, OCProperties or D repeats a key, of which Ghostscript 10.05.1 reads the first and MuPDF 1.25.1, Poppler 25.03 and this the last, so that renderers may read every group's state otherwise. */
+  readonly repeated: boolean;
 }
 
 /** What the reader resolves objects through: free and stale references are told apart before resolving. */
@@ -116,6 +119,7 @@ const unreadableConfiguration = (warnings: ReadonlyArray<InspectWarning>): Optio
   printCategories: new Map(),
   warnings,
   complete: false,
+  repeated: false,
 });
 
 class Reads {
@@ -368,6 +372,7 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
       ...unreadableWarnings(),
     ],
     complete: failures === 0 && entries !== undefined && !shape.malformed,
+    repeated: repeatsKeys(properties.entries) || (entries !== undefined && repeatsKeys(entries)),
   };
 };
 
@@ -428,7 +433,8 @@ export class OptionalContent {
       if (warnings.length > 0) {
         this.configuration = unreadableConfiguration(warnings);
       } else {
-        this.configuration = catalog?.kind === 'dictionary' ? readConfiguration(this.reads, catalog.entries.get(OC_PROPERTIES)) : undefined;
+        const read = catalog?.kind === 'dictionary' ? readConfiguration(this.reads, catalog.entries.get(OC_PROPERTIES)) : undefined;
+        this.configuration = read !== undefined && catalog?.kind === 'dictionary' && repeatsKeys(catalog.entries) ? { ...read, repeated: true } : read;
       }
     }
     return this.configuration;
@@ -444,6 +450,9 @@ export class OptionalContent {
       return this.verdict(configuration, 'none', new Set(['missing']), `object ${keyOf(value.objectNumber, value.generation)} R`);
     }
     const object = this.reads.read(value, failed);
+    if (object?.kind === 'dictionary' && repeatsKeys(object.entries)) {
+      trace.add('renderers-differ');
+    }
     const type = object?.kind === 'dictionary' ? nameOf(this.reads.read(object.entries.get(TYPE), failed)) : undefined;
     if (object?.kind !== 'dictionary' || (type !== 'OCG' && type !== 'OCMD')) {
       return trace.size === 0 ? NONE : this.verdict(configuration, 'none', trace, key === undefined ? 'an optional content entry' : `object ${key} R`);
@@ -481,7 +490,7 @@ export class OptionalContent {
       visibility: state === 'none' ? 'none' : state === 'on' ? 'visible' : 'hidden',
       warnings,
       complete: configuration.complete && !notes.has('unreadable') && !notes.has('missing'),
-      contested: notes.has('renderers-differ'),
+      contested: notes.has('renderers-differ') || configuration.repeated,
     };
   }
 
@@ -492,6 +501,9 @@ export class OptionalContent {
       return known;
     }
     const own: Trace = new Set();
+    if (repeatsKeys(entries)) {
+      own.add('renderers-differ');
+    }
     const listed = key === undefined ? undefined : configuration.states.get(key);
     let state: State = 'none';
     if (listed === undefined) {
