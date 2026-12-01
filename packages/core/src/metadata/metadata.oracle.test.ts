@@ -16,6 +16,7 @@ import { createDocument } from '../document/pdfDocument.ts';
 import { rect } from '../document/rect.ts';
 import { pt } from '../length/length.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { walkedPackets } from '../testing/walkedPackets.ts';
 
 import { readMetadata } from './readMetadata.ts';
 import { setMetadata } from './setMetadata.ts';
@@ -218,9 +219,10 @@ interface FileSummary {
 // The metadata findings the summary records for one document: orphaned metadata objects, packets only earlier revisions hold, and the Table 20 keys on which Info and XMP disagree.
 const summarize = (document: LoadedDocument): FileSummary => {
   const metadata = readMetadata(document);
+  const packets = walkedPackets(metadata);
   return {
-    orphans: metadata.packets.orphans.length,
-    superseded: metadata.packets.scanned.superseded,
+    orphans: packets.orphans.length,
+    superseded: packets.scanned.superseded,
     mismatches: metadata.properties.filter(property => property.agreement === 'differ').map(property => property.key),
   };
 };
@@ -275,7 +277,7 @@ const rewritten = async (name: string): Promise<Rewritten> => {
   const bytes = await readFile(path.join(GOVDOCS, name));
   const document = loadDocument(bytes);
   setMetadata(document, { modificationDate: MODIFIED });
-  const { scanned, orphans } = readMetadata(loadDocument(document.save().chunks)).packets;
+  const { scanned, orphans } = walkedPackets(readMetadata(loadDocument(document.save().chunks)));
   return { document: scanned.document, superseded: scanned.superseded, orphans: orphans.length };
 };
 

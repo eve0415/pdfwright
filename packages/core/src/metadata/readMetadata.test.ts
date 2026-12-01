@@ -1,13 +1,16 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { DocumentMetadata } from './readMetadata.ts';
+import type { DocumentMetadata, MetadataScope } from './readMetadata.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries, pdfName, pdfReference } from '../object/pdfObject.ts';
-import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { walkedPackets } from '../testing/walkedPackets.ts';
 
 import { readMetadata } from './readMetadata.ts';
 
@@ -69,7 +72,7 @@ describe('reading document metadata', () => {
       ],
       '',
     );
-    expect(metadata.packets.orphans).toStrictEqual([pdfReference(9, 0)]);
+    expect(walkedPackets(metadata).orphans).toStrictEqual([pdfReference(9, 0)]);
     expect(codes(metadata).filter(code => code === 'orphan-metadata')).toStrictEqual(['orphan-metadata']);
   });
 
@@ -94,7 +97,7 @@ describe('reading document metadata', () => {
       ]),
       data: new TextEncoder().encode(packet('')),
     });
-    expect(readMetadata(document).packets.orphans).toStrictEqual([added]);
+    expect(walkedPackets(readMetadata(document)).orphans).toStrictEqual([added]);
   });
 
   it('lists the components of one owner by reference number', () => {
@@ -107,7 +110,7 @@ describe('reading document metadata', () => {
       ],
       '/Extra 4 0 R',
     );
-    expect(metadata.packets.components.filter(component => component.owner.objectNumber === 4)).toStrictEqual([
+    expect(walkedPackets(metadata).components.filter(component => component.owner.objectNumber === 4)).toStrictEqual([
       { owner: pdfReference(4, 0), reference: pdfReference(7, 0) },
       { owner: pdfReference(4, 0), reference: pdfReference(8, 0) },
       { owner: pdfReference(4, 0), reference: pdfReference(9, 0) },
@@ -121,7 +124,7 @@ describe('reading document metadata', () => {
 
   it('finds a component packet inside a direct dictionary in the catalog', () => {
     const metadata = read('/Metadata 4 0 R/Extra<</Metadata 4 0 R>>', [{ number: 4, body: streamBody('/Type/Metadata/Subtype/XML', PRODUCER) }], '');
-    expect(metadata.packets.components).toStrictEqual([
+    expect(walkedPackets(metadata).components).toStrictEqual([
       { owner: pdfReference(1, 0), reference: pdfReference(4, 0) },
       { owner: pdfReference(3, 0), reference: pdfReference(8, 0) },
     ]);
@@ -167,9 +170,9 @@ describe('reading document metadata', () => {
       xmp: metadata.xmp?.reference,
       producer: metadata.properties.find(property => property.key === 'Producer')?.agreement,
       authority: metadata.authority,
-      components: metadata.packets.components,
-      orphans: metadata.packets.orphans,
-      scanned: metadata.packets.scanned,
+      components: walkedPackets(metadata).components,
+      orphans: walkedPackets(metadata).orphans,
+      scanned: walkedPackets(metadata).scanned,
       findings: codes(metadata),
     }).toStrictEqual({
       info: { kind: 'reference', objectNumber: 5, generation: 0 },
@@ -283,7 +286,7 @@ describe('reading document metadata', () => {
         ]).bytes,
       ),
     );
-    expect([metadata.packets.scanned.superseded, codes(metadata)]).toStrictEqual([1, ['info-missing', 'superseded-packets']]);
+    expect([walkedPackets(metadata).scanned.superseded, codes(metadata)]).toStrictEqual([1, ['info-missing', 'superseded-packets']]);
   });
 
   it.each([[1], [Number.MAX_SAFE_INTEGER]])('accepts an XMP token limit of %d', limit => {
@@ -373,5 +376,118 @@ describe('the processed-bytes budget of the document packet', () => {
       { maxProcessedBytes: 512 * 1024 },
     );
     expect(() => readMetadata(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
+  });
+});
+
+// The processed bytes readMetadata charges, with no parsed-object cache, so that every object it resolves is parsed and charged again.
+const charged = (bytes: Uint8Array, scope: MetadataScope): number => {
+  const document = loadDocument(bytes, { parsedObjectCacheBytes: 0 });
+  return withOperation([document], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    readMetadata(document, { scope });
+    return currentMeter().used;
+  });
+};
+
+describe('reading only the catalog metadata', () => {
+  const FLATE_PACKET = latin1Text(
+    deflateZlib(latin1Bytes(packet('<pdf:Producer>P</pdf:Producer><dc:title><rdf:Alt><rdf:li xml:lang="x-default">T</rdf:li></rdf:Alt></dc:title>'))),
+  );
+
+  // The objects a catalog read needs: the catalog with an indirect Version, the metadata stream with an indirect Length, Filter and DecodeParms, and Info with an indirect Title.
+  const needed: ReadonlyArray<TestObject> = [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Metadata 4 0 R/Version 9 0 R>>' },
+    { number: 4, body: `<</Type/Metadata/Subtype/XML/Length 5 0 R/Filter 10 0 R/DecodeParms 8 0 R>>\nstream\n${FLATE_PACKET}\nendstream` },
+    { number: 5, body: String(FLATE_PACKET.length) },
+    { number: 6, body: '<</Title 7 0 R/Producer(P)>>' },
+    { number: 7, body: '(T)' },
+    { number: 8, body: '<</Predictor 1>>' },
+    { number: 9, body: '/1.7' },
+    { number: 10, body: '/FlateDecode' },
+  ];
+
+  const fillers = Array.from({ length: 200 }, (_, index) => 100 + index);
+
+  // Without bystanders the page tree is minimal; with them every other object differs or is added: a component packet on an image and in a property list, two orphans and 200 objects nothing else reads.
+  const others = (bystanders: boolean): ReadonlyArray<TestObject> =>
+    bystanders
+      ? [
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/Bystanders 20 0 R>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</Im0 11 0 R>>/Properties<</MC0<</Metadata 12 0 R>>>>>>>>' },
+          { number: 11, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Metadata 13 0 R', 'x') },
+          { number: 12, body: streamBody('/Type/Metadata/Subtype/XML', packet('')) },
+          { number: 13, body: streamBody('/Type/Metadata/Subtype/XML', packet('')) },
+          { number: 14, body: streamBody('/Type/Metadata/Subtype/XML', packet('')) },
+          { number: 15, body: streamBody('/Subtype/XML', packet('')) },
+          { number: 20, body: `[${fillers.map(number => `${String(number)} 0 R`).join(' ')}]` },
+          ...fillers.map(number => ({ number, body: `<</Filler(${'f'.repeat(100)})>>` })),
+        ]
+      : [
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+        ];
+
+  const STREAMS = new Set([4, 11, 12, 13, 14, 15]);
+
+  // In the object-stream layout the needed objects other than the metadata stream share one object stream and the others another, so that decoding one never reads the other's bytes.
+  const fixture = (bystanders: boolean, layout: 'classic' | 'object-streams'): Uint8Array =>
+    buildPdf(
+      [
+        layout === 'classic'
+          ? { xref: 'classic', objects: [...needed, ...others(bystanders)], trailer: '/Root 1 0 R/Info 6 0 R' }
+          : {
+              xref: 'stream',
+              objects: [...needed, ...others(bystanders)].filter(object => STREAMS.has(object.number)),
+              objectStreams: [
+                { number: 50, members: needed.filter(object => !STREAMS.has(object.number)) },
+                { number: 51, members: others(bystanders).filter(object => !STREAMS.has(object.number)) },
+              ],
+              trailer: '/Root 1 0 R/Info 6 0 R',
+            },
+      ],
+      { header: '%PDF-1.7' },
+    ).bytes;
+
+  it.each([['classic'], ['object-streams']] as const)('resolves nothing beyond Info, the catalog and its packet in the %s layout', layout => {
+    const [catalogAlone, catalogAmongBystanders, allAlone, allAmongBystanders] = [
+      charged(fixture(false, layout), 'catalog'),
+      charged(fixture(true, layout), 'catalog'),
+      charged(fixture(false, layout), 'all'),
+      charged(fixture(true, layout), 'all'),
+    ];
+    expect({
+      charges: catalogAlone > 0,
+      bystandersCharge: catalogAmongBystanders - catalogAlone,
+      allSeesBystanders: allAmongBystanders > allAlone,
+    }).toStrictEqual({
+      charges: true,
+      bystandersCharge: 0,
+      allSeesBystanders: true,
+    });
+  });
+
+  it.each([['classic'], ['object-streams']] as const)(
+    'reads the same Info, packet and mapping as scope all, and reports the packets as not read, in the %s layout',
+    layout => {
+      const all = readMetadata(loadDocument(fixture(true, layout)), { scope: 'all' });
+      const catalog = readMetadata(loadDocument(fixture(true, layout)), { scope: 'catalog' });
+      const walked = new Set(['orphan-metadata', 'superseded-packets']);
+      expect(all.findings.filter(finding => walked.has(finding.code)).length).toBeGreaterThan(0);
+      expect(catalog).toStrictEqual({ ...all, packets: 'not-read', findings: all.findings.filter(finding => !walked.has(finding.code)) });
+      expect([catalog.info?.values.get('Title'), catalog.properties.find(property => property.key === 'Title')?.agreement]).toStrictEqual([
+        { kind: 'text', text: 'T', encoding: 'pdfdoc', languages: [], replaced: 0 },
+        'agree',
+      ]);
+    },
+  );
+
+  it('reads every packet with scope all, as without a scope', () => {
+    const bytes = fixture(true, 'classic');
+    expect(readMetadata(loadDocument(bytes), { scope: 'all' })).toStrictEqual(readMetadata(loadDocument(bytes)));
+  });
+
+  it('refuses a scope it does not know', () => {
+    const document = loadDocument(fixture(false, 'classic'));
+    // @ts-expect-error A caller without type checking can pass any string.
+    expect(() => readMetadata(document, { scope: 'pages' })).toThrow(InvalidArgumentError);
   });
 });
