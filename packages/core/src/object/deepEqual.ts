@@ -99,6 +99,8 @@ class Equality {
     if (left.size !== right.size) {
       return false;
     }
+    // The walk below passes the left side's null entries without comparing them; it is charged for them up front.
+    this.meter?.charge(left.nullEntries);
     for (const [key, value] of left.entries()) {
       this.meter?.charge(key.length);
       const other = right.get(key);
@@ -112,6 +114,6 @@ class Equality {
 
 /**
  * Structural equality of two values without following references; dictionaries compare as key sets, treating null values as absent (7.3.7).
- * A `meter` is charged as the comparison goes, 1 per value visited plus the bytes of each dictionary key looked up and each string, name or stream data compared, so that it stops at the budget.
+ * A `meter` is charged as the comparison goes, 1 per value visited, 1 per null dictionary entry walked past, and the bytes of each dictionary key looked up and each string, name or stream data compared, so that it stops at the budget.
  */
 export const deepEqual = (left: PdfObject, right: PdfObject, mode: EqualityMode, meter?: WorkBudget): boolean => new Equality(mode, meter).equal(left, right);
