@@ -15,7 +15,7 @@ import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralSt
 import { iccProfileBytes, matrixLutTag } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
-import { lengthsInObjectStream, objectStreamDag } from '../testing/streamResolutionGraphs.ts';
+import { lengthsInObjectStream, objectStreamDag, objectStreamWithCyclicLength } from '../testing/streamResolutionGraphs.ts';
 
 import { checkPdfX4, pdfX4Rules } from './checkPdfX4.ts';
 import { preparePdfX4Pages } from './preparePages.ts';
@@ -155,6 +155,8 @@ describe('pdfx structural checker', () => {
   it.each([
     ['streams with Lengths in one object stream', () => lengthsInObjectStream(10_000, 'reachable')],
     ['a 22-level graph of object streams', () => objectStreamDag(22, 1, true)],
+    ['an object stream with a cyclic Length and 1,000 members', () => objectStreamWithCyclicLength(1000, true)],
+    ['an object stream with a cyclic Length and 4,000 members', () => objectStreamWithCyclicLength(4000, true)],
   ])('reports on %s at the default limits', (_name, make) => {
     expect(checkPdfX4(loadDocument(make().bytes))).toStrictEqual(checkPdfX4(raw()));
   });

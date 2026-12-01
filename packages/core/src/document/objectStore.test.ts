@@ -18,7 +18,7 @@ import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { originalValue } from '../save/originalValue.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
-import { lengthsInObjectStream, lengthStreamText, objectStreamDag } from '../testing/streamResolutionGraphs.ts';
+import { lengthsInObjectStream, lengthStreamText, memberText, objectStreamDag, objectStreamWithCyclicLength } from '../testing/streamResolutionGraphs.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
@@ -851,6 +851,17 @@ const mixedChain = (n: number, tail: boolean): TestPdf =>
 const depthExceeded: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'stream-resolution-depth' });
 
 describe('stream resolution work', () => {
+  it.each([100, 1000, 4000])('reads %i members of an object stream with a cyclic Length with linear work', count => {
+    const pdf = objectStreamWithCyclicLength(count);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: 8 * 1_048_576, maxObjectStreamMembers: count });
+    const { members, used } = inOperation(() => ({
+      members: Array.from({ length: count }, (_, index) => store.resolve(10 + index, 0)),
+      used: currentMeter().used,
+    }));
+    expect(members).toStrictEqual(Array.from({ length: count }, (_, index) => literal(memberText(index))));
+    expect(used).toBeLessThanOrEqual(650 * count);
+  });
+
   it.each([200, 1000, 3000])('resolves %i streams sharing one Length with linear work', count => {
     const pdf = lengthsInObjectStream(count, 'same-holder');
     const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), {
@@ -986,6 +997,30 @@ describe('nested resolution', () => {
       expect(() => store.resolve(43, 0)).toThrow(ResourceLimitError);
       expect(() => store.resolve(43, 0)).toThrow(depthExceeded);
     }
+  });
+
+  it('reuses a recovered Length under the same ancestor and reads the declared Length when that ancestor is absent', () => {
+    const text = 'short endstream endobj\nlong';
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [{ number: 20, body: `<</Length 21 0 R>>\nstream\n${text}\nendstream` }],
+        objectStreams: [
+          {
+            number: 30,
+            members: [
+              { number: 21, body: String(text.length) },
+              { number: 31, body: '(member)' },
+            ],
+            dictionary: '/DecodeParms[20 0 R 20 0 R]',
+          },
+        ],
+      },
+    ]);
+    const { store, warnings } = storeFrom(pdf.bytes, lastSection(pdf.sections));
+    expect(store.resolve(31, 0)).toStrictEqual(literal('member'));
+    expect(data(store.resolve(20, 0))).toBe(text);
+    expect(warnings.map(warning => warning.code)).toStrictEqual(['stream-length-recovered']);
   });
 
   // Each decode ends before the next begins, so none of them is nested in another, however many there are.

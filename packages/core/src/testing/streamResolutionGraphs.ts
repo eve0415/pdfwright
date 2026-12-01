@@ -1,6 +1,6 @@
 import type { TestObject, TestObjectStream, TestPdf } from './pdfBuilder.ts';
 
-import { buildPdf } from './pdfBuilder.ts';
+import { buildPdf, latin1Bytes } from './pdfBuilder.ts';
 
 const pageTree = (numbers: ReadonlyArray<number>): ReadonlyArray<TestObject> => [
   { number: 1, body: `<</Type/Catalog/Pages 2 0 R/Private [${numbers.map(number => `${String(number)} 0 R`).join(' ')}]>>` },
@@ -40,4 +40,19 @@ export const objectStreamDag = (levels: number, stride: number, reachable = fals
     }
   }
   return buildPdf([reachable ? { xref: 'stream', objects: pageTree([11]), objectStreams, trailer } : { xref: 'stream', objects: [], objectStreams }]);
+};
+
+export const memberText = (index: number): string => `member ${String(index)} ${'p'.repeat(200)}`;
+
+/** An object stream whose Length names its first member, which cannot be read until the stream has been decoded. */
+export const objectStreamWithCyclicLength = (count: number, reachable = false): TestPdf => {
+  const members = Array.from({ length: count }, (_, index) => ({ number: 10 + index, body: `(${memberText(index)})` }));
+  const objectStreams = [{ number: 5, members, dictionary: '/Length 10 0 R' }];
+  const pdf = buildPdf([
+    reachable
+      ? { xref: 'stream', objects: pageTree(members.map(member => member.number)), objectStreams, trailer }
+      : { xref: 'stream', objects: [], objectStreams },
+  ]);
+  const text = pdf.text.replace(/\/Length 10 0 R(\/Length \d+)/u, (_match, length: string) => `/Length 10 0 R${' '.repeat(length.length)}`);
+  return { ...pdf, text, bytes: latin1Bytes(text) };
 };

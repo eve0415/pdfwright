@@ -76,9 +76,13 @@ const PINNED_STREAMS = 4;
 const MAX_RESOLUTION_DEPTH = 32;
 
 interface Resolution {
+  readonly start: number;
   depth: number;
-  // The exact object numbers checked for a cycle. Undefined means a cycle changed this read.
-  checks: Set<number> | undefined;
+  // The cycle checks this read and its dependencies made against objects outside the read, with the answer each check got.
+  // A parse or decode entered within the read supplies its own active object, so checks it answers true need no entry here.
+  // When the active ancestors give all recorded checks the same answers, the read follows the same dependencies to the same result at the recorded depth, whatever was read first.
+  checks?: Map<number, boolean>;
+  requiredActive: number;
 }
 
 // A parsed object or a spare decoded object stream, with the cost it was counted at.
@@ -214,20 +218,30 @@ export class ObjectStore {
   private recordDepth(depth: number): void {
     const resolution = this.resolution;
     if (resolution !== undefined) {
-      resolution.depth = Math.max(resolution.depth, depth);
+      resolution.depth = Math.max(resolution.depth, depth - resolution.start);
     }
   }
 
-  private recordResolution(depth: number, checks: Set<number> | undefined): void {
+  private recordCheck(resolution: Resolution, objectNumber: number, activeDepth: number | undefined): void {
+    if (activeDepth !== undefined && activeDepth > resolution.start) {
+      return;
+    }
+    const checks = (resolution.checks ??= new Map());
+    if (!checks.has(objectNumber)) {
+      const active = activeDepth !== undefined;
+      checks.set(objectNumber, active);
+      if (active) {
+        resolution.requiredActive++;
+      }
+    }
+  }
+
+  private recordResolution(depth: number, child: Resolution): void {
     this.recordDepth(depth);
     const resolution = this.resolution;
-    if (resolution !== undefined) {
-      if (checks === undefined) {
-        resolution.checks = undefined;
-      } else if (resolution.checks !== undefined) {
-        for (const number of checks) {
-          resolution.checks.add(number);
-        }
+    if (resolution !== undefined && child.checks !== undefined) {
+      for (const number of child.checks.keys()) {
+        this.recordCheck(resolution, number, this.activeObjects.get(number));
       }
     }
   }
@@ -236,28 +250,29 @@ export class ObjectStore {
   private measure<T>(read: () => T) {
     const outer = this.resolution;
     const start = this.depth;
-    const resolution: Resolution = { depth: start, checks: new Set() };
+    const resolution: Resolution = { start, depth: 0, requiredActive: 0 };
     this.resolution = resolution;
     try {
       return { value: read(), resolution };
     } finally {
       this.resolution = outer;
-      this.recordResolution(resolution.depth, resolution.checks);
-      resolution.depth -= start;
+      this.recordResolution(start + resolution.depth, resolution);
     }
   }
 
   // An ancestor can change a cycle check made during the earlier read. Check only the objects in progress, at most MAX_RESOLUTION_DEPTH.
   private canReuse(resolution: Resolution): boolean {
-    if (resolution.checks === undefined) {
-      return false;
-    }
+    let unmatched = resolution.requiredActive;
     for (const number of this.activeObjects.keys()) {
-      if (resolution.checks.has(number)) {
+      const wasActive = resolution.checks?.get(number);
+      if (wasActive === false) {
         return false;
       }
+      if (wasActive === true) {
+        unmatched--;
+      }
     }
-    return true;
+    return unmatched === 0;
   }
 
   private countCached(resolution: Resolution): boolean {
@@ -266,7 +281,7 @@ export class ObjectStore {
     }
     const depth = this.depth + resolution.depth;
     this.checkDepth(depth);
-    this.recordResolution(depth, resolution.checks);
+    this.recordResolution(depth, resolution);
     return true;
   }
 
@@ -303,16 +318,12 @@ export class ObjectStore {
 
   // Whether object `objectNumber` is being parsed, or decoded as an object stream.
   private inProgress(objectNumber: number): boolean {
-    const active = this.activeObjects.has(objectNumber);
+    const activeDepth = this.activeObjects.get(objectNumber);
     const resolution = this.resolution;
     if (resolution !== undefined) {
-      if (active) {
-        resolution.checks = undefined;
-      } else {
-        resolution.checks?.add(objectNumber);
-      }
+      this.recordCheck(resolution, objectNumber, activeDepth);
     }
-    return active;
+    return activeDepth !== undefined;
   }
 
   /**
