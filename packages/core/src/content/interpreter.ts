@@ -86,7 +86,13 @@ export type ContentSource =
   | { readonly kind: 'page' }
   | { readonly kind: 'form'; readonly reference: PdfReference | undefined }
   | { readonly kind: 'tiling-pattern'; readonly reference: PdfReference | undefined; readonly coloured: boolean }
-  | { readonly kind: 'type3-glyph'; readonly font: string; readonly glyphName: string; readonly described: 'd0' | 'd1' | undefined }
+  | {
+      readonly kind: 'type3-glyph';
+      readonly reference: PdfReference | undefined;
+      readonly font: string;
+      readonly glyphName: string;
+      readonly described: 'd0' | 'd1' | undefined;
+    }
   | { readonly kind: 'annotation'; readonly index: number; readonly printable: boolean }
   | { readonly kind: 'soft-mask'; readonly group: PdfReference | undefined };
 
@@ -1617,7 +1623,7 @@ class Interpreter {
     const { fontSize, horizontalScaling, rise, ctm } = this.state;
     const textSpace = multiply([fontSize * horizontalScaling, 0, 0, fontSize, 0, rise], multiply(textMatrix, ctm));
     const reference = value?.kind === 'reference' ? value : undefined;
-    const source: ContentSource = { kind: 'type3-glyph', font: font.key, glyphName: name, described };
+    const source: ContentSource = { kind: 'type3-glyph', reference, font: font.key, glyphName: name, described };
     const colour = described === 'd1' ? 'd1-glyph' : step.scope.context.colour;
     const state: GraphicsState = { ...this.state, ctm: multiply(font.glyphMatrix, textSpace) };
     // Table 112, Resources: without it the glyph procedures' names "shall be looked up in the resource dictionary of the page on which the font is used".

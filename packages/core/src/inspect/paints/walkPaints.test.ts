@@ -371,6 +371,12 @@ describe('patterns and Type 3 glyphs', () => {
     expect(described({ content: `/Clear gs /Pattern cs /C scn ${FILL}`, resources }, [pattern])).toStrictEqual(['fill DeviceRGB 1 0 0', 'fill none alpha']);
   });
 
+  it('names the glyph procedure a paint is in by its object number, glyph name and first operator', () => {
+    const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 d0 0 0 1 rg 0 0 750 750 re f') }];
+    const { paints } = walk({ content: 'BT /T3 10 Tf (a) Tj ET', resources: '/Font<</T3 100 0 R>>' }, objects);
+    expect(paints.map(paint => paint.sources)).toStrictEqual([[{ kind: 'page' }, { kind: 'type3-glyph', objectNumber: 101, glyphName: 'a', described: 'd0' }]]);
+  });
+
   it('reports a Type 3 glyph whose procedure is missing as unknown, and a d0 glyph by its own paints', () => {
     const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 d0 0 0 1 rg 0 0 750 750 re f') }];
     expect(described({ content: 'BT /T3 10 Tf 1 0 0 rg (ab) Tj ET', resources: '/Font<</T3 100 0 R>>' }, objects)).toStrictEqual([

@@ -81,12 +81,12 @@ export interface PaintColour {
   readonly alternate: PaintColour | undefined;
 }
 
-/** A content stream a paint is in, outermost first: the page, a form, a tiling pattern's cell, a Type 3 glyph procedure, an annotation's appearance, or the group of a soft mask. */
+/** A content stream a paint is in, outermost first: the page, a form, a tiling pattern's cell, a Type 3 glyph procedure with the name of its glyph and its first operator, d0 or d1 (Table 113), an annotation's appearance, or the group of a soft mask; a stream is named by its object number where it is an indirect object. */
 export type PaintSource =
   | { readonly kind: 'page' }
   | { readonly kind: 'form'; readonly objectNumber: number | undefined }
   | { readonly kind: 'tiling-pattern'; readonly objectNumber: number | undefined; readonly coloured: boolean }
-  | { readonly kind: 'type3-glyph'; readonly font: string; readonly glyphName: string; readonly described: 'd0' | 'd1' | undefined }
+  | { readonly kind: 'type3-glyph'; readonly objectNumber: number | undefined; readonly glyphName: string; readonly described: 'd0' | 'd1' | undefined }
   | { readonly kind: 'annotation'; readonly index: number; readonly printable: boolean }
   | { readonly kind: 'soft-mask'; readonly objectNumber: number | undefined };
 
@@ -232,7 +232,7 @@ const freezeSource = (source: ContentSource): PaintSource => {
       return Object.freeze({ kind: 'tiling-pattern', objectNumber: source.reference?.objectNumber, coloured: source.coloured });
     }
     case 'type3-glyph': {
-      return Object.freeze({ kind: 'type3-glyph', font: source.font, glyphName: source.glyphName, described: source.described });
+      return Object.freeze({ kind: 'type3-glyph', objectNumber: source.reference?.objectNumber, glyphName: source.glyphName, described: source.described });
     }
     case 'annotation': {
       return Object.freeze({ kind: 'annotation', index: source.index, printable: source.printable });
