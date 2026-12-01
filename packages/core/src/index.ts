@@ -131,7 +131,7 @@ export type { FontWarningCode } from './font/fontModel.ts';
 export type { DocumentOptions, PageOptions, PdfDocument, PdfPage } from './document/pdfDocument.ts';
 export type { DocumentInfo, InfoValue, TextString } from './metadata/documentInfo.ts';
 export { readMetadata } from './metadata/readMetadata.ts';
-export type { ComponentPacket, DocumentMetadata, ReadMetadataOptions } from './metadata/readMetadata.ts';
+export type { ComponentPacket, DocumentMetadata, MetadataPackets, MetadataScope, ReadMetadataOptions } from './metadata/readMetadata.ts';
 export { setMetadata } from './metadata/setMetadata.ts';
 export type { MetadataChange, SetMetadataOptions } from './metadata/setMetadata.ts';
 export type { MetadataInput, ReconciledValue } from './metadata/resolveMetadata.ts';
@@ -139,7 +139,18 @@ export type { CreatedMetadataOptions } from './metadata/createdMetadata.ts';
 export type { Agreement, LegacyValue, MappedKey, MappedProperty } from './metadata/mapping.ts';
 export type { MetadataFinding, MetadataFindingCode } from './metadata/metadataFinding.ts';
 export type { ScannedPackets } from './metadata/packetScan.ts';
-export type { XmpArrayItem, XmpFinding, XmpFindingCode, XmpPacket, XmpProperty, XmpValue } from './metadata/xmp/readXmp.ts';
+export { readXmp } from './metadata/xmp/readXmp.ts';
+export type {
+  ReadXmpOptions,
+  XmpArrayItem,
+  XmpFinding,
+  XmpFindingCode,
+  XmpPacket,
+  XmpProperty,
+  XmpReadResult,
+  XmpRefusalReason,
+  XmpValue,
+} from './metadata/xmp/readXmp.ts';
 export type { XmlEncoding, XmlSpan } from './metadata/xmp/xmlTokenizer.ts';
 export type { ContentBuilder, ContentNumber, PathBuilder } from './document/contentBuilder.ts';
 export type { TextBuilder } from './document/textObject.ts';

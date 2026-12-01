@@ -23,28 +23,33 @@ import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 import { readInfoValues } from './documentInfo.ts';
 import { mapMetadata } from './mapping.ts';
 import { scanPackets } from './packetScan.ts';
-import { readXmp } from './xmp/readXmp.ts';
+import { parseXmp, xmpTokenLimit } from './xmp/readXmp.ts';
 import { DEFAULT_XML_LIMITS } from './xmp/xmlTokenizer.ts';
 
-/** Limits XML parsing to 160,000 XMP tokens by default; a larger packet is reported unreadable and an invalid limit raises InvalidArgumentError without a reason under XMP Part 1, 7.4. */
+/** What `readMetadata` reads: `'catalog'` reads the document information dictionary and the catalog's metadata stream alone, and `'all'` also walks every object for component and orphaned packets and scans the source for packet headers. */
+export type MetadataScope = 'catalog' | 'all';
+
+/** The XMP token limit and the scope of a metadata read; a packet past the limit is reported unreadable, and an invalid limit or scope raises InvalidArgumentError without a reason. */
 export interface ReadMetadataOptions {
   /** Most XML tokens in one XMP packet; default 160,000. A packet above the cap is reported as unreadable and its bytes are left intact. */
   readonly maxXmpTokens?: number;
+  /** What to read; default `'all'`. With `'catalog'`, `packets` is `'not-read'` and the findings that only the walk and the scan report, `orphan-metadata` and `superseded-packets`, are absent. */
+  readonly scope?: MetadataScope;
 }
-
-export const xmpTokenLimit = (options: ReadMetadataOptions): number => {
-  const limit = options.maxXmpTokens ?? DEFAULT_XML_LIMITS.maxTokens;
-  if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw new InvalidArgumentError('maxXmpTokens must be a positive safe integer');
-  }
-  return limit;
-};
 
 /** A metadata stream reached through the Metadata entry of an object other than the catalog (ISO 32000-1:2008, Table 316). */
 export interface ComponentPacket {
   /** The indirect object whose value holds the Metadata entry, directly or in a nested dictionary such as a marked-content property list. */
   readonly owner: PdfReference;
   readonly reference: PdfReference;
+}
+
+/** The metadata streams other objects carry, the orphaned ones, and the packet headers a byte scan of the source finds. */
+export interface MetadataPackets {
+  readonly components: ReadonlyArray<ComponentPacket>;
+  readonly orphans: ReadonlyArray<PdfReference>;
+  /** The packet headers a byte scan of the source finds, by where each lies. */
+  readonly scanned: ScannedPackets;
 }
 
 /** The Info dictionary, catalog XMP packet, mapped properties, authority, component and orphan packets, and findings read under ISO 32000-1:2008, 14.3 and XMP Part 3, Table 20. */
@@ -59,12 +64,8 @@ export interface DocumentMetadata {
   /** One entry per row of XMP Part 3 Table 20. */
   readonly properties: ReadonlyArray<MappedProperty>;
   readonly authority: 'xmp' | 'info' | 'indeterminate';
-  readonly packets: {
-    readonly components: ReadonlyArray<ComponentPacket>;
-    readonly orphans: ReadonlyArray<PdfReference>;
-    /** The packet headers a byte scan of the source finds, by where each lies. */
-    readonly scanned: ScannedPackets;
-  };
+  /** The component and orphaned packets and the byte scan, or `'not-read'` when the read's scope is `'catalog'`; a type-checked caller cannot read `orphans`, even through `?.`, until it has ruled the string out, and untyped JavaScript reads `undefined` from it. */
+  readonly packets: MetadataPackets | 'not-read';
   readonly findings: ReadonlyArray<MetadataFinding>;
 }
 
@@ -148,7 +149,7 @@ export class MetadataReader {
       this.report('metadata-filtered', `the metadata stream ${String(reference.objectNumber)} is filtered`);
     }
     try {
-      return readXmp(
+      return parseXmp(
         decodeStream(value, {
           maxDecodedBytes: this.document.maxDecodedBytes,
           meter: currentMeter(),
@@ -256,11 +257,6 @@ export class MetadataReader {
   }
 }
 
-/**
- * Reads the document's metadata: the document information dictionary, the catalog's XMP packet, their agreement row by row of XMP Part 3 Table 20 and the authority ISO 32000-1:2008, 14.3.2 gives, the component and orphaned metadata streams, and the packet headers a byte scan finds.
- * It never throws for damaged metadata; what cannot be read is reported as a finding.
- * The reachability walk parses every object reachable from the trailer once, and the orphan check every object in use.
- */
 const publicPacket = (xmp: DocumentPacket | undefined): DocumentMetadata['xmp'] => {
   if (xmp === undefined) {
     return undefined;
@@ -291,10 +287,36 @@ export const readMetadataState = (internals: DocumentInternals, options: ReadMet
   return { reader, info, catalog, xmp, mapping };
 };
 
+// A caller without type checking can pass any value as the scope.
+const scopeOf = ({ scope = 'all' }: { readonly scope?: unknown }): MetadataScope => {
+  if (scope === 'all' || scope === 'catalog') {
+    return scope;
+  }
+  throw new InvalidArgumentError("scope must be 'catalog' or 'all'");
+};
+
+// The component and orphaned packets and the byte scan, which need every object reachable from the trailer and every object in use.
+const walkPackets = (internals: DocumentInternals, { reader, catalog, xmp }: MetadataState): MetadataPackets => {
+  const { objects: reachable } = reachableObjects(internals);
+  const components = reader.components(reachable, catalog?.reference.objectNumber);
+  const orphans = reader.orphans(reachable);
+  const scanned = scanPackets(internals, {
+    document: xmp?.reference.objectNumber,
+    components: new Set(components.map(component => component.reference.objectNumber)),
+    orphans: new Set(orphans.map(orphan => orphan.objectNumber)),
+  });
+  if (scanned.superseded > 0) {
+    reader.report('superseded-packets', `${String(scanned.superseded)} packet headers lie in earlier revisions or outside any object in use`);
+  }
+  return { components, orphans, scanned };
+};
+
 /**
- * Reads the document's metadata: the document information dictionary, the catalog's XMP packet, their agreement row by row of XMP Part 3 Table 20 and the authority ISO 32000-1:2008, 14.3.2 gives, the component and orphaned metadata streams, and the packet headers a byte scan finds.
+ * Reads the document's metadata: the document information dictionary, the catalog's XMP packet, their agreement row by row of XMP Part 3 Table 20 and the authority ISO 32000-1:2008, 14.3.2 gives, and, with the default scope `'all'`, the component and orphaned metadata streams and the packet headers a byte scan finds.
+ * With scope `'catalog'` it resolves only the trailer's Info and Root entries; the objects Info's values name, with what parsing them needs, such as a stream value's indirect Length; the catalog's Version and Metadata entries; the metadata stream's Length, Filter and DecodeParms and the objects they name; and each object stream that holds one of these, with its own Filter and DecodeParms and the objects they name; `packets` is then `'not-read'`.
+ * A stream among these whose Length is wrong is recovered by searching the file for its endstream keyword, forward from its data and, once per loaded document, backward from the end of the file for the last endstream; as in every read, that search is not counted against `maxProcessedBytes`.
  * It never throws for damaged metadata; what cannot be read is reported as a finding.
- * The reachability walk parses every object reachable from the trailer once, and the orphan check every object in use.
+ * With scope `'all'`, the reachability walk parses every object reachable from the trailer once, the orphan check every object in use, and the byte scan reads the whole source.
  */
 export const readMetadata = (document: LoadedDocument, options: ReadMetadataOptions = {}): DocumentMetadata =>
   withDocumentOperation(document, () => {
@@ -302,26 +324,16 @@ export const readMetadata = (document: LoadedDocument, options: ReadMetadataOpti
     if (internals === undefined) {
       throw new InvalidArgumentError('readMetadata needs a document from loadDocument');
     }
-    const { reader, info, catalog, xmp, mapping } = readMetadataState(internals, options);
-    const { objects: reachable } = reachableObjects(internals);
-    const components = reader.components(reachable, catalog?.reference.objectNumber);
-    const orphans = reader.orphans(reachable);
-    const scanned = scanPackets(internals, {
-      document: xmp?.reference.objectNumber,
-      components: new Set(components.map(component => component.reference.objectNumber)),
-      orphans: new Set(orphans.map(orphan => orphan.objectNumber)),
-    });
-    if (scanned.superseded > 0) {
-      reader.report('superseded-packets', `${String(scanned.superseded)} packet headers lie in earlier revisions or outside any object in use`);
-    }
-    const publicInfo = info === undefined ? undefined : { reference: info.reference, values: info.values };
-    const publicXmp = publicPacket(xmp);
+    const scope = scopeOf(options);
+    const state = readMetadataState(internals, options);
+    const packets = scope === 'all' ? walkPackets(internals, state) : 'not-read';
+    const { reader, info, xmp, mapping } = state;
     return {
-      info: publicInfo,
-      xmp: publicXmp,
+      info: info === undefined ? undefined : { reference: info.reference, values: info.values },
+      xmp: publicPacket(xmp),
       properties: mapping.properties,
       authority: mapping.authority,
-      packets: { components, orphans, scanned },
+      packets,
       findings: reader.findings,
     };
   });

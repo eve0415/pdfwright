@@ -12,6 +12,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
+import { walkedPackets } from '../testing/walkedPackets.ts';
 
 import { formatUuid } from './identifiers.ts';
 import { readMetadata } from './readMetadata.ts';
@@ -73,7 +74,7 @@ describe('metadata in created documents', () => {
     expect([
       metadata.authority,
       metadata.findings,
-      metadata.packets.scanned,
+      walkedPackets(metadata).scanned,
       metadata.properties.filter(property => !['agree', 'absent'].includes(property.agreement)),
       packetText(data, 'DocumentID') === formatUuid(firstId(data)),
       packetText(data, 'InstanceID')?.startsWith('uuid:'),

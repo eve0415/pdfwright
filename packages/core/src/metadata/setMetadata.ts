@@ -23,15 +23,16 @@ import { changedObjectBytes } from '../save/mergeSerialize.ts';
 import { changesDigest, deriveInstanceId, resolveDocumentId } from './identifiers.ts';
 import { XMP_MM_NAMESPACE } from './mapping.ts';
 import { scanPackets } from './packetScan.ts';
-import { MetadataReader, readMetadataState, xmpTokenLimit } from './readMetadata.ts';
+import { MetadataReader, readMetadataState } from './readMetadata.ts';
 import { infoDictionary, managedValues, resolveValues } from './resolveMetadata.ts';
 import { signatureProtection } from './signatures.ts';
+import { xmpTokenLimit } from './xmp/readXmp.ts';
 import { splicePacket } from './xmp/splicePacket.ts';
 import { newPacket } from './xmp/writeXmp.ts';
 import { xmpDateString } from './xmp/xmpDate.ts';
 
 /** Controls XMP identifiers and history: DocumentID is kept, InstanceID derived, revisions removed, and unreadable XMP refused by default; `xmp-unreadable` and `signed-document` are ValidationError reasons, with 160,000 tokens as the default read cap under XMP Part 1, 7.3 and ISO 32000-1:2008, 14.3. */
-export interface SetMetadataOptions extends ReadMetadataOptions {
+export interface SetMetadataOptions extends Omit<ReadMetadataOptions, 'scope'> {
   /** 'keep' (the default) keeps the packet's xmpMM:DocumentID, else derives it from the first file identifier; a value is written as given. */
   documentId?: 'keep' | { readonly value: string };
   /** The xmpMM:InstanceID to write; by default the next save derives it deterministically. */

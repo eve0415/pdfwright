@@ -178,10 +178,32 @@ class Tokenizer {
     return { name, value, span: { start, end: this.position } };
   }
 
+  // Whether the start tag at `start` ends with "/>", found by skipping quoted attribute values, so that the depth limit can be checked before the tag is read; undefined when it has no end.
+  private endsEmpty(start: number): boolean | undefined {
+    const { text } = this;
+    for (let position = start + 1; position < text.length; position++) {
+      const character = text[position];
+      if (character === '"' || character === "'") {
+        const close = text.indexOf(character, position + 1);
+        if (close === -1) {
+          return undefined;
+        }
+        position = close;
+      } else if (character === '>') {
+        return text[position - 1] === '/';
+      }
+    }
+    return undefined;
+  }
+
   private startTag(): void {
     const start = this.position;
     if (this.rootClosed) {
       throw new RefusalError('not-well-formed', start);
+    }
+    // An element with content past the depth limit is refused before its start tag is read; an empty-element tag opens no level.
+    if (this.open.length >= this.limits.maxDepth && this.endsEmpty(start) === false) {
+      throw new RefusalError('too-deep', start);
     }
     this.position++;
     const name = this.name();
@@ -190,6 +212,10 @@ class Tokenizer {
       const space = this.match(SPACE) ?? '';
       if (this.text.startsWith('/>', this.position) || this.text.startsWith('>', this.position)) {
         break;
+      }
+      // The attribute past the limit is refused before it is read, so that nothing in it or after it decides the refusal.
+      if (attributes.length >= this.limits.maxAttributes) {
+        throw new RefusalError('too-many-attributes', this.position);
       }
       if (space === '') {
         throw new RefusalError('not-well-formed', this.position);
@@ -200,12 +226,13 @@ class Tokenizer {
         throw new RefusalError('not-well-formed', attribute.span.start);
       }
       attributes.push(attribute);
-      if (attributes.length > this.limits.maxAttributes) {
-        throw new RefusalError('too-many-attributes', attribute.span.start);
-      }
     }
     const selfClosing = this.text.startsWith('/>', this.position);
     this.position += selfClosing ? 2 : 1;
+    // A start tag whose end the scan above could not find, but the lexer did, is checked here.
+    if (!selfClosing && this.open.length >= this.limits.maxDepth) {
+      throw new RefusalError('too-deep', start);
+    }
     this.emit({ kind: 'start', name, attributes, selfClosing, span: { start, end: this.position } });
     this.rootSeen = true;
     if (selfClosing) {
@@ -215,9 +242,6 @@ class Tokenizer {
       return;
     }
     this.open.push(name);
-    if (this.open.length > this.limits.maxDepth) {
-      throw new RefusalError('too-deep', start);
-    }
   }
 
   private endTag(): void {
@@ -301,7 +325,14 @@ class Tokenizer {
   // What follows the packet trailer, such as padding with NUL bytes, is not read; an invalid character before it is refused.
   run(): void {
     const invalid = INVALID_CHARACTER.exec(this.text)?.index ?? this.text.length;
-    while (!this.trailerSeen && this.position < invalid) {
+    while (!this.trailerSeen && this.position < this.text.length) {
+      // Markup always makes a token, and so does character data inside the root element, an invalid character included; the token past the limit is refused before it is read.
+      if (this.tokenCount >= this.limits.maxTokens && (this.text[this.position] === '<' || this.open.length > 0)) {
+        throw new RefusalError('too-many-tokens', this.position);
+      }
+      if (this.position >= invalid) {
+        break;
+      }
       try {
         if (this.text[this.position] === '<') {
           this.markup();
@@ -315,9 +346,6 @@ class Tokenizer {
       }
       if (this.position > invalid) {
         throw new RefusalError('invalid-character', invalid);
-      }
-      if (this.tokenCount > this.limits.maxTokens) {
-        throw new RefusalError('too-many-tokens', this.position);
       }
     }
     if (!this.trailerSeen && invalid < this.text.length) {

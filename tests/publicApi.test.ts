@@ -110,6 +110,7 @@ describe('public API', () => {
         'preparePdfX4Pages',
         'pt',
         'readMetadata',
+        'readXmp',
         'rect',
         'registeredPrintingConditions',
         'rgb',

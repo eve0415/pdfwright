@@ -1,4 +1,8 @@
+import type { WorkBudget } from '../../error/workBudget.ts';
 import type { XmlAttribute, XmlEncoding, XmlRefusal, XmlSpan, XmlToken } from './xmlTokenizer.ts';
+
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 import { DEFAULT_XML_LIMITS, decodeXml, visitXml } from './xmlTokenizer.ts';
 
@@ -89,6 +93,42 @@ export type XmpUnreadableReason = XmlRefusal | 'undecodable' | 'unbound-prefix' 
 
 export type ReadXmp = { readonly ok: true; readonly packet: ReadPacket } | { readonly ok: false; readonly reason: XmpUnreadableReason };
 
+/** Why `readXmp` cannot read a packet: a DOCTYPE declaration, an entity other than the five XML predefines, a character XML does not allow, XML that is not well-formed, bytes that do not decode, a prefix bound to no namespace, or a structure other than the RDF subset of XMP Part 1, 7.4. */
+export type XmpRefusalReason = Exclude<XmpUnreadableReason, 'too-deep' | 'too-many-attributes' | 'too-many-tokens'>;
+
+/** The packet `readXmp` read, or why it is not an XMP packet. */
+export type XmpReadResult = { readonly ok: true; readonly packet: XmpPacket } | { readonly ok: false; readonly reason: XmpRefusalReason };
+
+/** The limit `readXmp` applies to one packet. */
+export interface ReadXmpOptions {
+  /** Most XML tokens in the packet, counting each start or empty-element tag, end tag, run of character data, CDATA section, comment and processing instruction as one; default 160,000. Past it `readXmp` throws `ResourceLimitError` with reason `max-xmp-tokens`. */
+  readonly maxXmpTokens?: number;
+  /** Most bytes in the packet, checked before any of them is decoded; default 16 MiB, the default `maxDecodedBytes` of a loaded document's streams, and at most 536,870,888, the longest string every supported runtime can hold. Past it `readXmp` throws `ResourceLimitError` with reason `max-xmp-bytes`. */
+  readonly maxXmpBytes?: number;
+}
+
+const DEFAULT_XMP_BYTES = 16 * 1024 * 1024;
+// 2 ** 29 - 24 code units, V8's longest string on 64-bit platforms and the smallest such limit among the runtimes pdfwright supports; a packet decodes to at most one code unit per byte.
+const LONGEST_XMP_BYTES = 536_870_888;
+
+const xmpByteLimit = (options: ReadXmpOptions): number => {
+  // Only an absent limit takes the default; null is refused like any other value that is not a positive safe integer.
+  const limit = options.maxXmpBytes === undefined ? DEFAULT_XMP_BYTES : options.maxXmpBytes;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > LONGEST_XMP_BYTES) {
+    throw new InvalidArgumentError(`maxXmpBytes must be a positive safe integer of at most ${String(LONGEST_XMP_BYTES)}`);
+  }
+  return limit;
+};
+
+/** The XMP token limit `options` give, the default when they give none; throws InvalidArgumentError unless it is a positive safe integer. */
+export const xmpTokenLimit = (options: ReadXmpOptions): number => {
+  const limit = options.maxXmpTokens === undefined ? DEFAULT_XML_LIMITS.maxTokens : options.maxXmpTokens;
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new InvalidArgumentError('maxXmpTokens must be a positive safe integer');
+  }
+  return limit;
+};
+
 interface Attribute extends XmlAttribute {
   readonly namespace: string | undefined;
   readonly localName: string;
@@ -140,7 +180,13 @@ interface Namespace {
 const XML: Namespace = { uri: XML_NAMESPACE };
 const XMLNS: Namespace = { uri: XMLNS_NAMESPACE };
 
-type Scope = ReadonlyMap<string, Namespace>;
+/** The namespaces an element declares, and the scope of its parent, so that an element shares its ancestors' declarations instead of copying them; the tokenizer bounds the chain at the element depth. */
+interface Scope {
+  readonly declared: ReadonlyMap<string, Namespace>;
+  readonly parent: Scope | undefined;
+}
+
+const EMPTY_SCOPE: Scope = { declared: new Map(), parent: undefined };
 
 const intern = (namespaces: Map<string, Namespace>, uri: string): Namespace => {
   const known = namespaces.get(uri);
@@ -153,12 +199,12 @@ const intern = (namespaces: Map<string, Namespace>, uri: string): Namespace => {
 };
 
 // Namespaces in XML 1.0, 3 and 6: xmlns and xmlns:p attributes declare namespaces for the element and its content; xml is bound to its fixed URI.
-const declarations = (attributes: ReadonlyArray<XmlAttribute>, scope: Scope, namespaces: Map<string, Namespace>): Scope => {
+const declarations = (attributes: ReadonlyArray<XmlAttribute>, scope: Scope, namespaces: Map<string, Namespace>, work: WorkBudget | undefined): Scope => {
   const declared = attributes.filter(attribute => attribute.name === 'xmlns' || attribute.name.startsWith('xmlns:'));
   if (declared.length === 0) {
     return scope;
   }
-  const next = new Map(scope);
+  const next = new Map<string, Namespace>();
   for (const attribute of declared) {
     const prefix = attribute.name === 'xmlns' ? '' : attribute.name.slice(6);
     if (
@@ -175,7 +221,18 @@ const declarations = (attributes: ReadonlyArray<XmlAttribute>, scope: Scope, nam
     }
     next.set(prefix, intern(namespaces, attribute.value));
   }
-  return next;
+  work?.charge(next.size);
+  return { declared: next, parent: scope };
+};
+
+const lookup = (prefix: string, scope: Scope): Namespace | undefined => {
+  for (let current: Scope | undefined = scope; current !== undefined; current = current.parent) {
+    const namespace = current.declared.get(prefix);
+    if (namespace !== undefined) {
+      return namespace;
+    }
+  }
+  return undefined;
 };
 
 const resolve = (prefix: string, scope: Scope, isAttribute: boolean): Namespace | undefined => {
@@ -189,7 +246,7 @@ const resolve = (prefix: string, scope: Scope, isAttribute: boolean): Namespace 
   if (prefix === '' && isAttribute) {
     return undefined;
   }
-  const namespace = scope.get(prefix);
+  const namespace = lookup(prefix, scope);
   if (namespace === undefined && prefix !== '') {
     throw new UnreadableError('unbound-prefix');
   }
@@ -214,8 +271,13 @@ const requireUniqueNames = (names: ReadonlyArray<{ readonly namespace: Namespace
   }
 };
 
-const openElement = (token: Extract<XmlToken, { kind: 'start' }>, parent: OpenElement | undefined, namespaces: Map<string, Namespace>): OpenElement => {
-  const scope = declarations(token.attributes, parent?.scope ?? new Map<string, Namespace>(), namespaces);
+const openElement = (
+  token: Extract<XmlToken, { kind: 'start' }>,
+  parent: OpenElement | undefined,
+  namespaces: Map<string, Namespace>,
+  work: WorkBudget | undefined,
+): OpenElement => {
+  const scope = declarations(token.attributes, parent?.scope ?? EMPTY_SCOPE, namespaces, work);
   const [prefix, localName] = splitName(token.name);
   const names = token.attributes.map(attribute => {
     const [attributePrefix, attributeLocal] = splitName(attribute.name);
@@ -271,7 +333,7 @@ interface BuiltTree {
 }
 
 // Builds the element tree as tokens arrive; the tokenizer has already bounded the depth.
-const createTreeBuilder = (): BuiltTree => {
+const createTreeBuilder = (work: WorkBudget | undefined): BuiltTree => {
   const rdfs: Array<XmlElement> = [];
   const instructions: Array<string> = [];
   let packetEnd: number | undefined;
@@ -283,7 +345,7 @@ const createTreeBuilder = (): BuiltTree => {
   const accept = (token: XmlToken): void => {
     const parent = stack.at(-1);
     if (token.kind === 'start') {
-      const open = openElement(token, parent, namespaces);
+      const open = openElement(token, parent, namespaces, work);
       if (open.element.namespace === RDF_NAMESPACE && open.element.localName === 'RDF') {
         rdfs.push(open.element);
       }
@@ -437,7 +499,20 @@ const wrapper = (instructions: ReadonlyArray<string>): XmpPacket['wrapper'] => {
   return { begin: instructions.some(content => content.startsWith('begin=')), end: end === 'r' || end === 'w' ? end : undefined };
 };
 
-const findingsOf = (encoding: XmlEncoding, subjects: Subjects, properties: ReadonlyArray<ReadProperty>): Array<XmpFinding> => {
+// The longest name a finding's detail shows, in UTF-16 code units.
+const SHOWN_NAME = 256;
+
+// The namespace and local name as one text, cut to SHOWN_NAME code units with an ellipsis after the cut and never inside a surrogate pair; only the part shown is copied, so a long namespace costs no more per finding than a short one.
+const shownName = (namespace: string, localName: string): string => {
+  if (namespace.length + localName.length <= SHOWN_NAME) {
+    return `${namespace}${localName}`;
+  }
+  const kept = namespace.length >= SHOWN_NAME ? namespace.slice(0, SHOWN_NAME) : `${namespace}${localName.slice(0, SHOWN_NAME - namespace.length)}`;
+  const last = kept.charCodeAt(kept.length - 1);
+  return `${last >= 0xd8_00 && last <= 0xdb_ff ? kept.slice(0, -1) : kept}…`;
+};
+
+const findingsOf = (encoding: XmlEncoding, subjects: Subjects, properties: ReadonlyArray<ReadProperty>, work: WorkBudget | undefined): Array<XmpFinding> => {
   const findings: Array<XmpFinding> = [];
   // XMP Part 3 1.6.1: "The XMP must be encoded as UTF-8".
   if (encoding !== 'utf8') {
@@ -450,20 +525,27 @@ const findingsOf = (encoding: XmlEncoding, subjects: Subjects, properties: Reado
   if (distinct.size > 1) {
     findings.push({ code: 'rdf-about-mismatch', detail: `the rdf:Description elements name ${String(distinct.size)} different subjects` });
   }
-  const seen = new Set<string>();
-  const reported = new Set<string>();
-  for (const property of properties) {
-    const name = `${property.namespace}${property.localName}`;
-    if (seen.has(name) && !reported.has(name)) {
-      findings.push({ code: 'duplicate-property', detail: `${name} occurs more than once` });
-      reported.add(name);
+  // Keyed by the namespace and then the local name, so that a long namespace name is hashed once per namespace rather than once per property.
+  const counts = new Map<string, Map<string, number>>();
+  for (const { namespace, localName } of properties) {
+    let byName = counts.get(namespace);
+    if (byName === undefined) {
+      // One namespace object per name makes every property in it carry the same string, whose hash the engine computes once.
+      work?.charge(namespace.length);
+      byName = new Map<string, number>();
+      counts.set(namespace, byName);
     }
-    seen.add(name);
+    work?.charge(localName.length);
+    const count = (byName.get(localName) ?? 0) + 1;
+    byName.set(localName, count);
+    if (count === 2) {
+      findings.push({ code: 'duplicate-property', detail: `${shownName(namespace, localName)} occurs more than once` });
+    }
   }
   return findings;
 };
 
-const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPacket => {
+const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree, work: WorkBudget | undefined): ReadPacket => {
   const { rdfs } = tree;
   // XMP Part 1 7.4: "A single XMP packet shall be serialized using a single rdf:RDF XML element"; 7.3.3: x:xmpmeta or other elements may surround it.
   const [rdf] = rdfs;
@@ -500,7 +582,7 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPac
     properties.push({ namespace, localName, form, textSpan, value, span: { start: offsets.get(textSpan.start) ?? 0, end: offsets.get(textSpan.end) ?? 0 } });
   }
   const packetEnd = tree.packetEnd();
-  const findings = findingsOf(encoding, subjects, properties);
+  const findings = findingsOf(encoding, subjects, properties, work);
   if (packetEnd !== undefined && text.slice(packetEnd).includes('<?xpacket begin=')) {
     findings.push({ code: 'extra-xmp-packet', detail: 'another XMP packet follows the document packet trailer' });
   }
@@ -522,14 +604,15 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree): ReadPac
 /**
  * Reads an XMP packet (XMP Part 1 7): the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements with their spans.
  * Values that are not simple text or arrays of simple items are reported as opaque and never interpreted.
+ * `work`, when given, is charged one step for each namespace binding stored in a scope and one for each character of a key hashed to find duplicate properties.
  */
-export const readXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMITS.maxTokens): ReadXmp => {
+export const parseXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMITS.maxTokens, work?: WorkBudget): ReadXmp => {
   const decoded = decodeXml(bytes);
   if (!decoded.ok) {
     return { ok: false, reason: decoded.reason };
   }
   try {
-    const tree = createTreeBuilder();
+    const tree = createTreeBuilder(work);
     const scanned = visitXml(
       decoded.text,
       token => {
@@ -540,11 +623,43 @@ export const readXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMIT
     if (!scanned.ok) {
       return { ok: false, reason: scanned.reason };
     }
-    return { ok: true, packet: readTree(decoded.text, decoded.encoding, tree) };
+    return { ok: true, packet: readTree(decoded.text, decoded.encoding, tree, work) };
   } catch (error: unknown) {
     if (error instanceof UnreadableError) {
       return { ok: false, reason: error.reason };
     }
     throw error;
+  }
+};
+
+const publicProperty = ({ namespace, localName, form, span, value }: ReadProperty): XmpProperty => ({ namespace, localName, form, span, value });
+
+/**
+ * Reads one XMP packet from its bytes (XMP Part 1, 7): UTF-8, UTF-16 or UTF-32 by its byte-order mark, UTF-32 without one by the encoding of the first "<" and UTF-16 without one by that of a leading "<?", the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements, each with its span in `bytes`.
+ * Values that are not simple text, a URI or an array of simple items are reported as opaque and never interpreted, and no DOCTYPE or entity other than the five XML predefines is read.
+ * A packet that is not XMP is returned with the reason; the work is linear in the length of `bytes`.
+ * @throws ResourceLimitError with reason `max-xmp-bytes` past `maxXmpBytes` bytes, before decoding any, `max-xmp-tokens` past `maxXmpTokens` tokens, `xmp-depth` past 64 nested elements with start and end tags (an empty-element tag has no content and may sit one level deeper), or `xmp-attributes` past 256 attributes on one element.
+ * @throws InvalidArgumentError when `maxXmpTokens` is not a positive safe integer, or `maxXmpBytes` is not one of at most 536,870,888.
+ */
+export const readXmp = (bytes: Uint8Array, options: ReadXmpOptions = {}): XmpReadResult => {
+  const maxTokens = xmpTokenLimit(options);
+  const maxBytes = xmpByteLimit(options);
+  if (bytes.length > maxBytes) {
+    throw new ResourceLimitError('max-xmp-bytes', `the XMP packet has more than maxXmpBytes (${String(maxBytes)}) bytes`);
+  }
+  const read = parseXmp(bytes, maxTokens);
+  if (read.ok) {
+    const { encoding, wrapper: packetWrapper, subject, properties, findings } = read.packet;
+    return { ok: true, packet: { encoding, wrapper: packetWrapper, subject, properties: properties.map(publicProperty), findings } };
+  }
+  switch (read.reason) {
+    case 'too-many-tokens':
+      throw new ResourceLimitError('max-xmp-tokens', `the XMP packet has more than maxXmpTokens (${String(maxTokens)}) XML tokens`);
+    case 'too-deep':
+      throw new ResourceLimitError('xmp-depth', `the XMP packet nests more than ${String(DEFAULT_XML_LIMITS.maxDepth)} elements with start and end tags`);
+    case 'too-many-attributes':
+      throw new ResourceLimitError('xmp-attributes', `an element of the XMP packet has more than ${String(DEFAULT_XML_LIMITS.maxAttributes)} attributes`);
+    default:
+      return { ok: false, reason: read.reason };
   }
 };

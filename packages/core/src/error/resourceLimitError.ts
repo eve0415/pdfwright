@@ -56,6 +56,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-scans` — Scans read from a JPEG, bounded by maxScans.
  * - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
  * - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
+ * - `max-xmp-bytes` — Bytes of an XMP packet `readXmp` reads, bounded by maxXmpBytes.
+ * - `max-xmp-tokens` — XML tokens in an XMP packet `readXmp` reads, bounded by maxXmpTokens.
  * - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
  * - `object-values` — Values in one content operand, including its root value.
@@ -65,6 +67,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
  * - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
  * - `visibility-expression-depth` — Nested arrays of one optional content visibility expression.
+ * - `xmp-attributes` — Attributes on one element of an XMP packet `readXmp` reads, at most 256.
+ * - `xmp-depth` — Nested elements with start and end tags in an XMP packet `readXmp` reads, at most 64.
  */
 export type ResourceLimitReason =
   | 'alignment-work'
@@ -120,6 +124,8 @@ export type ResourceLimitReason =
   | 'max-scans'
   | 'max-table-gap-entries'
   | 'max-token-bytes'
+  | 'max-xmp-bytes'
+  | 'max-xmp-tokens'
   | 'mesh-working-bytes'
   | 'native-group-depth'
   | 'object-values'
@@ -128,7 +134,9 @@ export type ResourceLimitReason =
   | 'reference-depth'
   | 'sampled-function-entries'
   | 'type3-glyph-read-steps'
-  | 'visibility-expression-depth';
+  | 'visibility-expression-depth'
+  | 'xmp-attributes'
+  | 'xmp-depth';
 
 /** An input exceeds a documented size, depth or work limit. */
 export class ResourceLimitError extends PdfwrightError {

@@ -15,6 +15,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pdfInteger, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { walkedPackets } from '../testing/walkedPackets.ts';
 
 import { formatUuid } from './identifiers.ts';
 import { readMetadata } from './readMetadata.ts';
@@ -499,7 +500,7 @@ describe('setting document metadata', () => {
     ]);
     const change = setMetadata(document, INPUT);
     const reloaded = readMetadata(saved(document));
-    expect([change.deletedOrphans, reloaded.packets.orphans, reloaded.packets.components, packetCount(document)]).toStrictEqual([
+    expect([change.deletedOrphans, walkedPackets(reloaded).orphans, walkedPackets(reloaded).components, packetCount(document)]).toStrictEqual([
       [pdfReference(5, 0), pdfReference(6, 0)],
       [],
       [{ owner: pdfReference(8, 0), reference: pdfReference(7, 0) }],
@@ -515,12 +516,13 @@ describe('setting document metadata', () => {
       { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Metadata 4 0 R', '') },
     ]);
     setMetadata(shared, INPUT);
-    const [fromDictionary, fromShared] = [saved(dictionary), saved(shared)].map(document => readMetadata(document));
+    const fromDictionary = readMetadata(saved(dictionary));
+    const fromShared = readMetadata(saved(shared));
     expect([
-      fromDictionary?.xmp?.reference.objectNumber,
-      fromDictionary?.packets.orphans,
-      fromShared?.xmp?.reference.objectNumber,
-      fromShared?.packets.components.map(component => component.reference.objectNumber),
+      fromDictionary.xmp?.reference.objectNumber,
+      walkedPackets(fromDictionary).orphans,
+      fromShared.xmp?.reference.objectNumber,
+      walkedPackets(fromShared).components.map(component => component.reference.objectNumber),
     ]).toStrictEqual([6, [], 7, [4]]);
   });
 
@@ -531,7 +533,7 @@ describe('setting document metadata', () => {
     const metadata = readMetadata(saved(document));
     expect([
       metadata.xmp?.reference.objectNumber,
-      metadata.packets.components.map(item => [item.owner.objectNumber, item.reference.objectNumber]),
+      walkedPackets(metadata).components.map(item => [item.owner.objectNumber, item.reference.objectNumber]),
     ]).toStrictEqual([6, [[1, 4]]]);
     expect(component).toMatchObject({ kind: 'stream', data: new TextEncoder().encode(packet('')) });
   });
@@ -592,12 +594,9 @@ describe('setting document metadata', () => {
     const kept = signed();
     const change = setMetadata(kept, INPUT, { revisions: 'keep' });
     const update = kept.save({ mode: 'incremental' });
-    expect([change.saveMode, change.supersededPackets, update.mode, readMetadata(loadDocument(update.chunks)).packets.scanned.superseded]).toStrictEqual([
-      'incremental-required',
-      1,
-      'incremental',
-      1,
-    ]);
+    expect([change.saveMode, change.supersededPackets, update.mode, walkedPackets(readMetadata(loadDocument(update.chunks))).scanned.superseded]).toStrictEqual(
+      ['incremental-required', 1, 'incremental', 1],
+    );
   });
 
   it('prevents a full save after keeping signed revisions unless invalidation is explicit', () => {
@@ -778,12 +777,9 @@ describe('setting document metadata', () => {
     );
     const change = setMetadata(document, INPUT, { revisions: 'keep' });
     const update = document.save({ mode: 'incremental' });
-    expect([change.saveMode, change.supersededPackets, update.mode, readMetadata(loadDocument(update.chunks)).packets.scanned.superseded]).toStrictEqual([
-      'any',
-      2,
-      'incremental',
-      2,
-    ]);
+    expect([change.saveMode, change.supersededPackets, update.mode, walkedPackets(readMetadata(loadDocument(update.chunks))).scanned.superseded]).toStrictEqual(
+      ['any', 2, 'incremental', 2],
+    );
   });
 
   it.each([
