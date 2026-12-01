@@ -3,6 +3,7 @@ import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { mm } from '../length/length.ts';
 
 import { cloneObject } from './cloneObject.ts';
@@ -84,6 +85,24 @@ describe('structural equality', () => {
   it('compares numbers by value inside containers in lenient mode', () => {
     expect(both(pdfArray([pdfInteger(1)]), pdfArray([pdfReal(1)]))).toStrictEqual([false, true]);
     expect(both(dictionary([['A', pdfInteger(1)]]), dictionary([['A', pdfReal(1)]]))).toStrictEqual([false, true]);
+  });
+
+  it('charges a meter 1 per value visited and the bytes of each string, name or stream data compared, up to the first difference', () => {
+    const value = pdfArray([pdfString(new TextEncoder().encode('ab')), pdfName('C'), pdfInteger(1)]);
+    const chargedFor = (other: PdfObject): readonly [boolean, number] => {
+      const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+      return [deepEqual(value, other, 'strict', meter), meter.used];
+    };
+    // Equal: the array and its three items, plus 2 bytes of string and 1 of name. Different first item: the array and the string only.
+    expect([
+      chargedFor(pdfArray([pdfString(new TextEncoder().encode('ab')), pdfName('C'), pdfInteger(1)])),
+      chargedFor(pdfArray([pdfString(new TextEncoder().encode('xy')), pdfName('C'), pdfInteger(1)])),
+      chargedFor(stream('ab', 2)),
+    ]).toStrictEqual([
+      [true, 7],
+      [false, 4],
+      [false, 1],
+    ]);
   });
 
   it('compares streams by dictionary and data', () => {

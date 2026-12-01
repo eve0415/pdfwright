@@ -53,11 +53,22 @@ const chargedBy = (text: string): number =>
   });
 
 // Object stream `number`, holding object 11 with the value `data`.
-const oneMemberStream = (number: number, data: string): string => `${String(number)} 0 obj\n${streamBody('/Type/ObjStm/N 1/First 5', `11 0 ${data}`)}\nendobj\n`;
+const oneMemberStream = (number: number, data: string): string =>
+  `${String(number)} 0 obj\n${streamBody('/Type/ObjStm/N 1/First 5', `11 0 ${data}`)}\nendobj\n`;
 
-// A file holding only object stream 3, whose header lists `count` members in `header`, padded with spaces to 16 bytes so that files with different headers have the same length.
-const paddedObjectStream = (count: number, header: string, data: string): string =>
-  `%PDF-1.5\n3 0 obj\n${streamBody(`/Type/ObjStm/N ${String(count)}/First 16`, header.padEnd(16) + data)}\nendobj\n`;
+// Object stream `number`, whose header lists `count` members in `header`, padded with spaces to 16 bytes so that files with different headers have the same length.
+const paddedStreamObject = (number: number, count: number, header: string, data: string): string =>
+  `${String(number)} 0 obj\n${streamBody(`/Type/ObjStm/N ${String(count)}/First 16`, header.padEnd(16) + data)}\nendobj\n`;
+
+// A file holding only object stream 3, as paddedStreamObject writes it.
+const paddedObjectStream = (count: number, header: string, data: string): string => `%PDF-1.5\n${paddedStreamObject(3, count, header, data)}`;
+
+// One hundred integers 1, each followed by a space.
+const HUNDRED_ONES = '1 '.repeat(100);
+
+// Object streams 3 and 4 listing `header` with `count` members, the first over an array of HUNDRED_ONES and the second over `later`.
+const twoObjectStreams = (count: number, header: string, later: string): string =>
+  `%PDF-1.5\n${paddedStreamObject(3, count, header, `[${HUNDRED_ONES}]`)}${paddedStreamObject(4, count, header, later)}`;
 
 // The object numbers of the streams reported for an Extends cycle, failing on any other warning.
 const cycleWarnings = (text: string): Array<number | string | undefined> =>
@@ -247,6 +258,26 @@ describe('cross-reference reconstruction', () => {
       [],
       [],
     ]);
+  });
+
+  it.each([
+    ['three objects', '11 0 12 0 13 0 '],
+    ['one object three times', '11 0 11 0 11 0 '],
+  ])('compares a span that members of %s share with a later copy of it once', (_, header) => {
+    // The later stream spells the same array with one more space, so its copies differ in bytes and are compared by value.
+    const later = `[ ${HUNDRED_ONES}]`;
+    // The files differ only in their headers: each shared one scans 10 more header bytes, and the copies are compared once whichever members share them.
+    expect(chargedBy(twoObjectStreams(3, header, later)) - chargedBy(twoObjectStreams(1, '11 0', later))).toBe(20);
+    const { reconstruction } = reconstruct(twoObjectStreams(3, header, later));
+    expect([reconstruction.ambiguous, reconstruction.index.get(11)]).toStrictEqual([[], { type: COMPRESSED, location: 4, generation: 0 }]);
+  });
+
+  it('charges the values it visits when it compares copies by value', () => {
+    const equal = twoObjectStreams(1, '11 0', `[ ${HUNDRED_ONES}]`);
+    const different = twoObjectStreams(1, '11 0', `[ 2${HUNDRED_ONES.slice(1)}]`);
+    // An equal copy is visited whole, the array and its 100 integers; one whose first integer differs stops after the array and that integer.
+    expect(chargedBy(equal) - chargedBy(different)).toBe(99);
+    expect([reconstruct(equal).reconstruction.ambiguous, reconstruct(different).reconstruction.ambiguous]).toStrictEqual([[], [11]]);
   });
 
   it('reports the warnings of a shared member span with each member number at that member, and charges each repeat', () => {

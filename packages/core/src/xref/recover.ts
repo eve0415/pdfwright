@@ -172,9 +172,9 @@ const headerStart = (bytes: Uint8Array, keyword: number): number | undefined => 
   return numberStart;
 };
 
-// Compares two copies' bytes, charging each byte compared to `meter`. Members that share a span share one view of it, which compares equal without a walk.
+// Compares two copies' bytes, charging each byte compared to `meter`. Members that share a span share one view of it, and views of one range compare equal without a walk.
 const sameBytes = (left: Uint8Array, right: Uint8Array, meter: WorkBudget): boolean => {
-  if (left === right) {
+  if (left === right || (left.buffer === right.buffer && left.byteOffset === right.byteOffset && left.length === right.length)) {
     return true;
   }
   if (left.length !== right.length) {
@@ -472,6 +472,24 @@ export const reconstructIndex = (input: ByteSource, context: ObjectStreamContext
   const streams = scanner.members();
   reportExtendsCycles(streams, context);
   const meter = currentMeter();
+  // Whether a copy differs from the latest, by the views of their bytes. A value is read from its view alone, and members sharing a span share its view, so one pair of views recurs across members and object numbers and is compared once.
+  const compared = new Map<Uint8Array, Map<Uint8Array, boolean>>();
+  const differs = (candidate: Candidate, latest: Candidate): boolean => {
+    if (candidate.bytes === latest.bytes) {
+      return false;
+    }
+    let row = compared.get(candidate.bytes);
+    if (row === undefined) {
+      row = new Map();
+      compared.set(candidate.bytes, row);
+    }
+    let result = row.get(latest.bytes);
+    if (result === undefined) {
+      result = !sameBytes(candidate.bytes, latest.bytes, meter) && !deepEqual(candidate.value(), latest.value(), 'strict', meter);
+      row.set(latest.bytes, result);
+    }
+    return result;
+  };
   const ranked: Array<XrefEntry> = [];
   const ambiguous: Array<number> = [];
   for (const [objectNumber, list] of scanner.candidates) {
@@ -481,8 +499,7 @@ export const reconstructIndex = (input: ByteSource, context: ObjectStreamContext
       continue;
     }
     ranked.push(latest.entry);
-    const differs = ordered.some(candidate => !sameBytes(candidate.bytes, latest.bytes, meter) && !deepEqual(candidate.value(), latest.value(), 'strict'));
-    if (differs || scanner.unreadable.has(objectNumber)) {
+    if (ordered.some(candidate => differs(candidate, latest)) || scanner.unreadable.has(objectNumber)) {
       ambiguous.push(objectNumber);
     }
   }
