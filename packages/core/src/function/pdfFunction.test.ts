@@ -407,6 +407,14 @@ describe('stitching functions', () => {
     ['an empty Functions array', { Functions: pdfArray([]), Bounds: numbers([]), Encode: numbers([]) }, /stitching function/],
     ['Functions that is not an array', { Functions: identity() }, /stitching function/],
     ['a Domain of two inputs', { Domain: numbers([0, 1, 0, 1]) }, /stitching function/],
+    // 7.10.4: "Domain0 < Bounds0 < Bounds1 < … < Boundsk–2 < Domain1".
+    ['a bound at the start of the Domain', { Bounds: numbers([0]) }, /intervals/],
+    ['a bound at the end of the Domain', { Bounds: numbers([1]) }, /intervals/],
+    [
+      'bounds that do not increase',
+      { Functions: pdfArray([identity(), identity(), identity()]), Bounds: numbers([0.5, 0.5]), Encode: numbers([0, 1, 0, 1, 0, 1]) },
+      /intervals/,
+    ],
   ])('rejects %s', (_, extra, pattern) => {
     const build = () =>
       createPdfFunction(functionObject(3, { Functions: pdfArray([identity(), identity()]), Bounds: numbers([0.5]), Encode: numbers([0, 1, 0, 1]), ...extra }));

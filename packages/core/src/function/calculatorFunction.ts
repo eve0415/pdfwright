@@ -31,6 +31,23 @@ const literal = (word: string): Token => {
   return word;
 };
 
+// 7.10.5.1: braces "shall delimit expressions that are executed conditionally by the if and ifelse operators", "boolean { expression } if" and "boolean { expression1 } { expression2 } ifelse", and "no 'procedure objects' shall be involved"; braces anywhere else are not a calculator function, and renderers run them differently.
+const conditionalsOnly = (tokens: ReadonlyArray<Token>): void => {
+  for (const [index, token] of tokens.entries()) {
+    if (typeof token !== 'object') {
+      continue;
+    }
+    const next = tokens[index + 1];
+    const previous = tokens[index - 1];
+    const takenByIf = next === 'if' || next === 'ifelse' || (typeof next === 'object' && tokens[index + 2] === 'ifelse');
+    const secondOfIfelse = typeof previous === 'object' && next === 'ifelse';
+    if (!takenByIf && !secondOfIfelse) {
+      throw error('a procedure that if or ifelse does not take', 'calculator-syntax');
+    }
+    conditionalsOnly(token.tokens);
+  }
+};
+
 const lex = (data: Uint8Array): Array<Token> => {
   // ISO 32000-1:2008, 7.10.5.1: calculator code is enclosed in braces; conditional expressions use nested braces.
   const source = new TextDecoder('latin1').decode(data).replaceAll(/%[^\r\n]*/gu, ' ');
@@ -67,6 +84,7 @@ const lex = (data: Uint8Array): Array<Token> => {
   if (typeof first !== 'object') {
     throw error('expected outer braces', 'calculator-syntax');
   }
+  conditionalsOnly(first.tokens);
   return [...first.tokens];
 };
 
