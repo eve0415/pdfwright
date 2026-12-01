@@ -2,7 +2,7 @@ import type { Length, PdfDate } from '@pdfwright/core';
 
 /** A distance in points, as a number or an exact rational length. */
 export type Coordinate = number | Length;
-/** A point measured from the artboard's lower-left corner, with y increasing upward. */
+/** A point measured from the first artboard's lower-left corner, with y increasing upward, whichever artboard it lies on. */
 export type Point = readonly [x: Coordinate, y: Coordinate];
 
 /** Bleed around an artboard, the same on every side or per side, in points. */
