@@ -185,9 +185,12 @@ const evaluateStitched = (entries: FunctionEntries, domain: Array<number>, recur
   if (bounds.length !== functions.items.length - 1 || encode.length !== functions.items.length * 2) {
     throw new ParseError('invalid stitching intervals', 0);
   }
-  // 7.10.4: "Domain0 < Bounds0 < Bounds1 < … < Boundsk–2 < Domain1"; a bound on or past an end of the domain leaves a subdomain empty, which renderers resolve differently.
+  // 7.10.4: "Domain0 < Bounds0 < Bounds1 < … < Boundsk–2 < Domain1", each bound "within the domain". A bound at Domain1 leaves the last subdomain the one point Domain1 closes; one at or below Domain0, or bounds that do not increase, leave a subdomain empty, which renderers resolve differently.
   const points = [domain[0] ?? 0, ...bounds, domain[1] ?? 0];
-  if (bounds.length > 0 && points.some((point, index) => index > 0 && !(point > (points[index - 1] ?? 0)))) {
+  const ordered = points.every(
+    (point, index) => index === 0 || point > (points[index - 1] ?? 0) || (index === points.length - 1 && point === points[index - 1]),
+  );
+  if (bounds.length > 0 && !ordered) {
     throw new ParseError('invalid stitching intervals', 0);
   }
   const subfunctions = functions.items.map(item => recurse(item));

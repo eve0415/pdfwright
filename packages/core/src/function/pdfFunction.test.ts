@@ -400,6 +400,14 @@ describe('stitching functions', () => {
     expect([reversed([0.125]), reversed([0.75])]).toStrictEqual([[0.75], [0.5]]);
   });
 
+  it('applies the last function at Domain1 alone when the last bound is Domain1', () => {
+    // 7.10.4: the last subdomain "includes the upper bound", Boundsk-2 ≤ x ≤ Domain1.
+    const stitched = createPdfFunction(
+      functionObject(3, { Functions: pdfArray([constant(0), constant(1)]), Bounds: numbers([1]), Encode: numbers([0, 1, 0, 1]) }),
+    );
+    expect([stitched([0.999]), stitched([1])]).toStrictEqual([[0], [1]]);
+  });
+
   // ISO 32000-1:2008, 7.10.4, Table 41: the function has one input, k subfunctions with k - 1 Bounds and 2k Encode values.
   it.each([
     ['Bounds of the wrong length', { Bounds: numbers([0.25, 0.5]) }, /intervals/],
@@ -409,7 +417,7 @@ describe('stitching functions', () => {
     ['a Domain of two inputs', { Domain: numbers([0, 1, 0, 1]) }, /stitching function/],
     // 7.10.4: "Domain0 < Bounds0 < Bounds1 < … < Boundsk–2 < Domain1".
     ['a bound at the start of the Domain', { Bounds: numbers([0]) }, /intervals/],
-    ['a bound at the end of the Domain', { Bounds: numbers([1]) }, /intervals/],
+    ['a bound past the end of the Domain', { Bounds: numbers([1.5]) }, /intervals/],
     [
       'bounds that do not increase',
       { Functions: pdfArray([identity(), identity(), identity()]), Bounds: numbers([0.5, 0.5]), Encode: numbers([0, 1, 0, 1, 0, 1]) },
