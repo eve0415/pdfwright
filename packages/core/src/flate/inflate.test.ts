@@ -630,6 +630,23 @@ const stored = (writer: BitWriter, bytes: Uint8Array, final: boolean): void => {
 };
 
 describe('stored block copies', () => {
+  it.each([9, 5])('yields the whole 10-byte stored block at the cap and no chunks at a cap of %i bytes', maxOutputBytes => {
+    const payload = Uint8Array.of(11, 27, 93, 201, 8, 113, 39, 59, 81, 3);
+    const writer = new BitWriter();
+    stored(writer, payload, true);
+    const wrapped = zlib(writer.finish(), payload);
+    expect([...inflateChunks(wrapped, { maxOutputBytes: payload.length })]).toStrictEqual([payload]);
+    const chunks: Array<Uint8Array> = [];
+    const drain = (): void => {
+      for (const chunk of inflateChunks(wrapped, { maxOutputBytes })) {
+        chunks.push(chunk);
+      }
+    };
+    expect(drain).toThrow(ResourceLimitError);
+    expect(drain).toThrow(expect.objectContaining({ reason: 'max-output-bytes' }));
+    expect(chunks).toStrictEqual([]);
+  });
+
   it('copies whole blocks while preserving mixed output, error offsets and partial work', () => {
     for (const sizes of [[0], [1], [65_535], [65_535, 1, 65_535]]) {
       const parts = sizes.map((length, block) => Uint8Array.from({ length }, (_, index) => (index * 31 + block * 17) & 255));
