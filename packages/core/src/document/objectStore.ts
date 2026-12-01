@@ -77,8 +77,8 @@ const MAX_RESOLUTION_DEPTH = 32;
 
 interface Resolution {
   depth: number;
-  // One bit per object number modulo 32 that was checked for a cycle. Undefined means a cycle changed this read.
-  checks: number | undefined;
+  // The exact object numbers checked for a cycle. Undefined means a cycle changed this read.
+  checks: Set<number> | undefined;
 }
 
 // A parsed object or a spare decoded object stream, with the cost it was counted at.
@@ -147,13 +147,10 @@ export class ObjectStore {
   private spareCost = 0;
   // The PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once.
   private readonly pinned = new Map<number, CachedDecoded>();
-  // In-file objects being parsed.
-  private readonly resolving = new Set<number>();
-  // Object streams being decoded, from the end of the stream object's parse until the decode returns; a parse nested in the decode does not clear it.
-  private readonly decoding = new Set<number>();
+  // Objects being parsed or decoded, with the depth of their innermost parse or decode.
+  private readonly activeObjects = new Map<number, number>();
   // Parses and decodes in progress, each nested in the one before; at most MAX_RESOLUTION_DEPTH.
   private depth = 0;
-  private activeObjects = 0;
   private resolution: Resolution | undefined;
   private readonly duplicateKeys = new Set<number>();
   // How the source writes each object asked about, and whether each object stream asked about can hold regular members.
@@ -214,11 +211,24 @@ export class ObjectStore {
     }
   }
 
-  private recordResolution(depth: number, checks: number | undefined): void {
+  private recordDepth(depth: number): void {
     const resolution = this.resolution;
     if (resolution !== undefined) {
       resolution.depth = Math.max(resolution.depth, depth);
-      resolution.checks = resolution.checks === undefined || checks === undefined ? undefined : resolution.checks | checks;
+    }
+  }
+
+  private recordResolution(depth: number, checks: Set<number> | undefined): void {
+    this.recordDepth(depth);
+    const resolution = this.resolution;
+    if (resolution !== undefined) {
+      if (checks === undefined) {
+        resolution.checks = undefined;
+      } else if (resolution.checks !== undefined) {
+        for (const number of checks) {
+          resolution.checks.add(number);
+        }
+      }
     }
   }
 
@@ -226,7 +236,7 @@ export class ObjectStore {
   private measure<T>(read: () => T) {
     const outer = this.resolution;
     const start = this.depth;
-    const resolution: Resolution = { depth: start, checks: 0 };
+    const resolution: Resolution = { depth: start, checks: new Set() };
     this.resolution = resolution;
     try {
       return { value: read(), resolution };
@@ -237,9 +247,17 @@ export class ObjectStore {
     }
   }
 
-  // An ancestor can change a cycle check made during the earlier read. A matching bit requires reading again, including when object numbers share a bit.
+  // An ancestor can change a cycle check made during the earlier read. Check only the objects in progress, at most MAX_RESOLUTION_DEPTH.
   private canReuse(resolution: Resolution): boolean {
-    return resolution.checks !== undefined && (resolution.checks & this.activeObjects) === 0;
+    if (resolution.checks === undefined) {
+      return false;
+    }
+    for (const number of this.activeObjects.keys()) {
+      if (resolution.checks.has(number)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private countCached(resolution: Resolution): boolean {
@@ -252,13 +270,21 @@ export class ObjectStore {
     return true;
   }
 
-  // Enter one more parse or decode and return the caller's object bits to restore on exit.
-  private nest(objectNumber: number): number {
+  private nest(objectNumber: number): number | undefined {
     this.checkDepth(this.depth + 1);
-    this.recordResolution(++this.depth, 0);
-    const previous = this.activeObjects;
-    this.activeObjects |= 1 << objectNumber;
+    this.recordDepth(++this.depth);
+    const previous = this.activeObjects.get(objectNumber);
+    this.activeObjects.set(objectNumber, this.depth);
     return previous;
+  }
+
+  private unnest(objectNumber: number, previous: number | undefined): void {
+    if (previous === undefined) {
+      this.activeObjects.delete(objectNumber);
+    } else {
+      this.activeObjects.set(objectNumber, previous);
+    }
+    this.depth--;
   }
 
   // ISO 32000-1:2008, 7.3.10, EXAMPLE 3: a stream's Length may be an indirect object, even one that follows the stream. A Length whose resolution is already in progress cannot be used.
@@ -277,8 +303,15 @@ export class ObjectStore {
 
   // Whether object `objectNumber` is being parsed, or decoded as an object stream.
   private inProgress(objectNumber: number): boolean {
-    const active = this.resolving.has(objectNumber) || this.decoding.has(objectNumber);
-    this.recordResolution(this.depth, active ? undefined : 1 << objectNumber);
+    const active = this.activeObjects.has(objectNumber);
+    const resolution = this.resolution;
+    if (resolution !== undefined) {
+      if (active) {
+        resolution.checks = undefined;
+      } else {
+        resolution.checks?.add(objectNumber);
+      }
+    }
     return active;
   }
 
@@ -347,7 +380,6 @@ export class ObjectStore {
     const object = this.load(objectNumber);
     // Keep resolution active through Filter and DecodeParms dereferencing (ISO 32000-1:2008, 7.3.8.2, Table 5), after load has finished parsing the stream.
     const previous = this.nest(objectNumber);
-    this.decoding.add(objectNumber);
     try {
       const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
       // A parse made while the resolution of the stream's Length was in progress ends elsewhere than one made after it.
@@ -359,9 +391,7 @@ export class ObjectStore {
       const stream = decodeObjectStream(objectNumber, object?.value ?? { kind: 'null' }, { ...this.context, deref }, currentMeter());
       return { stream, dataStart: span?.dataStart ?? -1, dataEnd: span?.dataEnd ?? -1 };
     } finally {
-      this.decoding.delete(objectNumber);
-      this.activeObjects = previous;
-      this.depth--;
+      this.unnest(objectNumber, previous);
     }
   }
 
@@ -412,8 +442,6 @@ export class ObjectStore {
       return undefined;
     }
     const previous = this.nest(objectNumber);
-    const alreadyResolving = this.resolving.has(objectNumber);
-    this.resolving.add(objectNumber);
     try {
       const meter = currentMeter();
       const context = {
@@ -444,11 +472,7 @@ export class ObjectStore {
       }
       return parsed;
     } finally {
-      if (!alreadyResolving) {
-        this.resolving.delete(objectNumber);
-      }
-      this.activeObjects = previous;
-      this.depth--;
+      this.unnest(objectNumber, previous);
     }
   }
 

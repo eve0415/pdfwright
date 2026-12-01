@@ -15,6 +15,7 @@ import { pt } from '../length/length.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { lengthsInObjectStream, lengthStreamText } from '../testing/streamResolutionGraphs.ts';
 
 import { FullRewriter } from './fullRewrite.ts';
 
@@ -108,6 +109,17 @@ const sparse = (high: number): Uint8Array =>
   ).bytes;
 
 describe('full rewrite', () => {
+  it('saves streams with Lengths in one large object stream at the default limits', () => {
+    const count = 10_000;
+    const pdf = lengthsInObjectStream(count, 'reachable');
+    const saved = loadDocument(loadDocument(pdf.bytes).save({ mode: 'full' }).toBytes());
+    const refs = saved.catalog().get(pdfName('Private').bytes);
+    const streams = refs?.kind === 'array' ? refs.items.map(item => (item.kind === 'reference' ? saved.get(item) : item)) : [];
+    expect(streams.map(stream => (stream.kind === 'stream' ? latin1Text(stream.data) : undefined))).toStrictEqual(
+      Array.from({ length: count }, (_, index) => lengthStreamText(index)),
+    );
+  });
+
   it('covers every object number up to a high one with a compressed cross-reference stream', () => {
     const source = buildPdf([{ xref: 'stream', objects: [catalog, pages, page, content, { number: 10_000, body: '(high)' }], trailer: '/Root 1 0 R' }]).bytes;
     const saved = loadDocument(source).save({ mode: 'full' });

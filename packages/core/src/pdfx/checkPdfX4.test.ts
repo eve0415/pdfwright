@@ -15,6 +15,7 @@ import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralSt
 import { iccProfileBytes, matrixLutTag } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
+import { lengthsInObjectStream, objectStreamDag } from '../testing/streamResolutionGraphs.ts';
 
 import { checkPdfX4, pdfX4Rules } from './checkPdfX4.ts';
 import { preparePdfX4Pages } from './preparePages.ts';
@@ -151,6 +152,13 @@ const info = ['Info', pdfLiteralString('x')] as const;
 const lzwImage = 'BI /W 1 /H 1 /BPC 8 /CS /G /F /LZW ID\nX\nEI';
 
 describe('pdfx structural checker', () => {
+  it.each([
+    ['streams with Lengths in one object stream', () => lengthsInObjectStream(10_000, 'reachable')],
+    ['a 22-level graph of object streams', () => objectStreamDag(22, 1, true)],
+  ])('reports on %s at the default limits', (_name, make) => {
+    expect(checkPdfX4(loadDocument(make().bytes))).toStrictEqual(checkPdfX4(raw()));
+  });
+
   it('checks a stream at the resolution limit and reports an over-deep stream as unreadable', () => {
     const catalog = '/Private 10 0 R';
     const report = (extra: ReadonlyArray<TestObject>) => checkPdfX4(raw({ catalog, extra }, { parsedObjectCacheBytes: 0 }));

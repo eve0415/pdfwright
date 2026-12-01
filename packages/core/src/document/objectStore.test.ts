@@ -11,12 +11,14 @@ import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { pdfDictionary } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { originalValue } from '../save/originalValue.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
+import { lengthsInObjectStream, lengthStreamText, objectStreamDag } from '../testing/streamResolutionGraphs.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
@@ -32,6 +34,8 @@ interface Store {
 
 interface StoreOptions {
   readonly generationMismatch?: 'error' | 'null';
+  readonly maxDecodedBytes?: number;
+  readonly maxObjectStreamMembers?: number;
   readonly parsedObjectCacheBytes?: number;
   readonly source?: ByteSource;
 }
@@ -44,8 +48,8 @@ const contextOf = (warnings: Array<LoadWarning>, options: StoreOptions = {}) => 
   names: new Map<string, Uint8Array>(),
   maxNesting: 256,
   maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
-  maxDecodedBytes: 1_048_576,
-  maxObjectStreamMembers: 1000,
+  maxDecodedBytes: options.maxDecodedBytes ?? 1_048_576,
+  maxObjectStreamMembers: options.maxObjectStreamMembers ?? 1000,
   generationMismatch: options.generationMismatch ?? 'error',
   parsedObjectCacheBytes: options.parsedObjectCacheBytes ?? 1_048_576,
 });
@@ -845,6 +849,38 @@ const mixedChain = (n: number, tail: boolean): TestPdf =>
   ]);
 
 const depthExceeded: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'stream-resolution-depth' });
+
+describe('stream resolution work', () => {
+  it.each([200, 1000, 3000])('resolves %i streams sharing one Length with linear work', count => {
+    const pdf = lengthsInObjectStream(count, 'same-holder');
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), {
+      parsedObjectCacheBytes: 8 * 1_048_576,
+      maxDecodedBytes: 2 * 1_048_576,
+      maxObjectStreamMembers: 5 * count,
+    });
+    const { values, used } = inOperation(() => ({
+      values: Array.from({ length: count }, (_, index) => data(store.resolve(200_000 + index, 0))),
+      used: currentMeter().used,
+    }));
+    expect(values).toStrictEqual(Array.from({ length: count }, (_, index) => lengthStreamText(index)));
+    expect(used).toBeLessThanOrEqual(1400 * count);
+  });
+
+  it.each([
+    [12, 1],
+    [15, 1],
+    [18, 1],
+    [8, 32],
+    [10, 32],
+    [12, 32],
+  ])('resolves a shared DecodeParms graph of %i levels at object number stride %i with linear work', (levels, stride) => {
+    const pdf = objectStreamDag(levels, stride);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: 8 * 1_048_576 });
+    const { value, used } = inOperation(() => ({ value: store.resolve(11, 0), used: currentMeter().used }));
+    expect(value).toStrictEqual(pdfDictionary());
+    expect(used).toBeLessThanOrEqual(4000 * levels);
+  });
+});
 
 const readWithDepth = <T>(read: () => T): T | string => {
   try {
