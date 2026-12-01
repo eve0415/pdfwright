@@ -160,9 +160,7 @@ it('keeps JPEG decoding and additional writers out of loadDocument and its strea
     'save/producedStream.ts',
     'save/trailerCopy.ts',
     'save/xrefWriter.ts',
-    'write/fileIdentifier.ts',
     'write/savedPdf.ts',
-    'write/writeDocument.ts',
   ]);
   expect(code).toMatch(/\bencodedStream\(reference\) \{/u);
   expect(code).toMatch(/\bdecodeStream\(reference, options/u);

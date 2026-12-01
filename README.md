@@ -17,6 +17,8 @@ In Illustrator 30.8.2, PDFs from `@pdfwright/illustrator` opened as editable lay
 
 This example writes a 100 × 60 mm page with bleed and trim boxes, a White spot fill, and a hairline Cut path. `save()` returns ordered byte chunks; call `toBytes()` when one buffer is needed.
 
+`save({ objectStreams: 'generate' })` packs eligible objects, such as pages and font dictionaries, and writes a compressed cross-reference stream in the PDF 1.7 file. Streams, the catalog and Info dictionary stay top-level, along with other values that cannot be packed. The default `'preserve'` writes the same PDF 1.7 bytes as `save()` has always written, with every object top-level and a classic cross-reference table.
+
 ```ts
 import type { SavedPdf } from '@pdfwright/core';
 

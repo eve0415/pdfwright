@@ -224,6 +224,15 @@ const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGra
   return normalized;
 };
 
+/** Wraps content in q and Q to save and restore the graphics state (ISO 32000-1:2008, 8.4.2). */
+export const isolateContent = (data: Uint8Array): Uint8Array => {
+  const isolated = new Uint8Array(data.length + 4);
+  isolated.set([0x71, 0x0a], 0);
+  isolated.set(data, 2);
+  isolated.set([0x51, 0x0a], data.length + 2);
+  return isolated;
+};
+
 export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks = {}): ContentSession => {
   const commands: Array<string> = [];
   let finished = false;

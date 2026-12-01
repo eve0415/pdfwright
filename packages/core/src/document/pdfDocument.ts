@@ -1,6 +1,7 @@
 import type { CreatedMetadataOptions } from '../metadata/createdMetadata.ts';
 import type { DocumentInfo } from '../metadata/documentInfo.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { IndirectObject } from '../write/writeDocument.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
@@ -14,6 +15,7 @@ import type { Separation, SeparationOptions } from './separation.ts';
 
 import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { pdfDateObject } from '../date/pdfDate.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { md5 } from '../hash/md5.ts';
@@ -25,7 +27,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeDocument } from '../write/writeDocument.ts';
 
-import { createContentBuilder } from './contentBuilder.ts';
+import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { groupObject } from './group.ts';
@@ -47,6 +49,29 @@ export interface DocumentOptions {
   /** Info writes an agreeing XMP packet by default; { xmp: false } opts out. An XMP packet requires info.modificationDate. */
   metadata?: CreatedMetadataOptions | { xmp: false };
 }
+
+/** Options for saving a created document as PDF 1.7. */
+export interface CreatedSaveOptions {
+  /** Defaults to 'preserve', which writes every object top-level and uses a classic cross-reference table. 'generate' packs eligible objects under ISO 32000-1:2008, 7.5.7 when the resulting file is readable by readers that limit object numbers based on file length. */
+  readonly objectStreams?: ObjectStreamMode;
+}
+
+const readSaveMode = (options: unknown): ObjectStreamMode => {
+  if (options === undefined) {
+    return 'preserve';
+  }
+  if (typeof options !== 'object' || options === null) {
+    throw new InvalidArgumentError('save options must be an object', 'invalid-save-options');
+  }
+  const mode = 'objectStreams' in options ? options.objectStreams : undefined;
+  if (mode === undefined) {
+    return 'preserve';
+  }
+  if (mode !== 'preserve' && mode !== 'generate') {
+    throw new InvalidArgumentError("objectStreams must be 'preserve' or 'generate'", 'invalid-object-stream-mode');
+  }
+  return mode;
+};
 
 /** Defines required MediaBox and optional CropBox, BleedBox, TrimBox, ArtBox, and transparency group; each box must have nonzero area within MediaBox or raises ValidationError under ISO 32000-1:2008, 7.7.3.3, Table 30. */
 export interface PageOptions {
@@ -73,7 +98,8 @@ export interface PdfDocument {
   /** Adds an indirect object, kept as given except a stream's data whose memory is shared or resizable, which is copied: it must not change afterwards, since `save` writes it then and returns stream data of 16,384 bytes or more as a view of it. */
   object: (value: PdfObject) => PdfReference;
   pieceInfo: (input: DocumentPieceInfoInput) => void;
-  save: () => BufferedSavedPdf;
+  /** Returns buffered chunks and reads only recognised option keys. Throws InvalidArgumentError with reason 'invalid-save-options' for a non-object argument other than undefined, or 'invalid-object-stream-mode' for an unsupported objectStreams value. */
+  save: (options?: CreatedSaveOptions) => BufferedSavedPdf;
 }
 
 /** Draws content and writes page-piece data on a new page; content uses the page coordinates and `PieceInfoInput` requires a caller date under ISO 32000-1:2008, 7.7.3.3 and 14.5. */
@@ -119,15 +145,6 @@ const validateBox = (box: PdfRect, mediaBox: PdfRect, fractionDigits: number): v
   if (left < mediaLeft || bottom < mediaBottom || right > mediaRight || top > mediaTop) {
     throw new ValidationError('page box extends beyond MediaBox; writer policy requires every effective box to fit inside it');
   }
-};
-
-export const isolateContent = (data: Uint8Array): Uint8Array => {
-  // ISO 32000-1:2008, 8.4.2 defines q and Q as saving and restoring the entire graphics state.
-  const isolated = new Uint8Array(data.length + 4);
-  isolated.set([0x71, 0x0a], 0);
-  isolated.set(data, 2);
-  isolated.set([0x51, 0x0a], data.length + 2);
-  return isolated;
 };
 
 const allocateImageNumbers = (images: ReadonlyArray<ImageRecord>, firstNumber: number) => {
@@ -342,7 +359,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         },
       };
     },
-    save: (): BufferedSavedPdf => {
+    save: (saveOptions): BufferedSavedPdf => {
+      const objectStreams = readSaveMode(saveOptions);
       const catalog = new PdfDictionaryEntries([
         [pdfName('Type').bytes, pdfName('Catalog')],
         [pdfName('Pages').bytes, pdfReference(2, 0)],
@@ -423,14 +441,14 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       }
       const { info } = options;
       if (metadata?.xmp !== true || info === undefined) {
-        return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: options.fileIdentifier });
+        return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: options.fileIdentifier, objectStreams });
       }
       // ISO 32000-1:2008, Table 28, Metadata: the catalog names the document packet, the last object.
       const packetNumber = objects.length + 1;
       catalog.set(pdfName('Metadata').bytes, pdfReference(packetNumber, 0));
       const created = createdPacket({ objects, trailer, info, options: metadata, fileIdentifier: options.fileIdentifier, fractionDigits });
       objects.push({ objectNumber: packetNumber, generation: 0, value: created.packet });
-      return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: created.fileIdentifier });
+      return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: created.fileIdentifier, objectStreams });
     },
   };
   registerFontHost(document, handles.fontHost);
