@@ -108,26 +108,37 @@ const optionalInteger = (loaded: LoadedDocument, entries: PdfDictionaryEntries, 
 const blockLimitError = (): ResourceLimitError =>
   new ResourceLimitError('max-native-bytes', `Illustrator private-data blocks exceed maxNativeBytes plus ${String(BLOCK_ALLOWANCE_BYTES)} bytes`);
 
-const readPrivateStream = (loaded: LoadedDocument, value: PdfObject | undefined, what: string, limit: number): Uint8Array => {
+interface PrivateStream {
+  readonly data: Uint8Array;
+  readonly charged: number;
+}
+
+/** Reads the bytes of a private-data stream and how much of the allowance it used. */
+export const readPrivateStream = (loaded: LoadedDocument, value: PdfObject | undefined, what: string, limit: number): PrivateStream => {
   // ISO 32000-1:2008, 7.3.8.1: a stream is an indirect object.
   if (value?.kind !== 'reference') {
-    throw new ParseError(`Illustrator ${what} is not a stream`, 0);
+    throw new ParseError(`Illustrator ${what} is not a stream`, 0, 'illustrator-stream-type');
   }
   try {
     const encoded = loaded.encodedStream(value);
     if (encoded.filters.length > 0) {
-      return loaded.decodeStream(value, { maxDecodedBytes: limit, imageFilters: 'refuse' }).data;
+      const { data, filterOutputBytes } = loaded.decodeStream(value, { maxDecodedBytes: limit, maxFilterOutputBytes: limit, imageFilters: 'refuse' });
+      // Identity Crypt passes its input through without producing any bytes, but the bytes joined as a block still count.
+      return { data, charged: Math.max(data.length, filterOutputBytes) };
     }
     if (encoded.data.length > limit) {
       throw blockLimitError();
     }
-    return encoded.data;
+    return { data: encoded.data, charged: encoded.data.length };
   } catch (error: unknown) {
     if (error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes') {
       throw blockLimitError();
     }
+    if (error instanceof ResourceLimitError && error.reason === 'stream-resolution-depth') {
+      throw new ParseError(`Illustrator ${what}: ${error.message}`, 0, 'stream-resolution-depth');
+    }
     if (error instanceof InvalidArgumentError && error.reason === 'not-a-stream') {
-      throw new ParseError(`Illustrator ${what} is not a stream`, 0);
+      throw new ParseError(`Illustrator ${what} is not a stream`, 0, 'illustrator-stream-type');
     }
     if (error instanceof UnsupportedFeatureError) {
       throw new UnsupportedFeatureError(`Illustrator ${what}: ${error.message}`, error.reason === 'crypt-filter' ? 'stream-filter' : error.reason);
@@ -218,7 +229,7 @@ const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardD
   }
 };
 
-/** Resolves the first page's Illustrator page-piece data, joins its private-data blocks and decompresses the native payload they wrap, refusing blocks that total more than `maxNativeBytes` plus 1 MiB and a payload larger than `maxNativeBytes`. */
+/** Resolves the first page's Illustrator page-piece data, joins its private-data blocks and decompresses the native payload they wrap, limiting the blocks' stored or filter-produced bytes to `maxNativeBytes` plus 1 MiB and the payload to `maxNativeBytes`. */
 export const readIllustratorContainer = (
   pdf: Uint8Array,
   zstandard: ZstandardDecompressor,
@@ -266,7 +277,7 @@ export const readIllustratorContainer = (
   const spelling = indexed[0]?.spelling;
   // The two spellings do not share one numbering, so blocks under both leave the order of the payload unknown, whatever NumBlock says.
   if (indexed.some(block => block.spelling !== spelling)) {
-    throw new ParseError('Illustrator private-data blocks mix the AIPDFPrivateData and AIPrivateData key spellings', 0);
+    throw new ParseError('Illustrator private-data blocks mix the AIPDFPrivateData and AIPrivateData key spellings', 0, 'illustrator-block-spelling');
   }
   const numBlock = optionalInteger(loaded, privateData, 'NumBlock');
   // The dictionary as read keeps only the last value of a repeated key, so a block key repeated in the object that holds Private leaves the blocks NumBlock counts unknown.
@@ -279,7 +290,11 @@ export const readIllustratorContainer = (
   );
   // A NumBlock entry counts the blocks, which are numbered from 1, so a gap, an extra block, two keys for one number, such as 1 and 01, or a repeated block key is refused before a block is read or decoded.
   if (numBlock !== undefined && (repeatedBlock || indexed.length !== numBlock || indexed.some((block, position) => block.index !== position + 1))) {
-    throw new ParseError(`Illustrator ${spelling ?? 'private-data'} blocks are not numbered 1 to NumBlock ${String(numBlock)}`, 0);
+    throw new ParseError(
+      `Illustrator ${spelling ?? 'private-data'} blocks are not numbered 1 to NumBlock ${String(numBlock)}`,
+      0,
+      'illustrator-block-numbering',
+    );
   }
   // Each block is its own stream object, so two keys that name one object would join that stream twice and multiply the work a small file asks for.
   const references = indexed.flatMap(({ name }) => {
@@ -287,16 +302,16 @@ export const readIllustratorContainer = (
     return value?.kind === 'reference' ? [value.objectNumber] : [];
   });
   if (new Set(references).size !== references.length) {
-    throw new ParseError('Illustrator private-data blocks name one stream object under two keys', 0);
+    throw new ParseError('Illustrator private-data blocks name one stream object under two keys', 0, 'illustrator-block-reference');
   }
   // The blocks are read in order against what remains of one total, so the first block to cross it stops the work and no later block is read.
   const blockLimit = Math.min(maxNativeBytes + BLOCK_ALLOWANCE_BYTES, Number.MAX_SAFE_INTEGER);
   let remaining = blockLimit;
   const blocks: Array<Uint8Array> = [];
   for (const { name } of indexed) {
-    const block = readPrivateStream(loaded, privateData.get(key(name)), name, remaining);
-    blocks.push(block);
-    remaining -= block.length;
+    const { data, charged } = readPrivateStream(loaded, privateData.get(key(name)), name, remaining);
+    blocks.push(data);
+    remaining -= charged;
   }
   const blockLengths = blocks.map(block => block.length);
   const joined = join(blocks);
@@ -318,7 +333,7 @@ export const readIllustratorContainer = (
     windowDescriptor: compression.kind === 'zstandard' ? compression.windowDescriptor : undefined,
     pageDate,
     applicationDate,
-    metaData: privateData.has(key('AIMetaData')) ? readPrivateStream(loaded, privateData.get(key('AIMetaData')), 'AIMetaData', blockLimit) : undefined,
+    metaData: privateData.has(key('AIMetaData')) ? readPrivateStream(loaded, privateData.get(key('AIMetaData')), 'AIMetaData', blockLimit).data : undefined,
     native,
     pageCount: loaded.pageCount,
     // ISO 32000-1:2008, 14.11.2: the TrimBox, which defaults to the CropBox, bounds the finished page, reduced to its intersection with the MediaBox; 7.7.3.4: UserUnit scales its default units.

@@ -14,7 +14,7 @@ import { readNative } from './readNative.ts';
 export interface ReadIllustratorPdfOptions {
   /** Decodes the `%AI24_ZStandard_Data` payload's Zstandard frame; the package supplies no Zstandard decoder. A `%AI12_CompressedData` payload is zlib data and is inflated without it. */
   readonly zstandard: ZstandardDecompressor;
-  /** The largest decompressed native payload accepted, in bytes. Defaults to 256 MiB. A zlib payload stops inflating at the limit, while a Zstandard payload is measured after `zstandard` returns. The private-data blocks share this limit plus 1 MiB before joining. Exceeding either limit raises `ResourceLimitError` with reason `max-native-bytes`. */
+  /** The largest decompressed native payload accepted, in bytes. Defaults to 256 MiB. A zlib payload stops inflating at the limit, while a Zstandard payload is measured after `zstandard` returns. The private-data blocks share this limit plus 1 MiB for unfiltered bytes and the output of all filter and predictor stages. Exceeding either limit raises `ResourceLimitError` with reason `max-native-bytes`. */
   readonly maxNativeBytes?: number;
   /** What the reader does with native content `IllustratorDocument` cannot hold, such as text: `'skip'`, the default, leaves it out of `document` and counts it in `skipped`; `'refuse'` raises `UnsupportedFeatureError` at the first such construct, with the reason `native-<kind>` that names its `SkippedNativeKind`. */
   readonly unsupportedContent?: UnsupportedNativeContent;
