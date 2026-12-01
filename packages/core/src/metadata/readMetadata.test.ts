@@ -321,6 +321,23 @@ describe('reading document metadata', () => {
     expect(() => readMetadata(document, { maxXmpTokens: limit })).toThrow(InvalidArgumentError);
   });
 
+  it('refuses a null XMP token limit rather than reading it as absent', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    // @ts-expect-error A caller without type checking can pass null.
+    expect(() => readMetadata(document, { maxXmpTokens: null })).toThrow(InvalidArgumentError);
+  });
+
   it('refuses a value that did not come from loadDocument', () => {
     const document = loadDocument(
       buildPdf([

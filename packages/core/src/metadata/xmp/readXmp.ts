@@ -111,7 +111,8 @@ const DEFAULT_XMP_BYTES = 16 * 1024 * 1024;
 const LONGEST_XMP_BYTES = 536_870_888;
 
 const xmpByteLimit = (options: ReadXmpOptions): number => {
-  const limit = options.maxXmpBytes ?? DEFAULT_XMP_BYTES;
+  // Only an absent limit takes the default; null is refused like any other value that is not a positive safe integer.
+  const limit = options.maxXmpBytes === undefined ? DEFAULT_XMP_BYTES : options.maxXmpBytes;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > LONGEST_XMP_BYTES) {
     throw new InvalidArgumentError(`maxXmpBytes must be a positive safe integer of at most ${String(LONGEST_XMP_BYTES)}`);
   }
@@ -120,7 +121,7 @@ const xmpByteLimit = (options: ReadXmpOptions): number => {
 
 /** The XMP token limit `options` give, the default when they give none; throws InvalidArgumentError unless it is a positive safe integer. */
 export const xmpTokenLimit = (options: ReadXmpOptions): number => {
-  const limit = options.maxXmpTokens ?? DEFAULT_XML_LIMITS.maxTokens;
+  const limit = options.maxXmpTokens === undefined ? DEFAULT_XML_LIMITS.maxTokens : options.maxXmpTokens;
   if (!Number.isSafeInteger(limit) || limit < 1) {
     throw new InvalidArgumentError('maxXmpTokens must be a positive safe integer');
   }

@@ -474,6 +474,13 @@ describe('readXmp', () => {
     expect(() => readXmp(encode(sevenTokens), { maxXmpBytes })).toThrow(InvalidArgumentError);
   });
 
+  it('refuses a null limit rather than reading it as absent', () => {
+    // @ts-expect-error A caller without type checking can pass null.
+    expect(() => readXmp(encode(sevenTokens), { maxXmpTokens: null })).toThrow(InvalidArgumentError);
+    // @ts-expect-error A caller without type checking can pass null.
+    expect(() => readXmp(encode(sevenTokens), { maxXmpBytes: null })).toThrow(InvalidArgumentError);
+  });
+
   it('accepts maxXmpBytes up to 536,870,888, the longest string every runtime holds', () => {
     expect(readXmp(encode(sevenTokens), { maxXmpBytes: 536_870_888 })).toStrictEqual(readXmp(encode(sevenTokens)));
   });
