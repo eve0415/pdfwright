@@ -183,9 +183,12 @@ export const decodeProgressiveScan = (scan: ProgressiveScan, frame: Frame, buffe
           return invalid(0, 'EOB run continues past a restart marker');
         }
         reader.restart((decodedMcus / scan.restartInterval - 1) % 8);
-        predictors.fill(0);
+        for (let position = 0; position < predictors.length; position++) {
+          predictors[position] = 0;
+        }
       }
-      for (const [position, target] of targets.entries()) {
+      for (let position = 0; position < targets.length; position++) {
+        const target = targets[position] ?? invalid(0, 'scan component is missing');
         const { buffer, table, across, down } = target;
         for (let vertical = 0; vertical < down; vertical++) {
           for (let horizontal = 0; horizontal < across; horizontal++) {
