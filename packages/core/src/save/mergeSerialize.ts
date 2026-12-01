@@ -2,7 +2,6 @@ import type { ObjectStore } from '../document/objectStore.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SourceEntry, SourceNode } from '../parse/parseObject.ts';
-import type { PdfEmitter } from './emitter.ts';
 import type { SaveWarning } from './saveWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -13,6 +12,7 @@ import { streamSpans } from '../object/streamBytes.ts';
 import { isRegular } from '../parse/characterClass.ts';
 import { STREAM_END, needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
 
+import { PdfEmitter } from './emitter.ts';
 import { originalValue } from './originalValue.ts';
 
 export interface MergeContext {
@@ -172,17 +172,28 @@ export interface ChangedObjectOptions {
   readonly fractionDigits: number;
 }
 
-/** The bytes a save writes for the value of a changed or new object, serialized against the source object of the same number as both writers do, so that a value copied from the source is never refused. */
-export const changedObjectBytes = (objectNumber: number, value: PdfObject, options: ChangedObjectOptions): Uint8Array => {
+const changedObjectContext = (objectNumber: number, options: ChangedObjectOptions): MergeContext => {
   const original = originalValue(options.store, objectNumber);
-  const writer = new ByteWriter();
-  mergeSerialize(writer, value, {
+  return {
     original: original?.node,
     bytes: original?.bytes ?? new Uint8Array(),
     fractionDigits: options.fractionDigits,
     warn: (): void => {
       // The writers report duplicate keys when they write the object.
     },
-  });
+  };
+};
+
+/** The bytes a save writes for a changed or new direct value, preserving syntax carried forward from the source. */
+export const changedObjectBytes = (objectNumber: number, value: PdfDirectObject, options: ChangedObjectOptions): Uint8Array => {
+  const writer = new ByteWriter();
+  mergeSerialize(writer, value, changedObjectContext(objectNumber, options));
   return writer.toUint8Array();
+};
+
+/** The bytes a save writes for a changed or new value, keeping views of stream spans for hashing. */
+export const changedObjectChunks = (objectNumber: number, value: PdfObject, options: ChangedObjectOptions): ReadonlyArray<Uint8Array> => {
+  const emitter = new PdfEmitter();
+  emitMerged(emitter, value, changedObjectContext(objectNumber, options));
+  return emitter.finish();
 };

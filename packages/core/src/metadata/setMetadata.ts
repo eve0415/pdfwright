@@ -18,7 +18,7 @@ import { createMd5 } from '../hash/md5.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
-import { changedObjectBytes } from '../save/mergeSerialize.ts';
+import { changedObjectChunks } from '../save/mergeSerialize.ts';
 
 import { changesDigest, deriveInstanceId, resolveDocumentId } from './identifiers.ts';
 import { XMP_MM_NAMESPACE } from './mapping.ts';
@@ -323,8 +323,8 @@ export const setMetadata = (document: LoadedDocument, input: MetadataInput, opti
     // When the InstanceID is derived, the digest covers every other object the save writes, the Info dictionary included, and the packet with a fixed-width placeholder.
     const produce = (changes: ReadonlyMap<number, ObjectChange>, fractionDigits: number): ProducedPacket => {
       const serializeOptions = { store: objects.store, fractionDigits };
-      const serialize = ({ objectNumber, value }: { readonly objectNumber: number; readonly value: PdfObject }): Uint8Array =>
-        changedObjectBytes(objectNumber, value, serializeOptions);
+      const serialize = ({ objectNumber, value }: { readonly objectNumber: number; readonly value: PdfObject }): ReadonlyArray<Uint8Array> =>
+        changedObjectChunks(objectNumber, value, serializeOptions);
       let { instanceId } = options;
       if (instanceId === undefined) {
         const draft = write(managedValues(resolved, input, { documentId, instanceId: SAMPLE_INSTANCE_ID, versionId, renditionClass }));

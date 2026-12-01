@@ -15,7 +15,10 @@ const bytes = (length: number, first = 0): Uint8Array => Uint8Array.from({ lengt
 
 const hex = (data: Uint8Array): string => [...data].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
-const serialized = ({ value }: { readonly value: PdfObject }): Uint8Array => serializeObject(value, { fractionDigits: 5 });
+const serialized = ({ value }: { readonly value: PdfObject }): ReadonlyArray<Uint8Array> => {
+  const bytes = serializeObject(value, { fractionDigits: 5 });
+  return [bytes.subarray(0, 1), bytes.subarray(1)];
+};
 
 const digestOf = (entries: ReadonlyArray<readonly [number, ObjectChange]>): string => hex(changesDigest(new Map(entries), new Set([9]), serialized));
 
