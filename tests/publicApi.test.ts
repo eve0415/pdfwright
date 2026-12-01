@@ -14,6 +14,7 @@ import {
   pt,
   splitByFont,
   rect,
+  walkPaints,
 } from '@pdfwright/core';
 import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { decompress } from 'fzstd';
@@ -120,6 +121,7 @@ describe('public API', () => {
         'srgbColorSource',
         'srgbProfileBytes',
         'subtract',
+        'walkPaints',
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
       ],
@@ -161,6 +163,28 @@ describe('@pdfwright/core', () => {
       { name: 'Cut', kind: 'spot', painted: ['stroke'] },
       { name: 'White', kind: 'spot', painted: ['fill'] },
     ]);
+  });
+
+  it('walks the paints of a page it saved, in their colours', () => {
+    const document = createDocument();
+    const cut = document.separation({ name: 'Cut', alternate: cmyk(0, 1, 0, 0) });
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.path(path => path.rect(10, 10, 20, 20));
+      content.fill('nonzero');
+      content.strokeColor(cut, 0.5);
+      content.path(path => path.rect(10, 10, 80, 80));
+      content.stroke();
+    });
+    const paints: Array<string> = [];
+    const walk = walkPaints(loadDocument(document.save().toBytes()), 0, paint => {
+      if (paint.mark === 'colour') {
+        const { space, components, alternate } = paint.colour;
+        paints.push(`${paint.operation} ${space.family} ${components.join(' ')} ${alternate?.components.join(' ') ?? ''}`.trim());
+      }
+      return undefined;
+    });
+    expect([paints, walk.complete, walk.paints]).toStrictEqual([['fill DeviceCMYK 0 0 0 0', 'stroke Separation 0.5 0 0.5 0 0'], true, 2]);
   });
 
   it('embeds a font once per document and refuses one whose fsType restricts embedding', () => {

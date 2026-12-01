@@ -188,11 +188,11 @@ export const addVarnishPlate = (input: Uint8Array): VarnishEdit => {
 
 ## Inspecting a file
 
-`listFonts`, `listColorants`, `extractText` and `matchText` read a loaded document without changing it.
-Damaged content never makes them throw: what cannot be read becomes a warning or a problem, and the page results of `listColorants` and `extractText` say `complete: false`.
+`listFonts`, `listColorants`, `walkPaints`, `extractText` and `matchText` read a loaded document without changing it.
+Damaged content never makes them throw: what cannot be read becomes a warning or a problem, and the page results of `listColorants`, `walkPaints` and `extractText` say `complete: false`.
 They throw `InvalidArgumentError` for a page index that is not a page or a mode, limit or page list outside its type, as `orderGlyphs` does for a layout it does not know, and `ResourceLimitError` past their limits.
 The inspection functions bound content interpretation as follows. A form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance counts each time it is drawn.
-`extractText`, `listFonts` and `listColorants` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page; an absent or `null` option is the default.
+`extractText`, `listFonts`, `listColorants` and `walkPaints` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page; an absent or `null` option is the default.
 `listFonts` checks them always, but they bound content only when `shownOn` has it interpret the pages.
 
 | Limit                                               |      Value | Configurable by   | Error                |
@@ -248,6 +248,83 @@ A device colour space that a paint uses is read as the `DefaultGray`, `DefaultRG
 `All` and `None` have the kinds `all` and `none`, Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`, and `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
 A name that any colour space on the page gives as a spot, as a component or as an extra `Colorants` entry, is `spot` even where an NChannel space's `Process` dictionary also lists it, and its `painted`, `selected` and `declared` then include its uses as that process component.
 A `SeparationInfo` device colorant takes its kind from the colour spaces that name it, and from its name only where none does.
+
+### Paints
+
+`walkPaints(document, pageIndex, visit, options)` calls `visit` with each painting operation of a page in content order, then with those of the annotations its `annotations` option chooses, until `visit` returns `'stop'`.
+It walks fills, strokes, glyph fills and strokes, images, image masks and shadings, in forms, tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, and reports each chosen annotation without an appearance to draw.
+A fill and stroke and text that fills and strokes give two paints, fill first; a tiling pattern's paint and a Type 3 glyph are not paints of their own, since the paints of the cell or the glyph's procedure follow, and paths that only clip are not paints.
+Each paint says what it marks:
+
+- `mark: 'none'` leaves no mark, because optional content hides it in a reading every renderer shares, its alpha is 0 (for an image or image mask, that of the transparency groups it is in, since Ghostscript draws an image it downsamples whatever its own alpha), it is in a soft mask's group, or it paints a Pattern space with no pattern.
+- `mark: 'colour'` deposits `colour`, composited with the Normal blend mode and no transfer function: its space, its components after Default colour space substitution and an Indexed space's lookup, and for a Separation or DeviceN space the `alternate` colour its tint transform gives.
+- `mark: 'unknown'` is a paint whose colour the walk does not know: an image's samples, a shading, a paint that optional content hides only in a reading renderers differ on (a membership dictionary with a visibility expression, the `AllOn` policy, an unknown policy, or an `OCGs` entry that is not an array of groups, which 8.11.2.2 reads as this does, or a repeated key in an optional content dictionary, and an annotation's `OC` entry, which Ghostscript ignores when printing), a colour that cannot be resolved (an Indexed index past `hival` or below -1, which renderers paint differently, among them), a `None` separation or a DeviceN space of `None` colorants only, which renderers paint differently, an annotation without an appearance, a blend mode other than Normal, a transfer function (`TR`, `TR2`, or that of the paint that draws a tiling cell), or a device colour that a Default colour space replaces with a space other than ICCBased, which MuPDF does not apply, or where the streams drawing it give different Default spaces, since Ghostscript and Poppler read them from other streams than the current resource dictionary 8.6.5.6 names.
+
+Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in and its open marked content; what it shares with other paints is frozen, so the walk allocates one object a paint.
+Optional content is read as `listColorants` reads it, apart from what it hides only in a reading renderers differ on, which is unknown, and `optionalContent: 'ignore'` reads every paint as visible. The walk takes `maxOperations`, `maxContentBytes`, `maxGlyphs` and `cmapProvider` as `extractText` does, and evaluating a tint transform counts against the processed bytes of the call, one byte for each function evaluated besides the length of each type 4 program and the samples of each type 0 function.
+
+This example accepts a page only when the walk reads every paint, those of printable annotations included, as leaving no mark or depositing white, and reads the whole page as regular content.
+
+```ts
+import type { PagePaint, PaintColour } from '@pdfwright/core';
+
+import { loadDocument, walkPaints } from '@pdfwright/core';
+
+const isWhite = ({ space, components, alternate }: PaintColour): boolean => {
+  switch (space.family) {
+    case 'DeviceGray':
+    case 'DeviceRGB': {
+      return components.every(value => value === 1);
+    }
+    case 'DeviceCMYK': {
+      return components.every(value => value === 0);
+    }
+    case 'Separation':
+    case 'DeviceN': {
+      return components.every(value => value === 0) && alternate !== undefined && isWhite(alternate);
+    }
+    default: {
+      return false;
+    }
+  }
+};
+
+const leavesNoInk = (paint: PagePaint): boolean => paint.mark === 'none' || (paint.mark === 'colour' && isWhite(paint.colour));
+
+export const paintsOnlyWhite = (input: Uint8Array, pageIndex: number): boolean => {
+  const walk = walkPaints(loadDocument(input), pageIndex, paint => (leavesNoInk(paint) ? undefined : 'stop'), { annotations: 'printable' });
+  return walk.complete && !walk.stopped;
+};
+```
+
+White is what each colour space calls no ink: 1 in DeviceGray and in each DeviceRGB component, 0 in each DeviceCMYK component.
+A Separation or DeviceN colour is white only at tint 0 in every colorant and when its alternate colour is white too, since a device with the colorant puts no ink on its plate and a composite render paints the alternate; a spot named `White` at tint 1 is ink.
+The example treats CalGray, CalRGB, Lab and ICCBased colours, also where a Default colour space puts them in place of a device space, as ink, since whether they are white depends on the profile and the output.
+It reads an `unknown` paint as ink, and a page whose walk is not `complete` as not only white. It does not consider geometry: a paint outside the page's boxes, wholly clipped away or covered by a later paint still counts.
+Overprint is not considered either: it can only leave a colour that was painted before unchanged ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)).
+
+The example is backed by recorded comparisons with Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03, whose readings of 47 pages the oracle test records, and by the walk taking colours only from the regular class of content and functions below. It is not a proof: a caller who needs certainty for arbitrary files should render the page. MuPDF draws no ink for a Separation or DeviceN colour whose tints are all 0, whatever its tint transform, so the comparisons for tint transforms rest on Ghostscript and Poppler.
+
+The walk is incomplete, with a `renderers-differ` warning, for content outside the regular class:
+
+- an operator that Annex A of ISO 32000-1:2008 does not define, also between `BX` and `EX`, such as a glued `fQ`, which Ghostscript splits;
+- an operator with operands past those it takes, of another type, or outside the values its clause allows: a number of 2^31 or more in magnitude; a device colour component outside 0 to 1; `SC`, `sc`, `SCN` or `scn` operands that are not the components of the current space within their ranges, an Indexed index that is not an integer, and a name other than the pattern of `SCN` or `scn` in a Pattern space; a render mode other than 0 to 7; and line caps, joins, widths, miter limits, flatness and dash arrays outside the values of Table 52;
+- a colour operator in a `d1` glyph procedure, which Poppler applies where it does not cache the glyph, and a comment that ends one content stream, which MuPDF and Poppler carry into the next;
+- an inline image that writes a key twice, an image mask with a ColorSpace, an indirect `ImageMask` or more than 1 bit a sample, an XObject that is neither a form nor an image, and a tiling pattern whose `PaintType` is not an integer;
+- a `Q` with no saved state to restore outside a form or an annotation appearance, a `BM` entry that names no blend mode while another than Normal is current, an annotation flag word that is not an integer, and an `EMC` that would end a hidden sequence the stream drawing it opened;
+- a resource of a type Table 33 does not allow, a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, a key repeated in any dictionary the walk reads, of which Ghostscript reads the first and the others the last, a ColorSpace resource of the content or of a stream drawing it named like a device family or `Pattern`, and a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole;
+- a resource that a form or Type 3 font without `Resources` names, where 7.8.3 takes the page's and renderers those of the stream drawing it, or that a tiling pattern without `Resources` names.
+
+The `alternate` of a Separation or DeviceN colour is given only for a tint transform in the regular class, at the tints it admits, and is unresolved otherwise:
+
+- a type 2 function;
+- a type 4 program of numbers written as plain decimals, without exponent or plus sign, below 2^31 in magnitude and, for an integer, at most 2^24, and of the operators `add`, `sub`, `mul`, `div`, `neg`, `abs`, `cvr`, `pop`, `dup`, `exch`, and `copy`, `index` and `roll` right after counts written as integers: no branches, comparisons, transcendental functions or rounding;
+- a type 0 function with Domain `[0 1]`, the default Encode and a Decode of `[0 1]`, at tints of exactly 0 or 1, its first and last samples;
+- a type 3 function whose Bounds increase strictly inside its Domain and whose Encode maps each subdomain onto itself, at a tint strictly inside one subdomain, of functions in the class;
+- in each case with no repeated key, an integer `FunctionType`, and every number below 2^31 in magnitude.
+
+Each function admits a tint only where every reading of it lies within its Domain, and gives a colour only where every reading of each output lies within its Range and the alternate space's ranges, so that no renderer's clipping, or its absence, changes the result. The walk evaluates the class on bounds that hold every arithmetic from single precision up; a component is reported where all of them give the same value, or where all give a value strictly inside its range within 2^-12 of the range of one another.
+Ghostscript, MuPDF and Poppler also differ from the specification and from one another in reading optional content, as listed under Text below, and the walk reports what they hide differently as unknown; MuPDF also ignores transfer functions, paints a `None` separation in its alternate space and draws the annotations that do not print, as Poppler does, and Ghostscript paints a DeviceN space of `None` colorants in its alternate space; the walk reports these as unknown, and also the paints of a `d1` Type 3 glyph in a stroking render mode where the stroke colour differs from the fill colour, which MuPDF strokes in the stroke colour, and the paints of a tiling cell at its own alpha, since MuPDF does not composite a cell at the alpha of the paint that draws it. A page the example rejects may still print white: all three renderers hide a group whose `Intent` the default configuration does not include, which 8.11.2.3 says has no effect.
 
 ### Text
 
@@ -470,7 +547,7 @@ The checker labels [“PDF/X in a Nutshell” (PDF Association, 2017)](https://p
 - `createColorTransform` and `parseIccProfile` evaluate and inspect ICC colour profiles, and `srgbColorSource` and `srgbProfileBytes` supply the bundled sRGB profile.
 - `writeGtsPdfxOutputIntent`, `writePdfX4Metadata`, `preparePdfX4Pages`, `registeredPrintingConditions` and `pdfX4Rules` expose the individual PDF/X-4 preparation and checking steps.
 - `PdfDocument` also exposes image placement, transparency groups and page-piece data for new documents.
-- `createPdfFunction` evaluates supported PDF function objects, reading every entry and array element that is an indirect reference through its resolver, and the function it returns exposes its `domain`. `createPdfFunctionReader` builds several functions through one resolver. Either builds each indirect function object once however many stitching functions refer to it, and throws `ResourceLimitError` when functions nest deeper than 16, refer to themselves, or need more than 65,536 function objects for one reader. A type 4 (PostScript calculator) function whose PostScript code cannot be read or run throws `ParseError` whose `reason` names the error kind of [ISO 32000-1:2008, 7.10.5.2](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) and the PostScript Language Reference: `'calculator-syntax'` for code outside the type 4 language, such as an unknown operator, `'calculator-stack-underflow'` for an operator without enough operands, `'calculator-type'` for an operand or output of the wrong type, `'calculator-range'` for an operand outside the operator's range, such as `-1 sqrt`, `'calculator-undefined-result'` for a result that is not a finite number, such as `1 0 div`, and `'calculator-dimension'` for a number of outputs that differs from `Range`, the error ISO 32000-1:2008, 7.10.5.1 defines. More than 10,000 tokens or execution steps, nesting deeper than 16 or a stack of more than 100 values throws `ResourceLimitError`.
+- `createPdfFunction` evaluates supported PDF function objects, reading every entry and array element that is an indirect reference through its resolver, and the function it returns exposes its `domain`. `createPdfFunctionReader` builds several functions through one resolver. Either builds each indirect function object once however many stitching functions refer to it, reads a stitching function whose `Bounds` are not in increasing order inside its `Domain` (7.10.4, which also allows the last bound at the end of the `Domain`) as written, the first subfunction whose bound is past the input applying, as Poppler does, and throws `ResourceLimitError` when functions nest deeper than 16, refer to themselves, or need more than 65,536 function objects for one reader. A type 4 (PostScript calculator) function whose PostScript code cannot be read or run throws `ParseError` whose `reason` names the error kind of [ISO 32000-1:2008, 7.10.5.2](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) and the PostScript Language Reference: `'calculator-syntax'` for code outside the type 4 language, such as an unknown operator or braces that do not delimit the expressions of `if` and `ifelse`, which Ghostscript and Poppler refuse too and with which `convertToCmyk` throws it for a tint transform or shading function, `'calculator-stack-underflow'` for an operator without enough operands, `'calculator-type'` for an operand or output of the wrong type, `'calculator-range'` for an operand outside the operator's range, such as `-1 sqrt`, `'calculator-undefined-result'` for a result that is not a finite number, such as `1 0 div`, and `'calculator-dimension'` for a number of outputs that differs from `Range`, the error ISO 32000-1:2008, 7.10.5.1 defines. More than 10,000 tokens, braces nested deeper than 16 or a stack of more than 100 values throws `ResourceLimitError`.
 - `createDeflateStream`, `deflateRaw`, `deflateZlib`, `inflateChunks`, `inflateRaw`, `inflateZlib`, `md5` and `adler32` expose compression and digest helpers.
 - `decodeJpeg`, `decodePng` and `pngToRgba8` decode JPEG and PNG files with their ICC profiles, Exif orientation and PNG colour chunks; the [`@pdfwright/core` README](packages/core/README.md#decoding-images) documents their output, errors and limits.
 - The `pdfArray`, `pdfDictionary`, `pdfInteger`, `pdfLiteralString`, `pdfName`, `pdfNameFromBytes`, `pdfReal`, `pdfReference` and `pdfString` constructors work with `PdfDictionaryEntries` and `serializeObject`.

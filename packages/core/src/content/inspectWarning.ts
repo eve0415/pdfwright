@@ -14,7 +14,9 @@ export type InspectWarningCode =
   | 'devicen-all'
   | 'colorspace-unreadable'
   | 'marked-content-unbalanced'
-  | 'optional-content';
+  | 'optional-content'
+  /** Content the specification does not define that renderers draw differently, which a caller deciding what a page shows cannot rely on. */
+  | 'renderers-differ';
 
 /** A typed nonfatal reason why content, font, or a resource could not be inspected; the page result remains available with `complete` false under ISO 32000-1:2008, 7.8 and 9.10. */
 export interface InspectWarning {

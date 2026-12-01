@@ -282,10 +282,8 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 `ResourceLimitError.reason` is a `ResourceLimitReason`.
 
 - `alignment-work` — Work steps spent aligning found and expected text.
-- `calculator-execution-nesting` — Nested procedure calls while executing a calculator function.
 - `calculator-procedure-nesting` — Nested braces in calculator function source.
 - `calculator-stack` — Values on the calculator operand stack.
-- `calculator-steps` — Steps executed by a calculator function.
 - `calculator-tokens` — Tokens in calculator function source.
 - `carrier-walk-steps` — Steps spent walking resource carriers.
 - `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.

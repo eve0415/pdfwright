@@ -462,6 +462,7 @@ describe('every public entry point that takes a document', () => {
     embedFont: document => core.embedFont(document, font),
     listColorants: document => core.listColorants(document),
     extractText: document => core.extractText(document, 0),
+    walkPaints: document => core.walkPaints(document, 0, () => undefined),
     readMetadata: document => core.readMetadata(document),
     setMetadata: document => core.setMetadata(document, { title: 'New', modificationDate: date }),
     compareDocuments: document => core.compareDocuments(document, loadDocument(variant, { maxProcessedBytes: budget })),

@@ -236,3 +236,35 @@ describe('DeviceN Colorants', () => {
     expectConvertedA(reloaded, pageSpace(reloaded, 'CS2'));
   });
 });
+
+describe('tint transforms outside ISO 32000-1:2008, 7.10', () => {
+  const OPTIONS = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } };
+  // A Separation with an RGB alternate whose tint transform is object 6: itself the function given, or a stitching function whose first subfunction it is.
+  const LINEAR: TestObject = { number: 8, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>' };
+  const separation = (tint: string, nested: boolean): LoadedDocument =>
+    deviceNDocument(
+      '/ColorSpace<</CS2[/Separation/A/DeviceRGB 6 0 R]>>',
+      [
+        ...(nested
+          ? [
+              { number: 6, body: '<</FunctionType 3/Domain[0 1]/Functions[7 0 R 8 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' },
+              { number: 7, body: tint },
+            ]
+          : [{ number: 6, body: tint }]),
+        LINEAR,
+      ],
+      '/CS2 cs 0.25 scn 0 0 10 10 re f',
+    );
+
+  it.each([false, true])('converts a stitching function whose Bounds are not inside its Domain in increasing order, nested: %s', nested => {
+    // 7.10.4 has Domain0 < Bounds0; Ghostscript 10.05.1 and Poppler 25.03 draw such a function.
+    const document = separation('<</FunctionType 3/Domain[0 1]/Functions[8 0 R 8 0 R]/Bounds[0]/Encode[0 1 0 1]>>', nested);
+    expect(convertToCmyk(document, OPTIONS).spots.separations).toBe(1);
+  });
+
+  it.each([false, true])('refuses a calculator tint transform with braces if and ifelse do not take, as renderers do, nested: %s', nested => {
+    // 7.10.5.1: braces delimit only the expressions of if and ifelse; Ghostscript and Poppler draw nothing in such a space.
+    const document = separation(streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', '{ dup dup { 0 } pop }'), nested);
+    expect(() => convertToCmyk(document, OPTIONS)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'calculator-syntax' }));
+  });
+});

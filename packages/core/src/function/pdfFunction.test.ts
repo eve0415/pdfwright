@@ -380,6 +380,14 @@ describe('exponential functions', () => {
   });
 });
 
+// A stitching function of the constants 0.2, 0.5 and 0.8 with the Bounds given, at 0, 0.25, 0.5 and 1.
+const stitchedAt = (bounds: Array<number>): Array<number | undefined> => {
+  const stitched = createPdfFunction(
+    functionObject(3, { Functions: pdfArray([constant(0.2), constant(0.5), constant(0.8)]), Bounds: numbers(bounds), Encode: numbers([0, 1, 0, 1, 0, 1]) }),
+  );
+  return [0, 0.25, 0.5, 1].map(input => stitched([input])[0]);
+};
+
 describe('stitching functions', () => {
   it('starts each subdomain at its bound and ends the last at the Domain maximum', () => {
     // ISO 32000-1:2008, 7.10.4: the subdomains are half-open, Bounds[i-1] <= x < Bounds[i], except the last, which includes Domain[1].
@@ -398,6 +406,24 @@ describe('stitching functions', () => {
       functionObject(3, { Functions: pdfArray([identity(), identity()]), Bounds: numbers([0.5]), Encode: numbers([1, 0, 0, 1]) }),
     );
     expect([reversed([0.125]), reversed([0.75])]).toStrictEqual([[0.75], [0.5]]);
+  });
+
+  it('applies the last function at Domain1 alone when the last bound is Domain1', () => {
+    // 7.10.4: the last subdomain "includes the upper bound", Boundsk-2 ≤ x ≤ Domain1.
+    const stitched = createPdfFunction(
+      functionObject(3, { Functions: pdfArray([constant(0), constant(1)]), Bounds: numbers([1]), Encode: numbers([0, 1, 0, 1]) }),
+    );
+    expect([stitched([0.999]), stitched([1])]).toStrictEqual([[0], [1]]);
+  });
+
+  it('applies the first subfunction whose bound is past the input where Bounds leave the Domain or do not increase', () => {
+    // 7.10.4 asks for "Domain0 < Bounds0 < Bounds1 < … < Boundsk–2 < Domain1"; renderers draw functions that break it, choosing a subfunction this way.
+    expect([stitchedAt([0, 0.5]), stitchedAt([0.5, 0.5]), stitchedAt([0.75, 0.25]), stitchedAt([-0.5, 1.5])]).toStrictEqual([
+      [0.5, 0.5, 0.8, 0.8],
+      [0.2, 0.2, 0.8, 0.8],
+      [0.2, 0.2, 0.2, 0.8],
+      [0.5, 0.5, 0.5, 0.5],
+    ]);
   });
 
   // ISO 32000-1:2008, 7.10.4, Table 41: the function has one input, k subfunctions with k - 1 Bounds and 2k Encode values.

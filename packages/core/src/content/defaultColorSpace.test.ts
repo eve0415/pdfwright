@@ -33,6 +33,7 @@ const SPACES: ReadonlyArray<TestObject> = [
       '/S8[/Indexed/DeviceRGB 1<000000FF80>]',
       '/S9[/ICCBased 104 0 R]',
       `/S10[/Indexed/DeviceGray 256<${'FF'.repeat(257)}>]`,
+      '/S11[/Indexed/DeviceGray 1.0<FF00>]',
       '>>>>',
     ].join(''),
   },
@@ -162,33 +163,38 @@ describe('indexed palettes', () => {
   );
 
   it(
-    'reads a fractional index as the nearest entry, rounding a half up, and an index below 0 as entry 0, as renderers paint them',
+    'reads a fractional index as the nearest entry, rounding a half up, and an index from -1 to 0 as entry 0, as renderers paint them, and none below -1',
     inside(() => {
       const lookup = palettes();
-      // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 agree on each of these.
-      expect([lookup('S4', 0.49), lookup('S4', 0.5), lookup('S4', 1.4), lookup('S4', -0.3), lookup('S4', -1)]).toStrictEqual([
-        [0, 0, 0],
-        [1, 128 / 255, 0],
-        [1, 128 / 255, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ]);
+      // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 agree on each of these down to -1.49; Poppler truncates the index plus 0.5 toward 0 and paints black below entry 0, from -1.5.
+      expect([
+        lookup('S4', 0.49),
+        lookup('S4', 0.5),
+        lookup('S4', 1.4),
+        lookup('S4', -0.3),
+        lookup('S4', -1),
+        lookup('S4', -1.01),
+        lookup('S4', -2),
+      ]).toStrictEqual([[0, 0, 0], [1, 128 / 255, 0], [1, 128 / 255, 0], [0, 0, 0], [0, 0, 0], undefined, undefined]);
     }),
   );
 
   it(
-    'gives no colour for an index that rounds past hival, a hival past 255, or a palette too short for the entry',
+    'gives no colour for an index that rounds past hival, a hival past 255 or written as a real, or a palette too short for the entry',
     inside(() => {
       const lookup = palettes();
       // 8.6.6.3 adjusts an index past hival "to the nearest value within that range", as Ghostscript 10.05.1 and MuPDF 1.25.1 paint it, but Poppler 25.03 paints black. 8.6.6.3 also says "hival shall be no greater than 255". The palette of S8 holds 5 bytes, one short of the second entry.
-      expect([lookup('S4', 1.49), lookup('S4', 1.5), lookup('S4', Number.NaN), lookup('S10', 255), lookup('S8', 1), lookup('S8', 0)]).toStrictEqual([
-        [1, 128 / 255, 0],
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        [0, 0, 0],
-      ]);
+      // 8.6.6.3: hival "shall be an integer"; Poppler 25.03 refuses a real one and paints black.
+      expect([
+        lookup('S4', 1.49),
+        lookup('S4', 1.5),
+        lookup('S4', Number.NaN),
+        lookup('S10', 255),
+        lookup('S8', 1),
+        lookup('S8', 0),
+        lookup('S11', 0),
+        lookup('S0', 0),
+      ]).toStrictEqual([[1, 128 / 255, 0], undefined, undefined, undefined, undefined, [0, 0, 0], undefined, [0]]);
     }),
   );
 });

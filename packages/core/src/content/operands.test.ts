@@ -16,11 +16,12 @@ const TRUE: ContentOperand = { kind: 'boolean', value: true };
 const EMPTY_DICTIONARY: ContentOperand = { kind: 'dictionary', entries: new PdfDictionaryEntries() };
 
 describe('operand checking', () => {
-  it('takes the last operands an operator needs and leaves the ones before them', () => {
-    // ISO 32000-1:2008, Annex A, Table A.1: cm takes six numbers; the 5 before them is not one of its operands.
-    expect(checkOperands('cm', [integer(5), ...[1, 0, 0, 1, 10, 20].map(value => integer(value))])).toStrictEqual({
+  it('takes the last operands an operator needs and counts the ones before them', () => {
+    // ISO 32000-1:2008, Annex A, Table A.1: cm takes six numbers; the 5 and 4 before them are not its operands.
+    expect(checkOperands('cm', [integer(4), integer(5), ...[1, 0, 0, 1, 10, 20].map(value => integer(value))])).toStrictEqual({
       kind: 'known',
       values: [1, 0, 0, 1, 10, 20].map(value => integer(value)),
+      surplus: 2,
     });
   });
 
@@ -37,12 +38,12 @@ describe('operand checking', () => {
     ['/P (x) BDC', 'bad', 'BDC', [name('P'), string('x')]],
     ['0 0 10 re', 'bad', 're', [integer(0), integer(0), integer(10)]],
   ] as const)('reads the operands of %s as %s', (_, kind, operator, operands) => {
-    expect(checkOperands(operator, operands)).toStrictEqual(kind === 'known' ? { kind, values: operands } : { kind });
+    expect(checkOperands(operator, operands)).toStrictEqual(kind === 'known' ? { kind, values: operands, surplus: 0 } : { kind });
   });
 
   it.each([
     ['inside the operands taken', 'w', [integer(0), stray(']')], { kind: 'bad' }],
-    ['before the operands taken', 'w', [stray(']'), integer(0)], { kind: 'known', values: [integer(0)] }],
+    ['before the operands taken', 'w', [stray(']'), integer(0)], { kind: 'known', values: [integer(0)], surplus: 1 }],
     ['anywhere in the operands of an operator with a variable count', 'sc', [stray(']'), real(0.5)], { kind: 'bad' }],
   ] as const)('reads a stray delimiter %s', (_, operator, operands, expected) => {
     expect(checkOperands(operator, operands)).toStrictEqual(expected);
@@ -50,7 +51,7 @@ describe('operand checking', () => {
 
   it('gives an operator with a variable count all its operands, and an operator it does not know none', () => {
     expect([checkOperands('scn', [real(0.5), name('P')]), checkOperands('foo', [integer(1)])]).toStrictEqual([
-      { kind: 'known', values: [real(0.5), name('P')] },
+      { kind: 'known', values: [real(0.5), name('P')], surplus: 0 },
       { kind: 'unknown' },
     ]);
   });

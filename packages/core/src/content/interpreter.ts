@@ -13,15 +13,18 @@ import type { Matrix } from './matrix.ts';
 import type { OptionalContent } from './optionalContent.ts';
 
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
+import { ancestorsOf } from '../document/pageTree.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodedData, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
+import { nullEntriesOf, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { readContent } from './contentOperations.ts';
+import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
@@ -59,6 +62,8 @@ const RANGE = pdfName('Range').bytes;
 const COMPONENT_COUNT = pdfName('N').bytes;
 const RECT = pdfName('Rect').bytes;
 const OPTIONAL_CONTENT = pdfName('OC').bytes;
+const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
+const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const TRANSFER = pdfName('TR').bytes;
 const TRANSFER_2 = pdfName('TR2').bytes;
 const ROOT = pdfName('Root').bytes;
@@ -85,7 +90,13 @@ export type ContentSource =
   | { readonly kind: 'page' }
   | { readonly kind: 'form'; readonly reference: PdfReference | undefined }
   | { readonly kind: 'tiling-pattern'; readonly reference: PdfReference | undefined; readonly coloured: boolean }
-  | { readonly kind: 'type3-glyph'; readonly font: string; readonly glyphName: string; readonly described: 'd0' | 'd1' | undefined }
+  | {
+      readonly kind: 'type3-glyph';
+      readonly reference: PdfReference | undefined;
+      readonly font: string;
+      readonly glyphName: string;
+      readonly described: 'd0' | 'd1' | undefined;
+    }
   | { readonly kind: 'annotation'; readonly index: number; readonly printable: boolean }
   | { readonly kind: 'soft-mask'; readonly group: PdfReference | undefined };
 
@@ -194,6 +205,8 @@ export interface MarkedContent {
   readonly optionalContent: 'visible' | 'hidden' | undefined;
   /** The position, among the open sequences, of the innermost one that optional content hides, this one included; undefined when none is hidden. */
   readonly hiddenFrom: number | undefined;
+  /** The same for a sequence that optional content hides in a reading renderers agree on (see `PaintEvent.contested`). */
+  readonly agreedFrom: number | undefined;
   /** The text object open when the sequence began, numbered in order of BT; undefined outside one. 14.6 forbids a sequence to cross BT and ET. */
   readonly textObject: number | undefined;
 }
@@ -211,6 +224,8 @@ export interface PaintEvent {
   readonly colorSpaces: ReadonlyArray<ColorSpaceUse>;
   /** Resources active in the content stream, including Default* device-colour replacements. */
   readonly resources: PdfDictionaryEntries | undefined;
+  /** The resources of the page and of each stream drawing the content, outermost first, ending with `resources`; renderers differ in which of them a Default colour space comes from (8.6.5.6). */
+  readonly resourceChain: ReadonlyArray<PdfDictionaryEntries | undefined>;
   /** For each of `colorSpaces`, the index of the operation's own space it belongs to: its own index for the fill, stroke, image or shading space, the index of the Pattern space for a space a pattern paints in. */
   readonly spaceOf: ReadonlyArray<number>;
   /** The graphics state the paint happened in. */
@@ -222,6 +237,8 @@ export interface PaintEvent {
   readonly sequence: number;
   /** Whether optional content hides the paint (ISO 32000-1:2008, 8.11.3.1): it "shall not be drawn", though the state it changes is changed; always false when optional content is ignored. */
   readonly hidden: boolean;
+  /** Whether only optional content that renderers read differently hides the paint, so that some of them draw it: a membership dictionary they read otherwise (see `Membership.contested`), or an annotation's OC entry, which Ghostscript 10.05.1 ignores when printing. */
+  readonly contested: boolean;
 }
 
 /** A colour space selected as the current fill or stroke space: CS, cs, or one of the operators that also set a device space (8.6.8, Table 74). Where the context's `colour` is not `used` the selection is ignored and the state keeps its colour, and a pattern that SCN or scn chooses there is reported as a selection of its own. */
@@ -308,6 +325,8 @@ export interface MissingAppearanceEvent {
   readonly printable: boolean;
   /** Whether the annotation's own OC entry hides it (8.11.3.3); always false when optional content is ignored. */
   readonly hidden: boolean;
+  /** Whether renderers differ on hiding it, as they do for every annotation an OC entry hides; see `PaintEvent.contested`. */
+  readonly contested: boolean;
   readonly reason: 'no-normal-appearance' | 'need-appearances';
   readonly sequence: number;
 }
@@ -326,6 +345,10 @@ export interface InterpretHandlers {
   readonly select?: (event: ColorSelectEvent) => InterpretControl;
   /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
   readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
+  /**
+   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 92), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
+   */
+  readonly ambiguous?: (detail: string) => InterpretControl;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
   readonly fontKey?: (key: string) => InterpretControl;
 }
@@ -565,14 +588,166 @@ export const glyphDisplacement = (glyph: FontGlyph, writingMode: 0 | 1, state: G
 export const adjustmentDisplacement = (adjustment: number, writingMode: 0 | 1, state: GraphicsState): readonly [number, number] =>
   writingMode === 1 ? [0, (-adjustment / 1000) * state.fontSize] : [(-adjustment / 1000) * state.fontSize * state.horizontalScaling, 0];
 
+// Table 58: the type and values of each graphics state parameter. Ghostscript 10.05.1 drops a whole dictionary with an entry it refuses, where MuPDF 1.25.1 and Poppler 25.03 ignore the entry alone; it accepts the others below with any value.
+const isNumber = (value: PdfObject | undefined): boolean => (value?.kind === 'integer' || value?.kind === 'real') && !outside32Bits(numberOf(value));
+const isFunction = (value: PdfObject | undefined): boolean => {
+  const type = numberOf(dictionaryOf(value)?.get(FUNCTION_TYPE));
+  return type === 0 || type === 2 || type === 3 || type === 4;
+};
+const isNamed = (value: PdfObject | undefined, names: ReadonlyArray<string>): boolean => value?.kind === 'name' && names.includes(latin1(value.bytes));
+const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean> =
+  new Map<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean>([
+    ['LW', isNumber],
+    ['FL', isNumber],
+    ['SM', isNumber],
+    ['CA', isNumber],
+    ['ca', isNumber],
+    ['ML', value => isNumber(value) && (numberOf(value) ?? 0) > 0],
+    ['LC', value => value?.kind === 'integer'],
+    ['LJ', value => value?.kind === 'integer' && value.value >= 0 && value.value <= 2],
+    ['OPM', value => value?.kind === 'integer' && (value.value === 0 || value.value === 1)],
+    ['OP', value => value?.kind === 'boolean'],
+    ['op', value => value?.kind === 'boolean'],
+    ['SA', value => value?.kind === 'boolean'],
+    ['RI', value => value?.kind === 'name'],
+    [
+      'D',
+      (value, read) => {
+        const [dashes, phase, ...rest] = value?.kind === 'array' ? value.items.map(item => read(item)) : [];
+        const lengths = dashes?.kind === 'array' ? dashes.items.map(item => numberOf(read(item))) : undefined;
+        return (
+          rest.length === 0 &&
+          isNumber(phase) &&
+          lengths !== undefined &&
+          lengths.every(length => length !== undefined && length >= 0) &&
+          (lengths.length === 0 || lengths.some(length => length !== 0))
+        );
+      },
+    ],
+    [
+      'Font',
+      (value, read) => {
+        const [font, size, ...rest] = value?.kind === 'array' ? value.items : [];
+        return rest.length === 0 && dictionaryOf(read(font)) !== undefined && isNumber(read(size));
+      },
+    ],
+    ['BG', value => value !== undefined && value.kind !== 'null'],
+    ['UCR', value => value !== undefined && value.kind !== 'null'],
+    ['BG2', value => isFunction(value) || isNamed(value, ['Default'])],
+    ['UCR2', value => isFunction(value) || isNamed(value, ['Default'])],
+    [
+      'TR',
+      (value, read) =>
+        value?.kind === 'name' ||
+        isFunction(value) ||
+        (value?.kind === 'array' && value.items.length === 4 && value.items.every(item => isFunction(read(item)) || read(item)?.kind === 'name')),
+    ],
+    [
+      'TR2',
+      (value, read) =>
+        value?.kind === 'name' ||
+        isFunction(value) ||
+        (value?.kind === 'array' && value.items.length === 4 && value.items.every(item => isFunction(read(item)) || read(item)?.kind === 'name')),
+    ],
+    ['HT', value => value !== undefined && value.kind !== 'null' && (value.kind !== 'name' || isNamed(value, ['Default']))],
+    ['SMask', value => value?.kind !== 'name' || isNamed(value, ['None'])],
+    ['BM', value => value?.kind === 'array' || (value?.kind === 'name' && BLEND_MODES.has(latin1(value.bytes)))],
+  ]);
+
+// Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
+const outside32Bits = (value: number | undefined): boolean => value !== undefined && Math.abs(value) >= 2_147_483_648;
+
+// 8.9.7, Table 92: the abbreviations of inline image keys.
+const INLINE_KEYS: ReadonlyMap<string, string> = new Map([
+  ['BPC', 'BitsPerComponent'],
+  ['CS', 'ColorSpace'],
+  ['D', 'Decode'],
+  ['DP', 'DecodeParms'],
+  ['F', 'Filter'],
+  ['H', 'Height'],
+  ['IM', 'ImageMask'],
+  ['I', 'Interpolate'],
+  ['W', 'Width'],
+]);
+
+// 7.8.3, Table 33: what each resource category holds.
+const RESOURCE_KINDS: ReadonlyMap<string, ReadonlyArray<PdfObject['kind']>> = new Map<string, ReadonlyArray<PdfObject['kind']>>([
+  ['ExtGState', ['dictionary']],
+  ['ColorSpace', ['name', 'array']],
+  ['Pattern', ['dictionary', 'stream']],
+  ['Shading', ['dictionary', 'stream']],
+  ['XObject', ['stream']],
+  ['Font', ['dictionary']],
+  ['Properties', ['dictionary']],
+]);
+
+const unit = (value: PdfDirectObject): boolean => {
+  const number = numberOf(value);
+  return number !== undefined && number >= 0 && number <= 1;
+};
+const integerIn =
+  (low: number, high: number) =>
+  ([value]: ReadonlyArray<PdfDirectObject>): boolean =>
+    value?.kind === 'integer' && value.value >= low && value.value <= high;
+
+// The values each operator's clause allows, beyond the types of its signature: colour components of the device operators within 0 to 1 (8.6.8, Table 74), a render mode one of Table 106, line cap and join styles of Table 54, a line width not negative and a miter limit and flatness positive (Table 52), and a dash array of lengths not negative and not all 0 (8.4.3.6).
+const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) => boolean> = new Map<
+  string,
+  (values: ReadonlyArray<PdfDirectObject>) => boolean
+>([
+  ['g', values => values.every(value => unit(value))],
+  ['G', values => values.every(value => unit(value))],
+  ['rg', values => values.every(value => unit(value))],
+  ['RG', values => values.every(value => unit(value))],
+  ['k', values => values.every(value => unit(value))],
+  ['K', values => values.every(value => unit(value))],
+  ['Tr', integerIn(0, 7)],
+  ['J', integerIn(0, 2)],
+  ['j', integerIn(0, 2)],
+  ['w', ([value]) => (numberOf(value) ?? -1) >= 0],
+  ['M', ([value]) => (numberOf(value) ?? 0) > 0],
+  [
+    'i',
+    ([value]) => {
+      const number = numberOf(value);
+      return number !== undefined && number >= 0 && number <= 100;
+    },
+  ],
+  [
+    'd',
+    ([array]) => {
+      const lengths = array?.kind === 'array' ? array.items.map(item => numberOf(item)) : undefined;
+      return (
+        lengths !== undefined && lengths.every(length => length !== undefined && length >= 0) && (lengths.length === 0 || lengths.some(length => length !== 0))
+      );
+    },
+  ],
+]);
+
+const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
+
 const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
   const family = space?.kind === 'array' ? space.items[0] : space;
   return family?.kind === 'name' && latin1(family.bytes) === 'Pattern';
 };
 
+/** Whether optional content hides content: `true` in a reading every renderer shares, `contested` only in readings renderers differ on, `false` not at all. */
+type Hiding = boolean | 'contested';
+
+const hiding = (left: Hiding, right: Hiding): Hiding => {
+  if (left === true || right === true) {
+    return true;
+  }
+  return left === 'contested' || right === 'contested' ? 'contested' : false;
+};
+
 /** The resources a content stream uses and how its events are attributed. */
 interface Scope {
   readonly resources: PdfDictionaryEntries | undefined;
+  /** The resources of the page and of each stream drawing this one, outermost first, ending with `resources`. */
+  readonly resourceChain: ReadonlyArray<PdfDictionaryEntries | undefined>;
+  /** The resources renderers give the stream: its own, or for a stream without them those of the nearest stream drawing it that has them, where 7.8.3 gives the page's, and none for a tiling pattern, whose Resources Table 75 requires. */
+  readonly inherited: PdfDictionaryEntries | undefined;
   /** The key of the nearest indirect object holding the resource dictionary, which names direct fonts (see `fontKey`). */
   readonly owner: string;
   readonly context: PaintContext;
@@ -583,7 +758,7 @@ interface Scope {
   /** Whether text shown here is text of the page: not inside a Type 3 glyph procedure. */
   readonly pageText: boolean;
   /** Whether optional content hides the whole stream where it is drawn; marked content inside it can hide more. */
-  readonly hidden: boolean;
+  readonly hidden: Hiding;
   /** Whether a reader may skip the stream whole; see ColorSelectEvent. */
   readonly skippable: boolean;
 }
@@ -610,7 +785,7 @@ interface FormDrawing {
   readonly parent: ReadonlyArray<ContentSource>;
   readonly colour: ColourUse;
   readonly markedContent: 'inherit' | 'fresh';
-  readonly hidden: boolean;
+  readonly hidden: Hiding;
   readonly skippable: boolean;
 }
 
@@ -672,6 +847,13 @@ class Interpreter {
   private readonly optionalContent: OptionalContent | undefined;
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new Set<InspectWarning>();
+  private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
+  private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
+  // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by.
+  private readonly chains = new WeakMap<
+    ReadonlyArray<PdfDictionaryEntries | undefined>,
+    Map<PdfDictionaryEntries | undefined, ReadonlyArray<PdfDictionaryEntries | undefined>>
+  >();
   // The open text object, numbered in order of BT, and the count of those begun.
   private textObject: number | undefined = undefined;
   private textObjects = 0;
@@ -709,7 +891,7 @@ class Interpreter {
   }
 
   // The visibility an optional content group or membership dictionary gives content, `none` when optional content is ignored; what reading it raised is reported once a page.
-  private visibility(value: PdfDirectObject | undefined): 'visible' | 'hidden' | 'none' {
+  private visibility(value: PdfDirectObject | undefined): 'visible' | 'hidden' | 'contested' | 'none' {
     if (this.optionalContent === undefined || value === undefined) {
       return 'none';
     }
@@ -721,24 +903,27 @@ class Interpreter {
       }
     }
     this.complete &&= membership.complete;
-    return membership.visibility;
+    return membership.visibility === 'hidden' && membership.contested ? 'contested' : membership.visibility;
   }
 
   // Whether optional content hides what is painted now: the whole stream, or a sequence opened in it. A sequence open where the stream was drawn is not counted again, so a soft mask's group, which starts visible, is hidden only by its own sequences.
-  private hiddenIn(scope: Scope): boolean {
+  private hiddenIn(scope: Scope): Hiding {
     if (this.optionalContent === undefined) {
       return false;
     }
-    if (scope.hidden) {
-      return true;
+    const top = this.markedContent.at(-1);
+    let marked: Hiding = false;
+    if (top?.hiddenFrom !== undefined && top.hiddenFrom >= this.markedFloor) {
+      marked = top.agreedFrom !== undefined && top.agreedFrom >= this.markedFloor ? true : 'contested';
     }
-    const from = this.markedContent.at(-1)?.hiddenFrom;
-    return from !== undefined && from >= this.markedFloor;
+    return hiding(scope.hidden, marked);
   }
 
   private deref(value: PdfDirectObject | undefined): PdfObject | undefined {
     try {
-      return this.document.objects.deref(value);
+      const object = this.document.objects.deref(value);
+      this.repeatedKeys(object);
+      return object;
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
@@ -750,9 +935,22 @@ class Interpreter {
 
   // A named resource of a category (7.8.3); a name the resource dictionary does not define is reported.
   private resource({ scope, where }: Step, category: Uint8Array, name: Uint8Array): PdfDirectObject | undefined {
-    const entries = dictionaryOf(this.deref(scope.resources?.get(category)));
+    const categoryObject = this.deref(scope.resources?.get(category));
+    this.dictionaryExpected(categoryObject, where, `the ${latin1(category)} resources`);
+    const entries = dictionaryOf(categoryObject);
     const value = entries?.get(name);
     const resolved = this.deref(value);
+    if (this.handlers.ambiguous !== undefined) {
+      // 7.8.3, Table 33: the type of the value each category holds; renderers read a value of another type differently.
+      const kinds = RESOURCE_KINDS.get(latin1(category));
+      if (kinds !== undefined && resolved !== undefined && resolved.kind !== 'null' && !kinds.includes(resolved.kind)) {
+        this.ambiguity(`${where}: the ${latin1(category)} resource ${latin1(name)} is a ${resolved.kind}, which Table 33 does not allow`);
+      }
+      // 7.8.3 reads a form or Type 3 font without Resources in the page's; renderers read it in the stream that draws it.
+      if (scope.inherited !== scope.resources && this.quietly(dictionaryOf(this.quietly(scope.inherited?.get(category)))?.get(name)) !== resolved) {
+        this.ambiguity(`${where}: the ${latin1(category)} resource ${latin1(name)} differs in the stream drawing this one, whose resources renderers use`);
+      }
+    }
     // A value that cannot be parsed has been reported by deref; one that is absent or null is not defined.
     if (value !== undefined && resolved === undefined) {
       return undefined;
@@ -803,6 +1001,12 @@ class Interpreter {
     const { operator } = operation;
     const where = `${operator} at offset ${String(operation.offset)} of ${scope.label(operation.stream)}`;
     const checked = checkOperands(operator, operation.operands);
+    if (this.handlers.ambiguous !== undefined) {
+      const reason = this.irregularity(operator, checked, scope);
+      if (reason !== undefined) {
+        this.ambiguity(`${where}: ${reason}`);
+      }
+    }
     // 7.8.2: inside BX and EX "unrecognized operators shall be ignored without error"; elsewhere they are ignored with a warning, as readers do.
     if (checked.kind === 'unknown') {
       if (this.compatibility === 0) {
@@ -816,7 +1020,7 @@ class Interpreter {
     }
     const { values } = checked;
     const step: Step = { scope, where };
-    if (this.graphics(operator, values)) {
+    if (this.graphics(operator, values, step)) {
       return;
     }
     if (this.textState(operator, values, step)) {
@@ -837,22 +1041,195 @@ class Interpreter {
     this.painting(operation, values, step);
   }
 
-  private emitPaint(kind: PaintKind, colorSpaces: ReadonlyArray<ColorSpaceUse>, scope: Scope, hidden = this.hiddenIn(scope)): void {
+  /**
+   * Why an operation is outside the regular class of content, which the walk reads colours from, or undefined for one inside it. Regular is what this accepts, and nothing else: an operator ISO 32000-1:2008, Annex A, Table A.1 defines, inside or outside BX and EX, with exactly the operands of the types its signature takes; every number below 2^31 in magnitude (Annex C, Table C.1); and each value within what the operator's clause allows (`VALUE_RULES`): colour components within their space's ranges, an Indexed index an integer within 0 to hival, names only as the pattern of SCN and scn in a Pattern space (Table 74), and no colour operator in a d1 glyph procedure (8.6.8). Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read content outside it differently: they split glued operators, clamp or wrap values, and apply what 8.6.8 ignores.
+   */
+  private irregularity(operator: string, checked: ReturnType<typeof checkOperands>, scope: Scope): string | undefined {
+    if (checked.kind === 'unknown') {
+      return 'an operator Annex A does not define';
+    }
+    if (checked.kind === 'bad') {
+      return undefined;
+    }
+    const { values, surplus } = checked;
+    if (surplus > 0) {
+      return `${String(surplus)} operands past those the operator takes`;
+    }
+    if (values.some(value => (value.kind === 'integer' || value.kind === 'real') && outside32Bits(numberOf(value)))) {
+      return 'a number of 2^31 or more in magnitude';
+    }
+    if (COLOUR_OPERATORS.has(operator) && scope.context.colour === 'd1-glyph') {
+      return 'a colour operator in a d1 glyph procedure';
+    }
+    const rule = VALUE_RULES.get(operator);
+    if (rule !== undefined && !rule(values)) {
+      return 'an operand outside the values its operator allows';
+    }
+    if (operator === 'sc' || operator === 'scn' || operator === 'SC' || operator === 'SCN') {
+      return this.colourComponents(operator, values);
+    }
+    return undefined;
+  }
+
+  // The operands of SC, sc, SCN and scn against the current space (Table 74): numbers within the space's ranges, as many as it has components, an Indexed index an integer, and in a Pattern space only scn and SCN with a pattern name, after the components of an uncoloured pattern's underlying space.
+  private colourComponents(operator: string, values: ReadonlyArray<PdfDirectObject>): string | undefined {
+    const current = operator === 'sc' || operator === 'scn' ? this.state.fill : this.state.stroke;
+    const named = values.at(-1)?.kind === 'name';
+    const numbers = named ? values.slice(0, -1) : values;
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : this.quietly(value));
+    let space = current.space;
+    if (isPatternSpace(current)) {
+      if (!named || operator === 'sc' || operator === 'SC') {
+        return 'a Pattern space set by SC or sc, or without a pattern name';
+      }
+      if (numbers.length === 0) {
+        return undefined;
+      }
+      space = current.space?.kind === 'array' ? read(current.space.items[1]) : undefined;
+    } else if (named || numbers.some(value => value.kind === 'name')) {
+      return 'a name operand outside a Pattern space';
+    }
+    const ranges = componentRanges(read, space);
+    const indexed = colorSpaceFamily(read, space) === 'Indexed';
+    const accepted =
+      ranges !== undefined &&
+      ranges.length === numbers.length * 2 &&
+      numbers.every((value, index) => {
+        const number = numberOf(value);
+        return number !== undefined && number >= (ranges[index * 2] ?? 0) && number <= (ranges[index * 2 + 1] ?? 0) && (!indexed || value.kind === 'integer');
+      });
+    return accepted ? undefined : 'colour components outside their space';
+  }
+
+  // Content renderers draw differently, reported to a handler that asks for it.
+  private ambiguity(detail: string): void {
+    stopAt(this.handlers.ambiguous?.(detail));
+  }
+
+  private chained(
+    parent: ReadonlyArray<PdfDictionaryEntries | undefined>,
+    resources: PdfDictionaryEntries | undefined,
+  ): ReadonlyArray<PdfDictionaryEntries | undefined> {
+    let extended = this.chains.get(parent);
+    if (extended === undefined) {
+      extended = new Map();
+      this.chains.set(parent, extended);
+    }
+    let chain = extended.get(resources);
+    if (chain === undefined) {
+      chain = [...parent, resources];
+      extended.set(resources, chain);
+    }
+    return chain;
+  }
+
+  // 7.3.7: no two entries of a dictionary "should have the same key"; Ghostscript 10.05.1 reads the first of them, MuPDF 1.25.1, Poppler 25.03 and this the last. Reported once a dictionary, for a handler that asks.
+  repeatedKeys(object: PdfObject | undefined): void {
+    if (this.handlers.ambiguous === undefined) {
+      return;
+    }
+    const entries = object?.kind === 'dictionary' ? object.entries : object?.kind === 'stream' ? object.dictionary : undefined;
+    if (entries !== undefined && repeatsKeys(entries) && !this.repeatedReported.has(entries)) {
+      this.repeatedReported.add(entries);
+      this.ambiguity('a dictionary repeats a key, which renderers read differently');
+    }
+  }
+
+  // 7.8.2 joins a page's content streams; MuPDF 1.25.1 and Poppler 25.03 carry a comment the end of one stream leaves open into the next, where Ghostscript 10.05.1 and this end it.
+  commentsAcrossStreams(streams: ReadonlyArray<Uint8Array>): void {
+    for (const [index, stream] of streams.entries()) {
+      if (index === streams.length - 1) {
+        break;
+      }
+      let start = stream.length;
+      while (start > 0 && stream[start - 1] !== 0x0a && stream[start - 1] !== 0x0d) {
+        start--;
+      }
+      if (stream.subarray(start).includes(0x25)) {
+        this.ambiguity(`content stream ${String(index)} ends in a comment that renderers carry into the next`);
+      }
+    }
+  }
+
+  // An object read only to compare readings for a handler that asks: one that cannot be read is undefined here and reported where content uses it.
+  quietly(value: PdfDirectObject | undefined): PdfObject | undefined {
+    try {
+      return this.document.objects.deref(value);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+
+  // A stream where a dictionary is required: this reads its dictionary, as MuPDF 1.25.1 does, where Ghostscript 10.05.1 or Poppler 25.03 ignore it.
+  dictionaryExpected(value: PdfObject | undefined, where: string, what: string): void {
+    if (value?.kind === 'stream') {
+      this.ambiguity(`${where}: ${what} is a stream where a dictionary is required`);
+    }
+  }
+
+  // A graphics state parameter dictionary with an entry Ghostscript refuses, which it drops whole, where another entry or a refused alpha constant is applied here; read once a dictionary, only for a handler that asks, and without reporting what cannot be read, which the entries' own readers report.
+  private checkParameters(parameters: PdfDictionaryEntries, where: string): void {
+    if (this.handlers.ambiguous === undefined) {
+      return;
+    }
+    let refused = this.refusedParameters.get(parameters);
+    if (refused === undefined) {
+      const read = (value: PdfDirectObject | undefined): PdfObject | undefined => this.quietly(value);
+      // 7.3.7 reads a null value as an absent entry; Ghostscript refuses it, as it refuses a reference to an object that does not exist.
+      let bad = nullEntriesOf(parameters) > 0;
+      let applied = false;
+      for (const [key, value] of parameters.entries()) {
+        const name = latin1(key);
+        const check = PARAMETER_CHECKS.get(name);
+        if (check === undefined) {
+          continue;
+        }
+        if (check(read(value), read)) {
+          applied = true;
+        } else {
+          bad = true;
+          applied ||= name === 'ca' || name === 'CA';
+        }
+      }
+      refused = bad && applied;
+      this.refusedParameters.set(parameters, refused);
+    }
+    if (refused) {
+      this.ambiguity(`${where}: a graphics state parameter dictionary has an entry Ghostscript refuses, which drops the whole dictionary there`);
+    }
+  }
+
+  // Table 89: an image mask's BitsPerComponent "is optional, but if specified, its value shall be 1"; Ghostscript paints the samples of another as an image.
+  private maskBits(where: string, bits: PdfObject | undefined): void {
+    if (bits !== undefined && numberOf(bits) !== 1) {
+      this.ambiguity(`${where}: an image mask has BitsPerComponent other than 1`);
+    }
+  }
+
+  private emitPaint(kind: PaintKind, colorSpaces: ReadonlyArray<ColorSpaceUse>, scope: Scope, hidden: Hiding = this.hiddenIn(scope)): void {
     this.emitSpaces(kind, { colorSpaces, spaceOf: colorSpaces.map((_, index) => index), hidden }, scope);
   }
 
   // `marking` lists the operation's own spaces that mark the page directly; a space that paints a tiling pattern's cell marks it only through the cell's paints, which count for themselves.
   private emitSpaces(
     kind: PaintKind,
-    { colorSpaces, spaceOf, hidden, marking = spaceOf }: Pick<PaintEvent, 'colorSpaces' | 'spaceOf' | 'hidden'> & { marking?: ReadonlyArray<number> },
+    {
+      colorSpaces,
+      spaceOf,
+      hidden,
+      marking = spaceOf,
+    }: Pick<PaintEvent, 'colorSpaces' | 'spaceOf'> & { readonly hidden: Hiding; readonly marking?: ReadonlyArray<number> },
     scope: Scope,
     state: GraphicsState = this.state,
   ): void {
     if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
-      const seen = !hidden && marking.some(owner => paintAlpha({ kind, state }, owner) > 0);
+      const seen = hidden === false && marking.some(owner => paintAlpha({ kind, state }, owner) > 0);
       for (const counter of this.counters) {
         counter.paints++;
-        if (!hidden) {
+        if (hidden === false) {
           counter.visible++;
         }
         if (seen) {
@@ -865,18 +1242,20 @@ class Interpreter {
         kind,
         colorSpaces,
         resources: scope.resources,
+        resourceChain: scope.resourceChain,
         spaceOf,
         state,
         context: scope.context,
         markedContent: this.markedContent,
         sequence: this.sequence++,
-        hidden,
+        hidden: hidden !== false,
+        contested: hidden === 'contested',
       }),
     );
   }
 
   // A paint in colours that may be patterns: the event lists the spaces patterns paint in, and each tiling pattern's cell is drawn after it, hidden with the paint.
-  private paintWith(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden = this.hiddenIn(step.scope)): void {
+  private paintWith(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden: Hiding = this.hiddenIn(step.scope)): void {
     const spaces: Array<ColorSpaceUse> = [...uses];
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<(paint: number) => void> = [];
@@ -932,7 +1311,7 @@ class Interpreter {
       use: ColorSpaceUse;
       cells: Array<(paint: number) => void>;
       group: GroupCompositing;
-      hidden: boolean;
+      hidden: Hiding;
       space: number;
     },
   ): ColorSpaceUse | undefined {
@@ -953,7 +1332,12 @@ class Interpreter {
       return undefined;
     }
     // 8.7.3.3: an uncoloured pattern (PaintType 2) is painted in the Pattern space's underlying space, with the colour scn gave.
-    const uncoloured = numberOf(this.deref(value.dictionary.get(PAINT_TYPE))) === 2;
+    const paintType = this.deref(value.dictionary.get(PAINT_TYPE));
+    // Table 75: PaintType is an integer; Poppler 25.03 reads 2.0 as a coloured pattern.
+    if (paintType !== undefined && paintType.kind !== 'integer') {
+      this.ambiguity(`${step.where}: a tiling pattern's PaintType is not an integer`);
+    }
+    const uncoloured = numberOf(paintType) === 2;
     const underlying = use.space?.kind === 'array' ? use.space.items[1] : undefined;
     const base: ColorSpaceUse | undefined = uncoloured ? { ...this.imageUse(underlying), components: use.components } : undefined;
     const parent = use.pattern;
@@ -978,7 +1362,7 @@ class Interpreter {
       parent,
       group,
       hidden,
-    }: { value: PdfObject; stream: PdfStream; base: ColorSpaceUse | undefined; parent: PatternUse; group: GroupCompositing; hidden: boolean },
+    }: { value: PdfObject; stream: PdfStream; base: ColorSpaceUse | undefined; parent: PatternUse; group: GroupCompositing; hidden: Hiding },
   ): void {
     const initial: GraphicsState = { ...parent.parentState, fillAlpha: 1, strokeAlpha: 1, blendMode: 'Normal', softMask: undefined, group };
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, initial.ctm);
@@ -987,7 +1371,7 @@ class Interpreter {
     const source: ContentSource = { kind: 'tiling-pattern', reference, coloured: base === undefined };
     const colour = base === undefined ? parent.parentColour : 'uncoloured-pattern';
     // A cell that a hidden paint would draw is hidden whole, and a reader need not run it.
-    const scope = this.childScope(step.scope, { stream, reference, source, colour, state, hidden, skippable: step.scope.skippable || hidden });
+    const scope = this.childScope(step.scope, { stream, reference, source, colour, state, hidden, skippable: step.scope.skippable || hidden !== false });
     const data = this.decoded(stream, step.where);
     if (data !== undefined) {
       this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
@@ -1007,8 +1391,10 @@ class Interpreter {
   }
 
   // 11.6.6: a group XObject is a form whose Group dictionary has the subtype Transparency (Table 147, S).
-  private isTransparencyGroup(stream: PdfStream): boolean {
-    const group = dictionaryOf(this.deref(stream.dictionary.get(GROUP)));
+  private isTransparencyGroup(stream: PdfStream, where: string): boolean {
+    const value = this.deref(stream.dictionary.get(GROUP));
+    this.dictionaryExpected(value, where, 'the Group of a form');
+    const group = dictionaryOf(value);
     const subtype = this.deref(group?.get(MASK_SUBTYPE));
     return subtype?.kind === 'name' && latin1(subtype.bytes) === latin1(TRANSPARENCY);
   }
@@ -1062,12 +1448,13 @@ class Interpreter {
       resources?: PdfDirectObject | undefined;
       /** The key of the object holding a direct resource dictionary, when it is not the stream itself. */
       holder?: string;
-      hidden: boolean;
+      hidden: Hiding;
       skippable: boolean;
     },
   ): Scope {
     const resolved = this.deref(resources);
     const own = resolved === undefined || resolved.kind === 'null' ? undefined : dictionaryOf(resolved);
+    this.dictionaryExpected(resolved, `${source.kind} ${reference === undefined ? parent.owner : referenceKey(reference)}`, 'its Resources');
     const key = reference === undefined ? parent.owner : referenceKey(reference);
     let owner = holder ?? key;
     if (own === undefined) {
@@ -1075,8 +1462,11 @@ class Interpreter {
     } else if (resources?.kind === 'reference') {
       owner = referenceKey(resources);
     }
+    const current = own ?? this.page.resources;
     return {
-      resources: own ?? this.page.resources,
+      resources: current,
+      resourceChain: this.chained(parent.resourceChain, current),
+      inherited: own ?? (source.kind === 'tiling-pattern' ? undefined : parent.inherited),
       owner,
       context: { sources: [...parent.context.sources, source], colour },
       label: () => `${source.kind} ${key}`,
@@ -1185,7 +1575,7 @@ class Interpreter {
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, base.ctm);
     const box = this.rectangleOf(stream.dictionary.get(BBOX));
     const clip = box === undefined ? base.clip : base.clip.intersect(rectanglePath(box, ctm), 'nonzero');
-    const state: GraphicsState = this.isTransparencyGroup(stream) ? enterGroup({ ...base, ctm, clip }) : { ...base, ctm, clip };
+    const state: GraphicsState = this.isTransparencyGroup(stream, where) ? enterGroup({ ...base, ctm, clip }) : { ...base, ctm, clip };
     const reference = value?.kind === 'reference' ? value : undefined;
     const parent: Scope = { ...parentScope, context: { sources: drawing.parent, colour: drawing.colour } };
     const scope = this.childScope(parent, { stream, reference, source, colour: drawing.colour, state, hidden: drawing.hidden, skippable: drawing.skippable });
@@ -1195,16 +1585,21 @@ class Interpreter {
     }
   }
 
-  private graphics(operator: string, values: ReadonlyArray<PdfDirectObject>): boolean {
+  private graphics(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
     if (operator === 'q') {
       if (this.stack.length >= MAX_STATE_DEPTH) {
         throw new ResourceLimitError('graphics-state-depth', `graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
       }
       this.stack.push(this.state);
     }
-    // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored.
+    // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored, as renderers ignore it in a form or an annotation appearance, where MuPDF 1.25.1 resets the state elsewhere.
     else if (operator === 'Q') {
-      this.state = this.stack.pop() ?? this.state;
+      const saved = this.stack.pop();
+      const kind = step.scope.context.sources.at(-1)?.kind;
+      if (saved === undefined && kind !== 'form' && kind !== 'annotation') {
+        this.ambiguity(`${step.where}: Q has no saved state to restore`);
+      }
+      this.state = saved ?? this.state;
     } else if (operator === 'cm') {
       // 8.3.4: the operand matrix is premultiplied with the CTM.
       const matrix: Matrix = [number(values, 0), number(values, 1), number(values, 2), number(values, 3), number(values, 4), number(values, 5)];
@@ -1299,7 +1694,11 @@ class Interpreter {
   private graphicsStateParameters(step: Step, name: Uint8Array): void {
     const { scope, where } = step;
     const value = this.resource(step, EXT_G_STATE, name);
-    const parameters = dictionaryOf(this.deref(value));
+    const object = this.deref(value);
+    const parameters = dictionaryOf(object);
+    if (parameters !== undefined) {
+      this.checkParameters(parameters, where);
+    }
     if (value !== undefined && parameters === undefined) {
       this.warn('resource-missing', `${where}: the ExtGState resource ${latin1(name)} is not a dictionary`, true);
     }
@@ -1356,8 +1755,12 @@ class Interpreter {
     const strokeAlpha = numberOf(this.deref(parameters.get(STROKE_ALPHA)));
     const blend = this.deref(parameters.get(BLEND_MODE));
     const names = blend?.kind === 'array' ? blend.items.map(item => this.deref(item)) : [blend];
-    const recognised =
-      blend === undefined ? undefined : (names.map(name => (name?.kind === 'name' ? latin1(name.bytes) : '')).find(name => BLEND_MODES.has(name)) ?? 'Normal');
+    const known = names.map(name => (name?.kind === 'name' ? latin1(name.bytes) : '')).find(name => BLEND_MODES.has(name));
+    // 11.3.5 reads an array with no blend mode a reader recognises as Normal; for any other value it gives none, and Ghostscript 10.05.1 and Poppler 25.03 keep the current blend mode where MuPDF 1.25.1 sets Normal.
+    if (blend !== undefined && known === undefined && blend.kind !== 'array' && this.state.blendMode !== 'Normal') {
+      this.ambiguity(`${step.where}: BM names no blend mode while ${this.state.blendMode} is current`);
+    }
+    const recognised = blend === undefined ? undefined : (known ?? 'Normal');
     const mask = this.deref(parameters.get(SOFT_MASK));
     const maskDictionary = dictionaryOf(mask);
     let { softMask } = this.state;
@@ -1522,7 +1925,7 @@ class Interpreter {
           context: scope.context,
           markedContent: this.markedContent,
           sequence: this.sequence++,
-          hidden,
+          hidden: hidden !== false,
         }),
       );
     }
@@ -1537,7 +1940,7 @@ class Interpreter {
   // 9.6.5: "the current transformation matrix (CTM) shall be the concatenation of the font matrix (FontMatrix in the current font dictionary) and the text space that was in effect at the time the text-showing operator was invoked".
   private glyphProcedure(
     step: Step,
-    { font, shown: { glyph, textMatrix }, hidden }: { font: FontModel; shown: ShownGlyph; hidden: boolean },
+    { font, shown: { glyph, textMatrix }, hidden }: { font: FontModel; shown: ShownGlyph; hidden: Hiding },
     pageGlyph: Pick<GlyphDrawnEvent, 'text' | 'glyph'> | undefined,
   ): void {
     const name = glyph.glyphName;
@@ -1554,7 +1957,11 @@ class Interpreter {
     const { fontSize, horizontalScaling, rise, ctm } = this.state;
     const textSpace = multiply([fontSize * horizontalScaling, 0, 0, fontSize, 0, rise], multiply(textMatrix, ctm));
     const reference = value?.kind === 'reference' ? value : undefined;
-    const source: ContentSource = { kind: 'type3-glyph', font: font.key, glyphName: name, described };
+    this.repeatedKeys(this.quietly(font.reference));
+    if (font.type3?.charProcs !== undefined) {
+      this.repeatedKeys({ kind: 'dictionary', entries: font.type3.charProcs });
+    }
+    const source: ContentSource = { kind: 'type3-glyph', reference, font: font.key, glyphName: name, described };
     const colour = described === 'd1' ? 'd1-glyph' : step.scope.context.colour;
     const state: GraphicsState = { ...this.state, ctm: multiply(font.glyphMatrix, textSpace) };
     // Table 112, Resources: without it the glyph procedures' names "shall be looked up in the resource dictionary of the page on which the font is used".
@@ -1568,7 +1975,7 @@ class Interpreter {
       resources: font.type3?.resources,
       holder: font.key,
       hidden,
-      skippable: step.scope.skippable || hidden,
+      skippable: step.scope.skippable || hidden !== false,
     });
     const counted = this.counted({ paint, space: 0 }, () => {
       this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
@@ -1609,6 +2016,16 @@ class Interpreter {
   private colorSpace(step: Step, name: Uint8Array): ColorSpaceUse {
     const family = latin1(name);
     if (FAMILIES.has(family)) {
+      // Table 74: a family name is the space itself; Poppler 25.03 looks it up in the ColorSpace resources of the content and of every stream drawing it first.
+      const shadowed =
+        this.handlers.ambiguous !== undefined &&
+        [...step.scope.resourceChain, step.scope.inherited].some(resources => {
+          const value = this.quietly(dictionaryOf(this.quietly(resources?.get(COLOR_SPACE)))?.get(name));
+          return value !== undefined && value.kind !== 'null' && !(value.kind === 'name' && latin1(value.bytes) === family);
+        });
+      if (shadowed) {
+        this.ambiguity(`${step.where}: a ColorSpace resource is named ${family}`);
+      }
       const space = pdfName(family);
       return { space, resourceName: undefined, components: this.initialComponents(space), pattern: undefined };
     }
@@ -1727,19 +2144,26 @@ class Interpreter {
       }
       const [tag, list] = values;
       const named = list?.kind === 'name' ? this.resource(step, PROPERTIES, list.bytes) : undefined;
-      const properties = list?.kind === 'name' ? dictionaryOf(this.deref(named)) : dictionaryOf(list);
+      const listed = list?.kind === 'name' ? this.deref(named) : list;
+      const properties = dictionaryOf(listed);
       // 8.11.3.2: the sequence is optional content "only if the tag is OC and the dictionary operand is a valid optional content group or optional content membership dictionary", which "shall be a named resource listed in the Properties subdictionary".
       const optional = operator === 'BDC' && named !== undefined && this.optionalContent !== undefined && latin1(nameBytes(tag)) === 'OC';
       const visibility = optional ? this.visibility(named) : 'none';
+      const hides = visibility === 'hidden' || visibility === 'contested';
       const position = this.markedContent.length;
+      let shown: MarkedContent['optionalContent'];
+      if (visibility !== 'none') {
+        shown = hides ? 'hidden' : 'visible';
+      }
       this.markedContent = [
         ...this.markedContent,
         {
           id: this.markedContentIds++,
           tag: nameBytes(tag),
           properties,
-          optionalContent: visibility === 'none' ? undefined : visibility,
-          hiddenFrom: visibility === 'hidden' ? position : this.markedContent.at(-1)?.hiddenFrom,
+          optionalContent: shown,
+          hiddenFrom: hides ? position : this.markedContent.at(-1)?.hiddenFrom,
+          agreedFrom: visibility === 'hidden' ? position : this.markedContent.at(-1)?.agreedFrom,
           textObject: this.textObject,
         },
       ];
@@ -1747,6 +2171,10 @@ class Interpreter {
       const open = this.markedContent.at(-1);
       if (open === undefined || this.markedContent.length <= this.markedFloor) {
         this.warn('marked-content-unbalanced', `${step.where}: no marked-content sequence is open in this stream`, false);
+        // Renderers end the sequence the drawing stream opened, which changes what optional content hides after it.
+        if (this.optionalContent !== undefined && open?.hiddenFrom !== undefined) {
+          this.ambiguity(`${step.where}: EMC would end a hidden sequence the drawing stream opened`);
+        }
       } else {
         // 14.6: "each pair of matching operators (BMC … EMC, BDC … EMC, or BT … ET) shall be properly (separately) nested"; renderers end a sequence that is not at its EMC, and so does this. The crossing is reported only where optional content is read, which it can hide.
         if (this.optionalContent !== undefined && open.textObject !== this.textObject) {
@@ -1812,7 +2240,12 @@ class Interpreter {
     let needAppearances: boolean | undefined;
     for (const [index, item] of annotations?.kind === 'array' ? annotations.items.entries() : []) {
       const annotation = dictionaryOf(this.deref(item));
-      const { printable } = annotationFlags(this.deref(annotation?.get(FLAGS)));
+      const flags = this.deref(annotation?.get(FLAGS));
+      const { printable } = annotationFlags(flags);
+      // 12.5.3: F "is an integer"; a renderer reads another number as flags.
+      if (mode === 'printable' && flags !== undefined && flags.kind !== 'integer') {
+        this.ambiguity(`annotation ${String(index)}: its flags are not an integer`);
+      }
       if (annotation === undefined || (mode === 'printable' && !printable)) {
         continue;
       }
@@ -1832,7 +2265,9 @@ class Interpreter {
         continue;
       }
       // 8.11.3.3: an annotation with an OC entry is visible "only if the flags have the appropriate settings and the group or membership dictionary indicates it shall be visible"; 8.11.3.1 lets a reader skip one that is hidden.
-      const hidden = this.optionalContent !== undefined && this.visibility(annotation.get(OPTIONAL_CONTENT)) === 'hidden';
+      // Ghostscript 10.05.1 ignores an annotation's OC entry when printing, so what it hides is contested.
+      const visibility = this.optionalContent === undefined ? 'none' : this.visibility(annotation.get(OPTIONAL_CONTENT));
+      const hidden: Hiding = visibility === 'hidden' || visibility === 'contested' ? 'contested' : false;
       const where = `the appearance of annotation ${String(index)}`;
       let decoded: Uint8Array | undefined;
       if (missingAppearance !== undefined) {
@@ -1845,7 +2280,16 @@ class Interpreter {
         }
         const constructed = widget && needAppearances === true;
         if (constructed || decoded === undefined) {
-          stopAt(missingAppearance({ index, printable, hidden, reason: constructed ? 'need-appearances' : 'no-normal-appearance', sequence: this.sequence++ }));
+          stopAt(
+            missingAppearance({
+              index,
+              printable,
+              hidden: hidden !== false,
+              contested: hidden === 'contested',
+              reason: constructed ? 'need-appearances' : 'no-normal-appearance',
+              sequence: this.sequence++,
+            }),
+          );
         }
         if (decoded === undefined) {
           continue;
@@ -1861,7 +2305,7 @@ class Interpreter {
         colour: 'used',
         markedContent: 'fresh',
         hidden,
-        skippable: hidden,
+        skippable: hidden !== false,
       };
       this.drawForm(where, { value, stream, parentScope: pageScope, drawing, decoded });
     }
@@ -1938,7 +2382,7 @@ class Interpreter {
         hidden,
       );
       // A hidden fill is not drawn, so it covers nothing.
-      if (paint !== 'stroke' && !hidden) {
+      if (paint !== 'stroke' && hidden === false) {
         this.cover(scope);
       }
       this.endPath();
@@ -1975,11 +2419,13 @@ class Interpreter {
     const subtype = this.deref(object.dictionary.get(SUBTYPE));
     const kind = subtype?.kind === 'name' ? latin1(subtype.bytes) : undefined;
     if (kind !== 'Form' && kind !== 'Image') {
+      this.ambiguity(`${where}: the XObject ${latin1(name)} is neither a form nor an image`);
       return;
     }
     // 8.11.3.3: a form's or image's visibility is that of its own OC entry "along with the current visibility state in the context in which the XObject is invoked"; 8.11.3.1 lets a reader skip one its own entry hides.
-    const own = this.optionalContent !== undefined && this.visibility(object.dictionary.get(OPTIONAL_CONTENT)) === 'hidden';
-    const hidden = own || this.hiddenIn(scope);
+    const visibility = this.optionalContent === undefined ? 'none' : this.visibility(object.dictionary.get(OPTIONAL_CONTENT));
+    const own: Hiding = visibility === 'hidden' || (visibility === 'contested' && 'contested');
+    const hidden = hiding(own, this.hiddenIn(scope));
     if (kind === 'Form') {
       const reference = value?.kind === 'reference' ? value : undefined;
       const { sources, colour } = scope.context;
@@ -1990,7 +2436,7 @@ class Interpreter {
         colour,
         markedContent: 'inherit',
         hidden,
-        skippable: scope.skippable || own,
+        skippable: scope.skippable || own !== false,
       };
       this.drawForm(where, { value, stream: object, parentScope: scope, drawing });
       return;
@@ -1998,6 +2444,11 @@ class Interpreter {
     // 8.9.5, Table 89, ImageMask: "unmasked areas shall be painted using the current nonstroking colour".
     const mask = this.deref(object.dictionary.get(IMAGE_MASK));
     if (mask?.kind === 'boolean' && mask.value) {
+      this.maskBits(where, this.deref(object.dictionary.get(BITS_PER_COMPONENT)));
+      // Table 89: an image mask "shall not" have a ColorSpace; Ghostscript 10.05.1 paints one whose ImageMask is an indirect object and that has one as an image.
+      if (object.dictionary.get(IMAGE_MASK)?.kind === 'reference' || object.dictionary.get(COLOR_SPACE) !== undefined) {
+        this.ambiguity(`${where}: an image mask with a ColorSpace or an indirect ImageMask`);
+      }
       this.paintWith('image-mask', [this.state.fill], step, hidden);
     } else {
       this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], scope, hidden);
@@ -2023,8 +2474,20 @@ class Interpreter {
       }
       return undefined;
     };
+    // 8.9.7, Table 92 gives each key an abbreviation; renderers choose differently among a key written more than once, in either form.
+    const counts = new Map<string, number>();
+    for (let index = 0; index + 1 < image.parameters.length; index += 2) {
+      const key = image.parameters[index];
+      const name = key?.kind === 'name' ? (INLINE_KEYS.get(latin1(key.bytes)) ?? latin1(key.bytes)) : '';
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    if ([...counts.values()].some(count => count > 1)) {
+      this.ambiguity(`${step.where}: an inline image writes a key more than once`);
+    }
     const mask = parameter(['IM', 'ImageMask']);
     if (mask?.kind === 'boolean' && mask.value) {
+      const bits = parameter(['BPC', 'BitsPerComponent']);
+      this.maskBits(step.where, bits?.kind === 'stray-delimiter' ? undefined : bits);
       this.paintWith('inline-image-mask', [this.state.fill], step);
       return;
     }
@@ -2057,7 +2520,10 @@ const pageResources = (
   try {
     const found = inherited(document.objects, page, { key: RESOURCES, cache });
     const owner = pageResourcesOwner(found, page);
-    const resources = found === undefined ? undefined : dictionaryOf(document.objects.deref(found.value));
+    const object = found === undefined ? undefined : document.objects.deref(found.value);
+    interpreter.dictionaryExpected(object, 'the page', 'its Resources');
+    interpreter.repeatedKeys(object);
+    const resources = dictionaryOf(object);
     if (found !== undefined && resources === undefined) {
       interpreter.warn('resource-missing', 'the Resources of the page is not a dictionary', true);
     }
@@ -2097,6 +2563,8 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   }
   const scope: Scope = {
     resources,
+    resourceChain: [resources],
+    inherited: resources,
     owner,
     context: { sources: [{ kind: 'page' }], colour: 'used' },
     label: stream => `content stream ${String(content.indexes[stream] ?? stream)}`,
@@ -2106,6 +2574,11 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
     skippable: false,
   };
   try {
+    // The page, the page tree nodes it inherits from and the catalog, which renderers read differently where one repeats a key.
+    for (const reference of [page.reference, ...ancestorsOf(page), document.structure.trailer.get(ROOT)]) {
+      interpreter.repeatedKeys(interpreter.quietly(reference));
+    }
+    interpreter.commentsAcrossStreams(content.streams);
     interpreter.run(content.streams, scope);
     interpreter.finish();
     if (annotations !== 'none') {
