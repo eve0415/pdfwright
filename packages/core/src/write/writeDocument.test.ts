@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { objectText, reload, streamBytes } from '../document/inspectSaved.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { md5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
@@ -11,7 +12,7 @@ const latin1Bytes = (text: string): Uint8Array => Uint8Array.from(text, characte
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0').toUpperCase()).join('');
 const HEADER = '%PDF-1.7\n%\u00E2\u00E3\u00CF\u00D3\n';
 
-const sample = (fileIdentifier?: [Uint8Array, Uint8Array]): Uint8Array => {
+const sampleObjects = () => {
   const catalog = new PdfDictionaryEntries([
     [pdfName('Type').bytes, pdfName('Catalog')],
     [pdfName('Pages').bytes, pdfReference(2, 0)],
@@ -21,16 +22,40 @@ const sample = (fileIdentifier?: [Uint8Array, Uint8Array]): Uint8Array => {
     [pdfName('Count').bytes, pdfInteger(0)],
     [pdfName('Kids').bytes, pdfArray([])],
   ]);
-  const trailer = new PdfDictionaryEntries([[pdfName('Root').bytes, pdfReference(1, 0)]]);
-  return writeDocument(
-    [
-      { objectNumber: 1, generation: 0, value: pdfDictionary(catalog) },
-      { objectNumber: 2, generation: 0, value: pdfDictionary(pages) },
-    ],
-    trailer,
-    { fractionDigits: 5, fileIdentifier },
-  ).toBytes();
+  return [
+    { objectNumber: 1, generation: 0, value: pdfDictionary(catalog) },
+    { objectNumber: 2, generation: 0, value: pdfDictionary(pages) },
+  ];
 };
+
+const sampleTrailer = (): PdfDictionaryEntries => new PdfDictionaryEntries([[pdfName('Root').bytes, pdfReference(1, 0)]]);
+
+const sample = (fileIdentifier?: [Uint8Array, Uint8Array]): Uint8Array =>
+  writeDocument(sampleObjects(), sampleTrailer(), { fractionDigits: 5, fileIdentifier }).toBytes();
+
+describe('object stream PDF writer', () => {
+  const identifiers: [Uint8Array, Uint8Array] = [new Uint8Array(16).fill(0x11), new Uint8Array(16).fill(0x22)];
+  const save = (firstNumber: number) =>
+    writeDocument(sampleObjects(), sampleTrailer(), { fractionDigits: 5, fileIdentifier: identifiers, objectStreams: 'generate' }, firstNumber);
+
+  it('writes object streams when the highest number is exactly a third of the file length', () => {
+    const saved = save(160);
+    const loaded = reload(saved);
+    expect([saved.byteLength, loaded.structure.headerVersion, loaded.structure.lastSectionKind]).toStrictEqual([3 * 161, '1.7', 'stream']);
+    expect([1, 2, 160, 161].map(number => objectText(loaded.get(pdfReference(number, 0))))).toStrictEqual([
+      '<</Type/Catalog/Pages 2 0 R>>',
+      '<</Type/Pages/Count 0/Kids[]>>',
+      '<</Type/ObjStm/N 1/First 4/Filter/FlateDecode/Length 42>>',
+      `<</Type/XRef/Root 1 0 R/Size 162/ID[<${'11'.repeat(16)}> <${'22'.repeat(16)}>]/W[1 1 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 4>>/Length 46>>`,
+    ]);
+    expect(ascii(streamBytes(loaded.get(pdfReference(160, 0))))).toBe('2 0\n<</Type/Pages/Count 0/Kids[]>>');
+  });
+
+  it('writes the classic PDF when the highest packed object number is one past the cutoff', () => {
+    // The packed candidate is still 483 bytes, and its cross-reference stream would be object 162.
+    expect(save(161).toBytes()).toStrictEqual(sample(identifiers));
+  });
+});
 
 describe('classic PDF writer', () => {
   it('exposes ordered chunks to a stream without joining them', async () => {

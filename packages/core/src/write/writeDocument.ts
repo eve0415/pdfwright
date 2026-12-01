@@ -33,6 +33,7 @@ const xrefEntry = (offset: number, generation: number, use: 'n' | 'f'): string =
 
 const startFile = (): PdfEmitter => {
   const emitter = new PdfEmitter();
+  // ISO 32000-1:2008, 7.5.2 and 7.5.7: object streams need PDF 1.5, and caller-supplied objects and copied resources can use later features.
   writeHeader(emitter.writer, '1.7');
   emitter.flush();
   return emitter;
@@ -83,8 +84,12 @@ const writeClassic = (ordered: ReadonlyArray<IndirectObject>, trailer: PdfDictio
   return savedPdf(emitter.finish());
 };
 
-const writePacked = (ordered: ReadonlyArray<IndirectObject>, trailer: PdfDictionaryEntries, options: WriteOptions): BufferedSavedPdf | undefined => {
-  const firstNumber = ordered.length + 1;
+const writePacked = (
+  ordered: ReadonlyArray<IndirectObject>,
+  trailer: PdfDictionaryEntries,
+  options: WriteOptions,
+  firstNumber: number,
+): BufferedSavedPdf | undefined => {
   const packed = packObjects(ordered, { firstNumber, trailer, serialize: candidate => serializeObject(candidate.value, options) });
   const xrefNumber = firstNumber + packed.streams.length;
   refuseObjectNumber(xrefNumber);
@@ -119,7 +124,13 @@ const writePacked = (ordered: ReadonlyArray<IndirectObject>, trailer: PdfDiction
   return xrefNumber <= Math.floor(emitter.offset / 3) ? savedPdf(emitter.finish()) : undefined;
 };
 
-export const writeDocument = (objects: ReadonlyArray<IndirectObject>, trailer: PdfDictionaryEntries, options: WriteOptions): BufferedSavedPdf => {
+/** Writes a new PDF. Generated stream numbers start at `firstGeneratedObjectNumber`, above the original objects. */
+export const writeDocument = (
+  objects: ReadonlyArray<IndirectObject>,
+  trailer: PdfDictionaryEntries,
+  options: WriteOptions,
+  firstGeneratedObjectNumber: number = objects.length + 1,
+): BufferedSavedPdf => {
   const ordered = objects.toSorted((left, right) => left.objectNumber - right.objectNumber);
   for (let index = 0; index < ordered.length; index++) {
     const object = ordered[index];
@@ -127,6 +138,6 @@ export const writeDocument = (objects: ReadonlyArray<IndirectObject>, trailer: P
       throw new InvalidArgumentError('indirect objects must have contiguous positive numbers and valid generations');
     }
   }
-  const packed = options.objectStreams === 'generate' ? writePacked(ordered, trailer, options) : undefined;
+  const packed = options.objectStreams === 'generate' ? writePacked(ordered, trailer, options, firstGeneratedObjectNumber) : undefined;
   return packed ?? writeClassic(ordered, trailer, options);
 };
