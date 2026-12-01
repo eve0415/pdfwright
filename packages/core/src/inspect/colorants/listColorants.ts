@@ -1,5 +1,5 @@
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { ColorSelectEvent, ColorSpaceUse, PaintContext, PaintEvent, InterpreterLimits, TextShowEvent } from '../../content/interpreter.ts';
+import type { ColorSelectEvent, ColorSpaceUse, DrawnEvent, PaintContext, PaintEvent, InterpreterLimits, TextShowEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
@@ -8,6 +8,7 @@ import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
+import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, withDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
@@ -36,7 +37,7 @@ const DEFAULT_SPACES: ReadonlyMap<string, Uint8Array> = new Map([
 /** How a painting operation reached a colorant: the operation, and whether it happened in a pattern, a Type 3 glyph procedure or a printable annotation appearance. */
 export type PaintedBy = 'fill' | 'stroke' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'shading' | 'pattern' | 'type3-glyph' | 'annotation';
 
-/** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, text in render mode 3 or at alpha 0, text in render mode 7 in a font other than Type 3, or a path that only clips. */
+/** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, or only painting that optional content hides, text in render mode 3 or at alpha 0, text in render mode 7 in a font other than Type 3, or a path that only clips. */
 export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
 
 /** Why a colorant is named without being painted there. */
@@ -51,6 +52,8 @@ export type DeclaredOnlyReason =
   | 'uncoloured-pattern'
   /** In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165). */
   | 'annotation-not-printed'
+  /** Painted only where optional content hides it under the document's default configuration (ISO 32000-1:2008, 8.11), or selected only in a form, image, annotation, tiling cell or Type 3 glyph procedure a reader may skip because optional content hides it whole. */
+  | 'hidden-optional-content'
   /** Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and in an NChannel space not named by that space's own Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5). */
   | 'nchannel-colorants'
   /** Named by the page's SeparationInfo (ISO 32000-1:2008, 14.11.4). */
@@ -89,6 +92,11 @@ export interface ListColorantsOptions {
   readonly maxOperations?: number;
   /** The decoded content bytes a page may lex, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
   readonly maxContentBytes?: number;
+  /**
+   * `default` reads the optional content that the document's default configuration turns off as hidden, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `ignore` reads every paint as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
+   * Default `default`, also when `null`.
+   */
+  readonly optionalContent?: 'default' | 'ignore';
 }
 
 const PAINTED_ORDER: ReadonlyArray<PaintedBy> = [
@@ -110,6 +118,7 @@ const DECLARED_ORDER: ReadonlyArray<DeclaredOnlyReason> = [
   'd1-glyph',
   'uncoloured-pattern',
   'annotation-not-printed',
+  'hidden-optional-content',
   'nchannel-colorants',
   'separation-info',
 ];
@@ -134,15 +143,18 @@ interface Use {
   inResources: boolean;
 }
 
-/** Where a paint or selection counts: on the page, only in a soft mask, or only in an annotation that does not print. */
-type Place = 'page' | 'soft-mask' | 'annotation-not-printed';
+/** Why a paint or selection does not count for the page: inside a soft mask, in an annotation that does not print, or hidden by optional content; none when it counts. */
+type Place = ReadonlyArray<'soft-mask' | 'annotation-not-printed' | 'hidden-optional-content'>;
 
-const placeOf = ({ sources }: PaintContext): Place => {
-  if (sources.some(source => source.kind === 'soft-mask')) {
-    return 'soft-mask';
-  }
+// `hidden` is whether optional content hides a paint, or lets a reader skip the stream a selection is made in.
+// A soft mask's group is named alone, before the annotation it is in, as before optional content was read; optional content adds its own reason.
+const placeOf = ({ sources }: PaintContext, hidden: boolean): Place => {
   const [outer] = sources;
-  return outer?.kind === 'annotation' && !outer.printable ? 'annotation-not-printed' : 'page';
+  const hiding = hidden ? (['hidden-optional-content'] as const) : ([] as const);
+  if (sources.some(source => source.kind === 'soft-mask')) {
+    return ['soft-mask', ...hiding];
+  }
+  return outer?.kind === 'annotation' && !outer.printable ? ['annotation-not-printed', ...hiding] : hiding;
 };
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -206,6 +218,8 @@ class PageScan {
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
   readonly warnings: Array<InspectWarning> = [];
   private readonly reported = new Set<string>();
+  // The marks of paints whose colour an uncoloured tiling cell or a d1 glyph procedure shapes, by the paint's sequence and its own space, until the cell or procedure has run.
+  private readonly shaped = new Map<string, Array<{ readonly space: PdfObject | undefined; readonly paint: () => void }>>();
   complete = true;
 
   constructor(document: DocumentInternals) {
@@ -299,14 +313,16 @@ class PageScan {
     }
   }
 
-  // Where a paint or selection does not count for the page, its colorants are declared for that reason.
+  // Where a paint or selection does not count for the page, its colorants are declared for each reason.
   private placed(place: Place, space: PdfObject | undefined, mark: (use: Use) => void): void {
-    if (place === 'page') {
+    if (place.length === 0) {
       this.each(space, mark);
       return;
     }
     this.each(space, use => {
-      use.declared.add(place);
+      for (const reason of place) {
+        use.declared.add(reason);
+      }
     });
   }
 
@@ -323,8 +339,9 @@ class PageScan {
     return this.read(spaces?.get(key)) ?? space;
   }
 
+  // ISO 32000-1:2008, 8.11.3.1: hidden content "shall not be drawn", whether marked content or the object's own OC entry hides it.
   paint(event: PaintEvent): void {
-    const place = placeOf(event.context);
+    const place = placeOf(event.context, event.hidden);
     // ISO 32000-1:2008, Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape", which the text event before it paints in the colour of the text; an image or shading there names its own colour space.
     if (event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind)) {
       return;
@@ -355,16 +372,48 @@ class PageScan {
         continue;
       }
       const by: Array<PaintedBy> = owner === index ? [operation, ...painters] : [operation, 'pattern', ...painters];
-      this.placed(place, this.paintedSpace(space.space, event.resources), use => {
-        for (const painter of by) {
-          use.painted.add(painter);
-        }
-      });
+      const painted = this.paintedSpace(space.space, event.resources);
+      const paint = (): void => {
+        this.placed(place, painted, use => {
+          for (const painter of by) {
+            use.painted.add(painter);
+          }
+        });
+      };
+      // 8.7.3.3 paints an uncoloured cell's shape in the base colour, and Table 113 a d1 glyph's shape in the colour of the text, so that colour marks the page only where the cell or procedure paints; what it paints is known once it has run.
+      const shaped = (event.kind === 'text' && event.state.font?.type3 !== undefined) || (owner !== index && this.isTiling(event.colorSpaces[owner]));
+      if (place.length === 0 && shaped) {
+        const key = `${String(event.sequence)} ${String(owner)}`;
+        const waiting = this.shaped.get(key) ?? [];
+        waiting.push({ space: painted, paint });
+        this.shaped.set(key, waiting);
+      } else {
+        paint();
+      }
     }
   }
 
+  // A paint whose cell or procedure made paints, all of them hidden by optional content, leaves no mark; one that made none, or any visible, marks as the paint says.
+  drawn(event: DrawnEvent): void {
+    const key = `${String(event.paint)} ${String(event.space)}`;
+    const waiting = this.shaped.get(key) ?? [];
+    this.shaped.delete(key);
+    for (const { space, paint } of waiting) {
+      if (event.paints > 0 && event.visiblePaints === 0) {
+        this.placed(['hidden-optional-content'], space, () => undefined);
+      } else {
+        paint();
+      }
+    }
+  }
+
+  private isTiling(use: ColorSpaceUse | undefined): boolean {
+    return numberOf(this.read(dictionaryOf(use?.pattern?.value)?.get(PATTERN_TYPE))) === 1;
+  }
+
+  // 8.11.3.1: graphics state operations in hidden content "shall still be applied", so a selection there selects, unless it is in an object a reader may skip whole.
   select(event: ColorSelectEvent): void {
-    const place = placeOf(event.context);
+    const place = placeOf(event.context, event.skippable);
     const { colour } = event.context;
     const mark = (use: Use): void => {
       if (colour === 'used') {
@@ -389,7 +438,7 @@ class PageScan {
       return;
     }
     const reason: SelectedBy = mode === 3 ? 'invisible-text' : 'clip-only';
-    this.placed(placeOf(event.context), event.state.fill.space, use => {
+    this.placed(placeOf(event.context, event.hidden), event.state.fill.space, use => {
       use.selected.add(reason);
     });
   }
@@ -448,6 +497,13 @@ class PageScan {
   }
 
   result(): Array<ColorantUse> {
+    // A paint whose cell or procedure never ran marks as the paint says.
+    for (const waiting of this.shaped.values()) {
+      for (const { paint } of waiting) {
+        paint();
+      }
+    }
+    this.shaped.clear();
     return [...this.uses.values()]
       .map(use => {
         const selected = new Set(use.selected);
@@ -478,6 +534,8 @@ interface Scan {
   readonly cache: InheritedCache;
   /** The interpreter limits applied to each page. */
   readonly limits: InterpreterLimits;
+  /** The reader of the document's optional content, shared between the pages, or `ignore`. */
+  readonly optionalContent: OptionalContent | 'ignore';
 }
 
 const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan): void => {
@@ -529,6 +587,7 @@ const scanPage = (context: Scan, index: number): PageColorants => {
     inheritance: context.cache,
     ...context.limits,
     annotations: 'all',
+    optionalContent: context.optionalContent,
     paint: event => {
       scan.paint(event);
     },
@@ -537,6 +596,9 @@ const scanPage = (context: Scan, index: number): PageColorants => {
     },
     text: event => {
       scan.text(event);
+    },
+    drawn: event => {
+      scan.drawn(event);
     },
   });
   for (const warning of result.warnings) {
@@ -550,6 +612,8 @@ const scanPage = (context: Scan, index: number): PageColorants => {
 };
 
 const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
+
+const OPTIONAL_CONTENT_MODES: ReadonlySet<string> = new Set<NonNullable<ListColorantsOptions['optionalContent']>>(['default', 'ignore']);
 
 // The pages to scan, all when absent; a value outside the type, as a caller without type checking can pass, is refused rather than iterated.
 const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => {
@@ -570,7 +634,8 @@ const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => 
 
 /**
  * Lists the colorants of each page: those painting operators reach in content, forms, patterns, Type 3 glyphs, images, shadings and annotation appearances (`painted`), those executed content selects without a visible mark (`selected`), and those named without being executed (`declared`), each with every reason that applies.
- * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, or a `maxOperations` or `maxContentBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits, or more than 65,536 reads of Colorants entries for a page, ResourceLimitError.
+ * Optional content is read under the document's default configuration: a paint it hides counts as `hidden-optional-content`, not painted, while a colour space selected in hidden marked content is still selected, since it is still set, unless the selection is in a form, image, annotation, tiling cell or Type 3 glyph procedure that optional content hides whole; `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
+ * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, an `optionalContent` outside its type, or a `maxOperations` or `maxContentBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, the interpreter's fixed limits or the limits on reading optional content, or more than 65,536 reads of Colorants entries for a page, throws ResourceLimitError.
  */
 export const listColorants = (document: LoadedDocument, options: ListColorantsOptions = {}): ReadonlyArray<PageColorants> =>
   withDocumentOperation(document, () => {
@@ -580,6 +645,12 @@ export const listColorants = (document: LoadedDocument, options: ListColorantsOp
     }
     const pages = pagesOf(parts, options.pages);
     const limits = interpreterLimits('listColorants', options);
-    const context: Scan = { document: parts, fonts: new FontCache(parts, undefined), cache: createInheritedCache(), limits };
+    const mode = options.optionalContent ?? 'default';
+    // A mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two.
+    if (!OPTIONAL_CONTENT_MODES.has(mode)) {
+      throw new InvalidArgumentError(`listColorants: optionalContent ${JSON.stringify(mode)} is not one of default, ignore`);
+    }
+    const optionalContent = mode === 'ignore' ? 'ignore' : new OptionalContent(parts);
+    const context: Scan = { document: parts, fonts: new FontCache(parts, undefined), cache: createInheritedCache(), limits, optionalContent };
     return pages.map(index => scanPage(context, index));
   });

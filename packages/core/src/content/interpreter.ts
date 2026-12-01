@@ -273,10 +273,23 @@ export interface GlyphDrawnEvent {
   readonly seenPaints: number;
 }
 
+/**
+ * The paints of a tiling pattern's cell or a Type 3 glyph procedure, after it runs: the `sequence` of the paint event that drew it, the index of that event's own space whose shape or colour the cell or procedure gives, and how many paint events it made and how many of them optional content does not hide.
+ * A paint whose cell or procedure made paints, all hidden, leaves no mark: 8.7.3.3 paints an uncoloured cell's shape in the base colour and Table 113 a d1 glyph's shape in the colour of the text.
+ */
+export interface DrawnEvent {
+  readonly paint: number;
+  readonly space: number;
+  readonly paints: number;
+  readonly visiblePaints: number;
+}
+
 export interface InterpretHandlers {
   readonly paint?: (event: PaintEvent) => void;
   /** Called after the procedure of each glyph of page text in a Type 3 font runs. */
   readonly glyph?: (event: GlyphDrawnEvent) => void;
+  /** Called after each tiling pattern cell and Type 3 glyph procedure runs. */
+  readonly drawn?: (event: DrawnEvent) => void;
   readonly cover?: (event: CoverEvent) => void;
   readonly text?: (event: TextShowEvent) => void;
   readonly select?: (event: ColorSelectEvent) => void;
@@ -547,6 +560,13 @@ interface FormDrawing {
   readonly skippable: boolean;
 }
 
+/** The paint events a tiling cell or glyph procedure made, those optional content does not hide, and those of them seen at their alpha constant. */
+interface PaintCount {
+  paints: number;
+  visible: number;
+  seen: number;
+}
+
 /** The operation being executed: the content it is in, and how warnings name it. */
 interface Step {
   readonly scope: Scope;
@@ -591,7 +611,8 @@ class Interpreter {
   private operations = 0;
   private sequence = 0;
   // The paints of the running glyph procedure of page text, counted for its GlyphDrawnEvent.
-  private glyphPaints: { paints: number; visible: number; seen: number } | undefined;
+  // The paints of each running tiling cell and glyph procedure, innermost last, each counting the paints of those inside it too.
+  private counters: Array<PaintCount> = [];
   private readonly optionalContent: OptionalContent | undefined;
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new Set<InspectWarning>();
@@ -770,13 +791,15 @@ class Interpreter {
     { colorSpaces, spaceOf, hidden, marking = spaceOf }: Pick<PaintEvent, 'colorSpaces' | 'spaceOf' | 'hidden'> & { marking?: ReadonlyArray<number> },
     scope: Scope,
   ): void {
-    const { glyphPaints } = this;
-    if (glyphPaints !== undefined && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
-      glyphPaints.paints++;
-      if (!hidden) {
-        glyphPaints.visible++;
-        if (marking.some(owner => paintAlpha({ kind, state: this.state }, owner) > 0)) {
-          glyphPaints.seen++;
+    if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
+      const seen = !hidden && marking.some(owner => paintAlpha({ kind, state: this.state }, owner) > 0);
+      for (const counter of this.counters) {
+        counter.paints++;
+        if (!hidden) {
+          counter.visible++;
+        }
+        if (seen) {
+          counter.seen++;
         }
       }
     }
@@ -797,11 +820,11 @@ class Interpreter {
   private paintWith(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden = this.hiddenIn(step.scope)): void {
     const spaces: Array<ColorSpaceUse> = [...uses];
     const spaceOf = uses.map((_, index) => index);
-    const cells: Array<() => void> = [];
+    const cells: Array<(paint: number) => void> = [];
     const marking: Array<number> = [];
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
-      const painted = isPatternSpace(use) ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), hidden }) : undefined;
+      const painted = isPatternSpace(use) ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), hidden, space: index }) : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
         spaceOf.push(index);
@@ -811,9 +834,10 @@ class Interpreter {
         marking.push(index);
       }
     }
+    const paint = this.sequence;
     this.emitSpaces(kind, { colorSpaces: spaces, spaceOf, hidden, marking }, step.scope);
     for (const cell of cells) {
-      cell();
+      cell(paint);
     }
   }
 
@@ -830,7 +854,13 @@ class Interpreter {
   // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group`.
   private pattern(
     step: Step,
-    { use, cells, group, hidden }: { use: ColorSpaceUse; cells: Array<() => void>; group: GroupCompositing; hidden: boolean },
+    {
+      use,
+      cells,
+      group,
+      hidden,
+      space,
+    }: { use: ColorSpaceUse; cells: Array<(paint: number) => void>; group: GroupCompositing; hidden: boolean; space: number },
   ): ColorSpaceUse | undefined {
     const value = use.pattern?.value;
     const dictionary = dictionaryOf(value);
@@ -849,8 +879,10 @@ class Interpreter {
     const base: ColorSpaceUse | undefined = uncoloured ? { ...this.imageUse(underlying), components: use.components } : undefined;
     const parent = use.pattern;
     if (parent !== undefined) {
-      cells.push(() => {
-        this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group, hidden });
+      cells.push(paint => {
+        this.counted({ paint, space }, () => {
+          this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group, hidden });
+        });
       });
     }
     return base;
@@ -1249,13 +1281,13 @@ class Interpreter {
       hidden: step.scope.hidden,
       skippable: step.scope.skippable,
     };
-    // The group's paints make the mask, not the glyph a procedure draws, so they are not counted among the glyph's paints.
-    const { glyphPaints } = this;
-    this.glyphPaints = undefined;
+    // The group's paints make the mask, not what a cell or glyph procedure draws, so they are not counted among its paints.
+    const { counters } = this;
+    this.counters = [];
     try {
       this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
     } finally {
-      this.glyphPaints = glyphPaints;
+      this.counters = counters;
     }
   }
 
@@ -1390,6 +1422,7 @@ class Interpreter {
     const data = name === undefined || stream?.kind !== 'stream' ? undefined : this.decoded(stream, step.where);
     const described = data === undefined ? undefined : this.described(data);
     // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
+    const paint = this.sequence;
     this.paintWith('text', described === 'd1' || data === undefined ? [this.state.fill] : [], step, hidden);
     if (name === undefined || stream?.kind !== 'stream' || data === undefined) {
       return;
@@ -1413,18 +1446,25 @@ class Interpreter {
       hidden,
       skippable: step.scope.skippable || hidden,
     });
-    if (pageGlyph === undefined) {
+    const counted = this.counted({ paint, space: 0 }, () => {
       this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
-      return;
+    });
+    if (pageGlyph !== undefined) {
+      this.handlers.glyph?.({ ...pageGlyph, described, paints: counted.paints, visiblePaints: counted.visible, seenPaints: counted.seen });
     }
-    const counted = { paints: 0, visible: 0, seen: 0 };
-    this.glyphPaints = counted;
+  }
+
+  // Runs a tiling cell or glyph procedure, counting the paints it makes, and reports them for the paint that drew it.
+  private counted(drawn: Pick<DrawnEvent, 'paint' | 'space'>, run: () => void): PaintCount {
+    const counter: PaintCount = { paints: 0, visible: 0, seen: 0 };
+    this.counters.push(counter);
     try {
-      this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
+      run();
     } finally {
-      this.glyphPaints = undefined;
+      this.counters.pop();
     }
-    this.handlers.glyph?.({ ...pageGlyph, described, paints: counted.paints, visiblePaints: counted.visible, seenPaints: counted.seen });
+    this.handlers.drawn?.({ ...drawn, paints: counter.paints, visiblePaints: counter.visible });
+    return counter;
   }
 
   // 9.6.5: a glyph procedure's first operator is d0 or d1.

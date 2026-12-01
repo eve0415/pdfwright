@@ -191,14 +191,6 @@ const CASES: ReadonlyArray<PlateCase> = [
     unplated: ['OffOnly'],
   },
   {
-    name: 'hidden-optional-content',
-    pdf: {
-      pages: page('/OC /MC1 BDC /CSoc cs 1 scn 10 10 50 50 re f EMC', `/ColorSpace<</CSoc ${separation('OCOff')}>>/Properties<</MC1 100 0 R>>`),
-      objects: [{ number: 100, body: '<</Type/OCG/Name(oc1)>>' }],
-      catalog: '/OCProperties<</OCGs[100 0 R]/D<</OFF[100 0 R]>>>>',
-    },
-  },
-  {
     name: 'shading-pattern',
     pdf: {
       pages: page('/Pattern cs /P1 scn 10 10 100 100 re f', '/Pattern<</P1 100 0 R>>'),
@@ -507,4 +499,195 @@ describe('tiling pattern cells against Ghostscript, MuPDF and Poppler', () => {
     });
     expect([painted, rendered]).toStrictEqual([inked, { spots: inked, mupdf: inked.length > 0, poppler: inked.length > 0 }]);
   });
+});
+
+// Group On (object 150) is on and Off (151) off; the spot OC, in magenta, is what every case paints or selects.
+const OC_CATALOG = '/OCProperties<</OCGs[150 0 R 151 0 R 152 0 R]/D<</OFF[151 0 R]>>>>';
+const OC_RESOURCES = `/ColorSpace<</CSoc ${separation('OC')}/CSup[/Pattern ${separation('OC')}]>>/Properties<</On 150 0 R/Off 151 0 R/Unprinted 152 0 R>>/XObject<</Fm 160 0 R/Im 161 0 R>>/Shading<</Sh 162 0 R>>/Pattern<</P 163 0 R/SP 166 0 R/UP 167 0 R>>/Font<</T3 164 0 R/D1 168 0 R>>`;
+const ocObjects = (formEntry: string, imageEntry: string): ReadonlyArray<TestObject> => [
+  { number: 150, body: '<</Type/OCG/Name(On)>>' },
+  { number: 151, body: '<</Type/OCG/Name(Off)>>' },
+  { number: 152, body: '<</Type/OCG/Name(Unprinted)/Usage<</Print<</PrintState/OFF>>>>>>' },
+  {
+    number: 167,
+    body: streamBody(
+      '/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 200 200]/XStep 200/YStep 200/Resources<</Properties<</Off 151 0 R>>>>',
+      '/OC /Off BDC 0 0 200 200 re f EMC',
+    ),
+  },
+  {
+    number: 168,
+    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 169 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Properties<</Off 151 0 R>>>>>>',
+  },
+  { number: 169, body: streamBody('', '1000 0 0 0 1000 1000 d1 /OC /Off BDC 0 0 1000 1000 re f EMC') },
+  {
+    number: 166,
+    body: `<</Type/Pattern/PatternType 2/Shading<</ShadingType 2/ColorSpace ${separation('OC')}/Coords[0 0 100 0]/Function<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>>>>>`,
+  },
+  {
+    number: 160,
+    body: streamBody(
+      `/Type/XObject/Subtype/Form/BBox[0 0 200 200]${formEntry}/Resources<</ColorSpace<</CSf ${separation('OC')}>>>>`,
+      '/CSf cs 1 scn 10 10 50 50 re f',
+    ),
+  },
+  { number: 161, body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace ${separation('OC')}/BitsPerComponent 8${imageEntry}`, 'ÿ') },
+  { number: 162, body: `<</ShadingType 2/ColorSpace ${separation('OC')}/Coords[0 0 100 0]/Function<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>>>` },
+  {
+    number: 163,
+    body: streamBody(
+      `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 200 200]/XStep 200/YStep 200/Resources<</ColorSpace<</CSc ${separation('OC')}>>>>`,
+      '/CSc cs 1 scn 0 0 200 200 re f',
+    ),
+  },
+  {
+    number: 164,
+    body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 165 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</ColorSpace<</CSg ${separation('OC')}>>>>>>`,
+  },
+  { number: 165, body: streamBody('', '1000 0 d0 /CSg cs 1 scn 0 0 1000 1000 re f') },
+];
+
+interface OptionalContentCase {
+  readonly name: string;
+  readonly content: string;
+  readonly formEntry?: string;
+  readonly imageEntry?: string;
+  readonly annotation?: string;
+  /** The spot's painted, selected and declared lists, as `p=… s=… d=…`. */
+  readonly reported: string;
+  /** Whether Ghostscript's tiffsep makes the spot's plate, and no other spot plate: for the specification, when the spot is painted or selected. */
+  readonly plate: boolean;
+  /** Whether each renderer inks the page: for the specification, when the spot is painted. */
+  readonly ink: { readonly gs: boolean; readonly mupdf: boolean; readonly poppler: boolean };
+}
+
+const NO_INK = { gs: false, mupdf: false, poppler: false };
+const SELECTED_HIDDEN = 'p= s=colour-space-only d=resources,hidden-optional-content';
+const SKIPPED_HIDDEN = 'p= s= d=resources,hidden-optional-content';
+
+// ISO 32000-1:2008, 8.11.3.1: hidden content "shall not be drawn", but its graphics state operations "shall still be applied", and an object hidden by its own OC entry "may be skipped entirely".
+const OPTIONAL_CONTENT_CASES: ReadonlyArray<OptionalContentCase> = [
+  {
+    name: 'a fill in visible marked content',
+    content: '/OC /On BDC /CSoc cs 1 scn 10 10 50 50 re f EMC',
+    reported: 'p=fill s= d=',
+    plate: true,
+    ink: { gs: true, mupdf: true, poppler: true },
+  },
+  {
+    name: 'cs and a fill in hidden marked content',
+    content: '/OC /Off BDC /CSoc cs 1 scn 10 10 50 50 re f EMC',
+    reported: SELECTED_HIDDEN,
+    plate: true,
+    ink: NO_INK,
+  },
+  { name: 'a visible cs and a hidden fill', content: '/CSoc cs 1 scn /OC /Off BDC 10 10 50 50 re f EMC', reported: SELECTED_HIDDEN, plate: true, ink: NO_INK },
+  { name: 'a form drawn in hidden marked content', content: '/OC /Off BDC /Fm Do EMC', reported: SELECTED_HIDDEN, plate: true, ink: NO_INK },
+  { name: 'a form its own OC entry hides', content: '/Fm Do', formEntry: '/OC 151 0 R', reported: SKIPPED_HIDDEN, plate: false, ink: NO_INK },
+  {
+    name: 'an image its own OC entry hides',
+    content: 'q 50 0 0 50 10 10 cm /Im Do Q',
+    imageEntry: '/OC 151 0 R',
+    reported: SKIPPED_HIDDEN,
+    plate: false,
+    ink: NO_INK,
+  },
+  {
+    name: 'an image drawn in hidden marked content',
+    content: '/OC /Off BDC q 50 0 0 50 10 10 cm /Im Do Q EMC',
+    reported: SKIPPED_HIDDEN,
+    plate: false,
+    ink: NO_INK,
+  },
+  { name: 'a shading in hidden marked content', content: '/OC /Off BDC /Sh sh EMC', reported: SKIPPED_HIDDEN, plate: false, ink: NO_INK },
+  {
+    name: 'the cell of a pattern a hidden fill paints',
+    content: '/Pattern cs /P scn /OC /Off BDC 10 10 50 50 re f EMC',
+    reported: SKIPPED_HIDDEN,
+    plate: false,
+    ink: NO_INK,
+  },
+  {
+    name: 'the procedure of hidden Type 3 text',
+    content: '/OC /Off BDC BT /T3 50 Tf 10 10 Td (a) Tj ET EMC',
+    reported: SKIPPED_HIDDEN,
+    plate: false,
+    ink: NO_INK,
+  },
+  // 8.7.3.3 and Table 113: an uncoloured cell and a d1 glyph procedure give the shape the colour paints, so one that paints only hidden content leaves no mark.
+  {
+    name: 'an uncoloured tiling pattern whose cell paints only in hidden content',
+    content: '/CSup cs 1 /UP scn 10 10 50 50 re f',
+    reported: SELECTED_HIDDEN,
+    plate: true,
+    ink: NO_INK,
+  },
+  {
+    name: 'a d1 glyph whose procedure paints only in hidden content',
+    content: '/CSoc cs 1 scn BT /D1 50 Tf 10 10 Td (a) Tj ET',
+    reported: SELECTED_HIDDEN,
+    plate: true,
+    ink: NO_INK,
+  },
+  // Ghostscript makes a plate for the shading a shading pattern paints in once scn chooses the pattern, painting or not, which pdfwright does not report as a selection, hidden or not.
+  {
+    name: 'a fill with a shading pattern in hidden marked content',
+    content: '/OC /Off BDC /Pattern cs /SP scn 10 10 50 50 re f EMC',
+    reported: SKIPPED_HIDDEN,
+    plate: true,
+    ink: NO_INK,
+  },
+  // 8.11.4.5 has a printing application use the default configuration alone, as MuPDF and Poppler do; Ghostscript applies the group's own PrintState OFF, keeping the plate blank, and pdfwright warns of it.
+  {
+    name: 'a fill in a group whose own PrintState is OFF',
+    content: '/OC /Unprinted BDC /CSoc cs 1 scn 10 10 50 50 re f EMC',
+    reported: 'p=fill s= d=',
+    plate: true,
+    ink: { gs: false, mupdf: true, poppler: true },
+  },
+  // Ghostscript draws an annotation whose OC entry hides it, and makes its plate; MuPDF and Poppler leave it out.
+  {
+    name: 'a printable annotation its OC entry hides',
+    content: '',
+    annotation: '/F 4/OC 151 0 R',
+    reported: SKIPPED_HIDDEN,
+    plate: true,
+    ink: { gs: true, mupdf: false, poppler: false },
+  },
+];
+
+describe('optional content against Ghostscript separations, MuPDF and Poppler', () => {
+  it.each(OPTIONAL_CONTENT_CASES)(
+    'reports the spot of $name as each renderer plates and inks it',
+    { timeout: 60_000 },
+    async ({ content, formEntry = '', imageEntry = '', annotation: entries, reported, plate, ink }) => {
+      const annotations = entries === undefined ? '' : `/Annots[<</Type/Annot/Subtype/Square/Rect[0 0 200 200]${entries}/AP<</N 160 0 R>>>>]`;
+      const bytes = textPdfBytes({ pages: page(content, OC_RESOURCES, annotations), objects: ocObjects(formEntry, imageEntry), catalog: OC_CATALOG });
+      const [colorants] = listColorants(loadDocument(bytes), { pages: [0] });
+      const spot = colorants?.colorants.find(use => latin1Text(use.name) === 'OC');
+      const rendered = await withDirectory(async directory => {
+        const file = path.join(directory, 'case.pdf');
+        await writeFile(file, bytes);
+        const plates = await renderPlates(file, directory);
+        const made = plates.some(file => latin1Text(file.name) === 'OC');
+        let inked = false;
+        if (made) {
+          const spotPlate = await readPlate(plates, latin1Bytes('OC'));
+          for (let y = 0; y < spotPlate.height && !inked; y++) {
+            for (let x = 0; x < spotPlate.width && !inked; x++) {
+              inked = spotPlate.inkAt(x, y) > 0;
+            }
+          }
+        }
+        const mupdf = await runChecked('mutool', ['draw', '-q', '-r', '72', '-c', 'rgb', '-F', 'pam', '-o', '-', file, '1']);
+        const poppler = await runChecked('pdftoppm', ['-r', '72', '-f', '1', '-l', '1', file]);
+        return {
+          plates: plates.map(file => latin1Text(file.name)).toSorted(),
+          ink: { gs: inked, mupdf: inkedPamPixels(mupdf.stdout) > 0, poppler: inkedPpmPixels(poppler.stdout) > 0 },
+        };
+      });
+      const summary = spot === undefined ? undefined : `p=${spot.painted.join(',')} s=${spot.selected.join(',')} d=${spot.declared.join(',')}`;
+      expect([summary, rendered]).toStrictEqual([reported, { plates: plate ? ['OC'] : [], ink }]);
+    },
+  );
 });

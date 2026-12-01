@@ -225,9 +225,22 @@ Entries that share a `descriptor` are parts of one font, such as Type 3 fonts th
 ### Spot colorants
 
 `listColorants(document)` lists each page's colorants by name bytes, for every page or those its `pages` option names.
-A colorant is `painted` when a painting operator reaches it in content, forms, patterns, Type 3 glyphs, images, shadings or printable annotation appearances; `selected` when executed content sets its colour space without a visible mark; and `declared`, with each reason that applies, when it is named where its colour does not print: in resources, a soft mask's group, a `d1` glyph procedure or an uncoloured pattern cell, annotations that do not print, the `Colorants` dictionary of a DeviceN space's attributes (whatever its `Subtype`) for a colorant that is not a component of the space and, in an NChannel space, not named by that space's own `Process` dictionary, or `SeparationInfo`; a painted or selected colorant also lists every such reason except `resources`.
+A colorant is `painted` when a painting operator reaches it in content, forms, patterns, Type 3 glyphs, images, shadings or printable annotation appearances; `selected` when executed content sets its colour space without a visible mark; and `declared`, with each reason that applies, when it is named where its colour does not print: in resources, a soft mask's group, a `d1` glyph procedure or an uncoloured pattern cell, annotations that do not print, content that optional content hides (`hidden-optional-content`), the `Colorants` dictionary of a DeviceN space's attributes (whatever its `Subtype`) for a colorant that is not a component of the space and, in an NChannel space, not named by that space's own `Process` dictionary, or `SeparationInfo`; a painted or selected colorant also lists every such reason except `resources`.
 The resource inventory also lists colorants reachable through a shading pattern’s `ExtGState`, including colorants declared in its soft-mask group.
 `painted` is what separations print.
+Optional content is read under the document's default configuration, as [ISO 32000-1:2008, 8.11.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) has a printing application read it, and the result tells three things apart.
+
+- A mark is a paint that optional content does not hide, and only a mark is `painted`. A paint that hidden marked content or the object's own `OC` entry hides is declared `hidden-optional-content` instead, whichever of the two hides it.
+- An executed selection is a colour space set in hidden marked content, also inside a form drawn there. 8.11.3.1 has such content still set its graphics state, so with no mark the colorant is `selected: ['colour-space-only']`, and Ghostscript's `tiffsep` makes its plate, blank.
+- A skipped object is a form, image or annotation that its own `OC` entry hides, or a tiling cell or Type 3 glyph procedure that a hidden paint would draw. 8.11.3.1 lets a reader skip it, so what it selects is only declared, and Ghostscript makes no plate for it.
+
+So in Ghostscript's separations a plate is made for what is `painted` or `selected`, and only a `painted` colorant can leave ink on it, as tint and geometry decide; Ghostscript 10.05.1 differs in three cases:
+
+- It draws an annotation whose `OC` entry hides it, and makes its plate.
+- It also applies a group's own `PrintState` when printing, which 8.11.4.5 leaves to viewers, so its plate stays blank where `extractText` and `listColorants` warn `optional-content`.
+- It makes a plate for the shading a shading pattern paints in as soon as `scn` chooses the pattern, which is not reported as a selection.
+
+`optionalContent: 'ignore'` reads every paint as a reader without optional content support draws it, as a RIP that ignores optional content prints it.
 Text in a Type 3 font is drawn in every render mode but 3, the only mode that changes such text ([ISO 32000-1:2008, 9.3.6 and Table 113](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)): a `d1` glyph's shape is painted in the fill colour of the text at its fill alpha, whatever its description paints with, and a `d0` glyph, or one whose description declares neither, paints what its description's own operators paint.
 Tints and geometry are not considered: a colorant painted at tint 0, outside the CropBox or wholly clipped away is painted.
 `All` and `None` have the kinds `all` and `none`, Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`, and `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.

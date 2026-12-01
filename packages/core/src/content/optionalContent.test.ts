@@ -98,10 +98,17 @@ describe('optional content configuration', () => {
     ['has no default configuration', `/OCProperties<</OCGs[${A}]>>`],
     ['has a default configuration that is not a dictionary', `/OCProperties<</OCGs[${A}]/D 5>>`],
     ['is not a dictionary', '/OCProperties 42'],
+    ['lists OCGs that are not an array', `/OCProperties<</OCGs ${A}/D<<>>>>`],
+    ['has an OFF that is not an array', `/OCProperties<</OCGs[${A}]/D<</OFF/Bad>>>>`],
+    ['has an ON that is not an array', `/OCProperties<</OCGs[${A}]/D<</ON 5>>>>`],
+    ['has an AS that is not an array', `/OCProperties<</OCGs[${A}]/D<</AS<<>>>>>>`],
   ])('warns and marks a membership incomplete when OCProperties %s', (_name, catalog) => {
     // Table 100 requires OCProperties to be a dictionary with a default configuration D; without one, which groups are off is not known.
     const result = memberships(catalog, numbered([`<</Type/OCMD/OCGs[${A}]/P/AllOff>>`]), [10, 20]);
-    expect(result.map(summary => summary.split(' ').slice(1).join(' '))).toStrictEqual(['optional-content incomplete', 'optional-content incomplete']);
+    expect(result.map(summary => [summary.split(' ').includes('optional-content'), summary.endsWith(' incomplete')])).toStrictEqual([
+      [true, true],
+      [true, true],
+    ]);
   });
 
   it.each([
@@ -140,6 +147,32 @@ describe('optional content configuration', () => {
     ];
     const catalog = properties(`/AS[<</Event/Print/Category[/Print]/OCGs[${A} 13 0 R]>>]`, `${A} 13 0 R`);
     expect(memberships(catalog, objects, [10, 13])).toStrictEqual(['visible', 'visible content-unreadable incomplete']);
+  });
+
+  it('marks a membership naming an object that does not exist as incomplete', () => {
+    // 7.3.10 reads such a reference as null, which has no effect, but the file has lost the group or membership dictionary it named.
+    const content = reader(properties(''), [{ number: 91, body: '0' }]);
+    expect([summary(content.membership(pdfReference(90, 0))), summary(content.membership(pdfReference(10, 1)))]).toStrictEqual([
+      'none optional-content incomplete',
+      'none optional-content incomplete',
+    ]);
+  });
+
+  it('warns of printing that a usage application and the own PrintState of a group decide apart', () => {
+    // The off group's View usage, which the Print application names, would turn it on; its PrintState alone would keep it off.
+    const objects = [{ number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>/View<</ViewState/ON>>>>>>' }];
+    expect(memberships(properties(`/OFF[13 0 R]/AS[<</Event/Print/Category[/View]/OCGs[13 0 R]>>]`, '13 0 R'), objects, [13])).toStrictEqual([
+      'hidden optional-content',
+    ]);
+  });
+
+  it('warns of a group whose own PrintState differs from its state, though no usage application names it', () => {
+    // 8.11.4.5 applies usage only through AS, but some renderers apply a group's PrintState whenever they print.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 14, body: '<</Type/OCG/Usage<</Print<</PrintState/ON>>>>>>' },
+    ];
+    expect(memberships(properties('', `${A} 13 0 R 14 0 R`), objects, [13, 14, 10])).toStrictEqual(['visible optional-content', 'visible', 'visible']);
   });
 
   it('does not warn of printing that can only give a group the state it has', () => {
