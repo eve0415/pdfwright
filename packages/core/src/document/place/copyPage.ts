@@ -1065,7 +1065,7 @@ const retagged = (name: Extract<PdfDirectObject, { kind: 'name' }>, tag: string)
 
 /**
  * The tag holders grouped by font: a font with its descendant fonts, their descriptors and the name objects they hold their names in, joined through FontDescriptor, DescendantFonts, BaseFont and FontName (ISO 32000-1:2008, Tables 117 and 121) whether each is an object of its own or a direct value, with a union of sets.
- * `direct` lists the font dictionaries and descriptors the walk found as direct values. The groups and their holders are in walk order.
+ * `direct` lists the font dictionaries and descriptors the walk found as direct values. The groups and their holders are in walk order; each font node is charged once, and the work is linear in the nodes.
  */
 const fontGroups = (edited: EditedObjects, closure: Closure, direct: ReadonlyArray<FontNode>): Array<Array<TagHolder>> => {
   const nodes: Array<FontNode> = [];
@@ -1112,7 +1112,9 @@ const fontGroups = (edited: EditedObjects, closure: Closure, direct: ReadonlyArr
     return target?.kind === 'dictionary' ? ids.get(target.entries) : undefined;
   };
   const holders: Array<{ readonly holder: TagHolder; readonly id: number }> = [];
+  const meter = currentMeter();
   for (const [id, node] of nodes.entries()) {
+    meter.charge(VALUE_WEIGHT);
     const name = node.entries.get(node.key);
     const held = indexOf(name);
     const nameObject = held === undefined ? undefined : closure.values[held];
@@ -1143,13 +1145,19 @@ const fontGroups = (edited: EditedObjects, closure: Closure, direct: ReadonlyArr
       }
     }
   }
+  // A name object several fonts hold their names in is one holder.
   const groups = new Map<number, Array<TagHolder>>();
+  const named = new Set<number>();
   for (const { holder, id } of holders) {
+    if (holder.kind === 'name') {
+      if (named.has(holder.index)) {
+        continue;
+      }
+      named.add(holder.index);
+    }
     const root = find(id);
     const group = groups.get(root) ?? [];
-    if (holder.kind === 'entry' || !group.some(other => other.kind === 'name' && other.index === holder.index)) {
-      group.push(holder);
-    }
+    group.push(holder);
     groups.set(root, group);
   }
   return [...groups.values()];
