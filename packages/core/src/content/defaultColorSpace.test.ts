@@ -162,16 +162,18 @@ describe('indexed palettes', () => {
   );
 
   it(
-    'reads a fractional index as the nearest entry, rounding a half up, and an index below 0 as entry 0, as renderers paint them',
+    'reads a fractional index as the nearest entry, rounding a half up, and an index from -1 to 0 as entry 0, as renderers paint them, and none below -1',
     inside(() => {
       const lookup = palettes();
-      // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 agree on each of these.
-      expect([lookup('S4', 0.49), lookup('S4', 0.5), lookup('S4', 1.4), lookup('S4', -0.3), lookup('S4', -1)]).toStrictEqual([
+      // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 agree on each of these down to -1.49; Poppler truncates the index plus 0.5 toward 0 and paints black below entry 0, from -1.5.
+      expect([lookup('S4', 0.49), lookup('S4', 0.5), lookup('S4', 1.4), lookup('S4', -0.3), lookup('S4', -1), lookup('S4', -1.01), lookup('S4', -2)]).toStrictEqual([
         [0, 0, 0],
         [1, 128 / 255, 0],
         [1, 128 / 255, 0],
         [0, 0, 0],
         [0, 0, 0],
+        undefined,
+        undefined,
       ]);
     }),
   );
