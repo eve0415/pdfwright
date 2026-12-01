@@ -7,7 +7,7 @@ import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
-import { InlineImageEnds, inlineImageData } from './inlineImageData.ts';
+import { endsAtFirstEi, InlineImageEnds, inlineImageData } from './inlineImageData.ts';
 
 const integer = (value: number): PdfDirectObject => ({ kind: 'integer', value });
 
@@ -221,5 +221,31 @@ describe('properties', () => {
         expect(read(`ID\n${samples}\nEI Q`, parameters)).toStrictEqual([samples, ' Q']);
       }),
     );
+  });
+});
+
+// The bytes read to say where the data of each of a number of images ends, in a stream where no EI follows any of them; -1 where one is said to end plainly.
+const readsOfImages = (images: number): number => {
+  const { view, reads } = counted(latin1Bytes('AB  EX '.repeat(images)));
+  const answers = Array.from({ length: images }, (_, index) => endsAtFirstEi(view, index * 7, 2));
+  return answers.includes(true) ? -1 : reads();
+};
+
+describe('where every renderer ends inline image data', () => {
+  it.each([
+    ['white space and EI after the data', 'A EI Q', 1, true],
+    ['EI right after the data', 'AEI Q', 1, false],
+    ['an EI in the data', 'EI EI Q', 2, false],
+    ['an E that ends the data before white space and I', 'E I EI Q', 1, false],
+    ['EI at the end of the stream', 'AB \n EI', 2, true],
+    ['EI before another letter', 'A EIQ', 1, false],
+    ['no EI', 'A Q', 1, false],
+    ['no data', ' EI Q', 0, true],
+  ])('reads data with %s', (_name, text, length, plain) => {
+    expect(endsAtFirstEi(latin1Bytes(text), 0, length)).toBe(plain);
+  });
+
+  it('reads the data and the white space after it, and no byte of what follows, however many images share the stream', () => {
+    expect([readsOfImages(100), readsOfImages(400)]).toStrictEqual([600, 2400]);
   });
 });
