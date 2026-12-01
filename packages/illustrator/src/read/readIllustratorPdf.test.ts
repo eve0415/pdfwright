@@ -1,4 +1,4 @@
-import type { IllustratorDocument, PathItem, Subpath } from '../model/illustratorDocument.ts';
+import type { ClipGroup, IllustratorDocument, Item, PathItem, Subpath } from '../model/illustratorDocument.ts';
 import type { ReadIllustratorPdfOptions } from './readIllustratorPdf.ts';
 
 import {
@@ -297,6 +297,65 @@ describe('layer grammar of files saved by Illustrator', () => {
   ])('reads the layer items through $container', ({ streams, privateEntries }) => {
     const read = readIllustratorPdf(illustratorShapedPdf({ streams, privateEntries, pageDate: pdfDateString(date) }), options);
     expect(read.document.layers.map(layer => layer.items)).toStrictEqual([items]);
+  });
+});
+
+describe('clipping group transparency', () => {
+  const artwork = [
+    [11, 12],
+    [24, 12],
+    [24, 27],
+    [11, 12],
+  ] as const;
+  const mask = [
+    [8, 10],
+    [20, 10],
+    [20, 22],
+    [8, 10],
+  ] as const;
+  const sibling = [
+    [32, 14],
+    [48, 14],
+    [48, 25],
+    [32, 14],
+  ] as const;
+  const fill = { paint: { kind: 'process', cmyk: [0.2, 0.4, 0, 0.1] } } as const;
+  const path = (points: ReadonlyArray<readonly [number, number]>): PathItem => ({ kind: 'path', geometry: { subpaths: [subpath(points, true)] }, fill });
+  const clip: ClipGroup = { kind: 'clipGroup', clip: { subpaths: [subpath(mask, true)] }, items: [path(artwork)] };
+  const clipLines = (state: ReadonlyArray<string>): Array<string> => [
+    '0 Ae',
+    'q',
+    ...state,
+    ...savedPath(artwork, ['f']),
+    ...savedPath(mask, ['h', 'W', 'n']),
+    'Q',
+  ];
+  const paintLines = ['0 O', '0.2 0.4 0 0.1 k', '0 XR'];
+
+  it.each([
+    {
+      name: 'applies a final clipping group opacity to that group alone',
+      lines: [...paintLines, '0 1 0 0 0 Xy', ...savedPath(sibling, ['f']), ...clipLines([]), '0 0.64 0 2 0 Xy', '0 0 Xd', '6 () XW'],
+      items: [path(sibling), { kind: 'group', opacity: 0.64, isolated: false, items: [clip] }] satisfies ReadonlyArray<Item>,
+    },
+    {
+      name: 'keeps the first neutral transparency for the object after a clipping group',
+      lines: [...paintLines, ...clipLines(['0 1 0 0 0 Xy']), '9 () XW', ...savedPath(sibling, ['f'])],
+      items: [clip, path(sibling)],
+    },
+  ])('$name through a PDF and a write–read round trip', ({ lines, items }) => {
+    const bytes = savedNative([lines], date);
+    const pdf = illustratorShapedPdf({ streams: privateDataBlocks('AIPDFPrivateData', [zlibWrapped(bytes)]), pageDate: pdfDateString(date) });
+    const expected = normalizeModel({ artboards: [{ width: 100, height: 70 }], layers: [{ name: 'Layer 1', items }], lastModified: date });
+    const read = readIllustratorPdf(pdf, { ...options, unsupportedContent: 'refuse', maxNativeBytes: bytes.length });
+    expect(read.document).toStrictEqual(expected);
+    expect(read.skipped).toStrictEqual([]);
+    const roundTrip = readIllustratorPdf(writeIllustratorPdf(read.document), options);
+    expect(roundTrip.document).toStrictEqual(expected);
+    expect(roundTrip.skipped).toStrictEqual([]);
+    const pastLimit = thrown(() => readIllustratorPdf(pdf, { ...options, maxNativeBytes: bytes.length - 1 }));
+    expect(pastLimit).toBeInstanceOf(ResourceLimitError);
+    expect(pastLimit).toMatchObject({ reason: 'max-native-bytes' });
   });
 });
 

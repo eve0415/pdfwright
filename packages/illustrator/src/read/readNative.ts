@@ -369,7 +369,7 @@ const GRAPHIC_KEYS = [
 ] as const satisfies Array<GraphicKey>;
 
 /**
- * The state one layer's native lines set. A state line sets its value until another changes it, across groups (`u` … `U`), compound paths (`*u` … `*U`) and clipping groups (`q` … `Q`) alike: as observed in files saved by Illustrator 28 to 31, the paints in effect inside and after a group are the ones the last paint line set, and the fill rule after `Q` is the one last set inside the clipping group. Whether `Q` restores the paint, stroke and transparency state saved at `q`, as PostScript's grestore would, those files cannot show, since they set every such value again before using it after `Q`; a value that `Q` would restore to something else is therefore ambiguous until a state line sets it again, and a painting operator that uses it is refused. Those files also set every value in each layer before using it, so a value set only in an earlier layer is unset.
+ * The state one layer's native lines set. Groups and compound paths keep the state last set by their items. A clipping group's `Q` keeps the last fill rule and can leave other values ambiguous when the state at `q` differs. The neutral transparency first set inside a clipping group stays in effect when there was no earlier transparency to restore. Each layer starts with its own unset state.
  */
 interface LayerState {
   readonly graphic: GraphicState;
@@ -388,6 +388,8 @@ interface LayerState {
   readonly identities: Map<string, number>;
   /** The transparency line other than the neutral one that set the transparency in effect when no object has used it yet. */
   unusedTransparency: LineRecord | undefined;
+  /** A clipping group with opacity adds an ordinary group to the model, so the layer needs a second depth check. */
+  wrapsClip: boolean;
 }
 
 const initialLayerState = (lock: boolean): LayerState => ({
@@ -412,6 +414,7 @@ const initialLayerState = (lock: boolean): LayerState => ({
   ambiguous: new Set(),
   identities: new Map(),
   unusedTransparency: undefined,
+  wrapsClip: false,
 });
 
 const tagged = <T>(state: LayerState, text: string, value: T): Tagged<T> => {
@@ -441,7 +444,9 @@ const closeClipState = (state: LayerState): void => {
   }
   // A value ambiguous at q stays ambiguous, since Q may restore it.
   for (const key of GRAPHIC_KEYS) {
-    if (saved.ambiguous.has(key) || identityOf(saved.graphic, key) !== identityOf(state.graphic, key)) {
+    // The first neutral Xy can be shared by later clipping groups: the page paints their objects with full alpha and Normal blending.
+    const firstNeutral = key === 'transparency' && saved.graphic.transparency === undefined && state.graphic.transparency?.value.kind === 'neutral';
+    if (saved.ambiguous.has(key) || (!firstNeutral && identityOf(saved.graphic, key) !== identityOf(state.graphic, key))) {
       state.ambiguous.add(key);
     }
   }
@@ -559,6 +564,7 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
 };
 
 const TRANSPARENCY_LINE = /^0 (\S+) (\S+) (\S+) (\S+) Xy$/u;
+const CLIP_OR_LAYER_OPACITY = /^0 (\S+) 0 2 0 Xy$/u;
 
 const transparencyOf = ({ text, offset }: LineRecord): Transparency => {
   if (text === '0 1 0 0 0 Xy') {
@@ -834,12 +840,9 @@ const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state:
 const pathItem = (geometry: PathGeometry, painting: Painting, locked: boolean): PathItem => ({ kind: 'path', locked, geometry, ...painting });
 
 // Depth counts the groups and clipping groups around a run of items, as validateDocument counts them, so the reader accepts every nesting the writer can produce and stops hostile nesting before the call stack runs out.
-const checkDepth = (cursor: Cursor, depth: number): void => {
+const checkDepth = (offset: number, depth: number): void => {
   if (depth > GROUP_NESTING_LIMIT) {
-    throw new ResourceLimitError(
-      'native-group-depth',
-      `native group nesting exceeds ${String(GROUP_NESTING_LIMIT)} levels at native byte ${String(cursor.at())}`,
-    );
+    throw new ResourceLimitError('native-group-depth', `native group nesting exceeds ${String(GROUP_NESTING_LIMIT)} levels at native byte ${String(offset)}`);
   }
 };
 
@@ -860,7 +863,7 @@ const readCompoundMembers = (
   members: Array<CompoundMember>,
   hiddenGroup: boolean,
 ): void => {
-  checkDepth(cursor, depth);
+  checkDepth(cursor.at(), depth);
   for (;;) {
     const line = peekLine(cursor);
     const offset = cursor.at();
@@ -1066,7 +1069,7 @@ const isWriterLayerTrailer = (cursor: Cursor): boolean => {
   const next = cursor.peekOffset(1);
   const appearance = cursor.peekOffset(2);
   return (
-    /^0 \S+ 0 2 0 Xy$/u.test(peekLine(cursor) ?? '') &&
+    CLIP_OR_LAYER_OPACITY.test(peekLine(cursor) ?? '') &&
     next?.kind === 'line' &&
     next.text === '0 0 Xd' &&
     appearance?.kind === 'line' &&
@@ -1159,7 +1162,18 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   }
   const line = transparency === undefined || transparency.text === '0 1 0 0 0 Xy' ? undefined : transparency;
   const group = line === undefined ? null : /^0 (\S+) ([01]) 0 0 Xy$/u.exec(line.text);
-  // When no object follows before the layer's LB, a line a group cannot hold may set the layer's opacity rather than the object's, whatever the appearance line after it says, so it is refused. When no object precedes it in the layer either, the object is the layer's only one, which paints alike under either reading and is left out under both.
+  if (line !== undefined && kind === 'clip' && appearance.text === '6 () XW') {
+    const clipOpacity = CLIP_OR_LAYER_OPACITY.exec(line.text)?.[1];
+    if (clipOpacity !== undefined) {
+      const alpha = decimalOf(clipOpacity, line.offset);
+      if (alpha.negative || (alpha.digits !== '' && alpha.point > 0 && !equalsInteger(alpha, 1))) {
+        throw new ParseError('native clipping group opacity is outside 0 to 1', line.offset);
+      }
+      // The page applies ca and CA to a non-isolated, non-knockout transparency form containing the clip (ISO 32000-1:2008, 11.6.6).
+      return { opacity: real(clipOpacity, line.offset), isolated: false };
+    }
+  }
+  // Other unsupported transparency at layer end is ambiguous when it could apply to earlier siblings too.
   if (line !== undefined && (kind === 'clip' || group === null) && scope === 'layer' && !first && endsLayer(cursor)) {
     throw unsupported(`unsupported native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}`, line.offset);
   }
@@ -1267,7 +1281,18 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       if ('skip' in clipped.clip) {
         return clipped.clip;
       }
-      return 'skip' in end ? end : { item: { kind: 'clipGroup', locked, clip: clipped.clip.geometry, items: clipped.items } };
+      if ('skip' in end) {
+        return end;
+      }
+      const clip = { kind: 'clipGroup', locked, clip: clipped.clip.geometry, items: clipped.items } as const;
+      if (end.opacity === 1) {
+        return { item: clip };
+      }
+      if (clip.items.length === 0) {
+        return { skip: 'object-transparency', description: 'native clipping group with opacity and no readable items' };
+      }
+      state.wrapsClip = true;
+      return { item: { kind: 'group', locked, ...end, items: [clip] } };
     }
     if (opening.text === 'u') {
       const grouped = parseItems(cursor, { ending: 'group', depth: depth + 1, clipObject: ending === 'clip' }, state, log);
@@ -1336,7 +1361,7 @@ interface Previous {
 
 const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: SkipLog): ScopeItems => {
   const { ending, depth } = scope;
-  checkDepth(cursor, depth);
+  checkDepth(cursor.at(), depth);
   const items: Array<Item> = [];
   let previous: Previous | undefined;
   // Whether a line other than an art dictionary stands between the previous object and the cursor.
@@ -1467,6 +1492,16 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
   }
 };
 
+// A clipping group's opacity can add a model level after its native items have been read.
+const checkModelDepth = (items: ReadonlyArray<Item>, offset: number, depth: number): void => {
+  checkDepth(offset, depth);
+  for (const item of items) {
+    if (item.kind === 'group' || item.kind === 'clipGroup') {
+      checkModelDepth(item.items, offset, depth + 1);
+    }
+  }
+};
+
 const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog): Layer => {
   const cursor = cursorFrom(records, axes);
   expectLine(cursor, '%AI5_BeginLayer');
@@ -1513,6 +1548,9 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   }
   const state = initialLayerState(itemLock);
   const { items } = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
+  if (state.wrapsClip) {
+    checkModelDepth(items, cursor.at(), 0);
+  }
   if (state.unusedTransparency !== undefined) {
     throw unsupported(`native transparency line ${state.unusedTransparency.text} is used by no object`, state.unusedTransparency.offset);
   }

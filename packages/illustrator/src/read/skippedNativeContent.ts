@@ -10,7 +10,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `'filled-clip'`: a clipping group whose clipping path, or every member of whose compound clipping path, also fills, ended with `h W f`.
  * - `'guide'`: a guide, a path ended with `(op) *`.
  * - `'hidden-object'`: an object, group or clipping group after an item-level `1 Xw`, until `0 Xw`.
- * - `'object-transparency'`: a painted path or a raster under an `Xy` transparency line other than the neutral one, a group whose transparency has a blending mode or knockout, or a clipping group with any transparency.
+ * - `'object-transparency'`: a painted path or a raster under an `Xy` transparency line other than the neutral one, a group whose transparency has a blending mode or knockout, a clipping group with unsupported transparency, or a clipping group with opacity whose items were all left out.
  * - `'paint'`: a path that fills or strokes with a spot colour whose alternate is RGB, `c m y k r g b (name) t 1 Xx` or `XX`.
  * - `'plugin-art'`: plugin art, `(name) a b c XP` after `0 Ae`, with its source art commented out with `%_` as a group and the group of art it draws before it when it is kept with its source art; a clipping group whose clipping path that group holds is left out whole.
  * - `'point-path'`: a path, or a compound path with a member, whose subpath is a single point, a move with no segment.
