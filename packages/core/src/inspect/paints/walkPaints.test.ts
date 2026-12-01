@@ -564,7 +564,30 @@ describe('options and limits', () => {
     expect(() => walkPaints(twoFills(), 0, none, { maxOperations: 3 })).toThrow(
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-operations' }),
     );
-    expect(() => walkPaints(twoFills(), 0, none, { maxContentBytes: 10 })).toThrow(ResourceLimitError);
+  });
+
+  it('allows maxContentBytes bytes of content and refuses one fewer', () => {
+    const length = `${FILL} ${FILL}`.length;
+    expect(walkPaints(twoFills(), 0, none, { maxContentBytes: length }).paints).toBe(2);
+    expect(() => walkPaints(twoFills(), 0, none, { maxContentBytes: length - 1 })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-content-bytes' }),
+    );
+  });
+
+  it("charges each evaluation of a tint transform to the document's maxProcessedBytes", () => {
+    // Ten fills in S, each in a tint of its own, evaluate a program of about 40,000 bytes ten times where S is the Separation, and never where S is DeviceGray; the two files are the same length.
+    const program = `{ ${'dup pop '.repeat(4999)}}`;
+    const spaces = (separation: string, gray: string): string => `/ColorSpace<</${separation}[/Separation/Spot/DeviceGray 100 0 R]/${gray}/DeviceGray>>`;
+    const loaded = (resources: string): ReturnType<typeof loadDocument> =>
+      loadDocument(
+        textPdfBytes({
+          pages: [{ content: `/S cs ${Array.from({ length: 10 }, (_, index) => `0.${String(index)} sc ${FILL}`).join(' ')}`, resources }],
+          objects: [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) }],
+        }),
+        { maxProcessedBytes: program.length * 5 },
+      );
+    expect(walkPaints(loaded(spaces('T', 'S')), 0, none).paints).toBe(10);
+    expect(() => walkPaints(loaded(spaces('S', 'T')), 0, none)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
 
   it('runs inside the document operation, sharing its budget with no other call', () => {
