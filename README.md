@@ -234,17 +234,18 @@ Optional content is read under the document's default configuration, as [ISO 320
 - An executed selection is a colour space set in hidden marked content, also inside a form drawn there. 8.11.3.1 has such content still set its graphics state, so with no mark the colorant is `selected: ['colour-space-only']`, and Ghostscript's `tiffsep` makes its plate, blank.
 - A skipped object is a form, image or annotation that its own `OC` entry hides, or a tiling cell or Type 3 glyph procedure that a hidden paint would draw. 8.11.3.1 lets a reader skip it, so what it selects is only declared, and Ghostscript makes no plate for it.
 
-So plates are what is `painted` or `selected`, and ink is what is `painted`, with three exceptions in Ghostscript 10.05.1:
+So in Ghostscript's separations a plate is made for what is `painted` or `selected`, and only a `painted` colorant can leave ink on it, as tint and geometry decide; Ghostscript 10.05.1 differs in three cases:
 
 - It draws an annotation whose `OC` entry hides it, and makes its plate.
 - It also applies a group's own `PrintState` when printing, which 8.11.4.5 leaves to viewers, so its plate stays blank where `extractText` and `listColorants` warn `optional-content`.
 - It makes a plate for the shading a shading pattern paints in as soon as `scn` chooses the pattern, which is not reported as a selection.
-  `optionalContent: 'ignore'` reads every paint as a reader without optional content support draws it, as a RIP that ignores optional content prints it.
-  Text in a Type 3 font is drawn in every render mode but 3, the only mode that changes such text ([ISO 32000-1:2008, 9.3.6 and Table 113](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)): a `d1` glyph's shape is painted in the fill colour of the text at its fill alpha, whatever its description paints with, and a `d0` glyph, or one whose description declares neither, paints what its description's own operators paint.
-  Tints and geometry are not considered: a colorant painted at tint 0, outside the CropBox or wholly clipped away is painted.
-  `All` and `None` have the kinds `all` and `none`, Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`, and `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
-  A name that any colour space on the page gives as a spot, as a component or as an extra `Colorants` entry, is `spot` even where an NChannel space's `Process` dictionary also lists it, and its `painted`, `selected` and `declared` then include its uses as that process component.
-  A `SeparationInfo` device colorant takes its kind from the colour spaces that name it, and from its name only where none does.
+
+`optionalContent: 'ignore'` reads every paint as a reader without optional content support draws it, as a RIP that ignores optional content prints it.
+Text in a Type 3 font is drawn in every render mode but 3, the only mode that changes such text ([ISO 32000-1:2008, 9.3.6 and Table 113](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)): a `d1` glyph's shape is painted in the fill colour of the text at its fill alpha, whatever its description paints with, and a `d0` glyph, or one whose description declares neither, paints what its description's own operators paint.
+Tints and geometry are not considered: a colorant painted at tint 0, outside the CropBox or wholly clipped away is painted.
+`All` and `None` have the kinds `all` and `none`, Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`, and `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
+A name that any colour space on the page gives as a spot, as a component or as an extra `Colorants` entry, is `spot` even where an NChannel space's `Process` dictionary also lists it, and its `painted`, `selected` and `declared` then include its uses as that process component.
+A `SeparationInfo` device colorant takes its kind from the colour spaces that name it, and from its name only where none does.
 
 ### Text
 

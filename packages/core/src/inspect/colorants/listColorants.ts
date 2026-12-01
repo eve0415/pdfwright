@@ -94,7 +94,7 @@ export interface ListColorantsOptions {
   readonly maxContentBytes?: number;
   /**
    * `default` reads the optional content that the document's default configuration turns off as hidden, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `ignore` reads every paint as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
-   * Default `default`.
+   * Default `default`, also when `null`.
    */
   readonly optionalContent?: 'default' | 'ignore';
 }
