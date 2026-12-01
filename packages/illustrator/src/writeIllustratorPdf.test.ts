@@ -248,7 +248,7 @@ const spotModel: IllustratorDocument = {
     ...layer,
     items: layer.items.map(item =>
       item.kind === 'path'
-        ? { ...item, stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: { space: 'cmyk', components: [0.960571, 0, 0, 0] } } }, width: 0 } }
+        ? { ...item, stroke: { paint: { kind: 'spot', spot: { name: 'Cut', alternate: { space: 'cmyk', components: [0.843267, 0, 0, 0] } } }, width: 0 } }
         : item,
     ),
   })),
@@ -312,14 +312,14 @@ describe('document information and page precision', () => {
   });
 
   it('keeps spot alternate components at the requested precision', () => {
-    expect(latin1(writeIllustratorPdf(spotModel))).toMatch(/\[0\.96057 0 0 0\]/u);
-    expect(latin1(writeIllustratorPdf(spotModel, { fractionDigits: 6 }))).toMatch(/\[0\.960571 0 0 0\]/u);
+    expect(latin1(writeIllustratorPdf(spotModel))).toMatch(/\[0\.84327 0 0 0\]/u);
+    expect(latin1(writeIllustratorPdf(spotModel, { fractionDigits: 6 }))).toMatch(/\[0\.843267 0 0 0\]/u);
     expect(writeIllustratorPdf(spotModel, { fractionDigits: 6 })).toStrictEqual(writeIllustratorPdf(spotModel, { fractionDigits: 6 }));
   });
 
   it.each([
     { fractionDigits: 0, alternate: '[1 0 0 0]' },
-    { fractionDigits: 10, alternate: '[0.960571 0 0 0]' },
+    { fractionDigits: 10, alternate: '[0.843267 0 0 0]' },
   ])('accepts fractionDigits $fractionDigits at either end of its range', ({ fractionDigits, alternate }) => {
     expect(latin1(writeIllustratorPdf(spotModel, { fractionDigits }))).toContain(alternate);
   });
