@@ -16,7 +16,7 @@ import { deflateZlib } from '../../flate/deflate.ts';
 import { embedFont } from '../../font/embed/embedFont.ts';
 import { parseTrueTypeFont } from '../../font/fontFile/parseTrueTypeFont.ts';
 import { pt } from '../../length/length.ts';
-import { streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
@@ -148,7 +148,7 @@ const unlisted = (): Uint8Array => {
     throw new Error('the page has no classic cross-reference table at its startxref');
   }
   const moved = `${text.slice(0, table)}${object}${text.slice(table).replace(`startxref\n${String(table)}`, `startxref\n${String(table + object.length)}`)}`;
-  return new TextEncoder().encode(moved);
+  return latin1Bytes(moved);
 };
 
 interface Case {
@@ -615,8 +615,8 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['a white image mask whose ASCII85Decode text holds EI and operators that fill black past its samples', false, false, true, true],
   // Without an E followed by I in the data, all three draw more samples than the image needs alike.
   ['a white image mask whose ASCII85Decode data decodes to more samples than it needs', true, false, false, false],
-  // The renderers look for object 9 in the body of the file and draw it, where this reads null; the walk is incomplete.
-  ['white, then a content stream of black that the cross-reference data has no entry for', false, true, true, true],
+  // Ghostscript looks for object 9 in the body of the file and draws it, where MuPDF, Poppler and this read null; the walk is incomplete.
+  ['white, then a content stream of black that the cross-reference data has no entry for', false, true, false, false],
   // MuPDF rounds a width of 8.5 up, and the others cut it; Poppler ends the data at the first EI without BitsPerComponent or ColorSpace, MuPDF reads it by a length where the others end it there for 0 bits, a Pattern space, an ImageMask of 1 or a filter none implements. The walk is incomplete for each.
   ['a white image mask of width 8.5 whose data holds EI and operators that fill black after 8 columns', false, true, false, true],
   ['an image off the page without BitsPerComponent whose data holds EI and operators that fill black', false, false, false, true],

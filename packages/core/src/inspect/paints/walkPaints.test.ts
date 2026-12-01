@@ -782,7 +782,7 @@ describe('numbers outside the regular spelling', () => {
     expect([few > 0, many]).toStrictEqual([true, 2 * few]);
   });
 
-  // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 look in the body of the file for an object the cross-reference data has no entry for, and draw a content stream written there.
+  // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for, and draws a content stream written there, where MuPDF 1.25.1 and Poppler 25.03 read null.
   it('marks the walk incomplete for a page whose Contents names an object the cross-reference data has no entry for', () => {
     const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: `1 g ${FILL}` }] }));
     const answers = [text, text.replace('/Contents[4 0 R]', '/Contents[4 0 R 99 0 R]')].map(
@@ -841,7 +841,7 @@ describe('numbers outside the regular spelling', () => {
     ['its own Resources', { resources: STATE }, '', '/Parent 2 0 R', true, 0],
     ['inherited Resources', {}, `/Resources<<${STATE}>>`, '/Parent 2 0 R', true, 0],
     ['a null Resources entry', { entries: '/Resources null' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false, 1],
-    // The object it names has no entry in the cross-reference data, which renderers look for in the body of the file.
+    // The object it names has no entry in the cross-reference data, which Ghostscript looks for in the body of the file.
     ['a Resources entry that names no object', { entries: '/Resources 99 0 R' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false, 2],
     ['a null Resources entry in the node above it', { resources: STATE }, '/Resources null', '/Parent 2 0 R', false, 1],
     // Ghostscript 10.05.1 reports an error in drawing a page whose Annots entry is null, and draws it as the others do.
