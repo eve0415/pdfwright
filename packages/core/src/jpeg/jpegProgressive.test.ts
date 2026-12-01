@@ -7,7 +7,7 @@ import { ParseError } from '../error/parseError.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { decodeJpeg } from './decodeJpeg.ts';
+import { decodeJpeg, inverseDct } from './decodeJpeg.ts';
 
 // ITU-T T.81 (1992), B.1.1.4: a marker, then a two-byte length that counts itself, then the parameters.
 const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
@@ -831,7 +831,10 @@ describe('jpeg progression rules', () => {
     expect(decodedRows(coarseDc(-4))).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(8).fill(0)));
     expect(failure(() => decodedRows(coarseDc(4)))).toStrictEqual(INVALID);
     // An AC first scan at Al 1 stores −16,384 as −32,768, which a correction bit would take to −32,769.
-    expect(decodedRows(saturatedAc('0'))).toHaveLength(8);
+    const saturated = new Int32Array(64);
+    saturated[1] = -32_768 * 8;
+    const samples = inverseDct(saturated);
+    expect(decodedRows(saturatedAc('0'))).toStrictEqual(Array.from({ length: 8 }, (_, y) => samples.slice(y * 8, y * 8 + 8)));
     expect(failure(() => decodedRows(saturatedAc('1')))).toStrictEqual(INVALID);
   });
 
