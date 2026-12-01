@@ -390,7 +390,8 @@ export const readTransientContent = (
   content: ReadonlyArray<Uint8Array>,
   maxNesting: number,
   irregularToken?: LexContext['irregularToken'],
-): Generator<ContentOperation, ReadonlyArray<ContentOperand>> => spannedOperations(content, maxNesting, undefined, 'per-stream', 'reused', irregularToken);
+): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> =>
+  spannedOperations(content, maxNesting, undefined, 'per-stream', 'reused', irregularToken);
 
 // Each operation past maxOperations is refused before it is yielded.
 const withoutSpans = function* (

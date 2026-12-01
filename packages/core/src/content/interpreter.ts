@@ -8,7 +8,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
-import type { ContentOperand, ContentOperation, InlineImage } from './contentOperations.ts';
+import type { ContentOperand, ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
 import type { InspectWarning, InspectWarningCode } from './inspectWarning.ts';
 import type { Matrix } from './matrix.ts';
 import type { OperandStorage } from './operands.ts';
@@ -728,13 +728,12 @@ const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) 
   ],
 ]);
 
-// Whether the data of an inline image, a view of one of the streams, ends where every renderer ends it (`endsAtFirstEi`).
-const endsPlainly = (streams: ReadonlyArray<Uint8Array>, data: Uint8Array): boolean => {
-  const stream = streams.find(
-    candidate => candidate.buffer === data.buffer && data.byteOffset >= candidate.byteOffset && data.byteOffset <= candidate.byteOffset + candidate.length,
-  );
-  return stream !== undefined && endsAtFirstEi(stream, data.byteOffset - stream.byteOffset, data.length);
-};
+// Whether the data of an inline image, a view of the stream that holds EI, ends where every renderer ends it (`endsAtFirstEi`).
+const endsPlainly = (stream: Uint8Array | undefined, data: Uint8Array): boolean =>
+  stream?.buffer === data.buffer &&
+  data.byteOffset >= stream.byteOffset &&
+  data.byteOffset + data.length <= stream.byteOffset + stream.length &&
+  endsAtFirstEi(stream, data.byteOffset - stream.byteOffset, data.length);
 
 const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
 
@@ -811,7 +810,7 @@ interface PaintCount {
 /** The operation being executed in one stream, with its location formatted when needed. */
 class Step {
   readonly scope: Scope;
-  operation: ContentOperation = { operator: '', operands: [], stream: 0, offset: 0 };
+  operation: SpannedContentOperation = { operator: '', operands: [], stream: 0, offset: 0, start: 0, endStream: 0, end: 0 };
   /** The streams the operation is read from. */
   streams: ReadonlyArray<Uint8Array> = [];
 
@@ -2561,7 +2560,7 @@ class Interpreter {
 
   private inlineImage(step: Step, image: InlineImage): void {
     const { scope } = step;
-    if (this.handlers.ambiguous !== undefined && !endsPlainly(step.streams, image.data)) {
+    if (this.handlers.ambiguous !== undefined && !endsPlainly(step.streams[step.operation.endStream], image.data)) {
       this.ambiguity(`${step.where}: the data of the inline image does not end at the first EI between white space, where renderers end it differently`);
     }
     const parameter = (keys: ReadonlyArray<string>): ContentOperand | undefined => {
