@@ -1,4 +1,16 @@
-import type { Coordinate, IllustratorDocument, Item, Paint, PathGeometry, PathItem, Point, RasterItem, SpotColor, Subpath } from './illustratorDocument.ts';
+import type {
+  Coordinate,
+  IllustratorDocument,
+  Item,
+  Paint,
+  PathGeometry,
+  PathItem,
+  Point,
+  RasterItem,
+  SpotColor,
+  Stroke,
+  Subpath,
+} from './illustratorDocument.ts';
 
 import { UnsupportedFeatureError, ValidationError } from '@pdfwright/core';
 
@@ -196,7 +208,8 @@ export const validateDocument = (document: IllustratorDocument): void => {
     }
   };
   const subpath = (value: Subpath): void => {
-    knownFields(value, ['start', 'segments'], 'subpath');
+    knownFields(value, ['start', 'segments', 'closed'], 'subpath');
+    optionalBoolean(value.closed, 'subpath closed');
     point(value.start);
     if (value.segments.length === 0) {
       throw new ValidationError('subpath requires at least one segment', 'illustrator-model');
@@ -243,12 +256,40 @@ export const validateDocument = (document: IllustratorDocument): void => {
       checkPaint(item.fill.paint);
     }
     if (item.stroke !== undefined) {
-      knownFields(item.stroke, ['paint', 'width', 'overprint'], 'stroke');
+      knownFields(item.stroke, ['paint', 'width', 'overprint', 'cap', 'join', 'miterLimit', 'dash'], 'stroke');
       optionalBoolean(item.stroke.overprint, 'stroke overprint');
       checkPaint(item.stroke.paint);
       if (positive(item.stroke.width, 'stroke width') > 14_400) {
         throw new ValidationError('stroke width cannot exceed 14400 points', 'illustrator-model');
       }
+      checkStrokeStyle(item.stroke);
+    }
+  };
+  // ISO 32000-1:2008, 8.4.3.3 to 8.4.3.6: three cap and join styles, a miter limit of at least 1, and dash lengths that are not negative and not all 0.
+  const checkStrokeStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
+    const capValue: unknown = cap;
+    if (capValue !== undefined && capValue !== 'butt' && capValue !== 'round' && capValue !== 'projecting') {
+      throw new ValidationError('line cap must be butt, round or projecting', 'illustrator-model');
+    }
+    const joinValue: unknown = join;
+    if (joinValue !== undefined && joinValue !== 'miter' && joinValue !== 'round' && joinValue !== 'bevel') {
+      throw new ValidationError('line join must be miter, round or bevel', 'illustrator-model');
+    }
+    const limit: unknown = miterLimit;
+    if (limit !== undefined && (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 1)) {
+      throw new ValidationError('miter limit must be a finite number of at least 1', 'illustrator-model');
+    }
+    if (dash !== undefined) {
+      knownFields(dash, ['array', 'phase'], 'dash pattern');
+      const array: unknown = dash.array;
+      if (!Array.isArray(array)) {
+        throw new ValidationError('dash array must be an array', 'illustrator-model');
+      }
+      const lengths = dash.array.map(entry => positive(entry, 'dash length'));
+      if (lengths.length > 0 && lengths.every(entry => entry === 0)) {
+        throw new ValidationError('dash lengths cannot all be 0', 'illustrator-model');
+      }
+      coordinate(dash.phase);
     }
   };
   const checkRaster = (item: RasterItem): void => {
