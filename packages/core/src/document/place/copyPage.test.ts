@@ -326,6 +326,35 @@ describe('what a copy leaves behind', () => {
     ]);
   });
 
+  it('tells document structure by indirect names, by what its Parent or P names, and by the entries every outline item and annotation has', () => {
+    const source = load('/Resources<</Properties<</A 20 0 R/B 30 0 R/C 40 0 R/D 50 0 R/E 60 0 R/F 70 0 R/G 80 0 R/H 90 0 R>>>>', [
+      // An annotation without Type whose Subtype is indirect.
+      { number: 20, body: '<</Subtype 21 0 R/Rect[0 0 1 1]/Contents(note)>>' },
+      { number: 21, body: '/Link' },
+      // A structure element without Type whose S is indirect.
+      { number: 30, body: '<</S 31 0 R/P 32 0 R/K 0>>' },
+      { number: 31, body: '/P' },
+      { number: 32, body: '<</K[30 0 R]>>' },
+      // A page outside the page tree, without Type, whose Parent is a page tree node.
+      { number: 40, body: '<</Parent 2 0 R/MediaBox[0 0 9 9]/Contents 41 0 R>>' },
+      { number: 41, body: streamBody('', 'other page') },
+      // An outline item without Parent.
+      { number: 50, body: '<</Title(Chapter 1)/Next 51 0 R>>' },
+      { number: 51, body: '<</Title(Chapter 2)/Prev 50 0 R>>' },
+      // An annotation of a subtype no table lists.
+      { number: 60, body: '<</Subtype/VendorThing/Rect[0 0 1 1]/T(author)>>' },
+      // A structure element whose Type is indirect.
+      { number: 70, body: '<</Type 71 0 R/K 0>>' },
+      { number: 71, body: '/StructElem' },
+      // A dictionary whose P names the page.
+      { number: 80, body: '<</P 3 0 R/Note(x)>>' },
+      { number: 90, body: '<</Own true>>' },
+    ]);
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([copiedNumbers(target, source), page.leftBehind.severedReferences]).toStrictEqual([[90], 7]);
+  });
+
   it('copies as null references to the objects the catalog and the trailer name', () => {
     const source = load(
       '/Resources<</Properties<</A 6 0 R/B 9 0 R/C 12 0 R/D 14 0 R/E 15 0 R/F 16 0 R/G 17 0 R>>>>',

@@ -67,6 +67,8 @@ const P = pdfName('P').bytes;
 const TITLE = pdfName('Title').bytes;
 const PARENT = pdfName('Parent').bytes;
 const RECT = pdfName('Rect').bytes;
+// ISO 32000-1:2008, Table 153: the entries that link an outline item to its parent and siblings and to its children.
+const OUTLINE_LINKS = [pdfName('Parent').bytes, pdfName('Prev').bytes, pdfName('Next').bytes, pdfName('First').bytes, pdfName('Last').bytes];
 const BASE_FONT = pdfName('BaseFont').bytes;
 const FONT_NAME = pdfName('FontName').bytes;
 
@@ -78,38 +80,6 @@ const DROPPED = new Set(['Metadata', 'PieceInfo', 'LastModified', 'StructParent'
 
 // Dictionaries that are document structure by their Type: the catalog (Table 28), page tree nodes and pages (Tables 29 and 30), the structure tree root and its elements (Tables 322 and 323), annotations (Table 164) and the outline dictionary (Table 152).
 const STRUCTURE_TYPES = new Set(['Catalog', 'Pages', 'Page', 'StructTreeRoot', 'StructElem', 'Annot', 'Outlines']);
-
-// ISO 32000-1:2008, Table 169, annotation types, with Redact, Projection and RichMedia that ISO 32000-2:2020, Table 171 adds.
-const ANNOTATION_TYPES = new Set([
-  'Text',
-  'Link',
-  'FreeText',
-  'Line',
-  'Square',
-  'Circle',
-  'Polygon',
-  'PolyLine',
-  'Highlight',
-  'Underline',
-  'Squiggly',
-  'StrikeOut',
-  'Stamp',
-  'Caret',
-  'Ink',
-  'Popup',
-  'FileAttachment',
-  'Sound',
-  'Movie',
-  'Widget',
-  'Screen',
-  'PrinterMark',
-  'TrapNet',
-  'Watermark',
-  '3D',
-  'Redact',
-  'Projection',
-  'RichMedia',
-]);
 
 // The target of a reference copied as null.
 const NO_COPY = -1;
@@ -130,20 +100,44 @@ const nameText = (value: PdfDirectObject | undefined): string | undefined => (va
 const current = (edited: EditedObjects, reference: Extract<PdfDirectObject, { kind: 'reference' }>): boolean =>
   edited.generationOf(reference.objectNumber) === reference.generation;
 
-// Whether a dictionary is document structure by its content, for those that need not carry Type: a structure element has S and P (ISO 32000-1:2008, Table 323), an outline item Title and Parent (Table 153), and an annotation Rect and a Subtype of Table 169.
-const isStructure = (entries: PdfDictionaryEntries): boolean => {
-  const type = nameText(entries.get(TYPE));
+// The text of a name, read through one reference when the value is indirect, as a Type, Subtype or S may be; undefined for anything else.
+const nameThrough = (edited: EditedObjects, value: PdfDirectObject | undefined): string | undefined => {
+  if (value?.kind !== 'reference') {
+    return nameText(value);
+  }
+  if (!current(edited, value)) {
+    return undefined;
+  }
+  const target = edited.resolve(value.objectNumber, value.generation);
+  return target.kind === 'name' ? latin1(target.bytes) : undefined;
+};
+
+/**
+ * Whether a dictionary is document structure by its content, with Type, Subtype and S read through one reference:
+ * - its Type names structure (see STRUCTURE_TYPES);
+ * - its Parent or P names document structure, as for a page outside the page tree, whose Parent is a page tree node (ISO 32000-1:2008, Table 30), an annotation, whose P is its page (Table 164), or a structure element, whose P is its parent (Table 323);
+ * - it has S and P, as every structure element must (Table 323);
+ * - it has Title and one of Parent, Prev, Next, First and Last, as an outline item has (Table 153);
+ * - it has Rect and a Subtype, as every annotation has (Table 164), whatever its type, those of Table 169 or another.
+ */
+const isStructure = (edited: EditedObjects, entries: PdfDictionaryEntries, structure: ReadonlySet<number>): boolean => {
+  const type = nameThrough(edited, entries.get(TYPE));
   if (type !== undefined && STRUCTURE_TYPES.has(type)) {
     return true;
   }
-  if (entries.get(S)?.kind === 'name' && entries.get(P)?.kind === 'reference') {
+  for (const key of [PARENT, P]) {
+    const value = entries.get(key);
+    if (value?.kind === 'reference' && structure.has(value.objectNumber)) {
+      return true;
+    }
+  }
+  if (entries.get(P)?.kind === 'reference' && nameThrough(edited, entries.get(S)) !== undefined) {
     return true;
   }
-  if (entries.has(TITLE) && entries.get(PARENT)?.kind === 'reference') {
+  if (entries.has(TITLE) && OUTLINE_LINKS.some(key => entries.has(key))) {
     return true;
   }
-  const subtype = nameText(entries.get(SUBTYPE));
-  return entries.has(RECT) && subtype !== undefined && ANNOTATION_TYPES.has(subtype);
+  return entries.has(RECT) && nameThrough(edited, entries.get(SUBTYPE)) !== undefined;
 };
 
 // Adds the object each entry references, directly or as an item of an array the entry holds.
@@ -450,7 +444,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
       bytes = heapEstimate(serializedLength(value));
     }
     meter.charge(VALUE_WEIGHT);
-    if (value.kind === 'dictionary' && isStructure(value.entries)) {
+    if (value.kind === 'dictionary' && isStructure(edited, value.entries, structure)) {
       closure.index.set(objectNumber, SEVERED);
       severedReferences++;
       return NO_COPY;
