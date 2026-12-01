@@ -49,8 +49,8 @@ export interface OptionalContentConfiguration {
   readonly states: ReadonlyMap<string, 'on' | 'off'>;
   /** The intents whose groups are used, or `all`. */
   readonly intents: ReadonlySet<string> | 'all';
-  /** Listed groups whose state a usage application dictionary with Event Print could change. */
-  readonly printChanged: ReadonlySet<string>;
+  /** For each listed group that a usage application dictionary with Event Print names, the categories of every such dictionary that names it; a group's usage dictionary is read only when the group is. */
+  readonly printCategories: ReadonlyMap<string, ReadonlySet<string>>;
   /** At most one warning of each kind, so that copying them into each membership costs a constant. */
   readonly warnings: ReadonlyArray<InspectWarning>;
   readonly complete: boolean;
@@ -88,6 +88,11 @@ const NONE: Membership = { visibility: 'none', warnings: [], complete: true };
 
 const POLICIES = new Set(['AllOn', 'AnyOn', 'AnyOff', 'AllOff']);
 
+// The categories of Table 102 a usage application dictionary can name.
+const CATEGORY_KEYS: ReadonlyMap<string, Uint8Array> = new Map(
+  ['Print', 'View', 'Export', 'Zoom', 'User', 'Language'].map(name => [name, pdfName(name).bytes]),
+);
+
 const STATE_ENTRIES: ReadonlyMap<string, string> = new Map([
   ['Print', 'PrintState'],
   ['View', 'ViewState'],
@@ -102,7 +107,7 @@ const unreadableConfiguration = (warnings: ReadonlyArray<InspectWarning>): Optio
   readable: false,
   states: new Map(),
   intents: new Set(),
-  printChanged: new Set(),
+  printCategories: new Map(),
   warnings,
   complete: false,
 });
@@ -188,24 +193,29 @@ class Reads {
 
 // A usage dictionary's recommendation for one category, by the list after ISO 32000-1:2008, Table 103: `maybe` where it depends on the reader's surroundings, undefined for none. A Print category without PrintState leaves the state unchanged; a group without the Language or User entry gets OFF, as "All other groups" and "otherwise" say.
 const recommendation = (reads: Reads, usage: PdfDictionaryEntries | undefined, category: string, failed: Failed): 'on' | 'off' | 'maybe' | undefined => {
+  // Only the names Table 102 defines are looked up, so a name no constant spells, such as one with an escaped space, is passed over rather than rebuilt.
+  const key = CATEGORY_KEYS.get(category);
+  if (key === undefined) {
+    return undefined;
+  }
   const entry = STATE_ENTRIES.get(category);
-  const present = usage?.has(pdfName(category).bytes) ?? false;
+  const present = usage?.has(key) ?? false;
   if (entry === undefined) {
     if (category === 'Language' || category === 'User') {
       return present ? 'maybe' : 'off';
     }
     return category === 'Zoom' && present ? 'maybe' : undefined;
   }
-  const state = nameOf(reads.read(reads.dictionary(usage?.get(pdfName(category).bytes), failed)?.get(pdfName(entry).bytes), failed));
+  const state = nameOf(reads.read(reads.dictionary(usage?.get(key), failed)?.get(pdfName(entry).bytes), failed));
   if (state === 'ON') {
     return 'on';
   }
   return state === 'OFF' ? 'off' : undefined;
 };
 
-// The groups whose state the usage application dictionaries with Event Print could change: Table 103 sets a group ON only when every category of every such dictionary listing it recommends ON, and OFF otherwise.
-const printChanges = (reads: Reads, entries: PdfDictionaryEntries, states: ReadonlyMap<string, 'on' | 'off'>, failed: Failed): Set<string> => {
-  const recommendations = new Map<string, Set<'on' | 'off' | 'maybe'>>();
+// The categories of the usage application dictionaries with Event Print that name each listed group. Table 103 and the paragraph after it: a group is ON only when every category of every such dictionary recommends ON, so the categories of all of them are taken together.
+const printCategories = (reads: Reads, entries: PdfDictionaryEntries, states: ReadonlyMap<string, 'on' | 'off'>, failed: Failed): Map<string, Set<string>> => {
+  const categoriesOf = new Map<string, Set<string>>();
   for (const item of reads.items(entries.get(AUTO_STATE), failed)) {
     const application = reads.dictionary(item, failed);
     if (application === undefined || nameOf(reads.read(application.get(EVENT), failed)) !== 'Print') {
@@ -218,26 +228,31 @@ const printChanges = (reads: Reads, entries: PdfDictionaryEntries, states: Reado
         continue;
       }
       reads.charge(categories.size);
-      const usage = reads.dictionary(reads.dictionary(group, failed)?.get(USAGE), failed);
-      const found = recommendations.get(key) ?? new Set();
+      const known = categoriesOf.get(key) ?? new Set();
       for (const category of categories) {
-        const recommended = recommendation(reads, usage, category, failed);
-        if (recommended !== undefined) {
-          found.add(recommended);
-        }
+        known.add(category);
       }
-      recommendations.set(key, found);
+      categoriesOf.set(key, known);
     }
   }
-  const changed = new Set<string>();
-  for (const [key, found] of recommendations) {
-    // Any OFF makes the group OFF whatever the categories that depend on the surroundings give.
-    const printed = found.has('off') ? 'off' : found.has('maybe') ? 'maybe' : found.has('on') ? 'on' : undefined;
-    if (printed !== undefined && printed !== states.get(key)) {
-      changed.add(key);
+  return categoriesOf;
+};
+
+// Whether printing could give a group another state than the default configuration does: any OFF recommendation makes it OFF, whatever the categories that depend on the surroundings give.
+const printChanges = (
+  reads: Reads,
+  { usage, categories, state }: { usage: PdfDictionaryEntries | undefined; categories: ReadonlySet<string>; state: 'on' | 'off' },
+  failed: Failed,
+): boolean => {
+  const found = new Set<'on' | 'off' | 'maybe'>();
+  for (const category of categories) {
+    const recommended = recommendation(reads, usage, category, failed);
+    if (recommended !== undefined) {
+      found.add(recommended);
     }
   }
-  return changed;
+  const printed = found.has('off') ? 'off' : found.has('maybe') ? 'maybe' : found.has('on') ? 'on' : undefined;
+  return printed !== undefined && printed !== state;
 };
 
 /**
@@ -270,11 +285,9 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
   if (properties === undefined) {
     return failures === 0 ? undefined : unreadableConfiguration(unreadableWarnings());
   }
+  // Table 100 makes OCProperties a dictionary that holds the default configuration D; without either, which groups are off is not known, so what optional content hides is not either.
   if (properties.kind !== 'dictionary') {
-    return {
-      ...unreadableConfiguration([recovery('OCProperties is not a dictionary, so no group state is known and optional content is drawn')]),
-      complete: true,
-    };
+    return unreadableConfiguration([recovery('OCProperties is not a dictionary, so no group state is known and optional content is drawn')]);
   }
   const states = new Map<string, 'on' | 'off'>();
   const groups = reads.items(properties.entries.get(OCGS), failed);
@@ -324,14 +337,14 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
       recovery(`the default configuration's Intent is not View; groups of the intents ${intents.length === 0 ? 'none' : intents.join(', ')} are used`),
     );
   }
-  const printChanged = entries === undefined ? new Set<string>() : printChanges(reads, entries, states, failed);
+  const printCategoriesOf = entries === undefined ? new Map<string, Set<string>>() : printCategories(reads, entries, states, failed);
   return {
     readable: true,
     states,
     intents: intents.includes('All') ? 'all' : new Set(intents),
-    printChanged,
+    printCategories: printCategoriesOf,
     warnings: [...warnings, ...unreadableWarnings()],
-    complete: failures === 0,
+    complete: failures === 0 && entries !== undefined,
   };
 };
 
@@ -462,7 +475,14 @@ export class OptionalContent {
       const used = configuration.intents;
       if (used === 'all' || intents.some(intent => used.has(intent))) {
         state = listed;
-        if (key !== undefined && configuration.printChanged.has(key)) {
+        const categories = key === undefined ? undefined : configuration.printCategories.get(key);
+        const failed = (): void => {
+          own.add('unreadable');
+        };
+        if (
+          categories !== undefined &&
+          printChanges(this.reads, { usage: this.reads.dictionary(entries.get(USAGE), failed), categories, state: listed }, failed)
+        ) {
           own.add('print-changed');
         }
       }

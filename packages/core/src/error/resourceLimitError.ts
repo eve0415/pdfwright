@@ -57,7 +57,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
  * - `object-values` — Values in one content operand, including its root value.
- * - `optional-content-entries` — Array entries read from optional content structures in one inspection: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, membership dictionary OCGs and visibility expression elements.
+ * - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `reference-depth` — References followed when describing a compared value.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.

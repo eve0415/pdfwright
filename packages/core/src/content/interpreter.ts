@@ -764,13 +764,18 @@ class Interpreter {
     this.emitSpaces(kind, { colorSpaces, spaceOf: colorSpaces.map((_, index) => index), hidden }, scope);
   }
 
-  private emitSpaces(kind: PaintKind, { colorSpaces, spaceOf, hidden }: Pick<PaintEvent, 'colorSpaces' | 'spaceOf' | 'hidden'>, scope: Scope): void {
+  // `marking` lists the operation's own spaces that mark the page directly; a space that paints a tiling pattern's cell marks it only through the cell's paints, which count for themselves.
+  private emitSpaces(
+    kind: PaintKind,
+    { colorSpaces, spaceOf, hidden, marking = spaceOf }: Pick<PaintEvent, 'colorSpaces' | 'spaceOf' | 'hidden'> & { marking?: ReadonlyArray<number> },
+    scope: Scope,
+  ): void {
     const { glyphPaints } = this;
-    if (glyphPaints !== undefined && kind !== 'clip' && colorSpaces.length > 0) {
+    if (glyphPaints !== undefined && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
       glyphPaints.paints++;
       if (!hidden) {
         glyphPaints.visible++;
-        if (spaceOf.some(owner => paintAlpha({ kind, state: this.state }, owner) > 0)) {
+        if (marking.some(owner => paintAlpha({ kind, state: this.state }, owner) > 0)) {
           glyphPaints.seen++;
         }
       }
@@ -793,14 +798,20 @@ class Interpreter {
     const spaces: Array<ColorSpaceUse> = [...uses];
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<() => void> = [];
+    const marking: Array<number> = [];
     for (const [index, use] of uses.entries()) {
+      const queued = cells.length;
       const painted = isPatternSpace(use) ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), hidden }) : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
         spaceOf.push(index);
       }
+      // 8.7.3.1: a tiling pattern paints by replicating its cell, so what the cell paints is what the operation marks.
+      if (cells.length === queued) {
+        marking.push(index);
+      }
     }
-    this.emitSpaces(kind, { colorSpaces: spaces, spaceOf, hidden }, step.scope);
+    this.emitSpaces(kind, { colorSpaces: spaces, spaceOf, hidden, marking }, step.scope);
     for (const cell of cells) {
       cell();
     }
@@ -1238,7 +1249,14 @@ class Interpreter {
       hidden: step.scope.hidden,
       skippable: step.scope.skippable,
     };
-    this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
+    // The group's paints make the mask, not the glyph a procedure draws, so they are not counted among the glyph's paints.
+    const { glyphPaints } = this;
+    this.glyphPaints = undefined;
+    try {
+      this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
+    } finally {
+      this.glyphPaints = glyphPaints;
+    }
   }
 
   private textShow(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {

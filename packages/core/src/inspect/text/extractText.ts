@@ -11,6 +11,7 @@ import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip } from '../../content/clip.ts';
 import { FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, withDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.ts';
@@ -40,7 +41,7 @@ export type GlyphSource =
 export type GlyphTextReason = 'notdef' | 'no-mapping' | 'predefined-cmap-unavailable' | 'undecodable';
 
 /** Why a glyph paints nothing that can be seen; the first that applies, in this order. */
-export type InvisibleBecause = 'render-mode' | 'alpha' | 'soft-mask-group' | 'degenerate' | 'empty-glyph';
+export type InvisibleBecause = 'optional-content' | 'render-mode' | 'alpha' | 'soft-mask-group' | 'degenerate' | 'empty-glyph';
 
 /** A marked-content sequence a glyph lies in (ISO 32000-1:2008, 14.6), with the MCID its property list gives (14.7.4.2). */
 export interface GlyphMarkedContent {
@@ -90,7 +91,7 @@ export interface PageGlyph {
   /** Tr, 0 to 7 (ISO 32000-1:2008, 9.3.6, Table 106). */
   readonly renderMode: number;
   /**
-   * False for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
+   * False for text that optional content hides under the document's default configuration (ISO 32000-1:2008, 8.11), and for a Type 3 glyph whose procedure paints only where optional content hides it; for render modes 3 and 7 (for a Type 3 font only 3), text whose render mode paints only at alpha 0 (for a d1 Type 3 glyph the fill alpha, for any other every paint its description makes), text inside a soft mask's transparency group, a degenerate rendering matrix, and an empty Type 3 glyph.
    * Text painted under a soft mask stays visible, with `softMasked` set.
    */
   readonly visible: boolean;
@@ -165,7 +166,14 @@ export interface ExtractTextOptions {
   readonly maxOperations?: number;
   /** The decoded content bytes a page may lex, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
   readonly maxContentBytes?: number;
+  /**
+   * `default` hides the optional content that the document's default configuration turns off, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `ignore` reads every glyph as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
+   * Default `default`.
+   */
+  readonly optionalContent?: 'default' | 'ignore';
 }
+
+const OPTIONAL_CONTENT_MODES: ReadonlySet<string> = new Set<NonNullable<ExtractTextOptions['optionalContent']>>(['default', 'ignore']);
 
 /** The default for `ExtractTextOptions.maxGlyphs`. */
 const MAX_GLYPHS = 1_000_000;
@@ -231,6 +239,8 @@ const unsplitText = (unsplit: NonNullable<TextShowEvent['unsplit']>): Pick<PageG
 });
 
 interface Visibility {
+  /** Whether optional content hides the text, or, for a d0 glyph or one whose procedure declares neither, every paint of its procedure. */
+  readonly hidden: boolean;
   readonly type3: boolean;
   /** Whether a paint of a d0 glyph's procedure is seen at its alpha, which replaces the text's alphas; undefined for other glyphs. */
   readonly seen: boolean | undefined;
@@ -239,8 +249,11 @@ interface Visibility {
   readonly empty: boolean;
 }
 
-// ISO 32000-1:2008, 9.3.6, Table 106 and 8.4.5, Table 58: what a glyph's render mode paints with, and whether any of it is seen; a transparency group's alpha applies to everything in it (11.6.4.4).
-const invisibility = (state: GraphicsState, { type3, seen, sources, degenerate, empty }: Visibility): InvisibleBecause | undefined => {
+// ISO 32000-1:2008, 8.11.3.1: hidden optional content "shall not be drawn". 9.3.6, Table 106 and 8.4.5, Table 58: what a glyph's render mode paints with, and whether any of it is seen; a transparency group's alpha applies to everything in it (11.6.4.4).
+const invisibility = (state: GraphicsState, { hidden, type3, seen, sources, degenerate, empty }: Visibility): InvisibleBecause | undefined => {
+  if (hidden) {
+    return 'optional-content';
+  }
   const { renderMode } = state;
   // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", whose glyphs are painted as in mode 0 unless their procedure's own paints say otherwise.
   const fills = type3 ? renderMode !== 3 : FILLING_MODES.has(renderMode);
@@ -361,6 +374,7 @@ class TextCollector {
       const index = this.glyphs.length;
       const empty = glyph?.empty ?? false;
       const visibility: Visibility = {
+        hidden: event.hidden,
         type3: font.type3 !== undefined,
         seen: undefined,
         sources: event.context.sources,
@@ -416,14 +430,19 @@ class TextCollector {
     this.type3 = { sequence: event.sequence, glyphs: pending };
   }
 
-  // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so whether it is seen at alpha 0 is what its own paints say, as for a procedure that declares neither; a d1 glyph's shape is painted with the text's colour and fill alpha.
+  // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so whether it is hidden or seen at alpha 0 is what its own paints say, as for a procedure that declares neither; a d1 glyph's shape is painted with the text's colour and fill alpha, and only where its procedure paints, so a procedure that paints only in hidden content draws nothing.
   drawn(event: GlyphDrawnEvent): void {
     const glyph = this.type3?.sequence === event.text ? this.type3.glyphs[event.glyph] : undefined;
     const record = glyph === undefined ? undefined : this.glyphs[glyph.index];
-    if (glyph === undefined || record === undefined || event.described === 'd1' || event.paints === 0) {
+    if (glyph === undefined || record === undefined || event.paints === 0) {
       return;
     }
-    const invisibleBecause = invisibility(glyph.state, { ...glyph.visibility, seen: event.seenPaints > 0 });
+    const hidden = glyph.visibility.hidden || event.visiblePaints === 0;
+    if (event.described === 'd1' && !hidden) {
+      return;
+    }
+    const seen = event.described === 'd1' ? undefined : event.seenPaints > 0;
+    const invisibleBecause = invisibility(glyph.state, { ...glyph.visibility, hidden, seen });
     this.glyphs[glyph.index] = { ...record, visible: invisibleBecause === undefined, invisibleBecause };
   }
 
@@ -487,7 +506,8 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: Array
 
 /**
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
- * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `maxGlyphs`, `maxOperations` or `maxContentBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs` or the interpreter's fixed limits ResourceLimitError.
+ * Text that optional content hides under the document's default configuration is listed with `visible: false` and `invisibleBecause: 'optional-content'`, and a fill it hides covers nothing; `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations` or `maxContentBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError.
  */
 export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText =>
   withDocumentOperation(document, () => {
@@ -502,6 +522,11 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
       throw new InvalidArgumentError(`extractText: maxGlyphs ${shown} is not a non-negative safe integer`);
     }
     const limits = interpreterLimits('extractText', options);
+    const optionalContent = options.optionalContent ?? 'default';
+    // A mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two.
+    if (!OPTIONAL_CONTENT_MODES.has(optionalContent)) {
+      throw new InvalidArgumentError(`extractText: optionalContent ${JSON.stringify(optionalContent)} is not one of default, ignore`);
+    }
     const collector = new TextCollector(parts, maxGlyphs);
     const covers: Array<CoverEvent> = [];
     const result = interpretPage(parts, pageIndex, {
@@ -509,6 +534,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
       maxGlyphs,
       ...limits,
       annotations: options.annotations ?? 'none',
+      optionalContent: optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
       text: event => {
         collector.add(event);
       },

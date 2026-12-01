@@ -1344,6 +1344,133 @@ describe('text extraction', () => {
   });
 });
 
+// Whether each glyph is visible, why not, whether it is covered and how much of its core box is hidden.
+const flags = (page: PageText): Array<unknown> => page.glyphs.map(glyph => [glyph.visible, glyph.invisibleBecause, glyph.covered, glyph.coreHidden]);
+
+describe('optional content', () => {
+  // Group On (object 120) is on and group Off (object 121) off in the default configuration.
+  const CATALOG = '/OCProperties<</OCGs[120 0 R 121 0 R]/D<</OFF[121 0 R]>>>>';
+  const GROUPS: ReadonlyArray<TestObject> = [
+    { number: 120, body: '<</Type/OCG/Name(On)>>' },
+    { number: 121, body: '<</Type/OCG/Name(Off)>>' },
+  ];
+  const RESOURCES = `${FONT_RESOURCES}/Properties<</On 120 0 R/Off 121 0 R>>`;
+
+  const read = (content: string, objects: ReadonlyArray<TestObject> = [], options: ExtractTextOptions = {}, resources = RESOURCES): PageText =>
+    extractText(loadDocument(textPdfBytes({ pages: [{ content, resources }], objects: [...FONTS, ...GROUPS, ...objects], catalog: CATALOG })), 0, options);
+
+  it('reads text that optional content hides as invisible for that reason first, and as drawn when optional content is ignored', () => {
+    // ISO 32000-1:2008, 8.11.3.1: hidden content "shall not be drawn"; the reason comes before the render mode, so hidden text in mode 3 says optional content.
+    const content = 'BT /F1 10 Tf (A) Tj /OC /Off BDC (B) Tj 3 Tr (A) Tj 0 Tr EMC /OC /On BDC (B) Tj EMC ET';
+    expect([flags(read(content)), flags(read(content, [], { optionalContent: 'ignore' }))]).toStrictEqual([
+      [
+        [true, undefined, false, 'none'],
+        [false, 'optional-content', false, 'none'],
+        [false, 'optional-content', false, 'none'],
+        [true, undefined, false, 'none'],
+      ],
+      [
+        [true, undefined, false, 'none'],
+        [true, undefined, false, 'none'],
+        [false, 'render-mode', false, 'none'],
+        [true, undefined, false, 'none'],
+      ],
+    ]);
+  });
+
+  it('lets a fill that optional content hides cover nothing', () => {
+    const content = 'BT /F1 10 Tf 100 100 Td (A) Tj (B) Tj ET /OC /Off BDC 0 0 600 800 re f EMC';
+    expect([flags(read(content)), flags(read(content, [], { optionalContent: 'ignore' }))]).toStrictEqual([
+      [
+        [true, undefined, false, 'none'],
+        [true, undefined, false, 'none'],
+      ],
+      [
+        [true, undefined, true, 'entirely'],
+        [true, undefined, true, 'entirely'],
+      ],
+    ]);
+  });
+
+  it.each([
+    ['paints only where optional content hides it', '1000 0 d0 /OC /Off BDC 0 0 1000 1000 re f EMC', [false, 'optional-content']],
+    ['paints where optional content shows it too', '1000 0 d0 /OC /Off BDC 0 0 1000 1000 re f EMC 0 0 500 500 re f', [true, undefined]],
+    ['paints visibly only at alpha 0', '1000 0 d0 /OC /Off BDC 0 0 1000 1000 re f EMC /Clear gs 0 0 500 500 re f', [false, 'alpha']],
+    // The paints of a soft mask's group make the mask, not the glyph.
+    ['sets a soft mask and paints only where optional content hides it', '1000 0 d0 /Mask gs /OC /Off BDC 0 0 1000 1000 re f EMC', [false, 'optional-content']],
+    ['sets a soft mask and paints only at alpha 0', '1000 0 d0 /Clear gs /Mask gs 0 0 1000 1000 re f', [false, 'alpha']],
+    // Table 113: a d1 glyph's colour is the text's, but its shape is what its procedure paints.
+    ['is d1 and paints only where optional content hides it', '1000 0 0 0 1000 1000 d1 /OC /Off BDC 0 0 1000 1000 re f EMC', [false, 'optional-content']],
+    ['is d1 and paints where optional content shows it too', '1000 0 0 0 1000 1000 d1 /OC /Off BDC 0 0 1000 1000 re f EMC 0 0 500 500 re f', [true, undefined]],
+    // 8.7.3.1: a tiling pattern paints by replicating its cell, so the cell's paints are what the glyph shows.
+    [
+      'fills with a tiling pattern whose cell paints only where optional content hides it',
+      '1000 0 d0 /Pattern cs /Hidden scn 0 0 1000 1000 re f',
+      [false, 'optional-content'],
+    ],
+    ['fills with a tiling pattern whose cell paints only at alpha 0', '1000 0 d0 /Pattern cs /Clear scn 0 0 1000 1000 re f', [false, 'alpha']],
+    ['fills with a tiling pattern whose cell paints', '1000 0 d0 /Pattern cs /Shown scn 0 0 1000 1000 re f', [true, undefined]],
+  ])('reads a Type 3 glyph whose procedure %s', (_name, procedure, expected) => {
+    // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so what it paints decides whether the glyph is seen.
+    const font: ReadonlyArray<TestObject> = [
+      {
+        number: 105,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Properties<</Off 121 0 R>>/ExtGState<</Clear<</ca 0/CA 0>>/Mask<</SMask<</S/Luminosity/G 107 0 R>>>>>>/Pattern<</Hidden 108 0 R/Clear 109 0 R/Shown 112 0 R>>>>>>',
+      },
+      { number: 106, body: streamBody('', procedure) },
+      { number: 107, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 1000 1000 re f') },
+      {
+        number: 108,
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1000 1000]/XStep 1000/YStep 1000/Resources<</Properties<</Off 121 0 R>>/ExtGState<</Clear<</ca 0/CA 0>>>>>>',
+          '/OC /Off BDC 0 0 1000 1000 re f EMC',
+        ),
+      },
+      {
+        number: 109,
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1000 1000]/XStep 1000/YStep 1000/Resources<</Properties<</Off 121 0 R>>/ExtGState<</Clear<</ca 0/CA 0>>>>>>',
+          '/Clear gs 0 0 1000 1000 re f',
+        ),
+      },
+      {
+        number: 112,
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1000 1000]/XStep 1000/YStep 1000/Resources<</Properties<</Off 121 0 R>>/ExtGState<</Clear<</ca 0/CA 0>>>>>>',
+          '0 0 1000 1000 re f',
+        ),
+      },
+    ];
+    const page = read('BT /T 10 Tf (a) Tj ET', font, {}, `${RESOURCES}/Font<</T 105 0 R>>`);
+    expect(page.glyphs.map(glyph => [glyph.visible, glyph.invisibleBecause])).toStrictEqual([expected]);
+  });
+
+  it('bounds the reading of a configuration of many groups by the entries it reads, 1,000,000 a page', () => {
+    // A Print usage application naming 998 groups with 999 categories charges each group's categories: OCGs 998, ON k, AS 1, Category 999, the application's OCGs 998, and 998 × 999 for the groups' categories, 999,998 + k in all.
+    const groups = Array.from({ length: 998 }, () => '120 0 R').join(' ');
+    const categories = Array.from({ length: 999 }, (_, index) => `/C${String(index)}`).join('');
+    const reading = (on: number): PageText =>
+      extractText(
+        loadDocument(
+          textPdfBytes({
+            pages: [{ content: '/OC /On BDC BT /F1 10 Tf (A) Tj ET EMC', resources: RESOURCES }],
+            objects: [...FONTS, ...GROUPS],
+            catalog: `/OCProperties<</OCGs[${groups}]/D<</ON[${Array.from({ length: on }, () => '120 0 R').join(' ')}]/AS[<</Event/Print/Category[${categories}]/OCGs[${groups}]>>]>>>>`,
+          }),
+        ),
+        0,
+      );
+    expect(flags(reading(2))).toStrictEqual([[true, undefined, false, 'none']]);
+    expect(() => reading(3)).toThrow(expect.objectContaining({ reason: 'optional-content-entries' }));
+  });
+
+  it('refuses an optionalContent mode outside its type', () => {
+    const options: ExtractTextOptions = {};
+    Reflect.set(options, 'optionalContent', 'on');
+    expect(() => read('', [], options)).toThrow(InvalidArgumentError);
+  });
+});
+
 describe('properties', () => {
   // F1's codes 32, 65 and 66 are 250, 600 and 500 thousandths wide; Tc and Tw in quarters and Tz in whole percentages, so that positions stay exact enough to compare.
   const line = fc.record({

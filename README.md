@@ -240,7 +240,10 @@ A `SeparationInfo` device colorant takes its kind from the colour spaces that na
 `text` is the glyph's own text, its ToUnicode text else its encoding text, never ActualText; when it is null, `reason` says why.
 ActualText is a text string, decoded as the Info values `readMetadata` reports are, and a span's `language` is its first language escape, else its `Lang` entry.
 Positions are in the page's default user space, before `/Rotate` and `UserUnit`, and boxes are advance boxes, not ink bounds; writing mode 1 follows `W2` and `DW2`.
-Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and `visible`, which is false for render modes 3 and 7 (for a Type 3 font only 3), alpha 0 (for a `d1` Type 3 glyph the fill alpha, and for any other the alpha of every paint its description makes), a soft mask's group, a degenerate size or an empty glyph; `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
+Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and `visible`, which is false for optional content that hides it, render modes 3 and 7 (for a Type 3 font only 3), alpha 0 (for a `d1` Type 3 glyph the fill alpha, and for any other the alpha of every paint its description makes), a soft mask's group, a degenerate size or an empty glyph; `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
+Optional content is read under the document's default configuration, as [ISO 32000-1:2008, 8.11.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) has a printing application read it: a glyph in an optional content group or membership dictionary that the configuration turns off, in a form or image whose `OC` entry does, or in an annotation whose `OC` entry does, has `invisibleBecause: 'optional-content'`, as does a Type 3 glyph whose procedure paints only in such content, and a fill there covers nothing.
+`optionalContent: 'ignore'` reads every glyph as a reader without optional content support draws it.
+Renderers and RIPs do not all draw what the specification hides: Ghostscript 10.05.1 draws an annotation whose `OC` entry hides it and ignores visibility expressions (`VE`), reading `OCGs` and `P` instead; MuPDF 1.25.1 also ignores `VE`, reads `AllOn` and `AnyOff` of groups in different states the other way, and draws a `d0` Type 3 glyph shown in hidden content; Poppler 25.03 agreed with the specification on every case tested. `optionalContent: 'ignore'` matches a device that draws all optional content; neither mode matches one that hides some of it and draws the rest, as Ghostscript does with annotations, so a caller printing through such a device checks what it draws there itself.
 Its `annotations` option reads the normal appearances of `'printable'` annotations or `'all'` of them after the page content, and none by default.
 Its `cmapProvider` option supplies predefined CMaps: Identity-H and Identity-V are built in, and without a provider a string in another CMap of ISO 32000-1 Table 118 has `reason: 'predefined-cmap-unavailable'`. A caller loads such files, for example from Adobe's `cmap-resources` and `mapping-resources-pdf` repositories, before extracting, since extraction is synchronous.
 
@@ -251,6 +254,7 @@ It does not detect the layout: mixed layouts on one page, rotated pages and bidi
 
 `matchText(page, intended)` compares the text a page shows with an intended text, such as a printed name, code point for code point.
 A caller checking a print proof extracts with `annotations: 'printable'` and treats any status but `match` as a rejection.
+Text that optional content hides is left out of the comparison; `listFonts` reads every font the content shows, hidden or not, so the example below still requires a font shown only in hidden content to be embedded, as a RIP that ignores optional content prints it.
 This example accepts the first page of a proof only when it matches the name and every font it shows is embedded or draws vector Type 3 glyphs.
 
 ```ts
@@ -298,7 +302,7 @@ Such a character set upright in a column does not disagree for being drawn with 
 
 `match` means every compared glyph is a real, painting glyph of its font, and the glyphs' own text, and any ActualText, which must agree with it, equals the intended text in the chosen order after the listed folds.
 It does not prove that the shapes are right where no embedded TrueType cmap confirms the glyph (Type 3 and simple fonts, `evidence: 'glyph-text-only'`) or where a substitution is invisible to the cmap, nor that no fallback font was used (`fonts` lists them so a caller can require one), and it does not check sizes, positions, colours or covering by anything but opaque rectangles.
-`matchText`'s documentation lists what it cannot see, among them optional content, alpha near zero, and a glyph whose ToUnicode claims another character than the one it shows, without an ActualText span, when the font's embedded cmap does not list that character; of these, only half-width forms of full-width characters are caught, by their width.
+`matchText`'s documentation lists what it cannot see, among them alpha near zero, a renderer that draws content optional content hides, and a glyph whose ToUnicode claims another character than the one it shows, without an ActualText span, when the font's embedded cmap does not list that character; of these, only half-width forms of full-width characters are caught, by their width.
 
 ### Chromium proofs
 

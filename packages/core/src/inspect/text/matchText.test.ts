@@ -1,6 +1,6 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticVariations } from '../../testing/syntheticTrueType.ts';
-import type { PageText } from './extractText.ts';
+import type { ExtractTextOptions, PageText } from './extractText.ts';
 import type { MatchTextOptions, TextMatch } from './matchText.ts';
 
 import fc from 'fast-check';
@@ -72,6 +72,8 @@ interface Proof {
   readonly entries?: string;
   /** A W array for the descendant font, such as `/W[2[500]]`. */
   readonly widths?: string;
+  /** Further entries of the document catalog, such as OCProperties. */
+  readonly catalog?: string;
 }
 
 const show = (...codes: ReadonlyArray<number>): string => `<${codes.map(value => code(value)).join('')}> Tj`;
@@ -79,12 +81,16 @@ const show = (...codes: ReadonlyArray<number>): string => `<${codes.map(value =>
 /** Shows codes 1…n of the font in one line at 10 points from (100, 700). */
 const line = (count: number): string => `BT /T 10 Tf 100 700 Td ${show(...Array.from({ length: count }, (_, index) => index + 1))} ET`;
 
-const page = ({ texts, program, content, resources = '', objects = [], entries = '', widths }: Proof): PageText => {
+const page = (
+  { texts, program, content, resources = '', objects = [], entries = '', widths, catalog = '' }: Proof,
+  extract: ExtractTextOptions = {},
+): PageText => {
   const bytes = textPdfBytes({
     pages: [{ content, resources: `/Font<</T 105 0 R>>${resources}`, entries }],
     objects: [...cidFont(texts, program === undefined ? { widths: widths ?? '' } : { program, widths: widths ?? '' }), ...objects],
+    catalog,
   });
-  return extractText(loadDocument(bytes), 0);
+  return extractText(loadDocument(bytes), 0, extract);
 };
 
 const match = (proof: Proof, intended: string, options: MatchTextOptions = {}): TextMatch => matchText(page(proof), intended, options);
@@ -594,6 +600,44 @@ describe('text matching', () => {
       ]);
     });
 
+    describe('optional content', () => {
+      // Group Off (object 130) is off in the default configuration.
+      const HIDDEN = {
+        catalog: '/OCProperties<</OCGs[130 0 R]/D<</OFF[130 0 R]>>>>',
+        objects: [{ number: 130, body: '<</Type/OCG/Name(Off)>>' }],
+        resources: '/Properties<</Off 130 0 R>>',
+      };
+
+      it('leaves out a span that optional content hides whole, but not one that only render mode 3 hides', () => {
+        // 8.11.3.1: hidden content "shall not be drawn", so no glyph of the span is on the page; text in render mode 3 is on the page, unpainted.
+        const hidden = `BT /T 10 Tf 100 700 Td ${show(1)} /OC /Off BDC ${span('中', show(2))} EMC ${show(3)} ET`;
+        const unpainted = `BT /T 10 Tf 100 700 Td ${show(1)} 3 Tr ${span('中', show(2))} 0 Tr ${show(3)} ET`;
+        const texts = ['山', '中', '田'];
+        expect([summaryOf({ ...HIDDEN, texts, content: hidden }, '山田'), summaryOf({ ...HIDDEN, texts, content: unpainted }, '山田')]).toStrictEqual([
+          ['match', '山田', []],
+          ['unverified', '山田', [{ kind: 'no-glyph-evidence', text: '中', span: 0 }]],
+        ]);
+      });
+
+      it('notes a span that optional content hides only in part', () => {
+        const content = `BT /T 10 Tf 100 700 Td ${show(1)} ${span('中央', `/OC /Off BDC ${show(2)} EMC 3 Tr ${show(4)} 0 Tr`)} ${show(3)} ET`;
+        expect(summaryOf({ ...HIDDEN, texts: ['山', '中', '田', '央'], content }, '山田')).toStrictEqual([
+          'unverified',
+          '山田',
+          [{ kind: 'no-glyph-evidence', text: '中央', span: 0 }],
+        ]);
+      });
+
+      it('compares the text optional content hides when the page is extracted ignoring it', () => {
+        const content = `BT /T 10 Tf 100 700 Td ${show(1)} /OC /Off BDC ${show(2)} EMC ${show(3)} ET`;
+        const proof = { ...HIDDEN, texts: ['山', '中', '田'], content };
+        expect([summary(matchText(page(proof), '山田')), summary(matchText(page(proof, { optionalContent: 'ignore' }), '山田'))]).toStrictEqual([
+          ['match', '山田', []],
+          ['mismatch', '山中田', [{ kind: 'extra', found: '中', glyphs: [1] }]],
+        ]);
+      });
+    });
+
     it('does not take a span whole when the chosen order puts other glyphs between its glyphs', () => {
       // Content order draws B and A inside one span, then X between them on the line; read in rows the page shows B X A.
       const content = `BT /T 10 Tf 1 0 0 1 100 700 Tm ${span('BA', `${show(1)} 1 0 0 1 120 700 Tm ${show(2)}`)} 1 0 0 1 110 700 Tm ${show(3)} ET`;
@@ -813,6 +857,21 @@ describe('text matching', () => {
       expect(statusOf({ texts: ['山', 'Ａ', 'A', 'Ｂ'], program: unlisted, content: `BT /T 10 Tf 100 700 Td ${show(1, 2, 4)} ET`, widths }, '山ＡＢ')).toBe(
         status,
       );
+    });
+
+    it('does not take a glyph optional content hides as evidence that a font is proportional', () => {
+      // Ｂ at 979 would make the font proportional and so a half-em Ａ no evidence; hidden, it is not drawn, and the half-em Ａ disagrees with its text.
+      const unlisted = syntheticTrueType({ name: 'Test', glyphs: [{ advance: 1000 }, box, box, box, box], characters: [[0x5c_71, 1]] });
+      const proof = {
+        texts: ['山', 'Ａ', 'A', 'Ｂ'],
+        program: unlisted,
+        content: `BT /T 10 Tf 100 700 Td ${show(1, 2)} /OC /Off BDC ${show(4)} EMC ET`,
+        widths: '/W[2[500]4[979]]',
+        catalog: '/OCProperties<</OCGs[130 0 R]/D<</OFF[130 0 R]>>>>',
+        objects: [{ number: 130, body: '<</Type/OCG/Name(Off)>>' }],
+        resources: '/Properties<</Off 130 0 R>>',
+      };
+      expect([statusOf(proof, '山Ａ'), matchText(page(proof, { optionalContent: 'ignore' }), '山ＡＢ').status]).toStrictEqual(['mismatch', 'match']);
     });
 
     it('lists the glyphs of a program without a Unicode cmap as unchecked, apart from white space', () => {

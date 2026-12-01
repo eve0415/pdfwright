@@ -94,8 +94,14 @@ describe('optional content configuration', () => {
     expect(memberships(properties(`/OFF[${B}]`, A), [], [10, 11])).toStrictEqual(['visible', 'none optional-content']);
   });
 
-  it('warns when OCProperties has no default configuration and reads every listed group as on', () => {
-    expect(memberships(`/OCProperties<</OCGs[${A}]>>`, [], [10])).toStrictEqual(['visible optional-content']);
+  it.each([
+    ['has no default configuration', `/OCProperties<</OCGs[${A}]>>`],
+    ['has a default configuration that is not a dictionary', `/OCProperties<</OCGs[${A}]/D 5>>`],
+    ['is not a dictionary', '/OCProperties 42'],
+  ])('warns and marks a membership incomplete when OCProperties %s', (_name, catalog) => {
+    // Table 100 requires OCProperties to be a dictionary with a default configuration D; without one, which groups are off is not known.
+    const result = memberships(catalog, numbered([`<</Type/OCMD/OCGs[${A}]/P/AllOff>>`]), [10, 20]);
+    expect(result.map(summary => summary.split(' ').slice(1).join(' '))).toStrictEqual(['optional-content incomplete', 'optional-content incomplete']);
   });
 
   it.each([
@@ -119,10 +125,21 @@ describe('optional content configuration', () => {
     ['Print with a category the usage dictionary lacks', `/Event/Print/Category[/Print]`, '/View<</ViewState/OFF>>', 'visible'],
     ['Print with a Language category the usage dictionary lacks', `/Event/Print/Category[/Language]`, '/View<</ViewState/ON>>', 'visible optional-content'],
     ['Print with a User category the usage dictionary lacks', `/Event/Print/Category[/User]`, '/View<</ViewState/ON>>', 'visible optional-content'],
+    ['Print with a category Table 102 does not name, spelled with an escape', '/Event/Print/Category[/Bad#20Name]', '/View<</ViewState/OFF>>', 'visible'],
   ])('warns of a usage application dictionary with Event %s only when printing could change a state', (_name, application, usage, expected) => {
     // Table 103: each category of a usage application dictionary for Print yields a recommended state; a printing application uses the default configuration (8.11.4.5), so the state stays as D gives it.
     const objects = [{ number: 13, body: `<</Type/OCG/Name(D)/Usage<<${usage}>>>>` }];
     expect(memberships(properties(`/AS[<<${application}/OCGs[13 0 R]>>]`, `${A} 13 0 R`), objects, [13, 10])).toStrictEqual([expected, 'visible']);
+  });
+
+  it('reads the usage dictionary of a group that printing names only when the group is read', () => {
+    // Group 13's Usage cannot be read; a membership of group A, which the same dictionary names, needs nothing of it.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage 30 0 R>>' },
+      { number: 30, body: '<</Damaged' },
+    ];
+    const catalog = properties(`/AS[<</Event/Print/Category[/Print]/OCGs[${A} 13 0 R]>>]`, `${A} 13 0 R`);
+    expect(memberships(catalog, objects, [10, 13])).toStrictEqual(['visible', 'visible content-unreadable incomplete']);
   });
 
   it('does not warn of printing that can only give a group the state it has', () => {
