@@ -1365,6 +1365,7 @@ describe('skipped content', () => {
       lines: ['0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1 Xx', ...savedPath(outline(13), ['f']), '0 0 0 1 k'],
       start: '13 10 m',
     },
+    { name: 'a filled path of a single point', kind: 'point-path', lines: savedPath([[14, 10]], ['f']), start: '14 10 m' },
     {
       name: 'a path with a named appearance',
       kind: 'appearance',
@@ -1505,6 +1506,41 @@ describe('skipped content', () => {
     expect(items).toStrictEqual([kept]);
     expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, '4 As') }]);
     expect(refusal(bytes)).toMatchObject({ reason: 'native-hidden-object' });
+  });
+
+  // ISO 32000-1:2008, 8.5.3.2: an open point paints nothing and a closed one paints a dot only under round caps, which renderers disagree on.
+  it.each(['S', 's', 'B'])('leaves out a path of a single point stroked with %s', operator => {
+    const { bytes, items, skipped } = readBody([
+      '0 R',
+      '0 0 0 1 K',
+      ...blackFill,
+      defaultStyle,
+      ...savedPath([[14, 10]], [operator]),
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'point-path', count: 1, firstOffset: startOf(bytes, '14 10 m') }]);
+    expect(refusal(bytes)).toMatchObject({ reason: 'native-point-path' });
+  });
+
+  it('leaves out a compound path with a member of a single point, and a clipping group clipped by a single point, each once', () => {
+    const { bytes, items, skipped } = readBody([
+      ...blackFill,
+      '0 Ae',
+      '*u',
+      ...savedPath(second, ['f']),
+      ...savedPath([[14, 10]], ['f']),
+      '*U',
+      '0 Ae',
+      'q',
+      ...savedPath(third, ['f']),
+      ...savedPath([[15, 10]], ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'point-path', count: 2, firstOffset: offsetOf(bytes, '0 Ae\r*u\r') }]);
   });
 
   it('leaves out a compound path whose member is hidden between its anchor count and its first point', () => {

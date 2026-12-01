@@ -726,7 +726,10 @@ interface Drawing {
   readonly signature: string;
 }
 
-const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerState): Drawing | Unholdable => {
+// ISO 32000-1:2008, 8.5.3.2: a subpath of one point paints nothing when open, and a dot only under round caps when closed, which Ghostscript draws and MuPDF and poppler do not; the model has no subpath without a segment.
+const POINT_PATH: Unholdable = { skip: 'point-path', description: 'native path with a subpath of a single point' };
+
+const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state: LayerState): Drawing | Unholdable => {
   const { lock } = state;
   if (ending === 'guide') {
     return { skip: 'guide', description: 'native guide' };
@@ -736,7 +739,8 @@ const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerSta
   }
   if (ending === 'clip') {
     const fillRule = usedFillRule(state, offset);
-    return { painting: undefined, fillRule, locked: lock, signature: `clip ${fillRule} ${String(lock)}` };
+    const signature = `clip ${fillRule} ${String(lock)}`;
+    return subpath.segments.length === 0 ? { ...POINT_PATH, signature } : { painting: undefined, fillRule, locked: lock, signature };
   }
   // Every value the operator uses is refused when it is unset or ambiguous, before any of them decides that the path is left out.
   const transparency = used(state, 'transparency', offset).value;
@@ -772,6 +776,9 @@ const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerSta
   }
   if (stroke !== undefined && 'skip' in stroke) {
     return { ...stroke, signature };
+  }
+  if (subpath.segments.length === 0) {
+    return { ...POINT_PATH, signature };
   }
   let painting: Painting;
   if (stroke === undefined) {
@@ -1202,7 +1209,8 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       return object.ending === 'clip' ? { clip: HIDDEN, at: object.operator.offset } : HIDDEN;
     }
     if ('skip' in drawing) {
-      return drawing;
+      // A clipping path left out takes its clipping group with it.
+      return object.ending === 'clip' ? { clip: drawing, at: object.operator.offset } : drawing;
     }
     const geometry: PathGeometry = { subpaths: [object.subpath], fillRule: drawing.fillRule };
     return drawing.painting === undefined ? { clip: { geometry }, at: object.operator.offset } : { item: pathItem(geometry, drawing.painting, drawing.locked) };
