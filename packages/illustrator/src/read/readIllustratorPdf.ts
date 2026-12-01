@@ -62,7 +62,7 @@ const pageDate = (bytes: Uint8Array): PdfDate => {
   return parsed.date;
 };
 
-// Page sizes are written with as few as two fractional digits, so a page is its artboard's size when each side differs by at most half of 0.01 point; the comparison allows for the binary rounding of the two numbers it subtracts.
+// A page is its artboard's size when each side differs by at most half of 0.01 point, so a page size written with two fractional digits still matches; the comparison allows for the binary rounding of the two numbers it subtracts.
 const PAGE_SIZE_TOLERANCE = 0.005 + 1e-9;
 
 // Artboard i is page i, so native data with several artboards needs one page for each, each the size of its artboard; native data with one artboard is read whatever the pages are.
@@ -74,7 +74,7 @@ const checkPages = (facts: ContainerFacts, artboards: IllustratorDocument['artbo
     throw new ValidationError(`the PDF has ${String(facts.pageCount)} pages for ${String(artboards.length)} artboards`);
   }
   for (const [index, artboard] of artboards.entries()) {
-    const [width = 0, height = 0] = facts.pageTrimSizes[index] ?? [];
+    const [width, height] = facts.pageTrimSize(index);
     if (
       Math.abs(width - coordinateNumber(artboard.width)) > PAGE_SIZE_TOLERANCE ||
       Math.abs(height - coordinateNumber(artboard.height)) > PAGE_SIZE_TOLERANCE

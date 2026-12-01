@@ -434,11 +434,18 @@ describe('pages of several artboards', () => {
     expect(read(pages)).toThrow(ValidationError);
   });
 
-  it('reads one artboard whatever the pages are', () => {
-    const single = illustratorShapedPdf({
-      streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(savedNative([[]], date)) }],
-      pageBoxes: ['/MediaBox[0 0 10 10]', '/MediaBox[0 0 20 20]'],
-    });
+  it.each([
+    { case: 'pages of other sizes', pages: ['/MediaBox[0 0 10 10]', '/MediaBox[0 0 20 20]'] },
+    { case: 'a page with a malformed TrimBox', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 100 70]/TrimBox[0 0 x]'] },
+    { case: 'a page with no MediaBox', pages: [''] },
+    { case: 'a page with a malformed UserUnit', pages: ['/MediaBox[0 0 100 70]/UserUnit(x)'] },
+  ])('reads one artboard whatever the pages are, with $case', ({ pages }) => {
+    const single = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zlibWrapped(savedNative([[]], date)) }], pageBoxes: pages });
     expect(readIllustratorPdf(single, { zstandard: decompress }).document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
+  });
+
+  // ISO 32000-1:2008, 14.11.2: a TrimBox beyond the MediaBox is reduced to their intersection, here 50 × 30.
+  it('refuses a page whose TrimBox is its artboard but reaches beyond its MediaBox', () => {
+    expect(read(['/MediaBox[0 0 100 70]', '/MediaBox[0 0 50 30]/TrimBox[0 0 60 40]'])).toThrow(ValidationError);
   });
 });
