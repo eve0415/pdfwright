@@ -1,4 +1,4 @@
-import type { FillRule, IllustratorDocument, Item, Paint, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
+import type { ClipGroup, FillRule, IllustratorDocument, Item, Paint, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
 import type { NativeRecord } from './nativeTokenizer.ts';
 import type { SkippedNativeKind } from './skippedNativeContent.ts';
 
@@ -775,28 +775,6 @@ describe('grammar of files saved by Illustrator', () => {
       'q',
       ...savedPath(first, ['f']),
       '0 1 0 0 1 Xy',
-      ...savedPath(second, ['h', 'W', 'n']),
-      'Q',
-      '9 () XW',
-      ...savedPath(third, ['f']),
-    ];
-    const bytes = savedNative([body], date);
-    const error = thrown(() => readNative(bytes, date));
-    expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: undefined });
-    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
-  });
-
-  // Before q the layer has set no transparency, so Q may restore it to unset, and a path after Q that the line inside the clipping group would leave readable is refused all the same.
-  it('refuses a path after Q that uses a transparency the layer sets only inside the clipping group', () => {
-    const body = [
-      '0 O',
-      '0 0 0 1 k',
-      '0 XR',
-      '0 Ae',
-      'q',
-      '0 1 0 0 0 Xy',
-      ...savedPath(first, ['f']),
       ...savedPath(second, ['h', 'W', 'n']),
       'Q',
       '9 () XW',
@@ -1599,9 +1577,9 @@ describe('grammar of files saved by Illustrator', () => {
       at: 'h\rW\rn\r*U',
     },
     {
-      name: 'a clipping group with opacity',
-      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 'n']), 'Q', '0 0.3 0 2 0 Xy', '0 0 Xd', '6 () XW'],
-      at: '0 0.3 0 2 0 Xy',
+      name: 'a clipping group with an unsupported transparency',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), ...savedPath(second, ['h', 'W', 'n']), 'Q', '0 0.28 0 3 0 Xy', '0 0 Xd', '6 () XW'],
+      at: '0 0.28 0 3 0 Xy',
     },
     {
       name: 'a clipping group with a group opacity line',
@@ -1719,6 +1697,11 @@ const withoutDesignItem = (index: number): IllustratorDocument =>
   });
 const latin1 = new TextDecoder('latin1');
 const lastLine = (bytes: Uint8Array, needle: string): number => latin1.decode(bytes).lastIndexOf(needle);
+const nestGroups = (count: number, lines: ReadonlyArray<string>): Array<string> => [
+  ...Array.from({ length: count }, () => ['0 Ae', 'u']).flat(),
+  ...lines,
+  ...Array<string>(count).fill('U'),
+];
 
 describe('skipped content', () => {
   const kept = filled([first], black);
@@ -2036,19 +2019,19 @@ describe('skipped content', () => {
     expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, start) }]);
   });
 
-  // Whatever the appearance line says, an opacity line that ends the layer may be the layer's, so neither the group nor the layer can be read.
+  // An unsupported transparency that ends the layer can apply to earlier siblings, including after an overprint line.
   it.each([
-    { name: 'a group with a named appearance', trailer: ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 0.3 0 2 0 Xy', '0 0 Xd', '7 (placeholder) XW'] },
+    { name: 'a group with a named appearance', trailer: ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 0.28 0 3 0 Xy', '0 0 Xd', '7 (placeholder) XW'] },
     {
       name: 'a clipping group followed by an overprint line',
-      trailer: ['0 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q', '0 0.3 0 2 0 Xy', '0 0 Xd', '6 () XW', '1 O'],
+      trailer: ['0 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q', '0 0.28 0 3 0 Xy', '0 0 Xd', '6 () XW', '1 O'],
     },
-  ])('refuses the opacity line of $name before the layer ends', ({ trailer }) => {
+  ])('refuses the unsupported transparency of $name before the layer ends', ({ trailer }) => {
     const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), ...trailer]], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toMatchObject({ reason: undefined });
-    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0 2 0 Xy'))));
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.28 0 3 0 Xy'))));
   });
 
   it('refuses a transparency line with an operand that is no number as malformed', () => {
@@ -2105,8 +2088,8 @@ describe('skipped content', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '2 10 m'))));
   });
 
-  // Reading a clipping group that is left out still saves the state at q and marks what Q may restore, so the black Q would restore and the magenta set inside stay ambiguous.
-  it('refuses a path after a clipping group left out for its opacity when Q may restore its fill', () => {
+  // A clipping group's opacity leaves the ambiguity of its children's fill intact.
+  it('refuses a path after a clipping group with opacity when Q may restore its fill', () => {
     const body = [
       ...blackFill,
       '0 Ae',
@@ -2115,7 +2098,7 @@ describe('skipped content', () => {
       ...savedPath(second, ['f']),
       ...savedPath(fourth, ['h', 'W', 'n']),
       'Q',
-      '0 0.3 0 2 0 Xy',
+      '0 0.27 0 2 0 Xy',
       '0 0 Xd',
       '6 () XW',
       ...savedPath(third, ['f']),
@@ -2126,8 +2109,101 @@ describe('skipped content', () => {
     expect(error).toMatchObject({ reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
     const settled = readBody([...body.slice(0, -savedPath(third, ['f']).length), '0 1 0 0 k', ...savedPath(third, ['f'])]);
-    expect(settled.items).toStrictEqual([filled([third], magenta)]);
-    expect(settled.skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(settled.bytes, '0 Ae\rq\r') }]);
+    expect(settled.items).toStrictEqual([
+      {
+        kind: 'group',
+        locked: false,
+        isolated: false,
+        opacity: 0.27,
+        items: [{ kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(fourth)], fillRule: 'nonzero' }, items: [filled([second], magenta)] }],
+      },
+      filled([third], magenta),
+    ]);
+    expect(settled.skipped).toStrictEqual([]);
+  });
+
+  it('keeps the neutral transparency first set inside a clipping group for following objects', () => {
+    const { items, skipped } = readBody([
+      '0 O',
+      '0 0 0 1 k',
+      '0 XR',
+      '0 Ae',
+      'q',
+      '0 1 0 0 0 Xy',
+      ...savedPath(second, ['f']),
+      ...savedPath(fourth, ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([
+      { kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(fourth)], fillRule: 'nonzero' }, items: [filled([second], black)] },
+      kept,
+    ]);
+    expect(skipped).toStrictEqual([]);
+  });
+
+  it.each([
+    { name: 'neutral transparency with an earlier transparency at q', before: ['0 0.76 0 0 0 Xy', ...savedPath(first, ['f'])], inside: '0 1 0 0 0 Xy' },
+    { name: 'alpha-is-shape transparency with no earlier transparency at q', before: [], inside: '0 1 0 0 1 Xy' },
+  ])('refuses to carry $name past Q', ({ before, inside }) => {
+    const bytes = savedNative(
+      [
+        [
+          '0 O',
+          '0 0 0 1 k',
+          '0 XR',
+          ...before,
+          '0 Ae',
+          'q',
+          inside,
+          ...savedPath(second, ['f']),
+          ...savedPath(fourth, ['h', 'W', 'n']),
+          'Q',
+          '9 () XW',
+          ...savedPath(third, ['f']),
+        ],
+      ],
+      date,
+    );
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringContaining('native transparency state was last set inside a clipping group'));
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+  });
+
+  it.each([
+    { name: 'fill paint', changed: '0 1 0 0 k', key: 'fill', close: 'f' },
+    { name: 'stroke width', changed: '3.75 w', key: 'strokeWidth', close: 's' },
+  ])('refuses ambiguous $name after carrying neutral transparency past Q', ({ changed, key, close }) => {
+    const bytes = savedNative(
+      [
+        [
+          '0 R',
+          '0 0 0 1 K',
+          defaultStyle,
+          '0 O',
+          '0 0 0 1 k',
+          '0 XR',
+          '0 Ae',
+          'q',
+          '0 1 0 0 0 Xy',
+          changed,
+          ...savedPath(second, [close]),
+          ...savedPath(fourth, ['h', 'W', 'n']),
+          'Q',
+          '9 () XW',
+          ...savedPath(third, [close]),
+        ],
+      ],
+      date,
+    );
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringContaining(`native ${key} state was last set inside a clipping group`));
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
   });
 
   // The transparency Q may restore is refused before its value would leave the path out.
@@ -2345,31 +2421,158 @@ describe('skipped content', () => {
     expect(refusal(bytes)).toMatchObject({ reason: 'native-text' });
   });
 
-  // Mid-layer the opacity line after Q can only be the clipping group's; right before LB it may be the layer's, and stays refused.
-  it('leaves out a clipping group with an opacity line between Q and another object', () => {
-    const body = [
-      ...blackFill,
-      '0 Ae',
-      'q',
-      ...savedPath(second, ['f']),
-      ...savedPath(fourth, ['h', 'W', 'n']),
-      'Q',
-      '0 0.3 0 2 0 Xy',
-      '0 0 Xd',
-      '6 () XW',
-      ...savedPath(first, ['f']),
-    ];
+  const clipItem: ClipGroup = {
+    kind: 'clipGroup',
+    locked: false,
+    clip: { subpaths: [subpathOf(fourth)], fillRule: 'nonzero' },
+    items: [filled([second], black)],
+  };
+  const clipWithOpacity = (opacity: number): Item => ({
+    kind: 'group',
+    locked: false,
+    opacity,
+    isolated: false,
+    items: [clipItem],
+  });
+  const clipBody = ['0 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q'];
+  const clipOpacityTrailer = ['0 0.42 0 2 0 Xy', '0 0 Xd', '6 () XW'];
+
+  it('reads a clipping group with opacity before a sibling', () => {
+    const { items, skipped } = readBody([...blackFill, ...clipBody, ...clipOpacityTrailer, ...savedPath(first, ['f'])]);
+    expect(items).toStrictEqual([clipWithOpacity(0.42), kept]);
+    expect(skipped).toStrictEqual([]);
+  });
+
+  it('keeps the layer and its preceding sibling opaque when the last clipping group has opacity', () => {
+    const bytes = savedNative([[...blackFill, ...savedPath(first, ['f']), ...clipBody, ...clipOpacityTrailer, '0 Xw', ...artDictionary]], date);
+    const { document: read, skipped } = readNative(bytes, date, 'refuse');
+    expect(read.layers).toStrictEqual([
+      { name: 'Layer 1', visible: true, locked: false, opacity: 1, color: [79, 128, 255], items: [kept, clipWithOpacity(0.42)] },
+    ]);
+    expect(skipped).toStrictEqual([]);
+  });
+
+  it('leaves out a clipping group with an opacity trailer and a named appearance', () => {
+    const { bytes, items, skipped } = readBody([...blackFill, ...clipBody, '0 0.83 0 2 0 Xy', '0 0 Xd', '7 (Finish) XW']);
+    expect(items).toStrictEqual([]);
+    expect(skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: startOf(bytes, '0 Ae\rq') }]);
+    const error = refusal(bytes);
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-appearance' });
+  });
+
+  it('keeps the inner skip counts when skips empty an opaque or translucent clipping group', () => {
+    const emptyAfterSkips = ['0 Ae', 'q', ...savedPath(second, ['n']), ...savedText, ...savedPath(fourth, ['h', 'W', 'n']), 'Q'];
+    for (const trailer of [['9 () XW'], clipOpacityTrailer]) {
+      const { bytes, items, skipped } = readBody([...blackFill, ...emptyAfterSkips, ...trailer]);
+      expect(items).toStrictEqual([]);
+      expect(skipped).toStrictEqual([
+        { kind: 'emptied-group', count: 1, firstOffset: startOf(bytes, '0 Ae\rq') },
+        { kind: 'unpainted-path', count: 1, firstOffset: startOf(bytes, '2 10 m') },
+        { kind: 'text', count: 1, firstOffset: startOf(bytes, '/AI11Text :') },
+      ]);
+      const error = refusal(bytes);
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: 'native-unpainted-path' });
+    }
+  });
+
+  it('leaves out a translucent clipping group containing only its clipping path', () => {
+    const { bytes, items, skipped } = readBody([...blackFill, '0 Ae', 'q', ...savedPath(fourth, ['h', 'W', 'n']), 'Q', ...clipOpacityTrailer]);
+    expect(items).toStrictEqual([]);
+    expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: startOf(bytes, '0 Ae\rq') }]);
+    const error = refusal(bytes);
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-object-transparency' });
+  });
+
+  it.each([
+    { opacity: 0, expected: clipWithOpacity(0) },
+    { opacity: 1, expected: clipItem },
+  ])('reads the clipping group opacity boundary $opacity', ({ opacity, expected }) => {
+    const { items, skipped } = readBody([...blackFill, ...clipBody, `0 ${String(opacity)} 0 2 0 Xy`, ...clipOpacityTrailer.slice(1)]);
+    expect(items).toStrictEqual([expected]);
+    expect(skipped).toStrictEqual([]);
+  });
+
+  it.each(['0x1', '-0.000000000000000012', '1.00000000000000001'])('checks the clipping group opacity operand %s', operand => {
+    const xy = `0 ${operand} 0 2 0 Xy`;
+    const bytes = savedNative([[...blackFill, ...clipBody, xy, ...clipOpacityTrailer.slice(1)]], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ reason: undefined, offset: startOf(bytes, xy) });
+  });
+
+  it('requires a complete opacity trailer immediately after a clipping group', () => {
+    const valid = readBody([...blackFill, ...clipBody, ...clipOpacityTrailer]);
+    expect(valid.items).toStrictEqual([clipWithOpacity(0.42)]);
+    expect(valid.skipped).toStrictEqual([]);
+
+    const wrongType = '0 (bad) 0 2 0 Xy';
+    const mistyped = savedNative([[...blackFill, ...clipBody, wrongType, ...clipOpacityTrailer.slice(1)]], date);
+    const malformed = thrown(() => readNative(mistyped, date));
+    expect(malformed).toBeInstanceOf(ParseError);
+    expect(malformed).toMatchObject({ offset: startOf(mistyped, wrongType) });
+
+    const incomplete = savedNative([[...blackFill, ...clipBody, ...clipOpacityTrailer.slice(0, -1)]], date);
+    const truncated = thrown(() => readNative(incomplete, date));
+    expect(truncated).toBeInstanceOf(UnsupportedFeatureError);
+    expect(truncated).toHaveProperty('message', expect.stringMatching(atOffset(startOf(incomplete, 'LB'))));
+
+    const orphan = savedNative([[...blackFill, ...savedPath(first, ['f']), 'Q', ...clipOpacityTrailer]], date);
+    const unmatched = thrown(() => readNative(orphan, date));
+    expect(unmatched).toBeInstanceOf(UnsupportedFeatureError);
+    expect(unmatched).toHaveProperty('message', expect.stringMatching(atOffset(startOf(orphan, 'Q'))));
+  });
+
+  it('counts both the clipping group and its opacity group against the nesting limit', () => {
+    const native = (lines: ReadonlyArray<string>): Uint8Array => savedNative([[...blackFill, ...lines]], date);
+    const expected = Array.from({ length: 126 }).reduce<Item>(
+      item => ({ kind: 'group', locked: false, isolated: false, opacity: 1, items: [item] }),
+      clipWithOpacity(0.42),
+    );
+    const { document: read, skipped } = readNative(native(nestGroups(126, [...clipBody, ...clipOpacityTrailer])), date);
+    expect(read.layers[0]?.items).toStrictEqual([expected]);
+    expect(skipped).toStrictEqual([]);
+
+    const enclosing = native(nestGroups(127, [...clipBody, ...clipOpacityTrailer]));
+    const enclosed = native(['0 Ae', 'q', ...nestGroups(127, savedPath(second, ['f'])), ...savedPath(fourth, ['h', 'W', 'n']), 'Q', ...clipOpacityTrailer]);
+    for (const [bytes, offset] of [
+      [enclosing, startOf(enclosing, '0 Ae\rq')],
+      [enclosed, lastLine(enclosed, '0 Ae\ru\r')],
+    ] as const) {
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error).toMatchObject({ reason: 'native-group-depth', offset });
+    }
+  });
+
+  it('reads clipping group opacity at the artboard count limit and refuses one more artboard', () => {
+    const native = savedNative([[...blackFill, ...clipBody, ...clipOpacityTrailer]], date);
+    const artboards = Array.from({ length: 1001 }, (_, index) => ({ x: index * 120, y: 0, width: 100, height: 70 }));
+    const entries = artboards.map(({ x, width, height }) => artboardEntry({ left: x, bottom: 0, right: x + width, top: height }));
+    const read = readNative(withArtboards(native, entries.slice(0, 1000), [0, 0, 100, 70]), date);
+    expect(read.document.artboards).toStrictEqual(artboards.slice(0, 1000));
+    expect(read.document.layers[0]?.items).toStrictEqual([clipWithOpacity(0.42)]);
+    expect(read.skipped).toStrictEqual([]);
+
+    const error = thrown(() => readNative(withArtboards(native, entries, [0, 0, 100, 70]), date));
+    expect(error).toBeInstanceOf(ResourceLimitError);
+    expect(error).toMatchObject({ reason: 'native-artboard-count' });
+  });
+
+  it('keeps an unsupported clipping group transparency before a sibling out of the model', () => {
+    const body = [...blackFill, ...clipBody, '0 0.42 0 3 0 Xy', '0 0 Xd', '6 () XW', ...savedPath(first, ['f'])];
     const { bytes, items, skipped } = readBody(body);
     expect(items).toStrictEqual([kept]);
     expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
   });
 
-  // Only flag lines and art dictionaries stand between the opacity lines and LB, so the line may still be the layer's.
-  // The layer may hold an object before the clipping group, read or left out, which an opacity of the layer would apply to as well.
+  // An unsupported transparency can also stand at the end of the layer, where its scope is unknown.
   it.each([
     { name: 'a path that is read', before: savedPath(first, ['f']) },
     { name: 'text that is left out', before: savedText },
-  ])('refuses a clipping group opacity line that no object follows before LB after $name', ({ before }) => {
+  ])('refuses unsupported clipping group transparency at the end of a layer after $name', ({ before }) => {
     const bytes = savedNative(
       [
         [
@@ -2380,7 +2583,7 @@ describe('skipped content', () => {
           ...savedPath(second, ['f']),
           ...savedPath(fourth, ['h', 'W', 'n']),
           'Q',
-          '0 0.3 0 2 0 Xy',
+          '0 0.42 0 3 0 Xy',
           '0 0 Xd',
           '6 () XW',
           '0 Xw',
@@ -2392,15 +2595,14 @@ describe('skipped content', () => {
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toMatchObject({ reason: undefined });
-    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0 2 0 Xy'))));
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.42 0 3 0 Xy'))));
   });
 
-  // When the clipping group is its layer's only object, an opacity of the layer and one of the clipping group paint alike, and the clipping group is left out either way.
-  it('leaves out a clipping group with an opacity line before LB that is the only object of its layer', () => {
-    const clipGroup = ['0 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q', '0 0.3 0 2 0 Xy', '0 0 Xd'];
+  it('distinguishes a layer opacity trailer from an unsupported clipping group transparency', () => {
+    const unsupported = [...clipBody, '0 0.42 0 3 0 Xy', '0 0 Xd', '6 () XW'];
     const bytes = savedNative(
       [
-        [...blackFill, ...clipGroup, '6 () XW', '0 Xw', ...artDictionary],
+        [...blackFill, ...unsupported, '0 Xw', ...artDictionary],
         [...blackFill, ...savedPath(first, ['f'])],
       ],
       date,
@@ -2412,10 +2614,10 @@ describe('skipped content', () => {
     ]);
     expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
     // The trailer this package writes for a layer's opacity is the layer's, and leaves the clipping group to be read.
-    const layerOpacity = readNative(savedNative([[...blackFill, ...clipGroup, '7 () XW']], date), date);
+    const layerOpacity = readNative(savedNative([[...blackFill, ...clipBody, ...clipOpacityTrailer.slice(0, -1), '7 () XW']], date), date);
     expect(layerOpacity.document.layers.map(({ opacity, items }) => ({ opacity, items }))).toStrictEqual([
       {
-        opacity: 0.3,
+        opacity: 0.42,
         items: [{ kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(fourth)], fillRule: 'nonzero' }, items: [filled([second], black)] }],
       },
     ]);
