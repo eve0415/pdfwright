@@ -1494,9 +1494,9 @@ describe('jpeg multi-scan limits', () => {
     expect(decodedRows(bytes, { maxDecodeSteps: decode })).toStrictEqual(banded(8, [129, 130, 131]));
   });
 
-  it('refuses segments between scans past the default limit of 32 steps per coefficient plus 65,536', () => {
-    // 3 blocks of 64 coefficients give 6,144 + 65,536 steps. Before the spam: DQT, DQT, DHT, DHT, SOF, then DRI, SOS and one entropy-coded byte for the first scan.
-    const limit = 32 * 64 * 3 + 65_536;
+  it('refuses segments between scans past the default limit of 64 steps per coefficient plus 65,536', () => {
+    // 3 blocks of 64 coefficients give 12,288 + 65,536 steps. Before the spam: DQT, DQT, DHT, DHT, SOF, then DRI, SOS and one entropy-coded byte for the first scan.
+    const limit = 64 * 64 * 3 + 65_536;
     const [first = Number.NaN, second = Number.NaN, third = Number.NaN] = scanDataLengths(BYTES);
     const before = headerSteps({ segments: 7, quantizationTables: 2, huffmanValues: [12, AC_SYMBOLS.length], entropy: first });
     // Each comment segment is one step, and the second and third scans' DRI and SOS segments are one step each, with their entropy-coded bytes.

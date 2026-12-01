@@ -57,7 +57,7 @@ export interface DecodeJpegOptions {
   /**
    * Most work steps in one reading of the headers by `decodeJpeg` and in each iteration of `rows`, each counted on its own; past it, ResourceLimitError is thrown.
    * Reading the headers counts 1 per marker segment, 1 per fill byte before a marker, 64 per quantization table, 16 plus its value count per Huffman table, and each scan's entropy-coded bytes, and refuses as soon as the count passes the limit. An iteration of `rows` counts, before it allocates or decodes anything, the coefficient positions of each scan's band in every block the scan codes (64 for a sequential scan) plus the scan's entropy-coded bytes and restart markers, and for a frame decoded through coefficients 64 per block of the padded grids it dequantizes.
-   * The default is 32 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) plus 65,536, and 65,536 until the frame header has been read. A sequential frame takes 1 step per coefficient in one scan and 2 in several, plus its entropy-coded bytes; a progressive frame visits each coefficient in at most 14 scans, a first scan and 13 refinements, so it takes at most 15 steps per coefficient plus its entropy-coded bytes and restart markers.
+   * The default is 64 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) plus 65,536, and 65,536 until the frame header has been read. A sequential frame takes 1 step per coefficient in one scan and 2 in several, plus its entropy-coded bytes; a progressive frame visits each coefficient in at most 14 scans, a first scan and 13 refinements, so it takes at most 15 steps per coefficient plus its entropy-coded bytes and restart markers, which grow with the number of scans times the blocks each codes.
    */
   readonly maxDecodeSteps?: number;
   /** PDF DCTDecode ColorTransform when APP14 does not provide one; defaults to 1 for three components and 0 for one or four. 1 converts three-component YCbCr to RGB and four-component YCCK to CMYK, and is ignored for one component (ISO 32000-1:2008, 7.4.8, Table 13). Invalid caller values throw InvalidArgumentError; invalid PDF /ColorTransform values throw ParseError during transcoding. */
@@ -679,8 +679,8 @@ const STEPS_MESSAGE = 'JPEG decoding exceeds maxDecodeSteps';
 // The steps reading the headers may take before the frame header is read, and the steps every default limit adds to the frame's own.
 const BASE_DECODE_STEPS = 65_536;
 
-// The default maxDecodeSteps: 32 steps per coefficient of the padded component grids and the base. A progressive frame visits each coefficient at most 14 times and dequantizes it once; with 8-bit coefficients of the largest magnitudes, every scan restarted after each block, and the entropy-coded data that gives, the costliest such progression takes about 20 steps per coefficient.
-const defaultDecodeSteps = (frame: Frame): number => 32 * 64 * paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows, 0) + BASE_DECODE_STEPS;
+// The default maxDecodeSteps: 64 steps per coefficient of the padded component grids and the base. A progressive frame visits each coefficient at most 14 times and dequantizes it once, 15 steps; its entropy-coded bytes and restart markers grow with scans × blocks, and 500 scans of one coefficient band each, every one restarted after each block and coding a value or a correction bit in every block, take about 48 steps per coefficient in all.
+const defaultDecodeSteps = (frame: Frame): number => 64 * 64 * paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows, 0) + BASE_DECODE_STEPS;
 
 // What an iteration of `rows` charges before it decodes a scan: the coefficient positions of its band in each block it codes, 64 for a sequential scan, the entropy-coded bytes and the restart markers.
 const scanSteps = (frame: Frame, scan: ScanEntry): number =>

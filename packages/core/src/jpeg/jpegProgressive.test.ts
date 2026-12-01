@@ -937,8 +937,8 @@ describe('jpeg progressive limits', () => {
     expect(decodedRows(bytes, { maxDecodeSteps: decode })).toStrictEqual(decodedRows(baselineJpeg(picture)));
   });
 
-  it('decodes the costliest progression T.81 allows for 8-bit coefficients within the default work limit', () => {
-    // Every coefficient of a grey image is coded 14 times, a first scan at Al 13 and 13 refinements, each scan with a restart after every block; the DC and AC coefficients are the largest 8-bit magnitudes, so that each carries a sign and nine or ten correction bits. Its 320 blocks take about 1,295 steps each, past 16 per coefficient plus 65,536 and within 32.
+  it('decodes a progression that codes every coefficient 14 times within the default work limit', () => {
+    // Every coefficient of a grey image is coded 14 times, a first scan at Al 13 and 13 refinements, each scan with a restart after every block; the DC and AC coefficients are the largest 8-bit magnitudes, so that each carries a sign and nine or ten correction bits. Its 320 blocks take about 1,295 steps each, past 16 per coefficient plus 65,536.
     const next = seeded(13);
     const picture = gray(
       160,
@@ -948,7 +948,34 @@ describe('jpeg progressive limits', () => {
       ),
     );
     const scans = [...bandScans([0], 0, 0, 13), ...bandScans([0], 1, 63, 13)].map(scan => ({ ...scan, interval: 1 }));
-    expect(decodedRows(progressiveJpeg(picture, scans))).toStrictEqual(decodedRows(baselineJpeg(picture)));
+    const bytes = progressiveJpeg(picture, scans);
+    expect(stepsFailure(() => decodedRows(bytes, { maxDecodeSteps: 16 * 64 * 320 + 65_536 }))).toBe('max-decode-steps');
+    expect(decodedRows(bytes)).toStrictEqual(decodedRows(baselineJpeg(picture)));
+  });
+
+  it('decodes the costliest progression of 500 scans within the default work limit', () => {
+    // A grey image whose DC is coded in 14 scans and each AC coefficient in a band of its own, 8 scans for the first 45 and 7 for the rest, 500 scans in all, each with a restart after every block; every AC magnitude is 128 to 1,023, so that every block of every scan codes a value or a correction bit. The entropy-coded bytes and restart markers grow with scans × blocks, not with coefficients.
+    const next = seeded(15);
+    const picture = gray(
+      128,
+      128,
+      Array.from({ length: 256 }, () =>
+        zigzagBlock(
+          Object.fromEntries(
+            Array.from({ length: 64 }, (_, position) => [position, (position === 0 ? 2047 : 128 + Math.floor(next() * 896)) * (next() < 0.5 ? -1 : 1)]),
+          ),
+        ),
+      ),
+    );
+    const scans = [
+      ...bandScans([0], 0, 0, 13),
+      ...Array.from({ length: 63 }, (_, index) => bandScans([0], index + 1, index + 1, index < 45 ? 7 : 6)).flat(),
+    ].map(scan => ({ ...scan, interval: 1 }));
+    expect(scans).toHaveLength(500);
+    const bytes = progressiveJpeg(picture, scans);
+    // It takes about 48 steps per coefficient: past 32 per coefficient plus 65,536, and within the default of 64.
+    expect(stepsFailure(() => decodedRows(bytes, { maxDecodeSteps: 32 * 64 * 256 + 65_536 }))).toBe('max-decode-steps');
+    expect(decodedRows(bytes)).toStrictEqual(decodedRows(baselineJpeg(picture)));
   });
 });
 
