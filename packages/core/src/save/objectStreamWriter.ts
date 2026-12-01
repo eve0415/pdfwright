@@ -47,6 +47,8 @@ export interface PackOptions<Candidate = PackCandidate> {
    * The packer reads the bytes only until the stream that holds them is compressed.
    */
   readonly serialize: (candidate: Candidate) => Uint8Array;
+  /** Visits candidates excluded before serialization, in the same number order as `serialize`. */
+  readonly exclude?: (candidate: Candidate) => void;
 }
 
 /** One new object stream: its number and its value, a stream whose dictionary holds Type, N, First, Filter and Length, all direct. */
@@ -262,6 +264,7 @@ export const packObjectCandidates = <Candidate extends { readonly objectNumber: 
   const builder = new StreamBuilder(options.firstNumber);
   for (const candidate of candidates.toSorted((left, right) => left.objectNumber - right.objectNumber)) {
     if (kept.has(candidate.objectNumber) || !canPack(candidate)) {
+      options.exclude?.(candidate);
       topLevel.push(candidate);
       continue;
     }

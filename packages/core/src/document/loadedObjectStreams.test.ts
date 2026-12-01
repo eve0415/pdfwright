@@ -100,6 +100,31 @@ const signedSource = (flags: string): LoadedDocument =>
     ]).bytes,
   );
 
+const meteredRewrite = (count: number, layout: 'sparse' | 'dense', parsedObjectCacheBytes: number | undefined) => {
+  const stride = layout === 'sparse' ? 256 : 1;
+  const membersPerStream = 12;
+  const firstMember = (stream: number): number => 7 + stream * membersPerStream * stride;
+  const objectStreams = Array.from({ length: count / membersPerStream }, (_, stream) => ({
+    number: firstMember(count / membersPerStream) + stream,
+    members: Array.from({ length: membersPerStream }, (_, index) => ({
+      number: firstMember(stream) + index * stride,
+      body: layout === 'sparse' ? `<</Tag(${String(stream)}/${String(index)})/Values[1 2 3]>>` : index % 2 === 0 ? 'null' : '1 0 R',
+    })),
+    encoding: 'flate' as const,
+  }));
+  const { bytes } = buildPdf([{ xref: 'stream', objects, objectStreams, trailer }]);
+  return (options: typeof full | typeof preserve) => {
+    const document = loadDocument(bytes, parsedObjectCacheBytes === undefined ? {} : { parsedObjectCacheBytes });
+    for (const [stream] of objectStreams.entries()) {
+      document.set(pdfReference(firstMember(stream), 0), pdfInteger(stream));
+    }
+    return withOperation([document], { maxProcessedBytes: 1_000_000, maxImageBytes: 1 }, () => {
+      const saved = document.save(options);
+      return { saved, charge: currentMeter().used };
+    });
+  };
+};
+
 const documentValues = (document: LoadedDocument) => {
   const index = internalsOf(document)?.objects.store.index;
   if (index === undefined) {
@@ -115,6 +140,37 @@ const documentValues = (document: LoadedDocument) => {
 };
 
 describe('object streams in loaded saves', () => {
+  it.each([
+    [24, undefined],
+    [72, undefined],
+    [24, 0],
+    [72, 0],
+  ] as const)('charges a sparse rewrite of %i members once when packing falls back (cache %s)', (count, cache) => {
+    const save = meteredRewrite(count, 'sparse', cache);
+    const ordinary = save(preserve);
+    const fallback = save(full);
+    expect(fallback.saved.warnings.map(warning => warning.code)).toStrictEqual(['object-streams-skipped']);
+    expect(fallback.saved.toBytes()).toStrictEqual(ordinary.saved.toBytes());
+    expect(fallback.charge).toBe(ordinary.charge);
+  });
+
+  it.each([
+    [72, 67_378],
+    [144, 125_056],
+    [216, 182_812],
+  ])('keeps the rewrite charge for %i unpackable members after cache eviction', (count, charge) => {
+    const save = meteredRewrite(count, 'dense', 0);
+    const ordinary = save(preserve);
+    const packed = save(full);
+    expect(packed.saved.warnings).toStrictEqual([]);
+    const loaded = reload(packed.saved);
+    const index = internalsOf(loaded)?.objects.store.index;
+    expect([index?.get(7).type, index?.get(8).type]).toStrictEqual([COMPRESSED, IN_FILE]);
+    expect(loaded.structure.lastSectionKind).toBe('stream');
+    expect(documentValues(loaded)).toStrictEqual(documentValues(reload(ordinary.saved)));
+    expect(packed.charge).toBe(charge);
+  });
+
   it('reloads all the objects of a loaded page placement after packing', () => {
     const source = loadDocument(buildPdf([classic()]).bytes);
     const target = loadDocument(buildPdf([classic([{ number: 7, body: '(target)' }])]).bytes);

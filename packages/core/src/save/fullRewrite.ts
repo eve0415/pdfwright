@@ -1,4 +1,5 @@
 import type { StoredObject } from '../document/objectStore.ts';
+import type { OperationBudgets } from '../document/operation.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
@@ -9,6 +10,7 @@ import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { operationBudgets, withBudgets } from '../document/operation.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -356,8 +358,12 @@ export class FullRewriter {
     if (cleanMember) {
       return context.bytes;
     }
+    const value = this.rewritten.get(objectNumber)?.value ?? context.original?.value;
+    if (value === undefined) {
+      throw new ParseError(`object ${String(objectNumber)} is missing from the source`, 0);
+    }
     const writer = new ByteWriter();
-    mergeSerialize(writer, this.rewrittenValue(objectNumber, this.rewritten.get(objectNumber)?.value), context);
+    mergeSerialize(writer, value, context);
     if (warnings.length > 0) {
       this.packingWarnings.set(objectNumber, warnings);
     }
@@ -368,7 +374,17 @@ export class FullRewriter {
     const { size } = this.input;
     return packObjectCandidates(
       candidates,
-      { firstNumber: size, trailer: this.trailer(size), serialize: candidate => this.serializeCandidate(candidate) },
+      {
+        firstNumber: size,
+        trailer: this.trailer(size),
+        serialize: candidate => this.serializeCandidate(candidate),
+        exclude: ({ objectNumber, fileSpan }) => {
+          // Read the originals in the same order as a preserve rewrite, including objects that stay top-level.
+          if (fileSpan === undefined) {
+            originalValue(this.input.store, objectNumber);
+          }
+        },
+      },
       candidate => candidate.packable,
       candidate => candidate.lengthNumber,
     );
@@ -384,7 +400,7 @@ export class FullRewriter {
     }
   }
 
-  private writeRewritten(): void {
+  private writeRewritten(reread: OperationBudgets | undefined): void {
     const { emitter, input } = this;
     const warn = (warning: SaveWarning): void => {
       this.warn(warning);
@@ -402,8 +418,8 @@ export class FullRewriter {
       }
       this.entries.set(number, { objectNumber: number, type: 1, field: emitter.offset, generation: object.generation });
       emitter.writer.writeAscii(`${String(number)} ${String(object.generation)} obj\n`);
-      const value = this.rewrittenValue(number, object.value);
-      const context = this.mergeContext(number, warn);
+      const read = () => [this.rewrittenValue(number, object.value), this.mergeContext(number, warn)] as const;
+      const [value, context] = reread === undefined ? read() : withBudgets(reread, read);
       const produced = input.produced.get(number);
       if (produced === undefined) {
         emitMerged(emitter, value, context);
@@ -627,7 +643,7 @@ export class FullRewriter {
     return offset;
   }
 
-  private writeLayout(packed: PackedObjects<RewriteCandidate> | undefined): SaveWarning | undefined {
+  private writeLayout(packed: PackedObjects<RewriteCandidate> | undefined, reread?: OperationBudgets): SaveWarning | undefined {
     const generate = packed !== undefined;
     for (const entry of packed?.entries ?? []) {
       this.entries.set(entry.objectNumber, entry);
@@ -639,7 +655,7 @@ export class FullRewriter {
     }
     writeHeader(this.emitter.writer, this.version);
     this.writeRuns();
-    this.writeRewritten();
+    this.writeRewritten(reread);
     if (packed !== undefined) {
       this.writePacked(packed.streams);
     }
@@ -665,13 +681,16 @@ export class FullRewriter {
       const entries = new Map(this.entries);
       const { version } = this;
       const warningCount = this.warnings.length;
-      const skipped = this.writeLayout(this.pack(candidates));
+      const packed = this.pack(candidates);
+      // Packing already charged each rewritten original. Both layouts can reread it from the bounded cache or the source.
+      const reread = operationBudgets({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxImageBytes: this.input.maxImageBytes });
+      const skipped = this.writeLayout(packed, reread);
       if (skipped !== undefined) {
         this.entries = entries;
         this.emitter = new PdfEmitter();
         this.version = version;
         this.warnings.length = warningCount;
-        this.writeLayout(undefined);
+        this.writeLayout(undefined, reread);
         this.warn(skipped);
       }
     }
