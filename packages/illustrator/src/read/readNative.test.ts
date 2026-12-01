@@ -1042,6 +1042,60 @@ describe('grammar of files saved by Illustrator', () => {
     expect(read(body('0 Ae'))).toStrictEqual([expected]);
   });
 
+  it.each([
+    { name: 'a path', clip: savedPath(second, ['h', 'W', 'n']), subpaths: [subpathOf(second)], fillRule: 'nonzero' },
+    {
+      name: 'a compound path under the even-odd rule',
+      clip: ['1 XR', '0 Ae', '*u', ...savedPath(second, ['h', 'W', 'n']), ...savedPath(fourth, ['h', 'W', 'n']), '*U'],
+      subpaths: [subpathOf(second), subpathOf(fourth)],
+      fillRule: 'evenodd',
+    },
+  ] as const)('reads $name that is the only object of a group last in its clipping group as the clipping path', ({ clip, subpaths, fillRule }) => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(first, ['f']),
+      '0 Ae',
+      'u',
+      '0 1 0 0 0 Xy',
+      ...clip,
+      ...artDictionary,
+      'U',
+      ...artDictionary,
+      '9 () XW',
+      'Q',
+      '9 () XW',
+      '0 XR',
+      ...savedPath(third, ['f']),
+    ];
+    expect(read(body)).toStrictEqual([
+      [{ kind: 'clipGroup', locked: false, clip: { subpaths, fillRule }, items: [filled([first], black)] }, filled([third], black)],
+    ]);
+  });
+
+  // A clipping path is never left out alone, so its clipping group goes with it.
+  it('leaves out the clipping group whose clipping path is hidden inside a group', () => {
+    const { bytes, items, skipped } = readBody([
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(first, ['f']),
+      '0 Ae',
+      'u',
+      '1 Xw',
+      ...savedPath(second, ['h', 'W', 'n']),
+      'U',
+      '9 () XW',
+      'Q',
+      '9 () XW',
+      '0 Xw',
+      ...savedPath(third, ['f']),
+    ]);
+    expect(items).toStrictEqual([filled([third], black)]);
+    expect(skipped).toStrictEqual([{ kind: 'hidden-object', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
+  });
+
   it('reads an empty hidden layer that ends after 1 Xw', () => {
     expect(readNative(edited(nativeBytes, '1 Xw\r0 Xw\r', '1 Xw\r'), date).document).toStrictEqual(normalizeModel(document));
   });
@@ -1300,8 +1354,33 @@ describe('grammar of files saved by Illustrator', () => {
       at: '1 Ae',
     },
     {
-      name: 'a clipping path inside a group',
-      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', 'Q', '9 () XW'],
+      name: 'a clipping path inside a group on a layer',
+      body: ['0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', '9 () XW'],
+      at: 'h\rW\rn\rU',
+    },
+    {
+      name: 'a clipping path after a painted path in a group in a clipping group',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', ...savedPath(third, ['f']), ...savedPath(second, ['h', 'W', 'n']), 'U', '9 () XW', 'Q', '9 () XW'],
+      at: 'h\rW\rn\rU',
+    },
+    {
+      name: 'a clipping path before a painted path in a group in a clipping group',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), ...savedPath(third, ['f']), 'U', '9 () XW', 'Q', '9 () XW'],
+      at: '3 10 m',
+    },
+    {
+      name: 'a group holding a clipping path that is not the last object of its clipping group',
+      body: ['0 Ae', 'q', '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', '9 () XW', ...savedPath(first, ['f']), 'Q', '9 () XW'],
+      at: '1 10 m',
+    },
+    {
+      name: 'a group holding a clipping path with an opacity',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', '0 0.5 0 0 0 Xy', '0 0 Xd', '6 () XW', 'Q', '9 () XW'],
+      at: '0 0.5 0 0 0 Xy',
+    },
+    {
+      name: 'a clipping path in a group in a group in a clipping group',
+      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', '9 () XW', 'U', '9 () XW', 'Q', '9 () XW'],
       at: 'h\rW\rn\rU',
     },
     {

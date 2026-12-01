@@ -1052,6 +1052,8 @@ const endsLayer = (cursor: Cursor): boolean => {
 interface ItemScope {
   readonly ending: 'layer' | 'group' | 'clip';
   readonly depth: number;
+  /** Whether the scope is a group among a clipping group's items, which may hold that clipping group's clipping path as its only object. */
+  readonly clipObject?: boolean;
 }
 
 /**
@@ -1182,10 +1184,18 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       return 'skip' in end ? end : { item: { kind: 'clipGroup', locked, clip: clipped.clip.geometry, items: clipped.items } };
     }
     if (opening.text === 'u') {
-      const grouped = parseItems(cursor, { ending: 'group', depth: depth + 1 }, state, log).items;
+      const grouped = parseItems(cursor, { ending: 'group', depth: depth + 1, clipObject: ending === 'clip' }, state, log);
       expectLine(cursor, 'U');
+      if (grouped.clip !== undefined) {
+        // A group that holds its clipping group's clipping path clips as that path does, so it ends with no transparency and no appearance of its own.
+        while (peekLine(cursor) === '%_/ArtDictionary :') {
+          skipArtDictionary(cursor);
+        }
+        expectLine(cursor, '9 () XW');
+        return { clip: grouped.clip, at: offset };
+      }
       const end = readGroupEnd(cursor, state, 'group', ending);
-      return 'skip' in end ? end : { item: { kind: 'group', locked, items: grouped, ...end } };
+      return 'skip' in end ? end : { item: { kind: 'group', locked, items: grouped.items, ...end } };
     }
     if (opening.text === '*u') {
       const compound = parseCompoundPath(cursor, state, depth);
@@ -1304,7 +1314,17 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     state.loose = false;
     state.named = false;
     if ('clip' in read) {
-      finishClipItems(cursor, ending, read.at);
+      // A clipping group's clipping path may be the only object of a group that is the clipping group's last object.
+      if (ending === 'group' && scope.clipObject === true && previous === undefined) {
+        while (peekLine(cursor) === '%_/ArtDictionary :') {
+          skipArtDictionary(cursor);
+        }
+        if (peekLine(cursor) !== 'U') {
+          throw unsupported('native clipping path is not the only object of its group', cursor.at());
+        }
+      } else {
+        finishClipItems(cursor, ending, read.at);
+      }
       // A clipping path is never left out alone: the clipping group goes with it.
       return { items, clip: hidden ? HIDDEN : read.clip };
     }
