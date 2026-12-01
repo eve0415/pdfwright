@@ -195,7 +195,12 @@ interface ScanSpec {
  * a DC first scan codes the difference of each DC arithmetically shifted right by Al; a DC refinement appends bit Al of each DC; an AC first scan codes the magnitudes shifted right by Al with EOB runs; an AC refinement codes each newly nonzero coefficient by the count of zero-history coefficients before it, its sign, and then the correction bits of the nonzero-history coefficients passed, with the correction bits of blocks in an EOB run after the run's code.
  * A sequential scan (`sequential`) codes each block whole with Annex F's run/size symbols and EOB.
  */
-const scanData = (picture: Picture, spec: ScanSpec, sequential = false): Array<number> => {
+const scanData = (
+  picture: Picture,
+  spec: ScanSpec,
+  sequential = false,
+  tables: { readonly dc: Code; readonly ac: Code } = { dc: DC, ac: AC },
+): Array<number> => {
   const { factors, mcuColumns, mcuRows } = layout(picture);
   const interleaved = spec.components.length > 1;
   const grid = interleaved ? { columns: mcuColumns, rows: mcuRows } : ownGrid(picture, spec.components[0] ?? Number.NaN);
@@ -210,7 +215,7 @@ const scanData = (picture: Picture, spec: ScanSpec, sequential = false): Array<n
   const flush = (): void => {
     if (run > 0) {
       const size = run.toString(2).length - 1;
-      bits += AC.code(size * 16) + magnitudeBits(run - 2 ** size, size) + runCorrections;
+      bits += tables.ac.code(size * 16) + magnitudeBits(run - 2 ** size, size) + runCorrections;
       run = 0;
       runCorrections = '';
     }
@@ -233,10 +238,10 @@ const scanData = (picture: Picture, spec: ScanSpec, sequential = false): Array<n
       }
       flush();
       for (; zeros > 15; zeros -= 16) {
-        bits += AC.code(0xf0);
+        bits += tables.ac.code(0xf0);
       }
       const size = categoryOf(magnitude);
-      bits += AC.code(zeros * 16 + size) + magnitudeBits(value < 0 ? -magnitude : magnitude, size);
+      bits += tables.ac.code(zeros * 16 + size) + magnitudeBits(value < 0 ? -magnitude : magnitude, size);
       zeros = 0;
     }
     if (zeros > 0) {
@@ -259,7 +264,7 @@ const scanData = (picture: Picture, spec: ScanSpec, sequential = false): Array<n
       }
       for (; zeros > 15 && position <= last; zeros -= 16) {
         flush();
-        bits += AC.code(0xf0) + corrections;
+        bits += tables.ac.code(0xf0) + corrections;
         corrections = '';
       }
       if (value > 1) {
@@ -267,7 +272,7 @@ const scanData = (picture: Picture, spec: ScanSpec, sequential = false): Array<n
         continue;
       }
       flush();
-      bits += AC.code(zeros * 16 + 1) + ((block[position] ?? 0) < 0 ? '0' : '1') + corrections;
+      bits += tables.ac.code(zeros * 16 + 1) + ((block[position] ?? 0) < 0 ? '0' : '1') + corrections;
       corrections = '';
       zeros = 0;
     }
@@ -299,7 +304,7 @@ const scanData = (picture: Picture, spec: ScanSpec, sequential = false): Array<n
             const dc = Math.floor((block[0] ?? 0) / scale);
             const difference = dc - (predictors[position] ?? 0);
             predictors[position] = dc;
-            bits += DC.code(categoryOf(difference)) + magnitudeBits(difference, categoryOf(difference));
+            bits += tables.dc.code(categoryOf(difference)) + magnitudeBits(difference, categoryOf(difference));
             if (sequential) {
               acFirst(block, true);
             }
@@ -337,6 +342,8 @@ const frameComponents = (picture: Picture): Array<Array<number>> =>
 interface FileOptions {
   readonly before?: ReadonlyArray<ReadonlyArray<number>>;
   readonly quantization?: ReadonlyArray<ReadonlyArray<number>>;
+  /** The Huffman tables, DC and AC, the scans are coded with. */
+  readonly tables?: { readonly dc: Code; readonly ac: Code };
 }
 
 /** A progressive JPEG of `picture` coded in `scans`, in that order. */
@@ -344,8 +351,8 @@ const progressiveJpeg = (picture: Picture, scans: ReadonlyArray<ScanSpec>, optio
   jpeg([
     ...(options.before ?? []),
     ...(options.quantization ?? QUANTIZATION),
-    DC.segment,
-    AC.segment,
+    (options.tables?.dc ?? DC).segment,
+    (options.tables?.ac ?? AC).segment,
     sof(picture.height, picture.width, frameComponents(picture)),
     ...scans.flatMap(scan => [
       dri(scan.interval ?? 0),
@@ -356,7 +363,7 @@ const progressiveJpeg = (picture: Picture, scans: ReadonlyArray<ScanSpec>, optio
         scan.high,
         scan.low,
       ),
-      scanData(picture, scan),
+      scanData(picture, scan, false, options.tables),
     ]),
   ]);
 
@@ -902,6 +909,12 @@ const longProgression = (count: number): Uint8Array => {
   return grayScans(scans.slice(0, count));
 };
 
+// Code lengths that give `symbols` one code each of 1 to 12 bits and `used` 16-bit codes, whose canonical codes then begin with twelve 1 bits.
+const filler = (symbols: ReadonlyArray<number>, used: ReadonlyArray<number>): Array<readonly [number, number]> => [
+  ...symbols.map((symbol, index) => [symbol, index + 1] as const),
+  ...used.map(symbol => [symbol, 16] as const),
+];
+
 describe('jpeg progressive limits', () => {
   it('reads 500 scans by default and refuses the 501st while reading the headers', () => {
     expect(decodeJpeg(longProgression(500)).scans).toBe(500);
@@ -953,7 +966,7 @@ describe('jpeg progressive limits', () => {
     expect(decodedRows(bytes)).toStrictEqual(decodedRows(baselineJpeg(picture)));
   });
 
-  it('decodes the costliest progression of 500 scans within the default work limit', () => {
+  it('decodes 500 scans of one coefficient each, each restarted after every block, within the default work limit', () => {
     // A grey image whose DC is coded in 14 scans and each AC coefficient in a band of its own, 8 scans for the first 45 and 7 for the rest, 500 scans in all, each with a restart after every block; every AC magnitude is 128 to 1,023, so that every block of every scan codes a value or a correction bit. The entropy-coded bytes and restart markers grow with scans × blocks, not with coefficients.
     const next = seeded(15);
     const picture = gray(
@@ -973,8 +986,32 @@ describe('jpeg progressive limits', () => {
     ].map(scan => ({ ...scan, interval: 1 }));
     expect(scans).toHaveLength(500);
     const bytes = progressiveJpeg(picture, scans);
-    // It takes about 48 steps per coefficient: past 32 per coefficient plus 65,536, and within the default of 64.
+    // It takes about 48 steps per coefficient: past 32 per coefficient plus 65,536.
     expect(stepsFailure(() => decodedRows(bytes, { maxDecodeSteps: 32 * 64 * 256 + 65_536 }))).toBe('max-decode-steps');
+    expect(decodedRows(bytes)).toStrictEqual(decodedRows(baselineJpeg(picture)));
+  });
+
+  it('decodes 500 scans that each code a 16-bit code and stuffed bytes in every block within the default work limit', () => {
+    // Every symbol the scans use takes a 16-bit code of mostly 1 bits, and every coefficient has the largest 8-bit magnitude, all of whose bits are 1, so that each block of each scan codes 1 bits and its bytes are stuffed.
+    const tables = {
+      dc: huffman(0x00, filler([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [0, 13, 14, 15])),
+      ac: huffman(0x10, filler([0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16], [0x00, 0x01, 0x02, 0x03, 0x04])),
+    };
+    const next = seeded(16);
+    const picture = gray(
+      128,
+      128,
+      Array.from({ length: 256 }, () =>
+        zigzagBlock(Object.fromEntries(Array.from({ length: 64 }, (_, position) => [position, (position === 0 ? 2047 : 1023) * (next() < 0.5 ? -1 : 1)]))),
+      ),
+    );
+    const scans = [
+      ...bandScans([0], 0, 0, 13),
+      ...Array.from({ length: 63 }, (_, index) => bandScans([0], index + 1, index + 1, index < 45 ? 7 : 6)).flat(),
+    ].map(scan => ({ ...scan, interval: 1 }));
+    const bytes = progressiveJpeg(picture, scans, { tables });
+    // It takes about 66 steps per coefficient: past 64 per coefficient plus 65,536, and within the default of 96 for a progressive frame.
+    expect(stepsFailure(() => decodedRows(bytes, { maxDecodeSteps: 64 * 64 * 256 + 65_536 }))).toBe('max-decode-steps');
     expect(decodedRows(bytes)).toStrictEqual(decodedRows(baselineJpeg(picture)));
   });
 });

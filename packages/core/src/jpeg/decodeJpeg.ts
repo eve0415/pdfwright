@@ -57,7 +57,7 @@ export interface DecodeJpegOptions {
   /**
    * Most work steps in one reading of the headers by `decodeJpeg` and in each iteration of `rows`, each counted on its own; past it, ResourceLimitError is thrown.
    * Reading the headers counts 1 per marker segment, 1 per fill byte before a marker, 64 per quantization table, 16 plus its value count per Huffman table, and each scan's entropy-coded bytes, and refuses as soon as the count passes the limit. An iteration of `rows` counts, before it allocates or decodes anything, the coefficient positions of each scan's band in every block the scan codes (64 for a sequential scan) plus the scan's entropy-coded bytes and restart markers, and for a frame decoded through coefficients 64 per block of the padded grids it dequantizes.
-   * The default is 64 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) plus 65,536, and 65,536 until the frame header has been read. A sequential frame takes 1 step per coefficient in one scan and 2 in several, plus its entropy-coded bytes; a progressive frame visits each coefficient in at most 14 scans, a first scan and 13 refinements, so it takes at most 15 steps per coefficient plus its entropy-coded bytes and restart markers, which grow with the number of scans times the blocks each codes.
+   * The default is 16 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) for a sequential frame and 96 for a progressive one, plus 65,536, and 65,536 until the frame header has been read. A sequential frame takes 1 step per coefficient in one scan and 2 in several, plus its entropy-coded bytes. A progressive frame visits each coefficient in at most 14 scans, a first scan and 13 refinements, so its coefficients take at most 15 steps each, and its entropy-coded bytes and restart markers grow with its scans times the blocks each codes: 500 scans restarted after every block, each block coding a 16-bit code in stuffed bytes, take about 66 steps per coefficient, and the longest such data without fill bytes at most about 80.
    */
   readonly maxDecodeSteps?: number;
   /** PDF DCTDecode ColorTransform when APP14 does not provide one; defaults to 1 for three components and 0 for one or four. 1 converts three-component YCbCr to RGB and four-component YCCK to CMYK, and is ignored for one component (ISO 32000-1:2008, 7.4.8, Table 13). Invalid caller values throw InvalidArgumentError; invalid PDF /ColorTransform values throw ParseError during transcoding. */
@@ -679,8 +679,9 @@ const STEPS_MESSAGE = 'JPEG decoding exceeds maxDecodeSteps';
 // The steps reading the headers may take before the frame header is read, and the steps every default limit adds to the frame's own.
 const BASE_DECODE_STEPS = 65_536;
 
-// The default maxDecodeSteps: 64 steps per coefficient of the padded component grids and the base. A progressive frame visits each coefficient at most 14 times and dequantizes it once, 15 steps; its entropy-coded bytes and restart markers grow with scans × blocks, and 500 scans of one coefficient band each, every one restarted after each block and coding a value or a correction bit in every block, take about 48 steps per coefficient in all.
-const defaultDecodeSteps = (frame: Frame): number => 64 * 64 * paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows, 0) + BASE_DECODE_STEPS;
+// The default maxDecodeSteps: steps per coefficient of the padded component grids, and the base. A sequential frame needs 2 per coefficient and its entropy-coded bytes. A progressive frame visits each coefficient at most 14 times and dequantizes it once, 15 steps; its entropy-coded bytes and restart markers grow with scans × blocks, and in 500 scans of one coefficient each, restarted after every block, a block takes at most 10 steps per scan (a 16-bit code and a correction bit in three stuffed bytes, the restart marker and the restart), about 80 per coefficient in all.
+const defaultDecodeSteps = (frame: Frame, progressive: boolean): number =>
+  (progressive ? 96 : 16) * 64 * paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows, 0) + BASE_DECODE_STEPS;
 
 // What an iteration of `rows` charges before it decodes a scan: the coefficient positions of its band in each block it codes, 64 for a sequential scan, the entropy-coded bytes and the restart markers.
 const scanSteps = (frame: Frame, scan: ScanEntry): number =>
@@ -912,7 +913,7 @@ const finishImage = (input: {
       : count === 3
         ? ({ components: 3, colorSpace: 'rgb' } as const)
         : ({ components: 1, colorSpace: 'gray' } as const);
-  const maxDecodeSteps = limits.maxDecodeSteps ?? defaultDecodeSteps(frame);
+  const maxDecodeSteps = limits.maxDecodeSteps ?? defaultDecodeSteps(frame, state.progressive);
   const image = { frame, conversion, scans, quantization: state.latched, maxRowBytes: limits.maxRowBytes, maxDecodeSteps };
   const header = {
     width: frame.width,
@@ -1027,7 +1028,7 @@ export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): D
       state.scanned.push(...state.frame.components.map(() => false));
       if (limits.maxDecodeSteps === undefined) {
         // The default limit depends on the frame, so the steps taken so far are carried into a budget of the frame's own limit.
-        const steps = new WorkBudget(defaultDecodeSteps(state.frame), 'max-decode-steps', STEPS_MESSAGE);
+        const steps = new WorkBudget(defaultDecodeSteps(state.frame, state.progressive), 'max-decode-steps', STEPS_MESSAGE);
         steps.charge(state.steps.used);
         state.steps = steps;
       }
