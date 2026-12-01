@@ -220,6 +220,23 @@ describe('optional content membership dictionaries', () => {
     expect(memberships(CATALOG, objects, each(objects))).toStrictEqual(expected);
   });
 
+  it('marks a membership dictionary contested where renderers read it otherwise, and only there', () => {
+    // Ghostscript 10.05.1 and MuPDF 1.25.1 ignore VE; MuPDF reads AllOn, a single group and null entries otherwise; Poppler 25.03 an unknown policy.
+    const objects = numbered([
+      `<</Type/OCMD/OCGs[${A} ${B}]>>`,
+      `<</Type/OCMD/OCGs[${A} ${B}]/P/AnyOff>>`,
+      `<</Type/OCMD/OCGs[${A} ${B}]/P/AllOff>>`,
+      `<</Type/OCMD/OCGs[${A} ${B}]/P/AllOn>>`,
+      `<</Type/OCMD/OCGs[${A} ${B}]/P/Most>>`,
+      `<</Type/OCMD/OCGs ${B}>>`,
+      `<</Type/OCMD/OCGs[null ${B}]>>`,
+      `<</Type/OCMD/VE[/Not ${A}]>>`,
+    ]);
+    const content = reader(CATALOG, objects);
+    expect(each(objects).map(number => content.membership(pdfReference(number, 0)).contested)).toStrictEqual([false, false, false, true, true, true, true, true]);
+    expect(content.membership(pdfReference(11, 0)).contested).toBe(false);
+  });
+
   it('reads a single group as OCGs, and an unknown policy as AnyOn with a warning', () => {
     const objects = numbered([`<</Type/OCMD/OCGs ${B}/P/AllOff>>`, `<</Type/OCMD/OCGs[${A} ${B}]/P/Most>>`, `<</Type/OCMD/OCGs[${B} ${C}]/P/Most>>`]);
     expect(memberships(CATALOG, objects, each(objects))).toStrictEqual(['visible', 'visible optional-content', 'hidden optional-content']);

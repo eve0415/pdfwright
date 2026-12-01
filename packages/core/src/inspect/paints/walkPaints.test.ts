@@ -17,6 +17,8 @@ import { walkPaints } from './walkPaints.ts';
 const CATALOG = '/OCProperties<</OCGs[10 0 R]/D<</OFF[10 0 R]>>>>';
 const GROUPS: ReadonlyArray<TestObject> = [{ number: 10, body: '<</Type/OCG/Name(Off)>>' }];
 const PROPERTIES = '/Properties<</Off 10 0 R>>';
+// Groups Off (10) and Off2 (12) off, On (11) on.
+const ALL_GROUPS = '/OCProperties<</OCGs[10 0 R 11 0 R 12 0 R]/D<</OFF[10 0 R 12 0 R]>>>>';
 
 const FILL = '0 0 10 10 re f';
 
@@ -194,6 +196,41 @@ describe('paints that leave no mark', () => {
   ])('reports a paint %s', (_name, content, expected) => {
     const resources = `${PROPERTIES}/ExtGState<</Clear<</ca 0>>/Below<</ca -1>>>>/ColorSpace<</None[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]>>`;
     expect(described({ content, resources })).toStrictEqual([expected]);
+  });
+
+  // Ghostscript 10.05.1 ignores VE and an annotation's OC when printing, MuPDF 1.25.1 VE, the AllOn policy and null OCGs entries, and Poppler 25.03 reads an unknown policy otherwise; all three hide content that a group, or a membership dictionary whose OCGs array lists only groups under AnyOn, AnyOff or AllOff, hides.
+  it.each([
+    ['a group', '10 0 R', 'fill none optional-content'],
+    ['a membership dictionary with AnyOn over its groups', '<</Type/OCMD/OCGs[10 0 R 12 0 R]>>', 'fill none optional-content'],
+    ['a membership dictionary with AllOff', '<</Type/OCMD/OCGs[11 0 R 10 0 R]/P/AllOff>>', 'fill none optional-content'],
+    ['a membership dictionary with AllOn', '<</Type/OCMD/OCGs[11 0 R 10 0 R]/P/AllOn>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+    ['a membership dictionary with an unknown policy', '<</Type/OCMD/OCGs[10 0 R]/P/Most>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+    ['a membership dictionary with a null OCGs entry', '<</Type/OCMD/OCGs[null 10 0 R]>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+    ['a membership dictionary whose OCGs is one group', '<</Type/OCMD/OCGs 10 0 R/P/AllOn>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+    ['a visibility expression', '<</Type/OCMD/VE[/Not 11 0 R]>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+  ])('reports a paint that %s hides as leaving no mark only where every renderer hides it', (_name, membership, expected) => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 11, body: '<</Type/OCG/Name(On)>>' },
+      { number: 12, body: '<</Type/OCG/Name(Off2)>>' },
+      { number: 13, body: membership.startsWith('<<') ? membership : '<</Type/OCMD/OCGs[10 0 R]>>' },
+    ];
+    const name = membership.startsWith('<<') ? '13 0 R' : membership;
+    const { paints } = walk({ content: `/OC /M BDC 1 0 0 rg ${FILL} EMC`, resources: `/Properties<</M ${name}>>` }, objects, {}, ALL_GROUPS);
+    expect(paints.map(paint => describePaint(paint))).toStrictEqual([expected]);
+  });
+
+  it('reports the paints of an annotation its OC entry hides as unknown, and those that a group also hides inside it as leaving no mark', () => {
+    const page: TestPage = { content: '', entries: '/Annots[100 0 R]', resources: PROPERTIES };
+    const objects = [
+      { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 10 0 R/AP<</N 101 0 R>>>>' },
+      { number: 101, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<${PROPERTIES}>>`, `1 0 0 rg ${FILL} /OC /Off BDC ${FILL} EMC`) },
+      { number: 102, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 10 0 R>>' },
+    ];
+    expect(walk({ ...page, entries: '/Annots[100 0 R 102 0 R]' }, objects, { annotations: 'printable' }).paints.map(paint => describePaint(paint))).toStrictEqual([
+      'fill unknown optional-content [DeviceRGB 1 0 0]',
+      'fill none optional-content',
+      'annotation unknown optional-content',
+    ]);
   });
 
   it('reads hidden content as visible when optional content is ignored', () => {

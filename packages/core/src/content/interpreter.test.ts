@@ -1323,7 +1323,7 @@ describe('annotations and soft masks', () => {
     expect([texts, result.warnings, missing]).toStrictEqual([
       [],
       [],
-      [{ index: 0, printable: true, hidden: false, reason: 'no-normal-appearance', sequence: 2 }],
+      [{ index: 0, printable: true, hidden: false, contested: false, reason: 'no-normal-appearance', sequence: 2 }],
     ]);
   });
 
@@ -1339,8 +1339,8 @@ describe('annotations and soft masks', () => {
       [],
       [],
       [
-        { index: 0, printable: false, hidden: false, reason: 'no-normal-appearance', sequence: 0 },
-        { index: 1, printable: false, hidden: false, reason: 'no-normal-appearance', sequence: 1 },
+        { index: 0, printable: false, hidden: false, contested: false, reason: 'no-normal-appearance', sequence: 0 },
+        { index: 1, printable: false, hidden: false, contested: false, reason: 'no-normal-appearance', sequence: 1 },
       ],
     ]);
   });
@@ -1352,7 +1352,7 @@ describe('annotations and soft masks', () => {
       { annotations: 'printable' },
     );
     expect([missing, result.warnings.map(warning => warning.code)]).toStrictEqual([
-      [{ index: 0, printable: true, hidden: false, reason: 'no-normal-appearance', sequence: 0 }],
+      [{ index: 0, printable: true, hidden: false, contested: false, reason: 'no-normal-appearance', sequence: 0 }],
       ['content-unreadable'],
     ]);
   });
@@ -1397,7 +1397,7 @@ describe('annotations and soft masks', () => {
     const needed = run(page, objects, { annotations: 'printable' }, '/AcroForm<</Fields[]/NeedAppearances true>>');
     const notNeeded = run(page, objects, { annotations: 'printable' }, '/AcroForm<</Fields[]/NeedAppearances false>>');
     expect([needed.missing, sourceKinds(needed.texts), notNeeded.missing, sourceKinds(notNeeded.texts)]).toStrictEqual([
-      [{ index: 0, printable: true, hidden: false, reason: 'need-appearances', sequence: 0 }],
+      [{ index: 0, printable: true, hidden: false, contested: false, reason: 'need-appearances', sequence: 0 }],
       ['annotation', 'annotation'],
       [],
       ['annotation', 'annotation'],

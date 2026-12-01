@@ -195,6 +195,8 @@ export interface MarkedContent {
   readonly optionalContent: 'visible' | 'hidden' | undefined;
   /** The position, among the open sequences, of the innermost one that optional content hides, this one included; undefined when none is hidden. */
   readonly hiddenFrom: number | undefined;
+  /** The same for a sequence that optional content hides in a reading renderers agree on (see `PaintEvent.contested`). */
+  readonly agreedFrom: number | undefined;
   /** The text object open when the sequence began, numbered in order of BT; undefined outside one. 14.6 forbids a sequence to cross BT and ET. */
   readonly textObject: number | undefined;
 }
@@ -225,6 +227,8 @@ export interface PaintEvent {
   readonly sequence: number;
   /** Whether optional content hides the paint (ISO 32000-1:2008, 8.11.3.1): it "shall not be drawn", though the state it changes is changed; always false when optional content is ignored. */
   readonly hidden: boolean;
+  /** Whether only optional content that renderers read differently hides the paint, so that some of them draw it: a membership dictionary they read otherwise (see `Membership.contested`), or an annotation's OC entry, which Ghostscript 10.05.1 ignores when printing. */
+  readonly contested: boolean;
 }
 
 /** A colour space selected as the current fill or stroke space: CS, cs, or one of the operators that also set a device space (8.6.8, Table 74). Where the context's `colour` is not `used` the selection is ignored and the state keeps its colour, and a pattern that SCN or scn chooses there is reported as a selection of its own. */
@@ -311,6 +315,8 @@ export interface MissingAppearanceEvent {
   readonly printable: boolean;
   /** Whether the annotation's own OC entry hides it (8.11.3.3); always false when optional content is ignored. */
   readonly hidden: boolean;
+  /** Whether renderers differ on hiding it, as they do for every annotation an OC entry hides; see `PaintEvent.contested`. */
+  readonly contested: boolean;
   readonly reason: 'no-normal-appearance' | 'need-appearances';
   readonly sequence: number;
 }
@@ -577,6 +583,16 @@ const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
   return family?.kind === 'name' && latin1(family.bytes) === 'Pattern';
 };
 
+/** Whether optional content hides content: `true` in a reading every renderer shares, `contested` only in readings renderers differ on, `false` not at all. */
+type Hiding = boolean | 'contested';
+
+const hiding = (left: Hiding, right: Hiding): Hiding => {
+  if (left === true || right === true) {
+    return true;
+  }
+  return left === 'contested' || right === 'contested' ? 'contested' : false;
+};
+
 /** The resources a content stream uses and how its events are attributed. */
 interface Scope {
   readonly resources: PdfDictionaryEntries | undefined;
@@ -592,7 +608,7 @@ interface Scope {
   /** Whether text shown here is text of the page: not inside a Type 3 glyph procedure. */
   readonly pageText: boolean;
   /** Whether optional content hides the whole stream where it is drawn; marked content inside it can hide more. */
-  readonly hidden: boolean;
+  readonly hidden: Hiding;
   /** Whether a reader may skip the stream whole; see ColorSelectEvent. */
   readonly skippable: boolean;
 }
@@ -619,7 +635,7 @@ interface FormDrawing {
   readonly parent: ReadonlyArray<ContentSource>;
   readonly colour: ColourUse;
   readonly markedContent: 'inherit' | 'fresh';
-  readonly hidden: boolean;
+  readonly hidden: Hiding;
   readonly skippable: boolean;
 }
 
@@ -718,7 +734,7 @@ class Interpreter {
   }
 
   // The visibility an optional content group or membership dictionary gives content, `none` when optional content is ignored; what reading it raised is reported once a page.
-  private visibility(value: PdfDirectObject | undefined): 'visible' | 'hidden' | 'none' {
+  private visibility(value: PdfDirectObject | undefined): 'visible' | 'hidden' | 'contested' | 'none' {
     if (this.optionalContent === undefined || value === undefined) {
       return 'none';
     }
@@ -730,19 +746,20 @@ class Interpreter {
       }
     }
     this.complete &&= membership.complete;
-    return membership.visibility;
+    return membership.visibility === 'hidden' && membership.contested ? 'contested' : membership.visibility;
   }
 
   // Whether optional content hides what is painted now: the whole stream, or a sequence opened in it. A sequence open where the stream was drawn is not counted again, so a soft mask's group, which starts visible, is hidden only by its own sequences.
-  private hiddenIn(scope: Scope): boolean {
+  private hiddenIn(scope: Scope): Hiding {
     if (this.optionalContent === undefined) {
       return false;
     }
-    if (scope.hidden) {
-      return true;
+    const top = this.markedContent.at(-1);
+    let marked: Hiding = false;
+    if (top?.hiddenFrom !== undefined && top.hiddenFrom >= this.markedFloor) {
+      marked = top.agreedFrom !== undefined && top.agreedFrom >= this.markedFloor ? true : 'contested';
     }
-    const from = this.markedContent.at(-1)?.hiddenFrom;
-    return from !== undefined && from >= this.markedFloor;
+    return hiding(scope.hidden, marked);
   }
 
   private deref(value: PdfDirectObject | undefined): PdfObject | undefined {
@@ -861,22 +878,27 @@ class Interpreter {
     }
   }
 
-  private emitPaint(kind: PaintKind, colorSpaces: ReadonlyArray<ColorSpaceUse>, scope: Scope, hidden = this.hiddenIn(scope)): void {
+  private emitPaint(kind: PaintKind, colorSpaces: ReadonlyArray<ColorSpaceUse>, scope: Scope, hidden: Hiding = this.hiddenIn(scope)): void {
     this.emitSpaces(kind, { colorSpaces, spaceOf: colorSpaces.map((_, index) => index), hidden }, scope);
   }
 
   // `marking` lists the operation's own spaces that mark the page directly; a space that paints a tiling pattern's cell marks it only through the cell's paints, which count for themselves.
   private emitSpaces(
     kind: PaintKind,
-    { colorSpaces, spaceOf, hidden, marking = spaceOf }: Pick<PaintEvent, 'colorSpaces' | 'spaceOf' | 'hidden'> & { marking?: ReadonlyArray<number> },
+    {
+      colorSpaces,
+      spaceOf,
+      hidden,
+      marking = spaceOf,
+    }: Pick<PaintEvent, 'colorSpaces' | 'spaceOf'> & { readonly hidden: Hiding; readonly marking?: ReadonlyArray<number> },
     scope: Scope,
     state: GraphicsState = this.state,
   ): void {
     if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
-      const seen = !hidden && marking.some(owner => paintAlpha({ kind, state }, owner) > 0);
+      const seen = hidden === false && marking.some(owner => paintAlpha({ kind, state }, owner) > 0);
       for (const counter of this.counters) {
         counter.paints++;
-        if (!hidden) {
+        if (hidden === false) {
           counter.visible++;
         }
         if (seen) {
@@ -895,13 +917,14 @@ class Interpreter {
         context: scope.context,
         markedContent: this.markedContent,
         sequence: this.sequence++,
-        hidden,
+        hidden: hidden !== false,
+        contested: hidden === 'contested',
       }),
     );
   }
 
   // A paint in colours that may be patterns: the event lists the spaces patterns paint in, and each tiling pattern's cell is drawn after it, hidden with the paint.
-  private paintWith(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden = this.hiddenIn(step.scope)): void {
+  private paintWith(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden: Hiding = this.hiddenIn(step.scope)): void {
     const spaces: Array<ColorSpaceUse> = [...uses];
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<(paint: number) => void> = [];
@@ -957,7 +980,7 @@ class Interpreter {
       use: ColorSpaceUse;
       cells: Array<(paint: number) => void>;
       group: GroupCompositing;
-      hidden: boolean;
+      hidden: Hiding;
       space: number;
     },
   ): ColorSpaceUse | undefined {
@@ -1003,7 +1026,7 @@ class Interpreter {
       parent,
       group,
       hidden,
-    }: { value: PdfObject; stream: PdfStream; base: ColorSpaceUse | undefined; parent: PatternUse; group: GroupCompositing; hidden: boolean },
+    }: { value: PdfObject; stream: PdfStream; base: ColorSpaceUse | undefined; parent: PatternUse; group: GroupCompositing; hidden: Hiding },
   ): void {
     const initial: GraphicsState = { ...parent.parentState, fillAlpha: 1, strokeAlpha: 1, blendMode: 'Normal', softMask: undefined, group };
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, initial.ctm);
@@ -1012,7 +1035,7 @@ class Interpreter {
     const source: ContentSource = { kind: 'tiling-pattern', reference, coloured: base === undefined };
     const colour = base === undefined ? parent.parentColour : 'uncoloured-pattern';
     // A cell that a hidden paint would draw is hidden whole, and a reader need not run it.
-    const scope = this.childScope(step.scope, { stream, reference, source, colour, state, hidden, skippable: step.scope.skippable || hidden });
+    const scope = this.childScope(step.scope, { stream, reference, source, colour, state, hidden, skippable: step.scope.skippable || hidden !== false });
     const data = this.decoded(stream, step.where);
     if (data !== undefined) {
       this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
@@ -1087,7 +1110,7 @@ class Interpreter {
       resources?: PdfDirectObject | undefined;
       /** The key of the object holding a direct resource dictionary, when it is not the stream itself. */
       holder?: string;
-      hidden: boolean;
+      hidden: Hiding;
       skippable: boolean;
     },
   ): Scope {
@@ -1562,7 +1585,7 @@ class Interpreter {
           context: scope.context,
           markedContent: this.markedContent,
           sequence: this.sequence++,
-          hidden,
+          hidden: hidden !== false,
         }),
       );
     }
@@ -1577,7 +1600,7 @@ class Interpreter {
   // 9.6.5: "the current transformation matrix (CTM) shall be the concatenation of the font matrix (FontMatrix in the current font dictionary) and the text space that was in effect at the time the text-showing operator was invoked".
   private glyphProcedure(
     step: Step,
-    { font, shown: { glyph, textMatrix }, hidden }: { font: FontModel; shown: ShownGlyph; hidden: boolean },
+    { font, shown: { glyph, textMatrix }, hidden }: { font: FontModel; shown: ShownGlyph; hidden: Hiding },
     pageGlyph: Pick<GlyphDrawnEvent, 'text' | 'glyph'> | undefined,
   ): void {
     const name = glyph.glyphName;
@@ -1608,7 +1631,7 @@ class Interpreter {
       resources: font.type3?.resources,
       holder: font.key,
       hidden,
-      skippable: step.scope.skippable || hidden,
+      skippable: step.scope.skippable || hidden !== false,
     });
     const counted = this.counted({ paint, space: 0 }, () => {
       this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
@@ -1776,15 +1799,21 @@ class Interpreter {
       // 8.11.3.2: the sequence is optional content "only if the tag is OC and the dictionary operand is a valid optional content group or optional content membership dictionary", which "shall be a named resource listed in the Properties subdictionary".
       const optional = operator === 'BDC' && named !== undefined && this.optionalContent !== undefined && latin1(nameBytes(tag)) === 'OC';
       const visibility = optional ? this.visibility(named) : 'none';
+      const hides = visibility === 'hidden' || visibility === 'contested';
       const position = this.markedContent.length;
+      let shown: MarkedContent['optionalContent'];
+      if (visibility !== 'none') {
+        shown = hides ? 'hidden' : 'visible';
+      }
       this.markedContent = [
         ...this.markedContent,
         {
           id: this.markedContentIds++,
           tag: nameBytes(tag),
           properties,
-          optionalContent: visibility === 'none' ? undefined : visibility,
-          hiddenFrom: visibility === 'hidden' ? position : this.markedContent.at(-1)?.hiddenFrom,
+          optionalContent: shown,
+          hiddenFrom: hides ? position : this.markedContent.at(-1)?.hiddenFrom,
+          agreedFrom: visibility === 'hidden' ? position : this.markedContent.at(-1)?.agreedFrom,
           textObject: this.textObject,
         },
       ];
@@ -1886,7 +1915,9 @@ class Interpreter {
         continue;
       }
       // 8.11.3.3: an annotation with an OC entry is visible "only if the flags have the appropriate settings and the group or membership dictionary indicates it shall be visible"; 8.11.3.1 lets a reader skip one that is hidden.
-      const hidden = this.optionalContent !== undefined && this.visibility(annotation.get(OPTIONAL_CONTENT)) === 'hidden';
+      // Ghostscript 10.05.1 ignores an annotation's OC entry when printing, so what it hides is contested.
+      const visibility = this.optionalContent === undefined ? 'none' : this.visibility(annotation.get(OPTIONAL_CONTENT));
+      const hidden: Hiding = visibility === 'hidden' || visibility === 'contested' ? 'contested' : false;
       const where = `the appearance of annotation ${String(index)}`;
       let decoded: Uint8Array | undefined;
       if (missingAppearance !== undefined) {
@@ -1899,7 +1930,16 @@ class Interpreter {
         }
         const constructed = widget && needAppearances === true;
         if (constructed || decoded === undefined) {
-          stopAt(missingAppearance({ index, printable, hidden, reason: constructed ? 'need-appearances' : 'no-normal-appearance', sequence: this.sequence++ }));
+          stopAt(
+            missingAppearance({
+              index,
+              printable,
+              hidden: hidden !== false,
+              contested: hidden === 'contested',
+              reason: constructed ? 'need-appearances' : 'no-normal-appearance',
+              sequence: this.sequence++,
+            }),
+          );
         }
         if (decoded === undefined) {
           continue;
@@ -1915,7 +1955,7 @@ class Interpreter {
         colour: 'used',
         markedContent: 'fresh',
         hidden,
-        skippable: hidden,
+        skippable: hidden !== false,
       };
       this.drawForm(where, { value, stream, parentScope: pageScope, drawing, decoded });
     }
@@ -1992,7 +2032,7 @@ class Interpreter {
         hidden,
       );
       // A hidden fill is not drawn, so it covers nothing.
-      if (paint !== 'stroke' && !hidden) {
+      if (paint !== 'stroke' && hidden === false) {
         this.cover(scope);
       }
       this.endPath();
@@ -2033,8 +2073,9 @@ class Interpreter {
       return;
     }
     // 8.11.3.3: a form's or image's visibility is that of its own OC entry "along with the current visibility state in the context in which the XObject is invoked"; 8.11.3.1 lets a reader skip one its own entry hides.
-    const own = this.optionalContent !== undefined && this.visibility(object.dictionary.get(OPTIONAL_CONTENT)) === 'hidden';
-    const hidden = own || this.hiddenIn(scope);
+    const visibility = this.optionalContent === undefined ? 'none' : this.visibility(object.dictionary.get(OPTIONAL_CONTENT));
+    const own: Hiding = visibility === 'hidden' || (visibility === 'contested' && 'contested');
+    const hidden = hiding(own, this.hiddenIn(scope));
     if (kind === 'Form') {
       const reference = value?.kind === 'reference' ? value : undefined;
       const { sources, colour } = scope.context;
@@ -2045,7 +2086,7 @@ class Interpreter {
         colour,
         markedContent: 'inherit',
         hidden,
-        skippable: scope.skippable || own,
+        skippable: scope.skippable || own !== false,
       };
       this.drawForm(where, { value, stream: object, parentScope: scope, drawing });
       return;

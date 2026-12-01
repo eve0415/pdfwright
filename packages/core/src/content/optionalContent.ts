@@ -37,6 +37,10 @@ export type Visibility = 'visible' | 'hidden' | 'none';
 /** The visibility a value gives, with the warnings its reading raised; complete is false when an object it needed could not be read. */
 export interface Membership {
   readonly visibility: Visibility;
+  /**
+   * Whether renderers read the value otherwise, so that content it hides may be drawn: a membership dictionary with a visibility expression, which Ghostscript 10.05.1 and MuPDF 1.25.1 ignore, the AllOn policy or an OCGs entry that is not a group, which MuPDF reads otherwise, an unknown policy, which Poppler 25.03 reads otherwise, or an OCGs that is not an array.
+   */
+  readonly contested: boolean;
   readonly warnings: ReadonlyArray<InspectWarning>;
   readonly complete: boolean;
 }
@@ -62,7 +66,7 @@ export type OptionalContentObjects = Pick<DocumentInternals['objects'], 'generat
 type State = 'on' | 'off' | 'none';
 
 // What reading a membership met, reported once for the value read.
-type Note = 'unlisted' | 'print-changed' | 'unreadable' | 'missing' | 'not-group' | 'malformed-expression' | 'unknown-policy';
+type Note = 'unlisted' | 'print-changed' | 'unreadable' | 'missing' | 'not-group' | 'malformed-expression' | 'unknown-policy' | 'renderers-differ';
 
 type Trace = Set<Note>;
 
@@ -84,7 +88,7 @@ interface ExpressionRead {
 
 type Failed = (error: Error) => void;
 
-const NONE: Membership = { visibility: 'none', warnings: [], complete: true };
+const NONE: Membership = { visibility: 'none', warnings: [], complete: true, contested: false };
 
 const POLICIES = new Set(['AllOn', 'AnyOn', 'AnyOff', 'AllOff']);
 
@@ -477,6 +481,7 @@ export class OptionalContent {
       visibility: state === 'none' ? 'none' : state === 'on' ? 'visible' : 'hidden',
       warnings,
       complete: configuration.complete && !notes.has('unreadable') && !notes.has('missing'),
+      contested: notes.has('renderers-differ'),
     };
   }
 
@@ -556,6 +561,7 @@ export class OptionalContent {
     };
     const expression = entries.get(EXPRESSION);
     if (this.reads.read(expression, failed) !== undefined && expression !== undefined) {
+      trace.add('renderers-differ');
       const read = this.expression(configuration, expression, 1);
       for (const note of read.notes) {
         trace.add(note);
@@ -573,14 +579,18 @@ export class OptionalContent {
     } else if (groups !== undefined) {
       this.reads.charge(1);
       members = [entries.get(OCGS) ?? { kind: 'null' }];
+      trace.add('renderers-differ');
     }
     const states: Array<'on' | 'off'> = [];
     for (const member of members) {
       const state = this.operand(configuration, member, trace);
       if (state === 'other') {
         trace.add('not-group');
-      } else if (state === 'on' || state === 'off') {
+      }
+      if (state === 'on' || state === 'off') {
         states.push(state);
+      } else {
+        trace.add('renderers-differ');
       }
     }
     const policyValue = this.reads.read(entries.get(POLICY), failed);
@@ -588,6 +598,9 @@ export class OptionalContent {
     const policy = named !== undefined && POLICIES.has(named) ? named : 'AnyOn';
     if (policyValue !== undefined && policy !== named) {
       trace.add('unknown-policy');
+    }
+    if (policyValue !== undefined && named !== 'AnyOn' && named !== 'AnyOff' && named !== 'AllOff') {
+      trace.add('renderers-differ');
     }
     if (states.length === 0) {
       return 'none';

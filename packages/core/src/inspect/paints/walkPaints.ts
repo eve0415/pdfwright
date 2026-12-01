@@ -124,6 +124,10 @@ export type UnknownReason =
    * A device colour that a Default colour space replaces with a space other than ICCBased, which MuPDF 1.25.1 does not apply, or that the Default spaces of the streams drawing it would replace differently: ISO 32000-1:2008, 8.6.5.6 reads the Default space from the current resource dictionary, Ghostscript 10.05.1 from the nearest stream drawing the content that has one, and Poppler 25.03 from the stream that selected the colour.
    */
   | 'default-colour-space'
+  /**
+   * Optional content hides it only in a reading renderers differ on, so that some of them draw it: a membership dictionary with a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array or lists anything but groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3). Ghostscript 10.05.1 ignores VE and, when printing, an annotation's OC, MuPDF 1.25.1 ignores VE and reads the AllOn policy and null OCGs entries otherwise, and Poppler 25.03 reads an unknown policy otherwise.
+   */
+  | 'optional-content'
   /** A blend mode other than Normal, which composites the colour with what is below. */
   | 'blend-mode'
   /** A transfer function, which changes the colour a device receives (10.4). */
@@ -185,6 +189,7 @@ const UNRESOLVED = Object.freeze({ mark: 'unknown', unknownBecause: 'colour-unre
 const IMAGE_SAMPLES = unknown('image-samples');
 const SHADING = unknown('shading');
 const NO_APPEARANCE = unknown('no-appearance');
+const CONTESTED = unknown('optional-content');
 // A tiling pattern's paint, whose cell's paints are the walk's.
 const CELLS = Symbol('cells');
 
@@ -249,6 +254,7 @@ class PaintWalker {
   private readonly resolutions = new WeakMap<ColorSpaceUse, Map<ResourceChain, Outcome | typeof CELLS>>();
   private readonly blended = new WeakMap<Outcome, Outcome>();
   private readonly transferred = new WeakMap<Outcome, Outcome>();
+  private readonly contested = new WeakMap<Outcome, Outcome>();
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
   private pending: PaintEvent | undefined = undefined;
   readonly warnings: Array<InspectWarning> = [];
@@ -465,7 +471,7 @@ class PaintWalker {
 
   // Why a paint leaves no mark, before its colour is considered.
   private noMark(event: PaintEvent, owner: number): Outcome | undefined {
-    if (event.hidden) {
+    if (event.hidden && !event.contested) {
       return NONE['optional-content'];
     }
     const { sources } = event.context;
@@ -530,6 +536,19 @@ class PaintWalker {
     return resolution;
   }
 
+  // What a paint that only contested optional content hides marks: nothing where it would leave no mark if drawn, else what it would mark, unknown; made once for each outcome.
+  private hiddenByContested(event: PaintEvent, outcome: Outcome): Outcome {
+    if (!event.contested || outcome.mark === 'none') {
+      return outcome;
+    }
+    let hidden = this.contested.get(outcome);
+    if (hidden === undefined) {
+      hidden = Object.freeze({ mark: 'unknown', unknownBecause: 'optional-content', colour: outcome.colour });
+      this.contested.set(outcome, hidden);
+    }
+    return hidden;
+  }
+
   // A resolved colour that a blend mode or transfer function makes unknown, made once for each colour.
   private qualified(resolution: Outcome & { readonly mark: 'colour' }, reason: 'blend-mode' | 'transfer-function'): Outcome {
     const cache = reason === 'blend-mode' ? this.blended : this.transferred;
@@ -576,7 +595,7 @@ class PaintWalker {
     if (pending === undefined) {
       return undefined;
     }
-    return this.deliver(this.build(pending, 'text-fill', 0, this.noMark(pending, 0) ?? UNRESOLVED));
+    return this.deliver(this.build(pending, 'text-fill', 0, this.hiddenByContested(pending, this.noMark(pending, 0) ?? UNRESOLVED)));
   }
 
   paint(event: PaintEvent): InterpretControl {
@@ -610,7 +629,7 @@ class PaintWalker {
           outcome = UNRESOLVED;
         }
       }
-      if (outcome !== undefined && this.deliver(this.build(event, operation, owner, outcome)) === 'stop') {
+      if (outcome !== undefined && this.deliver(this.build(event, operation, owner, this.hiddenByContested(event, outcome))) === 'stop') {
         return 'stop';
       }
     }
@@ -641,7 +660,10 @@ class PaintWalker {
       sources: Object.freeze([Object.freeze({ kind: 'annotation', index: event.index, printable: event.printable })]),
       markedContent: NO_MARKED_CONTENT,
     } as const;
-    return this.deliver(event.hidden ? { ...common, ...NONE['optional-content'] } : { ...common, ...NO_APPEARANCE });
+    if (event.hidden && !event.contested) {
+      return this.deliver({ ...common, ...NONE['optional-content'] });
+    }
+    return this.deliver({ ...common, ...(event.hidden ? CONTESTED : NO_APPEARANCE) });
   }
 
   ambiguous(detail: string): InterpretControl {
