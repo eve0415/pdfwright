@@ -12,7 +12,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
-import { cloneDirect, cloneObject } from '../object/cloneObject.ts';
+import { cloneDirect, copyObject } from '../object/cloneObject.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 
@@ -40,9 +40,9 @@ export type EffectiveBoxes = Readonly<Record<BoxName, EffectiveBox>> & { readonl
 export interface LoadedPage {
   readonly index: number;
   readonly reference: PdfReference;
-  /** Fresh copies of the five page boxes, rectangles and ancestor references with inheritance and defaults applied (ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.7.3.4). */
+  /** The five page boxes with inheritance and defaults applied (ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.7.3.4). */
   boxes: () => EffectiveBoxes;
-  /** A fresh copy of one page box, its rectangle and ancestor reference with inheritance and defaults applied, read with only the boxes it defaults to: the MediaBox, and the CropBox for any other box (ISO 32000-1:2008, 7.7.3.3, Table 30), so a malformed box it does not need is never read. */
+  /** One page box with inheritance and defaults applied, read with only the boxes it defaults to: the MediaBox, and the CropBox for any other box (ISO 32000-1:2008, 7.7.3.3, Table 30), so a malformed box it does not need is never read. */
   box: (name: BoxName) => EffectiveBox;
   /** The page's UserUnit, 1 by default (ISO 32000-1:2008, 7.7.3.4, Table 30). */
   userUnit: () => number;
@@ -376,13 +376,13 @@ const setBox = (objects: PageObjects, entry: PageEntry, [name, corners]: readonl
   objects.set(entry.reference, { kind: 'dictionary', entries: dictionary });
 };
 
-const copied = (value: PdfObject | undefined): PdfObject | undefined => (value === undefined ? undefined : cloneObject(value));
+const copied = (value: PdfObject | undefined): PdfObject | undefined => (value === undefined ? undefined : copyObject(value));
 
 export const createLoadedPage = (context: ContentContext, entry: PageEntry, index: number): LoadedPage => {
   const resolver = context.objects;
   return {
     index,
-    reference: entry.reference,
+    reference: { ...entry.reference },
     boxes: () => effectiveBoxes(resolver, entry),
     box: name => effectivePageBox(resolver, entry, name),
     userUnit: () => userUnitOf(resolver, entry),

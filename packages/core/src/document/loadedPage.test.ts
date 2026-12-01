@@ -8,7 +8,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { mm } from '../length/length.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { buildPdf } from '../testing/pdfBuilder.ts';
+import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { objectText } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -336,6 +336,22 @@ describe('page resources', () => {
 });
 
 describe('copies of page entries', () => {
+  it('keeps the page tree reference independent of a returned reference', () => {
+    const document = load('/MediaBox[1 2 10 20]', [{ number: 9, body: '<</Type/Page/MediaBox[3 4 30 40]>>' }]);
+    const page = document.page(0);
+    page.reference.objectNumber = 9;
+    expect(page.boxes()).toStrictEqual({
+      MediaBox: { rect: [1, 2, 10, 20], explicit: true },
+      CropBox: { rect: [1, 2, 10, 20], explicit: false },
+      BleedBox: { rect: [1, 2, 10, 20], explicit: false },
+      TrimBox: { rect: [1, 2, 10, 20], explicit: false },
+      ArtBox: { rect: [1, 2, 10, 20], explicit: false },
+      rotate: 0,
+      userUnit: 1,
+    });
+    expect(document.page(0).reference).toStrictEqual({ kind: 'reference', objectNumber: 3, generation: 0 });
+  });
+
   it('returns a fresh copy of the LastModified date and the PieceInfo on every call', () => {
     const page = load('/MediaBox[0 0 10 10]/LastModified(D:20260101000000Z)/PieceInfo<</Example<</Private 1>>>>').page(0);
     const date = page.lastModified();
@@ -350,5 +366,23 @@ describe('copies of page entries', () => {
       '(D:20260101000000Z)',
       '<</Example<</Private 1>>>>',
     ]);
+  });
+
+  it.each([
+    ['LastModified', 'lastModified', 'date'],
+    ['PieceInfo', 'pieceInfo', 'piece'],
+  ] as const)('copies the bytes when %s refers to a stream', (key, accessor, data) => {
+    const page = load(`/MediaBox[0 0 10 10]/${key} 9 0 R`, [{ number: 9, body: streamBody('/Name/Example', data) }]).page(0);
+    const stream = page[accessor]();
+    if (stream?.kind !== 'stream') {
+      throw new Error('expected a stream');
+    }
+    stream.data.fill(0x58);
+    stream.dictionary.delete(pdfName('Name').bytes);
+    const reread = page[accessor]();
+    if (reread?.kind !== 'stream') {
+      throw new Error('expected a stream');
+    }
+    expect([objectText(reread), reread.data]).toStrictEqual([`<</Name/Example/Length ${String(data.length)}>>`, new TextEncoder().encode(data)]);
   });
 });
