@@ -363,7 +363,8 @@ describe('content.text', () => {
     expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => glyph.text)).toStrictEqual(['A']);
   });
 
-  it('refuses text appended without isolation that the page may leave white and overprinted, and accepts it with a colour of its own', () => {
+  it('checks text appended without isolation as fill is checked there, from the initial colour and overprint state', () => {
+    // The page's own content leaves white with overprint mode 1 set, which content appended without isolation does not see.
     const source = buildPdf([
       {
         xref: 'classic',
@@ -376,28 +377,39 @@ describe('content.text', () => {
         trailer: '/Root 1 0 R',
       },
     ]).bytes;
-    const append = (isolate: boolean, colour: boolean): string => {
+    const append = (paint: 'text' | 'fill', white: boolean): string => {
       const document = loadDocument(source);
       const font = embedFont(document, FONT);
       try {
         document.page(0).appendContent(
           content => {
-            if (colour) {
-              content.fillColor(cmyk(0, 0, 0, 1));
+            if (white) {
+              content.fillColor(cmyk(0, 0, 0, 0));
+              content.graphicsState({ overprintFill: true, overprintMode: 1 });
             }
-            content.text(text => {
-              text.font(font, 9);
-              text.show('A');
-            });
+            if (paint === 'fill') {
+              content.path(path => path.rect(0, 0, 1, 1));
+              content.fill('nonzero');
+            } else {
+              content.text(text => {
+                text.font(font, 9);
+                text.show('A');
+              });
+            }
           },
-          { isolate },
+          { isolate: false },
         );
       } catch (error: unknown) {
         return error instanceof ValidationError ? `ValidationError ${String(error.reason)}` : String(error);
       }
       return 'accepted';
     };
-    expect([append(false, false), append(false, true), append(true, false)]).toStrictEqual(['ValidationError invisible-overprint', 'accepted', 'accepted']);
+    expect([append('text', false), append('fill', false), append('text', true), append('fill', true)]).toStrictEqual([
+      'accepted',
+      'accepted',
+      'ValidationError invisible-overprint',
+      'ValidationError invisible-overprint',
+    ]);
   });
 
   it('refuses text white and overprinted in overprint mode 1 unless acknowledged, as fill does', () => {
@@ -500,8 +512,6 @@ describe('content.text', () => {
         const font = embedFont(document, FONT);
         document.page(0).appendContent(
           content => {
-            // Content that is not isolated inherits the page's colour, so it sets one of its own.
-            content.fillColor(gray(0));
             content.text(text => {
               text.font(font, 9);
               text.show('A');
@@ -511,8 +521,8 @@ describe('content.text', () => {
         );
         return pageContent(loadDocument(document.save().toBytes()), 0);
       };
-      expect(appended(false)).toBe(['q', '0 g', 'BT', '/F1 9 Tf', ...RESETS, '<0001> Tj', 'ET', 'Q', ''].join('\n'));
-      expect(appended(true)).toBe(['q', '0 g', 'BT', '/F1 9 Tf', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+      expect(appended(false)).toBe(['q', 'BT', '/F1 9 Tf', ...RESETS, '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+      expect(appended(true)).toBe(['q', 'BT', '/F1 9 Tf', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
     });
   });
 
