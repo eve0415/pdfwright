@@ -22,26 +22,27 @@ import { firstArtboard } from './firstArtboard.ts';
 /** The deepest group and clipping-group nesting a document may have, counted from a layer's own items; the reader holds native data to the same limit. */
 export const GROUP_NESTING_LIMIT = 128;
 
-const coordinate = (value: unknown): number => {
+// A number or exact length that is finite; `name` names the field in the error.
+const coordinate = (value: unknown, name = 'coordinate'): number => {
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) {
-      throw new ValidationError('coordinate must be finite', 'illustrator-model');
+      throw new ValidationError(`${name} must be finite`, 'illustrator-model');
     }
     return value;
   }
   if (typeof value !== 'object' || value === null || !('numerator' in value) || !('denominator' in value)) {
-    throw new ValidationError('coordinate must be a number or rational length', 'illustrator-model');
+    throw new ValidationError(`${name} must be a number or rational length`, 'illustrator-model');
   }
   const { numerator, denominator } = value;
   if (typeof numerator !== 'bigint' || typeof denominator !== 'bigint') {
-    throw new ValidationError('coordinate must be a number or rational length', 'illustrator-model');
+    throw new ValidationError(`${name} must be a number or rational length`, 'illustrator-model');
   }
   if (denominator <= 0n) {
-    throw new ValidationError('length denominator must be positive', 'illustrator-model');
+    throw new ValidationError(`${name} must have a positive denominator`, 'illustrator-model');
   }
   const number = coordinateNumber({ numerator, denominator });
   if (!Number.isFinite(number)) {
-    throw new ValidationError('coordinate must be finite', 'illustrator-model');
+    throw new ValidationError(`${name} must be finite`, 'illustrator-model');
   }
   return number;
 };
@@ -58,7 +59,10 @@ const unitInterval = (value: number, name: string): void => {
   }
 };
 
-const nativeName = (value: string, name: string): void => {
+const nativeName = (value: unknown, name: string): void => {
+  if (typeof value !== 'string') {
+    throw new ValidationError(`${name} must be a string`, 'illustrator-model');
+  }
   if (value.length === 0) {
     throw new ValidationError(`${name} cannot be empty`, 'illustrator-model');
   }
@@ -132,13 +136,13 @@ const validateArtboards = (document: IllustratorDocument): void => {
   }
   for (const [index, artboard] of document.artboards.entries()) {
     knownFields(artboard, ['x', 'y', 'width', 'height', 'name'], 'artboard');
-    const width = coordinate(artboard.width);
-    const height = coordinate(artboard.height);
+    const width = coordinate(artboard.width, 'artboard width');
+    const height = coordinate(artboard.height, 'artboard height');
     if (width <= 0 || height <= 0 || width > 14_400 || height > 14_400) {
       throw new ValidationError('artboard dimensions must be in (0, 14400] points', 'illustrator-model');
     }
-    const x = coordinate(artboard.x ?? 0);
-    const y = coordinate(artboard.y ?? 0);
+    const x = artboard.x === undefined ? 0 : coordinate(artboard.x, 'artboard x');
+    const y = artboard.y === undefined ? 0 : coordinate(artboard.y, 'artboard y');
     if (index === 0 && (x !== 0 || y !== 0)) {
       throw new ValidationError('the first artboard must have its lower-left corner at 0 0', 'illustrator-model');
     }
@@ -150,6 +154,10 @@ const validateArtboards = (document: IllustratorDocument): void => {
 };
 
 const validateHeader = (document: IllustratorDocument): void => {
+  const title: unknown = document.title;
+  if (title !== undefined && typeof title !== 'string') {
+    throw new ValidationError('title must be a string', 'illustrator-model');
+  }
   if (document.title !== undefined) {
     for (const character of document.title) {
       const code = character.codePointAt(0);

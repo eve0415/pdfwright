@@ -327,6 +327,20 @@ describe('illustrator document validation', () => {
     });
   });
 
+  // A field of the wrong type is a ValidationError that names the field, never a TypeError from code that assumed its type.
+  it.each([
+    { case: 'an artboard x of null', candidate: corrupt(document, 'artboards', [{ ...board, x: null }]), field: 'artboard x' },
+    { case: 'an artboard y that is a string', candidate: corrupt(document, 'artboards', [{ ...board, y: '0' }]), field: 'artboard y' },
+    { case: 'an artboard width of null', candidate: corrupt(document, 'artboards', [{ ...board, width: null }]), field: 'artboard width' },
+    { case: 'an artboard name that is a number', candidate: corrupt(document, 'artboards', [{ ...board, name: 3 }]), field: 'artboard name' },
+    { case: 'an artboard that is a number', candidate: corrupt(document, 'artboards', [3]), field: 'artboard' },
+    { case: 'a layer name that is a number', candidate: corrupt(document, 'layers', [{ ...layer, name: 3 }]), field: 'layer name' },
+    { case: 'a title that is a number', candidate: corrupt(document, 'title', 3), field: 'title' },
+  ])('refuses $case with ValidationError naming the field', ({ candidate, field }) => {
+    expect(outcomeOf(candidate)).toBe('model');
+    expect(validates(candidate)).toThrow(new RegExp(`^${field} `, 'u'));
+  });
+
   describe('title', () => {
     it.each([
       { case: 'a space (U+0020)', title: ' ', outcome: 'accepted' },
