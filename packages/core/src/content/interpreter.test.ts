@@ -18,6 +18,7 @@ import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { FontCache } from '../font/loadFont.ts';
@@ -107,6 +108,23 @@ const paintSpaces = (paints: ReadonlyArray<PaintEvent>): Array<string> =>
   paints.map(paint => `${paint.kind}:${paint.colorSpaces.map(use => spaceName(use)).join(',')}`);
 
 describe('graphics state', () => {
+  it('propagates the processed-bytes budget when checking an inline image end', () => {
+    // RunLengthDecode repeats one byte 128 times, then ends (ISO 32000-1:2008, 7.4.5).
+    const pages = [{ content: 'BI /IM true /W 1024 /H 1 /F /RL ID \u0081\u0000\u0080\nEI', resources: '' }];
+    const inspect = (maxProcessedBytes: number) => {
+      const document = textPdf({ pages });
+      return withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+        const result = interpretPageRaw(document, 0, { ambiguous: () => undefined });
+        return { result, used: currentMeter().used };
+      });
+    };
+    const { result, used } = inspect(Number.MAX_SAFE_INTEGER);
+    expect(result).toStrictEqual({ complete: true, warnings: [], operations: 1, stopped: false });
+    expect(inspect(used)).toStrictEqual({ result, used });
+    expect(() => inspect(used - 1)).toThrow(ResourceLimitError);
+    expect(() => inspect(used - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('concatenates cm with the CTM and restores it with Q', () => {
     const { texts } = textRun('q 2 0 0 2 10 20 cm 1 0 0 1 5 5 cm BT /F1 10 Tf (A) Tj ET Q BT /F1 10 Tf (A) Tj ET');
     // ISO 32000-1:2008, 8.3.4: the operand is premultiplied, so [1 0 0 1 5 5] × [2 0 0 2 10 20] = [2 0 0 2 20 30].

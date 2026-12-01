@@ -12,10 +12,12 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { fontKey, pageResourcesOwner } from '../font/loadFont.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 
 import { walkAcroFormResources as walkAcroFormResourcesRaw, walkResources as walkResourcesRaw } from './walkResources.ts';
 
@@ -121,6 +123,19 @@ const firstPage = (document: DocumentInternals): PageEntry => {
 const form = (number: number, resources: string): TestObject => ({
   number,
   body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources ${resources}`, ''),
+});
+
+it('reports an over-deep resource as unreadable only when the walk opts in', () => {
+  const resourceObject = { number: 9, body: '<</XObject<</Form 10 0 R>>>>' };
+  const read = (depth: number, tolerateStreamResolutionDepth: boolean) => {
+    const document = internals('/Resources 9 0 R', [resourceObject, ...streamResolutionChain(10, depth, '/Type/XObject/Subtype/Form/Resources<<>>')]);
+    return walkResources(document, firstPage(document), { resources: pdfReference(9, 0), tolerateStreamResolutionDepth });
+  };
+  expect([read(32, false), read(32, true)]).toStrictEqual([[], []]);
+  const reason: unknown = expect.stringContaining('nests more than 32 object parses and object-stream decodes');
+  expect(read(33, true)).toStrictEqual([{ from: 'Resources', reason }]);
+  expect(() => read(33, false)).toThrow(ResourceLimitError);
+  expect(() => read(33, false)).toThrow(expect.objectContaining({ reason: 'stream-resolution-depth' }));
 });
 
 describe('shading pattern resources', () => {
