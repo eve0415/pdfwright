@@ -102,6 +102,12 @@ export interface Spelling {
 const REGULAR: Spelling = { regular: true, carriageReturn: false };
 const IRREGULAR: Spelling = { regular: false, carriageReturn: true };
 
+// An object of the file read as the holder of a Length: its value where it is a length, and whether it is regular.
+interface LengthHolder {
+  readonly length: number | undefined;
+  readonly regular: boolean;
+}
+
 // An object read again: its value, how it is written, and the objects its stream's Length names.
 interface Reread {
   readonly value: PdfObject;
@@ -140,6 +146,7 @@ export class ObjectStore {
   // How the source writes each object asked about, and whether each object stream asked about can hold regular members.
   private readonly spellings = new Map<number, Spelling>();
   private readonly containers = new Map<number, boolean>();
+  private readonly lengthHolders = new Map<number, LengthHolder>();
   private watcher: ((objectNumber: number) => void) | undefined = undefined;
   private readonly dangling = new Set<string>();
   private lastEndstream: number | undefined;
@@ -415,7 +422,7 @@ export class ObjectStore {
    * How the source writes object `objectNumber`, read again from its bytes: whether it is regular, and whether a literal string in it holds a CARRIAGE RETURN.
    * An object is regular where no number or name in it is one `LexContext.irregularToken` reports, its stream ends where its Length says, and the object that holds an indirect Length is regular and no stream; a member of an object stream, where the stream's own object is regular so, with a Length that is direct or held in an object of the file (ISO 32000-1:2008, 7.5.7), and the header of the stream gives one pair of numbers a member, with no object number twice and offsets that increase.
    * Nothing further is followed, so no chain or cycle of Length objects or object streams is walked. An object number not in use is regular, and an object that cannot be read again is not.
-   * The read charges the operation as a parse does, once for each object of a document, and leaves the parsed objects kept, the decoded object streams kept and their order, the warnings and the repeated keys as they are. `decoded` keeps the object streams decoded for the calls that share it, where the store does not hold them.
+   * The read charges the operation as a parse does, once for each object of a document and once for each object that holds a Length however many streams name it, and leaves the parsed objects kept, the decoded object streams kept and their order, the warnings and the repeated keys as they are. `decoded` keeps the object streams decoded for the calls that share it, where the store does not hold them.
    * Only the exhaustion of an operation's budget is thrown.
    */
   spelling(objectNumber: number, decoded: Map<number, DecodedObjectStream> = new Map<number, DecodedObjectStream>()): Spelling {
@@ -538,22 +545,33 @@ export class ObjectStore {
     return this.reread(objectNumber, 'skip', () => undefined);
   }
 
+  // An object of the file that holds a Length, read once however many streams name it: its value where it is a length, and whether it is regular and no stream with a Length of its own. Kept only once the read has finished; one that cannot be read is no length and not regular.
+  private lengthHolder(objectNumber: number): LengthHolder {
+    const known = this.lengthHolders.get(objectNumber);
+    if (known !== undefined) {
+      return known;
+    }
+    let holder: LengthHolder = { length: undefined, regular: false };
+    try {
+      const { value, spelling, lengths } = this.leaf(objectNumber);
+      holder = { length: value.kind === 'integer' && value.value >= 0 ? value.value : undefined, regular: spelling.regular && lengths.length === 0 };
+    } catch (error: unknown) {
+      if (isExhausted(error)) {
+        throw error;
+      }
+    }
+    this.lengthHolders.set(objectNumber, holder);
+    return holder;
+  }
+
   // The value of an indirect Length held in an object of the file, and nothing for one held elsewhere.
   private lengthInFile(objectNumber: number): number | undefined {
-    if (this.index.get(objectNumber).type !== IN_FILE) {
-      return undefined;
-    }
-    const value = this.cache.get(objectNumber)?.object.value ?? this.leaf(objectNumber).value;
-    return value.kind === 'integer' && value.value >= 0 ? value.value : undefined;
+    return this.index.get(objectNumber).type === IN_FILE ? this.lengthHolder(objectNumber).length : undefined;
   }
 
   // Whether the object that holds a Length in the file is regular: no stream with a Length of its own.
   private regularLength(objectNumber: number): boolean {
-    if (this.index.get(objectNumber).type !== IN_FILE) {
-      return false;
-    }
-    const { spelling, lengths } = this.leaf(objectNumber);
-    return spelling.regular && lengths.length === 0;
+    return this.index.get(objectNumber).type === IN_FILE && this.lengthHolder(objectNumber).regular;
   }
 
   // An object of the file, whose stream's Length an object of the file or a member of an object stream holds.

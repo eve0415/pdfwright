@@ -1071,6 +1071,20 @@ const lengthReadNext = (ask: boolean): readonly [boolean, number] =>
     return [regular, currentMeter().used - before];
   });
 
+// The bytes the spellings of `streams` streams are charged, streams 10 onwards that each take their Length from object 2, which follows a comment of 10,000 bytes.
+const sharedLengthCharge = (streams: number): number => {
+  const objects: Array<TestObject> = [
+    { number: 2, body: `%${'x'.repeat(10_000)}\n3` },
+    ...Array.from({ length: streams }, (_, index) => ({ number: 10 + index, body: '<</Length 2 0 R>>\nstream\nabc\nendstream' })),
+  ];
+  const { store } = storeOf(objects);
+  return used(() => {
+    for (let index = 0; index < streams; index++) {
+      expect(ObjectStoreOutsideOperation.prototype.spelling.call(store, 10 + index).regular).toBe(true);
+    }
+  });
+};
+
 // Whether object 2, a member of an object stream, is regular in the store given.
 const memberRegular = (store: ObjectStoreOutsideOperation): boolean => ObjectStoreOutsideOperation.prototype.spelling.call(store, 2).regular;
 
@@ -1233,6 +1247,11 @@ describe('how the source writes an object', () => {
     expect(() =>
       withOperation([], { maxProcessedBytes: 50, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => ObjectStoreOutsideOperation.prototype.spelling.call(store, 1)),
     ).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('reads a Length that many streams share once, however many streams name it', () => {
+    const [ten, twenty, thirty] = [sharedLengthCharge(10), sharedLengthCharge(20), sharedLengthCharge(30)];
+    expect([twenty - ten === thirty - twenty, twenty - ten < 10_000]).toStrictEqual([true, true]);
   });
 
   it('reads a member of an object stream as regular after a read of it ran out of budget at any point', () => {
