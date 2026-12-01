@@ -14,7 +14,11 @@ import { currentMeter } from './operation.ts';
 
 /** Options for a decoded stream read. An invalid value throws InvalidArgumentError with reason `stream-options`. */
 export interface DecodeStreamOptions {
-  /** Largest output of any filter and of the result, in bytes. Defaults to the document's maxDecodedBytes. Past it, the read throws ResourceLimitError `max-decoded-bytes`. */
+  /**
+   * Largest output of any filter and of the result, in bytes. Defaults to the document's maxDecodedBytes. Past it, the read throws ResourceLimitError with reason `max-decoded-bytes`.
+   * For PNG predictors, the limit counts samples after removing row tags. The intermediate Flate or LZW output is capped separately at the sample limit plus the possible row tags, and both stages count against maxProcessedBytes.
+   * A limit above the document's is bounded only by the operation's maxProcessedBytes budget. The read can allocate buffers up to the requested limit, plus space for row tags and decoder work.
+   */
   readonly maxDecodedBytes?: number;
   /**
    * 'refuse', the default, throws on an image filter. 'stop' returns the bytes before the first image filter and lists that filter and the rest of the chain with copies of their decode parameters.

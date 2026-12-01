@@ -116,7 +116,7 @@ In `'stop'` mode the whole chain is checked before any filter is applied. The sa
 
 A reference to a free, absent, deleted or non-stream object throws `InvalidArgumentError` with reason `not-a-stream`. References into the source file use the document's generation policy. A mismatched reference to an edited object reads as absent. Malformed filter names or parameter dictionary entries throw `ParseError` with reason `stream-filter`. The encoded read leaves decoder-specific checks to the decoder.
 
-Each decoded filter's output and the final result must fit `maxDecodedBytes`, even when no filter was applied. The option accepts a non-negative safe integer and defaults to the document's limit (16 MiB by default). The caller can set it higher or lower for a read. Invalid options throw `InvalidArgumentError` with reason `stream-options`. Past the byte limit the read throws `ResourceLimitError` with reason `max-decoded-bytes`.
+Each decoded filter's output and the final result must fit `maxDecodedBytes`, even when no filter was applied. The option accepts a non-negative safe integer and defaults to the document's limit (16 MiB by default). The caller can set it higher or lower for a read. Invalid options throw `InvalidArgumentError` with reason `stream-options`. Past the byte limit the read throws `ResourceLimitError` with reason `max-decoded-bytes`. PNG predictors count the sample bytes after stripping row tags. Flate or LZW output before prediction is separately capped at the sample limit plus the possible row tags. Both stages count against `maxProcessedBytes`. A raised limit is bounded only by that operation budget, and the read can allocate buffers up to the requested limit plus space for row tags and decoder work.
 
 ## Reading content
 

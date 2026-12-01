@@ -588,6 +588,35 @@ describe('stopping at an image filter', () => {
   });
 });
 
+describe('decoded byte limits', () => {
+  it.each([
+    { name: 'FlateDecode', data: deflateZlib(upRows) },
+    { name: 'LZWDecode', data: lzwLiterals(upRows) },
+  ])('limits $name PNG output after removing row tags', ({ name, data }) => {
+    const input = stream(data, [
+      ['Filter', pdfName(name)],
+      ['DecodeParms', pngColumns4],
+    ]);
+    const budget = data.length + upRows.length + upDecoded.length;
+    expect(decodeWithin(input, processedBytesBudget(budget), upDecoded.length)).toStrictEqual(upDecoded);
+    const tooSmall = () => decodeWithin(input, unlimited(), upDecoded.length - 1);
+    expect(tooSmall).toThrow(ResourceLimitError);
+    expect(tooSmall).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    const tooLittleWork = () => decodeWithin(input, processedBytesBudget(budget - 1), upDecoded.length);
+    expect(tooLittleWork).toThrow(ResourceLimitError);
+    expect(tooLittleWork).toThrow(exhausted);
+  });
+
+  it('bounds Identity Crypt output even when the next filter shrinks it', () => {
+    const data = latin1Bytes('414243>');
+    const input = stream(data, [['Filter', pdfArray([pdfName('Crypt'), pdfName('ASCIIHexDecode')])]]);
+    expect(decodeWithin(input, unlimited(), data.length)).toStrictEqual(latin1Bytes('ABC'));
+    const tooSmall = () => decodeWithin(input, unlimited(), data.length - 1);
+    expect(tooSmall).toThrow(ResourceLimitError);
+    expect(tooSmall).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+});
+
 describe('processed bytes', () => {
   const plain = Uint8Array.from({ length: 3000 }, (_, index) => (index * 7 + (index >> 4)) % 251);
   const deflated = deflateZlib(plain);

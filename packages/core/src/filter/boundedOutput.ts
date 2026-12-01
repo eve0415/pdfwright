@@ -28,7 +28,7 @@ export class BoundedOutput {
 
   private refuse(count: number): never {
     if (this.writer.length + count > this.limit || this.meter === undefined) {
-      throw new ResourceLimitError('max-decoded-bytes', `${this.filter} output exceeds maxDecodedBytes (${String(this.limit)} bytes)`);
+      throw new ResourceLimitError('max-decoded-bytes', `${this.filter} output exceeds its byte limit (${String(this.limit)} bytes)`);
     }
     return this.meter.refuse();
   }

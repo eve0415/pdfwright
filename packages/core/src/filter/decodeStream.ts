@@ -15,7 +15,7 @@ import { decodeAscii85 } from './ascii85.ts';
 import { decodeAsciiHex } from './asciiHex.ts';
 import { BoundedOutput } from './boundedOutput.ts';
 import { decodeLzw } from './lzw.ts';
-import { undoPredictor, validatePredictor } from './predictor.ts';
+import { predictorInputLimit, undoPredictor, validatePredictor } from './predictor.ts';
 import { decodeRunLength } from './runLength.ts';
 
 export interface DecodeContext {
@@ -234,13 +234,13 @@ const FLATE_WARNINGS = {
   'checksum-mismatch': 'flate-checksum-mismatch',
 } as const;
 
-const inflate = (data: Uint8Array, context: DecodeContext): Uint8Array => {
-  const output = new InflateOutput(context.maxDecodedBytes, context.meter);
+const inflate = (data: Uint8Array, context: DecodeContext, limit: number): Uint8Array => {
+  const output = new InflateOutput(limit, context.meter);
   const inflated = ((): ReturnType<typeof inflateZlibInto> => {
     try {
       return inflateZlibInto(data, output);
     } catch (error: unknown) {
-      // The inflater's output limit is maxDecodedBytes here, so its refusal names that limit; the meter running out keeps its own reason.
+      // The inflater's output limit comes from maxDecodedBytes. The meter running out keeps its own reason.
       if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
         throw new ResourceLimitError('max-decoded-bytes', `FlateDecode output exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
       }
@@ -257,8 +257,8 @@ const inflate = (data: Uint8Array, context: DecodeContext): Uint8Array => {
 };
 
 // Runs one decoder into a bounded output and charges what it produced, also when it throws.
-const bounded = (name: string, context: DecodeContext, decode: (output: BoundedOutput) => Uint8Array): Uint8Array => {
-  const output = new BoundedOutput(context.maxDecodedBytes, name, context.meter);
+const bounded = (name: string, context: DecodeContext, decode: (output: BoundedOutput) => Uint8Array, limit = context.maxDecodedBytes): Uint8Array => {
+  const output = new BoundedOutput(limit, name, context.meter);
   try {
     return decode(output);
   } finally {
@@ -266,15 +266,25 @@ const bounded = (name: string, context: DecodeContext, decode: (output: BoundedO
   }
 };
 
+const checkDecodedLength = (data: Uint8Array, limit: number): void => {
+  if (data.length > limit) {
+    throw new ResourceLimitError('max-decoded-bytes', `decoded stream exceeds maxDecodedBytes (${String(limit)} bytes)`);
+  }
+};
+
 const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: DecodeContext): Uint8Array => {
   switch (name) {
     case 'FlateDecode': {
-      return undoPredictor(inflate(data, context), predictorParameters(values), context.meter);
+      const parameters = predictorParameters(values);
+      const limit = predictorInputLimit(parameters, context.maxDecodedBytes);
+      return undoPredictor(inflate(data, context, limit), parameters, context.meter);
     }
     case 'LZWDecode': {
       const earlyChange = integerParameter(values, 'EarlyChange', 1);
-      const decoded = bounded(name, context, output => decodeLzw(data, { earlyChange, output }));
-      return undoPredictor(decoded, predictorParameters(values), context.meter);
+      const parameters = predictorParameters(values);
+      const limit = predictorInputLimit(parameters, context.maxDecodedBytes);
+      const decoded = bounded(name, context, output => decodeLzw(data, { earlyChange, output }), limit);
+      return undoPredictor(decoded, parameters, context.meter);
     }
     case 'ASCIIHexDecode': {
       return bounded(name, context, output => decodeAsciiHex(data, output));
@@ -287,6 +297,7 @@ const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: D
     }
     case 'Crypt': {
       validateCrypt(values);
+      checkDecodedLength(data, context.maxDecodedBytes);
       return data;
     }
     default: {
@@ -303,9 +314,7 @@ const applyFilters = (input: Uint8Array, filters: ReadonlyArray<PlannedFilter>, 
     }
     data = applyFilter(step, data, context);
   }
-  if (data.length > context.maxDecodedBytes) {
-    throw new ResourceLimitError('max-decoded-bytes', `decoded stream exceeds maxDecodedBytes (${String(context.maxDecodedBytes)} bytes)`);
-  }
+  checkDecodedLength(data, context.maxDecodedBytes);
   return data;
 };
 
