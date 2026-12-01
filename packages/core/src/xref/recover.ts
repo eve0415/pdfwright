@@ -45,8 +45,11 @@ export interface RecoveryContext extends ObjectStreamContext {
   readonly maxRecoveredObjects: number;
 }
 
-/** The default of `maxRecoveredObjects`. */
-export const DEFAULT_MAX_RECOVERED_OBJECTS = 1_000_000;
+// The shortest readable copy of an object, `1 0 obj()` with no endobj, takes 9 bytes of the file.
+const SHORTEST_COPY = 9;
+
+/** The default of `maxRecoveredObjects` for a file of `sourceLength` bytes: 1,000,000 or one copy per 9 bytes of the file, whichever is larger, so that top-level objects alone never reach it. */
+export const defaultMaxRecoveredObjects = (sourceLength: number): number => Math.max(1_000_000, Math.floor(sourceLength / SHORTEST_COPY));
 
 // The carrier of a copy that is a top-level object rather than an object-stream member.
 const TOP_LEVEL = -1;

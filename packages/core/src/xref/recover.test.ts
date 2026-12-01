@@ -20,7 +20,7 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 
 import { locateStartxref as locateStartxrefRaw } from './locate.ts';
 import { ABSENT, COMPRESSED, IN_FILE, ObjectIndex } from './objectIndex.ts';
-import { DEFAULT_MAX_RECOVERED_OBJECTS, extendsCycles, reconstructIndex as reconstructIndexRaw } from './recover.ts';
+import { defaultMaxRecoveredObjects, extendsCycles, reconstructIndex as reconstructIndexRaw } from './recover.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from './sectionChain.ts';
 
 const reconstructIndex = inOperationOf(reconstructIndexRaw);
@@ -36,7 +36,7 @@ const contextOf = (
   warnings: Array<LoadWarning>,
   maxObjectStreamMembers = 100,
   maxDecodedBytes = 1_048_576,
-  maxRecoveredObjects = DEFAULT_MAX_RECOVERED_OBJECTS,
+  maxRecoveredObjects = defaultMaxRecoveredObjects(0),
 ): Parameters<typeof reconstructIndexRaw>[1] => ({
   warn: warning => {
     warnings.push(warning);
@@ -176,7 +176,7 @@ describe('cross-reference reconstruction', () => {
         maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
         maxDecodedBytes: 1_048_576,
         maxObjectStreamMembers: 100,
-        maxRecoveredObjects: DEFAULT_MAX_RECOVERED_OBJECTS,
+        maxRecoveredObjects: defaultMaxRecoveredObjects(0),
       });
       expect(reconstruction.unreadable).toHaveLength(count);
       expect(bytes.searchedBytes).toBeLessThanOrEqual(8 * bytes.length);
@@ -544,7 +544,7 @@ describe('cross-reference reconstruction', () => {
       maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
       maxDecodedBytes: 1_048_576,
       maxObjectStreamMembers: 100,
-      maxRecoveredObjects: DEFAULT_MAX_RECOVERED_OBJECTS,
+      maxRecoveredObjects: defaultMaxRecoveredObjects(0),
     };
     const whole = reconstructIndex(new ByteSource(pdf.bytes), context);
     expect(summary(reconstructIndex(new ByteSource(chunks), context))).toStrictEqual(summary(whole));
@@ -569,7 +569,7 @@ describe('cross-reference reconstruction', () => {
         maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
         maxDecodedBytes: 1_048_576,
         maxObjectStreamMembers: 100,
-        maxRecoveredObjects: DEFAULT_MAX_RECOVERED_OBJECTS,
+        maxRecoveredObjects: defaultMaxRecoveredObjects(0),
       });
     expect(located(nested(3))).toStrictEqual([[1, 'file', 9]]);
     expect(() => nested(2)).toThrow(ResourceLimitError);
@@ -583,6 +583,9 @@ const parsed = (text: string): PdfObject =>
     new Lexer({ bytes: latin1Bytes(text), base: 0, final: true }, 0, { warn: () => undefined, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }),
     256,
   );
+
+// Copies of object 1, a stream with an empty dictionary apart from its Length, holding each of `data` in turn.
+const streamCopies = (...data: ReadonlyArray<string>): string => `%PDF-1.4\n${data.map(item => `1 0 obj\n${streamBody('', item)}\nendobj\n`).join('')}`;
 
 // Two strings whose value digests collide.
 const COLLIDING = ['(egqcoofr)', '(uezwcrgw)'] as const;
@@ -718,13 +721,11 @@ describe('copies compared by digest', () => {
 
   it('charges nothing for the data of a stream with one copy', () => {
     // The files differ only in the length of one stream's data, and their Length entries have as many digits.
-    const file = (length: number): string => `%PDF-1.4\n1 0 obj\n${streamBody('', 'x'.repeat(length))}\nendobj\n`;
-    expect(chargedBy(file(2_000_000)) - chargedBy(file(1_000_000))).toBe(0);
+    expect(chargedBy(streamCopies('x'.repeat(2_000_000))) - chargedBy(streamCopies('x'.repeat(1_000_000)))).toBe(0);
   });
 
   it('compares copies of a stream whose data differs only in its bytes by that data', () => {
-    const file = (later: string): string => `%PDF-1.4\n1 0 obj\n${streamBody('', 'abcd')}\nendobj\n1 0 obj\n${streamBody('', later)}\nendobj\n`;
-    expect([file('abcd'), file('abce'), file('abc')].map(text => reconstruct(text).reconstruction.ambiguous)).toStrictEqual([[], [1], [1]]);
+    expect(['abcd', 'abce', 'abc'].map(later => reconstruct(streamCopies('abcd', later)).reconstruction.ambiguous)).toStrictEqual([[], [1], [1]]);
   });
 
   it('compares copies of a stream whose Length is indirect by the data the scan found before endstream', () => {
@@ -738,6 +739,16 @@ describe('copies compared by digest', () => {
       ],
       [],
     ]);
+  });
+
+  it('defaults maxRecoveredObjects to 1,000,000 or one copy per 9 bytes of the file, whichever is larger', () => {
+    // 9,000,009 bytes hold 1,000,001 copies of the shortest readable object, 1 0 obj() with no endobj.
+    expect([0, 9_000_008, 9_000_009, 90_000_000].map(defaultMaxRecoveredObjects)).toStrictEqual([1_000_000, 1_000_000, 1_000_001, 10_000_000]);
+    const shortest = '1 0 obj()'.repeat(3);
+    expect(reconstructIndex(new ByteSource(latin1Bytes(shortest)), contextOf([], 100, 1_048_576, 3)).objects).toBe(1);
+    expect(() => reconstructIndex(new ByteSource(latin1Bytes(shortest)), contextOf([], 100, 1_048_576, 2))).toThrow(
+      expect.objectContaining({ reason: 'max-recovered-objects' }),
+    );
   });
 
   it('records as many readable copies as maxRecoveredObjects and refuses one more', () => {
@@ -783,7 +794,7 @@ describe('properties', () => {
     maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
     maxDecodedBytes: 1_048_576,
     maxObjectStreamMembers: 100,
-    maxRecoveredObjects: DEFAULT_MAX_RECOVERED_OBJECTS,
+    maxRecoveredObjects: defaultMaxRecoveredObjects(0),
   };
 
   // Damaged files of top-level objects and object streams holding copies of objects 1 to 4 and 20, often equal in other spellings; half the values are one of the two whose digests collide.

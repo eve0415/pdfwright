@@ -31,7 +31,7 @@ import { fullRewrite } from '../save/fullRewrite.ts';
 import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts';
 import { measureStreams } from '../save/producedStream.ts';
 import { locateHeader } from '../xref/locate.ts';
-import { DEFAULT_MAX_RECOVERED_OBJECTS } from '../xref/recover.ts';
+import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
 
 import { materializeFonts } from './appendContent.ts';
 import { createDocumentHandles } from './documentHandles.ts';
@@ -79,7 +79,7 @@ export interface LoadOptions {
   generationMismatch?: 'error' | 'null';
   /** A reconstruction that finds differing copies of one object: throw ('refuse-ambiguous', the default) or use the latest copy. */
   recovery?: 'refuse-ambiguous' | 'latest';
-  /** Most readable copies of objects, top-level objects and object-stream members alike, that a reconstruction of a damaged file may find; default 1,000,000. Past it, ResourceLimitError with reason `max-recovered-objects`. */
+  /** Most readable copies of objects, top-level objects and object-stream members alike, that a reconstruction of a damaged file may find, counting an object written twice as two copies; default 1,000,000 or one per 9 bytes of the file, whichever is larger. Past it, ResourceLimitError with reason `max-recovered-objects`. */
   maxRecoveredObjects?: number;
   /** Whether newly added colorant names must use printable ASCII bytes. */
   colorantPolicy?: { asciiOnly?: boolean };
@@ -148,7 +148,7 @@ const count = (value: number | undefined, fallback: number, name: string): numbe
   return result;
 };
 
-const sessionOptions = (options: LoadOptions): LoadSession['options'] => ({
+const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => ({
   maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
   maxNesting: count(options.maxNesting, 256, 'maxNesting'),
   maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
@@ -157,7 +157,7 @@ const sessionOptions = (options: LoadOptions): LoadSession['options'] => ({
   parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
   generationMismatch: options.generationMismatch ?? 'error',
   recovery: options.recovery ?? 'refuse-ambiguous',
-  maxRecoveredObjects: count(options.maxRecoveredObjects, DEFAULT_MAX_RECOVERED_OBJECTS, 'maxRecoveredObjects'),
+  maxRecoveredObjects: count(options.maxRecoveredObjects, defaultMaxRecoveredObjects(sourceLength), 'maxRecoveredObjects'),
 });
 
 const recoverySaveWarnings = (warnings: ReadonlyArray<LoadWarning>): Array<SaveWarning> => {
@@ -535,7 +535,7 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, opti
 };
 
 const load = (source: ByteSource, { options, limits }: { options: LoadOptions; limits: OperationLimits }): LoadedDocument => {
-  const session: LoadSession = { source, log: new LoadLog(), options: sessionOptions(options), names: new Map() };
+  const session: LoadSession = { source, log: new LoadLog(), options: sessionOptions(options, source.length), names: new Map() };
   const { log } = session;
   const header = locateHeader(session.source);
   if (header !== undefined && header.offset > 0) {
