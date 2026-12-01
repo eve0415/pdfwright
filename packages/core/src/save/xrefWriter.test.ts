@@ -224,7 +224,9 @@ describe('predicted cross-reference streams', () => {
       { kind: 'stream', dictionary: new PdfDictionaryEntries(dictionary), data },
       { maxDecodedBytes: 1 << 20, meter: processedBytesBudget(Number.MAX_SAFE_INTEGER), warn: ignore },
     );
-    expect(decoded).toStrictEqual(streamData(filled(entries, size), [2, 2]));
+    const expected = streamData(filled(entries, size), [2, 2]);
+    // Every byte is compared; the first that differs is reported instead of a diff of some hundred thousand bytes.
+    expect([decoded.length, decoded.findIndex((byte, index) => byte !== expected[index])]).toStrictEqual([expected.length, -1]);
   });
 });
 
