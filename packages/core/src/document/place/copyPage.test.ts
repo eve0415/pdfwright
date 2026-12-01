@@ -133,6 +133,14 @@ const font = (spelling: 'font' | 'descriptor' | 'name'): ReadonlyArray<TestObjec
 // The tag of index `index` in base-26 order from AAAAAA, for indexes below 676.
 const tagAt = (index: number): string => `AAAA${String.fromCodePoint(0x41 + Math.floor(index / 26), 0x41 + (index % 26))}`;
 
+// A font descriptor tagged ABCDEF, and what copying a page with it into a loaded target that holds that tag gives: the page's Resources and the copies.
+const DESCRIPTOR = '<</Type/FontDescriptor/FontName/ABCDEF+Sans/Flags 4>>';
+const copiedWithHeldTag = (page: string, objects: ReadonlyArray<TestObject>): ReadonlyArray<string> => {
+  const target = load('/Resources<</Font<</F0 5 0 R>>>>', [{ number: 5, body: '<</Type/Font/Subtype/TrueType/BaseFont/ABCDEF+Held>>' }]);
+  const { resources } = copyPage(target, load(page, objects), 0);
+  return [resources === undefined ? '' : syntax(resources), ...copiesOf(target)];
+};
+
 // The tagged font names the copies hold, as BaseFont or FontName values or as name objects, in copy order.
 const tagsOf = (target: PdfDocument | LoadedDocument): ReadonlyArray<string> =>
   copiesOf(target).flatMap(copy => [...(/\/([A-Z]{6}\+\w+)/u.exec(copy) ?? [])].slice(1));
@@ -981,6 +989,35 @@ describe('subset tags', () => {
       ['CCCCCD+Sans', 'CCCCCD+Sans'],
       ['CCCCCD+Sans', 'CCCCCD+Sans'],
       ['CCCCCD+Sans', 'CCCCCD+Sans'],
+    ]);
+  });
+
+  it('moves the tag of a font and its descriptor together whether each is an object of its own or a direct value', () => {
+    expect([
+      // A direct font with a descriptor of its own.
+      copiedWithHeldTag('/Resources<</Font<</F1<</Type/Font/Subtype/TrueType/BaseFont/ABCDEF+Sans/FontDescriptor 6 0 R>>>>>>', [
+        { number: 6, body: DESCRIPTOR },
+      ]),
+      // A font of its own with a direct descriptor.
+      copiedWithHeldTag('/Resources<</Font<</F1 4 0 R>>>>', [
+        { number: 4, body: `<</Type/Font/Subtype/TrueType/BaseFont/ABCDEF+Sans/FontDescriptor${DESCRIPTOR}>>` },
+      ]),
+      // A Type 0 font with a direct CIDFont whose descriptor is an object of its own.
+      copiedWithHeldTag('/Resources<</Font<</F1 4 0 R>>>>', [
+        {
+          number: 4,
+          body: '<</Type/Font/Subtype/Type0/BaseFont/ABCDEF+Sans/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/ABCDEF+Sans/FontDescriptor 6 0 R>>]>>',
+        },
+        { number: 6, body: DESCRIPTOR },
+      ]),
+    ]).toStrictEqual([
+      ['<</Font<</F1<</Type/Font/Subtype/TrueType/BaseFont/ABCDEG+Sans/FontDescriptor 0 0 R>>>>>>', '<</Type/FontDescriptor/FontName/ABCDEG+Sans/Flags 4>>'],
+      ['<</Font<</F1 0 0 R>>>>', '<</Type/Font/Subtype/TrueType/BaseFont/ABCDEG+Sans/FontDescriptor<</Type/FontDescriptor/FontName/ABCDEG+Sans/Flags 4>>>>'],
+      [
+        '<</Font<</F1 0 0 R>>>>',
+        '<</Type/Font/Subtype/Type0/BaseFont/ABCDEG+Sans/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/ABCDEG+Sans/FontDescriptor 1 0 R>>]>>',
+        '<</Type/FontDescriptor/FontName/ABCDEG+Sans/Flags 4>>',
+      ],
     ]);
   });
 
