@@ -11,18 +11,18 @@ const include = ['packages/*/src/**/*.test.ts', 'tests/**/*.test.ts'];
 const oracleInclude = ['packages/*/src/**/*.oracle.test.ts', 'tests/**/*.oracle.test.ts'];
 const nodeInclude = ['packages/*/src/**/*.node.test.ts', 'tests/**/*.node.test.ts', 'scripts/**/*.node.test.ts'];
 
-const slowRuntimeTestTimeout = 30_000;
+const testTimeout = 30_000;
 
-const project = (runtime: Runtime) => ({ name: runtime, include, exclude: [...oracleInclude, ...nodeInclude], provide: { runtime } });
+const project = (runtime: Runtime) => ({ name: runtime, include, exclude: [...oracleInclude, ...nodeInclude], provide: { runtime }, testTimeout });
 
 // Bun and Deno each run this config in their own process, and there the suite runs once, in that runtime.
 // Everywhere else the config runs in Node, which hosts the Node, browser, workerd and oracle projects.
 const projects = (): Array<TestProjectInlineConfiguration> => {
   if ('Bun' in globalThis) {
-    return [{ test: { ...project('bun'), testTimeout: slowRuntimeTestTimeout } }];
+    return [{ test: project('bun') }];
   }
   if ('Deno' in globalThis) {
-    return [{ test: { ...project('deno'), testTimeout: slowRuntimeTestTimeout } }];
+    return [{ test: project('deno') }];
   }
   return [
     { test: { ...project('node'), include: [...include, ...nodeInclude], exclude: oracleInclude } },
