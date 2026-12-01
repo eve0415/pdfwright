@@ -1,3 +1,4 @@
+import type { TestSection } from '../testing/pdfBuilder.ts';
 import type { PdfDocument } from './pdfDocument.ts';
 
 import { mkdtempDisposable, writeFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { runChecked, runQpdf } from '../../../../scripts/readerOracle.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
-import { latin1Text } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { cmyk } from './color.ts';
 import { pageContent } from './inspectSaved.ts';
@@ -119,7 +120,60 @@ const truncate = (bytes: Uint8Array): Uint8Array => {
   return bytes.subarray(0, data + '\nstream\n'.length + 1);
 };
 
+const firstPage = { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 80 60]/Resources<<>>/Contents 5 0 R>>' };
+const proofObjects = [
+  { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+  { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>' },
+  firstPage,
+  { number: 4, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 80 60]/Resources<<>>/Contents 6 0 R>>' },
+  { number: 5, body: streamBody('', '0 .9 .8 0 k 10 5 30 40 re f') },
+  { number: 6, body: streamBody('', '.7 0 0 .1 k 40 5 30 40 re f') },
+];
+const trailer = '/Root 1 0 R';
+const classicSection = { xref: 'classic', objects: proofObjects, trailer } as const satisfies TestSection;
+const firstPageStream = [{ number: 7, members: [firstPage], encoding: 'flate' }] as const;
+const classicProof = buildPdf([classicSection], { header: '%PDF-1.4' });
+const streamProof = buildPdf([
+  { xref: 'stream', objects: proofObjects.filter(object => object.number !== firstPage.number), objectStreams: firstPageStream, trailer },
+]).bytes;
+const hybridProof = buildPdf([classicSection, { xref: 'hybrid', objects: [], objectStreams: firstPageStream, trailer }]).bytes;
+const incrementalProof = buildPdf([
+  classicSection,
+  { xref: 'classic', objects: [{ number: 6, body: streamBody('', '0 .6 0 .1 k 20 10 55 30 re f') }], trailer },
+]).bytes;
+const reconstructedProof = latin1Bytes(classicProof.text.replace(/startxref\n\d+\n%%EOF\n$/u, 'startxref\n0\n%%EOF\n'));
+
 describe('rewritten PDFs with object streams', () => {
+  it.each([
+    ['a classic table', classicProof.bytes, classicProof.bytes, 'intact', ['classic']],
+    ['a cross-reference stream with object streams', streamProof, streamProof, 'intact', ['stream']],
+    ['a hybrid update', hybridProof, hybridProof, 'intact', ['classic', 'hybrid']],
+    ['an incremental update', incrementalProof, incrementalProof, 'intact', ['classic', 'classic']],
+    ['a reconstructed index', reconstructedProof, classicProof.bytes, 'reconstructed', []],
+  ] as const)('checks and renders a packed rewrite of %s', async (_, source, reference, status, kinds) => {
+    const document = loadDocument(source);
+    expect(document.structure.status).toBe(status);
+    expect(document.structure.sections.map(section => (section.hybridStream === undefined ? section.kind : 'hybrid')).toSorted()).toStrictEqual(kinds);
+    const packed = document.save({ mode: 'full', objectStreams: 'generate' });
+
+    await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-rewritten-objstm-'));
+    const original = path.join(directory.path, 'original.pdf');
+    const generated = path.join(directory.path, 'generated.pdf');
+    await writeFile(original, reference);
+    await writeFile(generated, packed.toBytes());
+
+    const check = await runQpdf(['--check', generated]);
+    expect(check.stderr).toBe('');
+    expect(check.stdout.toLowerCase()).not.toContain('warning');
+    const xref = await runQpdf(['--show-xref', generated]);
+    expect(xref.stdout).toMatch(/^2\/0: compressed; stream = \d+, index = 0$/mu);
+    for (const render of [gs, mupdf]) {
+      const expected = await renderPages(original, render);
+      expect(expected[0]).not.toStrictEqual(expected[1]);
+      expect(await renderPages(generated, render)).toStrictEqual(expected);
+    }
+  });
+
   it('passes the cross-reference check and renders intact and repaired pages like the source', async () => {
     await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-rewritten-objstm-'));
     const original = path.join(directory.path, 'original.pdf');
