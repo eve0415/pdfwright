@@ -771,7 +771,7 @@ const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state:
     return subpath.segments.length === 0 ? { ...POINT_PATH, signature } : { painting: undefined, fillRule, locked: lock, signature };
   }
   if (ending === 'filled-clip') {
-    // A clipping path that also fills paints its own area under the items it clips, which a clipping group in the model cannot do; every value the fill uses is still refused when it is unset or ambiguous.
+    // A clipping group in the model has no fill, so a clipping path that also fills leaves its clipping group out; every value the fill uses is still refused when it is unset or ambiguous.
     const fillRule = usedFillRule(state, offset);
     used(state, 'transparency', offset);
     fillOf(state, offset);
@@ -1148,7 +1148,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   }
   const line = transparency === undefined || transparency.text === '0 1 0 0 0 Xy' ? undefined : transparency;
   const group = line === undefined ? null : /^0 (\S+) ([01]) 0 0 Xy$/u.exec(line.text);
-  // When no object follows before the layer's LB, a line a group cannot hold may set the layer's opacity rather than the object's, which the files saved by Illustrator 28 to 31 leave unsettled, whatever the appearance line after it says. When no object precedes it in the layer either, the object is the layer's only one, which paints alike under either reading and is left out under both.
+  // When no object follows before the layer's LB, a line a group cannot hold may set the layer's opacity rather than the object's, whatever the appearance line after it says, so it is refused. When no object precedes it in the layer either, the object is the layer's only one, which paints alike under either reading and is left out under both.
   if (line !== undefined && (kind === 'clip' || group === null) && scope === 'layer' && !first && endsLayer(cursor)) {
     throw unsupported(`unsupported native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}`, line.offset);
   }
@@ -1240,7 +1240,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
     cursor.takeLine();
     const opening = cursor.takeRecord();
     const locked = state.lock;
-    // 1 Ae opens a group or a clipping group that the page paints as it paints one opened with 0 Ae; what else the flag records is not known, so it is accepted only before u and q.
+    // 1 Ae before u or q is read without effect, as 0 Ae; what the flag records is not known, so it is refused anywhere else.
     if (line === '1 Ae' && opening.text !== 'u' && opening.text !== 'q') {
       throw unsupported(`unsupported native object flag 1 Ae before ${opening.text}`, offset);
     }
