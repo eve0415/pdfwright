@@ -25,7 +25,8 @@ const FONT_OBJECTS = [
   { number: 12, body: '<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -250 1000 750]/Ascent 750/Descent -250>>' },
 ];
 const FONTS = '/Font<</F1 10 0 R/F2 11 0 R>>';
-const text = () => extractText(documentFor([{ content: 'BT /F2 4 Tf /F1 4 Tf 10 20 Td (A) Tj (B) Tj ET', resources: FONTS }], FONT_OBJECTS), 0);
+const text = (after = '') =>
+  extractText(documentFor([{ content: `BT /F2 4 Tf /F1 4 Tf 10 20 Td (A) Tj (B) Tj ET${after}`, resources: FONTS }], FONT_OBJECTS), 0);
 
 describe('results kept after the next content operation', () => {
   it('keeps each colour selection', () => {
@@ -45,7 +46,10 @@ describe('results kept after the next content operation', () => {
     ]);
   });
 
-  it('keeps each shown character and its position', () => {
+  it.each([
+    ['without later fills', '', false],
+    ['with two later fills', ' 9 18 3 6 re f 50 50 5 5 re f', true],
+  ] as const)('keeps each shown character and its position %s', (_, after, firstCovered) => {
     const common = {
       cid: undefined,
       gid: undefined,
@@ -74,6 +78,8 @@ describe('results kept after the next content operation', () => {
     const glyphs: ReadonlyArray<PageGlyph> = [
       {
         ...common,
+        covered: firstCovered,
+        coreHidden: firstCovered ? 'entirely' : 'none',
         index: 0,
         code: Uint8Array.of(65),
         text: 'A',
@@ -95,7 +101,7 @@ describe('results kept after the next content operation', () => {
         quad: [12, 19, 15, 19, 15, 23, 12, 23],
       },
     ];
-    expect(text()).toStrictEqual({
+    expect(text(after)).toStrictEqual({
       page: 0,
       glyphs,
       fonts: [{ key: '10.0', cmap: undefined, cmapMissing: false, simpleTrueType: false }],
@@ -121,9 +127,9 @@ describe('results kept after the next content operation', () => {
     });
   });
 
-  it('keeps the font shown on each page', () => {
+  it('keeps all fonts shown on each page', () => {
     const pages = [
-      { content: 'BT /F2 4 Tf /F1 4 Tf (A) Tj (B) Tj ET', resources: FONTS },
+      { content: 'BT /F1 4 Tf (A) Tj /F2 4 Tf (B) Tj ET', resources: FONTS },
       { content: 'BT /F1 4 Tf /F2 4 Tf (C) Tj (D) Tj ET', resources: FONTS },
     ];
     const common = {
@@ -141,14 +147,17 @@ describe('results kept after the next content operation', () => {
     expect(listFonts(documentFor(pages, FONT_OBJECTS))).toStrictEqual({
       fonts: [
         { ...common, key: '10.0', reference: pdfReference(10, 0), name: latin1Bytes('Helvetica'), descriptor: pdfReference(12, 0), shownOn: [0] },
-        { ...common, key: '11.0', reference: pdfReference(11, 0), name: latin1Bytes('Courier'), descriptor: undefined, shownOn: [1] },
+        { ...common, key: '11.0', reference: pdfReference(11, 0), name: latin1Bytes('Courier'), descriptor: undefined, shownOn: [0, 1] },
       ],
       unreadable: [],
     });
   });
 
-  it('keeps each paint and its open marked content', () => {
-    const content = '/First BMC /Second BMC 1 0 0 1 10 5 cm 1 0 0 1 2 3 cm 1 0 0 rg 0 0 5 5 re f EMC 0 1 0 rg 0 0 5 5 re f EMC';
+  it.each([
+    ['direct device colours', '1 0 0 rg 0 0 5 5 re f EMC 0 1 0 rg 0 0 5 5 re f EMC', 12],
+    ['components saved and restored by q and Q', '/DeviceRGB cs 0 1 0 sc q 1 0 0 scn 0 0 5 5 re f EMC Q 0 0 5 5 re f EMC', 15],
+  ] as const)('keeps each paint and its open marked content with %s', (_, draw, operations) => {
+    const content = `/First BMC /Second BMC 1 0 0 1 10 5 cm 1 0 0 1 2 3 cm ${draw}`;
     const paints: Array<PagePaint> = [];
     const walk = walkPaints(documentFor([{ content, resources: '' }]), 0, paint => {
       paints.push(paint);
@@ -174,7 +183,7 @@ describe('results kept after the next content operation', () => {
         { ...common, sequence: 0, markedContent: [first, second], colour: { ...colour, components: [1, 0, 0] } },
         { ...common, sequence: 1, markedContent: [first], colour: { ...colour, components: [0, 1, 0] } },
       ],
-      walk: { page: 0, complete: true, stopped: false, operations: 12, paints: 2, warnings: [] },
+      walk: { page: 0, complete: true, stopped: false, operations, paints: 2, warnings: [] },
     });
   });
 
