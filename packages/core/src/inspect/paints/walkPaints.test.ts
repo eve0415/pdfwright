@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { listColorants } from '../colorants/listColorants.ts';
 
@@ -373,6 +373,24 @@ describe('options and limits', () => {
     expect(bad({ annotations: 'some' })).toThrow(InvalidArgumentError);
     expect(bad({ maxGlyphs: -1 })).toThrow(InvalidArgumentError);
     expect(bad({ maxOperations: 1.5 })).toThrow(InvalidArgumentError);
+  });
+
+  it('splits text by a predefined CMap the cmapProvider supplies, counting its glyphs against maxGlyphs', () => {
+    const cmap = latin1Bytes(
+      '/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /90ms-RKSJ-H def /CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (Japan1) def /Supplement 2 def end def 2 begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange 1 begincidchar <8E52> 2115 endcidchar endcmap CMapName currentdict /CMap defineresource pop end end',
+    );
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/90ms-RKSJ-H/DescendantFonts[101 0 R]>>' },
+      { number: 101, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 0>>/DW 1000>>' },
+    ];
+    const loaded = loadDocument(textPdfBytes({ pages: [{ content: 'BT /T 10 Tf <8E52> Tj ET', resources: '/Font<</T 100 0 R>>' }], objects }));
+    const cmapProvider = { cmap: (name: string): Uint8Array | undefined => (name === '90ms-RKSJ-H' ? cmap : undefined) };
+    // Without the CMap the string cannot be split, and shows no glyph to count.
+    expect(walkPaints(loaded, 0, none, { maxGlyphs: 0 }).paints).toBe(1);
+    expect(walkPaints(loaded, 0, none, { maxGlyphs: 1, cmapProvider }).paints).toBe(1);
+    expect(() => walkPaints(loaded, 0, none, { maxGlyphs: 0, cmapProvider })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-glyphs' }),
+    );
   });
 
   it('allows maxOperations operations and refuses one more', () => {
