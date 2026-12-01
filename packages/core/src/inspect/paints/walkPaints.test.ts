@@ -207,6 +207,7 @@ describe('paints that leave no mark', () => {
     ['a membership dictionary with a null OCGs entry', '<</Type/OCMD/OCGs[null 10 0 R]>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
     ['a membership dictionary whose OCGs is one group', '<</Type/OCMD/OCGs 10 0 R/P/AllOn>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
     ['a visibility expression', '<</Type/OCMD/VE[/Not 11 0 R]>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+    ['a membership dictionary that repeats a key', '<</Type/OCMD/OCGs[10 0 R]/P/AllOff/P/AnyOn>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
   ])('reports a paint that %s hides as leaving no mark only where every renderer hides it', (_name, membership, expected) => {
     const objects: ReadonlyArray<TestObject> = [
       { number: 11, body: '<</Type/OCG/Name(On)>>' },
@@ -512,6 +513,37 @@ describe('content renderers draw differently', () => {
     ];
     const { walk: result } = walk(page, objects);
     expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([false, 1]);
+  });
+
+  // Table 74 allows names in SCN and scn only, in a Pattern space, and numbers in SC and sc only outside one; 7.8.2 joins content streams, through a comment in MuPDF 1.25.1 and Poppler 25.03; Ghostscript 10.05.1 reads the first of a repeated key and paints an image mask with a ColorSpace as an image; Poppler reads a PaintType of 2.0 as coloured and applies colour operators in a d1 glyph it does not cache.
+  it.each([
+    ['a name operand to sc', { content: `/DeviceGray cs 1 /P sc ${FILL}` }, false],
+    ['a name operand to scn outside a Pattern space', { content: `/DeviceGray cs 1 /P scn ${FILL}` }, false],
+    ['sc in a Pattern space', { content: `/UP cs 0 /U scn 1 sc ${FILL}` }, false],
+    ['scn with a pattern in a Pattern space', { content: `/UP cs 0 /U scn ${FILL}` }, true],
+    ['sc with numbers in DeviceGray', { content: `/DeviceGray cs 1 sc ${FILL}` }, true],
+    ['a comment ending a content stream', { content: ['0 g %c', `1 g\n${FILL}`] }, false],
+    ['a comment ended before the next content stream', { content: ['0 g %c\n', `1 g ${FILL}`] }, true],
+    ['an inline image writing ImageMask twice', { content: `1 g BI /W 8 /H 1 /IM true /ImageMask false /BPC 1 ID \u0000 EI` }, false],
+    ['an image that repeats a key', { content: '1 g /R Do' }, false],
+    ['an image mask with a ColorSpace', { content: '1 g /C Do' }, false],
+    ['a tiling pattern whose PaintType is 2.0', { content: `/UP cs 1 /T scn ${FILL}` }, false],
+    ['a colour operator in a d1 glyph procedure', { content: 'BT /T3 10 Tf 1 g (b) Tj ET' }, false],
+    ['a d1 glyph procedure without colour operators', { content: 'BT /T3 10 Tf 1 g (a) Tj ET' }, true],
+    ['a page dictionary that repeats a key', { content: FILL, entries: '/Rotate 0/Rotate 90' }, false],
+  ])('reads %s', (_name, page, complete) => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 101, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', FILL) },
+      { number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/ImageMask false/ImageMask true/BitsPerComponent 1', '\u0000') },
+      { number: 103, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/ImageMask true/ColorSpace/DeviceGray/BitsPerComponent 1', '\u0000') },
+      { number: 104, body: streamBody('/PatternType 1/PaintType 2.0/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', FILL) },
+      { ...TYPE3('/a 105 0 R/b 106 0 R'), number: 107 },
+      { number: 105, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) },
+      { number: 106, body: streamBody('', `1000 0 0 0 750 750 d1 0 g ${FILL}`) },
+    ];
+    const resources = '/ColorSpace<</UP[/Pattern/DeviceGray]>>/Pattern<</P 101 0 R/U 101 0 R/T 104 0 R>>/XObject<</R 102 0 R/C 103 0 R>>/Font<</T3 107 0 R>>';
+    const { walk: result } = walk({ ...page, resources }, objects);
+    expect([result.complete, result.warnings.some(warning => warning.code === 'renderers-differ')]).toStrictEqual([complete, !complete]);
   });
 
   it('marks the walk incomplete for printable annotation flags that are not an integer, and not for those that are', () => {

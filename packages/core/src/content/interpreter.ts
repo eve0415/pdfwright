@@ -344,7 +344,7 @@ export interface InterpretHandlers {
   /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
   readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
   /**
-   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
+   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 92), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
@@ -655,6 +655,21 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
 // Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
 const outside32Bits = (value: number | undefined): boolean => value !== undefined && Math.abs(value) >= 2_147_483_648;
 
+// 8.9.7, Table 92: the abbreviations of inline image keys.
+const INLINE_KEYS: ReadonlyMap<string, string> = new Map([
+  ['BPC', 'BitsPerComponent'],
+  ['CS', 'ColorSpace'],
+  ['D', 'Decode'],
+  ['DP', 'DecodeParms'],
+  ['F', 'Filter'],
+  ['H', 'Height'],
+  ['IM', 'ImageMask'],
+  ['I', 'Interpolate'],
+  ['W', 'Width'],
+]);
+
+const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
+
 const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
   const family = space?.kind === 'array' ? space.items[0] : space;
   return family?.kind === 'name' && latin1(family.bytes) === 'Pattern';
@@ -777,6 +792,7 @@ class Interpreter {
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new Set<InspectWarning>();
   private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
+  private readonly repeatedReported = new WeakSet<PdfDictionaryEntries>();
   // One chain of resources for each chain and resources it is extended with, so that a stream drawn again, as a glyph procedure is for each glyph, shares the chain its paints are keyed by.
   private readonly chains = new WeakMap<
     ReadonlyArray<PdfDictionaryEntries | undefined>,
@@ -849,7 +865,9 @@ class Interpreter {
 
   private deref(value: PdfDirectObject | undefined): PdfObject | undefined {
     try {
-      return this.document.objects.deref(value);
+      const object = this.document.objects.deref(value);
+      this.repeatedKeys(object);
+      return object;
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
@@ -870,10 +888,6 @@ class Interpreter {
       // 7.8.3 reads a form or Type 3 font without Resources in the page's; renderers read it in the stream that draws it.
       if (scope.inherited !== scope.resources && this.quietly(dictionaryOf(this.quietly(scope.inherited?.get(category)))?.get(name)) !== resolved) {
         this.ambiguity(`${where}: the ${latin1(category)} resource ${latin1(name)} differs in the stream drawing this one, whose resources renderers use`);
-      }
-      // Ghostscript 10.05.1 reads the first of repeated keys, MuPDF 1.25.1 and Poppler 25.03 the last.
-      if ((scope.resources !== undefined && repeatsKeys(scope.resources)) || (entries !== undefined && repeatsKeys(entries))) {
-        this.ambiguity(`${where}: the resources repeat a key, which renderers read differently`);
       }
     }
     // A value that cannot be parsed has been reported by deref; one that is absent or null is not defined.
@@ -989,6 +1003,34 @@ class Interpreter {
     return chain;
   }
 
+  // 7.3.7: no two entries of a dictionary "should have the same key"; Ghostscript 10.05.1 reads the first of them, MuPDF 1.25.1, Poppler 25.03 and this the last. Reported once a dictionary, for a handler that asks.
+  repeatedKeys(object: PdfObject | undefined): void {
+    if (this.handlers.ambiguous === undefined) {
+      return;
+    }
+    const entries = object?.kind === 'dictionary' ? object.entries : object?.kind === 'stream' ? object.dictionary : undefined;
+    if (entries !== undefined && repeatsKeys(entries) && !this.repeatedReported.has(entries)) {
+      this.repeatedReported.add(entries);
+      this.ambiguity('a dictionary repeats a key, which renderers read differently');
+    }
+  }
+
+  // 7.8.2 joins a page's content streams; MuPDF 1.25.1 and Poppler 25.03 carry a comment the end of one stream leaves open into the next, where Ghostscript 10.05.1 and this end it.
+  commentsAcrossStreams(streams: ReadonlyArray<Uint8Array>): void {
+    for (const [index, stream] of streams.entries()) {
+      if (index === streams.length - 1) {
+        break;
+      }
+      let start = stream.length;
+      while (start > 0 && stream[start - 1] !== 0x0a && stream[start - 1] !== 0x0d) {
+        start--;
+      }
+      if (stream.subarray(start).includes(0x25)) {
+        this.ambiguity(`content stream ${String(index)} ends in a comment that renderers carry into the next`);
+      }
+    }
+  }
+
   // An object read only to compare readings for a handler that asks: one that cannot be read is undefined here and reported where content uses it.
   private quietly(value: PdfDirectObject | undefined): PdfObject | undefined {
     try {
@@ -1016,8 +1058,8 @@ class Interpreter {
     let refused = this.refusedParameters.get(parameters);
     if (refused === undefined) {
       const read = (value: PdfDirectObject | undefined): PdfObject | undefined => this.quietly(value);
-      // 7.3.7 reads a null value as an absent entry; Ghostscript refuses it, as it refuses a reference to an object that does not exist, and it reads the first of repeated keys, where this reads the last.
-      let bad = nullEntriesOf(parameters) > 0 || repeatsKeys(parameters);
+      // 7.3.7 reads a null value as an absent entry; Ghostscript refuses it, as it refuses a reference to an object that does not exist.
+      let bad = nullEntriesOf(parameters) > 0;
       let applied = false;
       for (const [key, value] of parameters.entries()) {
         const name = latin1(key);
@@ -1170,7 +1212,12 @@ class Interpreter {
       return undefined;
     }
     // 8.7.3.3: an uncoloured pattern (PaintType 2) is painted in the Pattern space's underlying space, with the colour scn gave.
-    const uncoloured = numberOf(this.deref(value.dictionary.get(PAINT_TYPE))) === 2;
+    const paintType = this.deref(value.dictionary.get(PAINT_TYPE));
+    // Table 75: PaintType is an integer; Poppler 25.03 reads 2.0 as a coloured pattern.
+    if (paintType !== undefined && paintType.kind !== 'integer') {
+      this.ambiguity(`${step.where}: a tiling pattern's PaintType is not an integer`);
+    }
+    const uncoloured = numberOf(paintType) === 2;
     const underlying = use.space?.kind === 'array' ? use.space.items[1] : undefined;
     const base: ColorSpaceUse | undefined = uncoloured ? { ...this.imageUse(underlying), components: use.components } : undefined;
     const parent = use.pattern;
@@ -1795,6 +1842,10 @@ class Interpreter {
     const { fontSize, horizontalScaling, rise, ctm } = this.state;
     const textSpace = multiply([fontSize * horizontalScaling, 0, 0, fontSize, 0, rise], multiply(textMatrix, ctm));
     const reference = value?.kind === 'reference' ? value : undefined;
+    this.repeatedKeys(this.quietly(font.reference));
+    if (font.type3?.charProcs !== undefined) {
+      this.repeatedKeys({ kind: 'dictionary', entries: font.type3.charProcs });
+    }
     const source: ContentSource = { kind: 'type3-glyph', reference, font: font.key, glyphName: name, described };
     const colour = described === 'd1' ? 'd1-glyph' : step.scope.context.colour;
     const state: GraphicsState = { ...this.state, ctm: multiply(font.glyphMatrix, textSpace) };
@@ -1951,7 +2002,30 @@ class Interpreter {
     }
   }
 
+  // Table 74: SC and sc take numbers in a space other than Pattern, and SCN and scn a pattern name only in a Pattern space; renderers read other operands differently. 8.6.8 ignores colour operators in a d1 glyph procedure, which Poppler 25.03 applies where it does not cache the glyph.
+  private colourOperands(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): void {
+    if (!COLOUR_OPERATORS.has(operator)) {
+      return;
+    }
+    if (step.scope.context.colour === 'd1-glyph') {
+      this.ambiguity(`${step.where}: a colour operator in a d1 glyph procedure`);
+      return;
+    }
+    const setting = operator === 'sc' || operator === 'scn' || operator === 'SC' || operator === 'SCN';
+    if (!setting) {
+      return;
+    }
+    const current = operator === 'sc' || operator === 'scn' ? this.state.fill : this.state.stroke;
+    const pattern = isPatternSpace(current);
+    const names = values.filter(value => value.kind === 'name').length;
+    const exact = operator === 'scn' || operator === 'SCN';
+    if ((!exact && (names > 0 || pattern)) || (exact && names > 0 && (!pattern || values.at(-1)?.kind !== 'name' || names > 1))) {
+      this.ambiguity(`${step.where}: ${operator} operands that Table 74 does not allow in the current colour space`);
+    }
+  }
+
   private color(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
+    this.colourOperands(operator, values, step);
     if (operator === 'CS' || operator === 'cs') {
       this.select(operator === 'cs' ? 'fill' : 'stroke', this.colorSpace(step, nameBytes(values[0])), step);
     } else if (operator === 'SC' || operator === 'SCN') {
@@ -2280,6 +2354,10 @@ class Interpreter {
     const mask = this.deref(object.dictionary.get(IMAGE_MASK));
     if (mask?.kind === 'boolean' && mask.value) {
       this.maskBits(where, this.deref(object.dictionary.get(BITS_PER_COMPONENT)));
+      // Table 89: an image mask "shall not" have a ColorSpace; Ghostscript 10.05.1 paints one whose ImageMask is an indirect object and that has one as an image.
+      if (object.dictionary.get(IMAGE_MASK)?.kind === 'reference' || object.dictionary.get(COLOR_SPACE) !== undefined) {
+        this.ambiguity(`${where}: an image mask with a ColorSpace or an indirect ImageMask`);
+      }
       this.paintWith('image-mask', [this.state.fill], step, hidden);
     } else {
       this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], scope, hidden);
@@ -2305,6 +2383,16 @@ class Interpreter {
       }
       return undefined;
     };
+    // 8.9.7, Table 92 gives each key an abbreviation; renderers choose differently among a key written more than once, in either form.
+    const counts = new Map<string, number>();
+    for (let index = 0; index + 1 < image.parameters.length; index += 2) {
+      const key = image.parameters[index];
+      const name = key?.kind === 'name' ? (INLINE_KEYS.get(latin1(key.bytes)) ?? latin1(key.bytes)) : '';
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    if ([...counts.values()].some(count => count > 1)) {
+      this.ambiguity(`${step.where}: an inline image writes a key more than once`);
+    }
     const mask = parameter(['IM', 'ImageMask']);
     if (mask?.kind === 'boolean' && mask.value) {
       const bits = parameter(['BPC', 'BitsPerComponent']);
@@ -2343,6 +2431,7 @@ const pageResources = (
     const owner = pageResourcesOwner(found, page);
     const object = found === undefined ? undefined : document.objects.deref(found.value);
     interpreter.dictionaryExpected(object, 'the page', 'its Resources');
+    interpreter.repeatedKeys(object);
     const resources = dictionaryOf(object);
     if (found !== undefined && resources === undefined) {
       interpreter.warn('resource-missing', 'the Resources of the page is not a dictionary', true);
@@ -2394,6 +2483,8 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
     skippable: false,
   };
   try {
+    interpreter.repeatedKeys(document.objects.deref(page.reference));
+    interpreter.commentsAcrossStreams(content.streams);
     interpreter.run(content.streams, scope);
     interpreter.finish();
     if (annotations !== 'none') {
