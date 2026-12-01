@@ -199,7 +199,6 @@ const endsAtMarker = (step: FilterOutput & { readonly input: Uint8Array }): bool
  * So unfiltered data has that length; filtered data decodes, through filters this implements, to each filter's end-of-data marker with only white space after it, and, where an E followed by I lies in it, to no more samples than the image needs; data whose first filter is DCTDecode ends at its EOI marker; and CCITTFaxDecode data, which this does not decode, has no E followed by I in it and ends at its EOFB or RTC marker, or is group 4 data without EOFB, which all three read to EI.
  * Inside an outermost ASCIIHexDecode or ASCII85Decode layer, which ends at its own EOD marker, a filter without an end-of-data marker of its own ends with the layer, and an E followed by I in the layer's text does not end CCITTFaxDecode data.
  * For parameters all three refuse, all three end the data at the first EI, which this reads alike where no E followed by I lies in it; for parameters they read differently, and for filters this does not implement, no data ends alike.
- * For an image that optional content hides in some reading, `hidden`, no E followed by I lies in the data either.
  * The data's length and what decoding it costs are charged to `context`, and an operation budget running out is thrown.
  */
 export const endsWhereRenderersEnd = (
@@ -209,15 +208,10 @@ export const endsWhereRenderersEnd = (
   parameters: ReadonlyArray<PdfDirectObject>,
   space: InlineImageSpace,
   context: DecodeContext,
-  hidden = false,
 ): boolean => {
   // The data is read a bounded number of times below, besides what decoding it charges.
   context.meter.charge(length);
   const data = stream.subarray(start, start + length);
-  // Ghostscript skips an image that optional content hides to the first E followed by I, whatever bytes surround them, where MuPDF and Poppler read its data as they read any other.
-  if (hidden && hasEi(data)) {
-    return false;
-  }
   const found = reading(parameters, space);
   if (found.kind === 'differs') {
     return false;

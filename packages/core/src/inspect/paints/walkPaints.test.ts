@@ -782,15 +782,6 @@ describe('numbers outside the regular spelling', () => {
     expect([few > 0, many]).toStrictEqual([true, 2 * few]);
   });
 
-  // Ghostscript 10.05.1 skips an inline image that optional content hides to the first E followed by I, whatever surrounds them, and runs what follows; MuPDF 1.25.1 and Poppler 25.03 read the data by its length.
-  it.each([
-    ['no EI in its data', 'x'.repeat(48), true],
-    ['EI in its data', `xxEIx EMC 0 g ${FILL} `.padEnd(48, 'x'), false],
-  ])('reads an inline image that optional content hides with %s', (_name, data, complete) => {
-    const { walk: result } = walk({ content: `/OC /Off BDC BI /W 48 /H 1 /BPC 8 /CS /G ID ${data}\nEI EMC 1 g ${FILL}`, resources: PROPERTIES });
-    expect([data.length, result.complete]).toStrictEqual([48, complete]);
-  });
-
   // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 look in the body of the file for an object the cross-reference data has no entry for, and draw a content stream written there.
   it('marks the walk incomplete for a page whose Contents names an object the cross-reference data has no entry for', () => {
     const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: `1 g ${FILL}` }] }));

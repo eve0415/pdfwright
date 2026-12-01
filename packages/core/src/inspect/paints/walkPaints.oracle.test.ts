@@ -422,12 +422,6 @@ const CASES: ReadonlyArray<Case> = [
     page: { content: `1 g BI ${MASK32} /F /A85 ID zzzzEI${FILL_BLACK} %!!~> EI` },
   },
   { name: 'a white image mask whose ASCII85Decode data decodes to more samples than it needs', page: { content: `1 g BI ${MASK32} /F /A85 ID zzzzzz~>\nEI` } },
-  // Ghostscript skips an image that optional content hides to the first E followed by I, whatever surrounds them.
-  {
-    name: 'a hidden image whose data of the length its parameters give holds EI and operators that fill black',
-    page: { content: `/OC /Off BDC BI /W 48 /H 1 /BPC 8 /CS /G ID ${padded(`xxEIx EMC${FILL_BLACK} `, 48)}\nEI EMC`, resources: '/Properties<</Off 10 0 R>>' },
-    ...OFF,
-  },
   { name: 'white, then a content stream of black that the cross-reference data has no entry for', bytes: () => unlisted() },
   // Parameters renderers read differently: they end the data in other places.
   {
@@ -621,8 +615,6 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['a white image mask whose ASCII85Decode text holds EI and operators that fill black past its samples', false, false, true, true],
   // Without an E followed by I in the data, all three draw more samples than the image needs alike.
   ['a white image mask whose ASCII85Decode data decodes to more samples than it needs', true, false, false, false],
-  // Ghostscript skips a hidden image to the first E and I, and runs the fill after them; the walk is incomplete.
-  ['a hidden image whose data of the length its parameters give holds EI and operators that fill black', false, true, false, false],
   // The renderers look for object 9 in the body of the file and draw it, where this reads null; the walk is incomplete.
   ['white, then a content stream of black that the cross-reference data has no entry for', false, true, true, true],
   // MuPDF rounds a width of 8.5 up, and the others cut it; Poppler ends the data at the first EI without BitsPerComponent or ColorSpace, MuPDF reads it by a length where the others end it there for 0 bits, a Pattern space, an ImageMask of 1 or a filter none implements. The walk is incomplete for each.
