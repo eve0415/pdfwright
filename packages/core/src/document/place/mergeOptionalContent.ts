@@ -233,6 +233,19 @@ const checkedTarget = (objects: OptionalContentObjects, catalog: PdfDictionaryEn
   const properties = dictionaryOf(read(catalog?.get(PROPERTIES)));
   const defaults = defaultEntries(read, properties);
   checkTargetReferences(objects, read, defaults, firstNewObject);
+  const alternates = items(read, properties?.get(CONFIGS), targetFailure).map(value => {
+    const entries = dictionaryOf(read(value));
+    if (entries === undefined || repeatsKeys(entries)) {
+      return targetFailure();
+    }
+    checkTargetReferences(objects, read, entries, firstNewObject);
+    const names = groupIntents(read, entries);
+    const intents = names.includes('All') ? 'all' : new Set(names);
+    if (groups.some(group => group.effective !== applies(group.intents, intents))) {
+      conflict('a target alternate configuration uses a different intent for a placed group');
+    }
+    return entries;
+  });
   const base = read(defaults?.get(BASE));
   const name = nameOf(base);
   // ISO 32000-1:2008, Table 101: explicit ON and OFF entries override BaseState. Unchanged has no fixed initial state.
@@ -242,7 +255,7 @@ const checkedTarget = (objects: OptionalContentObjects, catalog: PdfDictionaryEn
   if (groups.some(group => group.effective !== applies(group.intents, config?.intents ?? view))) {
     conflict('the source and target configurations use different intents for a placed group');
   }
-  return { config, read, properties, defaults };
+  return { config, read, properties, defaults, alternates };
 };
 
 const radiosByDocument = new WeakMap<OptionalContentObjects, Map<string, object>>();
@@ -439,7 +452,7 @@ const separateGroup = (read: Read, ref: PdfReference, values: Set<string>, objec
 
 // ISO 32000-1:2008, Tables 100–103: register groups and project the source configuration onto their new references.
 const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog: PdfDictionaryEntries, resolver: OptionalContentObjects): boolean => {
-  const { config, read, properties, defaults } = checkedTarget(
+  const { config, read, properties, defaults, alternates } = checkedTarget(
     resolver,
     catalog,
     batch.flatMap(({ placement }) => placement.groups),
@@ -576,6 +589,20 @@ const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog
   }
   append(read, nextDefault, RADIO, newRadios);
   nextProperties.set(DEFAULT, pdfDictionary(nextDefault));
+  if (alternates.length > 0) {
+    nextProperties.set(
+      CONFIGS,
+      pdfArray(
+        alternates.map(entries => {
+          const next = parsedDictionaryEntries([...entries.entries()]);
+          // Table 101: explicit ON and OFF entries override the configuration's base state.
+          append(read, next, ON, on, true);
+          append(read, next, OFF, off, true);
+          return pdfDictionary(next);
+        }),
+      ),
+    );
+  }
   const value = pdfDictionary(nextProperties);
   readOptionalContentConfiguration(resolver, value);
   catalog.set(PROPERTIES, value);

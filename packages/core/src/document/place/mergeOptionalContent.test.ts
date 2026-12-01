@@ -304,7 +304,7 @@ it('adds each referenced group once over several draws without resetting the tar
   const saved = loadDocument(target.save().chunks);
   expect(properties(saved)).toStrictEqual({
     OCGs: ['Target', 'A', 'B'],
-    Configs: [{ Name: 'Presentation', BaseState: 'Unchanged' }],
+    Configs: [{ Name: 'Presentation', BaseState: 'Unchanged', ON: ['A'], OFF: ['B'] }],
     D: { BaseState: 'OFF', ON: ['A'], OFF: ['B'], Order: ['Target', 'A', 'B'], AS: [{ Event: 'Print', Category: ['Print'], OCGs: ['Target', 'A'] }] },
   });
 });
@@ -548,4 +548,22 @@ it.each(['loaded target', 'two sources'])('keeps equal groups distinct when plac
     ['Name', 'Type', 'Usage'],
     ['Name', 'Type', 'Usage'],
   ]);
+});
+
+it('sets placed states first in each alternate configuration', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const target = pdf(
+    [{ content: '', resources: '' }],
+    [group(20, 'Target')],
+    config('', '20 0 R', '/Configs[<</BaseState/OFF/ON[20 0 R]>><</BaseState/ON/OFF[20 0 R]>>]'),
+  );
+  append(target, placePage(target, source, 0));
+  expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
+    OCGs: ['Target', 'A', 'B'],
+    D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] },
+    Configs: [
+      { BaseState: 'OFF', ON: ['A', 'Target'], OFF: ['B'] },
+      { BaseState: 'ON', ON: ['A'], OFF: ['B', 'Target'] },
+    ],
+  });
 });

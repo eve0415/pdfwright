@@ -434,3 +434,15 @@ it.each(['target', 'source'])('preserves opposite states for equal group diction
   expect(await renderLayerPage(dir.path, 'placed', placed)).toStrictEqual(expected);
   await runQpdf(['--check', path.join(dir.path, 'placed.pdf')]);
 });
+
+it('preserves placed visibility when the target applies an alternate configuration', async () => {
+  const source = twoLayerSource('/OFF[21 0 R]');
+  const target = layeredPage(marks(64, 'T'), '/Properties<</T 20 0 R>>', layerCatalog('20 0 R', '/OFF[20 0 R]', '/Configs[<</BaseState/OFF/ON[20 0 R]>>]'), [
+    layer(20, 'Target'),
+  ]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-layer-configs-'));
+  const original = await renderLayerPage(dir.path, 'source', source);
+  const before = await renderLayerPage(dir.path, 'target', target);
+  const placed = await renderLayerPage(dir.path, 'placed', addLayerPages(loadDocument(target), [source]));
+  expect(placed).toStrictEqual(combineLayerRasters(original, before));
+});
