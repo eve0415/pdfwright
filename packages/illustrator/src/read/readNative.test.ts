@@ -2092,11 +2092,16 @@ describe('skipped content', () => {
   });
 
   // Only flag lines and art dictionaries stand between the opacity lines and LB, so the line may still be the layer's.
-  it('refuses a clipping group opacity line that no object follows before LB', () => {
+  // The layer may hold an object before the clipping group, read or left out, which an opacity of the layer would apply to as well.
+  it.each([
+    { name: 'a path that is read', before: savedPath(first, ['f']) },
+    { name: 'text that is left out', before: savedText },
+  ])('refuses a clipping group opacity line that no object follows before LB after $name', ({ before }) => {
     const bytes = savedNative(
       [
         [
           ...blackFill,
+          ...before,
           '0 Ae',
           'q',
           ...savedPath(second, ['f']),
@@ -2115,6 +2120,33 @@ describe('skipped content', () => {
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toMatchObject({ reason: undefined });
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0 2 0 Xy'))));
+  });
+
+  // When the clipping group is its layer's only object, an opacity of the layer and one of the clipping group paint alike, and the clipping group is left out either way.
+  it('leaves out a clipping group with an opacity line before LB that is the only object of its layer', () => {
+    const clipGroup = ['0 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q', '0 0.3 0 2 0 Xy', '0 0 Xd'];
+    const bytes = savedNative(
+      [
+        [...blackFill, ...clipGroup, '6 () XW', '0 Xw', ...artDictionary],
+        [...blackFill, ...savedPath(first, ['f'])],
+      ],
+      date,
+    );
+    const { document: read, skipped } = readNative(bytes, date);
+    expect(read.layers.map(({ opacity, items }) => ({ opacity, items }))).toStrictEqual([
+      { opacity: 1, items: [] },
+      { opacity: 1, items: [kept] },
+    ]);
+    expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
+    // The trailer this package writes for a layer's opacity is the layer's, and leaves the clipping group to be read.
+    const layerOpacity = readNative(savedNative([[...blackFill, ...clipGroup, '7 () XW']], date), date);
+    expect(layerOpacity.document.layers.map(({ opacity, items }) => ({ opacity, items }))).toStrictEqual([
+      {
+        opacity: 0.3,
+        items: [{ kind: 'clipGroup', locked: false, clip: { subpaths: [subpathOf(fourth)], fillRule: 'nonzero' }, items: [filled([second], black)] }],
+      },
+    ]);
+    expect(layerOpacity.skipped).toStrictEqual([]);
   });
 
   // The path is left out as hidden first, so its named appearance adds no second count.

@@ -1072,7 +1072,7 @@ interface ItemScope {
 /**
  * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
  */
-const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending']): Appearance | Unholdable => {
+const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending'], first: boolean): Appearance | Unholdable => {
   const neutral = { opacity: 1, isolated: false };
   state.loose = false;
   state.named = false;
@@ -1115,8 +1115,8 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   }
   const line = transparency === undefined || transparency.text === '0 1 0 0 0 Xy' ? undefined : transparency;
   const group = line === undefined ? null : /^0 (\S+) ([01]) 0 0 Xy$/u.exec(line.text);
-  // When no object follows before the layer's LB, a line a group cannot hold may set the layer's opacity rather than the object's, which the files saved by Illustrator 28 to 31 leave unsettled, whatever the appearance line after it says.
-  if (line !== undefined && (kind === 'clip' || group === null) && scope === 'layer' && endsLayer(cursor)) {
+  // When no object follows before the layer's LB, a line a group cannot hold may set the layer's opacity rather than the object's, which the files saved by Illustrator 28 to 31 leave unsettled, whatever the appearance line after it says. When no object precedes it in the layer either, the object is the layer's only one, which paints alike under either reading and is left out under both.
+  if (line !== undefined && (kind === 'clip' || group === null) && scope === 'layer' && !first && endsLayer(cursor)) {
     throw unsupported(`unsupported native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}`, line.offset);
   }
   if (named) {
@@ -1170,20 +1170,20 @@ const PLUGIN_ART = /^\(.*\) (\S+) (\S+) (\S+) XP$/u;
 const PLUGIN: Unholdable = { skip: 'plugin-art', description: 'native plugin art' };
 
 // Reads the plugin line after its 0 Ae, with the art dictionaries and appearance lines after it.
-const readPluginLine = (cursor: Cursor, opening: LineRecord, state: LayerState, ending: ItemScope['ending']): void => {
+const readPluginLine = (cursor: Cursor, opening: LineRecord, state: LayerState, ending: ItemScope['ending'], first: boolean): void => {
   const plugin = PLUGIN_ART.exec(opening.text);
   if (plugin === null) {
     throw unsupported(`unknown native group opener ${opening.text}`, opening.offset);
   }
   numbers(plugin.slice(1, 4), opening.offset);
-  readGroupEnd(cursor, state, 'group', ending);
+  readGroupEnd(cursor, state, 'group', ending, first);
 };
 
 /** One object as read: an item, a clipping path with the offset a misplaced one is refused at, or a construct the model cannot hold. */
 type ObjectRead = { readonly item: Item } | { readonly clip: ClipRead; readonly at: number } | Unholdable;
 
-// Reads the object that starts at the cursor, whole, with every state line in it.
-const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerState, log: SkipLog): ObjectRead => {
+// Reads the object that starts at the cursor, whole, with every state line in it; `first` tells whether no object precedes it in its run of items.
+const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerState, log: SkipLog, first: boolean): ObjectRead => {
   const line = peekLine(cursor) ?? '';
   const offset = cursor.at();
   if (line === '0 Ae' || line === '1 Ae') {
@@ -1199,7 +1199,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       const clipped = parseItems(cursor, { ending: 'clip', depth: depth + 1 }, state, log);
       expectLine(cursor, 'Q');
       closeClipState(state);
-      const end = readGroupEnd(cursor, state, 'clip', ending);
+      const end = readGroupEnd(cursor, state, 'clip', ending, first);
       if (clipped.clip === undefined) {
         throw unsupported('native clipping group has no clipping path', opening.offset);
       }
@@ -1219,7 +1219,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
         expectLine(cursor, '9 () XW');
         return { clip: grouped.clip, at: offset };
       }
-      const end = readGroupEnd(cursor, state, 'group', ending);
+      const end = readGroupEnd(cursor, state, 'group', ending, first);
       return 'skip' in end ? end : { item: { kind: 'group', locked, items: grouped.items, ...end } };
     }
     if (opening.text === '*u') {
@@ -1232,7 +1232,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       const { geometry, drawing } = compound;
       return drawing.painting === undefined ? { clip: { geometry }, at: offset } : { item: pathItem(geometry, drawing.painting, drawing.locked) };
     }
-    readPluginLine(cursor, opening, state, ending);
+    readPluginLine(cursor, opening, state, ending, first);
     return PLUGIN;
   }
   if (isPathStart(line)) {
@@ -1255,7 +1255,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
   }
   if (line === '/AI11Text :') {
     skipTextRecord(cursor);
-    readGroupEnd(cursor, state, 'group', ending);
+    readGroupEnd(cursor, state, 'group', ending, first);
     return { skip: 'text', description: 'native text object' };
   }
   throw unsupported(`unknown native layer operator ${line}`, offset);
@@ -1323,9 +1323,9 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
         }
         const left = state.hidden ? HIDDEN : PLUGIN;
         log.refuse(left.skip, offset, left.description);
-        const drawn = readObject(cursor, scope, state, log);
+        const drawn = readObject(cursor, scope, state, log, previous === undefined);
         expectLine(cursor, '0 Ae');
-        readPluginLine(cursor, cursor.takeRecord(), state, ending);
+        readPluginLine(cursor, cursor.takeRecord(), state, ending, previous === undefined);
         apart = state.loose;
         const { named } = state;
         state.loose = false;
@@ -1353,7 +1353,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     if (hidden && isObjectStart(line)) {
       log.refuse(HIDDEN.skip, offset, HIDDEN.description);
     }
-    const read = readObject(cursor, scope, state, log);
+    const read = readObject(cursor, scope, state, log, previous === undefined);
     apart = state.loose;
     const { named } = state;
     state.loose = false;
