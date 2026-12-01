@@ -1429,6 +1429,10 @@ const scanDataLengths = (bytes: Uint8Array): Array<number> =>
 
 const EIGHTH = { scale: 'eighth' } as const;
 const DC_QUANTIZATION = [17, 11, 11, 17] as const;
+const SCALED_QUANTIZATION = [
+  dqt(0, [DC_QUANTIZATION[0], ...Array.from({ length: 63 }, () => 13)]),
+  dqt(1, [DC_QUANTIZATION[1], ...Array.from({ length: 63 }, () => 9)]),
+];
 
 const detailedImage = (width: number, height: number, sampling: ReadonlyArray<number>): MultiScanImage => ({
   width,
@@ -1452,9 +1456,7 @@ const scaledFixture = (image: MultiScanImage, mode: 'baseline' | 'sequential sca
             ...group.map(index => ({ group: [index], interval, spectral: [1, 63, 0] as const })),
             { group, interval, spectral: [0, 0, 0x10] },
           ];
-  return multiScanJpeg(image, plans, {
-    quantization: [dqt(0, [DC_QUANTIZATION[0], ...Array.from({ length: 63 }, () => 13)]), dqt(1, [DC_QUANTIZATION[1], ...Array.from({ length: 63 }, () => 9)])],
-  });
+  return multiScanJpeg(image, plans, { quantization: SCALED_QUANTIZATION });
 };
 
 // First principles from the fixture's quantized DC values: the zero-frequency term has weight 1/8 (ITU-T T.81, A.3.3), then the sample is level-shifted and clamped before colour conversion.
@@ -1586,6 +1588,36 @@ describe('jpeg eighth-scale decoding', () => {
   });
 
   const image = detailedImage(17, 33, [0x22, 0x11, 0x11]);
+
+  it.each([
+    {
+      name: 'non-interleaved DC scans',
+      scans: [
+        { group: [0], interval: 2, spectral: [0, 0, 0] },
+        { group: [1], spectral: [0, 0, 0] },
+        { group: [2], spectral: [0, 0, 0] },
+      ],
+    },
+    {
+      name: 'two DC refinements',
+      scans: [
+        { group: [0, 1, 2], spectral: [0, 0, 2] },
+        { group: [0, 1, 2], spectral: [0, 0, 0x21] },
+        { group: [0, 1, 2], spectral: [0, 0, 0x10] },
+      ],
+    },
+    {
+      name: 'a DC scan after another component’s AC scan',
+      scans: [
+        { group: [0, 1], spectral: [0, 0, 0] },
+        { group: [0], spectral: [1, 63, 0] },
+        { group: [2], spectral: [0, 0, 0] },
+      ],
+    },
+  ] as const)('returns every DC sample with $name', ({ scans }) => {
+    const bytes = multiScanJpeg(image, scans, { quantization: SCALED_QUANTIZATION });
+    expect(storedRows(bytes, EIGHTH)).toStrictEqual(eighthRows(image, 0));
+  });
 
   it.each([
     ['maxDecodedBytes', 45, 'max-decoded-bytes'],
