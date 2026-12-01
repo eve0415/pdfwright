@@ -1,6 +1,7 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { PredictorParameters } from './predictor.ts';
 
@@ -10,6 +11,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { InflateOutput, inflateZlibInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { ascii85End, decodeAscii85 } from './ascii85.ts';
 import { asciiHexEnd, decodeAsciiHex } from './asciiHex.ts';
@@ -21,6 +23,8 @@ import { decodeRunLength, runLengthEnd } from './runLength.ts';
 export interface DecodeContext {
   /** Largest decoded size accepted, in bytes; larger output throws ResourceLimitError. */
   readonly maxDecodedBytes: number;
+  /** Whether a contiguous identity result needs its own array. */
+  readonly copyIdentity?: boolean;
   /** The operation's processed-bytes budget: the stream's raw length and every filter's output are charged to it, failed decodes included. */
   readonly meter: WorkMeter;
   /** Optional meter for filter and predictor output, which also charges the operation's meter. */
@@ -274,8 +278,8 @@ const bounded = (name: string, context: DecodeContext, decode: (output: BoundedO
   }
 };
 
-const checkDecodedLength = (data: Uint8Array, limit: number): void => {
-  if (data.length > limit) {
+const checkDecodedLength = (length: number, limit: number): void => {
+  if (length > limit) {
     throw new ResourceLimitError('max-decoded-bytes', `decoded stream exceeds maxDecodedBytes (${String(limit)} bytes)`);
   }
 };
@@ -316,7 +320,7 @@ const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: D
     }
     case 'Crypt': {
       validateCrypt(values);
-      checkDecodedLength(data, context.maxDecodedBytes);
+      checkDecodedLength(data.byteLength, context.maxDecodedBytes);
       // The Identity crypt filter has no end-of-data marker.
       return { data, end: undefined };
     }
@@ -326,17 +330,30 @@ const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: D
   }
 };
 
-const applyFilters = (input: Uint8Array, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): Uint8Array => {
+const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): Uint8Array => {
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   let data = input;
   for (const step of filters) {
     if (step instanceof ParseError) {
       throw step;
     }
-    data = applyFilter(step, data, outputContext).data;
+    if (step.name === 'Crypt') {
+      validateCrypt(step.values);
+      checkDecodedLength(data.byteLength, context.maxDecodedBytes);
+    } else {
+      if (!DECODER_KEYS.has(step.name)) {
+        throw unsupportedFilter(step.name);
+      }
+      data = applyFilter(step, contiguousStreamBytes(data, context.meter), outputContext).data;
+    }
   }
-  checkDecodedLength(data, context.maxDecodedBytes);
-  return data;
+  checkDecodedLength(data.byteLength, context.maxDecodedBytes);
+  const result = contiguousStreamBytes(data, context.meter);
+  if (context.copyIdentity === true && result === input) {
+    context.meter.charge(result.byteLength);
+    return Uint8Array.from(result);
+  }
+  return result;
 };
 
 /**
@@ -346,7 +363,7 @@ const applyFilters = (input: Uint8Array, filters: ReadonlyArray<PlannedFilter>, 
  * The raw data and each filter's output, including output produced before a failure, are charged to the context's meter, whose exhaustion throws ResourceLimitError `max-processed-bytes`.
  */
 export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Array => {
-  context.meter.charge(stream.data.length);
+  context.meter.charge(stream.data.byteLength);
   const deref = context.deref ?? direct;
   return applyFilters(stream.data, resolveDecoderValues(resolveFilterChain(stream, deref), deref), context);
 };
@@ -399,7 +416,7 @@ const imageChain = (stream: PdfStream, deref: Deref): ImageChain => {
 
 /** Validates the chain before applying the filters up to the first image filter. */
 export const decodeToImage = (stream: PdfStream, context: DecodeContext): FilteredData => {
-  context.meter.charge(stream.data.length);
+  context.meter.charge(stream.data.byteLength);
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
   return { data: applyFilters(stream.data, prefix, context), remainingFilters };
 };
@@ -415,17 +432,17 @@ export interface FilterSteps {
  * When no image filter follows the last filter, returns undefined if its output exceeds `finalLimit` and that limit is at most `maxDecodedBytes`.
  */
 export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalLimit?: number): FilterSteps | undefined => {
-  context.meter.charge(stream.data.length);
+  context.meter.charge(stream.data.byteLength);
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   const steps: Array<FilterOutput & { readonly input: Uint8Array }> = [];
-  let data = stream.data;
+  let data = contiguousStreamBytes(stream.data, context.meter);
   for (const [index, step] of prefix.entries()) {
     const checksSamples = index === prefix.length - 1 && remainingFilters.length === 0 && finalLimit !== undefined && finalLimit <= context.maxDecodedBytes;
     const decode = checksSamples ? { ...outputContext, maxDecodedBytes: finalLimit } : outputContext;
     try {
       const output = applyFilter(step, data, decode);
-      checkDecodedLength(output.data, decode.maxDecodedBytes);
+      checkDecodedLength(output.data.byteLength, decode.maxDecodedBytes);
       steps.push({ ...output, input: data });
       data = output.data;
     } catch (error: unknown) {

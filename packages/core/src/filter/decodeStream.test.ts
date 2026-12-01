@@ -634,7 +634,7 @@ describe('processed bytes', () => {
       ['Filter', pdfName('FlateDecode')],
       ['DecodeParms', pngColumns4],
     ]);
-    const total = predicted.data.length + upRows.length + upDecoded.length;
+    const total = predicted.data.byteLength + upRows.length + upDecoded.length;
     const meter = processedBytesBudget(total);
     expect([decodeWithin(predicted, meter), meter.used]).toStrictEqual([upDecoded, total]);
     expect(() => decodeWithin(predicted, processedBytesBudget(total - 1))).toThrow(exhausted);
@@ -658,7 +658,7 @@ describe('processed bytes', () => {
     ]);
     const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
     expect(() => decodeWithin(refused, meter)).toThrow(ParseError);
-    expect(meter.used).toBe(refused.data.length + rows.length + 8);
+    expect(meter.used).toBe(refused.data.byteLength + rows.length + 8);
   });
 
   // Each filter's output passes the budget part way through, after the raw bytes were charged.
