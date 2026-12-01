@@ -1166,7 +1166,7 @@ describe('how the source writes an object', () => {
     expect(answers).toStrictEqual([expected, expected]);
   });
 
-  // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for, where MuPDF 1.25.1 and Poppler 25.03 read null; all three read a free object as null.
+  // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for; Ghostscript, MuPDF 1.25.1 and Poppler 25.03 read a free object as null.
   it('reads an object number the cross-reference data has no entry for as not regular, and a free one as regular', () => {
     const pdf = buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '(x)' }] }]);
     const { store } = storeOfEntries(pdf.bytes, [

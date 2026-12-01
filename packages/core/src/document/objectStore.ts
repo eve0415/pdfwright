@@ -438,7 +438,7 @@ export class ObjectStore {
       } else if (entry.type === IN_FILE) {
         spelling = this.inFile(objectNumber, decoded);
       } else {
-        // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for, and reads one written there, where MuPDF 1.25.1, Poppler 25.03 and this read null; all three read a free one as null.
+        // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for, and reads one written there, where this reads null; Ghostscript, MuPDF 1.25.1 and Poppler 25.03 read a free one as null.
         spelling = entry.type === ABSENT ? IRREGULAR : REGULAR;
       }
     } catch (error: unknown) {

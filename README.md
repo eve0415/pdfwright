@@ -327,7 +327,8 @@ The example can still accept a page a renderer inks where the file's cross-refer
 The walk can also be complete for inline image data that the renderers end in different places:
 
 - DCT data with a marker segment that holds `EI` between its last scan and its EOI marker, which MuPDF and Poppler end at that `EI`;
-- CCITTFax data with bytes between its coded rows and its EOFB or RTC marker, which Ghostscript decodes as further codes, and which MuPDF and Poppler end at an `EI` that the ASCII85 text holding them has there;
+- CCITTFax data with bytes between its coded rows and its EOFB or RTC marker, which Ghostscript decodes as further codes;
+- CCITTFax data in ASCII85 text that holds `EI` after the coded rows the image needs, which MuPDF and Poppler end at that `EI`;
 - group 4 CCITTFax data whose EOFB marker is cut short, which Poppler reads past its `EI`;
 - the data of an image that optional content hides, which Ghostscript reads as content up to an `EI` token.
 

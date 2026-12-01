@@ -782,7 +782,7 @@ describe('numbers outside the regular spelling', () => {
     expect([few > 0, many]).toStrictEqual([true, 2 * few]);
   });
 
-  // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for, and draws a content stream written there, where MuPDF 1.25.1 and Poppler 25.03 read null.
+  // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for, and draws a content stream written there.
   it('marks the walk incomplete for a page whose Contents names an object the cross-reference data has no entry for', () => {
     const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: `1 g ${FILL}` }] }));
     const answers = [text, text.replace('/Contents[4 0 R]', '/Contents[4 0 R 99 0 R]')].map(
