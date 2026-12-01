@@ -33,6 +33,7 @@ const SPACES: ReadonlyArray<TestObject> = [
       '/S8[/Indexed/DeviceRGB 1<000000FF80>]',
       '/S9[/ICCBased 104 0 R]',
       `/S10[/Indexed/DeviceGray 256<${'FF'.repeat(257)}>]`,
+      '/S11[/Indexed/DeviceGray 1.0<FF00>]',
       '>>>>',
     ].join(''),
   },
@@ -179,18 +180,21 @@ describe('indexed palettes', () => {
   );
 
   it(
-    'gives no colour for an index that rounds past hival, a hival past 255, or a palette too short for the entry',
+    'gives no colour for an index that rounds past hival, a hival past 255 or written as a real, or a palette too short for the entry',
     inside(() => {
       const lookup = palettes();
       // 8.6.6.3 adjusts an index past hival "to the nearest value within that range", as Ghostscript 10.05.1 and MuPDF 1.25.1 paint it, but Poppler 25.03 paints black. 8.6.6.3 also says "hival shall be no greater than 255". The palette of S8 holds 5 bytes, one short of the second entry.
-      expect([lookup('S4', 1.49), lookup('S4', 1.5), lookup('S4', Number.NaN), lookup('S10', 255), lookup('S8', 1), lookup('S8', 0)]).toStrictEqual([
-        [1, 128 / 255, 0],
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        [0, 0, 0],
-      ]);
+      // 8.6.6.3: hival "shall be an integer"; Poppler 25.03 refuses a real one and paints black.
+      expect([
+        lookup('S4', 1.49),
+        lookup('S4', 1.5),
+        lookup('S4', Number.NaN),
+        lookup('S10', 255),
+        lookup('S8', 1),
+        lookup('S8', 0),
+        lookup('S11', 0),
+        lookup('S0', 0),
+      ]).toStrictEqual([[1, 128 / 255, 0], undefined, undefined, undefined, undefined, [0, 0, 0], undefined, [0]]);
     }),
   );
 });
