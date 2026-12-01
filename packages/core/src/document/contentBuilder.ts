@@ -227,10 +227,18 @@ const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGra
 export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks = {}): ContentSession => {
   const commands: Array<string> = [];
   let finished = false;
+  // Set when a text callback throws: its BT has been written without an ET, so nothing more may be drawn.
+  let broken = false;
+  const ensureWhole = (): void => {
+    if (broken) {
+      throw new ValidationError('a text callback threw, leaving its text object open, so the content can draw nothing more', 'text-object');
+    }
+  };
   const ensureOpen = (): void => {
     if (finished) {
       throw new ValidationError('content can be drawn only inside its draw callback');
     }
+    ensureWhole();
   };
   const push = (command: string): void => {
     ensureOpen();
@@ -553,6 +561,9 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
           },
           draw,
         );
+      } catch (error: unknown) {
+        broken = true;
+        throw error;
       } finally {
         inText = false;
       }
@@ -563,6 +574,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   return {
     content,
     finish: (): FinishedContent => {
+      ensureWhole();
       if (depth !== 0) {
         throw new ValidationError('graphics state save and restore must be balanced');
       }

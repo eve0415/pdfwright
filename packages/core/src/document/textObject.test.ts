@@ -162,6 +162,35 @@ describe('content.text', () => {
     });
   });
 
+  it('ends the content when a text callback throws, since its text object was left open', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const page = document.addPage(PAGE);
+    expect(() => {
+      page.draw(content => {
+        expect(() => {
+          content.text(text => {
+            text.font(font, 9);
+            text.show('A');
+            throw new RangeError('stop');
+          });
+        }).toThrow(RangeError);
+        content.fillColor(gray(0));
+      });
+    }).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'text-object' }));
+    // An error caught inside the callback leaves the text object whole.
+    page.draw(content => {
+      content.text(text => {
+        text.font(font, 9);
+        expect(() => {
+          text.show('Z');
+        }).toThrow(MissingGlyphError);
+        text.show('B');
+      });
+    });
+    expect(pageContent(loadDocument(document.save().toBytes()), 0)).toBe(['q', 'BT', '/F1 9 Tf', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+  });
+
   it('refuses an unmapped code point with MissingGlyphError naming it and its UTF-16 offset, writing and recording nothing', () => {
     const document = createDocument();
     const font = embedFont(document, FONT);
