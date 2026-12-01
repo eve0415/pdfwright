@@ -16,7 +16,7 @@ import { currentMeter } from './operation.ts';
 
 export interface StoreContext extends ObjectStreamContext {
   readonly generationMismatch: 'error' | 'null';
-  /** Approximate budget for parsed objects and decoded object streams kept in memory, in bytes; the object stream used last is kept outside it. */
+  /** Approximate budget for parsed objects and decoded object streams kept in memory, in bytes; the four object streams used last are kept decoded outside it. */
   readonly parsedObjectCacheBytes: number;
 }
 
@@ -54,6 +54,9 @@ const cost = (object: StoredObject, sourceBuffers: ReadonlySet<ArrayBufferLike>)
 // Heap bytes per member of a decoded object stream, for its member table; 56 were measured.
 const BYTES_PER_MEMBER = 64;
 
+// Decoded object streams always kept, the most recently used, whatever their size and outside parsedObjectCacheBytes.
+const PINNED_STREAMS = 4;
+
 // The cache key of a decoded object stream, apart from the key of its stream object, which is its object number.
 const decodedKey = (objectNumber: number): number => -objectNumber - 1;
 
@@ -71,8 +74,8 @@ export class ObjectStore {
   // Parsed objects and decoded object streams, least recently used first, holding at most parsedObjectCacheBytes but always the entry just added.
   private readonly cache = new Map<number, CacheEntry>();
   private cached = 0;
-  // The decoded object stream used last, kept outside the cache and its budget, so that reading its members one after another decodes it once.
-  private inUse: { readonly objectNumber: number; readonly stream: DecodedObjectStream } | undefined;
+  // The PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once.
+  private readonly pinned = new Map<number, DecodedObjectStream>();
   private readonly resolving = new Set<number>();
   private readonly duplicateKeys = new Set<number>();
   private readonly dangling = new Set<string>();
@@ -138,19 +141,26 @@ export class ObjectStore {
   }
 
   /**
-   * The decoded object stream `objectNumber`. The stream used last stays decoded outside the cache; the one it replaces joins the cache as its most recently used entry and counts against parsedObjectCacheBytes from then on.
+   * The decoded object stream `objectNumber`. The four streams used last stay decoded outside the cache, whatever their size, and do not count against parsedObjectCacheBytes.
+   * A stream that leaves those four joins the cache as its most recently used entry, and counts against the budget from then on.
    */
   objectStream(objectNumber: number): DecodedObjectStream {
-    if (this.inUse?.objectNumber === objectNumber) {
-      return this.inUse.stream;
+    const pinned = this.pinned.get(objectNumber);
+    if (pinned !== undefined) {
+      this.pinned.delete(objectNumber);
+      this.pinned.set(objectNumber, pinned);
+      return pinned;
     }
     const cached = this.take(decodedKey(objectNumber));
     const stream = cached?.kind === 'decoded' ? cached.stream : this.decode(objectNumber);
-    // Read after decoding, since a decode that resolves a member of another object stream changes the stream in use.
-    const previous = this.inUse;
-    this.inUse = { objectNumber, stream };
-    if (previous !== undefined) {
-      this.remember(decodedKey(previous.objectNumber), { kind: 'decoded', stream: previous.stream, cost: this.decodedCost(previous.stream) });
+    // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
+    this.pinned.set(objectNumber, stream);
+    for (const [oldestNumber, oldest] of this.pinned) {
+      if (this.pinned.size <= PINNED_STREAMS) {
+        break;
+      }
+      this.pinned.delete(oldestNumber);
+      this.remember(decodedKey(oldestNumber), { kind: 'decoded', stream: oldest, cost: this.decodedCost(oldest) });
     }
     return stream;
   }
