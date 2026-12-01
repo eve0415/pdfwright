@@ -542,7 +542,7 @@ describe('artboards, line ends and rasters as Illustrator saves them', () => {
     const second = edited(
       savedBytes,
       '%_; (ArtboardArray) ,\r',
-      '%_/Dictionary :\r%_150 70 /RealPointRelToROrigin\r%_ (PositionPoint1) ,\r%_200 30 /RealPointRelToROrigin\r%_ (PositionPoint2) ,\r%_(x) /String (ArtboardUUID) ,\r%_(y) /String (ArtboardUUID) ,\r%_; ,\r%_; (ArtboardArray) ,\r',
+      '%_/Dictionary :\r%_150 70 /RealPointRelToROrigin\r%_ (PositionPoint1) ,\r%_200 30 /RealPointRelToROrigin\r%_ (PositionPoint2) ,\r%_1 /Bool (IsArtboardDefaultName) ,\r%_(x) /String (ArtboardUUID) ,\r%_(y) /String (ArtboardUUID) ,\r%_; ,\r%_; (ArtboardArray) ,\r',
     );
     expect(readNative(second, date).document.artboards).toStrictEqual([
       { x: 0, y: 0, width: 100, height: 70 },
@@ -2647,6 +2647,14 @@ describe('several artboards', () => {
       ],
       ['f'],
     ),
+    ...savedPath(
+      [
+        [202.75, -147.5],
+        [222.75, -147.5],
+        [222.75, -127.5],
+      ],
+      ['f'],
+    ),
   ];
 
   it('reads every artboard in array order, each corner and every item measured from the first artboard', () => {
@@ -2667,6 +2675,25 @@ describe('several artboards', () => {
               segments: [
                 { kind: 'line', to: [22, 3], anchor: 'corner' },
                 { kind: 'line', to: [22, 23], anchor: 'corner' },
+              ],
+              closed: true,
+            },
+          ],
+          fillRule: 'nonzero',
+        },
+        fill: { paint: black, overprint: false },
+      },
+      // On the second artboard, still measured from the first: 202.75 + 40.5 and -147.5 - 12.25.
+      {
+        kind: 'path',
+        locked: false,
+        geometry: {
+          subpaths: [
+            {
+              start: [243.25, -159.75],
+              segments: [
+                { kind: 'line', to: [263.25, -159.75], anchor: 'corner' },
+                { kind: 'line', to: [263.25, -139.75], anchor: 'corner' },
               ],
               closed: true,
             },
@@ -2706,21 +2733,28 @@ describe('several artboards', () => {
 
   // An entry that lacks or repeats a position point, or holds a dictionary of its own, places no artboard the reader can trust.
   const entry = artboardEntry(back);
+  // Each refusal names the line it is at: the second entry's opening line, the second of its PositionPoint1 points, or the dictionary inside it.
   it.each([
     {
       case: 'no PositionPoint2',
       lines: entry.filter(line => !line.includes('PositionPoint2') && !line.startsWith('%_260.75')),
-      at: '%_/Dictionary :',
+      at: (bytes: Uint8Array): number => offsetAfter(bytes, '%_; ,\r'),
     },
-    { case: 'a second PositionPoint1', lines: [...entry.slice(0, 4), ...entry.slice(2, 4), ...entry.slice(4)], at: '%_/Dictionary :' },
-    { case: 'a dictionary inside it', lines: [...entry.slice(0, 2), '%_/Dictionary :', '%_; ,', ...entry.slice(2)], at: '%_; ,' },
+    {
+      case: 'a second PositionPoint1',
+      lines: [...entry.slice(0, 4), ...entry.slice(2, 4), ...entry.slice(4)],
+      at: (bytes: Uint8Array): number => lastLine(bytes, '%_200.75 -110.5 /RealPointRelToROrigin\r'),
+    },
+    {
+      case: 'a dictionary inside it',
+      lines: [...entry.slice(0, 2), '%_/Dictionary :', '%_; ,', ...entry.slice(2)],
+      at: (bytes: Uint8Array): number => lastLine(bytes, '%_/Dictionary :\r%_; ,'),
+    },
   ])('refuses an artboard entry with $case', ({ lines, at }) => {
     const bytes = withArtboards(savedNative([[]], date), [artboardEntry(back), lines], [200.75, -150.5, 260.75, -110.5]);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    // The line is the second entry's, found after the first entry's closing line.
-    const second = offsetAfter(bytes, '%_; ,\r');
-    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(second + new TextDecoder().decode(bytes.subarray(second)).indexOf(`${at}\r`))));
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(at(bytes))));
   });
 
   // A structure inside an entry, closed by a keyed line, would otherwise end the walk early and leave artboards out unreported.
@@ -2732,25 +2766,37 @@ describe('several artboards', () => {
     const bytes = withArtboards(savedNative([body], date), entries, [-40.5, 12.25, 59.5, 82.25]);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%_; (Outer) ,'))));
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%_/Array :\r%_/Dictionary :\r%_0 /Int (Placeholder)'))));
   });
 
-  // Position points with no artboard array around them place artboards the reader cannot read, so they are refused rather than left out.
-  it.each(['%_; (ArtboardArray) , ', '%_;  (ArtboardArray) ,', '%_; (Artboards) ,'])('refuses artboard entries whose array ends with %j', end => {
+  // An array end line that names ArtboardArray in any other way is refused at that line, and position points with no artboard array around them at the first of them, so no artboard is left out.
+  it.each([
+    { end: '%_; (ArtboardArray) , ', at: '%_; (ArtboardArray) , ' },
+    { end: '%_;  (ArtboardArray) ,', at: '%_;  (ArtboardArray) ,' },
+    { end: '%_; (Artboards) ,', at: '%_ (PositionPoint1) ,' },
+  ])('refuses artboard entries whose array ends with $end', ({ end, at }) => {
     const bytes = edited(three(body), '%_; (ArtboardArray) ,\r', `${end}\r`);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%_ (PositionPoint1) ,'))));
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, at))));
   });
 
   // Each edge is compared at native precision, so an entry written with an eleventh fractional digit is still the cropmarks' artboard.
-  it('compares an artboard one unit in the eleventh fractional digit wider than the cropmarks at native precision', () => {
-    const bytes = withArtboards(savedNative([[]], date), [artboardEntry({ left: 0, bottom: 0, right: 100.00000000001, top: 70 })], [0, 0, 100, 70]);
-    expect(readNative(bytes, date).document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
+  it('compares the cropmarks with an artboard one unit in the eleventh fractional digit wider at native precision', () => {
+    const bytes = withArtboards(
+      savedNative([[]], date),
+      [artboardEntry({ left: 0, bottom: 0, right: 100.00000000001, top: 70 }), artboardEntry(back)],
+      [0, 0, 100, 70],
+    );
+    expect(readNative(bytes, date).document.artboards[0]).toStrictEqual({ x: 0, y: 0, width: 100, height: 70 });
   });
 
-  it('refuses an artboard one unit in the tenth fractional digit wider than the cropmarks', () => {
-    const bytes = withArtboards(savedNative([[]], date), [artboardEntry({ left: 0, bottom: 0, right: 100.0000000001, top: 70 })], [0, 0, 100, 70]);
+  it('refuses cropmarks one unit in the tenth fractional digit narrower than every artboard', () => {
+    const bytes = withArtboards(
+      savedNative([[]], date),
+      [artboardEntry({ left: 0, bottom: 0, right: 100.0000000001, top: 70 }), artboardEntry(back)],
+      [0, 0, 100, 70],
+    );
     expect(thrown(() => readNative(bytes, date))).toBeInstanceOf(UnsupportedFeatureError);
   });
 
@@ -2762,7 +2808,59 @@ describe('several artboards', () => {
     expect(thrown(() => readNative(bytes, date))).toBeInstanceOf(UnsupportedFeatureError);
   });
 
+  // An artboard section the reader cannot parse exactly is refused, never read around, so no artboard is left out and no cropmarks stand in for an array.
+  const backLines = artboardEntry(back);
+  const otherArray = ['%_/Array :', ...backLines].map(line => `${line}\r`).join('');
+  it.each([
+    { case: 'document data whose end line has a trailing space', edit: ['%AI9_EndDocumentData\r', '%AI9_EndDocumentData \r'] },
+    { case: 'document data without its end line', edit: ['%AI9_EndDocumentData\r', ''] },
+    { case: 'a point key after a tab', edit: ['%_ (PositionPoint1) ,\r', '%_\t(PositionPoint1) ,\r'] },
+    { case: 'a point line with a tab before its kind', edit: ['82.25 /RealPointRelToROrigin\r', '82.25\t/RealPointRelToROrigin\r'] },
+    {
+      case: 'a second artboard array whose end line has a trailing space',
+      edit: ['%_; (ArtboardArray) ,\r', `%_; (ArtboardArray) ,\r${otherArray}%_; (ArtboardArray) , \r`],
+    },
+    { case: 'a second artboard array', edit: ['%_; (ArtboardArray) ,\r', `%_; (ArtboardArray) ,\r${otherArray}%_; (ArtboardArray) ,\r`] },
+    {
+      case: 'the artboard array inside another dictionary',
+      edit: ['%_/Array :\r%_/Dictionary :\r%_0 /Bool', '%_/Dictionary :\r%_/Array :\r%_/Dictionary :\r%_0 /Bool'],
+      also: ['%_; (ArtboardArray) ,\r', '%_; (ArtboardArray) ,\r%_; (Placeholder) ,\r'],
+    },
+    { case: 'a Name key after a tab', edit: ['(Back) /UnicodeString (Name) ,', '(Back) /UnicodeString\t(Name) ,'] },
+    { case: 'a second Name', edit: ['%_(Back) /UnicodeString (Name) ,\r', '%_(Back) /UnicodeString (Name) ,\r%_(Wrong) /UnicodeString (Name) ,\r'] },
+    {
+      case: 'a default-name flag that contradicts itself',
+      edit: ['%_0 /Bool (IsArtboardDefaultName) ,\r', '%_0 /Bool (IsArtboardDefaultName) ,\r%_1 /Bool (IsArtboardDefaultName) ,\r'],
+    },
+    { case: 'no Name and a default-name flag of 0', edit: ['%_(Back) /UnicodeString (Name) ,\r', ''] },
+    { case: 'no default-name flag', edit: ['%_0 /Bool (IsArtboardDefaultName) ,\r', ''] },
+  ])('refuses $case', ({ edit, also }) => {
+    const [needle, replacement] = edit;
+    const once = edited(three(body), needle ?? '', replacement ?? '');
+    const bytes = also === undefined ? once : edited(once, also[0] ?? '', also[1] ?? '');
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined });
+    }
+  });
+
+  it('refuses an artboard array with no artboard', () => {
+    const bytes = withArtboards(savedNative([[]], date), [], [0, 0, 100, 70]);
+    expect(thrown(() => readNative(bytes, date))).toBeInstanceOf(UnsupportedFeatureError);
+  });
+
   describe('count', () => {
+    // The entries are counted before any of them is read, so the 1001st is refused for the count whatever it holds.
+    it('refuses 1001 artboards whose last holds a dictionary of its own with ResourceLimitError', () => {
+      const entries = Array.from({ length: 1001 }, (_, index) => artboardEntry({ left: index * 200, bottom: 0, right: index * 200 + 100, top: 70 }));
+      const last = entries[1000] ?? [];
+      entries[1000] = [...last.slice(0, -1), '%_/Dictionary :', '%_0 /Int (Placeholder) ,', '%_; ,', ...last.slice(-1)];
+      const error = thrown(() => readNative(withArtboards(savedNative([[]], date), entries, [0, 0, 100, 70]), date));
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error).toMatchObject({ reason: 'native-artboard-count' });
+    });
+
     it('reads 1000 artboards', () => {
       const read = readNative(many(1000), date).document.artboards;
       expect(read).toHaveLength(1000);
@@ -2774,5 +2872,78 @@ describe('several artboards', () => {
       expect(error).toBeInstanceOf(ResourceLimitError);
       expect(error).toMatchObject({ reason: 'native-artboard-count' });
     });
+  });
+});
+
+// A bleed line written in another way, or twice, would leave a bleed side read as 0 unreported.
+describe('bleed', () => {
+  const bled = writeNative({ ...document, layers: [] }).bytes;
+  it.each([
+    { case: 'after a tab', replacement: '%_3\t/Real (BleedLeftValue) ,\r' },
+    { case: 'twice', replacement: '%_3 /Real (BleedLeftValue) ,\r%_4 /Real (BleedLeftValue) ,\r' },
+  ])('refuses a bleed line written $case', ({ replacement }) => {
+    const bytes = edited(bled, '%_3 /Real (BleedLeftValue) ,\r', replacement);
+    expect(thrown(() => readNative(bytes, date))).toBeInstanceOf(UnsupportedFeatureError);
+  });
+
+  it('reads the bleed it wrote', () => {
+    expect(readNative(bled, date).document.bleed).toStrictEqual({ left: 3, right: 3, top: 3, bottom: 3 });
+  });
+});
+
+// With one artboard the cropmarks place it and give the native origin, as they did when the model held one artboard; the entry's position points are checked but place nothing.
+describe('one artboard', () => {
+  it('measures from the cropmarks when the entry is a little to the right of them', () => {
+    const bytes = withArtboards(
+      savedNative(
+        [
+          [
+            ...blackFill,
+            ...savedPath(
+              [
+                [6e-11, 3],
+                [20, 3],
+                [20, 20],
+              ],
+              ['f'],
+            ),
+          ],
+        ],
+        date,
+      ),
+      [artboardEntry({ left: 4e-11, bottom: 0, right: 100, top: 70 })],
+      [0, 0, 100, 70],
+    );
+    const read = readNative(bytes, date);
+    expect(read.document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
+    expect(read.document.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [1e-10, 3]);
+    expect(read.nativeOrigin).toBe('artboard-bottom-left');
+  });
+
+  it('measures from the cropmarks when the entry is elsewhere', () => {
+    const bytes = edited(
+      savedNative(
+        [
+          [
+            ...blackFill,
+            ...savedPath(
+              [
+                [12, 23],
+                [32, 23],
+                [32, 43],
+              ],
+              ['f'],
+            ),
+          ],
+        ],
+        date,
+      ),
+      '%AI3_Cropmarks: 0 0 100 70',
+      '%AI3_Cropmarks: 10 20 110 90',
+    );
+    const read = readNative(bytes, date);
+    expect(read.document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
+    expect(read.document.layers[0]?.items[0]).toHaveProperty('geometry.subpaths.0.start', [2, 3]);
+    expect(read.nativeOrigin).toBeUndefined();
   });
 });
