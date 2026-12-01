@@ -22,7 +22,7 @@ import {
 } from '../../index.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { withDocumentOperation } from '../documentInternals.ts';
-import { currentMeter } from '../operation.ts';
+import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from '../operation.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 const box = rect(pt(0), pt(0), pt(100), pt(100));
@@ -687,7 +687,7 @@ it('refuses an optional content usage application without categories', () => {
 });
 
 const manyGroups = (size: number, pages: number): LoadedDocument => {
-  const objects = Array.from({ length: size }, (_, index) => group(1000 + index, `Layer ${String(index)}`));
+  const objects = Array.from({ length: size }, (_, index) => group(1000 + 2 * pages + index, `Layer ${String(index)}`));
   const refs = objects.map(({ number }) => `${String(number)} 0 R`);
   const artwork = Array.from({ length: pages }, (_, index) => ({
     resources: `/Properties<</L ${refs[index] ?? ''}>>`,
@@ -748,6 +748,66 @@ it('updates the target configuration index across draws without rereading its la
     });
   };
   expect(additionalWork(8000)).toBeLessThanOrEqual(additionalWork(2000) + 8192);
+});
+
+const interleavedWork = (size: number, marks: boolean): number => {
+  const source = manyGroups(size, size);
+  const target = pdf(
+    Array.from({ length: size }, () => ({ content: '', resources: '' })),
+    [],
+  );
+  const limits = { maxProcessedBytes: defaultMaxProcessedBytes(0), maxImageBytes: defaultMaxImageBytes(0) };
+  return withOperation([source, target], limits, () => {
+    for (let index = 0; index < size; index++) {
+      append(target, placePage(target, source, index), index);
+      if (marks) {
+        target.page(index).appendContent(content => {
+          content.path(path => path.rect(pt(1), pt(1), pt(10), pt(10)));
+          content.fill('nonzero');
+        });
+      }
+    }
+    return currentMeter().used;
+  });
+};
+
+it('charges linear work for layered draws interleaved with marks', () => {
+  const small = interleavedWork(250, true);
+  const medium = interleavedWork(500, true);
+  const large = interleavedWork(1000, true);
+  for (const [interleaved, uninterrupted] of [
+    [small, interleavedWork(250, false)],
+    [medium, interleavedWork(500, false)],
+    [large, interleavedWork(1000, false)],
+  ] as const) {
+    expect(interleaved).toBeLessThanOrEqual(2 * uninterrupted);
+  }
+  expect(medium).toBeLessThanOrEqual(2.2 * small);
+  expect(large).toBeLessThanOrEqual(2.2 * medium);
+}, 20_000);
+
+it.each([
+  ['OCProperties', 28, '<</OCGs[20 0 R]/D<</Intent/Design>>>>'],
+  ['configuration', 29, '<</Intent/Design>>'],
+  ['group', 20, 'null'],
+] as const)('rereads the target %s after it changes between draws', (_, number, replacement) => {
+  const page = { content: marked('T', word('T', 65)), resources: font + '/Properties<</T 20 0 R>>' };
+  const target = pdf([page], [group(20, 'Target'), { number: 28, body: '<</OCGs[20 0 R]/D 29 0 R>>' }, { number: 29, body: '<<>>' }], '/OCProperties 28 0 R');
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const form = placePage(target, source, 0);
+  append(target, placePage(target, target, 0));
+  const ref = { kind: 'reference', objectNumber: number, generation: 0 } as const;
+  if (replacement === 'null') {
+    target.delete(ref);
+  } else {
+    const edited = pdf([page], [{ number, body: replacement }]);
+    target.set(ref, edited.get(ref));
+  }
+  const draw = (): void => {
+    append(target, form);
+  };
+  expect(draw).toThrow(UnsupportedFeatureError);
+  expect(draw).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
 });
 
 const printRepeatingGroup = (groups: number): string => `<</Event/Print/Category[/Print]/OCGs[${'20 0 R '.repeat(groups)}]>>`;

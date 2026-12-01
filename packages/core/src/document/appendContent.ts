@@ -34,7 +34,7 @@ export interface ContentFeatures {
 }
 
 export interface ContentContext extends ResourceContext {
-  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'objectRevision' | 'setOwned'>;
+  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'setOwned'>;
   readonly handles: DocumentHandles;
   /** Objects already written for the document's images and groups. */
   readonly placed: ResourceNumbers;
@@ -329,7 +329,6 @@ const built = (
     copies: context.placed.copiedNumbers,
     catalogEdits,
     firstNewObject: context.objects.size,
-    objectRevision: context.objects.objectRevision,
     reserve: () => context.objects.add({ kind: 'null' }).objectNumber,
     write: (id, value) => {
       context.objects.setOwned(pdfReference(id, 0), value);

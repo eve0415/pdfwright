@@ -238,6 +238,10 @@ interface TargetApplication {
 }
 
 interface TargetIndex {
+  catalogValue: PdfDirectObject | undefined;
+  readonly catalogRepeated: boolean;
+  readonly dependencies: Set<number>;
+  readonly watch: { readonly revision: number } | undefined;
   revision: number | undefined;
   properties: PdfDictionaryEntries | undefined;
   defaults: PdfDictionaryEntries | undefined;
@@ -255,14 +259,24 @@ interface TargetIndex {
 
 const targets = new WeakMap<OptionalContentObjects, TargetIndex>();
 
-const targetIndex = (objects: OptionalContentObjects, catalog: PdfDictionaryEntries | undefined, firstNewObject = Infinity, revision?: number): TargetIndex => {
+const targetIndex = (objects: FormCatalogObjects, catalog: PdfDictionaryEntries, firstNewObject = Infinity): TargetIndex => {
+  const catalogValue = catalog.get(PROPERTIES);
+  const catalogRepeated = repeatsKeys(catalog);
   const known = targets.get(objects);
-  if (known !== undefined && revision !== undefined && known.revision === revision) {
+  if (known !== undefined && known.catalogValue === catalogValue && known.catalogRepeated === catalogRepeated && known.revision === known.watch?.revision) {
     return known;
   }
-  const config = configuration(objects, catalog, targetFailure);
-  const read = reader(objects, targetFailure);
-  const properties = dictionaryOf(read(catalog?.get(PROPERTIES)));
+  const dependencies = new Set<number>();
+  const tracked: OptionalContentObjects = {
+    generationOf: number => {
+      dependencies.add(number);
+      return objects.generationOf(number);
+    },
+    resolve: (number, generation) => objects.resolve(number, generation),
+  };
+  const config = configuration(tracked, catalog, targetFailure);
+  const read = reader(tracked, targetFailure);
+  const properties = dictionaryOf(read(catalogValue));
   const defaults = defaultEntries(read, properties);
   const base = read(defaults?.get(BASE));
   const name = nameOf(base);
@@ -270,21 +284,21 @@ const targetIndex = (objects: OptionalContentObjects, catalog: PdfDictionaryEntr
   if (base !== undefined && name !== 'ON' && name !== 'OFF' && name !== 'Unchanged') {
     conflict('the target default configuration has an unknown optional content base state');
   }
-  checkTargetReferences(objects, read, defaults, firstNewObject);
+  checkTargetReferences(tracked, read, defaults, firstNewObject);
   const intents: Array<Intent> = [config?.intents ?? view];
   const alternates = items(read, properties?.get(CONFIGS), targetFailure).map(value => {
     const entries = dictionaryOf(read(value));
     if (entries === undefined || repeatsKeys(entries)) {
       return targetFailure();
     }
-    checkTargetReferences(objects, read, entries, firstNewObject);
+    checkTargetReferences(tracked, read, entries, firstNewObject);
     const names = groupIntents(read, entries);
     intents.push(names.includes('All') ? 'all' : new Set(names));
     return entries;
   });
   const values = new Set<string>();
   for (const ref of references(items(read, properties?.get(GROUPS), targetFailure))) {
-    if (ref.objectNumber >= firstNewObject || objects.generationOf(ref.objectNumber) === undefined) {
+    if (ref.objectNumber >= firstNewObject || tracked.generationOf(ref.objectNumber) === undefined) {
       conflict('the target optional content configuration names an absent object');
     }
     const group = read(ref);
@@ -299,8 +313,13 @@ const targetIndex = (objects: OptionalContentObjects, catalog: PdfDictionaryEntr
       slots.set(app.signature, { index: app.index, entries: app.entries, groups: pdfArray([...app.items]) });
     }
   }
+  const watch = objects.watchObjects?.(dependencies);
   const index: TargetIndex = {
-    revision,
+    catalogValue,
+    catalogRepeated,
+    dependencies,
+    watch,
+    revision: watch?.revision,
     properties,
     defaults,
     alternates,
@@ -314,7 +333,7 @@ const targetIndex = (objects: OptionalContentObjects, catalog: PdfDictionaryEntr
     radios: new Set(references(items(read, defaults?.get(RADIO), targetFailure)).map(referenceKey)),
     entryCount: config?.entryCount ?? 0,
   };
-  if (revision !== undefined) {
+  if (watch !== undefined) {
     targets.set(objects, index);
   }
   return index;
@@ -561,10 +580,7 @@ export const prepareOptionalContent = (
     if (parts !== undefined) {
       withDocumentOperation(target, () => {
         const catalog = dictionaryOf(reader(parts.objects, targetFailure)(parts.objects.trailer(parts.structure.trailer).get(ROOT)));
-        if (catalog === undefined) {
-          targetFailure();
-        }
-        checkTargetIntents(targetIndex(parts.objects, catalog, parts.objects.size, parts.objects.objectRevision), groups);
+        checkTargetIntents(targetIndex(parts.objects, catalog ?? targetFailure(), parts.objects.size), groups);
       });
     }
   } else if (groups.some(group => group.effective !== applies(group.intents, view))) {
@@ -678,7 +694,7 @@ const separateGroup = (read: Read, ref: PdfReference, values: Set<string>, objec
 
 // ISO 32000-1:2008, Tables 100–103: register groups and project the source configuration onto their new references.
 const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog: PdfDictionaryEntries, resolver: FormCatalogObjects): FormCatalogUpdate => {
-  const target = targetIndex(resolver, catalog, objects.firstNewObject, objects.objectRevision);
+  const target = targetIndex(resolver, catalog, objects.firstNewObject);
   try {
     for (const { placement } of batch) {
       checkTargetIntents(target, placement.groups);
@@ -687,7 +703,8 @@ const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog
     return {
       changed,
       installed: () => {
-        target.revision = resolver.objectRevision;
+        target.catalogValue = catalog.get(PROPERTIES);
+        target.revision = target.watch?.revision;
       },
     };
   } catch (error: unknown) {
@@ -809,6 +826,7 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
       const reference = pdfReference(number, 0);
       objects.copies.set(identity, number);
       objects.write(number, pdfArray(members));
+      target.dependencies.add(number);
       radios.add(referenceKey(reference));
       newRadios.push(reference);
     }

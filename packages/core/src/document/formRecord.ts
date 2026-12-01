@@ -1,6 +1,7 @@
 import type { OptionalContentObjects } from '../content/optionalContent.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { EditedObjects } from './editedObjects.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { BoxName } from './loadedPage.ts';
 import type { PdfDocument } from './pdfDocument.ts';
@@ -55,7 +56,7 @@ export interface PdfForm {
   readonly placement: PlacementReport;
 }
 
-export type FormCatalogObjects = OptionalContentObjects & { readonly objectRevision?: number };
+export type FormCatalogObjects = OptionalContentObjects & Partial<Pick<EditedObjects, 'watchObjects'>>;
 
 export interface FormCatalogUpdate {
   readonly changed: boolean;
@@ -68,7 +69,6 @@ export type FormCatalogEdit = (catalog: PdfDictionaryEntries, objects: FormCatal
 /** Allocates an object number before visiting its references, so cycles and shared objects require one number each. */
 export interface FormObjects {
   readonly firstNewObject?: number;
-  readonly objectRevision?: number;
   readonly reserve: () => number;
   readonly write: (number: number, value: PdfObject) => void;
   readonly copies: Map<object, number>;
