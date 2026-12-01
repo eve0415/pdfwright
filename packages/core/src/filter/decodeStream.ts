@@ -134,13 +134,13 @@ const cryptFilter = (name: PdfObject | undefined): 'identity' | 'other' | 'not-a
   return latin1(name.bytes) === 'Identity' ? 'identity' : 'other';
 };
 
+// ISO 32000-1:2008, 7.3.9: a null value is the same as omitting the entry, and 7.3.10 reads a reference to a nonexistent object as null.
+const integerOrAbsent = (value: PdfObject | undefined): boolean => value === undefined || value.kind === 'null' || value.kind === 'integer';
+
 /**
  * Reads through `deref`, one step each, the decode parameters each filter of `chain` reads, in chain order, before any filter runs.
  * It stops after the first filter a decode refuses: a malformed one, one with a decode parameter of the wrong type, one that is not implemented, or a Crypt filter that needs decryption. The filters after it are never applied, so nothing they would read is read.
  */
-// ISO 32000-1:2008, 7.3.9: a null value is the same as omitting the entry, and 7.3.10 reads a reference to a nonexistent object as null.
-const integerOrAbsent = (value: PdfObject | undefined): boolean => value === undefined || value.kind === 'null' || value.kind === 'integer';
-
 const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): ReadonlyArray<PlannedFilter> => {
   const planned: Array<PlannedFilter> = [];
   for (const [index, link] of chain.entries()) {
