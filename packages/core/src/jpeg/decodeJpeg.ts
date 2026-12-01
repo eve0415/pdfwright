@@ -94,12 +94,21 @@ interface ProgressiveEntry extends ProgressiveScan {
 
 type ScanEntry = SequentialEntry | ProgressiveEntry;
 
+// A Huffman table as a DHT segment defines it, checked but built into its decoding form only when a scan selects it, so that tables no scan uses cost no more than reading them.
+interface HuffmanDefinition {
+  readonly data: Uint8Array;
+  /** The offset of the 16 code-length counts; the values follow them. */
+  readonly start: number;
+  readonly symbolCount: number;
+  table: HuffmanTable | undefined;
+}
+
 interface ParserState {
   readonly quantization: Array<Uint16Array | undefined>;
   /** How many times each quantization table destination has been given values other than those it held. */
   readonly quantizationChanges: Array<number>;
-  readonly dc: Array<HuffmanTable | undefined>;
-  readonly ac: Array<HuffmanTable | undefined>;
+  readonly dc: Array<HuffmanDefinition | undefined>;
+  readonly ac: Array<HuffmanDefinition | undefined>;
   frame: Frame | undefined;
   /** Whether the frame header is SOF2. */
   progressive: boolean;
@@ -259,11 +268,11 @@ const quantizationTables = (
   }
 };
 
-// ITU-T T.81 (1992), B.2.4.2 and Figure B.7 define the 16 code-length counts and their values.
+// ITU-T T.81 (1992), B.2.4.2 and Figure B.7 define the 16 code-length counts and their values; each table is checked here and built when a scan selects it.
 const huffmanTables = (
   data: Uint8Array,
   bounds: SegmentBounds,
-  tables: { readonly dc: Array<HuffmanTable | undefined>; readonly ac: Array<HuffmanTable | undefined>; readonly steps: WorkBudget },
+  tables: { readonly dc: Array<HuffmanDefinition | undefined>; readonly ac: Array<HuffmanDefinition | undefined>; readonly steps: WorkBudget },
 ): void => {
   const { start, end } = bounds;
   let position = start;
@@ -274,42 +283,59 @@ const huffmanTables = (
     if (tableClass > 1 || destination > 3 || position + 16 > end) {
       return invalid(position - 1, 'Huffman table selector is invalid');
     }
-    const counts = data.subarray(position, position + 16);
+    const countsStart = position;
+    let symbolCount = 0;
+    let code = 0;
+    let oversubscribed = false;
+    for (let length = 1; length <= 16; length++) {
+      const count = data[countsStart + length - 1] ?? 0;
+      oversubscribed ||= code + count > 2 ** length;
+      code = (code + count) * 2;
+      symbolCount += count;
+    }
     position += 16;
-    const symbolCount = counts.reduce((sum, count) => sum + count, 0);
     tables.steps.charge(16 + symbolCount);
     if (position + symbolCount > end || symbolCount === 0) {
       return invalid(position, 'Huffman values are invalid');
     }
-    const symbols = data.slice(position, position + symbolCount);
     position += symbolCount;
-    const minimum = new Int32Array(17);
-    const maximum = new Int32Array(17);
-    const offsets = new Int32Array(17);
-    minimum.fill(-1);
-    maximum.fill(-1);
-    let code = 0;
-    let offset = 0;
-    for (let length = 1; length <= 16; length++) {
-      const count = counts[length - 1] ?? 0;
-      if (code + count > 2 ** length) {
-        return invalid(position, 'Huffman code lengths oversubscribe the tree');
-      }
-      if (count > 0) {
-        minimum[length] = code;
-        maximum[length] = code + count - 1;
-        offsets[length] = offset;
-      }
-      code = (code + count) * 2;
-      offset += count;
+    if (oversubscribed) {
+      return invalid(position, 'Huffman code lengths oversubscribe the tree');
     }
-    const table = { minimum, maximum, offsets, symbols };
+    const definition = { data, start: countsStart, symbolCount, table: undefined };
     if (tableClass === 0) {
-      tables.dc[destination] = table;
+      tables.dc[destination] = definition;
     } else {
-      tables.ac[destination] = table;
+      tables.ac[destination] = definition;
     }
   }
+};
+
+// ITU-T T.81 (1992), F.2.2.3 and Figure F.15: the smallest and largest code of each length and the offset of its first value, built once per definition.
+const huffmanTable = (definition: HuffmanDefinition | undefined): HuffmanTable | undefined => {
+  if (definition === undefined || definition.table !== undefined) {
+    return definition?.table;
+  }
+  const { data, start, symbolCount } = definition;
+  const minimum = new Int32Array(17);
+  const maximum = new Int32Array(17);
+  const offsets = new Int32Array(17);
+  minimum.fill(-1);
+  maximum.fill(-1);
+  let code = 0;
+  let offset = 0;
+  for (let length = 1; length <= 16; length++) {
+    const count = data[start + length - 1] ?? 0;
+    if (count > 0) {
+      minimum[length] = code;
+      maximum[length] = code + count - 1;
+      offsets[length] = offset;
+    }
+    code = (code + count) * 2;
+    offset += count;
+  }
+  definition.table = { minimum, maximum, offsets, symbols: data.slice(start + 16, start + 16 + symbolCount) };
+  return definition.table;
 };
 
 interface ScanSelector {
@@ -354,8 +380,8 @@ const scanHeader = (data: Uint8Array, bounds: SegmentBounds, state: ParserState,
       return invalid(position, 'component is coded in an earlier scan');
     }
     // ITU-T T.81 (1992), B.2.3 and B.2.4: a scan uses the Huffman tables installed when its SOS marker is read, and B.2.2: a component uses the quantization table installed when its scan starts.
-    const dcTable = dc[Math.floor(selector / 16)];
-    const acTable = ac[selector % 16];
+    const dcTable = huffmanTable(dc[Math.floor(selector / 16)]);
+    const acTable = huffmanTable(ac[selector % 16]);
     const quantizationTable = quantization[component.quantization];
     if (dcTable === undefined || acTable === undefined || quantizationTable === undefined) {
       return invalid(position, 'scan table is missing');
@@ -399,8 +425,8 @@ const progressiveHeader = (data: Uint8Array, bounds: SegmentBounds, state: Parse
   const components = selectors.map(({ component, index, selector, position }): ProgressiveScanComponent => {
     const dcSelector = selector >> 4;
     const acSelector = selector & 15;
-    const dcTable = dc && high === 0 ? state.dc[dcSelector] : undefined;
-    const acTable = dc ? undefined : state.ac[acSelector];
+    const dcTable = dc && high === 0 ? huffmanTable(state.dc[dcSelector]) : undefined;
+    const acTable = dc ? undefined : huffmanTable(state.ac[acSelector]);
     if (dcSelector > 3 || acSelector > 3 || (dc && high === 0 && dcTable === undefined) || (!dc && acTable === undefined)) {
       return invalid(position, 'scan table is missing');
     }
