@@ -1,0 +1,109 @@
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import { createDocument } from '../../document/pdfDocument.ts';
+import { rect } from '../../document/rect.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { pt } from '../../length/length.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+
+import { embedFont } from './embedFont.ts';
+import { splitByFont } from './splitByFont.ts';
+
+const GLYPHS = [{ advance: 500 }, { advance: 600 }, { advance: 700 }, { advance: 800 }, { advance: 900 }];
+
+// The first font maps A and B and U+845B without variants; the second maps A, B, C and U+845B with a variant for VS17.
+const FIRST = parseTrueTypeFont(
+  syntheticTrueType({
+    name: 'SplitFirst',
+    glyphs: GLYPHS,
+    characters: [
+      [0x41, 1],
+      [0x42, 2],
+      [0x84_5b, 3],
+    ],
+  }),
+);
+const SECOND = parseTrueTypeFont(
+  syntheticTrueType({
+    name: 'SplitSecond',
+    glyphs: GLYPHS,
+    characters: [
+      [0x41, 1],
+      [0x42, 2],
+      [0x43, 3],
+      [0x84_5b, 3],
+    ],
+    variations: [{ selector: 0xe_01_00, defaults: [], glyphs: [[0x84_5b, 4]] }],
+  }),
+);
+
+describe('splitByFont', () => {
+  it('keeps a character in the font of the run before it when that font maps it, and otherwise takes the first font that does', () => {
+    expect(splitByFont('ABCAB', [FIRST, SECOND])).toStrictEqual([
+      { font: 0, text: 'AB' },
+      { font: 1, text: 'CAB' },
+    ]);
+    expect(splitByFont('CAB', [SECOND, FIRST])).toStrictEqual([{ font: 0, text: 'CAB' }]);
+  });
+
+  it('gives characters no font maps, unpaired surrogates included, a run without a font', () => {
+    expect(splitByFont('AZ\u{1F600}B\u{D800}', [FIRST, SECOND])).toStrictEqual([
+      { font: 0, text: 'A' },
+      { font: undefined, text: 'Z\u{1F600}' },
+      { font: 0, text: 'B' },
+      { font: undefined, text: '\u{D800}' },
+    ]);
+  });
+
+  it('takes the font that maps a variation sequence, and the base character alone where no font maps the sequence', () => {
+    expect(splitByFont('\u{845B}\u{845B}\u{E0100}', [FIRST, SECOND])).toStrictEqual([
+      { font: 0, text: '\u{845B}' },
+      { font: 1, text: '\u{845B}\u{E0100}' },
+    ]);
+    expect(splitByFont('\u{845B}\u{845B}\u{E0101}', [FIRST, SECOND])).toStrictEqual([{ font: 0, text: '\u{845B}\u{845B}\u{E0101}' }]);
+  });
+
+  it('keeps a variation selector with nothing before it in the run that follows, losing no character', () => {
+    expect(splitByFont('\u{E0100}A', [FIRST])).toStrictEqual([{ font: 0, text: '\u{E0100}A' }]);
+    expect(splitByFont('A\u{E0100}\u{FE00}C', [FIRST, SECOND])).toStrictEqual([
+      { font: 0, text: 'A\u{E0100}\u{FE00}' },
+      { font: 1, text: 'C' },
+    ]);
+    expect(splitByFont('', [FIRST])).toStrictEqual([]);
+  });
+
+  it('refuses a font this library did not read', () => {
+    expect(() => splitByFont('A', [{ ...FIRST }])).toThrow(InvalidArgumentError);
+  });
+
+  describe('properties', () => {
+    it('splits text into runs that join back to it and that each run font shows without a missing glyph', () => {
+      const characters = ['A', 'B', 'C', 'Z', '\u{845B}', '\u{E0100}', '\u{FE00}', '\u{D800}', '\u{1F600}'];
+      fc.assert(
+        fc.property(fc.array(fc.constantFrom(...characters), { maxLength: 30 }), units => {
+          const text = units.join('');
+          const fonts = [FIRST, SECOND];
+          const runs = splitByFont(text, fonts);
+          expect(runs.map(run => run.text).join('')).toBe(text);
+          const document = createDocument();
+          const handles = fonts.map(font => embedFont(document, font));
+          document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+            content.text(builder => {
+              for (const run of runs) {
+                const handle = run.font === undefined ? undefined : handles[run.font];
+                if (handle !== undefined) {
+                  builder.font(handle, 9);
+                  builder.show(run.text);
+                }
+              }
+            });
+          });
+          // Neighbouring runs differ in font.
+          expect(runs.slice(1).every((run, index) => run.font !== runs[index]?.font)).toBe(true);
+        }),
+      );
+    });
+  });
+});
