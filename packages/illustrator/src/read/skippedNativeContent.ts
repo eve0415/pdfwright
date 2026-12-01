@@ -10,6 +10,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `'guide'`: a guide, a path ended with `(op) *`.
  * - `'hidden-object'`: an object, group or clipping group after an item-level `1 Xw`, until `0 Xw`.
  * - `'object-transparency'`: a painted path or a raster under an `Xy` transparency line other than the neutral one, a group whose transparency has a blending mode or knockout, or a clipping group with any transparency.
+ * - `'paint'`: a path that fills or strokes with a spot colour whose alternate is RGB, `c m y k r g b (name) t 1 Xx` or `XX`.
  * - `'plugin-art'`: plugin art, `(name) a b c XP` after `0 Ae`.
  * - `'raster-colour'`: a raster in a named process colour, `1 [c m y k /DeviceCMYK (name) /Process] XC`.
  * - `'raster-transform'`: a raster that is mirrored, rotated or skewed.
@@ -22,6 +23,7 @@ export type SkippedNativeKind =
   | 'guide'
   | 'hidden-object'
   | 'object-transparency'
+  | 'paint'
   | 'plugin-art'
   | 'raster-colour'
   | 'raster-transform'
@@ -48,6 +50,7 @@ const REFUSAL_REASONS = {
   guide: 'native-guide',
   'hidden-object': 'native-hidden-object',
   'object-transparency': 'native-object-transparency',
+  paint: 'native-paint',
   'plugin-art': 'native-plugin-art',
   'raster-colour': 'native-raster-colour',
   'raster-transform': 'native-raster-transform',

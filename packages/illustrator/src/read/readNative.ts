@@ -192,6 +192,16 @@ const parseSubpath = (cursor: Cursor): Subpath => {
   return { start, segments };
 };
 
+/** A construct the model cannot hold: the kind it is skipped as, what a refusal of it says, and, for a path painted with a paint the model cannot hold, how it is drawn, which a compound path compares across its members. */
+interface Unholdable {
+  readonly skip: RefusedNativeKind;
+  readonly description: string;
+  readonly signature?: string;
+}
+
+/** A paint line's value: a paint the model holds, or a paint it cannot hold, which leaves out each object that paints with it, with its value as text, so that two lines of an equal value are one paint. */
+type PaintRead = Paint | (Unholdable & { readonly value: string });
+
 const cmykOf = (match: RegExpExecArray, offset: number): readonly [number, number, number, number] => [
   real(match[1], offset),
   real(match[2], offset),
@@ -202,7 +212,7 @@ const cmykOf = (match: RegExpExecArray, offset: number): readonly [number, numbe
 /** The paint operators that set the fill; their capitalised forms set the stroke. */
 const FILL_PAINTS: ReadonlySet<string> = new Set(['k', 'x', 'g', 'Xk', 'Xx']);
 
-const parsePaint = ({ text, offset }: LineRecord): Paint => {
+const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
   const process = /^(\S+) (\S+) (\S+) (\S+) [kK]$/u.exec(text);
   if (process !== null) {
     return { kind: 'process', cmyk: cmykOf(process, offset) };
@@ -231,6 +241,17 @@ const parsePaint = ({ text, offset }: LineRecord): Paint => {
     }
     return { kind: 'process', cmyk };
   }
+  // A spot colour written with CMYK and RGB components, its name, a tint and a flag. In files saved by Illustrator 28 to 31 the flag is 1, and the page defines the colorant with a DeviceRGB alternate made of the RGB components, which a SpotColor cannot hold; what a flag of 0 paints those files do not show.
+  const custom = /^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\(.*\)) (\S+) (\S+) X[xX]$/u.exec(text);
+  if (custom !== null) {
+    const components = numbers(custom.slice(1, 8), offset);
+    const name = parseNativeLiteral(custom[8] ?? '', offset);
+    const tint = real(custom[9], offset);
+    if (real(custom[10], offset) !== 1) {
+      throw unsupported(`unsupported native spot colour ${text}`, offset);
+    }
+    return { skip: 'paint', description: 'native spot colour with an RGB alternate', value: JSON.stringify([components, name, tint]) };
+  }
   throw unsupported(`unsupported native paint ${text}`, offset);
 };
 
@@ -245,8 +266,8 @@ type Transparency = { readonly kind: 'neutral' } | { readonly kind: 'alpha-is-sh
 
 /** The paint, stroke and transparency state a painting operator uses. Each value is unset at the start of a layer, and an operator that uses an unset value is refused. */
 interface GraphicState {
-  fill: Tagged<Paint> | undefined;
-  stroke: Tagged<Paint> | undefined;
+  fill: Tagged<PaintRead> | undefined;
+  stroke: Tagged<PaintRead> | undefined;
   overprintFill: boolean | undefined;
   overprintStroke: boolean | undefined;
   strokeWidth: number | undefined;
@@ -486,7 +507,8 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   if (paintOperator !== undefined) {
     const paint = parsePaint(cursor.takeRecord());
     // A paint is identified by its value, so that the same colour written two ways is one paint.
-    setGraphic(state, FILL_PAINTS.has(paintOperator) ? 'fill' : 'stroke', tagged(state, JSON.stringify(paint), paint));
+    const key = 'skip' in paint ? `unholdable ${paint.value}` : JSON.stringify(paint);
+    setGraphic(state, FILL_PAINTS.has(paintOperator) ? 'fill' : 'stroke', tagged(state, key, paint));
     return true;
   }
   if (TRANSPARENCY_LINE.test(line)) {
@@ -568,22 +590,24 @@ interface Painting {
   readonly stroke?: Stroke;
 }
 
-const fillOf = (state: LayerState, offset: number): Fill => ({ paint: used(state, 'fill', offset).value, overprint: used(state, 'overprintFill', offset) });
+// A fill, or the paint the model cannot hold that it would fill with; the overprint is refused first when it is unset.
+const fillOf = (state: LayerState, offset: number): Fill | Unholdable => {
+  const paint = used(state, 'fill', offset).value;
+  const overprint = used(state, 'overprintFill', offset);
+  return 'skip' in paint ? paint : { paint, overprint };
+};
 
-const strokeOf = (state: LayerState, offset: number): Stroke => {
+// A stroke, or the paint the model cannot hold that it would stroke with; its style, width and overprint are checked first.
+const strokeOf = (state: LayerState, offset: number): Stroke | Unholdable => {
   const paint = used(state, 'stroke', offset).value;
   // The model strokes with butt caps, miter joins, a miter limit of 10 and a solid line.
   if (used(state, 'cap', offset) !== 0 || used(state, 'join', offset) !== 0 || used(state, 'miterLimit', offset) !== 10 || used(state, 'dashed', offset)) {
     throw new UnsupportedFeatureError(`unsupported native stroke style at native byte ${String(offset)}`, 'native-stroke-style');
   }
-  return { paint, width: used(state, 'strokeWidth', offset), overprint: used(state, 'overprintStroke', offset) };
+  const width = used(state, 'strokeWidth', offset);
+  const overprint = used(state, 'overprintStroke', offset);
+  return 'skip' in paint ? paint : { paint, width, overprint };
 };
-
-/** A construct the model cannot hold: the kind it is skipped as, and what a refusal of it says. */
-interface Unholdable {
-  readonly skip: RefusedNativeKind;
-  readonly description: string;
-}
 
 /** What a path object's operator draws with: its painting, or none for a clipping path, its fill rule and its lock. */
 interface Drawing {
@@ -624,6 +648,13 @@ const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerSta
     fill === undefined ? null : [identityOf(graphic, 'fill'), graphic.overprintFill],
     stroke === undefined ? null : [identityOf(graphic, 'stroke'), graphic.strokeWidth, graphic.overprintStroke],
   ]);
+  // A path painted with a paint the model cannot hold is left out, after every value it uses has been checked.
+  if (fill !== undefined && 'skip' in fill) {
+    return { ...fill, signature };
+  }
+  if (stroke !== undefined && 'skip' in stroke) {
+    return { ...stroke, signature };
+  }
   let painting: Painting;
   if (stroke === undefined) {
     painting = fill === undefined ? {} : { fill };
@@ -727,8 +758,9 @@ const parseCompoundPath = (cursor: Cursor, state: LayerState, depth: number): Co
     }
   }
   const [first] = drawn;
-  // Members drawn differently are refused whether or not another member is left out.
-  const mismatch = drawn.find(member => member.drawing.signature !== first?.drawing.signature);
+  // Members drawn differently are refused whether or not another member is left out, and a member painted with a paint the model cannot hold is compared too.
+  const signed = members.filter(member => member.drawing.signature !== undefined);
+  const mismatch = signed.find(member => member.drawing.signature !== signed[0]?.drawing.signature);
   if (mismatch !== undefined) {
     throw unsupported('compound path members are drawn differently', mismatch.object.operator.offset);
   }
@@ -833,7 +865,8 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
     throw new ParseError('raster colour plane does not hold one byte for each component of each pixel', data.offset);
   }
   // A spot raster is read when the fill in effect, which this package writes before it, is the same colorant at full tint without overprint; reading one from its declaration alone is outside this reader, and that refusal comes before any skip.
-  const fill = spot === undefined ? undefined : used(state, 'fill', ending.offset).value;
+  const paint = spot === undefined ? undefined : used(state, 'fill', ending.offset).value;
+  const fill = paint === undefined || 'skip' in paint ? undefined : paint;
   if (
     spot !== undefined &&
     (fill?.kind !== 'spot' ||

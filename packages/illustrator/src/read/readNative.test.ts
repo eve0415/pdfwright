@@ -922,9 +922,87 @@ describe('grammar of files saved by Illustrator', () => {
       ]);
     });
 
+    const rgbSpot = '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1 Xx';
+
+    it('leaves out a path filled with a spot colour whose alternate is RGB, and reads a stroked path after it', () => {
+      const body = [...blackFill, '0 R', '0 0 0 1 K', defaultStyle, rgbSpot, ...savedPath(first, ['f']), ...savedPath(second, ['s'])];
+      const { bytes, items, skipped } = readBody(body);
+      expect(items).toStrictEqual([
+        { kind: 'path', locked: false, geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' }, stroke: { paint: black, width: 1, overprint: false } },
+      ]);
+      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '1 10 m') }]);
+      expect(refusal(bytes)).toMatchObject({ reason: 'native-paint', message: expect.stringMatching(atOffset(startOf(bytes, '1 10 m'))) });
+    });
+
+    it('leaves out a path stroked with a spot colour whose alternate is RGB', () => {
+      const { bytes, items, skipped } = readBody(fillAndStroke('0 0 0 1 k', rgbSpot.replace(' Xx', ' XX')));
+      expect(items).toStrictEqual([]);
+      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '1 10 m') }]);
+    });
+
+    it('leaves out a compound path whose members are filled with a spot colour whose alternate is RGB, counted once', () => {
+      const body = [
+        ...blackFill,
+        '0 Ae',
+        '*u',
+        rgbSpot,
+        ...savedPath(first, ['f']),
+        ...savedPath(second, ['f']),
+        '*U',
+        '0 0 0 1 k',
+        ...savedPath(third, ['f']),
+      ];
+      const { bytes, items, skipped } = readBody(body);
+      expect(items).toStrictEqual([filled([third], black)]);
+      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '0 Ae\r*u') }]);
+    });
+
+    // The second line writes the first one's value with other digits.
+    it('leaves out a compound path whose members are filled with one spot colour whose alternate is RGB written two ways, counted once', () => {
+      const body = [
+        ...blackFill,
+        '0 Ae',
+        '*u',
+        rgbSpot,
+        ...savedPath(first, ['f']),
+        rgbSpot.replace('0.1 0.2', '0.10 0.20'),
+        ...savedPath(second, ['f']),
+        '*U',
+      ];
+      const { bytes, items, skipped } = readBody(body);
+      expect(items).toStrictEqual([]);
+      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '0 Ae\r*u') }]);
+    });
+
+    it('refuses compound path members painted differently when one paint is a spot colour whose alternate is RGB', () => {
+      const body = [...blackFill, '0 Ae', '*u', ...savedPath(first, ['f']), rgbSpot, ...savedPath(second, ['f']), '*U'];
+      const bytes = savedNative([body], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined, message: expect.stringMatching(/drawn differently/u) });
+    });
+
+    // The stroke style is a refusal, which comes before the path is left out for its paint.
+    it('refuses the stroke style of a path stroked with a spot colour whose alternate is RGB', () => {
+      const bytes = savedNative(
+        [fillAndStroke('0 0 0 1 k', rgbSpot.replace(' Xx', ' XX')).map(line => (line === defaultStyle ? '1 J 0 j 1 w 10 M []0 d' : line))],
+        date,
+      );
+      expect(thrown(() => readNative(bytes, date))).toMatchObject({ reason: 'native-stroke-style' });
+    });
+
+    it('reads a stroked path while the fill is a spot colour whose alternate is RGB', () => {
+      const { items, skipped } = readBody(['0 R', '0 0 0 1 K', ...blackFill, defaultStyle, rgbSpot, ...savedPath(first, ['s'])]);
+      expect(items).toStrictEqual([
+        { kind: 'path', locked: false, geometry: { subpaths: [subpathOf(first)], fillRule: 'nonzero' }, stroke: { paint: black, width: 1, overprint: false } },
+      ]);
+      expect(skipped).toStrictEqual([]);
+    });
+
     it.each([
       { case: 'a named process colour with a tint', line: '0.1 0.2 0.3 0.4 (placeholder) 0.5 0 Xk' },
       { case: 'a named process colour with a flag', line: '0.1 0.2 0.3 0.4 (placeholder) 0 1 XK' },
+      { case: 'a spot colour with RGB components and flag 0', line: '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 0 Xx' },
       { case: 'an RGB paint', line: '1 0 0.5 Xa' },
       { case: 'a spot colour in the four-number form with a flag', line: '0.1 0.2 0.3 0.4 (placeholder) 0 0 XX' },
     ])('refuses $case at its line, without a reason', ({ line }) => {
@@ -942,7 +1020,7 @@ describe('grammar of files saved by Illustrator', () => {
       expect(error).toMatchObject({ offset: startOf(bytes, line) });
     });
 
-    it.each(['0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk'])('refuses %s as malformed', line => {
+    it.each(['0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk', '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) O 1 XX'])('refuses %s as malformed', line => {
       const bytes = savedNative([[...blackFill, line]], date);
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(ParseError);
@@ -955,7 +1033,6 @@ describe('grammar of files saved by Illustrator', () => {
   const refusalRows = [
     { name: 'an open stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['S'])], at: 'S\rLB' },
     { name: 'an open filled and stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['B'])], at: 'B\rLB' },
-    { name: 'a custom paint', body: ['0 0 0 1 0 0 0 (placeholder) 0 1 XX'], at: '0 0 0 1 0 0 0 (placeholder) 0 1 XX' },
     { name: 'a group opened with 1 Ae', body: ['1 Ae', 'u', ...savedPath(first, ['f']), 'U'], at: '1 Ae' },
     {
       name: 'a clipping path inside a group',
@@ -1052,6 +1129,12 @@ describe('skipped content', () => {
       kind: 'object-transparency',
       lines: ['0 0.5 0 0 0 Xy', ...savedPath(outline(8), ['f']), '0 1 0 0 0 Xy'],
       start: '8 10 m',
+    },
+    {
+      name: 'a path filled with a spot colour whose alternate is RGB',
+      kind: 'paint',
+      lines: ['0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) 0 1 Xx', ...savedPath(outline(13), ['f']), '0 0 0 1 k'],
+      start: '13 10 m',
     },
     {
       name: 'a path with a named appearance',
