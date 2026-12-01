@@ -188,11 +188,11 @@ export const addVarnishPlate = (input: Uint8Array): VarnishEdit => {
 
 ## Inspecting a file
 
-`listFonts`, `listColorants`, `extractText` and `matchText` read a loaded document without changing it.
-Damaged content never makes them throw: what cannot be read becomes a warning or a problem, and the page results of `listColorants` and `extractText` say `complete: false`.
+`listFonts`, `listColorants`, `walkPaints`, `extractText` and `matchText` read a loaded document without changing it.
+Damaged content never makes them throw: what cannot be read becomes a warning or a problem, and the page results of `listColorants`, `walkPaints` and `extractText` say `complete: false`.
 They throw `InvalidArgumentError` for a page index that is not a page or a mode, limit or page list outside its type, as `orderGlyphs` does for a layout it does not know, and `ResourceLimitError` past their limits.
 The inspection functions bound content interpretation as follows. A form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance counts each time it is drawn.
-`extractText`, `listFonts` and `listColorants` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page; an absent or `null` option is the default.
+`extractText`, `listFonts`, `listColorants` and `walkPaints` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page; an absent or `null` option is the default.
 `listFonts` checks them always, but they bound content only when `shownOn` has it interpret the pages.
 
 | Limit                                               |      Value | Configurable by   | Error                |
@@ -248,6 +248,61 @@ A device colour space that a paint uses is read as the `DefaultGray`, `DefaultRG
 `All` and `None` have the kinds `all` and `none`, Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`, and `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
 A name that any colour space on the page gives as a spot, as a component or as an extra `Colorants` entry, is `spot` even where an NChannel space's `Process` dictionary also lists it, and its `painted`, `selected` and `declared` then include its uses as that process component.
 A `SeparationInfo` device colorant takes its kind from the colour spaces that name it, and from its name only where none does.
+
+### Paints
+
+`walkPaints(document, pageIndex, visit, options)` calls `visit` with each painting operation of a page in content order, then with those of the annotations its `annotations` option chooses, until `visit` returns `'stop'`.
+It walks fills, strokes, glyph fills and strokes, images, image masks and shadings, in forms, tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, and reports each chosen annotation without an appearance to draw.
+A fill and stroke and text that fills and strokes give two paints, fill first; a tiling pattern's paint and a Type 3 glyph are not paints of their own, since the paints of the cell or the glyph's procedure follow, and paths that only clip are not paints.
+Each paint says what it marks:
+
+- `mark: 'none'` leaves no mark, because optional content hides it, its alpha is 0, it is in a `None` separation or a soft mask's group, or it paints a Pattern space with no pattern.
+- `mark: 'colour'` deposits `colour`, composited with the Normal blend mode and no transfer function: its space, its components clamped to the space's ranges after Default colour space substitution and an Indexed space's lookup, and for a Separation or DeviceN space the `alternate` colour its tint transform gives.
+- `mark: 'unknown'` is a paint whose colour the walk does not know: an image's samples, a shading, a colour that cannot be resolved (an Indexed index past `hival`, which renderers paint differently, among them), a DeviceN space of `None` colorants only, an annotation without an appearance, a blend mode other than Normal, or a transfer function (`TR`, `TR2`, or that of the paint that draws a tiling cell).
+
+Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in and its open marked content; what it shares with other paints is frozen, so the walk allocates one object a paint.
+Optional content is read as `listColorants` reads it, and `optionalContent: 'ignore'` reads every paint as visible. The walk takes `maxOperations`, `maxContentBytes`, `maxGlyphs` and `cmapProvider` as `extractText` does, and evaluating a tint transform counts against the processed bytes of the call.
+
+This example accepts a page only when every paint, those of printable annotations included, is known to leave no mark or to deposit white, and the whole page could be read.
+
+```ts
+import type { PagePaint, PaintColour } from '@pdfwright/core';
+
+import { loadDocument, walkPaints } from '@pdfwright/core';
+
+const isWhite = ({ space, components, alternate }: PaintColour): boolean => {
+  switch (space.family) {
+    case 'DeviceGray':
+    case 'DeviceRGB': {
+      return components.every(value => value === 1);
+    }
+    case 'DeviceCMYK': {
+      return components.every(value => value === 0);
+    }
+    case 'Separation':
+    case 'DeviceN': {
+      return components.every(value => value === 0) && alternate !== undefined && isWhite(alternate);
+    }
+    default: {
+      return false;
+    }
+  }
+};
+
+const leavesNoInk = (paint: PagePaint): boolean => paint.mark === 'none' || (paint.mark === 'colour' && isWhite(paint.colour));
+
+export const paintsOnlyWhite = (input: Uint8Array, pageIndex: number): boolean => {
+  const walk = walkPaints(loadDocument(input), pageIndex, paint => (leavesNoInk(paint) ? undefined : 'stop'), { annotations: 'printable' });
+  return walk.complete && !walk.stopped;
+};
+```
+
+White is what each colour space calls no ink: 1 in DeviceGray and in each DeviceRGB component, 0 in each DeviceCMYK component.
+A Separation or DeviceN colour is white only at tint 0 in every colorant and when its alternate colour is white too, since a device with the colorant puts no ink on its plate and a composite render paints the alternate; a spot named `White` at tint 1 is ink.
+The example treats CalGray, CalRGB, Lab and ICCBased colours, also where a Default colour space puts them in place of a device space, as ink, since whether they are white depends on the profile and the output.
+It reads an `unknown` paint as ink, and it does not consider geometry: a paint outside the page's boxes, wholly clipped away or covered by a later paint still counts.
+Overprint is not considered either: it can only leave a colour that was painted before unchanged ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)).
+Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 differ from the specification and from one another where listed under Text below for optional content; MuPDF also ignores transfer functions and a DefaultGray space, and Ghostscript paints a DeviceN space of `None` colorants in its alternate space, which the walk reports as unknown.
 
 ### Text
 
