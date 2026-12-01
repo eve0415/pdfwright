@@ -32,6 +32,7 @@ import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts'
 import { measureStreams } from '../save/producedStream.ts';
 import { locateHeader } from '../xref/locate.ts';
 
+import { materializeFonts } from './appendContent.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
@@ -224,6 +225,9 @@ class LoadedPdf implements LoadedDocument {
       restorePdfX4VersionState: state => {
         [this.pdfx4Version, this.pdfx4CatalogLowered] = state;
       },
+      materializeFonts: () => {
+        this.materializeFonts();
+      },
     });
   }
 
@@ -256,9 +260,24 @@ class LoadedPdf implements LoadedDocument {
     return this.pages.length;
   }
 
-  // Each public call that can read the source is one operation under the document's processed-bytes budget.
-  private operation<T>(run: () => T): T {
-    return withOperation([this], this.limits, run);
+  // Each public call that can read the source is one operation under the document's processed-bytes budget. Every one but appending content may read the objects of the fonts appended content shows, so it builds those that changed first, as part of the same operation.
+  private operation<T>(run: () => T, fonts: 'materialize' | 'defer' = 'materialize'): T {
+    return withOperation([this], this.limits, () => {
+      if (fonts === 'materialize') {
+        this.materializeFonts();
+      }
+      return run();
+    });
+  }
+
+  private materializeFonts(): void {
+    materializeFonts({
+      objects: this.objects,
+      placed: this.placed,
+      fontBuilds: this.fontBuilds,
+      fractionDigits: DEFAULT_FRACTION_DIGITS,
+      existingTags: this.handles.fontHost.existingTags,
+    });
   }
 
   // Appending writes objects before it reads the page and its Contents for the last time, so a failure there, such as the budget running out, undoes every edit and every placement it made.
@@ -332,7 +351,7 @@ class LoadedPdf implements LoadedDocument {
           this.undoneOnFailure(() => {
             page.appendContent(content, options);
           });
-        });
+        }, 'defer');
       },
       lastModified: () => this.operation(() => page.lastModified()),
       setLastModified: date => {
@@ -407,14 +426,15 @@ class LoadedPdf implements LoadedDocument {
     if (effective >= needed) {
       return;
     }
-    catalog.entries.set(VERSION, pdfName(needed === 14 ? '1.4' : '1.3'));
+    // Table 28 makes the catalog Version itself "(Optional; PDF 1.4)", so a reader of PDF 1.3 or earlier would not see a 1.3 there: the entry raises a file to 1.4 whatever it needs.
+    catalog.entries.set(VERSION, pdfName('1.4'));
     changes.set(root.objectNumber, { generation: root.generation, value: catalog });
     warnings.push({
       code: 'version-raised',
       detail:
         needed === 14
           ? 'the catalog Version is set to 1.4 for the transparency the new content uses'
-          : 'the catalog Version is set to 1.3 for the embedded TrueType fonts the new content uses',
+          : 'the catalog Version is set to 1.4, the first version that reads it, for the embedded TrueType fonts the new content uses, which need PDF 1.3',
     });
   }
 

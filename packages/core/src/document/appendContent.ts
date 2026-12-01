@@ -1,7 +1,7 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentBuilder } from './contentBuilder.ts';
 import type { DocumentHandles } from './documentHandles.ts';
-import type { FontRecord } from './fontRecord.ts';
+import type { FontObjects, FontRecord } from './fontRecord.ts';
 import type { ResourceAddition, ResourceCategory, ResourceContext } from './pageResources.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecord } from './resourceRecord.ts';
@@ -107,7 +107,7 @@ const blendingSpace = (context: ContentContext, page: PageEntry): BlendingSpace 
   return name === 'DeviceRGB' || name === 'DeviceGray' ? name : 'DeviceCMYK';
 };
 
-// Writes the image and group objects a record uses, nested groups first, once per document, and reserves the six objects of each font it uses, which writeFonts fills.
+// Writes the image and group objects a record uses, nested groups first, once per document, and reserves the six objects of each font it uses, which materializeFonts fills.
 const place = (context: ContentContext, record: ResourceRecord): void => {
   const { objects, placed } = context;
   for (const font of record.fonts.keys()) {
@@ -135,26 +135,38 @@ const place = (context: ContentContext, record: ResourceRecord): void => {
   }
 };
 
-// Builds again the objects of every written font whose units changed since its objects were last built, including units that groups drawn earlier recorded, so that reading the document before a save finds finished objects.
-// CIDs only grow, so content shown with an earlier build stays valid; each font's subset tag is chosen apart from the tags the other fonts hold.
-const writeFonts = (context: ContentContext): void => {
-  const { placed, fontBuilds } = context;
+/** What a loaded document keeps for the fonts its appended content shows, and the subset tags its source's fonts already hold. */
+export type FontState = Pick<ContentContext, 'objects' | 'placed' | 'fontBuilds' | 'fractionDigits'> & { readonly existingTags: ReadonlySet<string> };
+
+/**
+ * Builds the objects of every font content placed whose units changed since its objects were last built, including units that groups drawn earlier recorded.
+ * Appending only records units and reserves the objects; the document calls this when an operation that may read them starts, so N appends without a read in between cost one build, and a read after each append costs one build each.
+ * Every font is built before any object is set, so a build that throws leaves the document as it was. CIDs only grow, so content shown with an earlier build stays valid; each font's subset tag is chosen apart from the tags the other fonts and the source's fonts hold.
+ */
+export const materializeFonts = (state: FontState): void => {
+  const { placed, fontBuilds } = state;
+  const tags = new Map<FontRecord, string | undefined>([...fontBuilds].map(([font, build]) => [font, build.tag] as const));
+  const built: Array<{ readonly font: FontRecord; readonly units: number; readonly numbers: ReadonlyArray<number>; readonly objects: FontObjects }> = [];
   for (const [font, numbers] of placed.fontNumbers) {
     const units = font.unitCount();
     if (fontBuilds.get(font)?.units === units) {
       continue;
     }
-    const taken = new Set<string>();
-    for (const [other, build] of fontBuilds) {
-      if (other !== font && build.tag !== undefined) {
-        taken.add(build.tag);
+    const taken = new Set(state.existingTags);
+    for (const [other, tag] of tags) {
+      if (other !== font && tag !== undefined) {
+        taken.add(tag);
       }
     }
-    const built = font.build(numbers, taken, context.fractionDigits);
-    for (const [index, value] of built.objects.entries()) {
-      context.objects.set(pdfReference(numbers[index] ?? 0, 0), value);
+    const objects = font.build(numbers, taken, state.fractionDigits);
+    tags.set(font, objects.tag);
+    built.push({ font, units, numbers, objects });
+  }
+  for (const { font, units, numbers, objects } of built) {
+    for (const [index, value] of objects.objects.entries()) {
+      state.objects.set(pdfReference(numbers[index] ?? 0, 0), value);
     }
-    fontBuilds.set(font, { units, tag: built.tag });
+    fontBuilds.set(font, { units, tag: objects.tag });
   }
 };
 
@@ -285,7 +297,6 @@ const built = (context: ContentContext, page: PageEntry, render: (content: Conte
     }
   }
   place(context, record);
-  writeFonts(context);
   addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
   return data;
 };

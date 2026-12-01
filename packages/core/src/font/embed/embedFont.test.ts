@@ -1,3 +1,4 @@
+import type { PdfFont } from '../../document/fontRecord.ts';
 import type { PdfGroup } from '../../document/group.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
@@ -7,6 +8,7 @@ import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
@@ -191,6 +193,26 @@ const twoPages = (): Uint8Array =>
       trailer: '/Root 1 0 R',
     },
   ]).bytes;
+
+const appendText = (document: LoadedDocument, font: PdfFont, text: string): void => {
+  document.page(0).appendContent(content => {
+    showText(content, font, 10, [10, 10], text);
+  });
+};
+
+// The Type 0 font object of the font the only page names F2, as the document holds it, read without starting an operation, so that reading it builds nothing.
+const storedType0 = (document: LoadedDocument): PdfObject => {
+  const parts = internalsOf(document);
+  const page = parts?.objects.changes.get(3);
+  const resources = page === undefined || 'deleted' in page ? undefined : entry(page.value, 'Resources');
+  const fonts = resources === undefined ? undefined : entry(resources, 'Font');
+  const font = fonts === undefined ? undefined : entry(fonts, 'F2');
+  const stored = font?.kind === 'reference' ? parts?.objects.changes.get(font.objectNumber) : undefined;
+  if (stored === undefined || 'deleted' in stored) {
+    throw new Error('the page names no font F2');
+  }
+  return stored.value;
+};
 
 describe('embedFont', () => {
   it('writes the Type 0 font, CIDFont, descriptor, program, ToUnicode CMap and CIDToGIDMap as objects 5 to 10 after the page and its content', () => {
@@ -586,8 +608,59 @@ describe('embedFont', () => {
       expect(fonts && written(fonts)).toMatch(/^<<\/F1 4 0 R\/F2 \d+ 0 R>>$/u);
     });
 
-    it('raises a version below 1.3 to 1.3 and leaves 1.3 as it is', () => {
-      expect(savedVersion('%PDF-1.2')).toStrictEqual({ warnings: ['version-raised'], version: '1.3' });
+    it('gives a font a tag other than the tags the fonts already in the file hold', () => {
+      // The tag this font takes for A and B in a file with no other fonts.
+      const tag = baseFont(drawn('AB')).slice(0, 6);
+      const source = buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</F1 4 0 R>>>>>>' },
+            { number: 4, body: `<</Type/Font/Subtype/TrueType/BaseFont/${tag}+Other/FirstChar 65/LastChar 65/Widths[500]>>` },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes;
+      const document = loadDocument(source);
+      appendText(document, embedFont(document, FONT), 'AB');
+      const tags = listFonts(document).fonts.map(font => (font.subset.state === 'subset' ? font.subset.tag : ''));
+      expect(tags).toStrictEqual([tag, nextTag(tag)]);
+    });
+
+    it('builds the objects once, at the next read, however many appends show new characters before it', () => {
+      const document = loadDocument(sourcePdf());
+      const handle = embedFont(document, FONT);
+      for (const character of ['A', 'B', '\u{C4}', 'H', '\u{845B}']) {
+        appendText(document, handle, character);
+      }
+      // No append built the font: its Type 0 object is still the placeholder appending reserved.
+      expect(storedType0(document).kind).toBe('null');
+      expect(extractText(document, 0).glyphs.map(glyph => glyph.text)).toStrictEqual(['A', 'B', '\u{C4}', 'H', '\u{845B}']);
+      const built = storedType0(document);
+      expect(built.kind).toBe('dictionary');
+      // Reads with no append between them, and an append that shows no new character, build nothing.
+      listFonts(document);
+      appendText(document, handle, 'BA');
+      document.save();
+      expect(storedType0(document)).toBe(built);
+    });
+
+    it('builds the objects once for each read that follows an append showing new characters', () => {
+      const document = loadDocument(sourcePdf());
+      const handle = embedFont(document, FONT);
+      const builds = new Set<PdfObject>();
+      for (const character of ['A', 'B', '\u{C4}', 'H', '\u{845B}']) {
+        appendText(document, handle, character);
+        document.get(pdfReference(1, 0));
+        builds.add(storedType0(document));
+      }
+      expect([...builds].map(object => object.kind)).toStrictEqual(['dictionary', 'dictionary', 'dictionary', 'dictionary', 'dictionary']);
+    });
+
+    it('raises a version below 1.3 with a catalog Version of 1.4, the first that reads one, and leaves 1.3 as it is', () => {
+      expect(savedVersion('%PDF-1.2')).toStrictEqual({ warnings: ['version-raised'], version: '1.4' });
       expect(savedVersion('%PDF-1.3')).toStrictEqual({ warnings: [], version: undefined });
     });
   });

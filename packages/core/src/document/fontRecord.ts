@@ -26,14 +26,15 @@ export interface FontRecord {
   readonly build: (numbers: readonly [number, number, number, number, number, number], taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
 }
 
-/** The fonts a document embeds: the records behind its handles, the records in embedding order, and the handle already issued for each parsed font. */
+/** The fonts a document embeds: the records behind its handles, the records in embedding order, the handle already issued for each parsed font, and the subset tags a loaded document's own fonts hold. */
 export interface FontHost {
   readonly records: WeakMap<PdfFont, FontRecord>;
   readonly fonts: Array<FontRecord>;
   readonly handles: WeakMap<TrueTypeFont, PdfFont>;
+  readonly existingTags: Set<string>;
 }
 
-export const createFontHost = (): FontHost => ({ records: new WeakMap(), fonts: [], handles: new WeakMap() });
+export const createFontHost = (): FontHost => ({ records: new WeakMap(), fonts: [], handles: new WeakMap(), existingTags: new Set() });
 
 // Keyed by the document objects createDocument and loadDocument return, as registerInternals keys loaded documents.
 const hosts = new WeakMap<PdfDocument | LoadedDocument, FontHost>();

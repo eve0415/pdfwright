@@ -4,10 +4,12 @@ import type { PdfDocument } from '../../document/pdfDocument.ts';
 import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
 
+import { withDocumentOperation } from '../../document/documentInternals.ts';
 import { fontHostOf } from '../../document/fontRecord.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { ValidationError } from '../../error/validationError.ts';
+import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
 
 import { fontObjects } from './fontObjects.ts';
@@ -83,7 +85,8 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
 /**
  * Embeds a TrueType font in a document as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
  * The font's objects are written once content shows text with it, and its program holds only the glyphs shown, with the glyphs their composite descriptions place, under their original glyph IDs; a font whose fsType forbids subsetting is embedded whole. Each distinct character, or character and the variation selector after it, gets the next CID from 1, so the ToUnicode CMap gives every one its own text.
- * Embedding the same font in the same document again returns the same handle. A loaded document's objects are built again on each append that shows new characters, and a save raises a catalog Version below 1.3 to 1.3 with the warning `version-raised` (Table 126, FontFile2).
+ * Embedding the same font in the same document again returns the same handle. In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2) with a catalog Version of 1.4 and the warning `version-raised`.
+ * In a loaded document the first embedding lists the file's fonts, as `listFonts` does without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits.
  * Throws InvalidArgumentError for a document or font this library did not create or read, and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes.
  */
 export const embedFont = (document: PdfDocument | LoadedDocument, font: TrueTypeFont, options: EmbedFontOptions = {}): PdfFont => {
@@ -111,6 +114,16 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: TrueType
   const existing = host.handles.get(font);
   if (existing !== undefined) {
     return existing;
+  }
+  // ISO 32000-1:2008, 9.6.4: "Different subsets in the same PDF file shall have different tags." A loaded file's own fonts are listed once, on the first embedding, before content can show any font of this writer, and their tags are kept out of the ones this writer chooses.
+  if ('page' in document && host.fonts.length === 0) {
+    withDocumentOperation(document, () => {
+      for (const entry of listFonts(document, { shownOn: false }).fonts) {
+        if (entry.subset.state !== 'not-subset' && entry.subset.tag !== undefined) {
+          host.existingTags.add(entry.subset.tag);
+        }
+      }
+    });
   }
   const handle: PdfFont = Object.freeze({ kind: 'PdfFont' });
   const record = createFontRecord(font, internals);

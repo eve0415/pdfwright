@@ -24,6 +24,8 @@ export interface DocumentInternals {
   readonly lowerPdfX4Version: (catalogLowered: boolean) => void;
   readonly pdfX4VersionState: () => readonly [boolean, boolean];
   readonly restorePdfX4VersionState: (state: readonly [boolean, boolean]) => void;
+  /** Builds the objects of the embedded fonts whose units changed since appended content last showed them; every operation that may read the document calls it first. */
+  readonly materializeFonts: () => void;
 }
 
 const internals = new WeakMap<LoadedDocument, DocumentInternals>();
@@ -38,5 +40,10 @@ export const internalsOf = (document: LoadedDocument): DocumentInternals | undef
 /** Runs a public operation on `document` under the document's processed-bytes budget; a value this library did not load has no source to process. */
 export const withDocumentOperation = <T>(document: LoadedDocument, run: () => T): T => {
   const parts = internals.get(document);
-  return parts === undefined ? run() : withOperation([document], parts, run);
+  return parts === undefined
+    ? run()
+    : withOperation([document], parts, () => {
+        parts.materializeFonts();
+        return run();
+      });
 };

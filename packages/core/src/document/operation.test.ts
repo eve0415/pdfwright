@@ -16,12 +16,14 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
+import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { loadDocument } from './loadDocument.ts';
@@ -381,6 +383,7 @@ describe('every public entry point that takes a document', () => {
   const pdf = fixture('n');
   const variant = fixture('W n');
   const date = pdfDate({ year: 2025, month: 6, day: 30, hour: 12, minute: 0, second: 0, offset: 'Z' });
+  const font = parseTrueTypeFont(syntheticTrueType({ name: 'Budget', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]] }));
 
   const documentRows = {
     structure: { exempt: 'a copy of the structure loading read' },
@@ -439,11 +442,6 @@ describe('every public entry point that takes a document', () => {
     pieceInfo: { exhausts: page => page.pieceInfo() },
   } as const satisfies Record<keyof LoadedPage, Row<LoadedPage>>;
 
-  // The function exports that take a loaded document and read none of it, and why.
-  const exemptFunctions = {
-    embedFont: 'a handle for appended content, made from the font alone; the appends that show text with it build its objects in their own operations',
-  } as const satisfies Partial<Record<TakesDocument, string>>;
-
   const functionRows = {
     convertToCmyk: document =>
       core.convertToCmyk(document, {
@@ -458,12 +456,14 @@ describe('every public entry point that takes a document', () => {
     preparePdfX4Pages: document => core.preparePdfX4Pages(document),
     checkPdfX4: document => core.checkPdfX4(document),
     listFonts: document => core.listFonts(document),
+    // The first embedding in a loaded document lists the file's fonts.
+    embedFont: document => core.embedFont(document, font),
     listColorants: document => core.listColorants(document),
     extractText: document => core.extractText(document, 0),
     readMetadata: document => core.readMetadata(document),
     setMetadata: document => core.setMetadata(document, { title: 'New', modificationDate: date }),
     compareDocuments: document => core.compareDocuments(document, loadDocument(variant, { maxProcessedBytes: budget })),
-  } as const satisfies Record<Exclude<TakesDocument, keyof typeof exemptFunctions>, (document: LoadedDocument) => void>;
+  } as const satisfies Record<TakesDocument, (document: LoadedDocument) => void>;
 
   // The function exports that take no loaded document: values, bytes, profiles, created documents, or text already extracted. loadDocument is an operation of its own, tested above.
   const takesNoDocument = [
@@ -539,7 +539,7 @@ describe('every public entry point that takes a document', () => {
     const exported = Object.entries(core)
       .filter(([, value]) => typeof value === 'function')
       .map(([name]) => name);
-    expect([...Object.keys(functionRows), ...Object.keys(exemptFunctions), ...takesNoDocument].toSorted()).toStrictEqual(exported.toSorted());
+    expect([...Object.keys(functionRows), ...takesNoDocument].toSorted()).toStrictEqual(exported.toSorted());
   });
 
   const calls = [
