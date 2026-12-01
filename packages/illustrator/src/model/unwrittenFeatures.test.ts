@@ -55,7 +55,10 @@ describe('fields the writer reads but does not write', () => {
     expect(write).toThrow(expect.objectContaining({ reason }));
   });
 
-  it('writes a solid line whatever the phase of its empty dash array', () => {
-    expect(writeIllustratorPdf(board([stroked({ dash: { array: [], phase: 3 } })]))).toStrictEqual(writeIllustratorPdf(board([stroked({})])));
+  // The writer draws a solid line with phase 0, so any other phase is a value it does not write, even on an empty array.
+  it('refuses an empty dash array with a phase other than 0', () => {
+    const document = board([stroked({ dash: { array: [], phase: 3 } })]);
+    expect(() => writeIllustratorPdf(document)).toThrow(UnsupportedFeatureError);
+    expect(() => writeIllustratorPdf(document)).toThrow(expect.objectContaining({ reason: 'illustrator-stroke-style' }));
   });
 });

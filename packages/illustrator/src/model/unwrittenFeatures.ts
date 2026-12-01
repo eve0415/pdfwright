@@ -2,6 +2,8 @@ import type { IllustratorDocument, Item, PathGeometry, Stroke } from './illustra
 
 import { UnsupportedFeatureError } from '@pdfwright/core';
 
+import { coordinateNumber } from './coordinateNumber.ts';
+
 const refuseOpen = (geometry: PathGeometry): void => {
   if (geometry.subpaths.some(subpath => subpath.closed === false)) {
     throw new UnsupportedFeatureError('writing an open subpath is unsupported', 'illustrator-open-path');
@@ -9,7 +11,12 @@ const refuseOpen = (geometry: PathGeometry): void => {
 };
 
 const refuseStyle = ({ cap, join, miterLimit, dash }: Stroke): void => {
-  if ((cap ?? 'butt') !== 'butt' || (join ?? 'miter') !== 'miter' || (miterLimit ?? 10) !== 10 || (dash?.array.length ?? 0) > 0) {
+  if (
+    (cap ?? 'butt') !== 'butt' ||
+    (join ?? 'miter') !== 'miter' ||
+    (miterLimit ?? 10) !== 10 ||
+    (dash !== undefined && (dash.array.length > 0 || coordinateNumber(dash.phase) !== 0))
+  ) {
     throw new UnsupportedFeatureError(
       'writing a stroke style other than butt caps, miter joins, a miter limit of 10 and a solid line is unsupported',
       'illustrator-stroke-style',
