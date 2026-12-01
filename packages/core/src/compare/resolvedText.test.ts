@@ -80,7 +80,7 @@ const fewestSteps = (internals: DocumentInternals, describe: (texts: ResolvedTex
       describe(new ResolvedTexts(internals, steps));
       return true;
     } catch (error: unknown) {
-      if (error instanceof ResourceLimitError && error.reason === 'max-cycle-steps') {
+      if (error instanceof ResourceLimitError && error.reason === 'reference-cycle-steps') {
         return false;
       }
       throw error;
@@ -178,7 +178,7 @@ describe('reference cycles', () => {
       unlimited.text(pdfReference(21, 0)),
     ]);
     expect(() => new ResolvedTexts(internals, 16).text(pdfReference(20, 0))).toThrow(ResourceLimitError);
-    expect(() => new ResolvedTexts(internals, 16).text(pdfReference(20, 0))).toThrow(expect.objectContaining({ reason: 'max-cycle-steps' }));
+    expect(() => new ResolvedTexts(internals, 16).text(pdfReference(20, 0))).toThrow(expect.objectContaining({ reason: 'reference-cycle-steps' }));
     expect(() => new ResolvedTexts(internals, 16).text(pdfReference(20, 0))).toThrow(/reference cycles/);
   });
 
@@ -202,7 +202,7 @@ describe('reference cycles', () => {
     const internals = internalsOrThrow(['[21 0 R]', '[22 0 R]', '[22 0 R]']);
     expect(new ResolvedTexts(internals, 19).text(pdfReference(20, 0))).toBe(new ResolvedTexts(internals).text(pdfReference(22, 0)));
     expect(() => new ResolvedTexts(internals, 18).text(pdfReference(20, 0))).toThrow(ResourceLimitError);
-    expect(() => new ResolvedTexts(internals, 18).text(pdfReference(20, 0))).toThrow(expect.objectContaining({ reason: 'max-cycle-steps' }));
+    expect(() => new ResolvedTexts(internals, 18).text(pdfReference(20, 0))).toThrow(expect.objectContaining({ reason: 'reference-cycle-steps' }));
   });
 
   // 20 is matched to 21, which it leads into and unfolds like, in twenty-six steps: entering each of the two objects, its array and the array's two links; following the four links while the arrays are sorted into strongly connected components; for 21, its array and the links into it while it is put into a class, the class and its links while it is numbered, writing the class and keeping its text with its two links; and for 20, trying 21 and matching its array and two links.
@@ -210,7 +210,7 @@ describe('reference cycles', () => {
     const internals = internalsOrThrow(['[20 0 R 21 0 R]', '[21 0 R 21 0 R]']);
     expect(new ResolvedTexts(internals, 26).text(pdfReference(20, 0))).toBe(new ResolvedTexts(internals).text(pdfReference(21, 0)));
     expect(() => new ResolvedTexts(internals, 25).text(pdfReference(20, 0))).toThrow(ResourceLimitError);
-    expect(() => new ResolvedTexts(internals, 25).text(pdfReference(20, 0))).toThrow(expect.objectContaining({ reason: 'max-cycle-steps' }));
+    expect(() => new ResolvedTexts(internals, 25).text(pdfReference(20, 0))).toThrow(expect.objectContaining({ reason: 'reference-cycle-steps' }));
   });
 
   it('describes a cycle the same whether a dictionary in it is direct or indirect', () => {

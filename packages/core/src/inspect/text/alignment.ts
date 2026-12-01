@@ -45,7 +45,7 @@ class Aligner {
   private charge(): void {
     this.work++;
     if (this.work > MAX_ALIGNMENT_WORK) {
-      throw new ResourceLimitError('alignment-work', `text alignment exceeds ${String(MAX_ALIGNMENT_WORK)} work steps`);
+      throw new ResourceLimitError('alignment-steps', `text alignment exceeds ${String(MAX_ALIGNMENT_WORK)} work steps`);
     }
   }
 

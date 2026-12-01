@@ -411,9 +411,9 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 
 `ResourceLimitError.reason` is a `ResourceLimitReason`.
 
-- `alignment-work` — Work steps spent aligning found and expected text.
+- `alignment-steps` — Work steps spent aligning found and expected text.
 - `calculator-procedure-nesting` — Nested braces in calculator function source.
-- `calculator-stack` — Values on the calculator operand stack.
+- `calculator-stack-values` — Values on the calculator operand stack.
 - `calculator-tokens` — Tokens in calculator function source.
 - `carrier-walk-steps` — Steps spent walking resource carriers.
 - `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.
@@ -443,7 +443,6 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `max-content-bytes` — Content bytes lexed per page by the interpreter, bounded by maxContentBytes.
 - `max-copied-bytes` — Heap bytes the objects copied for one placed page are estimated to take, bounded by maxCopiedBytes.
 - `max-copied-objects` — Objects copied for one placed page, bounded by maxCopiedObjects.
-- `max-cycle-steps` — Work spent describing reference cycles during comparison.
 - `max-decode-steps` — Steps spent reading a JPEG's headers or decoding its scans, bounded by maxDecodeSteps.
 - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
 - `max-filter-output-bytes` — Combined output of a stream's filters and predictors, bounded by maxFilterOutputBytes.
@@ -471,6 +470,7 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `object-values` — Values in one content operand, including its root value.
 - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
 - `recursive-form` — A form XObject paints itself through Do operators.
+- `reference-cycle-steps` — Work spent describing reference cycles during comparison.
 - `reference-depth` — References followed when describing a compared value.
 - `sampled-function-entries` — Entries in the sample table of a PDF function.
 - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
