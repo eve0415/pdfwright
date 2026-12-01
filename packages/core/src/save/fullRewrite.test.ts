@@ -5,16 +5,19 @@ import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 import fc from 'fast-check';
 import { describe, expect, inject, it } from 'vitest';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { rect } from '../document/rect.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
+import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+
+import { FullRewriter } from './fullRewrite.ts';
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -711,5 +714,75 @@ describe('properties', () => {
         ]).toStrictEqual([[], 'intact', [], []]);
       }),
     );
+  });
+});
+
+const retentionDictionaries = Array.from({ length: 24 }, (_, index) => ({ number: index + 4, body: `<</Number ${String(index)}/Array[1 2]/Name/Foo>>` }));
+const retentionRoots = [
+  { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+  { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+  { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 80 60]/Resources<<>>>>' },
+];
+const retentionSections = [
+  { xref: 'classic', objects: [...retentionRoots, ...retentionDictionaries], trailer: '/Root 1 0 R' },
+  { xref: 'stream', objects: retentionRoots, objectStreams: [{ number: 28, members: retentionDictionaries, encoding: 'flate' }], trailer: '/Root 1 0 R' },
+] as const satisfies ReadonlyArray<TestSection>;
+
+const isMap = (value: unknown): value is ReadonlyMap<unknown, unknown> => Object.prototype.toString.call(value) === '[object Map]';
+
+// Count parsed and annotated roots owned by the layout after it writes, outside the store and the edits it borrowed.
+const retainedValues = (writer: FullRewriter): number => {
+  const fields: ReadonlyArray<unknown> = Object.values(writer);
+  let count = 0;
+  for (const field of fields) {
+    const items: ReadonlyArray<unknown> = Array.isArray(field) ? field : isMap(field) ? [...field.values()] : [];
+    for (const item of items) {
+      if (typeof item === 'object' && item !== null && (('value' in item && item.value !== undefined) || ('node' in item && 'bytes' in item))) {
+        count++;
+      }
+    }
+  }
+  return count;
+};
+
+const rewrite = (section: TestSection, generate: boolean) => {
+  const document = loadDocument(buildPdf([section]).bytes, { parsedObjectCacheBytes: 0 });
+  document.set(pdfReference(4, 0), pdfInteger(713));
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('the loaded document has no object store');
+  }
+  const { objects, structure, base, maxProcessedBytes, maxImageBytes } = internals;
+  const writer = new FullRewriter(
+    {
+      store: objects.store,
+      changes: objects.changes,
+      trailerChanges: objects.trailerChanges,
+      size: objects.size,
+      produced: new Map(),
+      structure,
+      base,
+      fractionDigits: 5,
+      maxTableGapEntries: 100_000,
+      maxGeneratedXrefEntries: 10_000_000,
+      fileIdentifier: 'derive',
+      warnings: [],
+      maxProcessedBytes,
+      maxImageBytes,
+    },
+    generate,
+  );
+  const saved = withDocumentOperation(document, () => writer.write());
+  return { retained: retainedValues(writer), digest: hex(md5(saved.toBytes())) };
+};
+
+describe('full rewrite retention', () => {
+  it.each([
+    ['classic objects', retentionSections[0], 1, '56533ac483565b91704d1041d97143f5'],
+    ['unpacked members', retentionSections[1], 24, '2b4100430f766c477e36d4c528ddf8c3'],
+  ] as const)('releases parsed originals when packing %s', (_, section, preserved, digest) => {
+    const generated = rewrite(section, true);
+    expect(generated.digest).toBe(digest);
+    expect([rewrite(section, false).retained, generated.retained]).toStrictEqual([preserved, 1]);
   });
 });

@@ -1,4 +1,4 @@
-import type { CreatedSaveOptions, ObjectStreamMode, PdfObject } from '@pdfwright/core';
+import type { CreatedSaveOptions, ObjectStreamMode, PdfObject, SaveOptions } from '@pdfwright/core';
 
 import {
   InvalidArgumentError,
@@ -171,6 +171,20 @@ describe('@pdfwright/core', () => {
     document.addPage({ mediaBox: rect(pt(0), pt(0), pt(70), pt(90)) });
     const loaded = loadDocument(document.save(options).chunks);
     expect([loaded.structure.lastSectionKind, loaded.page(0).boxes().MediaBox]).toStrictEqual(['stream', { explicit: true, rect: [0, 0, 70, 90] }]);
+  });
+
+  it('packs a loaded page through the main entry', () => {
+    const created = createDocument();
+    created.addPage({ mediaBox: rect(pt(0), pt(0), pt(70), pt(90)) });
+    const source = loadDocument(created.save().chunks);
+    const options: SaveOptions = { objectStreams: 'generate' };
+    const saved = source.save(options);
+    const loaded = loadDocument(saved.chunks);
+    expect([saved.mode, loaded.structure.lastSectionKind, loaded.page(0).boxes().MediaBox]).toStrictEqual([
+      'full',
+      'stream',
+      { explicit: true, rect: [0, 0, 70, 90] },
+    ]);
   });
 
   it('loads back the boxes and spot colorants of a page it saved', () => {

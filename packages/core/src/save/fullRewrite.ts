@@ -1,18 +1,24 @@
 import type { StoredObject } from '../document/objectStore.ts';
+import type { OperationBudgets } from '../document/operation.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { SaveInput } from './incrementalSave.ts';
+import type { MergeContext } from './mergeSerialize.ts';
+import type { PackedObjectStream, PackedObjects } from './objectStreamWriter.ts';
 import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { operationBudgets, withBudgets } from '../document/operation.ts';
 import { versionNumber } from '../document/readStructure.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
+import { STREAM_END } from '../serialize/serializeObject.ts';
 import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
 import { locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
@@ -21,10 +27,11 @@ import { PdfEmitter, emittedChunks } from './emitter.ts';
 import { writeFooter, writeHeader } from './fileFrame.ts';
 import { refuseObjectNumber } from './incrementalSave.ts';
 import { emitMerged, mergeSerialize } from './mergeSerialize.ts';
+import { canPackValue, indirectLengthNumber, MAX_MEMBER_BYTES, packObjectCandidates } from './objectStreamWriter.ts';
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
-import { coveringStreamData, fieldWidths, idArray, writeCoveringTable } from './xrefWriter.ts';
+import { coveringStreamData, fieldWidths, idArray, predictedCoveringStream, writeCoveringTable } from './xrefWriter.ts';
 
 const TYPE = pdfName('Type').bytes;
 const LINEARIZED = pdfName('Linearized').bytes;
@@ -32,6 +39,7 @@ const H = pdfName('H').bytes;
 const S = pdfName('S').bytes;
 const N = pdfName('N').bytes;
 const FILTER = pdfName('Filter').bytes;
+const LENGTH = pdfName('Length').bytes;
 // The longest gap between two unchanged objects that is checked for white space and comments, so that they can be copied as one run.
 const MAX_GAP = 4096;
 
@@ -40,6 +48,14 @@ interface CleanObject {
   readonly generation: number;
   readonly start: number;
   readonly end: number;
+}
+
+interface RewriteCandidate {
+  readonly objectNumber: number;
+  readonly packable: boolean;
+  readonly lengthNumber: number | undefined;
+  readonly fileSpan: { readonly start: number; readonly end: number } | undefined;
+  readonly cleanMember: boolean;
 }
 
 const typeOf = (value: PdfObject): string => {
@@ -69,21 +85,25 @@ const identifiers = (trailer: PdfDictionaryEntries): readonly [Uint8Array, Uint8
 /**
  * Writes the whole document again, keeping every object's number and generation and copying the bytes of unchanged objects from the source.
  * Unchanged, cleanly parsed objects are copied in source order, runs of them as single views; changed, new and repaired objects follow in ascending number, serialized against their originals.
- * Object streams whose members did not change are kept as they are; the others are unpacked into top-level objects.
+ * Object streams whose members did not change are kept as they are; the others are unpacked.
+ * A rewrite can pack eligible objects into new object streams.
  */
-class FullRewriter {
+export class FullRewriter {
   private readonly input: SaveInput;
   private readonly warnings: Array<SaveWarning>;
-  private readonly emitter = new PdfEmitter();
-  private readonly entries = new Map<number, Entry>();
+  private emitter = new PdfEmitter();
+  private entries = new Map<number, Entry>();
   private readonly clean: Array<CleanObject> = [];
-  private readonly rewritten = new Map<number, { generation: number; value: PdfObject }>();
+  private readonly rewritten = new Map<number, { generation: number; value: PdfObject | undefined }>();
   private readonly dropped = new Set<number>();
+  private readonly candidates: Array<RewriteCandidate> | undefined;
+  private readonly packingWarnings = new Map<number, Array<SaveWarning>>();
   private keptStreams = false;
   private version: string;
 
-  constructor(input: SaveInput) {
+  constructor(input: SaveInput, generate: boolean) {
     this.input = input;
+    this.candidates = generate ? [] : undefined;
     this.warnings = [...input.warnings];
     this.version = input.structure.headerVersion === '' ? '1.7' : input.structure.headerVersion;
   }
@@ -150,7 +170,6 @@ class FullRewriter {
     }
   }
 
-  // An object stream is kept when it is not itself changed and none of the members the index gives it changed; a reconstructed file's object streams are all unpacked.
   // An object stream is kept when it is not itself changed, none of the members the index gives it changed, and the index still gives it all N of its members; a member replaced by a later copy would otherwise survive as a stale copy, which Ghostscript's repair prefers.
   // A reconstructed file's object streams are all unpacked.
   private touchedStreams(): Set<number> {
@@ -178,16 +197,31 @@ class FullRewriter {
   }
 
   private place(number: number, object: StoredObject, touched: ReadonlySet<number>): void {
-    const { source } = object;
+    const { source, value, generation } = object;
     // Cross-reference streams describe the source's layout and are never written; unpacked object streams are replaced by their members.
-    if (typeOf(object.value) === 'XRef' || touched.has(number)) {
+    if (typeOf(value) === 'XRef' || touched.has(number)) {
       return;
     }
     if (source.kind === 'file' && source.clean) {
-      this.clean.push({ objectNumber: number, generation: object.generation, start: source.objectStart, end: source.objectEnd });
+      this.clean.push({ objectNumber: number, generation, start: source.objectStart, end: source.objectEnd });
+      if (this.candidates !== undefined && (value.kind === 'stream' || source.valueEnd - source.valueStart <= MAX_MEMBER_BYTES)) {
+        this.candidates.push({
+          objectNumber: number,
+          packable: canPackValue(value, generation),
+          lengthNumber: indirectLengthNumber(value),
+          fileSpan: { start: source.valueStart, end: source.valueEnd },
+          cleanMember: false,
+        });
+      }
     } else {
-      this.rewritten.set(number, { generation: object.generation, value: object.value });
+      this.rewritten.set(number, { generation, value: this.candidates === undefined ? value : undefined });
+      this.rewriteCandidate(number, generation, value, source.kind === 'compressed' && source.clean);
     }
+  }
+
+  private rewriteCandidate(number: number, generation: number, value: PdfObject, cleanMember: boolean): void {
+    // Rewritten streams get a direct Length or a freshly numbered Length object outside the candidates.
+    this.candidates?.push({ objectNumber: number, packable: canPackValue(value, generation), lengthNumber: undefined, fileSpan: undefined, cleanMember });
   }
 
   private collect(): void {
@@ -227,6 +261,7 @@ class FullRewriter {
     for (const [number, change] of changes) {
       if (!('deleted' in change)) {
         this.rewritten.set(number, change);
+        this.rewriteCandidate(number, change.generation, change.value, false);
       }
     }
   }
@@ -255,7 +290,7 @@ class FullRewriter {
   private writeRuns(): void {
     const { emitter } = this;
     const { source } = this.input.store;
-    const objects = this.clean.toSorted((left, right) => left.start - right.start);
+    const objects = this.clean.filter(object => !this.entries.has(object.objectNumber)).toSorted((left, right) => left.start - right.start);
     for (let index = 0; index < objects.length;) {
       const first = objects[index];
       if (first === undefined) {
@@ -290,7 +325,82 @@ class FullRewriter {
     }
   }
 
-  private writeRewritten(): void {
+  private mergeContext(number: number, warn: MergeContext['warn']): MergeContext {
+    const { input } = this;
+    const original = originalValue(input.store, number);
+    return {
+      original: original?.node,
+      bytes: original?.bytes ?? new Uint8Array(),
+      fractionDigits: input.fractionDigits,
+      warn,
+    };
+  }
+
+  private rewrittenValue(number: number, value: PdfObject | undefined): PdfObject {
+    const parsed = value ?? this.input.store.load(number)?.value;
+    if (parsed === undefined) {
+      throw new ParseError(`object ${String(number)} is missing from the source`, 0);
+    }
+    return parsed;
+  }
+
+  private serializeCandidate({ objectNumber, fileSpan, cleanMember }: RewriteCandidate): Uint8Array {
+    const { source } = this.input.store;
+    if (fileSpan !== undefined) {
+      const { start, end } = fileSpan;
+      const [view, second] = source.views(start, end);
+      return view !== undefined && second === undefined ? view : source.copy(start, end).bytes;
+    }
+    const warnings: Array<SaveWarning> = [];
+    const context = this.mergeContext(objectNumber, warning => {
+      warnings.push(warning);
+    });
+    if (cleanMember) {
+      return context.bytes;
+    }
+    const value = this.rewritten.get(objectNumber)?.value ?? context.original?.value;
+    if (value === undefined) {
+      throw new ParseError(`object ${String(objectNumber)} is missing from the source`, 0);
+    }
+    const writer = new ByteWriter();
+    mergeSerialize(writer, value, context);
+    if (warnings.length > 0) {
+      this.packingWarnings.set(objectNumber, warnings);
+    }
+    return writer.toUint8Array();
+  }
+
+  private pack(candidates: ReadonlyArray<RewriteCandidate>): PackedObjects<RewriteCandidate> {
+    const { size } = this.input;
+    return packObjectCandidates(
+      candidates,
+      {
+        firstNumber: size,
+        trailer: this.trailer(size),
+        serialize: candidate => this.serializeCandidate(candidate),
+        exclude: ({ objectNumber, fileSpan }) => {
+          // Read the originals in the same order as a preserve rewrite, including objects that stay top-level.
+          if (fileSpan === undefined) {
+            originalValue(this.input.store, objectNumber);
+          }
+        },
+      },
+      candidate => candidate.packable,
+      candidate => candidate.lengthNumber,
+    );
+  }
+
+  private writePacked(streams: ReadonlyArray<PackedObjectStream>): void {
+    const { emitter } = this;
+    for (const { objectNumber, value } of streams) {
+      this.entries.set(objectNumber, { objectNumber, type: 1, field: emitter.offset, generation: 0 });
+      emitter.writer.writeAscii(`${String(objectNumber)} 0 obj\n`);
+      emitMerged(emitter, value, { original: undefined, bytes: new Uint8Array(), fractionDigits: this.input.fractionDigits, warn: ignore });
+      emitter.writer.writeAscii('\nendobj\n');
+    }
+  }
+
+  private writeRewritten(reread: OperationBudgets | undefined): void {
     const { emitter, input } = this;
     const warn = (warning: SaveWarning): void => {
       this.warn(warning);
@@ -300,20 +410,21 @@ class FullRewriter {
       if (object === undefined) {
         continue;
       }
+      if (this.entries.has(number)) {
+        for (const warning of this.packingWarnings.get(number) ?? []) {
+          this.warn(warning);
+        }
+        continue;
+      }
       this.entries.set(number, { objectNumber: number, type: 1, field: emitter.offset, generation: object.generation });
       emitter.writer.writeAscii(`${String(number)} ${String(object.generation)} obj\n`);
-      const original = originalValue(input.store, number);
-      const context = {
-        original: original?.node,
-        bytes: original?.bytes ?? new Uint8Array(),
-        fractionDigits: input.fractionDigits,
-        warn,
-      };
+      const read = () => [this.rewrittenValue(number, object.value), this.mergeContext(number, warn)] as const;
+      const [value, context] = reread === undefined ? read() : withBudgets(reread, read);
       const produced = input.produced.get(number);
       if (produced === undefined) {
-        emitMerged(emitter, object.value, context);
+        emitMerged(emitter, value, context);
       } else {
-        writeProducedStream(emitter, object.value, { stream: produced, context });
+        writeProducedStream(emitter, value, { stream: produced, context });
       }
       emitter.writer.writeAscii('\nendobj\n');
       if (produced !== undefined) {
@@ -365,9 +476,10 @@ class FullRewriter {
   }
 
   // ISO 32000-1:2008, 7.5.8.1: "Beginning with PDF 1.5, cross-reference information may be stored in a cross-reference stream"; kept object streams need its type 2 entries (7.5.8).
-  private writesStream(): boolean {
+  private writesStream(generate: boolean): boolean {
     const { sections } = this.input.structure;
     return (
+      generate ||
       this.keptStreams ||
       versionNumber(this.version) >= 15 ||
       sections.some(section => section.kind === 'stream' || section.hybridStream !== undefined) ||
@@ -411,8 +523,64 @@ class FullRewriter {
     return [previous[0], hash.update(trailerWithoutId).digest()];
   }
 
+  private serializeDictionary(dictionary: PdfDictionaryEntries): Uint8Array {
+    const writer = new ByteWriter();
+    mergeSerialize(
+      writer,
+      { kind: 'dictionary', entries: dictionary },
+      { original: undefined, bytes: new Uint8Array(), fractionDigits: this.input.fractionDigits, warn: ignore },
+    );
+    return writer.toUint8Array();
+  }
+
+  private writePredictedCrossReference(xrefNumber: number, offset: number, dictionary: PdfDictionaryEntries): number | SaveWarning {
+    const { data, dictionary: fields } = predictedCoveringStream(this.entries, xrefNumber + 1);
+    for (const [key, value] of fields) {
+      dictionary.set(key, value);
+    }
+    const header = String(xrefNumber) + ' 0 obj\n';
+    const streamStart = '\nstream\n';
+    const streamEnd = STREAM_END + '\nendobj';
+    const footer = new ByteWriter();
+    writeFooter(footer, offset);
+    // A derived identifier is hexadecimal and has a fixed length. Check the layout before hashing the body, which may have produced streams.
+    const { fileIdentifier, structure } = this.input;
+    const previous = fileIdentifier === 'derive' ? identifiers(structure.trailer) : undefined;
+    const placeholder = fileIdentifier === 'derive' ? (previous === undefined ? undefined : ([previous[0], new Uint8Array(16)] as const)) : fileIdentifier;
+    if (placeholder !== undefined) {
+      dictionary.set(TRAILER_KEYS.id, idArray(placeholder));
+    }
+    dictionary.set(LENGTH, pdfInteger(data.length));
+    let bytes = this.serializeDictionary(dictionary);
+    const length = offset + header.length + bytes.length + streamStart.length + data.length + streamEnd.length + footer.length;
+    const cutoff = Math.floor(length / 3);
+    if (xrefNumber > cutoff) {
+      return {
+        code: 'object-streams-skipped',
+        objectNumber: xrefNumber,
+        detail: 'object ' + String(xrefNumber) + ' would exceed the reader compatibility cutoff of ' + String(cutoff) + ' for the packed file',
+      };
+    }
+    if (previous !== undefined) {
+      dictionary.delete(TRAILER_KEYS.id);
+      dictionary.delete(LENGTH);
+      const pair = this.identifier(this.serializeDictionary(dictionary));
+      if (pair !== undefined) {
+        dictionary.set(TRAILER_KEYS.id, idArray(pair));
+      }
+      dictionary.set(LENGTH, pdfInteger(data.length));
+      bytes = this.serializeDictionary(dictionary);
+    }
+    this.emitter.writer.writeAscii(header);
+    this.emitter.writer.writeBytes(bytes);
+    this.emitter.writer.writeAscii(streamStart);
+    this.emitter.data(data);
+    this.emitter.writer.writeAscii(streamEnd);
+    return offset;
+  }
+
   // Every object number from 0 to Size - 1 gets an entry, generated as it is written; the entries added for unused numbers are limited, since each costs time to generate and a classic table cannot be compressed.
-  private writeCrossReference(): number {
+  private writeCrossReference(generate: boolean): number | SaveWarning {
     const { emitter } = this;
     this.freeEntries();
     // ISO 32000-1:2008, 7.5.8.2, Table 17: Size is one greater than the highest object number kept in the cross-reference data.
@@ -420,7 +588,7 @@ class FullRewriter {
     for (const number of this.entries.keys()) {
       highest = Math.max(highest, number + 1);
     }
-    const xrefNumber = this.writesStream() ? highest : undefined;
+    const xrefNumber = this.writesStream(generate) ? highest : undefined;
     if (xrefNumber !== undefined) {
       refuseObjectNumber(xrefNumber);
     }
@@ -441,33 +609,27 @@ class FullRewriter {
       this.entries.set(xrefNumber, { objectNumber: xrefNumber, type: 1, field: offset, generation: 0 });
     }
     const trailer = this.trailer(size);
-    const serialize = (dictionary: PdfDictionaryEntries): Uint8Array => {
-      const writer = new ByteWriter();
-      mergeSerialize(
-        writer,
-        { kind: 'dictionary', entries: dictionary },
-        { original: undefined, bytes: new Uint8Array(), fractionDigits: this.input.fractionDigits, warn: ignore },
-      );
-      return writer.toUint8Array();
-    };
     if (xrefNumber === undefined) {
       writeCoveringTable(emitter.writer, this.entries, size);
-      const pair = this.identifier(serialize(trailer));
+      const pair = this.identifier(this.serializeDictionary(trailer));
       if (pair !== undefined) {
         trailer.set(TRAILER_KEYS.id, idArray(pair));
       }
       emitter.writer.writeAscii('trailer\n');
-      emitter.writer.writeBytes(serialize(trailer));
+      emitter.writer.writeBytes(this.serializeDictionary(trailer));
       return offset;
+    }
+    const dictionary = parsedDictionaryEntries([[TYPE, pdfName('XRef')], ...trailer.entries()]);
+    if (generate) {
+      return this.writePredictedCrossReference(xrefNumber, offset, dictionary);
     }
     // Object 0 carries generation 65,535, so the widths also hold the unused entries' generation.
     const widths = fieldWidths([...this.entries.values()]);
-    const dictionary = parsedDictionaryEntries([[TYPE, pdfName('XRef')], ...trailer.entries()]);
     // Table 17, Index: "Default value: [0 Size]", the range the stream covers, so it is left out.
     dictionary.set(TRAILER_KEYS.w, pdfArray([pdfInteger(1), pdfInteger(widths[0]), pdfInteger(widths[1])]));
     dictionary.set(FILTER, pdfName('FlateDecode'));
     const data = coveringStreamData(this.entries, size, widths);
-    const pair = this.identifier(serialize(dictionary));
+    const pair = this.identifier(this.serializeDictionary(dictionary));
     if (pair !== undefined) {
       dictionary.set(TRAILER_KEYS.id, idArray(pair));
     }
@@ -481,24 +643,57 @@ class FullRewriter {
     return offset;
   }
 
-  write(): SavedPdf {
-    const { structure } = this.input;
-    if (structure.linearized) {
-      this.dropLinearization();
+  private writeLayout(packed: PackedObjects<RewriteCandidate> | undefined, reread?: OperationBudgets): SaveWarning | undefined {
+    const generate = packed !== undefined;
+    for (const entry of packed?.entries ?? []) {
+      this.entries.set(entry.objectNumber, entry);
     }
-    this.reportJunk();
-    this.collect();
     // ISO 32000-1:2008, 7.5.8.1: cross-reference streams are a PDF 1.5 feature, so a rewrite that writes one declares at least that version in the header it writes.
-    if (this.writesStream() && versionNumber(this.version) < 15) {
+    if (this.writesStream(generate) && versionNumber(this.version) < 15) {
       this.warn({ code: 'version-raised', detail: `the header version is raised from ${this.version} to 1.5 for the cross-reference stream` });
       this.version = '1.5';
     }
     writeHeader(this.emitter.writer, this.version);
     this.writeRuns();
-    this.writeRewritten();
+    this.writeRewritten(reread);
+    if (packed !== undefined) {
+      this.writePacked(packed.streams);
+    }
     // Writing the cross-reference section can move the emitter to a new writer, so the footer's writer is read after it.
-    const xrefOffset = this.writeCrossReference();
+    const xrefOffset = this.writeCrossReference(generate);
+    if (typeof xrefOffset !== 'number') {
+      return xrefOffset;
+    }
     writeFooter(this.emitter.writer, xrefOffset);
+    return undefined;
+  }
+
+  write(): SavedPdf {
+    if (this.input.structure.linearized) {
+      this.dropLinearization();
+    }
+    this.reportJunk();
+    this.collect();
+    const { candidates } = this;
+    if (candidates === undefined) {
+      this.writeLayout(undefined);
+    } else {
+      const entries = new Map(this.entries);
+      const { version } = this;
+      const warningCount = this.warnings.length;
+      const packed = this.pack(candidates);
+      // Packing already charged each rewritten original. Both layouts can reread it from the bounded cache or the source.
+      const reread = operationBudgets({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxImageBytes: this.input.maxImageBytes });
+      const skipped = this.writeLayout(packed, reread);
+      if (skipped !== undefined) {
+        this.entries = entries;
+        this.emitter = new PdfEmitter();
+        this.version = version;
+        this.warnings.length = warningCount;
+        this.writeLayout(undefined, reread);
+        this.warn(skipped);
+      }
+    }
     const details = { mode: 'full', warnings: this.warnings } as const;
     if (this.input.produced.size > 0) {
       const parts = this.emitter.finishParts();
@@ -508,4 +703,4 @@ class FullRewriter {
   }
 }
 
-export const fullRewrite = (input: SaveInput): SavedPdf => new FullRewriter(input).write();
+export const fullRewrite = (input: SaveInput, generate: boolean): SavedPdf => new FullRewriter(input, generate).write();

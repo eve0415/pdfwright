@@ -15,7 +15,6 @@ import type { Separation, SeparationOptions } from './separation.ts';
 
 import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { pdfDateObject } from '../date/pdfDate.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { md5 } from '../hash/md5.ts';
@@ -25,6 +24,7 @@ import { documentInfoDictionary } from '../metadata/documentInfo.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
 import { writeDocument } from '../write/writeDocument.ts';
 
 import { createContentBuilder, isolateContent } from './contentBuilder.ts';
@@ -56,23 +56,6 @@ export interface CreatedSaveOptions {
   /** Defaults to 'preserve', which writes every object top-level and uses a classic cross-reference table. 'generate' packs eligible objects under ISO 32000-1:2008, 7.5.7 when the resulting file is readable by readers that limit object numbers based on file length. */
   readonly objectStreams?: ObjectStreamMode;
 }
-
-const readSaveMode = (options: unknown): ObjectStreamMode => {
-  if (options === undefined) {
-    return 'preserve';
-  }
-  if (typeof options !== 'object' || options === null) {
-    throw new InvalidArgumentError('save options must be an object', 'invalid-save-options');
-  }
-  const mode = 'objectStreams' in options ? options.objectStreams : undefined;
-  if (mode === undefined) {
-    return 'preserve';
-  }
-  if (mode !== 'preserve' && mode !== 'generate') {
-    throw new InvalidArgumentError("objectStreams must be 'preserve' or 'generate'", 'invalid-object-stream-mode');
-  }
-  return mode;
-};
 
 /** Defines required MediaBox and optional CropBox, BleedBox, TrimBox, ArtBox, and transparency group; each box must have nonzero area within MediaBox or raises ValidationError under ISO 32000-1:2008, 7.7.3.3, Table 30. */
 export interface PageOptions {
@@ -374,7 +357,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       };
     },
     save: (saveOptions): BufferedSavedPdf => {
-      const objectStreams = readSaveMode(saveOptions);
+      const objectStreams = readObjectStreamMode(saveOptions);
       const catalog = new PdfDictionaryEntries([
         [pdfName('Type').bytes, pdfName('Catalog')],
         [pdfName('Pages').bytes, pdfReference(2, 0)],
