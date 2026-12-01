@@ -254,9 +254,10 @@ describe('reading XMP packets', () => {
     const names = Array.from({ length: 5000 }, (_, index) => `a${String(index)}`);
     const text = packet(`<rdf:Description xmlns:p="${uri}">${names.map(name => `<p:${name}/>`).join('')}<p:a0/></rdf:Description>`);
     const result = read(text);
+    // Each namespace is compared with the URI rather than joined to its local name, so that the assertion does not build 5,000 strings of 100,000 characters.
     expect(
-      result.ok ? [result.packet.properties.map(property => `${property.namespace}${property.localName}`), result.packet.findings] : result.reason,
-    ).toStrictEqual([[...names, 'a0'].map(name => `${uri}${name}`), [{ code: 'duplicate-property', detail: `${uri}a0 occurs more than once` }]]);
+      result.ok ? [result.packet.properties.map(property => [property.namespace === uri, property.localName]), result.packet.findings] : result.reason,
+    ).toStrictEqual([[...names, 'a0'].map(name => [true, name]), [{ code: 'duplicate-property', detail: `${uri}a0 occurs more than once` }]]);
   });
 
   // 60 wrapping elements that each declare 256 namespaces, and 80,000 elements inside them that each declare one more: a reader that copies the declarations in scope for every element that declares one does not finish within the test timeout.
