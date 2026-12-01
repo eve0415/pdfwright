@@ -93,7 +93,11 @@ const matches = (operand: ContentOperand, kind: OperandKind): boolean => {
   return operand.kind === kind;
 };
 
-export type Operands = { readonly kind: 'known'; readonly values: ReadonlyArray<PdfDirectObject> } | { readonly kind: 'unknown' } | { readonly kind: 'bad' };
+/** The operands an operator takes, and how many operands before them it leaves unused. */
+export type Operands =
+  | { readonly kind: 'known'; readonly values: ReadonlyArray<PdfDirectObject>; readonly surplus: number }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'bad' };
 
 /**
  * Checks an operation's operands against the operator's signature: the last operands before the operator are the ones it takes, as the Type 3 procedure reader also reads them, and too few or a value of the wrong type is bad.
@@ -102,7 +106,7 @@ export type Operands = { readonly kind: 'known'; readonly values: ReadonlyArray<
 export const checkOperands = (operator: string, operands: ReadonlyArray<ContentOperand>): Operands => {
   if (VARIABLE.has(operator)) {
     const values = operands.filter(operand => operand.kind !== 'stray-delimiter');
-    return values.length === operands.length ? { kind: 'known', values } : { kind: 'bad' };
+    return values.length === operands.length ? { kind: 'known', values, surplus: 0 } : { kind: 'bad' };
   }
   const signature = SIGNATURES.get(operator);
   if (signature === undefined) {
@@ -120,5 +124,5 @@ export const checkOperands = (operator: string, operands: ReadonlyArray<ContentO
     }
     values.push(operand);
   }
-  return { kind: 'known', values };
+  return { kind: 'known', values, surplus: operands.length - signature.length };
 };

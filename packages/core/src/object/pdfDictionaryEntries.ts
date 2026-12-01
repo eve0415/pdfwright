@@ -13,6 +13,12 @@ const byteKey = (bytes: Uint8Array): string => {
 // Reads an instance's count of null entries; the class sets it in its static block, so the count stays out of its public type.
 let nullCount: (entries: PdfDictionaryEntries) => number = () => 0;
 
+// Reads an instance's count of stored keys, null entries included.
+let storedCount: (entries: PdfDictionaryEntries) => number = () => 0;
+
+// Parsed dictionaries that repeated a key, of which the last value is kept.
+const repeated = new WeakSet<PdfDictionaryEntries>();
+
 // Set only while parsedDictionaryEntries runs: parsed keys are kept as read, and they are already private interned arrays.
 let parsedKeys = false;
 
@@ -24,6 +30,7 @@ export class PdfDictionaryEntries {
 
   static {
     nullCount = entries => entries.#nulls;
+    storedCount = entries => entries.values.size;
   }
 
   constructor(entries: Iterable<readonly [Uint8Array, PdfDirectObject]> = []) {
@@ -89,8 +96,15 @@ export const nullEntriesOf = (entries: PdfDictionaryEntries): number => nullCoun
 export const parsedDictionaryEntries = (entries: ReadonlyArray<readonly [Uint8Array, PdfDirectObject]>): PdfDictionaryEntries => {
   parsedKeys = true;
   try {
-    return new PdfDictionaryEntries(entries);
+    const parsed = new PdfDictionaryEntries(entries);
+    if (storedCount(parsed) < entries.length) {
+      repeated.add(parsed);
+    }
+    return parsed;
   } finally {
     parsedKeys = false;
   }
 };
+
+/** Whether a parsed dictionary wrote a key more than once; 7.3.7 says no two entries "should have the same key", and the last value is kept. Internal: not exported from the package. */
+export const repeatsKeys = (entries: PdfDictionaryEntries): boolean => repeated.has(entries);

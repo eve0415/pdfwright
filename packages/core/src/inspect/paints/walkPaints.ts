@@ -1,0 +1,774 @@
+import type { ObjectReader } from '../../content/defaultColorSpace.ts';
+import type { InspectWarning } from '../../content/inspectWarning.ts';
+import type {
+  ColorSpaceUse,
+  ContentSource,
+  DrawnEvent,
+  InterpretControl,
+  MarkedContent,
+  MissingAppearanceEvent,
+  PaintEvent,
+} from '../../content/interpreter.ts';
+import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
+import type { PdfObject } from '../../object/pdfObject.ts';
+
+import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
+import { FILLING_MODES, interpretPage, interpreterLimits, paintAlpha, STROKING_MODES } from '../../content/interpreter.ts';
+import { OptionalContent } from '../../content/optionalContent.ts';
+import { TintTransforms } from '../../content/tintTransform.ts';
+import { unreadable } from '../../content/unreadable.ts';
+import { internalsOf, withDocumentOperation } from '../../document/documentInternals.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
+import { FontCache } from '../../font/loadFont.ts';
+import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+
+const PATTERN_TYPE = pdfName('PatternType').bytes;
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
+const MAX_GLYPHS = 1_000_000;
+const PAINT_TYPE = pdfName('PaintType').bytes;
+const MCID = pdfName('MCID').bytes;
+
+/** Selects which annotations are walked, how optional content is read, and the interpreter limits of the page; an option outside its type throws InvalidArgumentError. */
+export interface WalkPaintsOptions {
+  /** Whose normal appearances are walked after the page content: those that print (ISO 32000-1:2008, 12.5.3, Table 165), all, or none, the default. */
+  readonly annotations?: 'printable' | 'none' | 'all';
+  /** `default` reads optional content under the document's default configuration, as a printing application does (8.11.4.5); `ignore` reads every paint as visible, as a reader without optional content support draws it. Default `default`. */
+  readonly optionalContent?: 'default' | 'ignore';
+  /** The content operations the page may execute, counting a form's operations each time it is drawn; past it ResourceLimitError is thrown. Default 10,000,000. */
+  readonly maxOperations?: number;
+  /** The decoded content bytes the page may lex, counting a form's stream each time it is drawn; past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB). */
+  readonly maxContentBytes?: number;
+  /** The glyphs the page's text may show; past it ResourceLimitError is thrown. Default 1,000,000. */
+  readonly maxGlyphs?: number;
+  /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs. */
+  readonly cmapProvider?: CMapProvider;
+}
+
+/** The result of walking a page's paints. */
+export interface PaintWalk {
+  readonly page: number;
+  /** False when some content could not be read or interpreted; a caller deciding what the page shows treats it as unknown. */
+  readonly complete: boolean;
+  /** Whether the callback stopped the walk; the paints after it were not walked. */
+  readonly stopped: boolean;
+  /** The content operations executed, counting the one whose paint stopped the walk. */
+  readonly operations: number;
+  /** The paints the callback received. */
+  readonly paints: number;
+  readonly warnings: ReadonlyArray<InspectWarning>;
+}
+
+/** The painting operation a paint is: a path's fill or stroke, a glyph's fill or stroke, an image, an image mask, a shading, or an annotation whose appearance is missing. */
+export type PaintOperation = 'fill' | 'stroke' | 'text-fill' | 'text-stroke' | 'image' | 'image-mask' | 'shading' | 'annotation';
+
+/** The colour space a colour is given in: a device or CIE-based family, an ICCBased space with its number of components, or a Separation or DeviceN space with its colorant names, each byte of a name one character. */
+export type PaintColorSpace =
+  | { readonly family: 'DeviceGray' | 'DeviceRGB' | 'DeviceCMYK' | 'CalGray' | 'CalRGB' | 'Lab' }
+  | { readonly family: 'ICCBased'; readonly components: number }
+  | { readonly family: 'Separation'; readonly colorant: string }
+  | { readonly family: 'DeviceN'; readonly colorants: ReadonlyArray<string> };
+
+/**
+ * A colour a paint deposits, resolved: its components clamped to the space's ranges, after Default colour space substitution (ISO 32000-1:2008, 8.6.5.6) and an Indexed space's lookup (8.6.6.3).
+ * For a Separation or DeviceN space, `alternate` is the colour its tint transform gives in the alternate space (8.6.6.4), which a device without the colorants paints; undefined in any other space.
+ */
+export interface PaintColour {
+  readonly space: PaintColorSpace;
+  readonly components: ReadonlyArray<number>;
+  /** Whether a Default colour space replaced the device space the content gave. */
+  readonly substituted: boolean;
+  readonly alternate: PaintColour | undefined;
+}
+
+/** A content stream a paint is in, outermost first: the page, a form, a tiling pattern's cell, a Type 3 glyph procedure with the name of its glyph and its first operator, d0 or d1 (Table 113), an annotation's appearance, or the group of a soft mask; a stream is named by its object number where it is an indirect object. */
+export type PaintSource =
+  | { readonly kind: 'page' }
+  | {
+      readonly kind: 'form';
+      /** The object number of the form XObject, undefined where it is not an indirect object. */
+      readonly objectNumber: number | undefined;
+    }
+  | {
+      readonly kind: 'tiling-pattern';
+      /** The object number of the pattern's stream, undefined where it is not an indirect object. */
+      readonly objectNumber: number | undefined;
+      /** Whether the pattern is coloured (PaintType 1), not uncoloured (PaintType 2; 8.7.3.3). */
+      readonly coloured: boolean;
+    }
+  | {
+      readonly kind: 'type3-glyph';
+      /** The object number of the glyph procedure's stream, undefined where it is not an indirect object. */
+      readonly objectNumber: number | undefined;
+      /** The glyph's name in the font's CharProcs. */
+      readonly glyphName: string;
+      /** The procedure's first operator, d0 or d1 (Table 113), undefined where it begins with another. */
+      readonly described: 'd0' | 'd1' | undefined;
+    }
+  | {
+      readonly kind: 'annotation';
+      /** The annotation's index in the page's Annots array. */
+      readonly index: number;
+      /** Whether its flags make it print (12.5.3, Table 165). */
+      readonly printable: boolean;
+    }
+  | {
+      readonly kind: 'soft-mask';
+      /** The object number of the soft mask's group XObject, undefined where it is not an indirect object. */
+      readonly objectNumber: number | undefined;
+    };
+
+/** A marked-content sequence open at a paint (ISO 32000-1:2008, 14.6): its tag, its MCID, and the visibility optional content gives it. */
+export interface PaintMarkedContent {
+  readonly tag: string;
+  readonly mcid: number | undefined;
+  readonly optionalContent: 'visible' | 'hidden' | undefined;
+}
+
+/** Why a paint leaves no mark. */
+export type NoMarkReason =
+  /** Optional content hides it (ISO 32000-1:2008, 8.11.3.1). */
+  | 'optional-content'
+  /** Its alpha constant, times that of the groups it is in, is 0; in a Type 3 glyph procedure both alpha constants are, since a renderer may paint the glyph with either; for an image or image mask only the groups' count, since Ghostscript 10.05.1 draws one it downsamples whatever its own alpha constant. */
+  | 'alpha'
+  /** It is in the group of a soft mask, whose paints make the mask (11.6.5.2). */
+  | 'soft-mask-group'
+  /** It paints in a Pattern space with no pattern chosen, whose initial colour "causes nothing to be painted" (8.6.8, Table 74). */
+  | 'empty-pattern';
+
+/** Why the colour a paint deposits is not known. */
+export type UnknownReason =
+  /** An image, whose samples are not read. */
+  | 'image-samples'
+  /** A shading, or a shading pattern. */
+  | 'shading'
+  /** A colour space or colour that cannot be read or resolved, a tint transform that cannot be evaluated, an Indexed index past hival, which renderers paint differently, or a Type 3 glyph whose procedure cannot be read. */
+  | 'colour-unresolved'
+  /** A Separation space whose colorant is None, or a DeviceN space whose colorants are all None, which "shall not produce any visible output" (8.6.6.4) but which MuPDF 1.25.1 (Separation) and Ghostscript 10.05.1 (DeviceN) paint in the alternate space. */
+  | 'none-colorant'
+  /** An annotation without a normal appearance to draw, or a widget whose appearance a reader constructs (12.7.2, NeedAppearances), which renderers draw differently. */
+  | 'no-appearance'
+  /**
+   * A device colour that a Default colour space replaces with a space other than ICCBased, which MuPDF 1.25.1 does not apply, or that the Default spaces of the streams drawing it would replace differently: ISO 32000-1:2008, 8.6.5.6 reads the Default space from the current resource dictionary, Ghostscript 10.05.1 from the nearest stream drawing the content that has one, and Poppler 25.03 from the stream that selected the colour.
+   */
+  | 'default-colour-space'
+  /**
+   * Optional content hides it only in a reading renderers differ on, so that some of them draw it: a membership dictionary with a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array or lists anything but groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3). Ghostscript 10.05.1 ignores VE and, when printing, an annotation's OC, MuPDF 1.25.1 ignores VE and reads the AllOn policy and null OCGs entries otherwise, and Poppler 25.03 reads an unknown policy otherwise.
+   */
+  | 'optional-content'
+  /** A blend mode other than Normal, which composites the colour with what is below. */
+  | 'blend-mode'
+  /** A transfer function, which changes the colour a device receives (10.4). */
+  | 'transfer-function';
+
+/** What every paint carries. */
+export interface PaintCommon {
+  /** The paint's position among the paints of the walk. */
+  readonly sequence: number;
+  readonly operation: PaintOperation;
+  /** Whether the paint is an inline image or image mask. */
+  readonly inline: boolean;
+  /** The alpha constant the paint is painted at (ca for fills and images, CA for strokes), times that of the transparency groups it is in. */
+  readonly alpha: number;
+  /** The blend mode the paint is composited with: that of the groups it is in when not Normal, else its own. */
+  readonly blendMode: string;
+  /** Whether a soft mask applies to the paint or to a group it is in. */
+  readonly softMasked: boolean;
+  /** Whether a transfer function applies to the paint: TR or TR2 set in its graphics state, or in that of the paint that draws the tiling cell it is in. */
+  readonly transfer: boolean;
+  /** Whether optional content hides the paint. */
+  readonly hidden: boolean;
+  /** The current transformation matrix at the paint, mapping user space to the page's default user space. */
+  readonly transform: readonly [number, number, number, number, number, number];
+  /** The content streams the paint is in, outermost first. */
+  readonly sources: ReadonlyArray<PaintSource>;
+  /** The marked-content sequences open at the paint, outermost first. */
+  readonly markedContent: ReadonlyArray<PaintMarkedContent>;
+}
+
+/**
+ * One painting operation of a page, and what it marks: `none` when it leaves no mark, `colour` when it deposits `colour` composited Normal with no transfer function, `unknown` when the walk cannot say what colour it leaves.
+ * `none` is given before `unknown`, and `unknown` before `colour`; an `unknown` paint carries the colour where it is resolved.
+ */
+export type PagePaint = PaintCommon &
+  (
+    | { readonly mark: 'none'; readonly noMarkBecause: NoMarkReason }
+    | { readonly mark: 'colour'; readonly colour: PaintColour }
+    | { readonly mark: 'unknown'; readonly unknownBecause: UnknownReason; readonly colour: PaintColour | undefined }
+  );
+
+// What a paint marks, apart from what every paint carries; frozen, and shared between paints.
+type Outcome =
+  | { readonly mark: 'none'; readonly noMarkBecause: NoMarkReason }
+  | { readonly mark: 'colour'; readonly colour: PaintColour }
+  | { readonly mark: 'unknown'; readonly unknownBecause: UnknownReason; readonly colour: PaintColour | undefined };
+
+const none = (noMarkBecause: NoMarkReason): Outcome => Object.freeze({ mark: 'none', noMarkBecause });
+const unknown = (unknownBecause: UnknownReason): Outcome => Object.freeze({ mark: 'unknown', unknownBecause, colour: undefined });
+
+const NONE = {
+  'optional-content': none('optional-content'),
+  alpha: none('alpha'),
+  'soft-mask-group': none('soft-mask-group'),
+  'empty-pattern': none('empty-pattern'),
+} as const satisfies Record<NoMarkReason, Outcome>;
+
+const UNRESOLVED = Object.freeze({ mark: 'unknown', unknownBecause: 'colour-unresolved', colour: undefined } as const);
+const IMAGE_SAMPLES = unknown('image-samples');
+const SHADING = unknown('shading');
+const NO_APPEARANCE = unknown('no-appearance');
+const CONTESTED = unknown('optional-content');
+// A tiling pattern's paint, whose cell's paints are the walk's.
+const CELLS = Symbol('cells');
+
+const DEVICE_FAMILIES = ['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'CalRGB', 'Lab'] as const;
+
+const deviceFamily = (family: string): (typeof DEVICE_FAMILIES)[number] | undefined => DEVICE_FAMILIES.find(name => name === family);
+
+const OPTIONAL_CONTENT_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['optionalContent']>>(['default', 'ignore']);
+
+const PAGE_SOURCES: ReadonlyArray<PaintSource> = Object.freeze([Object.freeze({ kind: 'page' })]);
+const NO_MARKED_CONTENT: ReadonlyArray<PaintMarkedContent> = Object.freeze([]);
+const IDENTITY: PaintCommon['transform'] = Object.freeze([1, 0, 0, 1, 0, 0] as const);
+
+// The paint kinds that paint in the current colour, which a d1 glyph procedure gives the fill colour of the text (Table 113).
+const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'text', 'image-mask', 'inline-image-mask']);
+
+type ResourceChain = PaintEvent['resourceChain'];
+
+const IMAGES: ReadonlySet<PaintEvent['kind']> = new Set(['image', 'inline-image', 'image-mask', 'inline-image-mask']);
+
+const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean =>
+  left === right ||
+  (left !== undefined &&
+    right !== undefined &&
+    JSON.stringify(left.space) === JSON.stringify(right.space) &&
+    left.components.length === right.components.length &&
+    left.components.every((value, index) => value === right.components[index]) &&
+    left.substituted === right.substituted &&
+    sameColour(left.alternate, right.alternate));
+
+const freezeSource = (source: ContentSource): PaintSource => {
+  switch (source.kind) {
+    case 'page': {
+      return Object.freeze({ kind: 'page' });
+    }
+    case 'form': {
+      return Object.freeze({ kind: 'form', objectNumber: source.reference?.objectNumber });
+    }
+    case 'tiling-pattern': {
+      return Object.freeze({ kind: 'tiling-pattern', objectNumber: source.reference?.objectNumber, coloured: source.coloured });
+    }
+    case 'type3-glyph': {
+      return Object.freeze({ kind: 'type3-glyph', objectNumber: source.reference?.objectNumber, glyphName: source.glyphName, described: source.described });
+    }
+    case 'annotation': {
+      return Object.freeze({ kind: 'annotation', index: source.index, printable: source.printable });
+    }
+    case 'soft-mask': {
+      return Object.freeze({ kind: 'soft-mask', objectNumber: source.group?.objectNumber });
+    }
+  }
+};
+
+/** Walks one page's paints for one call, keeping frozen snapshots of what paints share. */
+class PaintWalker {
+  private readonly read: ObjectReader;
+  private readonly defaults: DefaultColorSpaces;
+  private readonly palettes: IndexedPalettes;
+  private readonly tints: TintTransforms;
+  private readonly visit: (paint: PagePaint) => InterpretControl;
+  private readonly sourceSnapshots = new WeakMap<ReadonlyArray<ContentSource>, ReadonlyArray<PaintSource>>();
+  private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
+  private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], PaintCommon['transform']>();
+  private readonly resolutions = new WeakMap<ColorSpaceUse, Map<ResourceChain, Outcome | typeof CELLS>>();
+  private readonly blended = new WeakMap<Outcome, Outcome>();
+  private readonly transferred = new WeakMap<Outcome, Outcome>();
+  private readonly contested = new WeakMap<Outcome, Outcome>();
+  // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
+  private pending: PaintEvent | undefined = undefined;
+  readonly warnings: Array<InspectWarning> = [];
+  complete = true;
+  count = 0;
+  stopped = false;
+
+  constructor(parts: NonNullable<ReturnType<typeof internalsOf>>, visit: (paint: PagePaint) => 'stop' | undefined) {
+    this.read = value => {
+      try {
+        return value?.kind === 'stream' ? value : parts.objects.deref(value);
+      } catch (error: unknown) {
+        if (!unreadable(error)) {
+          throw error;
+        }
+        this.warnings.push({ code: 'content-unreadable', detail: `an object cannot be read: ${error.message}` });
+        this.complete = false;
+        return undefined;
+      }
+    };
+    this.defaults = new DefaultColorSpaces(this.read);
+    this.palettes = new IndexedPalettes(parts, this.read);
+    this.tints = new TintTransforms(parts, this.read);
+    // A callback without type checking can return anything; only `stop` stops.
+    this.visit = paint => (visit(paint) === 'stop' ? 'stop' : undefined);
+  }
+
+  private deliver(paint: PagePaint): InterpretControl {
+    this.count++;
+    const control = this.visit(paint);
+    if (control === 'stop') {
+      this.stopped = true;
+    }
+    return control;
+  }
+
+  private sources(sources: ReadonlyArray<ContentSource>): ReadonlyArray<PaintSource> {
+    if (sources.length === 1 && sources[0]?.kind === 'page') {
+      return PAGE_SOURCES;
+    }
+    let snapshot = this.sourceSnapshots.get(sources);
+    if (snapshot === undefined) {
+      snapshot = Object.freeze(sources.map(source => freezeSource(source)));
+      this.sourceSnapshots.set(sources, snapshot);
+    }
+    return snapshot;
+  }
+
+  private markedContent(sequences: ReadonlyArray<MarkedContent>): ReadonlyArray<PaintMarkedContent> {
+    if (sequences.length === 0) {
+      return NO_MARKED_CONTENT;
+    }
+    let snapshot = this.markedSnapshots.get(sequences);
+    if (snapshot === undefined) {
+      snapshot = Object.freeze(
+        sequences.map(({ tag, properties, optionalContent }) => {
+          const mcid = numberOf(properties?.get(MCID));
+          return Object.freeze({ tag: latin1(tag), mcid: mcid !== undefined && Number.isInteger(mcid) ? mcid : undefined, optionalContent });
+        }),
+      );
+      this.markedSnapshots.set(sequences, snapshot);
+    }
+    return snapshot;
+  }
+
+  private transform(ctm: PaintEvent['state']['ctm']): PaintCommon['transform'] {
+    let snapshot = this.transforms.get(ctm);
+    if (snapshot === undefined) {
+      snapshot = Object.freeze([ctm[0], ctm[1], ctm[2], ctm[3], ctm[4], ctm[5]] as const);
+      this.transforms.set(ctm, snapshot);
+    }
+    return snapshot;
+  }
+
+  // The colour space a colour is given in, or undefined for one the walk does not describe.
+  private describe(space: PdfObject | undefined): PaintColorSpace | undefined {
+    const family = colorSpaceFamily(this.read, space);
+    if (family === undefined) {
+      return undefined;
+    }
+    const device = deviceFamily(family);
+    if (device !== undefined) {
+      return Object.freeze({ family: device });
+    }
+    const parameter = space?.kind === 'array' ? this.read(space.items[1]) : undefined;
+    if (family === 'ICCBased') {
+      const ranges = componentRanges(this.read, space);
+      return ranges === undefined ? undefined : Object.freeze({ family, components: ranges.length / 2 });
+    }
+    if (family === 'Separation') {
+      return parameter?.kind === 'name' ? Object.freeze({ family, colorant: latin1(parameter.bytes) }) : undefined;
+    }
+    if (family === 'DeviceN' && parameter?.kind === 'array') {
+      const names = parameter.items.map(item => this.read(item));
+      const colorants = names.flatMap(name => (name?.kind === 'name' ? [latin1(name.bytes)] : []));
+      return colorants.length === names.length && colorants.length > 0 ? Object.freeze({ family, colorants: Object.freeze(colorants) }) : undefined;
+    }
+    return undefined;
+  }
+
+  // A colour in a space that is not Indexed or Pattern: a device space replaced by its Default space, components clamped to the space's ranges, and a spot space's alternate colour; `alternate` is set for the alternate space itself, which 8.6.6.4 says "may be any device or CIE-based colour space but may not be another special colour space".
+  private colourIn(given: PdfObject | undefined, components: ReadonlyArray<number>, chain: ResourceChain, alternateSpace = false): Outcome {
+    // 8.6.5.6: the Default space of "the current resource dictionary", which renderers read from other streams drawing the content too.
+    const space = this.defaults.device(given, chain.at(-1));
+    // Ghostscript 10.05.1 reads the first of a repeated Default key, the others the last.
+    const agreed =
+      chain.every(resources => this.defaults.device(given, resources) === space) &&
+      (given?.kind !== 'name' ||
+        !chain.some(resources => {
+          const category = dictionaryOf(this.read(resources?.get(COLOR_SPACE)));
+          return category !== undefined && repeatsKeys(category);
+        }));
+    const described = this.describe(space);
+    const ranges = componentRanges(this.read, space);
+    if (described === undefined || ranges === undefined || ranges.length !== components.length * 2) {
+      return UNRESOLVED;
+    }
+    const clamped = Object.freeze(components.map((value, index) => Math.min(Math.max(value, ranges[index * 2] ?? 0), ranges[index * 2 + 1] ?? 1)));
+    const substituted = space !== given;
+    let doubted = !agreed || (substituted && described.family !== 'ICCBased');
+    if (described.family !== 'Separation' && described.family !== 'DeviceN') {
+      const colour: PaintColour = Object.freeze({ space: described, components: clamped, substituted, alternate: undefined });
+      return Object.freeze(doubted ? { mark: 'unknown', unknownBecause: 'default-colour-space', colour } : { mark: 'colour', colour });
+    }
+    if (alternateSpace) {
+      return UNRESOLVED;
+    }
+    const evaluated = this.tints.alternate(space, clamped);
+    let alternate: PaintColour | undefined;
+    if (evaluated !== undefined) {
+      // 8.6.5.6 replaces the alternate space by a Default space "only if the alternate colour space is actually selected", as it is where the alternate is painted.
+      const resolved = this.colourIn(evaluated.space, evaluated.components, chain, true);
+      if (resolved.mark === 'colour' || (resolved.mark === 'unknown' && resolved.unknownBecause === 'default-colour-space')) {
+        alternate = resolved.colour;
+        doubted ||= resolved.mark === 'unknown';
+      }
+    }
+    const colour: PaintColour = Object.freeze({ space: described, components: clamped, substituted, alternate });
+    // 8.6.6.4: "The special colorant name None shall not produce any visible output", which renderers do not all follow.
+    if (
+      (described.family === 'Separation' && described.colorant === 'None') ||
+      (described.family === 'DeviceN' && described.colorants.every(name => name === 'None'))
+    ) {
+      return Object.freeze({ mark: 'unknown', unknownBecause: 'none-colorant', colour });
+    }
+    if (alternate === undefined) {
+      return Object.freeze({ mark: 'unknown', unknownBecause: 'colour-unresolved', colour });
+    }
+    return Object.freeze(doubted ? { mark: 'unknown', unknownBecause: 'default-colour-space', colour } : { mark: 'colour', colour });
+  }
+
+  // What a paint in a Pattern space marks: nothing without a pattern, its cell's paints for a tiling pattern (8.7.3.1), in the colour scn gave for an uncoloured one (8.7.3.3), and an unknown colour for a shading pattern.
+  private pattern(use: ColorSpaceUse): Outcome | typeof CELLS {
+    if (use.pattern === undefined) {
+      return NONE['empty-pattern'];
+    }
+    const pattern = use.pattern.value;
+    const type = numberOf(this.read(dictionaryOf(pattern)?.get(PATTERN_TYPE)));
+    if (type === 1 && pattern?.kind === 'stream') {
+      const paintType = numberOf(this.read(pattern.dictionary.get(PAINT_TYPE)));
+      if (paintType === 1 || paintType === 2) {
+        return CELLS;
+      }
+    }
+    return type === 2 ? SHADING : UNRESOLVED;
+  }
+
+  // The outcome of a colour space use, read once for each use and chain of resource dictionaries, since colour operators make a use and paints share it.
+  private resolve(use: ColorSpaceUse, chain: ResourceChain): Outcome | typeof CELLS {
+    let byResources = this.resolutions.get(use);
+    const known = byResources?.get(chain);
+    if (known !== undefined) {
+      return known;
+    }
+    let resolution: Outcome | typeof CELLS = UNRESOLVED;
+    const family = colorSpaceFamily(this.read, use.space);
+    if (family === 'Pattern') {
+      resolution = this.pattern(use);
+    } else if (family === 'Indexed') {
+      // 8.6.6.3: the index selects a colour in the base space, which a Default space replaces with the colour unchanged (8.6.5.6).
+      const [index] = use.components;
+      const looked = index === undefined || use.components.length !== 1 ? undefined : this.palettes.lookup(use.space, index);
+      if (looked !== undefined && use.space?.kind === 'array') {
+        resolution = this.colourIn(this.read(use.space.items[1]), looked, chain);
+      }
+    } else {
+      resolution = this.colourIn(use.space, use.components, chain);
+    }
+    if (byResources === undefined) {
+      byResources = new Map();
+      this.resolutions.set(use, byResources);
+    }
+    byResources.set(chain, resolution);
+    return resolution;
+  }
+
+  // A paint of an event: the one object made for each paint.
+  private build(event: PaintEvent, operation: PaintOperation, owner: number, outcome: Outcome): PagePaint {
+    const { state } = event;
+    const sequence = this.count;
+    const inline = event.kind === 'inline-image' || event.kind === 'inline-image-mask';
+    const alpha = paintAlpha(event, owner);
+    const blendMode = state.group.blendMode === 'Normal' ? state.blendMode : state.group.blendMode;
+    const softMasked = state.softMask !== undefined || state.group.softMasked;
+    const transfer = state.transfer !== undefined || state.group.transfer !== undefined;
+    const { hidden } = event;
+    const transform = this.transform(state.ctm);
+    const sources = this.sources(event.context.sources);
+    const markedContent = this.markedContent(event.markedContent);
+    if (outcome.mark === 'none') {
+      const { mark, noMarkBecause } = outcome;
+      return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, noMarkBecause };
+    }
+    if (outcome.mark === 'unknown') {
+      const { mark, unknownBecause, colour } = outcome;
+      return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, unknownBecause, colour };
+    }
+    const { mark, colour } = outcome;
+    return { sequence, operation, inline, alpha, blendMode, softMasked, transfer, hidden, transform, sources, markedContent, mark, colour };
+  }
+
+  // Why a paint leaves no mark, before its colour is considered.
+  private noMark(event: PaintEvent, owner: number): Outcome | undefined {
+    if (event.hidden && !event.contested) {
+      return NONE['optional-content'];
+    }
+    const { sources } = event.context;
+    let glyph = false;
+    let undescribed = false;
+    let cell = false;
+    for (let index = 0; index < sources.length; index++) {
+      const source = sources[index];
+      if (source?.kind === 'soft-mask') {
+        return NONE['soft-mask-group'];
+      }
+      glyph ||= source?.kind === 'type3-glyph';
+      // Table 112: a glyph procedure's first operator is "either d0 or d1"; renderers paint one that begins otherwise in differing colours.
+      undescribed ||= source?.kind === 'type3-glyph' && source.described === undefined;
+      cell ||= source?.kind === 'tiling-pattern';
+    }
+    const { state } = event;
+    // A renderer paints a Type 3 glyph's shape at the fill or at the stroke alpha, as its render mode fills or strokes. In a tiling cell only its own alpha counts: 11.6.7 composites the cell at the paint's alpha, which MuPDF 1.25.1 does not. Table 58 gives no range for the alpha constants, and renderers paint nothing below 0.
+    const group = cell ? 1 : state.group.alpha;
+    const strokes =
+      event.kind === 'stroke' ||
+      (event.kind === 'fill-stroke' && owner === 1) ||
+      (event.kind === 'text' && (owner > 0 || !FILLING_MODES.has(state.renderMode)));
+    let own = glyph ? Math.max(state.fillAlpha, state.strokeAlpha) : strokes ? state.strokeAlpha : state.fillAlpha;
+    // Ghostscript 10.05.1 draws an image or image mask it downsamples whatever its own alpha constant, though not under a group's.
+    if (IMAGES.has(event.kind)) {
+      own = 1;
+    }
+    const alpha = own * group;
+    if (alpha <= 0 || Number.isNaN(alpha)) {
+      return NONE['alpha'];
+    }
+    return undescribed ? UNRESOLVED : undefined;
+  }
+
+  // What one of an event's own spaces marks; undefined for a tiling pattern, whose cell's paints follow.
+  private outcomeOf(event: PaintEvent, operation: PaintOperation, owner: number, use: ColorSpaceUse | undefined): Outcome | undefined {
+    // A tiling pattern's paint is not a paint of its own, whatever would make it leave no mark: its cell's paints say that themselves.
+    const resolution = use === undefined || operation === 'image' || operation === 'shading' ? undefined : this.resolve(use, event.resourceChain);
+    if (resolution === CELLS) {
+      return undefined;
+    }
+    const none = this.noMark(event, owner);
+    if (none !== undefined) {
+      return none;
+    }
+    if (operation === 'image') {
+      return IMAGE_SAMPLES;
+    }
+    if (operation === 'shading') {
+      return SHADING;
+    }
+    if (resolution === undefined) {
+      return UNRESOLVED;
+    }
+    if (resolution.mark !== 'colour') {
+      return resolution;
+    }
+    const { state } = event;
+    if ((state.group.blendMode === 'Normal' ? state.blendMode : state.group.blendMode) !== 'Normal') {
+      return this.qualified(resolution, 'blend-mode');
+    }
+    if (state.transfer !== undefined || state.group.transfer !== undefined) {
+      return this.qualified(resolution, 'transfer-function');
+    }
+    return resolution;
+  }
+
+  // What a paint that only contested optional content hides marks: nothing where it would leave no mark if drawn, else what it would mark, unknown; made once for each outcome.
+  private hiddenByContested(event: PaintEvent, outcome: Outcome): Outcome {
+    if (!event.contested || outcome.mark === 'none') {
+      return outcome;
+    }
+    let hidden = this.contested.get(outcome);
+    if (hidden === undefined) {
+      hidden = Object.freeze({ mark: 'unknown', unknownBecause: 'optional-content', colour: outcome.colour });
+      this.contested.set(outcome, hidden);
+    }
+    return hidden;
+  }
+
+  // A resolved colour that a blend mode or transfer function makes unknown, made once for each colour.
+  private qualified(resolution: Outcome & { readonly mark: 'colour' }, reason: 'blend-mode' | 'transfer-function'): Outcome {
+    const cache = reason === 'blend-mode' ? this.blended : this.transferred;
+    let outcome = cache.get(resolution);
+    if (outcome === undefined) {
+      outcome = Object.freeze({ mark: 'unknown', unknownBecause: reason, colour: resolution.colour });
+      cache.set(resolution, outcome);
+    }
+    return outcome;
+  }
+
+  // The operation each of an event's own spaces paints: fill, then stroke, for B and text that fills and strokes.
+  private operationOf(event: PaintEvent, owner: number): PaintOperation {
+    switch (event.kind) {
+      case 'fill-stroke': {
+        return owner === 0 ? 'fill' : 'stroke';
+      }
+      case 'text': {
+        return owner === 0 && FILLING_MODES.has(event.state.renderMode) ? 'text-fill' : 'text-stroke';
+      }
+      case 'image':
+      case 'inline-image': {
+        return 'image';
+      }
+      case 'image-mask':
+      case 'inline-image-mask': {
+        return 'image-mask';
+      }
+      case 'fill':
+      case 'stroke':
+      case 'shading': {
+        return event.kind;
+      }
+      case 'clip': {
+        return 'fill';
+      }
+    }
+  }
+
+  // A Type 3 text paint no procedure followed: its glyph's procedure is missing or cannot be read.
+  private flush(): InterpretControl {
+    const { pending } = this;
+    this.pending = undefined;
+    if (pending === undefined) {
+      return undefined;
+    }
+    return this.deliver(this.build(pending, 'text-fill', 0, this.hiddenByContested(pending, this.noMark(pending, 0) ?? UNRESOLVED)));
+  }
+
+  paint(event: PaintEvent): InterpretControl {
+    // A paint inside the glyph procedure of the pending paint, nested deeper, shows that the procedure ran; any other means it did not.
+    if (this.pending !== undefined && event.context.sources.length <= this.pending.context.sources.length && this.flush() === 'stop') {
+      return 'stop';
+    }
+    if (event.kind === 'clip') {
+      return undefined;
+    }
+    // 9.6.5, Table 113: a Type 3 glyph is painted by its procedure, whose paints follow; for a d1 glyph they are in the colour of the text.
+    if (event.kind === 'text' && event.state.font?.type3 !== undefined) {
+      if (event.colorSpaces.length > 0) {
+        this.pending = event;
+      }
+      return undefined;
+    }
+    // The operation's own spaces come first in `colorSpaces`; the spaces patterns paint in follow.
+    let own = 0;
+    while (own < event.spaceOf.length && event.spaceOf[own] === own) {
+      own++;
+    }
+    const d1 = event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind);
+    for (let owner = 0; owner < Math.max(own, 1); owner++) {
+      const operation = this.operationOf(event, owner);
+      let outcome = this.outcomeOf(event, operation, owner, d1 ? event.state.fill : event.colorSpaces[owner]);
+      // 9.3.6 has a d1 glyph painted in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour where the mode strokes; where the two differ, the colour is unknown.
+      if (d1 && outcome?.mark === 'colour' && STROKING_MODES.has(event.state.renderMode)) {
+        const stroked = this.outcomeOf(event, operation, owner, event.state.stroke);
+        if (stroked?.mark !== 'colour' || !sameColour(stroked.colour, outcome.colour)) {
+          outcome = UNRESOLVED;
+        }
+      }
+      if (outcome !== undefined && this.deliver(this.build(event, operation, owner, this.hiddenByContested(event, outcome))) === 'stop') {
+        return 'stop';
+      }
+    }
+    return undefined;
+  }
+
+  drawn(event: DrawnEvent): InterpretControl {
+    if (this.pending?.sequence === event.paint) {
+      this.pending = undefined;
+    }
+    return undefined;
+  }
+
+  missingAppearance(event: MissingAppearanceEvent): InterpretControl {
+    if (this.flush() === 'stop') {
+      return 'stop';
+    }
+    const common = {
+      sequence: this.count,
+      operation: 'annotation',
+      inline: false,
+      alpha: 1,
+      blendMode: 'Normal',
+      softMasked: false,
+      transfer: false,
+      hidden: event.hidden,
+      transform: IDENTITY,
+      sources: Object.freeze([Object.freeze({ kind: 'annotation', index: event.index, printable: event.printable })]),
+      markedContent: NO_MARKED_CONTENT,
+    } as const;
+    if (event.hidden && !event.contested) {
+      return this.deliver({ ...common, ...NONE['optional-content'] });
+    }
+    return this.deliver({ ...common, ...(event.hidden ? CONTESTED : NO_APPEARANCE) });
+  }
+
+  ambiguous(detail: string): InterpretControl {
+    this.warnings.push({ code: 'renderers-differ', detail });
+    this.complete = false;
+    return undefined;
+  }
+
+  finish(): void {
+    if (!this.stopped) {
+      this.flush();
+    }
+  }
+}
+
+/**
+ * Walks the paints of a zero-based page in content order, then those of the chosen annotations, calling `visit` with each until it returns `'stop'`: every fill, stroke, glyph fill or stroke, image, image mask and shading, in forms, tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, and each chosen annotation whose appearance is missing.
+ * A fill and stroke (`B`) and text that fills and strokes give two paints, fill first. A tiling pattern's paint and a Type 3 glyph's text are not paints of their own: their cell's or procedure's paints follow. Paths that only clip and text in render modes that paint nothing are not paints.
+ * Each paint says what it marks (`mark`): `none` with the reason it leaves no mark, `colour` with the colour it deposits, or `unknown` with the reason the walk cannot say, which a caller deciding what the page shows treats as anything.
+ * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits throws ResourceLimitError.
+ */
+export const walkPaints = (
+  document: LoadedDocument,
+  pageIndex: number,
+  visit: (paint: PagePaint) => 'stop' | undefined,
+  options: WalkPaintsOptions = {},
+): PaintWalk =>
+  withDocumentOperation(document, () => {
+    const parts = internalsOf(document);
+    if (parts === undefined) {
+      throw new InvalidArgumentError('the document was not loaded by loadDocument');
+    }
+    // A callback without type checking can be anything.
+    const callback: unknown = visit;
+    if (typeof callback !== 'function') {
+      throw new InvalidArgumentError('walkPaints: visit is not a function');
+    }
+    const limits = interpreterLimits('walkPaints', options);
+    const mode = options.optionalContent ?? 'default';
+    // A mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two.
+    if (!OPTIONAL_CONTENT_MODES.has(mode)) {
+      throw new InvalidArgumentError(`walkPaints: optionalContent ${JSON.stringify(mode)} is not one of default, ignore`);
+    }
+    const walker = new PaintWalker(parts, visit);
+    const result = interpretPage(parts, pageIndex, {
+      fonts: new FontCache(parts, options.cmapProvider),
+      ...limits,
+      maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
+      annotations: options.annotations ?? 'none',
+      optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts),
+      paint: event => walker.paint(event),
+      drawn: event => walker.drawn(event),
+      missingAppearance: event => walker.missingAppearance(event),
+      ambiguous: detail => walker.ambiguous(detail),
+    });
+    walker.finish();
+    return {
+      page: pageIndex,
+      complete: result.complete && walker.complete,
+      stopped: walker.stopped,
+      operations: result.operations,
+      paints: walker.count,
+      warnings: [...result.warnings, ...walker.warnings],
+    };
+  });

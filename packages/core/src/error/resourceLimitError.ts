@@ -4,10 +4,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * The limit or recursion guard that rejected an operation.
  *
  * - `alignment-work` — Work steps spent aligning found and expected text.
- * - `calculator-execution-nesting` — Nested procedure calls while executing a calculator function.
  * - `calculator-procedure-nesting` — Nested braces in calculator function source.
  * - `calculator-stack` — Values on the calculator operand stack.
- * - `calculator-steps` — Steps executed by a calculator function.
  * - `calculator-tokens` — Tokens in calculator function source.
  * - `carrier-walk-steps` — Steps spent walking resource carriers.
  * - `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.
@@ -74,10 +72,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  */
 export type ResourceLimitReason =
   | 'alignment-work'
-  | 'calculator-execution-nesting'
   | 'calculator-procedure-nesting'
   | 'calculator-stack'
-  | 'calculator-steps'
   | 'calculator-tokens'
   | 'carrier-walk-steps'
   | 'cmap-chain-entries'

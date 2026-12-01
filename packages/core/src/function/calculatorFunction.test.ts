@@ -28,11 +28,11 @@ const parseReason = (run: () => void): ParseReason | undefined => {
 
 // Pushes the procedure { 2 } and runs it from the innermost of levels nested if procedures, so that it executes deeper than its own braces sit.
 const runNested = (levels: number): string => {
-  let body = 'true exch if';
+  let body = 'true { 2 } if';
   for (let level = 0; level < levels; level++) {
     body = `true { ${body} } if`;
   }
-  return `{ { 2 } ${body} }`;
+  return `{ ${body} }`;
 };
 
 // The program { 1 2 add } with the space before add replaced by byte.
@@ -96,10 +96,7 @@ describe('calculator operators', () => {
 });
 
 // An outer procedure holding levels nested empty procedures, which it pushes and pops.
-const nestedBraces = (levels: number): string => `{ ${'{ '.repeat(levels)}${'} '.repeat(levels)}pop 1 }`;
-
-// 1, the procedure and the final pop are three steps, and each of the 1,666 runs of the procedure is six (dup true exch if, then 0 pop), so one cvr of padding makes 10,000 steps.
-const stepProgram = (padding: string) => calculator(`{ 1 { 0 pop } ${'dup true exch if '.repeat(1666)}pop ${padding}}`);
+const nestedBraces = (levels: number): string => `{ ${'true { '.repeat(levels)}${'} if '.repeat(levels)}1 }`;
 
 describe('calculator programs', () => {
   // ISO 32000-1:2008, 7.10.5.1: the program is one procedure in braces; PostScript comments run to the end of the line, and numbers use the PostScript integer and real syntax.
@@ -146,21 +143,12 @@ describe('calculator programs', () => {
     expect(() => calculator(`{ 1 ${'0 add '.repeat(4999)}}`)).toThrow(expect.objectContaining({ reason: 'calculator-tokens' }));
   });
 
-  it('runs 10,000 steps and rejects 10,001', () => {
-    const atLimit = stepProgram('cvr ');
-    const pastLimit = stepProgram('cvr cvr ');
-    expect(atLimit([])).toStrictEqual([1]);
-    expect(() => pastLimit([])).toThrow(ResourceLimitError);
-    expect(() => pastLimit([])).toThrow(expect.objectContaining({ reason: 'calculator-steps' }));
-  });
-
-  it('runs procedures 16 levels deep and rejects 17', () => {
+  it('runs conditionals as deep as the braces nest, 16 levels with the program, and rejects 17 before it runs', () => {
+    // 7.10.5.1: braces are "purely syntactic", so execution nests no deeper than the braces, and runs no more steps than there are tokens.
     const atLimit = calculator(runNested(14));
-    const pastLimit = calculator(runNested(15));
     const sequential = calculator(`{ ${'true { 1 pop } if '.repeat(20)}1 }`);
     expect([atLimit([]), sequential([])]).toStrictEqual([[2], [1]]);
-    expect(() => pastLimit([])).toThrow(ResourceLimitError);
-    expect(() => pastLimit([])).toThrow(expect.objectContaining({ reason: 'calculator-execution-nesting' }));
+    expect(() => calculator(runNested(15))).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'calculator-procedure-nesting' }));
   });
 
   // ISO 32000-1:2008, 7.10.5.1, Table 42 lists the operators, whose meaning PostScript defines.
@@ -241,7 +229,12 @@ describe('calculator programs', () => {
     ['1 { 1 } if', 'calculator-type'],
     ['true 1 if', 'calculator-type'],
     ['1 true and', 'calculator-type'],
-    ['{ } not', 'calculator-type'],
+    ['true { } not', 'calculator-syntax'],
+    ['{ 1 } true exch if', 'calculator-syntax'],
+    ['true { 1 } { 2 } exch ifelse', 'calculator-syntax'],
+    ['pop 1 { 0 } pop', 'calculator-syntax'],
+    ['true 1 { 0.2 } ifelse', 'calculator-syntax'],
+    ['true { 0.1 } { 0.2 } { 0.3 } ifelse', 'calculator-syntax'],
     ['1 0 div', 'calculator-undefined-result'],
     ['1e308 10 mul', 'calculator-undefined-result'],
     ['-1 sqrt', 'calculator-range'],

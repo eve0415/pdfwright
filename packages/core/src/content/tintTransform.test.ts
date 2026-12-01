@@ -1,3 +1,4 @@
+import type { Bounded } from '../function/boundedFunction.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
@@ -10,7 +11,7 @@ import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
-import { TintTransforms } from './tintTransform.ts';
+import { agrees, TintTransforms } from './tintTransform.ts';
 
 // 4,999 operator pairs that leave the tint as it is.
 const LONG_PROGRAM = `{ ${'dup pop '.repeat(4999)}}`;
@@ -33,6 +34,8 @@ const OBJECTS: ReadonlyArray<TestObject> = [
   // 101 values on a calculator stack that holds 100.
   { number: 112, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', `{ ${'dup '.repeat(100)}}`) },
   { number: 108, body: '[/Separation/Spot/DeviceGray 113 0 R]' },
+  { number: 109, body: '[/Separation/Spot/DeviceGray 114 0 R]' },
+  { number: 114, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 0.5 sub round abs }') },
   { number: 113, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', LONG_PROGRAM) },
 ];
 
@@ -48,6 +51,23 @@ const evaluate = (number: number, tints: ReadonlyArray<number>): string =>
     return `${space} ${result.components.map(value => String(Math.round(value * 1e6) / 1e6)).join(' ')}`;
   });
 
+// The alternate colour of a Separation with a DeviceGray alternate whose tint transform is the function given; objects 120 and 121 are the constants 0.2 and 0.8.
+const evaluateFunction = (body: string, tints: ReadonlyArray<number>): string =>
+  inOperation(() => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '[/Separation/Spot/DeviceGray 119 0 R]' },
+      { number: 119, body },
+      { number: 120, body: '<</FunctionType 2/Domain[0 1]/C0[0.2]/C1[0.2]/N 1>>' },
+      { number: 121, body: '<</FunctionType 2/Domain[0 1]/C0[0.8]/C1[0.8]/N 1>>' },
+    ];
+    const document = textPdf({ pages: [{ content: '' }], objects });
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+    const result = new TintTransforms(document, read).alternate(read(pdfReference(100, 0)), tints);
+    return result === undefined ? 'undefined' : `DeviceGray ${result.components.map(value => String(Math.round(value * 1e6) / 1e6)).join(' ')}`;
+  });
+
+const bounds = (low: number, high: number): Bounded => ({ low, high, integer: false });
+
 describe('tint transforms', () => {
   it('evaluates the tint transform of a Separation or DeviceN space in its alternate space', () => {
     // ISO 32000-1:2008, 8.6.6.4: the tint transform "shall be called with a tint value and shall return the corresponding colour component values" of the alternate space; 8.6.6.5 calls it with one value per colorant.
@@ -59,8 +79,8 @@ describe('tint transforms', () => {
     ]);
   });
 
-  it('clips the outputs to the range of the alternate space', () => {
-    expect(evaluate(104, [1])).toBe('DeviceGray 1');
+  it('gives no colour where an output is outside the range of the alternate space, which renderers clamp differently', () => {
+    expect(evaluate(104, [1])).toBe('undefined');
   });
 
   it('gives no colour for a space without a tint transform, tints the space does not take, or a function that cannot be read or gives the wrong number of outputs', () => {
@@ -101,7 +121,8 @@ describe('tint transforms', () => {
       }
       return used.slice(1).map((value, index) => value - (used[index] ?? 0));
     });
-    expect(charges).toStrictEqual([LONG_PROGRAM.length, LONG_PROGRAM.length]);
+    // And one byte for the function evaluated on bounds.
+    expect(charges).toStrictEqual([LONG_PROGRAM.length + 1, LONG_PROGRAM.length + 1]);
     // Under a budget of 100 programs, which reading the document also spends, 100 evaluations are refused rather than run.
     expect(() => {
       withOperation([], { maxProcessedBytes: LONG_PROGRAM.length * 100, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
@@ -113,6 +134,122 @@ describe('tint transforms', () => {
         }
       });
     }).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
+  });
+
+  it('gives no colour for a calculator transform that rounds -0.5, which PostScript rounds to 0 and Poppler 25.03 to -1', () => {
+    expect(evaluate(109, [0])).toBe('undefined');
+  });
+
+  // The regular class of type 4 programs: plain decimals and add, sub, mul, div, neg, abs, cvr, pop, dup, exch, and copy, index and roll after counts written as integers. Ghostscript 10.05.1 computes reals in single precision, Poppler 25.03 in double precision, and they read branches, number syntax and transcendental functions differently.
+  it.each([
+    ['a straight-line program at tint 0', '{ dup 0.84 mul exch 0.39 mul add 1 exch sub }', [0], 'DeviceGray 1'],
+    ['a straight-line program at tint 1, inside the range', '{ 0.84 mul }', [1], 'DeviceGray 0.84'],
+    ['a stack count written as an integer', '{ 0 1 2 3 -1 roll pop pop exch pop }', [0], 'DeviceGray 1'],
+    ['a comment that names an operator outside the class', '{ 0.5 mul % round\n}', [0.5], 'DeviceGray 0.25'],
+    ['a branch', '{ pop true { 1 } { 0 } ifelse }', [0], 'undefined'],
+    ['a comparison of an integer with a real', '{ pop 16777217 16777216.0 gt pop 1 }', [0], 'undefined'],
+    ['an exponent', '{ pop 1e0 }', [0], 'undefined'],
+    ['a plus sign', '{ pop +1 }', [0], 'undefined'],
+    ['an integer single precision cannot hold', '{ pop 16777217 16777216 sub }', [0], 'undefined'],
+    ['an integer of -2^31', '{ pop -2147483648 2147483649.0 add }', [0], 'undefined'],
+    ['sin', '{ pop 0 sin 1 add }', [0], 'undefined'],
+    ['round', '{ pop 2.5 round 0.25 mul }', [0], 'undefined'],
+    ['a stack count that is computed', '{ 0 1 2 1 1 add -1 roll pop pop exch pop }', [0], 'undefined'],
+    ['NUL between words', '{ pop -1.5\u0000abs 0.5 mul }', [0], 'undefined'],
+    ['a value single precision rounds to 1', '{ pop 0.99999999 }', [0], 'undefined'],
+  ])('evaluates a calculator transform with %s only inside the regular class', (_name, program, tints, expected) => {
+    expect(evaluateFunction(streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program), tints)).toBe(expected);
+  });
+
+  // 7.10.1 clips inputs to the Domain and outputs to the Range; Ghostscript and Poppler skip that clipping in places, so a colour is given only where clipping changes nothing.
+  it.each([
+    ['an input inside the Domain', '/Domain[0 1]/Range[0 1]', [0], 'DeviceGray 1'],
+    ['an input below the Domain, which clipping would make 0.5', '/Domain[0.5 1]/Range[0 1]', [0], 'undefined'],
+    ['an input at a Domain bound single precision cannot hold', '/Domain[0.7 1]/Range[0 1]', [0.7], 'undefined'],
+    ['an output inside the Range', '/Domain[0 1]/Range[0 2]', [0], 'DeviceGray 1'],
+    ['an output above the Range, which clipping would make 0.5', '/Domain[0 1]/Range[0 0.5]', [0], 'undefined'],
+  ])('gives a colour for %s only where clipping changes nothing', (_name, limits, tints, expected) => {
+    expect(evaluateFunction(streamBody(`/FunctionType 4${limits}`, '{ 1 exch sub }'), tints)).toBe(expected);
+  });
+
+  it.each([
+    ['inside a subdomain', [0.25], 'DeviceGray 0.2'],
+    ['on a bound, which Ghostscript gives the subdomain to its left', [0.5], 'undefined'],
+  ])('evaluates a stitching transform %s only inside the regular class', (_name, tints, expected) => {
+    expect(evaluateFunction('<</FunctionType 3/Domain[0 1]/Functions[120 0 R 121 0 R]/Bounds[0.5]/Encode[0 0.5 0.5 1]>>', tints)).toBe(expected);
+  });
+
+  it('gives no colour for a stitching transform whose Encode maps a subdomain elsewhere, whose Bounds 7.10.4 forbids, or whose last bound is the end of its Domain', () => {
+    expect([
+      evaluateFunction('<</FunctionType 3/Domain[0 1]/Functions[120 0 R 121 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>', [0.25]),
+      evaluateFunction('<</FunctionType 3/Domain[0 1]/Functions[120 0 R 121 0 R]/Bounds[0]/Encode[0 0 0 1]>>', [0.5]),
+      evaluateFunction('<</FunctionType 3/Domain[0 1]/Functions[120 0 R 121 0 R]/Bounds[1]/Encode[0 1 1 1]>>', [0.5]),
+    ]).toStrictEqual(['undefined', 'undefined', 'undefined']);
+  });
+
+  it('evaluates a sampled transform at its first and last samples only', () => {
+    const sampled = streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[3]/BitsPerSample 8', '\u0000\u0080\u00ff');
+    expect([0, 0.5, 0.75, 1].map(tint => evaluateFunction(sampled, [tint]))).toStrictEqual(['DeviceGray 0', 'undefined', 'undefined', 'DeviceGray 1']);
+    // Encode [1 2] puts tint 0 on the second sample, which Poppler places otherwise.
+    expect(evaluateFunction(streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[3]/Encode[1 2]/BitsPerSample 8', '\u0000\u00ff\u00ff'), [0])).toBe(
+      'undefined',
+    );
+  });
+
+  it('gives no colour for a transform with a number of 2^31 or more in magnitude, which Ghostscript reads otherwise', () => {
+    expect([
+      evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[3000000000.0]/C1[0]/N 1>>', [0]),
+      evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1/Range[-3000000000.0 3000000000.0]>>', [0]),
+      evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1/Range[-2147483647 2147483647]>>', [0]),
+    ]).toStrictEqual(['undefined', 'undefined', 'DeviceGray 1']);
+  });
+
+  it('gives no colour for a transform that repeats a key, of which Ghostscript reads the first, or whose FunctionType is a real, which Poppler refuses', () => {
+    expect([
+      evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[0]/C0[1]/C1[0]/N 1>>', [0]),
+      evaluateFunction('<</FunctionType 2.0/Domain[0 1]/C0[1]/C1[0]/N 1>>', [0]),
+      evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>', [0]),
+    ]).toStrictEqual(['undefined', 'undefined', 'DeviceGray 1']);
+  });
+
+  it('evaluates one path through nested stitching functions on bounds, one function each, counting each against the processed bytes', () => {
+    // 15 stitching functions, each whose two subfunctions are the next, end in a type 2 function; Encode maps the bound 0.5 and 0.25 to themselves. Inside a subdomain the walk evaluates the 16 functions once; on the bound, which renderers place differently, it stops at the first.
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '[/Separation/Spot/DeviceGray 120 0 R]' },
+      ...Array.from({ length: 15 }, (_, level) => ({
+        number: 120 + level,
+        body: `<</FunctionType 3/Domain[0 1]/Functions[${String(121 + level)} 0 R ${String(121 + level)} 0 R]/Bounds[0.5]/Encode[0 0.5 0.5 1]>>`,
+      })),
+      { number: 135, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+    ];
+    const counted = (tint: number): readonly [string, number] =>
+      inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        const space = read(pdfReference(100, 0));
+        transforms.alternate(space, [tint]);
+        const before = currentMeter().used;
+        const result = transforms.alternate(space, [tint]);
+        return [result === undefined ? 'undefined' : String(result.components[0]), currentMeter().used - before] as const;
+      });
+    expect([counted(0.25), counted(0.5)]).toStrictEqual([
+      ['0.75', 16],
+      ['undefined', 1],
+    ]);
+  });
+
+  it('accepts a component whose renderers differ by 2^-12 of its range inside it and refuses one more, and one they may put at an end of the range only where all do', () => {
+    const near = 2 ** -12;
+    expect([
+      agrees(0.5, bounds(0.5, 0.5 + near), 0, 1),
+      agrees(0.5, bounds(0.5, 0.5 + near + 2 ** -40), 0, 1),
+      agrees(1, bounds(1, 1), 0, 1),
+      agrees(1, bounds(1 - 2 ** -30, 1), 0, 1),
+      agrees(1, bounds(1, 1 + 2 ** -30), 0, 1),
+      agrees(40, bounds(40, 40 + 200 * near), -100, 100),
+      agrees(40, bounds(40, 40 + 200 * near + 2 ** -30), -100, 100),
+    ]).toStrictEqual([true, false, true, false, false, true, false]);
   });
 
   it('lets a function past its limits throw', () => {

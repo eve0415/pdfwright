@@ -1,0 +1,791 @@
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { TestPage } from '../../testing/textPdf.ts';
+import type { PagePaint, PaintColour, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { loadDocument } from '../../document/loadDocument.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { listColorants } from '../colorants/listColorants.ts';
+
+import { walkPaints } from './walkPaints.ts';
+
+// Group Off (object 10) is off in the default configuration.
+const CATALOG = '/OCProperties<</OCGs[10 0 R]/D<</OFF[10 0 R]>>>>';
+const GROUPS: ReadonlyArray<TestObject> = [{ number: 10, body: '<</Type/OCG/Name(Off)>>' }];
+const PROPERTIES = '/Properties<</Off 10 0 R>>';
+// Groups Off (10) and Off2 (12) off, On (11) on.
+const ALL_GROUPS = '/OCProperties<</OCGs[10 0 R 11 0 R 12 0 R]/D<</OFF[10 0 R 12 0 R]>>>>';
+
+const FILL = '0 0 10 10 re f';
+
+interface Walked {
+  readonly paints: ReadonlyArray<PagePaint>;
+  readonly walk: PaintWalk;
+}
+
+const walk = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: WalkPaintsOptions = {}, catalog = CATALOG): Walked => {
+  const document = loadDocument(textPdfBytes({ pages: [page], objects: [...GROUPS, ...objects], catalog }));
+  const paints: Array<PagePaint> = [];
+  const result = walkPaints(
+    document,
+    0,
+    paint => {
+      paints.push(paint);
+      return undefined;
+    },
+    options,
+  );
+  return { paints, walk: result };
+};
+
+const round = (value: number): number => Math.round(value * 1e4) / 1e4;
+
+// A colour as its family, with its colorants, and its components, then its alternate after an arrow.
+const colourOf = ({ space, components, alternate }: PaintColour): string => {
+  let family: string = space.family;
+  if (space.family === 'Separation') {
+    family = `Separation(${space.colorant})`;
+  } else if (space.family === 'DeviceN') {
+    family = `DeviceN(${space.colorants.join(',')})`;
+  }
+  const own = `${family} ${components.map(value => String(round(value))).join(' ')}`;
+  return alternate === undefined ? own : `${own} -> ${colourOf(alternate)}`;
+};
+
+// A paint as its operation, its mark, and its colour or reason.
+const describePaint = (paint: PagePaint): string => {
+  if (paint.mark === 'none') {
+    return `${paint.operation} none ${paint.noMarkBecause}`;
+  }
+  if (paint.mark === 'unknown') {
+    return `${paint.operation} unknown ${paint.unknownBecause}${paint.colour === undefined ? '' : ` [${colourOf(paint.colour)}]`}`;
+  }
+  return `${paint.operation} ${colourOf(paint.colour)}`;
+};
+
+const described = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: WalkPaintsOptions = {}): Array<string> =>
+  walk(page, objects, options).paints.map(paint => describePaint(paint));
+
+const form = (number: number, content: string, dictionary = ''): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<>>${dictionary}`, content),
+});
+
+// A Type 3 font, object 100, whose glyphs a and b have the procedures given.
+const TYPE3 = (procedures: string): TestObject => ({
+  number: 100,
+  body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<<${procedures}>>/Encoding<</Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[1000 1000]/Resources<<>>>>`,
+});
+
+describe('the paints of a page', () => {
+  it('reports a fill and stroke as two paints, fill first, each in its own colour', () => {
+    expect(described({ content: `0 0 1 RG 1 0 0 rg ${FILL.replace(' f', ' B')}` })).toStrictEqual(['fill DeviceRGB 1 0 0', 'stroke DeviceRGB 0 0 1']);
+  });
+
+  it('reports the paints of a form each time it is drawn, under the transform where it is drawn', () => {
+    const { paints } = walk({ content: '/F Do 2 0 0 2 0 0 cm /F Do', resources: '/XObject<</F 100 0 R>>' }, [form(100, `1 g ${FILL}`, '/Matrix[1 0 0 1 5 0]')]);
+    expect(paints.map(paint => [describePaint(paint), paint.transform, paint.sources, paint.sequence])).toStrictEqual([
+      ['fill DeviceGray 1', [1, 0, 0, 1, 5, 0], [{ kind: 'page' }, { kind: 'form', objectNumber: 100 }], 0],
+      ['fill DeviceGray 1', [2, 0, 0, 2, 10, 0], [{ kind: 'page' }, { kind: 'form', objectNumber: 100 }], 1],
+    ]);
+  });
+
+  it('gives text that fills and strokes a fill and a stroke paint, in mode 2 fill first', () => {
+    const page: TestPage = { content: 'BT /F1 10 Tf 0 0 1 RG 1 0 0 rg 2 Tr (A) Tj 1 Tr (A) Tj 3 Tr (A) Tj ET', resources: '/Font<</F1 100 0 R>>' };
+    expect(described(page, [{ number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }])).toStrictEqual([
+      'text-fill DeviceRGB 1 0 0',
+      'text-stroke DeviceRGB 0 0 1',
+      'text-stroke DeviceRGB 0 0 1',
+    ]);
+  });
+
+  it('paints in the initial colour of a selected space, a Default space for a device space, and an Indexed space through its palette', () => {
+    const spaces =
+      '/ColorSpace<</DefaultGray[/Separation/Spot/DeviceCMYK 100 0 R]/I1[/Indexed/DeviceRGB 1<000000FF0000>]/I2[/Indexed/DeviceRGB 1<0000000000FF>]/Lab[/Lab<</WhitePoint[0.9505 1 1.089]/Range[-50 50 10 80]>>]>>';
+    const content = [
+      '/DeviceCMYK cs',
+      FILL,
+      '1 g',
+      FILL,
+      '/I1 cs 1 sc',
+      FILL,
+      '/I2 cs 1 sc',
+      FILL,
+      '/I1 cs 0.6 sc',
+      FILL,
+      '/I1 cs 2 sc',
+      FILL,
+      '/Lab cs',
+      FILL,
+    ].join(' ');
+    const { paints } = walk({ content, resources: spaces }, [{ number: 100, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.5 1 0]/N 1>>' }]);
+    // ISO 32000-1:2008, 8.6.8, Table 74: a CMYK space starts at [0 0 0 1]; 8.6.5.6: DefaultGray replaces DeviceGray; 8.6.6.3: an index selects a palette entry, rounded, and one past hival is not resolved; Table 65 clamps a Lab space's initial 0 into its Range.
+    expect([paints.map(paint => describePaint(paint)), paints.map(paint => (paint.mark === 'colour' ? paint.colour.substituted : undefined))]).toStrictEqual([
+      [
+        'fill DeviceCMYK 0 0 0 1',
+        'fill unknown default-colour-space [Separation(Spot) 1 -> DeviceCMYK 0 0.5 1 0]',
+        'fill DeviceRGB 1 0 0',
+        'fill DeviceRGB 0 0 1',
+        'fill DeviceRGB 1 0 0',
+        'fill unknown colour-unresolved',
+        'fill Lab 0 0 10',
+      ],
+      [false, undefined, false, false, false, undefined, false],
+    ]);
+  });
+
+  it('evaluates the tint transform of a spot colour at tint 0, which can be black', () => {
+    const spaces =
+      '/ColorSpace<</Ink[/Separation/Ink/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]/Pair[/DeviceN[/A/B]/DeviceCMYK<</FunctionType 2/Domain[0 1 0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>>]>>';
+    expect(described({ content: `/Ink cs 0 sc ${FILL} /Pair cs 0 0 sc ${FILL}`, resources: spaces })).toStrictEqual([
+      'fill Separation(Ink) 0 -> DeviceGray 0',
+      'fill unknown colour-unresolved [DeviceN(A,B) 0 0]',
+    ]);
+  });
+});
+
+// A Separation whose tint transform stitches object 100 alone over the Domain and with the Encode given.
+const stitchedSpot = (domain: string, encode: string): string =>
+  `/ColorSpace<</S[/Separation/Spot/DeviceGray<</FunctionType 3/Domain${domain}/Bounds[]/Encode${encode}/Functions[100 0 R]>>]>>`;
+
+describe('tint transforms outside the regular class', () => {
+  // Ghostscript 10.05.1 and Poppler 25.03 paint each of these spots at tint 0 black, where clipping, integer and real comparison, number syntax, stitching scale or range reduction would give white.
+  it.each([
+    ['an input below the Domain', '<</FunctionType 4/Domain[0.5 1]/Range[0 1]', '{ 0.5 lt { 0 } { 1 } ifelse }'],
+    ['an integer compared with a real', '<</FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop 16777217 16777216.0 gt { 1 } { 0 } ifelse }'],
+    ['a number with an exponent', '<</FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop 1e0 }'],
+    ['the sine of 2^70', '<</FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop 1073741824.0 dup mul 1024.0 mul sin 0 lt { 1 } { 0 } ifelse }'],
+  ])('leaves the colour of a spot through %s unresolved', (_name, dictionary, program) => {
+    const objects: ReadonlyArray<TestObject> = [{ number: 100, body: streamBody(dictionary.slice(2), program) }];
+    expect(described({ content: `/S cs 0 sc ${FILL}`, resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 100 0 R]>>' }, objects)).toStrictEqual([
+      'fill unknown colour-unresolved [Separation(Spot) 0]',
+    ]);
+  });
+
+  it('leaves the colour of a spot through a stitching function that scales its Domain unresolved, and gives it through one that does not', () => {
+    const objects: ReadonlyArray<TestObject> = [{ number: 100, body: streamBody('/FunctionType 4/Domain[-49 1]/Range[0 1]', '{ pop 1 }') }];
+    expect([
+      described({ content: `/S cs 0 sc ${FILL}`, resources: stitchedSpot('[-49 0]', '[0 1]') }, objects),
+      described({ content: `/S cs 0 sc ${FILL}`, resources: stitchedSpot('[-49 0]', '[-49 0]') }, objects),
+    ]).toStrictEqual([['fill unknown colour-unresolved [Separation(Spot) 0]'], ['fill Separation(Spot) 0 -> DeviceGray 1']]);
+  });
+});
+
+describe('Default colour spaces', () => {
+  // ISO 32000-1:2008, 8.6.5.6 reads the Default space from "the current resource dictionary"; Ghostscript 10.05.1 takes the nearest of the streams drawing the content, Poppler 25.03 that of the stream that selected the colour, and MuPDF 1.25.1 ignores one that is not CIE-based.
+  const SPOT = '[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>]';
+  const ICC: TestObject = { number: 110, body: streamBody('/N 1', '') };
+  const page = (content: string, resources = ''): TestPage => ({
+    content,
+    resources: `/ColorSpace<</DefaultGray ${SPOT}>>/XObject<</A 100 0 R/I 103 0 R>>/Font<</T3 102 0 R>>${resources}`,
+    entries: '/Annots[104 0 R]',
+  });
+  const objects: ReadonlyArray<TestObject> = [
+    form(100, `1 g ${FILL}`),
+    { ...TYPE3('/a 105 0 R'), number: 102 },
+    { number: 103, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ColorSpace<</DefaultGray 111 0 R>>>>', `1 g ${FILL}`) },
+    { number: 104, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 100 0 R>>>>' },
+    { number: 105, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 750 750 re f') },
+    ICC,
+    { number: 111, body: '[/ICCBased 110 0 R]' },
+  ];
+
+  it('reports a device colour that a Default space replaces with a space other than ICCBased as unknown, carrying the replaced colour', () => {
+    expect(described(page(`0 g ${FILL}`), objects)).toStrictEqual(['fill unknown default-colour-space [Separation(Spot) 0 -> DeviceCMYK 0 0 0 0]']);
+  });
+
+  it('reports a device colour as unknown where the Default spaces of the streams drawing it differ', () => {
+    // The form, the annotation appearance and the d1 glyph procedure have Resources of their own without DefaultGray, which the page sets.
+    expect(described(page('/A Do 1 g BT /T3 10 Tf (a) Tj ET'), objects, { annotations: 'printable' })).toStrictEqual([
+      'fill unknown default-colour-space [DeviceGray 1]',
+      'fill unknown default-colour-space [DeviceGray 1]',
+      'fill unknown default-colour-space [DeviceGray 1]',
+    ]);
+  });
+
+  it('reports a device colour as unknown where the ColorSpace resources repeat a key, of which Ghostscript reads the first', () => {
+    expect(described({ content: `1 g ${FILL}`, resources: `/ColorSpace<</DefaultGray ${SPOT}/DefaultGray null>>` })).toStrictEqual([
+      'fill unknown default-colour-space [DeviceGray 1]',
+    ]);
+  });
+
+  it('reports a device colour that every stream drawing it replaces with one ICCBased space as that space', () => {
+    const { paints } = walk({ content: '/I Do', resources: '/ColorSpace<</DefaultGray 111 0 R>>/XObject<</I 103 0 R>>' }, objects);
+    expect(paints.map(paint => [describePaint(paint), paint.mark === 'colour' && paint.colour.substituted])).toStrictEqual([['fill ICCBased 1', true]]);
+  });
+});
+
+describe('paints that leave no mark', () => {
+  it.each([
+    ['in hidden optional content', `/OC /Off BDC 1 0 0 rg ${FILL} EMC`, 'fill none optional-content'],
+    ['at alpha 0', `/Clear gs 1 0 0 rg ${FILL}`, 'fill none alpha'],
+    // Table 58 gives the alpha constants no range; renderers paint nothing below 0.
+    ['at alpha -1', `/Below gs 1 0 0 rg ${FILL}`, 'fill none alpha'],
+    ['in a Pattern space with no pattern', `/Pattern cs ${FILL}`, 'fill none empty-pattern'],
+  ])('reports a paint %s', (_name, content, expected) => {
+    const resources = `${PROPERTIES}/ExtGState<</Clear<</ca 0>>/Below<</ca -1>>>>/ColorSpace<</None[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]>>`;
+    expect(described({ content, resources })).toStrictEqual([expected]);
+  });
+
+  // Ghostscript 10.05.1 ignores VE and an annotation's OC when printing, MuPDF 1.25.1 VE, the AllOn policy and null OCGs entries, and Poppler 25.03 reads an unknown policy otherwise; all three hide content that a group, or a membership dictionary whose OCGs array lists only groups under AnyOn, AnyOff or AllOff, hides.
+  it.each([
+    ['a group', '10 0 R', 'fill none optional-content'],
+    ['a membership dictionary with AnyOn over its groups', '<</Type/OCMD/OCGs[10 0 R 12 0 R]>>', 'fill none optional-content'],
+    ['a membership dictionary with AllOff', '<</Type/OCMD/OCGs[11 0 R 10 0 R]/P/AllOff>>', 'fill none optional-content'],
+    ['a membership dictionary with AllOn', '<</Type/OCMD/OCGs[11 0 R 10 0 R]/P/AllOn>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+    ['a membership dictionary with an unknown policy', '<</Type/OCMD/OCGs[10 0 R]/P/Most>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+    ['a membership dictionary with a null OCGs entry', '<</Type/OCMD/OCGs[null 10 0 R]>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+    ['a membership dictionary whose OCGs is one group', '<</Type/OCMD/OCGs 10 0 R/P/AllOn>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+    ['a visibility expression', '<</Type/OCMD/VE[/Not 11 0 R]>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+    ['a membership dictionary that repeats a key', '<</Type/OCMD/OCGs[10 0 R]/P/AllOff/P/AnyOn>>', 'fill unknown optional-content [DeviceRGB 1 0 0]'],
+  ])('reports a paint that %s hides as leaving no mark only where every renderer hides it', (_name, membership, expected) => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 11, body: '<</Type/OCG/Name(On)>>' },
+      { number: 12, body: '<</Type/OCG/Name(Off2)>>' },
+      { number: 13, body: membership.startsWith('<<') ? membership : '<</Type/OCMD/OCGs[10 0 R]>>' },
+    ];
+    const name = membership.startsWith('<<') ? '13 0 R' : membership;
+    const { paints } = walk({ content: `/OC /M BDC 1 0 0 rg ${FILL} EMC`, resources: `/Properties<</M ${name}>>` }, objects, {}, ALL_GROUPS);
+    expect(paints.map(paint => describePaint(paint))).toStrictEqual([expected]);
+  });
+
+  it('reports the paints of an annotation its OC entry hides as unknown, and those that a group also hides inside it as leaving no mark', () => {
+    const page: TestPage = { content: '', entries: '/Annots[100 0 R]', resources: PROPERTIES };
+    const objects = [
+      { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 10 0 R/AP<</N 101 0 R>>>>' },
+      { number: 101, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<${PROPERTIES}>>`, `1 0 0 rg ${FILL} /OC /Off BDC ${FILL} EMC`) },
+      { number: 102, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 10 0 R>>' },
+    ];
+    expect(
+      walk({ ...page, entries: '/Annots[100 0 R 102 0 R]' }, objects, { annotations: 'printable' }).paints.map(paint => describePaint(paint)),
+    ).toStrictEqual(['fill unknown optional-content [DeviceRGB 1 0 0]', 'fill none optional-content', 'annotation unknown optional-content']);
+  });
+
+  it('reads an image and an image mask at alpha 0 as painted, since Ghostscript draws a downsampled one regardless, and at a group alpha of 0 as leaving no mark', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u0000\u0000') },
+      { number: 101, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/ImageMask true', '\u0000') },
+      { number: 102, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency>>/Resources<</XObject<</Im 100 0 R>>>>', '/Im Do') },
+    ];
+    const resources = '/ExtGState<</Clear<</ca 0>>>>/XObject<</Im 100 0 R/Mask 101 0 R/G 102 0 R>>';
+    const content = '/Clear gs 1 0 0 rg /Im Do /Mask Do BI /IM true /W 8 /H 1 ID \u0000 EI /G Do';
+    expect(described({ content, resources }, objects)).toStrictEqual([
+      'image unknown image-samples',
+      'image-mask DeviceRGB 1 0 0',
+      'image-mask DeviceRGB 1 0 0',
+      'image none alpha',
+    ]);
+  });
+
+  it('reads hidden content as visible when optional content is ignored', () => {
+    expect(described({ content: `/OC /Off BDC 1 0 0 rg ${FILL} EMC`, resources: PROPERTIES }, [], { optionalContent: 'ignore' })).toStrictEqual([
+      'fill DeviceRGB 1 0 0',
+    ]);
+  });
+
+  it('reports the paints of a soft mask group as leaving no mark', () => {
+    const group = form(100, `0 g ${FILL}`, '/Group<</S/Transparency/CS/DeviceGray>>');
+    expect(described({ content: `/M gs 1 g ${FILL}`, resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 100 0 R>>>>>>' }, [group])).toStrictEqual([
+      'fill none soft-mask-group',
+      'fill DeviceGray 1',
+    ]);
+  });
+});
+
+describe('paints whose colour is unknown', () => {
+  it('reports images, shadings and shading patterns as unknown, and an image mask in the fill colour', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'ÿ') },
+      { number: 101, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true', '\u0000') },
+    ];
+    const shading = '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>>>';
+    const resources = `/XObject<</Im 100 0 R/Mask 101 0 R>>/Shading<</Sh ${shading}>>/Pattern<</SP<</PatternType 2/Shading ${shading}>>>>`;
+    const content = `/Im Do 0 1 0 rg /Mask Do /Sh sh BI /W 1 /H 1 /CS /G /BPC 8 ID ÿ EI /Pattern cs /SP scn ${FILL}`;
+    const { paints } = walk({ content, resources }, objects);
+    expect(paints.map(paint => [describePaint(paint), paint.inline])).toStrictEqual([
+      ['image unknown image-samples', false],
+      ['image-mask DeviceRGB 0 1 0', false],
+      ['shading unknown shading', false],
+      ['image unknown image-samples', true],
+      ['fill unknown shading', false],
+    ]);
+  });
+
+  it('reports a blend mode other than Normal and a transfer function as unknown, with the colour', () => {
+    const resources =
+      '/ExtGState<</Diff<</BM/Difference>>/Inv<</TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>>>/Second<</TR/Identity/TR2<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>>>>>';
+    expect(described({ content: `1 g q /Diff gs ${FILL} Q q /Inv gs ${FILL} Q q /Second gs ${FILL} Q ${FILL}`, resources })).toStrictEqual([
+      'fill unknown blend-mode [DeviceGray 1]',
+      'fill unknown transfer-function [DeviceGray 1]',
+      'fill unknown transfer-function [DeviceGray 1]',
+      'fill DeviceGray 1',
+    ]);
+  });
+
+  it('reports a None separation and a DeviceN space of None colorants only as unknown, which some renderers paint in the alternate space', () => {
+    const resources =
+      '/ColorSpace<</N[/DeviceN[/None]/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]/S[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]/M[/DeviceN[/None/Ink]/DeviceGray 100 0 R]>>';
+    // Object 100 gives 1 − Ink: the None colorant paints nothing.
+    const objects = [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ exch pop 1 exch sub }') }];
+    expect(described({ content: `/N cs 1 sc ${FILL} /S cs 1 sc ${FILL} /M cs 1 0 sc ${FILL}`, resources }, objects)).toStrictEqual([
+      'fill unknown none-colorant [DeviceN(None) 1 -> DeviceGray 0]',
+      'fill unknown none-colorant [Separation(None) 1 -> DeviceGray 0]',
+      'fill DeviceN(None,Ink) 1 0 -> DeviceGray 1',
+    ]);
+  });
+
+  it('reports a chosen annotation whose appearance is missing, and walks the appearance of one that has it', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 101 0 R>>>>' },
+      form(101, `1 0 0 rg ${FILL}`),
+      { number: 102, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/C[1 0 0]>>' },
+    ];
+    const page: TestPage = { content: '', entries: '/Annots[100 0 R 102 0 R]' };
+    const printable = walk(page, objects, { annotations: 'printable' });
+    expect([described(page, objects), printable.paints.map(paint => [describePaint(paint), paint.sources])]).toStrictEqual([
+      [],
+      [
+        ['fill DeviceRGB 1 0 0', [{ kind: 'annotation', index: 0, printable: true }]],
+        ['annotation unknown no-appearance', [{ kind: 'annotation', index: 1, printable: true }]],
+      ],
+    ]);
+  });
+});
+
+describe('patterns and Type 3 glyphs', () => {
+  it("paints an uncoloured tiling pattern's cell in the colour scn gave, whatever colour its cell sets", () => {
+    const pattern: TestObject = {
+      number: 100,
+      body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', `0 0 1 rg ${FILL} 0 0 1 1 re S`),
+    };
+    const { paints } = walk({ content: `/P0 cs 1 0 0 /U scn ${FILL}`, resources: '/ColorSpace<</P0[/Pattern/DeviceRGB]>>/Pattern<</U 100 0 R>>' }, [pattern]);
+    expect(paints.map(paint => [describePaint(paint), paint.sources.at(-1)?.kind])).toStrictEqual([
+      ['fill DeviceRGB 1 0 0', 'tiling-pattern'],
+      ['stroke DeviceRGB 1 0 0', 'tiling-pattern'],
+    ]);
+  });
+
+  it('paints the procedure of a d1 glyph in the fill colour of the text, unknown where a stroking mode has another stroke colour, and unmarked only where both alphas are 0', () => {
+    // Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted"; a renderer strokes it at the stroke alpha in a stroking mode, and MuPDF 1.25.1 in the stroke colour.
+    const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 1 rg 0 0 750 750 re f 0 0 10 10 re S') }];
+    const resources = '/Font<</T3 100 0 R>>/ExtGState<</Fill0<</ca 0/CA 1>>/Both0<</ca 0/CA 0>>>>';
+    const content = 'BT /T3 10 Tf 1 0 0 rg 0 1 0 RG (a) Tj 1 Tr (a) Tj 1 0 0 RG /Fill0 gs (a) Tj /Both0 gs (a) Tj ET';
+    expect(described({ content, resources }, objects)).toStrictEqual([
+      'fill DeviceRGB 1 0 0',
+      'stroke DeviceRGB 1 0 0',
+      'fill unknown colour-unresolved',
+      'stroke unknown colour-unresolved',
+      'fill DeviceRGB 1 0 0',
+      'stroke DeviceRGB 1 0 0',
+      'fill none alpha',
+      'stroke none alpha',
+    ]);
+  });
+
+  it('reports the paints of a glyph procedure that begins with neither d0 nor d1 as unknown', () => {
+    // Table 112: the procedure's "first operator" is "either d0 or d1"; renderers paint such a glyph in differing colours.
+    const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1 g 1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') }];
+    expect(described({ content: 'BT /T3 10 Tf 0 g (a) Tj ET', resources: '/Font<</T3 100 0 R>>' }, objects)).toStrictEqual(['fill unknown colour-unresolved']);
+  });
+
+  it("counts a tiling cell's own alpha, whatever the paint's", () => {
+    // 11.6.7 composites the cell at the paint's alpha, which MuPDF 1.25.1 does not do.
+    const pattern: TestObject = {
+      number: 100,
+      body: streamBody(
+        '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</ExtGState<</One<</ca 1>>/Zero<</ca 0>>>>>>',
+        `/One gs 1 0 0 rg ${FILL} /Zero gs ${FILL}`,
+      ),
+    };
+    const resources = '/Pattern<</C 100 0 R>>/ExtGState<</Clear<</ca 0>>>>';
+    expect(described({ content: `/Clear gs /Pattern cs /C scn ${FILL}`, resources }, [pattern])).toStrictEqual(['fill DeviceRGB 1 0 0', 'fill none alpha']);
+  });
+
+  it('names the glyph procedure a paint is in by its object number, glyph name and first operator', () => {
+    const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 d0 0 0 1 rg 0 0 750 750 re f') }];
+    const { paints } = walk({ content: 'BT /T3 10 Tf (a) Tj ET', resources: '/Font<</T3 100 0 R>>' }, objects);
+    expect(paints.map(paint => paint.sources)).toStrictEqual([[{ kind: 'page' }, { kind: 'type3-glyph', objectNumber: 101, glyphName: 'a', described: 'd0' }]]);
+  });
+
+  it('reports a Type 3 glyph whose procedure is missing as unknown, and a d0 glyph by its own paints', () => {
+    const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 d0 0 0 1 rg 0 0 750 750 re f') }];
+    expect(described({ content: 'BT /T3 10 Tf 1 0 0 rg (ab) Tj ET', resources: '/Font<</T3 100 0 R>>' }, objects)).toStrictEqual([
+      'fill DeviceRGB 0 0 1',
+      'text-fill unknown colour-unresolved',
+    ]);
+  });
+});
+
+// A form without Resources, and form 101 with the ExtGState entries given that draws form 102 as B.
+const bare = (number: number, content: string): TestObject => ({ number, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', content) });
+const drawing = (states: string): TestObject => ({
+  number: 101,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</XObject<</B 102 0 R>>/ExtGState<<${states}>>>>`, '/B Do'),
+});
+
+// Whether the walk is complete, and its renderers-differ warnings, where form 102 sets the page's ExtGState Z, ca 0, from inside form 101, whose own Z has the entries given.
+const inheritedWalk = (states: string): readonly [boolean, number] => {
+  const { walk: walked } = walk({ content: '/A Do', resources: '/XObject<</A 101 0 R/B 102 0 R>>/ExtGState<</Z 103 0 R>>' }, [
+    drawing(states),
+    bare(102, `/Z gs 1 0 0 rg ${FILL}`),
+    { number: 103, body: '<</ca 0>>' },
+  ]);
+  return [walked.complete, walked.warnings.filter(warning => warning.code === 'renderers-differ').length];
+};
+
+describe('content renderers draw differently', () => {
+  it.each([
+    ['a render mode that is not an integer', `BT /F1 10 Tf 0.5 Tr (A) Tj ET`],
+    ['a render mode past 7', `BT /F1 10 Tf 8 Tr (A) Tj ET`],
+    ['operands past those an operator takes', `0 1 g ${FILL}`],
+    ['an XObject that is neither a form nor an image', '/X Do'],
+    ['an image mask of 8 bits a sample', '/M Do'],
+    ['an inline image mask of 8 bits a sample', 'BI /IM true /W 1 /H 1 /BPC 8 ID x EI'],
+    ['an EMC in a form that would end the hidden sequence drawing it', `/OC /Off BDC /E Do 0 g ${FILL} EMC`],
+  ])('marks the walk incomplete for %s', (_name, content) => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      { number: 101, body: streamBody('/Type/XObject/BBox[0 0 10 10]/Resources<<>>', FILL) },
+      { number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 8', '\u00ff') },
+      form(103, 'EMC'),
+    ];
+    const resources = `${PROPERTIES}/Font<</F1 100 0 R>>/XObject<</X 101 0 R/M 102 0 R/E 103 0 R>>`;
+    const { walk: result } = walk({ content, resources }, objects);
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([false, 1]);
+  });
+
+  const resources =
+    '/ExtGState<</D<</BM/Difference>>/U<</BM/Foo>>/UA<</BM[/Foo]>>>>/ColorSpace<</DeviceRGB[/DeviceN[/A/B/C]/DeviceGray 100 0 R]/DeviceCMYK/DeviceCMYK>>/XObject<</F 101 0 R>>/Pattern<</C 102 0 R>>';
+  const objects: ReadonlyArray<TestObject> = [
+    { number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1]', '{ pop pop pop 0 }') },
+    form(101, `Q 1 g ${FILL}`),
+    { number: 102, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', `Q 1 g ${FILL}`) },
+  ];
+  // Ghostscript 10.05.1 and Poppler 25.03 ignore a Q with no state to restore, and MuPDF 1.25.1 resets the state in page content, a tiling cell and a glyph procedure; Ghostscript and Poppler keep the blend mode for a BM name they do not know, and MuPDF sets Normal; Poppler reads a ColorSpace resource named like a device family.
+  it.each([
+    ['a Q with no state to restore in page content', `1 g Q ${FILL}`, false],
+    ['a Q with no state to restore in a tiling cell', `/Pattern cs /C scn ${FILL}`, false],
+    ['a Q with no state to restore in a form, which renderers all ignore', '/F Do', true],
+    ['a blend mode name renderers do not know, after another blend mode', `/D gs /U gs 1 g ${FILL}`, false],
+    ['a blend mode name renderers do not know, after Normal', `/U gs 1 g ${FILL}`, true],
+    ['an array of blend modes none of which is known, which 11.3.5 reads as Normal', `/D gs /UA gs 1 g ${FILL}`, true],
+    ['a ColorSpace resource named DeviceRGB', `/DeviceRGB cs 1 1 1 sc ${FILL}`, false],
+    ['a ColorSpace resource named DeviceCMYK that is DeviceCMYK', `/DeviceCMYK cs 0 0 0 0 sc ${FILL}`, true],
+    // Table C.1 bounds integers at 2^31 - 1; Ghostscript and MuPDF paint a gray of 2147483648.5 black.
+    ['an operand past the 32-bit integers of Table C.1', `2147483648.5 Tc ${FILL}`, false],
+    ['an operand at the largest 32-bit integer', `2147483647 Tc ${FILL}`, true],
+    ['an operand one above the smallest 32-bit integer', `-2147483647 Tc ${FILL}`, true],
+    ['an operand of -2^31, which Ghostscript and MuPDF read otherwise as a real', `-2147483648.0 Tc ${FILL}`, false],
+  ])('reads %s', (_name, content, complete) => {
+    const { walk: result } = walk({ content, resources }, objects);
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
+  });
+
+  it('marks the walk incomplete where a stream without Resources names a resource the stream drawing it gives another value', () => {
+    // 7.8.3 gives a form without Resources the page's; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 give it those of the stream that draws it.
+    expect([inheritedWalk('/Z<</ca 1>>'), inheritedWalk('/Z 103 0 R')]).toStrictEqual([
+      [false, 1],
+      [true, 0],
+    ]);
+  });
+
+  it('marks the walk incomplete where a tiling pattern without Resources names a resource, which renderers do not find', () => {
+    const pattern: TestObject = {
+      number: 101,
+      body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10', `/Z gs 1 0 0 rg ${FILL}`),
+    };
+    const { walk: walked } = walk({ content: `/Pattern cs /P scn ${FILL}`, resources: '/Pattern<</P 101 0 R>>/ExtGState<</Z<</ca 0>>>>' }, [pattern]);
+    expect([walked.complete, walked.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([false, 1]);
+  });
+
+  // Ghostscript 10.05.1 drops a graphics state parameter dictionary with an entry of a type or value it refuses, its alpha constants with it, where MuPDF 1.25.1, Poppler 25.03 and the walk ignore the entry alone.
+  it.each([
+    ['OP 1', '<</OP 1/ca 0>>', false],
+    ['TR null', '<</TR null/ca 0>>', false],
+    ['TR with three functions', '<</TR[/Identity/Identity/Identity]/ca 0>>', false],
+    ['ML 0', '<</ML 0/ca 0>>', false],
+    ['LJ 9', '<</LJ 9/ca 0>>', false],
+    ['a dash of zeros', '<</D[[0 0]0]/ca 0>>', false],
+    ['HT /Foo', '<</HT/Foo/ca 0>>', false],
+    ['Font 5', '<</Font 5/ca 0>>', false],
+    ['SMask /Foo', '<</SMask/Foo/ca 0>>', false],
+    ['BM /Foo', '<</BM/Foo/ca 0>>', false],
+    ['ca past 2^31', '<</ca -3000000000.0>>', false],
+    ['ca written twice, of which Ghostscript reads the first', '<</ca 1/ca 0>>', false],
+    ['only BM /Foo, which changes nothing', '<</BM/Foo>>', true],
+    [
+      'entries Ghostscript accepts',
+      '<</OP true/op false/OPM 1/ML 10/LJ 1/LC 3/D[[3]0]/HT/Default/SMask/None/BM/Multiply/TR/Identity/RI/Foo/AIS 0/ca 0>>',
+      true,
+    ],
+  ])('reads a graphics state with %s', (_name, state, complete) => {
+    const { walk: result } = walk({ content: `/S gs 1 0 0 rg ${FILL}`, resources: `/ExtGState<</S ${state}>>` });
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
+  });
+
+  // MuPDF 1.25.1 reads a stream's dictionary where a dictionary is required, and Ghostscript 10.05.1 or Poppler 25.03 ignore it; Poppler looks a family name up in the resources of every stream drawing the content; Ghostscript reads the first of a repeated key, the others the last.
+  it.each([
+    ['an ExtGState that is a stream', { content: `/S gs 1 0 0 rg ${FILL}`, resources: '/ExtGState<</S 104 0 R>>' }],
+    ['a resource category that is a stream', { content: `/S gs 1 0 0 rg ${FILL}`, resources: '/ExtGState 105 0 R' }],
+    ['a transparency Group that is a stream', { content: '/G Do', resources: '/XObject<</G 106 0 R>>' }],
+    ['a resource name written twice', { content: `/S gs 1 0 0 rg ${FILL}`, resources: '/ExtGState<</S<</ca 1>>/S<</ca 0>>>>' }],
+    [
+      'a family name a stream drawing the content defines as a ColorSpace resource',
+      { content: '/E Do', resources: '/XObject<</E 107 0 R>>/ColorSpace<</DeviceGray/DeviceRGB>>' },
+    ],
+  ])('marks the walk incomplete for %s', (_name, page) => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 104, body: streamBody('/ca 0', '') },
+      { number: 105, body: streamBody('/S<</ca 0>>', '') },
+      { number: 106, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<>>/Group 108 0 R', FILL) },
+      form(107, `/DeviceGray cs 1 sc ${FILL}`),
+      { number: 108, body: streamBody('/S/Transparency', '') },
+    ];
+    const { walk: result } = walk(page, objects);
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([false, 1]);
+  });
+
+  // Table 74 allows names in SCN and scn only, in a Pattern space, and numbers in SC and sc only outside one; 7.8.2 joins content streams, through a comment in MuPDF 1.25.1 and Poppler 25.03; Ghostscript 10.05.1 reads the first of a repeated key and paints an image mask with a ColorSpace as an image; Poppler reads a PaintType of 2.0 as coloured and applies colour operators in a d1 glyph it does not cache.
+  it.each([
+    ['a name operand to sc', { content: `/DeviceGray cs 1 /P sc ${FILL}` }, false],
+    ['a name operand to scn outside a Pattern space', { content: `/DeviceGray cs 1 /P scn ${FILL}` }, false],
+    ['sc in a Pattern space', { content: `/UP cs 0 /U scn 1 sc ${FILL}` }, false],
+    ['scn with a pattern in a Pattern space', { content: `/UP cs 0 /U scn ${FILL}` }, true],
+    ['sc with numbers in DeviceGray', { content: `/DeviceGray cs 1 sc ${FILL}` }, true],
+    ['a comment ending a content stream', { content: ['0 g %c', `1 g\n${FILL}`] }, false],
+    ['a comment ended before the next content stream', { content: ['0 g %c\n', `1 g ${FILL}`] }, true],
+    ['an inline image writing ImageMask twice', { content: `1 g BI /W 8 /H 1 /IM true /ImageMask false /BPC 1 ID \u0000 EI` }, false],
+    ['an image that repeats a key', { content: '1 g /R Do' }, false],
+    ['an image mask with a ColorSpace', { content: '1 g /C Do' }, false],
+    ['a tiling pattern whose PaintType is 2.0', { content: `/UP cs 1 /T scn ${FILL}` }, false],
+    ['a colour operator in a d1 glyph procedure', { content: 'BT /T3 10 Tf 1 g (b) Tj ET' }, false],
+    ['a d1 glyph procedure without colour operators', { content: 'BT /T3 10 Tf 1 g (a) Tj ET' }, true],
+    ['a page dictionary that repeats a key', { content: FILL, entries: '/Rotate 0/Rotate 90' }, false],
+    ['an Indexed index written as a real', { content: `/I cs 0.49999999 sc ${FILL}` }, false],
+    ['an Indexed index written as an integer', { content: `/I cs 1 sc ${FILL}` }, true],
+    ['a glued fill and restore', { content: `q 0 g ${FILL}Q` }, false],
+    ['an operator Annex A does not define between BX and EX', { content: `BX 0 g ${FILL} foo EX` }, false],
+    ['a gray outside 0 to 1', { content: `1.5 g ${FILL}` }, false],
+  ])('reads %s', (_name, page, complete) => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 101, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', FILL) },
+      { number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/ImageMask false/ImageMask true/BitsPerComponent 1', '\u0000') },
+      { number: 103, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/ImageMask true/ColorSpace/DeviceGray/BitsPerComponent 1', '\u0000') },
+      { number: 104, body: streamBody('/PatternType 1/PaintType 2.0/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', FILL) },
+      { ...TYPE3('/a 105 0 R/b 106 0 R'), number: 107 },
+      { number: 105, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) },
+      { number: 106, body: streamBody('', `1000 0 0 0 750 750 d1 0 g ${FILL}`) },
+    ];
+    const resources =
+      '/ColorSpace<</UP[/Pattern/DeviceGray]/I[/Indexed/DeviceGray 1<FF00>]>>/Pattern<</P 101 0 R/U 101 0 R/T 104 0 R>>/XObject<</R 102 0 R/C 103 0 R>>/Font<</T3 107 0 R>>';
+    const { walk: result } = walk({ ...page, resources }, objects);
+    expect([result.complete, result.warnings.some(warning => warning.code === 'renderers-differ')]).toStrictEqual([complete, !complete]);
+  });
+
+  it('marks the walk incomplete where a page tree node the page inherits from repeats a key', () => {
+    const document = loadDocument(
+      textPdfBytes({ pages: [{ content: `/Z gs 1 0 0 rg ${FILL}` }], root: '/Resources<</ExtGState<</Z<</ca 1>>>>>>/Resources<</ExtGState<</Z<</ca 0>>>>>>' }),
+    );
+    const result = walkPaints(document, 0, none);
+    expect([result.complete, result.warnings.some(warning => warning.code === 'renderers-differ')]).toStrictEqual([false, true]);
+  });
+
+  it('marks the walk incomplete for printable annotation flags that are not an integer, and not for those that are', () => {
+    const page: TestPage = { content: '', entries: '/Annots[100 0 R]' };
+    const flagged = (flags: string): PaintWalk =>
+      walk(page, [{ number: 100, body: `<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F ${flags}/AP<</N 101 0 R>>>>` }, form(101, FILL)], {
+        annotations: 'printable',
+      }).walk;
+    expect([flagged('4.0').complete, flagged('4').complete, flagged('0').complete]).toStrictEqual([false, true, true]);
+  });
+});
+
+describe('the objects given to the callback', () => {
+  it('shares frozen snapshots between paints and gives each paint an object of its own', () => {
+    const { paints } = walk({ content: `/OC /Off BDC /P <</MCID 3>> BDC 1 g ${FILL} ${FILL} EMC EMC`, resources: PROPERTIES }, [], {
+      optionalContent: 'ignore',
+    });
+    const [first, second] = paints;
+    expect([first?.markedContent, first?.markedContent === second?.markedContent, first === second, Object.isFrozen(first?.markedContent[1])]).toStrictEqual([
+      [
+        { tag: 'OC', mcid: undefined, optionalContent: undefined },
+        { tag: 'P', mcid: 3, optionalContent: undefined },
+      ],
+      true,
+      false,
+      true,
+    ]);
+    expect(() => {
+      Object.assign(first?.transform ?? [], [9]);
+    }).toThrow(TypeError);
+    expect(() => {
+      Object.assign(first?.mark === 'colour' ? first.colour.components : [], [0]);
+    }).toThrow(TypeError);
+  });
+
+  it('gives the next walk of the document the same paints after a callback changed what it was given', () => {
+    const document = loadDocument(textPdfBytes({ pages: [{ content: `1 0 0 rg ${FILL}` }] }));
+    const first: Array<PagePaint> = [];
+    walkPaints(document, 0, paint => {
+      first.push(paint);
+      Object.assign(paint, { mark: 'none' });
+      return undefined;
+    });
+    const second: Array<string> = [];
+    walkPaints(document, 0, paint => {
+      second.push(describePaint(paint));
+      return undefined;
+    });
+    expect([first.length, second]).toStrictEqual([1, ['fill DeviceRGB 1 0 0']]);
+  });
+});
+
+describe('stopping a walk', () => {
+  const page: TestPage = { content: `/F Do 1 g ${FILL}`, resources: '/XObject<</F 100 0 R>>', entries: '/Annots[101 0 R]' };
+  const objects = [form(100, `0 g ${FILL} 1 0 0 rg ${FILL}`), { number: 101, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4>>' }];
+
+  it('stops at the paint whose callback returns stop, counting the operation that made it, and walks again from the start', () => {
+    const document = loadDocument(textPdfBytes({ pages: [page], objects }));
+    const seen: Array<string> = [];
+    const stopped = walkPaints(
+      document,
+      0,
+      paint => {
+        seen.push(describePaint(paint));
+        return 'stop';
+      },
+      { annotations: 'printable' },
+    );
+    // Do, then the form's g, re and f: the fourth operation. A whole walk executes the page's 4 and the form's 6.
+    expect([seen, stopped]).toStrictEqual([['fill DeviceGray 0'], { page: 0, complete: true, stopped: true, operations: 4, paints: 1, warnings: [] }]);
+    const whole: Array<string> = [];
+    const again = walkPaints(
+      document,
+      0,
+      paint => {
+        whole.push(describePaint(paint));
+        return undefined;
+      },
+      { annotations: 'printable' },
+    );
+    expect([whole, again.stopped, again.paints, again.operations]).toStrictEqual([
+      ['fill DeviceGray 0', 'fill DeviceRGB 1 0 0', 'fill DeviceGray 1', 'annotation unknown no-appearance'],
+      false,
+      4,
+      10,
+    ]);
+  });
+
+  it('stops at the second paint of a fill and stroke without the stroke', () => {
+    const document = loadDocument(textPdfBytes({ pages: [{ content: `${FILL.replace(' f', ' B')} ${FILL}` }] }));
+    const seen: Array<string> = [];
+    const result = walkPaints(document, 0, paint => {
+      seen.push(paint.operation);
+      return 'stop';
+    });
+    expect([seen, result.paints, result.operations]).toStrictEqual([['fill'], 1, 2]);
+  });
+});
+
+// A Separation named `separation` whose tint transform is object 100, and DeviceGray named `gray`.
+const spotSpaces = (separation: string, gray: string): string => `/ColorSpace<</${separation}[/Separation/Spot/DeviceGray 100 0 R]/${gray}/DeviceGray>>`;
+
+const twoFills = (): ReturnType<typeof loadDocument> => loadDocument(textPdfBytes({ pages: [{ content: `${FILL} ${FILL}` }] }));
+const none = (): undefined => undefined;
+
+describe('options and limits', () => {
+  it('refuses a page that is not a page, a callback that is not a function and options outside their types', () => {
+    const loaded = twoFills();
+    const bad =
+      (options: unknown): (() => void) =>
+      () => {
+        walkPaints(loaded, 0, none, Object.fromEntries(Object.entries(options ?? {})));
+      };
+    expect(() => walkPaints(loaded, 1, none)).toThrow(InvalidArgumentError);
+    // @ts-expect-error -- a caller without type checking can pass a callback that is not a function.
+    expect(() => walkPaints(loaded, 0, null)).toThrow(InvalidArgumentError);
+    expect(bad({ optionalContent: 'hidden' })).toThrow(InvalidArgumentError);
+    expect(bad({ annotations: 'some' })).toThrow(InvalidArgumentError);
+    expect(bad({ maxGlyphs: -1 })).toThrow(InvalidArgumentError);
+    expect(bad({ maxOperations: 1.5 })).toThrow(InvalidArgumentError);
+  });
+
+  it('splits text by a predefined CMap the cmapProvider supplies, counting its glyphs against maxGlyphs', () => {
+    const cmap = latin1Bytes(
+      '/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /90ms-RKSJ-H def /CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (Japan1) def /Supplement 2 def end def 2 begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange 1 begincidchar <8E52> 2115 endcidchar endcmap CMapName currentdict /CMap defineresource pop end end',
+    );
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/90ms-RKSJ-H/DescendantFonts[101 0 R]>>' },
+      { number: 101, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 0>>/DW 1000>>' },
+    ];
+    const loaded = loadDocument(textPdfBytes({ pages: [{ content: 'BT /T 10 Tf <8E52> Tj ET', resources: '/Font<</T 100 0 R>>' }], objects }));
+    const cmapProvider = { cmap: (name: string): Uint8Array | undefined => (name === '90ms-RKSJ-H' ? cmap : undefined) };
+    // Without the CMap the string cannot be split, and shows no glyph to count.
+    expect(walkPaints(loaded, 0, none, { maxGlyphs: 0 }).paints).toBe(1);
+    expect(walkPaints(loaded, 0, none, { maxGlyphs: 1, cmapProvider }).paints).toBe(1);
+    expect(() => walkPaints(loaded, 0, none, { maxGlyphs: 0, cmapProvider })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-glyphs' }),
+    );
+  });
+
+  it('allows maxOperations operations and refuses one more', () => {
+    // re f re f: four operations.
+    expect(walkPaints(twoFills(), 0, none, { maxOperations: 4 }).operations).toBe(4);
+    expect(() => walkPaints(twoFills(), 0, none, { maxOperations: 3 })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-operations' }),
+    );
+  });
+
+  it('evaluates the tint transform of a colour once for every glyph of a d1 font that paints in it', () => {
+    // 1,000 glyphs, each a stream of its own, paint in the text's spot colour; evaluating its 40,000-byte program for each would pass maxProcessedBytes.
+    const program = `{ ${'dup pop '.repeat(4999)}}`;
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `/S cs 0.5 sc BT /T3 10 Tf (${'a'.repeat(1000)}) Tj ET`, resources: `${spotSpaces('S', 'G')}/Font<</T3 101 0 R>>` }],
+        objects: [
+          { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) },
+          { ...TYPE3('/a 102 0 R'), number: 101 },
+          { number: 102, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) },
+        ],
+      }),
+      { maxProcessedBytes: program.length * 5 },
+    );
+    expect(walkPaints(document, 0, none).paints).toBe(1000);
+  });
+
+  it('allows maxContentBytes bytes of content and refuses one fewer', () => {
+    const length = `${FILL} ${FILL}`.length;
+    expect(walkPaints(twoFills(), 0, none, { maxContentBytes: length }).paints).toBe(2);
+    expect(() => walkPaints(twoFills(), 0, none, { maxContentBytes: length - 1 })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-content-bytes' }),
+    );
+  });
+
+  it("charges each evaluation of a tint transform to the document's maxProcessedBytes", () => {
+    // Ten fills in S, each in a tint of its own, evaluate a program of about 40,000 bytes ten times where S is the Separation, and never where S is DeviceGray; the two files are the same length.
+    const program = `{ ${'dup pop '.repeat(4999)}}`;
+    const loaded = (resources: string): ReturnType<typeof loadDocument> =>
+      loadDocument(
+        textPdfBytes({
+          pages: [{ content: `/S cs ${Array.from({ length: 10 }, (_, index) => `0.${String(index)} sc ${FILL}`).join(' ')}`, resources }],
+          objects: [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) }],
+        }),
+        { maxProcessedBytes: program.length * 5 },
+      );
+    expect(walkPaints(loaded(spotSpaces('T', 'S')), 0, none).paints).toBe(10);
+    expect(() => walkPaints(loaded(spotSpaces('S', 'T')), 0, none)).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
+    );
+  });
+
+  it('runs inside the document operation, sharing its budget with no other call', () => {
+    const loaded = twoFills();
+    // listColorants on the same document before and after gives the same result: the walk leaves the document as it found it.
+    const before = listColorants(loaded);
+    walkPaints(loaded, 0, none);
+    expect(listColorants(loaded)).toStrictEqual(before);
+  });
+});

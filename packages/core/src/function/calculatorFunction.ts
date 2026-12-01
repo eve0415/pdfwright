@@ -21,6 +21,9 @@ type Token = Value | string;
 
 const error = (message: string, reason: ParseReason): ParseError => new ParseError(`calculator function: ${message}`, 0, reason);
 
+/** A word of a calculator program, or the words a pair of braces delimits. */
+export type CalculatorWord = string | { readonly kind: 'procedure'; readonly words: ReadonlyArray<CalculatorWord> };
+
 const literal = (word: string): Token => {
   if (word === 'true' || word === 'false') {
     return word === 'true';
@@ -31,7 +34,27 @@ const literal = (word: string): Token => {
   return word;
 };
 
-const lex = (data: Uint8Array): Array<Token> => {
+// 7.10.5.1: braces "shall delimit expressions that are executed conditionally by the if and ifelse operators", "boolean { expression } if" and "boolean { expression1 } { expression2 } ifelse", and "no 'procedure objects' shall be involved"; braces anywhere else are not a calculator function, and renderers run them differently.
+const conditionalsOnly = (words: ReadonlyArray<CalculatorWord>): void => {
+  for (const [index, word] of words.entries()) {
+    if (typeof word === 'string') {
+      continue;
+    }
+    const next = words[index + 1];
+    const previous = words[index - 1];
+    const firstOfIfelse = typeof next === 'object' && words[index + 2] === 'ifelse' && typeof previous !== 'object';
+    const secondOfIfelse = next === 'ifelse' && typeof previous === 'object' && typeof words[index - 2] !== 'object';
+    if (next !== 'if' && !firstOfIfelse && !secondOfIfelse) {
+      throw error('a procedure that if or ifelse does not take', 'calculator-syntax');
+    }
+    conditionalsOnly(word.words);
+  }
+};
+
+/**
+ * The words of a calculator program inside its outer braces (ISO 32000-1:2008, 7.10.5.1), comments removed; ParseError for a program outside the type 4 syntax, braces among them that do not delimit the expressions of if and ifelse, and ResourceLimitError for more than 10,000 words or braces nested deeper than 16.
+ */
+export const readCalculatorProgram = (data: Uint8Array): ReadonlyArray<CalculatorWord> => {
   // ISO 32000-1:2008, 7.10.5.1: calculator code is enclosed in braces; conditional expressions use nested braces.
   const source = new TextDecoder('latin1').decode(data).replaceAll(/%[^\r\n]*/gu, ' ');
   // ISO 32000-1:2008, 7.2.2, Table 1: only NUL, HT, LF, FF, CR and SP are white space.
@@ -39,7 +62,7 @@ const lex = (data: Uint8Array): Array<Token> => {
   if (words.length > 10_000) {
     throw new ResourceLimitError('calculator-tokens', 'calculator function has too many tokens');
   }
-  const frames: Array<Array<Token>> = [[]];
+  const frames: Array<Array<CalculatorWord>> = [[]];
   for (const word of words) {
     if (word === '{') {
       if (frames.length > 16) {
@@ -51,9 +74,9 @@ const lex = (data: Uint8Array): Array<Token> => {
       if (closed === undefined || frames.length === 0) {
         throw error('unmatched brace', 'calculator-syntax');
       }
-      frames.at(-1)?.push({ kind: 'procedure', tokens: closed });
+      frames.at(-1)?.push({ kind: 'procedure', words: closed });
     } else {
-      frames.at(-1)?.push(literal(word));
+      frames.at(-1)?.push(word);
     }
   }
   if (frames.length !== 1) {
@@ -67,8 +90,12 @@ const lex = (data: Uint8Array): Array<Token> => {
   if (typeof first !== 'object') {
     throw error('expected outer braces', 'calculator-syntax');
   }
-  return [...first.tokens];
+  conditionalsOnly(first.words);
+  return first.words;
 };
+
+const tokensOf = (words: ReadonlyArray<CalculatorWord>): Array<Token> =>
+  words.map(word => (typeof word === 'string' ? literal(word) : { kind: 'procedure', tokens: tokensOf(word.words) }));
 
 const pop = (stack: Array<Value>): Value => {
   const value = stack.pop();
@@ -364,17 +391,10 @@ const arithmeticOperation = (operator: string, stack: Array<Value>): boolean => 
   return false;
 };
 
+// Braces delimit only the expressions of if and ifelse, each run at most once where it stands, so a run executes no more tokens than the program has and nests no deeper than its braces, both limited when it is read.
 const execute = (tokens: ReadonlyArray<Token>, stack: Array<Value>): void => {
-  let steps = 0;
-  let depth = 0;
   const run = (body: ReadonlyArray<Token>): void => {
-    if (++depth > 16) {
-      throw new ResourceLimitError('calculator-execution-nesting', 'calculator execution nesting exceeds 16');
-    }
     for (const token of body) {
-      if (++steps > 10_000) {
-        throw new ResourceLimitError('calculator-steps', 'calculator execution exceeds 10000 steps');
-      }
       if (typeof token !== 'string') {
         stack.push(token);
       } else if (
@@ -390,13 +410,12 @@ const execute = (tokens: ReadonlyArray<Token>, stack: Array<Value>): void => {
         throw new ResourceLimitError('calculator-stack', 'calculator stack exceeds 100 values');
       }
     }
-    depth--;
   };
   run(tokens);
 };
 
 export const createCalculatorFunction = (data: Uint8Array, inputs: number, outputs: number): ((values: ReadonlyArray<number>) => Array<number>) => {
-  const tokens = lex(data);
+  const tokens = tokensOf(readCalculatorProgram(data));
   return values => {
     if (values.length !== inputs) {
       throw error('input dimension mismatch', 'calculator-dimension');
