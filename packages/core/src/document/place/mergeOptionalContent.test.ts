@@ -594,6 +594,14 @@ it('refuses a dangling Configs reference and places again after saving a valid o
   ]);
 });
 
+it.each([5, 13])('refuses an absent target layer at object number %i', number => {
+  const target = targetWithOptionalContent(config('/OFF[11 0 R]', `10 0 R 11 0 R 12 0 R ${String(number)} 0 R`));
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const place = (): PdfForm => placePage(target, source, 0);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
 it('writes placed states before the target’s existing state entries', () => {
   const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
   const target = pdf([{ content: '', resources: '' }], [group(20, 'Target')], config('/ON[/Unknown 20 0 R]/OFF[/Unknown]', '20 0 R'));
@@ -630,6 +638,18 @@ it.each(['loaded target', 'two sources'])('keeps equal groups distinct when plac
     ['Name', 'Type', 'Usage'],
     ['Name', 'Type', 'Usage'],
   ]);
+});
+
+it('keeps the print usage of a separated group in its new indirect dictionary', () => {
+  const groups = [group(20, 'Ink', '/Usage<</Print<</PrintState/OFF>>>>')];
+  const source = pdf([{ content: marked('A', word('A', 15)), resources: font + '/Properties<</A 20 0 R>>' }], groups, config(usage(20), '20 0 R'));
+  const target = pdf([{ content: '', resources: '' }], groups, config(usage(20), '20 0 R'));
+  append(target, placePage(target, source, 0));
+  const saved = loadDocument(target.save().chunks);
+  const refs = dictionaryOf(saved.catalog().get(key('OCProperties')))?.get(key('OCGs'));
+  const usages = refs?.kind === 'array' ? refs.items.map(ref => (ref.kind === 'reference' ? dictionaryOf(saved.get(ref))?.get(key('Usage')) : undefined)) : [];
+  expect(usages.map(value => value?.kind)).toStrictEqual(['dictionary', 'reference']);
+  expect(usages.map(value => description(saved, value))).toStrictEqual([{ Print: { PrintState: 'OFF' } }, { Print: { PrintState: 'OFF' } }]);
 });
 
 it('sets placed states in every configuration and appends layers only to existing orders', () => {

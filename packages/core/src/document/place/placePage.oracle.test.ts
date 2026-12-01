@@ -397,6 +397,22 @@ it('preserves visibility at the last existing object and refuses a dangling targ
   expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
 });
 
+it('refuses a missing target layer before allocation can change layer visibility', async () => {
+  const input = twoLayerSource('/OFF[21 0 R]');
+  const existing = layer(20, 'Target');
+  const target = (objects: ReadonlyArray<ReturnType<typeof layer>>): Uint8Array =>
+    layeredPage(marks(64, 'T'), '/Properties<</T 20 0 R>>', layerCatalog('20 0 R 21 0 R', '/OFF[20 0 R]'), objects);
+  const valid = target([existing, layer(21, 'Unused')]);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-missing-layer-'));
+  const sourceRasters = await renderLayerPage(dir.path, 'source', input);
+  const targetRasters = await renderLayerPage(dir.path, 'target', valid);
+  const placed = addLayerPages(loadDocument(valid), [input]);
+  expect(await renderLayerPage(dir.path, 'placed', placed)).toStrictEqual(combineLayerRasters(sourceRasters, targetRasters));
+  const place = (): Uint8Array => addLayerPages(loadDocument(target([existing])), [input]);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
 it('preserves placed and target visibility across unknown target state entries', async () => {
   const source = twoLayerSource('/OFF[21 0 R]');
   const target = layeredPage(marks(64, 'T'), '/Properties<</T 20 0 R>>', layerCatalog('20 0 R', '/BaseState/OFF/ON[/Unknown 20 0 R]'), [layer(20, 'Target')]);
@@ -448,6 +464,18 @@ it.each(['target', 'source'])('preserves opposite states for equal group diction
   const placed = addLayerPages(target, sources);
   expect(await renderLayerPage(dir.path, 'placed', placed)).toStrictEqual(expected);
   await runQpdf(['--check', path.join(dir.path, 'placed.pdf')]);
+});
+
+it('preserves the print usage of a group separated from an equal target group', async () => {
+  const groups = [layer(20, 'Ink', '/Usage<</Print<</PrintState/OFF>>>>')];
+  const catalog = layerCatalog('20 0 R', '/AS[<</Event/Print/Category[/Print]/OCGs[20 0 R]>>]');
+  const input = layeredPage(marks(8, 'Ink'), '/Properties<</Ink 20 0 R>>', catalog, groups);
+  const target = layeredPage(marks(64, 'Ink'), '/Properties<</Ink 20 0 R>>', catalog, groups);
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-equal-print-usage-'));
+  const sourceRasters = await renderLayerPage(dir.path, 'source', input);
+  const targetRasters = await renderLayerPage(dir.path, 'target', target);
+  const placed = await renderLayerPage(dir.path, 'placed', addLayerPages(loadDocument(target), [input]));
+  expect(placed).toStrictEqual(combineLayerRasters(sourceRasters, targetRasters));
 });
 
 it('preserves placed visibility when the target applies an alternate configuration', async () => {
