@@ -1,13 +1,11 @@
-import type { IllustratorDocument } from '../model/illustratorDocument.ts';
+import type { Coordinate, IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
 import type { ContainerFacts, NativePayloadCompression, ZstandardDecompressor } from './readContainer.ts';
 import type { NativeReadResult } from './readNative.ts';
 import type { SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
-import type { PdfDate } from '@pdfwright/core';
+import type { Length, PdfDate } from '@pdfwright/core';
 
-import { InvalidArgumentError, ParseError, ValidationError, parsePdfDate } from '@pdfwright/core';
-
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { InvalidArgumentError, ParseError, ValidationError, compare, negate, parsePdfDate, pt, subtract } from '@pdfwright/core';
 
 import { readIllustratorContainer } from './readContainer.ts';
 import { readNative } from './readNative.ts';
@@ -62,8 +60,13 @@ const pageDate = (bytes: Uint8Array): PdfDate => {
   return parsed.date;
 };
 
-// A page is its artboard's size when each side differs by at most half of 0.01 point, so a page size written with two fractional digits still matches; the comparison allows for the binary rounding of the two numbers it subtracts.
-const PAGE_SIZE_TOLERANCE = 0.005 + 1e-9;
+// A page is its artboard's size when each side differs by at most half of 0.01 point, the limit included, so a page size written with two fractional digits still matches; the difference is exact.
+const PAGE_SIZE_TOLERANCE = pt(0.005);
+
+const withinTolerance = (page: Length, model: Coordinate): boolean => {
+  const difference = subtract(page, typeof model === 'number' ? pt(model) : model);
+  return compare(difference, PAGE_SIZE_TOLERANCE) <= 0 && compare(negate(difference), PAGE_SIZE_TOLERANCE) <= 0;
+};
 
 // Artboard i is page i, so native data with several artboards needs one page for each, each the size of its artboard; native data with one artboard is read whatever the pages are.
 const checkPages = (facts: ContainerFacts, artboards: IllustratorDocument['artboards']): void => {
@@ -71,15 +74,12 @@ const checkPages = (facts: ContainerFacts, artboards: IllustratorDocument['artbo
     return;
   }
   if (facts.pageCount !== artboards.length) {
-    throw new ValidationError(`the PDF has ${String(facts.pageCount)} pages for ${String(artboards.length)} artboards`);
+    throw new ValidationError(`the PDF has ${String(facts.pageCount)} pages for ${String(artboards.length)} artboards`, 'illustrator-page-count');
   }
   for (const [index, artboard] of artboards.entries()) {
     const [width, height] = facts.pageTrimSize(index);
-    if (
-      Math.abs(width - coordinateNumber(artboard.width)) > PAGE_SIZE_TOLERANCE ||
-      Math.abs(height - coordinateNumber(artboard.height)) > PAGE_SIZE_TOLERANCE
-    ) {
-      throw new ValidationError(`page ${String(index + 1)} is not the size of artboard ${String(index + 1)}`);
+    if (!withinTolerance(width, artboard.width) || !withinTolerance(height, artboard.height)) {
+      throw new ValidationError(`page ${String(index + 1)} is not the size of artboard ${String(index + 1)}`, 'illustrator-page-size');
     }
   }
 };

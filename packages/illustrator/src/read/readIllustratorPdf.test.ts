@@ -411,9 +411,14 @@ describe('pages of several artboards', () => {
     return () => readIllustratorPdf(pdf, { zstandard: decompress }).document.artboards;
   };
 
+  // The limit is inclusive: a page exactly 0.005 point wider than its artboard matches, also far from the origin, where subtracting the two edges in binary floating point would lose the difference.
   it.each([
     { case: 'with the trim boxes of their artboards', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 66 46]/TrimBox[3 3 63 43]'] },
-    { case: 'a page half of 0.01 point wider than its artboard', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60.005 40]'] },
+    { case: 'a page 0.005 point wider than its artboard', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60.005 40]'] },
+    { case: 'a page 0.005 point narrower than its artboard', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 59.995 40]'] },
+    { case: 'a page 0.005 point wider far from the origin', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[1000000000000 0 1000000000060.005 40]'] },
+    { case: 'a page 0.005 point wider at user unit 2', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 30.0025 20]/UserUnit 2'] },
+    { case: 'a page with a malformed ArtBox', pages: ['/MediaBox[0 0 100 70]/ArtBox[0 0 x]', '/MediaBox[0 0 60 40]/BleedBox 5'] },
   ])('reads one page for each artboard $case', ({ pages }) => {
     expect(read(pages)()).toStrictEqual([
       { x: 0, y: 0, width: 100, height: 70 },
@@ -422,16 +427,31 @@ describe('pages of several artboards', () => {
   });
 
   it.each([
-    { case: 'one page for two artboards', pages: ['/MediaBox[0 0 100 70]'] },
-    { case: 'three pages for two artboards', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60 40]', '/MediaBox[0 0 60 40]'] },
-    { case: 'pages in the other order', pages: ['/MediaBox[0 0 60 40]', '/MediaBox[0 0 100 70]'] },
-    { case: 'a page more than half of 0.01 point wider than its artboard', pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60.006 40]'] },
+    { case: 'one page for two artboards', pages: ['/MediaBox[0 0 100 70]'], reason: 'illustrator-page-count' },
+    {
+      case: 'three pages for two artboards',
+      pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60 40]', '/MediaBox[0 0 60 40]'],
+      reason: 'illustrator-page-count',
+    },
+    { case: 'pages in the other order', pages: ['/MediaBox[0 0 60 40]', '/MediaBox[0 0 100 70]'], reason: 'illustrator-page-size' },
+    {
+      case: 'a page 0.0050000005 point wider than its artboard',
+      pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60.0050000005 40]'],
+      reason: 'illustrator-page-size',
+    },
+    {
+      case: 'a page 0.006 point wider far from the origin',
+      pages: ['/MediaBox[0 0 100 70]', '/MediaBox[1000000000000 0 1000000000060.006 40]'],
+      reason: 'illustrator-page-size',
+    },
     {
       case: 'a page whose media box is its artboard and whose trim box is smaller',
       pages: ['/MediaBox[0 0 100 70]', '/MediaBox[0 0 60 40]/TrimBox[1 1 59 39]'],
+      reason: 'illustrator-page-size',
     },
-  ])('refuses $case with ValidationError', ({ pages }) => {
+  ])('refuses $case with ValidationError', ({ pages, reason }) => {
     expect(read(pages)).toThrow(ValidationError);
+    expect(read(pages)).toThrow(expect.objectContaining({ reason }));
   });
 
   it.each([
@@ -446,6 +466,6 @@ describe('pages of several artboards', () => {
 
   // ISO 32000-1:2008, 14.11.2: a TrimBox beyond the MediaBox is reduced to their intersection, here 50 × 30.
   it('refuses a page whose TrimBox is its artboard but reaches beyond its MediaBox', () => {
-    expect(read(['/MediaBox[0 0 100 70]', '/MediaBox[0 0 50 30]/TrimBox[0 0 60 40]'])).toThrow(ValidationError);
+    expect(read(['/MediaBox[0 0 100 70]', '/MediaBox[0 0 50 30]/TrimBox[0 0 60 40]'])).toThrow(expect.objectContaining({ reason: 'illustrator-page-size' }));
   });
 });

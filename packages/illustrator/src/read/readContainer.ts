@@ -1,4 +1,4 @@
-import type { LoadedDocument, PdfDictionaryEntries, PdfObject } from '@pdfwright/core';
+import type { Length, LoadedDocument, PdfDictionaryEntries, PdfObject } from '@pdfwright/core';
 
 import {
   InvalidArgumentError,
@@ -6,9 +6,13 @@ import {
   ResourceLimitError,
   UnsupportedFeatureError,
   ValidationError,
+  compare,
   inflateZlib,
   loadDocument,
+  multiply,
   pdfName,
+  pt,
+  subtract,
 } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
@@ -45,8 +49,8 @@ export interface ContainerFacts {
   readonly metaData: Uint8Array | undefined;
   readonly native: Uint8Array;
   readonly pageCount: number;
-  /** The width and height of the page's TrimBox, reduced to its MediaBox and scaled by its UserUnit; the page is read only when this is called. */
-  readonly pageTrimSize: (index: number) => readonly [width: number, height: number];
+  /** The exact width and height of the page's TrimBox, reduced to its MediaBox and scaled by its UserUnit; the page is read only when this is called, and only for those boxes and the CropBox the TrimBox defaults to. */
+  readonly pageTrimSize: (index: number) => readonly [width: Length, height: Length];
 }
 
 const decoder = new TextDecoder();
@@ -315,12 +319,19 @@ export const readIllustratorContainer = (
     pageCount: loaded.pageCount,
     // ISO 32000-1:2008, 14.11.2: the TrimBox, which defaults to the CropBox, bounds the finished page, reduced to its intersection with the MediaBox; 7.7.3.4: UserUnit scales its default units.
     pageTrimSize: index => {
-      const { TrimBox, MediaBox, userUnit } = loaded.page(index).boxes();
-      const [left, bottom, right, top] = TrimBox.rect;
-      const [mediaLeft, mediaBottom, mediaRight, mediaTop] = MediaBox.rect;
-      const width = Math.max(0, Math.min(right, mediaRight) - Math.max(left, mediaLeft));
-      const height = Math.max(0, Math.min(top, mediaTop) - Math.max(bottom, mediaBottom));
-      return [width * userUnit, height * userUnit] as const;
+      const page = loaded.page(index);
+      // Each edge is the exact decimal the number was read as, so the sides are exact however far the page lies from the origin.
+      const [left, bottom, right, top] = page.box('TrimBox').rect.map(edge => pt(edge));
+      const [mediaLeft, mediaBottom, mediaRight, mediaTop] = page.box('MediaBox').rect.map(edge => pt(edge));
+      const userUnit = page.userUnit();
+      const side = (low: Length, high: Length, mediaLow: Length, mediaHigh: Length): Length => {
+        const length = subtract(compare(high, mediaHigh) < 0 ? high : mediaHigh, compare(low, mediaLow) > 0 ? low : mediaLow);
+        return multiply(compare(length, pt(0)) > 0 ? length : pt(0), userUnit);
+      };
+      return [
+        side(left ?? pt(0), right ?? pt(0), mediaLeft ?? pt(0), mediaRight ?? pt(0)),
+        side(bottom ?? pt(0), top ?? pt(0), mediaBottom ?? pt(0), mediaTop ?? pt(0)),
+      ] as const;
     },
   };
 };

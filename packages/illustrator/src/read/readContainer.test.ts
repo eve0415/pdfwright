@@ -57,7 +57,7 @@ describe('Illustrator container reader', () => {
       decompress,
     );
     const { pageTrimSize, ...data } = facts;
-    expect(pageTrimSize(0)).toStrictEqual([200, 200]);
+    expect(pageTrimSize(0)).toStrictEqual([pt(200), pt(200)]);
     expect(data).toStrictEqual({
       privateKeys: ['AIMetaData', 'AIPDFPrivateData1', 'ContainerVersion', 'NumBlock'],
       containerVersion: 9,
