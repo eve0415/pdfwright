@@ -897,6 +897,28 @@ describe('grammar of files saved by Illustrator', () => {
     });
   });
 
+  it('refuses a cap a clipping group leaves ambiguous for a stroked path under a transparency', () => {
+    const body = [
+      '0 R',
+      '0 0 0 1 K',
+      ...blackFill,
+      defaultStyle,
+      '0 Ae',
+      'q',
+      '1 J',
+      ...savedPath(first, ['f']),
+      ...savedPath(second, ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      '0 0.5 0 0 0 Xy',
+      ...savedPath(third, ['S']),
+    ];
+    const bytes = savedNative([body], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toHaveProperty('message', expect.stringMatching(/cap state was last set inside a clipping group/u));
+  });
+
   // S, B and F leave the subpath open; a last point on the start does not close it.
   it.each([
     { operator: 'S', painting: { stroke: { paint: black, width: 1, overprint: false, ...solidStyle } } },

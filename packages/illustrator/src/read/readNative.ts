@@ -738,16 +738,16 @@ const drawingOf = ({ ending, operator: { offset } }: PathObject, state: LayerSta
     const fillRule = usedFillRule(state, offset);
     return { painting: undefined, fillRule, locked: lock, signature: `clip ${fillRule} ${String(lock)}` };
   }
-  // An unset or ambiguous transparency is refused before its value decides anything.
+  // Every value the operator uses is refused when it is unset or ambiguous, before any of them decides that the path is left out.
   const transparency = used(state, 'transparency', offset).value;
-  if (transparency.kind !== 'neutral') {
-    // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
-    return { skip: 'object-transparency', description: `native path under transparency ${transparency.line}` };
-  }
   const fill = ending === 'stroke' ? undefined : fillOf(state, offset);
   const stroke = ending === 'fill' ? undefined : strokeOf(state, offset);
   // The stroke is the same under either fill rule, so a stroked path that fills nothing needs none set.
   const fillRule = fill === undefined ? (state.fillRule ?? 'nonzero') : usedFillRule(state, offset);
+  if (transparency.kind !== 'neutral') {
+    // A path has no opacity, blending or knockout in the model, so only the neutral transparency line can be read.
+    return { skip: 'object-transparency', description: `native path under transparency ${transparency.line}` };
+  }
   const { graphic } = state;
   const signature = JSON.stringify([
     ending,
