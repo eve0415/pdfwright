@@ -87,6 +87,7 @@ const RULES: ReadonlyArray<Rule> = [
   { name: 'the same Type 3 glyph shown after', prints: true, content: column => type3At(column, 'b') },
   { name: 'another d0 Type 3 glyph shown only in an off group', prints: false, content: column => `/OC /Off BDC ${type3At(column, 'c')} EMC` },
   { name: 'a d1 Type 3 glyph shown only in an off group', prints: false, content: column => `/OC /Off BDC ${type3At(column, 'd')} EMC` },
+  { name: 'a d1 Type 3 glyph whose procedure paints only in an off group', prints: false, content: column => type3At(column, 'e') },
   // 8.11.3.1: a hidden fill is not drawn, so it hides nothing beneath it.
   {
     name: 'a glyph under a white fill in an off group',
@@ -110,12 +111,13 @@ const OBJECTS: ReadonlyArray<TestObject> = [
   { number: 103, body: streamBody('', latin1Text(PROGRAM)) },
   {
     number: 110,
-    body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 800]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 111 0 R/b 112 0 R/c 113 0 R/d 114 0 R>>/Encoding<</Differences[97/a/b/c/d]>>/FirstChar 97/LastChar 100/Widths[1000 1000 1000 1000]/Resources<<${PROPERTIES}>>>>`,
+    body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 800]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 111 0 R/b 112 0 R/c 113 0 R/d 114 0 R/e 115 0 R>>/Encoding<</Differences[97/a/b/c/d/e]>>/FirstChar 97/LastChar 101/Widths[1000 1000 1000 1000 1000]/Resources<<${PROPERTIES}>>>>`,
   },
   { number: 111, body: streamBody('', '1000 0 d0 /OC /Off BDC 0 0 1000 800 re f EMC') },
   { number: 112, body: streamBody('', '1000 0 d0 0 0 1000 800 re f') },
   { number: 113, body: streamBody('', '1000 0 d0 0 0 1000 800 re f') },
   { number: 114, body: streamBody('', '1000 0 0 0 1000 800 d1 0 0 1000 800 re f') },
+  { number: 115, body: streamBody('', '1000 0 0 0 1000 800 d1 /OC /Off BDC 0 0 1000 800 re f EMC') },
   { number: 200, body: '<</Type/OCG/Name(On)>>' },
   { number: 201, body: '<</Type/OCG/Name(Off)>>' },
   { number: 202, body: '<</Type/OCG/Name(Stray)>>' },
@@ -200,6 +202,10 @@ const inkedColumns = (bytes: Uint8Array): Array<boolean> => {
   return RULES.map((_, column) => {
     const x = 10 + column * STEP + SIZE / 2;
     const y = height - (BASELINE + 8);
+    // A point off the image would read another row's pixel.
+    if (x >= width || y < 0 || y >= height) {
+      throw new RangeError(`column ${String(column)} lies off the ${String(width)} by ${String(height)} image`);
+    }
     return (data[y * width + x] ?? 255) < 128;
   });
 };
