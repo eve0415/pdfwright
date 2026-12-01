@@ -24,10 +24,13 @@ interface Proof {
   readonly content?: string;
   readonly objects?: ReadonlyArray<TestObject>;
   readonly pages?: ReadonlyArray<TestPage>;
+  /** Further resources of page 0 and entries of the document catalog, such as Properties and OCProperties. */
+  readonly resources?: string;
+  readonly catalog?: string;
 }
 
 // A proof that shows `NAME` in one line with an Identity-H font whose code n + 1 is glyph n + 1 and maps to the name's character n; the font embeds a TrueType program whose cmap agrees unless `embedded` is false.
-const proof = ({ embedded, shown = 'content', fonts = '', content = '', objects = [], pages = [] }: Proof): Uint8Array => {
+const proof = ({ embedded, shown = 'content', fonts = '', content = '', objects = [], pages = [], resources = '', catalog = '' }: Proof): Uint8Array => {
   const characters = Array.from(NAME, character => character.codePointAt(0) ?? 0);
   const codes = characters.map((_, index) => hex(index + 1));
   const toUnicode = characters.map((character, index) => `<${hex(index + 1)}> <${hex(character)}>`).join(' ');
@@ -41,7 +44,7 @@ const proof = ({ embedded, shown = 'content', fonts = '', content = '', objects 
   const flags = shown === 'printing-annotation' ? '/F 4' : '';
   const annotations = shown === 'content' ? '' : `/Annots[<</Type/Annot/Subtype/Square/Rect[0 0 600 800]${flags}/AP<</N 104 0 R>>>>]`;
   return textPdfBytes({
-    pages: [{ content: `${shown === 'content' ? name : ''} ${content}`, resources: `/Font<</F 105 0 R${fonts}>>`, entries: annotations }, ...pages],
+    pages: [{ content: `${shown === 'content' ? name : ''} ${content}`, resources: `/Font<</F 105 0 R${fonts}>>${resources}`, entries: annotations }, ...pages],
     objects: [
       { number: 104, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 600 800]/Resources<</Font<</F 105 0 R>>>>', name) },
       { number: 105, body: '<</Type/Font/Subtype/Type0/BaseFont/Proof/Encoding/Identity-H/DescendantFonts[106 0 R]/ToUnicode 107 0 R>>' },
@@ -63,6 +66,7 @@ const proof = ({ embedded, shown = 'content', fonts = '', content = '', objects 
       ...(embedded ? [{ number: 109, body: streamBody('', latin1Text(program)) }] : []),
       ...objects,
     ],
+    catalog,
   });
 };
 
@@ -104,6 +108,20 @@ describe('readme proof check', () => {
     ];
     const { unembedded } = checkProof(proof({ embedded: true, fonts: '/T3 111 0 R', content: 'BT /T3 10 Tf 100 600 Td (a) Tj ET', objects: type3 }), NAME);
     expect(unembedded).toStrictEqual(expected);
+  });
+
+  it('rejects a proof whose unembedded font shows text only where optional content hides it, which a RIP that ignores optional content prints', () => {
+    // The hidden text is left out of the comparison, so the name matches; listFonts still counts the font as shown on page 0.
+    const hidden = proof({
+      embedded: true,
+      fonts: '/U 110 0 R',
+      resources: '/Properties<</Off 111 0 R>>',
+      content: '/OC /Off BDC BT /U 10 Tf 100 600 Td (a) Tj ET EMC',
+      catalog: '/OCProperties<</OCGs[111 0 R]/D<</OFF[111 0 R]>>>>',
+      objects: [UNEMBEDDED, { number: 111, body: '<</Type/OCG/Name(Off)>>' }],
+    });
+    const { accepted, match, unembedded } = checkProof(hidden, NAME);
+    expect([accepted, match.status, unembedded]).toStrictEqual([false, 'match', ['110.0']]);
   });
 
   it.each([
