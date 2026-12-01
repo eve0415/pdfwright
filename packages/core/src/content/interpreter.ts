@@ -649,6 +649,9 @@ class Interpreter {
 
   // Whether optional content hides what is painted now: the whole stream, or a sequence opened in it. A sequence open where the stream was drawn is not counted again, so a soft mask's group, which starts visible, is hidden only by its own sequences.
   private hiddenIn(scope: Scope): boolean {
+    if (this.optionalContent === undefined) {
+      return false;
+    }
     if (scope.hidden) {
       return true;
     }
@@ -1563,8 +1566,8 @@ class Interpreter {
       if (open === undefined || this.markedContent.length <= this.markedFloor) {
         this.warn('marked-content-unbalanced', `${step.where}: no marked-content sequence is open in this stream`, false);
       } else {
-        // 14.6: sequences "shall not cross" BT and ET; renderers end the sequence where EMC falls, and so does this.
-        if (open.textObject !== this.textObject) {
+        // 14.6: "each pair of matching operators (BMC … EMC, BDC … EMC, or BT … ET) shall be properly (separately) nested"; renderers end a sequence that is not at its EMC, and so does this. The crossing is reported only where optional content is read, which it can hide.
+        if (this.optionalContent !== undefined && open.textObject !== this.textObject) {
           this.warn('marked-content-unbalanced', `${step.where}: the marked-content sequence crosses the boundary of a text object`, false);
         }
         this.markedContent = this.markedContent.slice(0, -1);
@@ -1636,7 +1639,7 @@ class Interpreter {
         continue;
       }
       // 8.11.3.3: an annotation with an OC entry is visible "only if the flags have the appropriate settings and the group or membership dictionary indicates it shall be visible"; 8.11.3.1 lets a reader skip one that is hidden.
-      const hidden = this.visibility(annotation.get(OPTIONAL_CONTENT)) === 'hidden';
+      const hidden = this.optionalContent !== undefined && this.visibility(annotation.get(OPTIONAL_CONTENT)) === 'hidden';
       const drawing: FormDrawing = {
         source: { kind: 'annotation', index, printable },
         base: { ...INITIAL_STATE, ctm: this.appearanceMatrix(stream, rectangle) },
@@ -1761,7 +1764,7 @@ class Interpreter {
       return;
     }
     // 8.11.3.3: a form's or image's visibility is that of its own OC entry "along with the current visibility state in the context in which the XObject is invoked"; 8.11.3.1 lets a reader skip one its own entry hides.
-    const own = this.visibility(object.dictionary.get(OPTIONAL_CONTENT)) === 'hidden';
+    const own = this.optionalContent !== undefined && this.visibility(object.dictionary.get(OPTIONAL_CONTENT)) === 'hidden';
     const hidden = own || this.hiddenIn(scope);
     if (kind === 'Form') {
       const reference = value?.kind === 'reference' ? value : undefined;

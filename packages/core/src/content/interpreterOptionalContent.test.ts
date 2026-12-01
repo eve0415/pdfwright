@@ -135,16 +135,30 @@ describe('optional content in marked content', () => {
   });
 
   it.each([
-    ['a tag other than OC', `/Span /Off BDC ${FILL} EMC`, []],
-    ['BMC', `/OC BMC ${FILL} EMC`, []],
-    ['DP', `/OC /Off DP ${FILL}`, []],
-    ['an inline property list', `/OC <</Type/OCG/Name(Inline)>> BDC ${FILL} EMC`, []],
-    ['a property name the resources do not define', `/OC /Missing BDC ${FILL} EMC`, ['resource-missing']],
-    ['a group OCProperties does not list', `/OC /Unlisted BDC ${FILL} EMC /OC /Unlisted BDC ${FILL} EMC`, ['optional-content']],
-  ])('does not hide content marked with %s', (_name, content, warnings) => {
+    ['a tag other than OC', `/Span /Off BDC ${FILL} EMC`, [false], []],
+    ['BMC', `/OC BMC ${FILL} EMC`, [false], []],
+    ['DP', `/OC /Off DP ${FILL}`, [false], []],
+    ['an inline property list', `/OC <</Type/OCG/Name(Inline)>> BDC ${FILL} EMC`, [false], []],
+    ['a property name the resources do not define', `/OC /Missing BDC ${FILL} EMC`, [false], ['resource-missing']],
+    ['a group OCProperties does not list', `/OC /Unlisted BDC ${FILL} EMC /OC /Unlisted BDC ${FILL} EMC`, [false, false], ['optional-content']],
+  ])('does not hide content marked with %s', (_name, content, hidden, warnings) => {
     // 8.11.3.2: marked content is optional content "only if the tag is OC and the dictionary operand is a valid optional content group or optional content membership dictionary", named in the Properties resources.
     const result = run(page(content));
-    expect([result.paints.every(paint => !paint.hidden), result.paints.length > 0, codes(result)]).toStrictEqual([true, true, warnings]);
+    expect([
+      result.paints.map(paint => [paint.kind, paint.hidden]),
+      result.paints.map(paint => paint.markedContent.map(sequence => sequence.optionalContent)),
+      codes(result),
+    ]).toStrictEqual([hidden.map(flag => ['fill', flag]), hidden.map(() => (content.startsWith('/OC /Off DP') ? [] : [undefined])), warnings]);
+  });
+
+  it('reads a property name in the resources of the stream that uses it', () => {
+    // 14.6.2 and 7.8.3: the name is looked up in the Properties of "the current resource dictionary", the form's own, where P names the group that is on.
+    const form: TestObject = {
+      number: 20,
+      body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</Properties<</P 10 0 R>>>>', `/OC /P BDC ${FILL} EMC`),
+    };
+    const result = run({ content: `/F Do /OC /P BDC ${FILL} EMC`, resources: '/Properties<</P 11 0 R>>/XObject<</F 20 0 R>>' }, [form]);
+    expect(paintsOf(result)).toStrictEqual(['fill:form:shown', 'fill:page:hidden']);
   });
 
   it('reports no cover from a hidden fill', () => {
@@ -166,9 +180,17 @@ describe('optional content at text objects and stream boundaries', () => {
     ['from one text object into another', 'BT /F1 10 Tf /OC /Off BDC (A) Tj ET BT (A) Tj EMC (A) Tj ET', [true, true, false], ['marked-content-unbalanced']],
     ['just after the text object it began in', 'BT /F1 10 Tf /OC /Off BDC (A) Tj ET EMC', [true], ['marked-content-unbalanced']],
   ])('ends a sequence where EMC falls %s, and warns when it crosses BT or ET', (_name, content, hidden, warnings) => {
-    // 14.6: sequences "shall not cross" BT and ET; renderers end such a sequence at its EMC.
+    // 14.6: "each pair of matching operators (BMC … EMC, BDC … EMC, or BT … ET) shall be properly (separately) nested"; renderers end a sequence that is not at its EMC.
     const result = run(page(content));
     expect([result.texts.map(text => text.hidden), codes(result)]).toStrictEqual([hidden, warnings]);
+  });
+
+  it.each([
+    ['into a text object', '/Span BMC BT /F1 10 Tf (A) Tj EMC ET'],
+    ['out of a text object', 'BT /F1 10 Tf /Span BMC (A) Tj ET EMC'],
+  ])('warns of a sequence crossing %s only when optional content is read', (_name, content) => {
+    const results = [run(page(content), [], {}, false), run(page(content), [], { optionalContent: 'ignore' }), run(page(content))];
+    expect(results.map(result => codes(result))).toStrictEqual([[], [], ['marked-content-unbalanced']]);
   });
 
   it('does not let the text objects of a glyph procedure end the text object that shows the glyph', () => {
