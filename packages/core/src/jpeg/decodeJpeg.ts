@@ -57,7 +57,7 @@ export interface DecodeJpegOptions {
   /**
    * Most work steps in one reading of the headers by `decodeJpeg` and in each iteration of `rows`, each counted on its own; past it, ResourceLimitError is thrown.
    * Reading the headers counts 1 per marker segment, 1 per fill byte before a marker, 64 per quantization table, 16 plus its value count per Huffman table, and each scan's entropy-coded bytes, and refuses as soon as the count passes the limit. An iteration of `rows` counts, before it allocates or decodes anything, the coefficient positions of each scan's band in every block the scan codes (64 for a sequential scan) plus the scan's entropy-coded bytes and restart markers, and for a frame decoded through coefficients 64 per block of the padded grids it dequantizes.
-   * The default is 16 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) for a sequential frame and 96 for a progressive one, plus 65,536, and 65,536 until the frame header has been read. A sequential frame takes 1 step per coefficient in one scan and 2 in several, plus its entropy-coded bytes. A progressive frame visits each coefficient in at most 14 scans, a first scan and 13 refinements, so its coefficients take at most 15 steps each, and its entropy-coded bytes and restart markers grow with its scans times the blocks each codes: 500 scans restarted after every block, each block coding a 16-bit code in stuffed bytes, take about 66 steps per coefficient, and the longest such data without fill bytes at most about 80.
+   * The default is 16 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) for a sequential frame and 96 for a progressive one, plus 65,536, and 65,536 until the frame header has been read. Under the default, the header steps other than entropy-coded bytes also count on their own against the sequential default, so a progressive frame's larger default goes only to entropy-coded data. A sequential frame takes 1 step per coefficient in one scan and 2 in several, plus its entropy-coded bytes. A progressive frame visits each coefficient in at most 14 scans, a first scan and 13 refinements, so its coefficients take at most 15 steps each, and its entropy-coded bytes and restart markers grow with its scans times the blocks each codes: 500 scans restarted after every block, each block coding a 16-bit code in stuffed bytes, take about 66 steps per coefficient, and the longest such data without fill bytes at most about 80.
    */
   readonly maxDecodeSteps?: number;
   /** PDF DCTDecode ColorTransform when APP14 does not provide one; defaults to 1 for three components and 0 for one or four. 1 converts three-component YCbCr to RGB and four-component YCCK to CMYK, and is ignored for one component (ISO 32000-1:2008, 7.4.8, Table 13). Invalid caller values throw InvalidArgumentError; invalid PDF /ColorTransform values throw ParseError during transcoding. */
@@ -132,7 +132,20 @@ interface ParserState {
   /** Whether a marker segment has been read since the last scan's entropy-coded data. */
   segmentAfterScan: boolean;
   steps: WorkBudget;
+  /** The steps of marker segments, fill bytes and tables, every step but the entropy-coded bytes, which `steps` also counts. */
+  segmentSteps: WorkBudget;
 }
+
+/** The budgets reading the headers charges: entropy-coded bytes to `steps` alone, and every other step to both. */
+interface HeaderBudgets {
+  readonly steps: WorkBudget;
+  readonly segmentSteps: WorkBudget;
+}
+
+const chargeSegments = (budgets: HeaderBudgets, count: number): void => {
+  budgets.segmentSteps.charge(count);
+  budgets.steps.charge(count);
+};
 
 interface Limits {
   readonly maxRowBytes: number;
@@ -155,19 +168,19 @@ const unsupported = (reason: 'jpeg-12-bit' | 'jpeg-arithmetic' | 'jpeg-color-tra
 };
 
 // ITU-T T.81 (1992), B.1.1.2: any marker may be preceded by fill bytes X'FF', each charged as one step, and refused as soon as they pass the steps left.
-const markerAt = (data: Uint8Array, position: number, steps: WorkBudget): MarkerLocation => {
+const markerAt = (data: Uint8Array, position: number, budgets: HeaderBudgets): MarkerLocation => {
   if (byte(data, position) !== 0xff) {
     return invalid(position, 'expected marker');
   }
-  const room = steps.limit - steps.used;
+  const room = Math.min(budgets.steps.remaining, budgets.segmentSteps.remaining);
   let next = position + 1;
   while (byte(data, next) === 0xff) {
     next++;
     if (next - position - 1 > room) {
-      steps.charge(next - position - 1);
+      chargeSegments(budgets, next - position - 1);
     }
   }
-  steps.charge(next - position - 1);
+  chargeSegments(budgets, next - position - 1);
   const marker = byte(data, next);
   if (marker === 0) {
     return invalid(next, 'unexpected stuffed byte outside scan');
@@ -234,9 +247,9 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
 const quantizationTables = (
   data: Uint8Array,
   bounds: SegmentBounds,
-  state: { readonly quantization: Array<Uint16Array | undefined>; readonly quantizationChanges: Array<number>; readonly steps: WorkBudget },
+  state: HeaderBudgets & { readonly quantization: Array<Uint16Array | undefined>; readonly quantizationChanges: Array<number> },
 ): void => {
-  const { quantization: tables, quantizationChanges: changes, steps } = state;
+  const { quantization: tables, quantizationChanges: changes } = state;
   const { start, end } = bounds;
   let position = start;
   while (position < end) {
@@ -247,7 +260,7 @@ const quantizationTables = (
       return invalid(position - 1, 'quantization table selector is invalid');
     }
     const size = precision === 0 ? 1 : 2;
-    steps.charge(64);
+    chargeSegments(state, 64);
     if (position + 64 * size > end) {
       return invalid(position, 'quantization table is short');
     }
@@ -274,7 +287,7 @@ const quantizationTables = (
 const huffmanTables = (
   data: Uint8Array,
   bounds: SegmentBounds,
-  tables: { readonly dc: Array<HuffmanDefinition | undefined>; readonly ac: Array<HuffmanDefinition | undefined>; readonly steps: WorkBudget },
+  tables: HeaderBudgets & { readonly dc: Array<HuffmanDefinition | undefined>; readonly ac: Array<HuffmanDefinition | undefined> },
 ): void => {
   const { start, end } = bounds;
   let position = start;
@@ -299,7 +312,7 @@ const huffmanTables = (
       symbolCount += count;
     }
     position += 16;
-    tables.steps.charge(16 + symbolCount);
+    chargeSegments(tables, 16 + symbolCount);
     if (position + symbolCount > end || symbolCount === 0) {
       return invalid(position, 'Huffman values are invalid');
     }
@@ -721,6 +734,12 @@ const BETWEEN_SCANS: ReadonlySet<number> = new Set([0xdb, 0xc4, 0xdd, 0xfe, 0xda
 
 const STEPS_MESSAGE = 'JPEG decoding exceeds maxDecodeSteps';
 
+const decodeSteps = (limit: number, used: number): WorkBudget => {
+  const steps = new WorkBudget(limit, 'max-decode-steps', STEPS_MESSAGE);
+  steps.charge(used);
+  return steps;
+};
+
 // The steps reading the headers may take before the frame header is read, and the steps every default limit adds to the frame's own.
 const BASE_DECODE_STEPS = 65_536;
 
@@ -1041,11 +1060,12 @@ export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): D
     scans: [],
     scanned: [],
     segmentAfterScan: false,
-    steps: new WorkBudget(limits.maxDecodeSteps ?? BASE_DECODE_STEPS, 'max-decode-steps', STEPS_MESSAGE),
+    steps: decodeSteps(limits.maxDecodeSteps ?? BASE_DECODE_STEPS, 0),
+    segmentSteps: decodeSteps(limits.maxDecodeSteps ?? BASE_DECODE_STEPS, 0),
   };
   let position = 2;
   for (;;) {
-    const current = markerAt(data, position, state.steps);
+    const current = markerAt(data, position, state);
     position = current.next;
     if (current.marker === 0xd9) {
       return finishImage({ state, data, position, limits, colorTransform: options.colorTransform });
@@ -1063,7 +1083,7 @@ export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): D
     }
     const bounds = segment(data, position);
     position = bounds.end;
-    state.steps.charge(1);
+    chargeSegments(state, 1);
     if (current.marker === 0xda) {
       position = indexScan({ state, data, bounds, limits });
       continue;
@@ -1074,10 +1094,9 @@ export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): D
     if (before === undefined && state.frame !== undefined) {
       state.scanned.push(...state.frame.components.map(() => false));
       if (limits.maxDecodeSteps === undefined) {
-        // The default limit depends on the frame, so the steps taken so far are carried into a budget of the frame's own limit.
-        const steps = new WorkBudget(defaultDecodeSteps(state.frame, state.progressive), 'max-decode-steps', STEPS_MESSAGE);
-        steps.charge(state.steps.used);
-        state.steps = steps;
+        // The default limit depends on the frame, so the steps taken so far are carried into budgets of the frame's own limits. Steps other than entropy-coded bytes take at most a sequential frame's default whatever the process, since only a progressive frame's entropy-coded data grows with its scans.
+        state.steps = decodeSteps(defaultDecodeSteps(state.frame, state.progressive), state.steps.used);
+        state.segmentSteps = decodeSteps(defaultDecodeSteps(state.frame, false), state.segmentSteps.used);
       }
     }
   }

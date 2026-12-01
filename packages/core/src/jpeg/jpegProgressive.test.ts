@@ -924,6 +924,18 @@ const saturatedAc = (correction: string): Uint8Array =>
     entropyBytes('0' + correction),
   ]);
 
+// A grey progressive block of one DC scan, with `comments` comment segments between the frame header and the scan.
+const commented = (comments: number): Uint8Array =>
+  jpeg([
+    Q_EIGHT,
+    DC_ZERO.segment,
+    AC_EOB.segment,
+    sof(8, 8, [[1, 0x11, 0]]),
+    ...Array.from({ length: comments }, () => segment(0xfe, [])),
+    DC_SCAN,
+    entropyBytes('0'),
+  ]);
+
 const stepsFailure = (run: () => void): string | undefined => {
   try {
     run();
@@ -972,6 +984,13 @@ describe('jpeg progressive limits', () => {
     expect(decodeJpeg(longProgression(500)).scans).toBe(500);
     expect(decodedRows(longProgression(500))).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(8).fill(128)));
     expect(failure(() => decodeJpeg(longProgression(501)))).toStrictEqual({ type: 'limit', reason: 'max-scans' });
+  });
+
+  it('refuses marker segments, fill bytes and tables past 16 steps per coefficient plus 65,536, the sequential default, under the default limit', () => {
+    // One block gives 1,024 + 65,536 steps for them, within the 6,144 + 65,536 the progressive frame has in all. Besides the comments: DQT 1 + 64, two DHT 1 + 16 + 1, SOF 1 and SOS 1; the one entropy-coded byte counts only in the total.
+    const fits = 16 * 64 + 65_536 - (1 + 64) - 2 * (1 + 16 + 1) - 1 - 1;
+    expect(decodedRows(commented(fits))).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(8).fill(128)));
+    expect(stepsFailure(() => decodeJpeg(commented(fits + 1)))).toBe('max-decode-steps');
   });
 
   it('refuses coefficients past maxCoefficientBytes before reading the entropy-coded data, for a progressive frame of one scan too', () => {
