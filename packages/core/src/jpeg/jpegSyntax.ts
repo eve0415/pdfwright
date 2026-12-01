@@ -149,13 +149,11 @@ export class EntropyReader {
   }
 
   // The buffer is empty and refill stopped at FF or the end of the scan.
+  // The scan walk includes both bytes of each stuffed byte and restart marker in the scan.
   private requireByte(): void {
     const { position } = this;
     if (position >= this.end) {
       return fail(position, 'truncated entropy data', 'image-truncated');
-    }
-    if (position + 1 >= this.end) {
-      return fail(position + 1, 'truncated marker segment', 'image-truncated');
     }
     if (byteAt(this.data, position + 1) !== 0) {
       return fail(position, 'marker inside entropy code');
