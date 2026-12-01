@@ -62,7 +62,7 @@ export type OptionalContentObjects = Pick<DocumentInternals['objects'], 'generat
 type State = 'on' | 'off' | 'none';
 
 // What reading a membership met, reported once for the value read.
-type Note = 'unlisted' | 'print-changed' | 'unreadable' | 'not-group' | 'malformed-expression' | 'unknown-policy';
+type Note = 'unlisted' | 'print-changed' | 'unreadable' | 'missing' | 'not-group' | 'malformed-expression' | 'unknown-policy';
 
 type Trace = Set<Note>;
 
@@ -292,7 +292,14 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
     return unreadableConfiguration([recovery('OCProperties is not a dictionary, so no group state is known and optional content is drawn')]);
   }
   const states = new Map<string, 'on' | 'off'>();
-  const groups = reads.items(properties.entries.get(OCGS), failed);
+  // Table 100 and Table 101 make OCGs, ON, OFF and AS arrays; one of another type leaves which groups are off unknown.
+  const shape = { malformed: false };
+  const arrayItems = (value: PdfDirectObject | undefined): ReadonlyArray<PdfDirectObject> => {
+    const read = reads.read(value, failed);
+    shape.malformed ||= read !== undefined && read.kind !== 'array';
+    return reads.items(read, failed);
+  };
+  const groups = arrayItems(properties.entries.get(OCGS));
   const before = failures;
   const configuration = reads.read(properties.entries.get(DEFAULT), failed);
   const entries = configuration?.kind === 'dictionary' ? configuration.entries : undefined;
@@ -323,7 +330,7 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
     [ON, 'on'],
     [OFF, 'off'],
   ] as const) {
-    for (const group of reads.items(entries?.get(array), failed)) {
+    for (const group of arrayItems(entries?.get(array))) {
       const key = group.kind === 'reference' ? keyOf(group.objectNumber, group.generation) : undefined;
       if (key !== undefined && states.has(key)) {
         states.set(key, state);
@@ -339,14 +346,24 @@ const readConfiguration = (reads: Reads, value: PdfDirectObject | undefined): Op
       recovery(`the default configuration's Intent is not View; groups of the intents ${intents.length === 0 ? 'none' : intents.join(', ')} are used`),
     );
   }
+  if (entries !== undefined) {
+    const autoState = reads.read(entries.get(AUTO_STATE), failed);
+    shape.malformed ||= autoState !== undefined && autoState.kind !== 'array';
+  }
   const printCategoriesOf = entries === undefined ? new Map<string, Set<string>>() : printCategories(reads, entries, states, failed);
   return {
     readable: true,
     states,
     intents: intents.includes('All') ? 'all' : new Set(intents),
     printCategories: printCategoriesOf,
-    warnings: [...warnings, ...unreadableWarnings()],
-    complete: failures === 0 && entries !== undefined,
+    warnings: [
+      ...warnings,
+      ...(shape.malformed
+        ? [recovery('the optional content configuration has an OCGs, ON, OFF or AS entry that is not an array, so which groups are off is not known')]
+        : []),
+      ...unreadableWarnings(),
+    ],
+    complete: failures === 0 && entries !== undefined && !shape.malformed,
   };
 };
 
@@ -418,6 +435,10 @@ export class OptionalContent {
     const failed = (): void => {
       trace.add('unreadable');
     };
+    // 7.3.10 reads a reference to an object that does not exist as null, which has no effect; the group or membership dictionary it named is lost, so what it hid is not known.
+    if (value.kind === 'reference' && this.document.objects.generationOf(value.objectNumber) !== value.generation) {
+      return this.verdict(configuration, 'none', new Set(['missing']), `object ${keyOf(value.objectNumber, value.generation)} R`);
+    }
     const object = this.reads.read(value, failed);
     const type = object?.kind === 'dictionary' ? nameOf(this.reads.read(object.entries.get(TYPE), failed)) : undefined;
     if (object?.kind !== 'dictionary' || (type !== 'OCG' && type !== 'OCMD')) {
@@ -439,6 +460,7 @@ export class OptionalContent {
         'print-changed',
         `${label} reads an optional content group whose state printing could change, through its own PrintState or a usage application dictionary with Event Print; the default configuration's state is used`,
       ],
+      ['missing', `${label}, named as optional content, does not exist, so it has no effect and what it hid is not known`],
       ['not-group', `${label} lists an OCGs entry that is not an optional content group, which is ignored`],
       ['malformed-expression', `${label} has a malformed visibility expression VE, so OCGs and P are used`],
       ['unknown-policy', `${label} has a visibility policy P other than AllOn, AnyOn, AnyOff and AllOff, which reads as AnyOn`],
@@ -454,7 +476,7 @@ export class OptionalContent {
     return {
       visibility: state === 'none' ? 'none' : state === 'on' ? 'visible' : 'hidden',
       warnings,
-      complete: configuration.complete && !notes.has('unreadable'),
+      complete: configuration.complete && !notes.has('unreadable') && !notes.has('missing'),
     };
   }
 
@@ -477,13 +499,14 @@ export class OptionalContent {
       const used = configuration.intents;
       if (used === 'all' || intents.some(intent => used.has(intent))) {
         state = listed;
-        // 8.11.4.5 has a printing application use D alone, but some renderers apply a group's own PrintState whenever they print, so the Print category is always considered beside those the AS dictionaries name.
+        // 8.11.4.5 has a printing application use D alone, but some renderers apply a group's own PrintState whenever they print, so that is judged apart from the AS dictionaries that name the group.
         const named = key === undefined ? undefined : configuration.printCategories.get(key);
-        const categories = named === undefined ? PRINT_CATEGORY : new Set([...named, 'Print']);
         const failed = (): void => {
           own.add('unreadable');
         };
-        if (printChanges(this.reads, { usage: this.reads.dictionary(entries.get(USAGE), failed), categories, state: listed }, failed)) {
+        const usage = this.reads.dictionary(entries.get(USAGE), failed);
+        const changes = (categories: ReadonlySet<string>): boolean => printChanges(this.reads, { usage, categories, state: listed }, failed);
+        if ((named !== undefined && changes(named)) || changes(PRINT_CATEGORY)) {
           own.add('print-changed');
         }
       }
