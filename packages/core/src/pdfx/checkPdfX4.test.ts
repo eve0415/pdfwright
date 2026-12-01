@@ -158,6 +158,28 @@ describe('pdfx structural checker', () => {
     expect(report(streamResolutionChain(10, 33))).toStrictEqual(report([{ number: 10, body: '<</Broken (unterminated' }]));
   });
 
+  describe('output profile streams that cannot be read', () => {
+    const data = latin1Text(rgbProfile('prtr', ['B2A0']));
+    const intent = '/OutputIntents[<</S/GTS_PDFX/OutputConditionIdentifier(FOGRA39)/DestOutputProfile 10 0 R>>]';
+    const profileObject = { number: 10, body: streamBody('/N 3', data) };
+    const broken = { number: 50, body: '<</Broken (unterminated' };
+    const report = (extra: ReadonlyArray<TestObject>, other = '') => checkPdfX4(raw({ catalog: `${intent}${other}`, extra }, { parsedObjectCacheBytes: 0 }));
+
+    it.each([
+      ['a stream past the resolution limit', streamResolutionChain(10, 33, '/N 3', data)],
+      ['a stream object that cannot be parsed', [{ ...broken, number: 10 }]],
+    ] as const)('leaves the output profile unchecked for %s', (_, extra) => {
+      expect(report(streamResolutionChain(10, 32, '/N 3', data))).toStrictEqual(report([profileObject]));
+      const baseline = report([profileObject, broken], '/Private 50 0 R');
+      expect(report(extra)).toStrictEqual({
+        ...baseline,
+        findings: baseline.findings.map(finding =>
+          finding.rule === 'X4-OI-PROFILE' ? { ...finding, status: 'not-checked', detail: 'DestOutputProfile could not be read' } : finding,
+        ),
+      });
+    });
+  });
+
   it('reports every rule of pdfX4Rules once, in order, with its source and authority', () => {
     const report = checkPdfX4(prepared());
     expect(report.findings.map(({ rule, source: from, authority }) => ({ id: rule, source: from, authority }))).toStrictEqual(pdfX4Rules);

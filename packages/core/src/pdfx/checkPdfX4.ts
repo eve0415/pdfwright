@@ -131,11 +131,19 @@ const checkProfile: Check = context => {
   if (intent === undefined) {
     return unchecked('ISO 15930-7:2010 sets output-intent requirements, and this rule cannot check them because no GTS_PDFX intent is present');
   }
-  const value = context.internals.objects.deref(intent.get(key('DestOutputProfile')));
-  if (value?.kind !== 'stream') {
-    return violation('DestOutputProfile is not an embedded ICC stream');
+  let bytes: Uint8Array | string;
+  try {
+    const value = context.internals.objects.deref(intent.get(key('DestOutputProfile')));
+    if (value?.kind !== 'stream') {
+      return violation('DestOutputProfile is not an embedded ICC stream');
+    }
+    bytes = decodedData(context.internals, value);
+  } catch (error: unknown) {
+    if (!isUnreadableObject(error)) {
+      throw error;
+    }
+    return unchecked('DestOutputProfile could not be read');
   }
-  const bytes = decodedData(context.internals, value);
   if (typeof bytes === 'string') {
     return violation(`DestOutputProfile could not be decoded: ${bytes}`);
   }
