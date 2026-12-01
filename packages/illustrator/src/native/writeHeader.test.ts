@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createNativeWriter } from './nativeWriter.ts';
 import { documentColors, writeHeader } from './writeHeader.ts';
+import { writePalette } from './writePalette.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
 const spot: SpotColor = { name: 'White', alternate: [0.2, 0, 0, 0] };
@@ -85,6 +86,36 @@ describe('native header comments', () => {
     );
     expect(text).not.toContain('%%DocumentProcessColors: Black');
     expect(text).toMatch(/%%EndComments\r$/u);
+  });
+
+  it('sorts header and palette colorants by their name bytes and writes the same literal in both', () => {
+    const colors: ReadonlyArray<SpotColor> = [
+      { name: String.raw`é(\)`, nameBytes: Uint8Array.of(0xc3, 0xa9, 0x28, 0x5c, 0x29), alternate: [0.2, 0, 0, 0] },
+      { name: '�', nameBytes: Uint8Array.of(0x80), alternate: [0, 1, 0, 0] },
+    ];
+    const model = {
+      ...document,
+      layers: [{ name: 'Spot', items: colors.map((spot): PathItem => ({ ...rectangle, fill: { paint: { kind: 'spot', spot } } })) }],
+    };
+    const header = createNativeWriter();
+    writeHeader(header, model);
+    const palette = createNativeWriter();
+    writePalette(palette, model);
+    const first = String.raw`(\200)`;
+    const second = String.raw`(é\(\\\))`;
+    const decode = new TextDecoder();
+    expect(
+      decode
+        .decode(header.finish())
+        .split('\r')
+        .filter(line => /^%%(?:DocumentCustomColors|CMYKCustomColor|\+)/u.test(line)),
+    ).toStrictEqual([`%%DocumentCustomColors: ${first}`, `%%+ ${second}`, `%%CMYKCustomColor: 0 1 0 0 ${first}`, `%%+ 0.2 0 0 0 ${second}`]);
+    expect(
+      decode
+        .decode(palette.finish())
+        .split('\r')
+        .filter(line => /(?: 0 x$|^\()/u.test(line)),
+    ).toStrictEqual([`0 1 0 0 ${first} 0 x`, first, `0.2 0 0 0 ${second} 0 x`, second]);
   });
 
   it.each([

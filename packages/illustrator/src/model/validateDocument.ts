@@ -14,10 +14,12 @@ import type {
 
 import { UnsupportedFeatureError, ValidationError } from '@pdfwright/core';
 
+import { isUint8Array } from '../isUint8Array.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
 import { coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
+import { decodeSpotName, spotNameBytes, spotNameKey } from './spotName.ts';
 
 /** The deepest group and clipping-group nesting a document may have, counted from a layer's own items; the reader holds native data to the same limit. */
 export const GROUP_NESTING_LIMIT = 128;
@@ -82,7 +84,9 @@ const nativeName = (value: unknown, name: string): void => {
   }
 };
 
-const spotKey = (spot: SpotColor): string => [...(spot.nameBytes ?? new TextEncoder().encode(spot.name))].join(',');
+// ISO 32000-1:2008, 8.6.6.4 gives these colorants special meanings in Separation spaces.
+const SPECIAL_COLORANTS = new Set(['All', 'None'].map(name => spotNameKey(new TextEncoder().encode(name))));
+
 const knownFields = (value: unknown, names: ReadonlyArray<string>, context: string): void => {
   if (typeof value !== 'object' || value === null) {
     throw new ValidationError(`${context} must be an object`, 'illustrator-model');
@@ -195,30 +199,32 @@ export const validateDocument = (document: IllustratorDocument): void => {
     return number;
   };
   const spots = new Map<string, SpotColor>();
-  const spotNames = new Map<string, string>();
   const checkSpot = (spot: SpotColor): void => {
     knownFields(spot, ['name', 'nameBytes', 'alternate'], 'spot');
-    nativeName(spot.name, 'spot name');
-    if (spot.nameBytes?.length === 0) {
-      throw new ValidationError('spot name bytes cannot be empty', 'illustrator-model');
+    nativeName(spot.name, 'spot.name');
+    if (spot.nameBytes !== undefined && !isUint8Array(spot.nameBytes)) {
+      throw new ValidationError('spot.nameBytes must be a Uint8Array', 'illustrator-model');
     }
-    const nameBytes = spot.nameBytes ?? new TextEncoder().encode(spot.name);
-    if (nameBytes.length > 127 || nameBytes.includes(0)) {
-      throw new ValidationError('spot colorant names must have at most 127 bytes and no null byte', 'illustrator-model');
+    const field = spot.nameBytes === undefined ? 'spot.name' : 'spot.nameBytes';
+    const nameBytes = spotNameBytes(spot);
+    // ISO 32000-1:2008, 7.3.5 excludes NUL from name bytes and Annex C, Table C.1 limits their number to 127.
+    if (nameBytes.length === 0 || nameBytes.length > 127 || nameBytes.includes(0)) {
+      throw new ValidationError(`${field} must have 1 to 127 bytes and no NUL byte`, 'illustrator-model');
+    }
+    const key = spotNameKey(nameBytes);
+    if (SPECIAL_COLORANTS.has(key)) {
+      throw new ValidationError(`${field} cannot name the special colorant All or None`, 'reserved-colorant');
+    }
+    if (spot.nameBytes !== undefined && spot.name !== decodeSpotName(nameBytes).name) {
+      throw new ValidationError('spot.name must match the decoded colorant bytes in spot.nameBytes', 'illustrator-model');
     }
     for (const component of spot.alternate) {
       unitInterval(component, 'spot alternate');
     }
-    const key = spotKey(spot);
-    const earlierKey = spotNames.get(spot.name);
-    if (earlierKey !== undefined && earlierKey !== key) {
-      throw new ValidationError('spot name has conflicting colorant bytes', 'illustrator-spot-identity');
-    }
     const earlier = spots.get(key);
-    if (earlier !== undefined && (earlier.name !== spot.name || earlier.alternate.some((component, index) => component !== spot.alternate[index]))) {
+    if (earlier !== undefined && earlier.alternate.some((component, index) => component !== spot.alternate[index])) {
       throw new ValidationError('spot colorant bytes have conflicting definitions', 'illustrator-spot-identity');
     }
-    spotNames.set(spot.name, key);
     spots.set(key, spot);
   };
   const checkPaint = (paint: Paint): void => {

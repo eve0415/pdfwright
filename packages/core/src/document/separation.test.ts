@@ -90,6 +90,11 @@ describe('separation colour spaces', () => {
     expect(() => document.separation({ name: 'Spot', alternate: cmyk(0, 0, 0, 0.3) })).toThrow(ValidationError);
   });
 
+  it('keeps a UTF-8 byte order mark before All and None in ordinary colorant names', () => {
+    const names = [Uint8Array.of(0xef, 0xbb, 0xbf, 0x41, 0x6c, 0x6c), Uint8Array.of(0xef, 0xbb, 0xbf, 0x4e, 0x6f, 0x6e, 0x65)];
+    expect(names.map(name => createSeparationRecord({ name, alternate: gray(1) }, false).name)).toStrictEqual(names);
+  });
+
   it('enforces the ASCII policy when a loaded document adds a plate, with typed errors', () => {
     const { bytes } = buildPdf([
       {

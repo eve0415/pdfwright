@@ -2,6 +2,7 @@ import type { RasterItem } from '../model/illustratorDocument.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { spotNameBytes } from '../model/spotName.ts';
 
 import { formatNativeNumber } from './formatNativeNumber.ts';
 import { nameBasedUuid } from './nameBasedUuid.ts';
@@ -39,7 +40,7 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   const matrix = `[ ${tokens.join(' ')} ]`;
   if (item.color.space === 'spot') {
     writer.line('0 O');
-    writer.line(...item.color.spot.alternate.map(component => formatNativeNumber(component)), { utf8: item.color.spot.name }, '0 x');
+    writer.line(...item.color.spot.alternate.map(component => formatNativeNumber(component)), { literalBytes: spotNameBytes(item.color.spot) }, '0 x');
   }
   writer.line('0 1 0 0 0 Xy');
   writer.line('0 J 0 j 1 w 10 M []0 d');
@@ -50,9 +51,11 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
   if (item.color.space === 'cmyk') {
     writer.line('/DeviceCMYK XN');
   } else {
-    writer.raw(encoder.encode(`1 [${item.color.spot.alternate.map(component => formatNativeNumber(component)).join(' ')} /DeviceCMYK `));
-    writer.raw(escapeNativeString(item.color.spot.name));
-    writer.line(' /Separation] XC');
+    writer.line(
+      `1 [${item.color.spot.alternate.map(component => formatNativeNumber(component)).join(' ')} /DeviceCMYK`,
+      { literalBytes: spotNameBytes(item.color.spot) },
+      '/Separation] XC',
+    );
   }
   writer.line(`${matrix} ${String(item.width)} ${String(item.height)} ${spot ? '3' : '0'} Xh`);
   writer.line(

@@ -263,7 +263,7 @@ describe('visible Illustrator page', () => {
 
   it('names a Separation by the spot colour name bytes when the spot has them', () => {
     // ISO 32000-1:2008, 8.6.6.4: the colorant name of a Separation colour space is a name object, which holds bytes rather than text.
-    const spot: SpotColor = { name: 'Weiß', nameBytes: Uint8Array.of(0x57, 0x65, 0x69, 0xdf), alternate: [0, 0, 0, 0] };
+    const spot: SpotColor = { name: 'Wei�', nameBytes: Uint8Array.of(0x57, 0x65, 0x69, 0xdf), alternate: [0, 0, 0, 0] };
     const loaded = render(model([{ name: 'Art', items: [{ kind: 'path', geometry: path.geometry, fill: { paint: { kind: 'spot', spot } } }] }]));
     const spaces = [...(dictionaryOf(loaded, loaded.page(0).resources().get(key('ColorSpace')))?.entries() ?? [])].map(([, value]) => {
       const space = resolved(loaded, value);

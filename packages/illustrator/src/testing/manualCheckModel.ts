@@ -109,7 +109,7 @@ const roundedDie = (): PathGeometry => {
 /** Builds the synthetic six-layer artwork used for Illustrator 30.8.2 manual checks. */
 export const manualCheckModel = (): IllustratorDocument => {
   const cut: SpotColor = { name: 'Cut', alternate: [0, 1, 0, 0] };
-  const unicodeCut: SpotColor = { name: 'ＣＵＴ', nameBytes: Uint8Array.of(0x82, 0x62, 0x82, 0x74, 0x82, 0x73), alternate: [0, 1, 0, 0] };
+  const legacyCut: SpotColor = { name: '�b�t�s', nameBytes: Uint8Array.of(0x82, 0x62, 0x82, 0x74, 0x82, 0x73), alternate: [0, 1, 0, 0] };
   const white: SpotColor = { name: 'White', alternate: [0.2, 0, 0, 0] };
   const primer: SpotColor = { name: 'Primer', alternate: [0, 0, 0, 0.2] };
   const clip = roundedDie();
@@ -205,7 +205,7 @@ export const manualCheckModel = (): IllustratorDocument => {
         name: 'Die (outer)',
         items: [
           { kind: 'path', geometry: clip, stroke: { paint: { kind: 'spot', spot: cut }, width: 0.25 } },
-          { kind: 'path', geometry: circle(50, 35, 20), stroke: { paint: { kind: 'spot', spot: unicodeCut }, width: 0 } },
+          { kind: 'path', geometry: circle(50, 35, 20), stroke: { paint: { kind: 'spot', spot: legacyCut }, width: 0 } },
         ],
       },
     ],
