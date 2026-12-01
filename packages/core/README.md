@@ -61,7 +61,7 @@ With either group option, a page whose transparency group specifies a blending c
 
 ## Saving a loaded document
 
-`save({ objectStreams: 'generate' })` writes a full rewrite even with the default `mode: 'auto'`. Explicit `mode: 'incremental'` throws `InvalidArgumentError` with reason `object-streams-incremental`. The default `objectStreams: 'preserve'` keeps the existing bytes for each save mode.
+`save({ objectStreams: 'generate' })` writes a full rewrite even with the default `mode: 'auto'`. Explicit `mode: 'incremental'` throws `InvalidArgumentError` with reason `object-streams-incremental`. The default `objectStreams: 'preserve'` keeps the existing bytes for each save mode. A `mode` other than `'auto'`, `'incremental'`, `'full'` or `undefined` throws `InvalidArgumentError` with reason `invalid-save-options`.
 
 Automatic generation checks the document's current signature state, including edits, and requires `invalidateSignatures: true` when signature protection is present. Explicit `mode: 'full'` follows the same signature rules with either object stream mode.
 

@@ -372,6 +372,18 @@ describe('object streams in loaded saves', () => {
     expect(save).toThrow(expect.objectContaining({ reason: 'invalid-object-stream-mode' }));
   });
 
+  it.each([undefined, 'preserve', 'generate', 'unsupported'])('refuses an unknown save mode with objectStreams %s', objectStreams => {
+    const document = loadDocument(buildPdf([classic()], pdf14).bytes);
+    const options: SaveOptions = {};
+    if (objectStreams !== undefined) {
+      Object.defineProperty(options, 'objectStreams', { value: objectStreams });
+    }
+    Object.defineProperty(options, 'mode', { value: 'bogus' });
+    const save = () => document.save(options);
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'invalid-save-options' }));
+  });
+
   it('forces a full rewrite in auto mode and refuses an incremental update', () => {
     const document = loadDocument(buildPdf([classic()], pdf14).bytes);
     expect(document.save(generate).toBytes()).toStrictEqual(document.save(full).toBytes());

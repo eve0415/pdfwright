@@ -93,7 +93,7 @@ export interface LoadOptions {
 
 /** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow and InvalidArgumentError reason `signed-document` or `color-conversion` for forbidden rewrites under ISO 32000-1:2008, 7.5.6–7.5.8, and reason `object-number-limit` for a save that would number an object above 2,147,483,647. */
 export interface SaveOptions {
-  /** 'auto' (the default) appends an update to an intact file and rewrites any other or any whose edits require it; 'incremental' and 'full' choose one. */
+  /** 'auto' (the default) appends an update to an intact file and rewrites any other or any whose edits require it; 'incremental' and 'full' choose one. Any other value throws InvalidArgumentError with reason 'invalid-save-options'. */
   mode?: 'auto' | 'incremental' | 'full';
   /** Defaults to 'preserve'. 'generate' packs eligible objects in a full rewrite, forces 'auto' to rewrite, and refuses 'incremental' with InvalidArgumentError reason 'object-streams-incremental'. A packed file whose highest object number exceeds one third of its byte length, rounded down, is written with 'preserve' and the warning 'object-streams-skipped'. */
   objectStreams?: ObjectStreamMode;
@@ -108,6 +108,17 @@ export interface SaveOptions {
   /** Most entries a full rewrite's cross-reference stream may hold for object numbers the file does not use; default 10,000,000. */
   maxGeneratedXrefEntries?: number;
 }
+
+const readSaveMode = (options: unknown): NonNullable<SaveOptions['mode']> => {
+  const mode = typeof options === 'object' && options !== null && 'mode' in options ? options.mode : undefined;
+  if (mode === undefined) {
+    return 'auto';
+  }
+  if (mode !== 'auto' && mode !== 'incremental' && mode !== 'full') {
+    throw new InvalidArgumentError("mode must be 'auto', 'incremental' or 'full'", 'invalid-save-options');
+  }
+  return mode;
+};
 
 /** Reads and edits pages and indirect objects, then saves incrementally or in full; `page` is zero-based, decoded streams default to a 16 MiB cap, invalid calls raise InvalidArgumentError, and ISO 32000-1:2008, 7.3, 7.5, and 7.7 define its PDF objects. */
 export interface LoadedDocument {
@@ -483,8 +494,8 @@ class LoadedPdf implements LoadedDocument {
   }
 
   private write(options: SaveOptions): SavedPdf {
+    let mode = readSaveMode(options);
     const generate = readObjectStreamMode(options) === 'generate';
-    let mode = options.mode ?? 'auto';
     const autoGenerate = mode === 'auto' && generate;
     if (mode === 'incremental' && generate) {
       throw new InvalidArgumentError('generating object streams requires a full rewrite', 'object-streams-incremental');
