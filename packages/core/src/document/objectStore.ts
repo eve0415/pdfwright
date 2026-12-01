@@ -94,7 +94,10 @@ export class ObjectStore {
   private spareCost = 0;
   // The PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once.
   private readonly pinned = new Map<number, Decoded>();
+  // In-file objects being parsed.
   private readonly resolving = new Set<number>();
+  // Object streams being decoded, from the end of the stream object's parse until the decode returns; a parse nested in the decode does not clear it.
+  private readonly decoding = new Set<number>();
   private readonly duplicateKeys = new Set<number>();
   private readonly dangling = new Set<string>();
   private lastEndstream: number | undefined;
@@ -144,7 +147,7 @@ export class ObjectStore {
   private resolveLength(objectNumber: number, generation: number): number | undefined {
     const entry = this.index.get(objectNumber);
     // ISO 32000-1:2008, 7.5.7 forbids storing "An object representing the value of the Length entry in an object stream dictionary" in an object stream; such a Length is read as unresolvable.
-    if (this.resolving.has(objectNumber) || (entry.type === COMPRESSED && this.resolving.has(entry.location))) {
+    if (this.inProgress(objectNumber) || (entry.type === COMPRESSED && this.inProgress(entry.location))) {
       return undefined;
     }
     if ((entry.type !== IN_FILE && entry.type !== COMPRESSED) || (entry.type === IN_FILE && entry.generation !== generation)) {
@@ -152,6 +155,11 @@ export class ObjectStore {
     }
     const value = this.load(objectNumber)?.value;
     return value?.kind === 'integer' && value.value >= 0 ? value.value : undefined;
+  }
+
+  // Whether object `objectNumber` is being parsed, or decoded as an object stream.
+  private inProgress(objectNumber: number): boolean {
+    return this.resolving.has(objectNumber) || this.decoding.has(objectNumber);
   }
 
   /**
@@ -208,13 +216,13 @@ export class ObjectStore {
     if (entry.type !== IN_FILE || entry.generation !== 0) {
       throw new ParseError(`object stream ${String(objectNumber)} has no in-file entry with generation 0`, 0);
     }
-    if (this.resolving.has(objectNumber)) {
+    if (this.inProgress(objectNumber)) {
       throw new ParseError(`cyclic dependency while decoding object stream ${String(objectNumber)}`, entry.location);
     }
+    const object = this.load(objectNumber);
+    // Keep resolution active through Filter and DecodeParms dereferencing (ISO 32000-1:2008, 7.3.8.2, Table 5), after load has finished parsing the stream.
+    this.decoding.add(objectNumber);
     try {
-      const object = this.load(objectNumber);
-      // Keep resolution active through Filter and DecodeParms dereferencing (ISO 32000-1:2008, 7.3.8.2, Table 5), after load has finished parsing the stream.
-      this.resolving.add(objectNumber);
       const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
       // A parse made while the resolution of the stream's Length was in progress ends elsewhere than one made after it.
       const span = object?.source.kind === 'file' ? object.source.stream : undefined;
@@ -225,7 +233,7 @@ export class ObjectStore {
       const stream = decodeObjectStream(objectNumber, object?.value ?? { kind: 'null' }, { ...this.context, deref }, currentMeter());
       return { stream, dataStart: span?.dataStart ?? -1, dataEnd: span?.dataEnd ?? -1 };
     } finally {
-      this.resolving.delete(objectNumber);
+      this.decoding.delete(objectNumber);
     }
   }
 

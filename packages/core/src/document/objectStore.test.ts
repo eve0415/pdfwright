@@ -679,6 +679,16 @@ describe('object store', () => {
     expect([store.resolve(2, 0), warnings.map(warning => warning.code)]).toStrictEqual([{ kind: 'integer', value: 11 }, ['stream-length-recovered']]);
   });
 
+  it('reads an object stream whose Length is one of its own members as unresolvable when the stream is read before the member', () => {
+    const header = '%PDF-1.7\n';
+    const bytes = latin1Bytes(`${header}5 0 obj\n<</Type/ObjStm/N 1/First 5/Length 2 0 R>>\nstream\n2 0 \n11\n\nendstream\nendobj\n`);
+    const { store, warnings } = storeOfEntries(bytes, [
+      { objectNumber: 5, type: 'file', location: header.length, generation: 0 },
+      { objectNumber: 2, type: 'compressed', location: 5, generation: 0 },
+    ]);
+    expect([data(store.resolve(5, 0)), warnings.map(warning => warning.code)]).toStrictEqual(['2 0 \n11\n', ['stream-length-recovered']]);
+  });
+
   it('warns once per dangling reference, counting each generation separately', () => {
     const { store, warnings } = storeOf([{ number: 1, body: '5' }]);
     for (const generation of [0, 0, 1]) {
@@ -729,6 +739,25 @@ describe('object store', () => {
       ['in file', 'in file', false, true],
     ]);
   });
+});
+
+describe('nested resolution', () => {
+  // The self-reference reads the stream object again before naming its own member, which at a cache budget of 0 parses it again inside its own decode.
+  it.each([0, 1_048_576])('refuses an object stream whose DecodeParms names the stream itself and then its own member, at a cache budget of %i', budget => {
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [{ number: 1, body: 'null' }],
+        objectStreams: [{ number: 10, members: [{ number: 20, body: '<< >>' }], dictionary: '/DecodeParms [1 0 R 10 0 R 20 0 R]' }],
+      },
+    ]);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: budget });
+    const error = { constructor: ParseError, message: 'cyclic dependency while decoding object stream 10', offset: pdf.offsets.get(10) };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(() => store.resolve(20, 0)).toThrow(expect.objectContaining(error));
+    }
+  });
+
 });
 
 describe('properties', () => {
