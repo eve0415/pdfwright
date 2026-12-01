@@ -5,6 +5,7 @@ import {
   MissingGlyphError,
   PdfwrightError,
   ParseError,
+  PdfDictionaryEntries,
   ValidationError,
   cmyk,
   createDocument,
@@ -148,6 +149,20 @@ const syntheticFont = (fsType: number) =>
   parseTrueTypeFont(syntheticTrueType({ name: 'PublicApi', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]], os2: { fsType } }));
 
 describe('@pdfwright/core', () => {
+  it('reads the encoded and decoded bytes of a loaded stream', () => {
+    const created = createDocument();
+    created.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
+    const document = loadDocument(created.save().toBytes());
+    const reference = document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data: new Uint8Array() });
+    const data = Uint8Array.of(3, 11, 29);
+    document.replaceStreamData(reference, data, { filter: 'FlateDecode' });
+    const encoded = document.encodedStream(reference);
+    expect(encoded.filters).toStrictEqual([{ name: 'FlateDecode', parameters: undefined }]);
+    expect(inflateZlib(encoded.data).data).toStrictEqual(data);
+    expect(document.decodeStream(reference)).toStrictEqual({ data, remainingFilters: [], warnings: [] });
+    expect(['encodedStream' in created, 'decodeStream' in created]).toStrictEqual([false, false]);
+  });
+
   it('loads back the boxes and spot colorants of a page it saved', () => {
     const document = createDocument();
     const white = document.separation({ name: 'White', alternate: cmyk(0, 0, 0, 0.1) });

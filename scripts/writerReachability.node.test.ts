@@ -141,3 +141,28 @@ describe('fixture builder reachability', () => {
     expect(code.includes(BUILDER_MARKER)).toBe(false);
   });
 });
+
+it('keeps JPEG decoding and additional writers out of loadDocument and its stream readers', async () => {
+  const { modules, code } = await bundled('loadDocument', ROOTS.loadDocument);
+  expect(modules.filter(file => file.startsWith(path.join(SOURCE, 'jpeg') + path.sep))).toStrictEqual([]);
+  expect(
+    modules
+      .map(file => path.relative(SOURCE, file))
+      .filter(file => /^(?:save|write)\//u.test(file))
+      .toSorted(),
+  ).toStrictEqual([
+    'save/emitter.ts',
+    'save/fullRewrite.ts',
+    'save/incrementalSave.ts',
+    'save/mergeSerialize.ts',
+    'save/originalValue.ts',
+    'save/producedStream.ts',
+    'save/trailerCopy.ts',
+    'save/xrefWriter.ts',
+    'write/fileIdentifier.ts',
+    'write/savedPdf.ts',
+    'write/writeDocument.ts',
+  ]);
+  expect(code).toMatch(/\bencodedStream\(reference\) \{/u);
+  expect(code).toMatch(/\bdecodeStream\(reference, options/u);
+});
