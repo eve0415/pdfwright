@@ -35,10 +35,10 @@ const INT16_MAX = 32_767;
 // A reconstructed value outside the stored range is refused rather than wrapped.
 const checked = (value: number): number => (value < INT16_MIN || value > INT16_MAX ? invalid(0, 'coefficient is out of range') : value);
 
-// ITU-T T.81 (1992), G.1.2.1 and F.2.2.1: a DC first scan codes the DC difference of the point-transformed value, which is stored shifted left by Al; returns the prediction for the next block.
+// ITU-T T.81 (1992), G.1.2.1 and F.2.2.1: a DC first scan codes the DC difference of the point-transformed value, which is stored shifted left by Al; returns the prediction for the next block. Table F.1: the difference categories of an 8-bit frame are 0 to 11.
 const dcFirst = (reader: EntropyReader, table: HuffmanTable, previous: number, coefficients: Int16Array, base: number, scale: number): number => {
   const length = reader.huffman(table);
-  if (length > 16) {
+  if (length > 11) {
     return invalid(0, 'DC category is invalid');
   }
   const dc = previous + reader.signed(length);
@@ -46,7 +46,7 @@ const dcFirst = (reader: EntropyReader, table: HuffmanTable, previous: number, c
   return dc;
 };
 
-// ITU-T T.81 (1992), G.1.2.2 and Figure G.2: run/size symbols as in F.2.2.2 with each value shifted left by Al, and EOBn symbols that end this block and the next run − 1 blocks of the band; returns the blocks of the run still to skip.
+// ITU-T T.81 (1992), G.1.2.2 and Figure G.2: run/size symbols as in F.2.2.2 with each value shifted left by Al, and EOBn symbols that end this block and the next run − 1 blocks of the band; returns the blocks of the run still to skip. Figure F.1 and Table F.2: the magnitude categories of an 8-bit frame are 1 to 10.
 const acFirst = (reader: EntropyReader, table: HuffmanTable, coefficients: Int16Array, base: number, scan: ProgressiveScan): number => {
   const { spectralEnd: end } = scan;
   const scale = 2 ** scan.low;
@@ -65,6 +65,9 @@ const acFirst = (reader: EntropyReader, table: HuffmanTable, coefficients: Int16
         return invalid(0, 'AC run exceeds band');
       }
       continue;
+    }
+    if (size > 10) {
+      return invalid(0, 'AC magnitude category is invalid');
     }
     position += run;
     if (position > end) {

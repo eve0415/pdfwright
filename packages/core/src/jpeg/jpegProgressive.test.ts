@@ -838,6 +838,14 @@ describe('jpeg progression rules', () => {
     expect(failure(() => decodedRows(saturatedAc('1')))).toStrictEqual(INVALID);
   });
 
+  it('refuses an AC magnitude category above 10 and a DC difference category above 11, the largest an 8-bit frame codes', () => {
+    // ITU-T T.81 (1992), Table F.1, Figure F.1 and Table F.2, which G.1.2.1 and G.1.2.2 apply to progressive scans. Each value is the largest of its category.
+    expect(decodedRows(dcCategory(11))).toStrictEqual(oneCoefficientRows(0, 2047));
+    expect(failure(() => decodedRows(dcCategory(12)))).toStrictEqual(INVALID);
+    expect(decodedRows(acCategory(10))).toStrictEqual(oneCoefficientRows(1, 1023));
+    expect(failure(() => decodedRows(acCategory(11)))).toStrictEqual(INVALID);
+  });
+
   it('reports refinement data that ends early as truncated while iterating rows', () => {
     // Both blocks end their AC first scan at once, and the refinement after it holds no data.
     const bytes = (refinement: ReadonlyArray<number>): Uint8Array =>
@@ -862,6 +870,41 @@ describe('jpeg progression rules', () => {
 // A grey block whose DC first scan at Al 13 codes `value`.
 const coarseDc = (value: number): Uint8Array =>
   progressiveJpeg(gray(8, 8, [zigzagBlock({ 0: value * 2 ** 13 })]), [{ components: [0], start: 0, end: 0, high: 0, low: 13 }]);
+
+// A grey progressive block whose DC first scan codes the largest difference of `category`.
+const dcCategory = (category: number): Uint8Array =>
+  jpeg([
+    Q_EIGHT,
+    huffman(0x00, [
+      [category, 1],
+      [0, 2],
+    ]).segment,
+    sof(8, 8, [[1, 0x11, 0]]),
+    DC_SCAN,
+    entropyBytes('0' + magnitudeBits(2 ** category - 1, category)),
+  ]);
+// A grey progressive block whose AC first scan codes the largest magnitude of `size` at zigzag position 1.
+const acCategory = (size: number): Uint8Array =>
+  jpeg([
+    Q_EIGHT,
+    DC_ZERO.segment,
+    huffman(0x10, [
+      [size, 1],
+      [0x00, 2],
+    ]).segment,
+    sof(8, 8, [[1, 0x11, 0]]),
+    DC_SCAN,
+    entropyBytes('0'),
+    sos([1], 1, 1, 0, 0),
+    entropyBytes('0' + magnitudeBits(2 ** size - 1, size)),
+  ]);
+// The rows of a block whose only nonzero quantized coefficient is `value` at `natural`, dequantized by 8.
+const oneCoefficientRows = (natural: number, value: number): Array<Uint8Array> => {
+  const coefficients = new Int32Array(64);
+  coefficients[natural] = value * 8;
+  const samples = inverseDct(coefficients);
+  return Array.from({ length: 8 }, (_, y) => samples.slice(y * 8, y * 8 + 8));
+};
 
 // A grey block whose AC first scan at Al 6 stores −512 at zigzag 1 as −32,768, then a refinement at Al 5 whose EOB is followed by `correction`.
 const saturatedAc = (correction: string): Uint8Array =>
