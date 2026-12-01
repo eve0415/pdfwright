@@ -192,20 +192,46 @@ const parseSubpath = (cursor: Cursor): Subpath => {
   return { start, segments };
 };
 
+const cmykOf = (match: RegExpExecArray, offset: number): readonly [number, number, number, number] => [
+  real(match[1], offset),
+  real(match[2], offset),
+  real(match[3], offset),
+  real(match[4], offset),
+];
+
+/** The paint operators that set the fill; their capitalised forms set the stroke. */
+const FILL_PAINTS: ReadonlySet<string> = new Set(['k', 'x', 'g', 'Xk', 'Xx']);
+
 const parsePaint = ({ text, offset }: LineRecord): Paint => {
   const process = /^(\S+) (\S+) (\S+) (\S+) [kK]$/u.exec(text);
   if (process !== null) {
-    return { kind: 'process', cmyk: [real(process[1], offset), real(process[2], offset), real(process[3], offset), real(process[4], offset)] };
+    return { kind: 'process', cmyk: cmykOf(process, offset) };
+  }
+  // A gray level v, from 0 for black to 1 for white (ISO 32000-1:2008, 8.6.4.2), is the process black 1 − v with no cyan, magenta or yellow (10.3.3), rounded as a native number is written.
+  const gray = /^(\S+) [gG]$/u.exec(text);
+  if (gray !== null) {
+    const level = real(gray[1], offset);
+    if (level < 0 || level > 1) {
+      throw new ParseError(`native gray level ${String(level)} is outside 0 to 1`, offset);
+    }
+    return { kind: 'process', cmyk: [0, 0, 0, nativePrecision(1 - level)] };
   }
   const spot = /^(\S+) (\S+) (\S+) (\S+) (\(.*\)) (\S+) [xX]$/u.exec(text);
-  if (spot === null) {
-    throw unsupported(`unsupported native paint ${text}`, offset);
+  if (spot !== null) {
+    const color: SpotColor = { name: parseNativeLiteral(spot[5] ?? '', offset), alternate: cmykOf(spot, offset) };
+    return { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) };
   }
-  const color: SpotColor = {
-    name: parseNativeLiteral(spot[5] ?? '', offset),
-    alternate: [real(spot[1], offset), real(spot[2], offset), real(spot[3], offset), real(spot[4], offset)],
-  };
-  return { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) };
+  // A named process colour: its CMYK components, its name, then two numbers, both 0 in every such line of files saved by Illustrator 28 to 31, where the page paints the components in DeviceCMYK and names no colorant. What either number paints when it is not 0 those files do not show.
+  const named = /^(\S+) (\S+) (\S+) (\S+) (\(.*\)) (\S+) (\S+) X[kK]$/u.exec(text);
+  if (named !== null) {
+    const cmyk = cmykOf(named, offset);
+    parseNativeLiteral(named[5] ?? '', offset);
+    if (real(named[6], offset) !== 0 || real(named[7], offset) !== 0) {
+      throw unsupported(`unsupported native named process colour ${text}`, offset);
+    }
+    return { kind: 'process', cmyk };
+  }
+  throw unsupported(`unsupported native paint ${text}`, offset);
 };
 
 /** A paint or transparency line as read, with an identity that every line of an equal value shares, so that state compares without comparing colorant names. */
@@ -456,13 +482,12 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
     state.fillRule = rule;
     return true;
   }
-  if (/ [kxKX]$/u.test(line)) {
+  const paintOperator = / (k|K|x|X|g|G|Xk|XK|Xx|XX|Xa|XA)$/u.exec(line)?.[1];
+  if (paintOperator !== undefined) {
     const paint = parsePaint(cursor.takeRecord());
-    setGraphic(state, / [kx]$/u.test(line) ? 'fill' : 'stroke', tagged(state, JSON.stringify(paint), paint));
+    // A paint is identified by its value, so that the same colour written two ways is one paint.
+    setGraphic(state, FILL_PAINTS.has(paintOperator) ? 'fill' : 'stroke', tagged(state, JSON.stringify(paint), paint));
     return true;
-  }
-  if (/ (?:[gG]|Xk|XK|Xx|XX|Xa|XA)$/u.test(line)) {
-    throw unsupported(`unsupported native paint ${line}`, offset);
   }
   if (TRANSPARENCY_LINE.test(line)) {
     numbers(line.split(' ').slice(1, 5), offset);

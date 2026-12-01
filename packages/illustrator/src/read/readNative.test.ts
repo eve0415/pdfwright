@@ -880,14 +880,81 @@ describe('grammar of files saved by Illustrator', () => {
     });
   });
 
+  describe('paints', () => {
+    const fillAndStroke = (fill: string, stroke: string): Array<string> => [...blackFill, '0 R', defaultStyle, fill, stroke, ...savedPath(first, ['b'])];
+    const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false } });
+
+    // A gray level of 0.25 is black 0.75, which reading the level itself as black would not give.
+    it('reads gray g and G as process black of one minus the level', () => {
+      expect(read(fillAndStroke('0.25 g', '0 G'))).toStrictEqual([
+        [painted({ kind: 'process', cmyk: [0, 0, 0, 0.75] }, { kind: 'process', cmyk: [0, 0, 0, 1] })],
+      ]);
+      expect(read(fillAndStroke('1 g', '0.75 G'))).toStrictEqual([
+        [painted({ kind: 'process', cmyk: [0, 0, 0, 0] }, { kind: 'process', cmyk: [0, 0, 0, 0.25] })],
+      ]);
+    });
+
+    // 1 − 0.7 in binary floating point is 0.30000000000000004, which writes as 0.3 and would not read back equal.
+    it('reads a gray level as the black a native number would carry', () => {
+      expect(read(fillAndStroke('0.7 g', '0.9 G'))).toStrictEqual([
+        [painted({ kind: 'process', cmyk: [0, 0, 0, 0.3] }, { kind: 'process', cmyk: [0, 0, 0, 0.1] })],
+      ]);
+    });
+
+    it('reads a named process colour with tint and flag 0 as its CMYK components', () => {
+      expect(read(fillAndStroke('0.1 0.2 0.3 0.4 (placeholder) 0 0 Xk', '0.4 0.3 0.2 0.1 (other) 0 0 XK'))).toStrictEqual([
+        [painted({ kind: 'process', cmyk: [0.1, 0.2, 0.3, 0.4] }, { kind: 'process', cmyk: [0.4, 0.3, 0.2, 0.1] })],
+      ]);
+    });
+
+    // The two fills are one paint, so the compound path is read rather than refused as painted differently.
+    it('reads compound path members filled with a gray and with the equal process black', () => {
+      const body = [...blackFill, '0 Ae', '*u', '0.25 g', ...savedPath(first, ['f']), '0 0 0 0.75 k', ...savedPath(second, ['f']), '*U'];
+      expect(read(body)).toStrictEqual([
+        [
+          {
+            kind: 'path',
+            locked: false,
+            geometry: { subpaths: [subpathOf(first), subpathOf(second)], fillRule: 'nonzero' },
+            fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 0.75] }, overprint: false },
+          },
+        ],
+      ]);
+    });
+
+    it.each([
+      { case: 'a named process colour with a tint', line: '0.1 0.2 0.3 0.4 (placeholder) 0.5 0 Xk' },
+      { case: 'a named process colour with a flag', line: '0.1 0.2 0.3 0.4 (placeholder) 0 1 XK' },
+      { case: 'an RGB paint', line: '1 0 0.5 Xa' },
+      { case: 'a spot colour in the four-number form with a flag', line: '0.1 0.2 0.3 0.4 (placeholder) 0 0 XX' },
+    ])('refuses $case at its line, without a reason', ({ line }) => {
+      const bytes = savedNative([[...blackFill, ...savedPath(fourth, ['f']), line, ...savedPath(first, ['f'])]], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined, message: expect.stringMatching(atOffset(startOf(bytes, line))) });
+    });
+
+    // 0 and 1 are read by the tests above; a level just outside either end is no gray level.
+    it.each(['1.0000000001 g', '-0.0000000001 G', '1e300 g'])('refuses the gray level outside 0 to 1 in %s as malformed', line => {
+      const bytes = savedNative([[...blackFill, line]], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ offset: startOf(bytes, line) });
+    });
+
+    it.each(['0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk'])('refuses %s as malformed', line => {
+      const bytes = savedNative([[...blackFill, line]], date);
+      const error = thrown(() => readNative(bytes, date));
+      expect(error).toBeInstanceOf(ParseError);
+      expect(error).toMatchObject({ offset: startOf(bytes, line) });
+    });
+  });
+
   // Every row starts with a path written without an anchor count, so the refusal is reached only by reading that path first.
   const lead = [...blackFill, ...savedPath(fourth, ['f'])];
   const refusalRows = [
     { name: 'an open stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['S'])], at: 'S\rLB' },
     { name: 'an open filled and stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['B'])], at: 'B\rLB' },
-    { name: 'a gray fill', body: ['0.5 g', ...savedPath(first, ['f'])], at: '0.5 g' },
-    { name: 'a gray stroke', body: ['0.5 G'], at: '0.5 G' },
-    { name: 'a named process fill', body: ['0 0 0 1 (placeholder) 0 0 Xk'], at: '0 0 0 1 (placeholder) 0 0 Xk' },
     { name: 'a custom paint', body: ['0 0 0 1 0 0 0 (placeholder) 0 1 XX'], at: '0 0 0 1 0 0 0 (placeholder) 0 1 XX' },
     { name: 'a group opened with 1 Ae', body: ['1 Ae', 'u', ...savedPath(first, ['f']), 'U'], at: '1 Ae' },
     {
@@ -1467,6 +1534,7 @@ describe('skipped content', () => {
       expect(error).toHaveProperty('message', expect.stringMatching(/unsupported native spot raster/u));
     });
 
+    // The page draws a spot raster with overprint where the fill overprint before it is 1 O; the path after the raster still reads its own overprint line.
     // The raster is in a process colour and mirrored, and counts once, by its colour, which its lines give first.
     it('leaves out a raster in a named process colour once, mirrored or not', () => {
       const process = edited(nativeBytes, '1 [0.2 0 0 0 /DeviceCMYK (White) /Separation] XC', '1 [0.2 0 0 0 /DeviceCMYK (placeholder) /Process] XC');
