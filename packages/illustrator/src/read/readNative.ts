@@ -1159,10 +1159,14 @@ type ObjectRead = { readonly item: Item } | { readonly clip: ClipRead; readonly 
 const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerState, log: SkipLog): ObjectRead => {
   const line = peekLine(cursor) ?? '';
   const offset = cursor.at();
-  if (line === '0 Ae') {
+  if (line === '0 Ae' || line === '1 Ae') {
     cursor.takeLine();
     const opening = cursor.takeRecord();
     const locked = state.lock;
+    // 1 Ae opens a group or a clipping group that the page paints as it paints one opened with 0 Ae; what else the flag records is not known, so it is accepted only before u and q.
+    if (line === '1 Ae' && opening.text !== 'u' && opening.text !== 'q') {
+      throw unsupported(`unsupported native object flag 1 Ae before ${opening.text}`, offset);
+    }
     if (opening.text === 'q') {
       state.saved.push({ graphic: { ...state.graphic }, ambiguous: new Set(state.ambiguous) });
       const clipped = parseItems(cursor, { ending: 'clip', depth: depth + 1 }, state, log);

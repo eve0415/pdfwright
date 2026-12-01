@@ -1013,6 +1013,35 @@ describe('grammar of files saved by Illustrator', () => {
     ]);
   });
 
+  it('reads a group and a clipping group opened with 1 Ae as it reads them opened with 0 Ae', () => {
+    const body = (flag: string): Array<string> => [
+      ...blackFill,
+      flag,
+      'q',
+      flag,
+      'u',
+      ...savedPath(first, ['f']),
+      'U',
+      ...artDictionary,
+      '9 () XW',
+      ...savedPath(second, ['h', 'W', 'n']),
+      'Q',
+      '9 () XW',
+      ...savedPath(third, ['f']),
+    ];
+    const expected = [
+      {
+        kind: 'clipGroup',
+        locked: false,
+        clip: { subpaths: [subpathOf(second)], fillRule: 'nonzero' },
+        items: [{ kind: 'group', locked: false, opacity: 1, isolated: false, items: [filled([first], black)] }],
+      },
+      filled([third], black),
+    ];
+    expect(read(body('1 Ae'))).toStrictEqual([expected]);
+    expect(read(body('0 Ae'))).toStrictEqual([expected]);
+  });
+
   it('reads an empty hidden layer that ends after 1 Xw', () => {
     expect(readNative(edited(nativeBytes, '1 Xw\r0 Xw\r', '1 Xw\r'), date).document).toStrictEqual(normalizeModel(document));
   });
@@ -1262,7 +1291,14 @@ describe('grammar of files saved by Illustrator', () => {
   const refusalRows = [
     { name: 'an open stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['S'])], at: 'S\rLB' },
     { name: 'an open filled and stroked path', body: ['0 R', '0 0 0 1 K', ...savedPath(first, ['B'])], at: 'B\rLB' },
-    { name: 'a group opened with 1 Ae', body: ['1 Ae', 'u', ...savedPath(first, ['f']), 'U'], at: '1 Ae' },
+    { name: 'a group opened with 2 Ae', body: ['2 Ae', 'u', ...savedPath(first, ['f']), 'U', '9 () XW'], at: '2 Ae' },
+    { name: 'a compound path opened with 1 Ae', body: ['1 Ae', '*u', ...savedPath(first, ['f']), '*U'], at: '1 Ae' },
+    { name: 'plugin art opened with 1 Ae', body: ['1 Ae', '(placeholder) 0 1 2 XP', '9 () XW'], at: '1 Ae' },
+    {
+      name: 'a compound path member group opened with 1 Ae',
+      body: ['0 Ae', '*u', ...savedPath(first, ['f']), '1 Ae', 'u', ...savedPath(second, ['f']), 'U', '*U'],
+      at: '1 Ae',
+    },
     {
       name: 'a clipping path inside a group',
       body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', 'Q', '9 () XW'],
