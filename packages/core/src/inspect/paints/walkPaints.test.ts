@@ -762,8 +762,16 @@ describe('numbers outside the regular spelling', () => {
   it.each([
     ['white space before EI', `BI /IM true /W 8 /H 1 ID A EI 0 g ${FILL}`, ['image-mask', 'fill'], true],
     ['no white space before EI', `BI /IM true /W 8 /H 1 ID AEI 0 g ${FILL}`, ['image-mask'], false],
-    ['an EI inside its data that white space does not surround', `BI /IM true /W 24 /H 1 ID AEI EI 0 g ${FILL}`, ['image-mask', 'fill'], false],
+    // All three read unfiltered data by the length its parameters give, so that an EI inside it does not end it.
+    ['an EI inside its data that white space does not surround', `BI /IM true /W 24 /H 1 ID AEI EI 0 g ${FILL}`, ['image-mask', 'fill'], true],
     ['no EI at all', `BI /IM true /W 8 /H 1 ID A 0 g ${FILL}`, ['image-mask'], false],
+    // Ghostscript writes a small image mask unfiltered, here one whose samples spell EI.
+    ['data of the length its parameters give that spells EI', `BI /IM true /W 8 /H 8 ID EIEIEIEI\nEI 0 g ${FILL}`, ['image-mask', 'fill'], true],
+    // Ghostscript 10.05.1 runs what follows a filter's end of data before EI, and MuPDF 1.25.1 and Poppler 25.03 skip it.
+    ['operators between the end of its ASCII85Decode data and EI', `BI /IM true /W 32 /H 4 /F /A85 ID zzzz~> 0 g ${FILL} EI`, ['image-mask'], false],
+    ['white space between the end of its ASCII85Decode data and EI', `BI /IM true /W 32 /H 4 /F /A85 ID zzzz~>\n EI 0 g ${FILL}`, ['image-mask', 'fill'], true],
+    // Ghostscript and Poppler end the data of an image in a Pattern space at the first EI, and MuPDF reads it by its length.
+    ['a Pattern space', `BI /W 1 /H 1 /BPC 8 /CS /Pattern ID A\nEI 0 g ${FILL}`, ['image', 'fill'], false],
   ])('reads an inline image with %s', (_name, content, operations, complete) => {
     const walked = walk({ content: `1 g ${content}` });
     expect([walked.paints.map(paint => paint.operation), ...reading(walked)]).toStrictEqual([operations, complete, complete ? 0 : 1]);

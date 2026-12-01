@@ -102,7 +102,8 @@ const operatorOf = (bytes: Uint8Array, start: number, end: number): string => {
 };
 
 // A stray delimiter reads as null where the inline image data length is computed from the parameters.
-const directValues = (operands: ReadonlyArray<ContentOperand>): Array<PdfDirectObject> =>
+/** The operands as values, a stray delimiter read as null, so that key and value pairs keep their places. */
+export const directValues = (operands: ReadonlyArray<ContentOperand>): Array<PdfDirectObject> =>
   operands.map(operand => (operand.kind === 'stray-delimiter' ? { kind: 'null' } : operand));
 
 interface PendingImage {

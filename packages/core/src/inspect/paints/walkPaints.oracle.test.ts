@@ -12,6 +12,7 @@ import { cmyk } from '../../document/color.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
 import { embedFont } from '../../font/embed/embedFont.ts';
 import { parseTrueTypeFont } from '../../font/fontFile/parseTrueTypeFont.ts';
 import { pt } from '../../length/length.ts';
@@ -27,6 +28,107 @@ import { walkPaints } from './walkPaints.ts';
 const AREA = '20 20 60 60 re';
 const TINT = (zero: string, one: string): string => `<</FunctionType 2/Domain[0 1]/C0[${zero}]/C1[${one}]/N 1>>`;
 const INVERT = TINT('1', '0');
+
+// Inline image data as Latin-1 text, for content strings.
+const latin1Of = (bytes: Uint8Array): string => String.fromCodePoint(...bytes);
+// `count` bytes that begin with `lead` and are filled out with x.
+const padded = (lead: string, count: number): string => lead + 'x'.repeat(count - lead.length);
+const FILL_BLACK = ` 0 g ${AREA} f`;
+// Operators that leave an image drawn off the page and fill the middle of the page black, for data of images that are not masks.
+const ESCAPE = ` Q${FILL_BLACK} q`;
+const OFF_PAGE = 'q 1 0 0 1 -500 -500 cm';
+// LZWDecode data of `count` zero bytes, one 9-bit code a byte after a clear, then EOD (ISO 32000-1:2008, 7.4.4.2).
+const lzwZeros = (count: number): string => {
+  const bits = [256, ...Array.from({ length: count }, () => 0), 257].map(code => code.toString(2).padStart(9, '0')).join('');
+  const whole = bits.padEnd(Math.ceil(bits.length / 8) * 8, '0');
+  return Array.from({ length: whole.length / 8 }, (_, index) => String.fromCodePoint(Number.parseInt(whole.slice(index * 8, index * 8 + 8), 2))).join('');
+};
+// A baseline JPEG of one 8 by 8 block of mid gray: every quantizer 1, one DC code for a difference of 0 and one AC code for EOB (ITU-T T.81 (1992), Annex B).
+const JPEG = latin1Of(
+  Uint8Array.from([
+    // SOI, and DQT of table 0 with every quantizer 1.
+    0xff,
+    0xd8,
+    0xff,
+    0xdb,
+    0x00,
+    0x43,
+    0x00,
+    ...Array.from({ length: 64 }, () => 1),
+    // SOF0: 8 bits, 8 by 8, one component of table 0.
+    0xff,
+    0xc0,
+    0x00,
+    0x0b,
+    0x08,
+    0x00,
+    0x08,
+    0x00,
+    0x08,
+    0x01,
+    0x01,
+    0x11,
+    0x00,
+    // DHT: one code of 1 bit for DC category 0, and one for AC EOB.
+    0xff,
+    0xc4,
+    0x00,
+    0x14,
+    0x00,
+    1,
+    ...Array.from({ length: 15 }, () => 0),
+    0x00,
+    0xff,
+    0xc4,
+    0x00,
+    0x14,
+    0x10,
+    1,
+    ...Array.from({ length: 15 }, () => 0),
+    0x00,
+    // SOS of the one component, its two codes padded with 1 bits, and EOI.
+    0xff,
+    0xda,
+    0x00,
+    0x08,
+    0x01,
+    0x01,
+    0x00,
+    0x00,
+    0x3f,
+    0x00,
+    0x3f,
+    0xff,
+    0xd9,
+  ]),
+);
+// Forty rows of group 4 data that each repeat the white line above (ITU-T T.6 (1988), 2.2.4), then EOFB.
+const G4_ROWS = '\u00ff'.repeat(5) + '\u0000\u0010\u0001';
+const storedBlock = (bytes: Uint8Array, final: boolean): Array<number> => [
+  final ? 1 : 0,
+  bytes.length & 255,
+  bytes.length >> 8,
+  ~bytes.length & 255,
+  (~bytes.length >> 8) & 255,
+  ...bytes,
+];
+// A zlib stream of 16 zero bytes in one stored block and the operators in a second, past what an image of 16 bytes needs (RFC 1951, 3.2.4).
+const twoBlocks = (): string => {
+  const first = new Uint8Array(16);
+  const second = new TextEncoder().encode(` EI${FILL_BLACK} `);
+  const whole = Uint8Array.of(...first, ...second);
+  let a = 1;
+  let b = 0;
+  for (const byte of whole) {
+    a = (a + byte) % 65_521;
+    b = (b + a) % 65_521;
+  }
+  const adler = ((b << 16) | a) >>> 0;
+  return latin1Of(
+    Uint8Array.of(0x78, 0x01, ...storedBlock(first, false), ...storedBlock(second, true), adler >>> 24, (adler >>> 16) & 255, (adler >>> 8) & 255, adler & 255),
+  );
+};
+const MASK32 = '/IM true /W 32 /H 4';
 
 interface Case {
   readonly name: string;
@@ -248,6 +350,59 @@ const CASES: ReadonlyArray<Case> = [
     name: 'white, then an inline image mask whose data no white space parts from EI, then black',
     page: { content: `1 g q 8 0 0 1 0 0 cm BI /IM true /W 8 /H 1 ID AEI 0 g ${AREA} f Q` },
   },
+  // 8.9.7 does not say how the end of inline image data is found. Every renderer reads unfiltered data by the length its parameters give.
+  {
+    name: 'a white image mask whose data of the length its parameters give holds EI and operators that fill black',
+    page: { content: `1 g BI /IM true /W 8 /H 40 ID ${padded(` EI${FILL_BLACK} `, 40)}\nEI` },
+  },
+  {
+    name: 'a white image mask whose data runs past that length into operators that fill black',
+    page: { content: `1 g BI /IM true /W 8 /H 40 ID ${'\u00ff'.repeat(40)}${FILL_BLACK}\nEI` },
+  },
+  {
+    name: 'black, then a white image mask whose data is short of that length before white, then a fill',
+    page: { content: `0 g BI /IM true /W 8 /H 40 ID ${'\u00ff'.repeat(37)}\nEI 1 g BI /IM true /W 8 /H 1 ID \u00ff\nEI ${AREA} f` },
+  },
+  // Ghostscript runs what follows a filter's end of data before EI as operators; MuPDF and Poppler skip it.
+  ...[
+    ['ASCII85Decode', `/F /A85 ID zzzz~>`],
+    ['ASCIIHexDecode', `/F /AHx ID ${'00'.repeat(16)}>`],
+    ['RunLengthDecode', `/F /RL ID \u00f1\u0000\u0080`],
+    ['FlateDecode', `/F /Fl ID ${latin1Of(deflateZlib(new Uint8Array(16)))}`],
+    ['LZWDecode', `/F /LZW ID ${lzwZeros(16)}`],
+  ].map(([filter = '', data = '']): Case => ({
+    name: `a white image mask with operators that fill black between the end of its ${filter} data and EI`,
+    page: { content: `1 g BI ${MASK32} ${data}${FILL_BLACK} EI` },
+  })),
+  {
+    name: 'an image off the page with operators that fill black between the EOI of its DCTDecode data and EI',
+    page: { content: `${OFF_PAGE} BI /W 8 /H 8 /BPC 8 /CS /G /F /DCT ID ${JPEG}${ESCAPE} EI Q` },
+  },
+  {
+    name: 'a white image mask with operators that fill black between the EOFB of its CCITTFaxDecode data and EI',
+    page: { content: `1 g BI /IM true /W 8 /H 40 /F /CCF /DP <</K -1 /Columns 8 /Rows 40>> ID ${G4_ROWS}${FILL_BLACK} EI` },
+  },
+  // MuPDF and Poppler stop decoding once they have the samples an image needs, and skip to the next EI from there.
+  {
+    name: 'a white image mask whose FlateDecode data holds EI and operators that fill black in a block past its samples',
+    page: { content: `1 g BI ${MASK32} /F /Fl ID ${twoBlocks()}\nEI` },
+  },
+  // Parameters renderers read differently: they end the data in other places.
+  {
+    name: 'a white image mask of width 8.5 whose data holds EI and operators that fill black after 8 columns',
+    page: { content: `1 g BI /IM true /W 8.5 /H 40 ID ${'\u00ff'.repeat(40)}${padded(` EI${FILL_BLACK} `, 40)}\nEI` },
+  },
+  ...[
+    ['without BitsPerComponent', '/W 8 /H 5 /CS /G'],
+    ['of 0 bits a sample', '/W 8 /H 5 /CS /G /BPC 0'],
+    ['without ColorSpace', '/W 8 /H 5 /BPC 8'],
+    ['in a Pattern space', '/W 8 /H 5 /CS /Pattern /BPC 8'],
+    ['whose ImageMask is 1', '/IM 1 /W 8 /H 5 /CS /G /BPC 8'],
+    ['with a filter no renderer implements', '/W 8 /H 5 /CS /G /BPC 8 /F /Foo'],
+  ].map(([name = '', parameters = '']): Case => ({
+    name: `an image off the page ${name} whose data holds EI and operators that fill black`,
+    page: { content: `${OFF_PAGE} BI ${parameters} ID ${padded(` EI${ESCAPE} `, 40)}\nEI Q` },
+  })),
   { name: 'white on a page whose Resources entry is null', page: { content: `1 g ${AREA} f`, entries: '/Resources null' } },
 
   {
@@ -405,6 +560,28 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['white written with a plus sign and zeros before its digit', true, false, false, false],
   // 8.9.7 does not say how the end of inline image data is found; all three renderers end it at an EI no white space precedes, and paint the black the walk reads as image data.
   ['white, then an inline image mask whose data no white space parts from EI, then black', false, true, true, true],
+  // 8.9.7 does not say how the end of inline image data is found. All three read unfiltered data by its length; Ghostscript runs what follows that length before EI as operators, and MuPDF and Poppler skip to the next EI. The walk is incomplete for data of another length.
+  ['a white image mask whose data of the length its parameters give holds EI and operators that fill black', true, false, false, false],
+  ['a white image mask whose data runs past that length into operators that fill black', false, true, false, false],
+  ['black, then a white image mask whose data is short of that length before white, then a fill', false, false, true, true],
+  // Ghostscript runs what follows a filter's end of data before EI; the walk is incomplete.
+  ['a white image mask with operators that fill black between the end of its ASCII85Decode data and EI', false, true, false, false],
+  ['a white image mask with operators that fill black between the end of its ASCIIHexDecode data and EI', false, true, false, false],
+  ['a white image mask with operators that fill black between the end of its RunLengthDecode data and EI', false, true, false, false],
+  ['a white image mask with operators that fill black between the end of its FlateDecode data and EI', false, true, false, false],
+  ['a white image mask with operators that fill black between the end of its LZWDecode data and EI', false, true, false, false],
+  ['an image off the page with operators that fill black between the EOI of its DCTDecode data and EI', false, true, false, false],
+  ['a white image mask with operators that fill black between the EOFB of its CCITTFaxDecode data and EI', false, true, false, false],
+  // Poppler stops decoding once it has the samples the image needs; the walk is incomplete for data that decodes to more.
+  ['a white image mask whose FlateDecode data holds EI and operators that fill black in a block past its samples', false, false, false, true],
+  // MuPDF rounds a width of 8.5 up, and the others cut it; Poppler ends the data at the first EI without BitsPerComponent or ColorSpace, MuPDF reads it by a length where the others end it there for 0 bits, a Pattern space, an ImageMask of 1 or a filter none implements. The walk is incomplete for each.
+  ['a white image mask of width 8.5 whose data holds EI and operators that fill black after 8 columns', false, true, false, true],
+  ['an image off the page without BitsPerComponent whose data holds EI and operators that fill black', false, false, false, true],
+  ['an image off the page of 0 bits a sample whose data holds EI and operators that fill black', false, true, false, true],
+  ['an image off the page without ColorSpace whose data holds EI and operators that fill black', false, false, false, true],
+  ['an image off the page in a Pattern space whose data holds EI and operators that fill black', false, true, false, true],
+  ['an image off the page whose ImageMask is 1 whose data holds EI and operators that fill black', false, true, false, true],
+  ['an image off the page with a filter no renderer implements whose data holds EI and operators that fill black', false, true, false, true],
   // The renderers draw these white; Ghostscript reads a null Resources entry as resources of the page's own, where inherited ones would apply.
   ['white on a page whose Resources entry is null', false, false, false, false],
   // Ghostscript and Poppler end a name at a null byte; the walk is incomplete.

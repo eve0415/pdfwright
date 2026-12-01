@@ -9,12 +9,14 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
 import type { ContentOperand, ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
+import type { InlineImageSpace } from './inlineImageData.ts';
 import type { InspectWarning, InspectWarningCode } from './inspectWarning.ts';
 import type { Matrix } from './matrix.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
 
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
+import { currentMeter } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -25,9 +27,9 @@ import { pdfName } from '../object/pdfObject.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
-import { MAX_OPERATIONS, readContent, readTransientContent } from './contentOperations.ts';
+import { directValues, MAX_OPERATIONS, readContent, readTransientContent } from './contentOperations.ts';
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
-import { endsAtFirstEi } from './inlineImageData.ts';
+import { endsWhereRenderersEnd } from './inlineImageData.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
@@ -727,13 +729,6 @@ const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) 
     },
   ],
 ]);
-
-// Whether the data of an inline image, a view of the stream that holds EI, ends where every renderer ends it (`endsAtFirstEi`).
-const endsPlainly = (stream: Uint8Array | undefined, data: Uint8Array): boolean =>
-  stream?.buffer === data.buffer &&
-  data.byteOffset >= stream.byteOffset &&
-  data.byteOffset + data.length <= stream.byteOffset + stream.length &&
-  endsAtFirstEi(stream, data.byteOffset - stream.byteOffset, data.length);
 
 const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
 
@@ -2558,11 +2553,45 @@ class Interpreter {
     }
   }
 
+  // Whether every renderer ends the data of an inline image where this does (`endsWhereRenderersEnd`). The data is a view of the stream that holds EI.
+  private endsPlainly(step: Step, image: InlineImage, space: InlineImageSpace): boolean {
+    const stream = step.streams[step.operation.endStream];
+    const { data } = image;
+    if (stream?.buffer !== data.buffer || data.byteOffset < stream.byteOffset || data.byteOffset + data.length > stream.byteOffset + stream.length) {
+      return false;
+    }
+    return endsWhereRenderersEnd(stream, data.byteOffset - stream.byteOffset, data.length, directValues(image.parameters), space, {
+      maxDecodedBytes: this.document.maxDecodedBytes,
+      meter: currentMeter(),
+      warn: (): void => {
+        // What a decode warns of leaves where the data ends as it is.
+      },
+    });
+  }
+
+  // What the colour space of an inline image that is not an image mask gives its data, from the operand and the space it names.
+  private inlineSpace(operand: ContentOperand | undefined, use: ColorSpaceUse | undefined): InlineImageSpace {
+    if (operand === undefined || operand.kind === 'stray-delimiter') {
+      return { kind: 'absent' };
+    }
+    // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the name Pattern as the family, not as a resource.
+    if (operand.kind === 'name' && latin1(operand.bytes) === 'Pattern') {
+      return { kind: 'pattern' };
+    }
+    const space = use?.space;
+    if (space === undefined) {
+      return { kind: operand.kind === 'name' ? 'unnamed' : 'unknown' };
+    }
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? this.deref(value) : value);
+    if (colorSpaceFamily(read, space) === 'Pattern') {
+      return { kind: 'pattern' };
+    }
+    const ranges = componentRanges(read, space);
+    return ranges === undefined ? { kind: 'unknown' } : { kind: 'components', count: ranges.length / 2 };
+  }
+
   private inlineImage(step: Step, image: InlineImage): void {
     const { scope } = step;
-    if (this.handlers.ambiguous !== undefined && !endsPlainly(step.streams[step.operation.endStream], image.data)) {
-      this.ambiguity(`${step.where}: the data of the inline image does not end at the first EI between white space, where renderers end it differently`);
-    }
     const parameter = (keys: ReadonlyArray<string>): ContentOperand | undefined => {
       for (let index = 0; index + 1 < image.parameters.length; index += 2) {
         const key = image.parameters[index];
@@ -2572,6 +2601,31 @@ class Interpreter {
       }
       return undefined;
     };
+    const mask = parameter(['IM', 'ImageMask']);
+    const isMask = mask?.kind === 'boolean' && mask.value;
+    const bits = parameter(['BPC', 'BitsPerComponent']);
+    const maskBits = bits?.kind === 'stray-delimiter' ? undefined : bits;
+    const space = isMask ? undefined : parameter(['CS', 'ColorSpace']);
+    let use: ColorSpaceUse | undefined;
+    if (space?.kind === 'name') {
+      const family = INLINE_FAMILIES.get(latin1(space.bytes));
+      // 8.9.7: the value "may also be the name of a colour space in the ColorSpace subdictionary of the current resource dictionary".
+      use =
+        family === undefined
+          ? { space: this.deref(this.resource(step, COLOR_SPACE, space.bytes)), resourceName: space.bytes, components: [], pattern: undefined }
+          : { space: pdfName(family), resourceName: undefined, components: [], pattern: undefined };
+    } else if (space !== undefined && space.kind !== 'stray-delimiter') {
+      use = this.imageUse(space);
+    }
+    // An image mask of other than 1 bit a sample, whose data renderers also end in other places, is reported as such below.
+    const reportedBits = isMask && maskBits !== undefined && numberOf(maskBits) !== 1;
+    if (
+      this.handlers.ambiguous !== undefined &&
+      !reportedBits &&
+      !this.endsPlainly(step, image, isMask ? { kind: 'components', count: 1 } : this.inlineSpace(space, use))
+    ) {
+      this.ambiguity(`${step.where}: renderers end the data of the inline image in other places`);
+    }
     // 8.9.7, Table 92 gives each key an abbreviation; renderers choose differently among a key written more than once, in either form.
     const counts = new Map<string, number>();
     for (let index = 0; index + 1 < image.parameters.length; index += 2) {
@@ -2585,25 +2639,12 @@ class Interpreter {
         break;
       }
     }
-    const mask = parameter(['IM', 'ImageMask']);
-    if (mask?.kind === 'boolean' && mask.value) {
-      const bits = parameter(['BPC', 'BitsPerComponent']);
-      this.maskBits(step.where, bits?.kind === 'stray-delimiter' ? undefined : bits);
+    if (isMask) {
+      this.maskBits(step.where, maskBits);
       this.paintWith('inline-image-mask', this.state.fill, undefined, step);
       return;
     }
-    const space = parameter(['CS', 'ColorSpace']);
-    if (space?.kind === 'name') {
-      const family = INLINE_FAMILIES.get(latin1(space.bytes));
-      // 8.9.7: the value "may also be the name of a colour space in the ColorSpace subdictionary of the current resource dictionary".
-      const use: ColorSpaceUse =
-        family === undefined
-          ? { space: this.deref(this.resource(step, COLOR_SPACE, space.bytes)), resourceName: space.bytes, components: [], pattern: undefined }
-          : { space: pdfName(family), resourceName: undefined, components: [], pattern: undefined };
-      this.emitPaint('inline-image', [use], scope);
-    } else {
-      this.emitPaint('inline-image', space === undefined || space.kind === 'stray-delimiter' ? [] : [this.imageUse(space)], scope);
-    }
+    this.emitPaint('inline-image', use === undefined ? [] : [use], scope);
   }
 }
 
