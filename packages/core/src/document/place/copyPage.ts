@@ -994,6 +994,7 @@ const copyObject = (input: {
     return { kind: 'stream', dictionary, chunks, views: true };
   }
   const joined = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
+  currentMeter().charge(joined.length);
   let offset = 0;
   for (const chunk of chunks) {
     joined.set(chunk, offset);

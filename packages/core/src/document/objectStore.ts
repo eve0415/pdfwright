@@ -344,7 +344,10 @@ export class ObjectStore {
     }
   }
 
-  /** The parsed object from the cache when present, and otherwise parsed without a stream's data, a stream then not cached: its data is then empty, and its source says where the data is, so that no data that spans segments is copied. */
+  /**
+   * The parsed object from the cache when present, and otherwise parsed without a stream's data, a stream then not cached: its data is then empty, and its source says where the data is, so that no data that spans segments is copied.
+   * A stream whose Length does not hold is read as load reads it, its end found through windows that may copy data, with the same span.
+   */
   loadWithoutData(objectNumber: number): StoredObject | undefined {
     const hit = this.cache.get(objectNumber);
     if (hit !== undefined) {

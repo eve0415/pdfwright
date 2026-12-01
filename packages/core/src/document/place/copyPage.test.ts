@@ -192,6 +192,16 @@ const copiedInTwoSegments = (length: number): readonly [number, boolean, number]
   return copy?.kind === 'stream' ? [copy.chunks.length, copy.views, copied.bytes - heap(`<</Length ${String(length)}>>`, 0)] : [0, false, 0];
 };
 
+// A stream of `length` bytes, whose Length is written with seven digits so that both files parse alike, copied into an array of the copy's own.
+const chargedForCopiedData = (length: number): number => {
+  const data = 'x'.repeat(length);
+  const source = load('/Contents 4 0 R', [{ number: 4, body: `<</Length ${String(length).padStart(7, '0')}>>\nstream\n${data}\nendstream` }]);
+  return withOperation([source], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    copyPage(createDocument(), source, 0, { streamData: 'copy' });
+    return currentMeter().used;
+  });
+};
+
 // The tagged font names the copies hold, as BaseFont or FontName values or as name objects, in copy order.
 const tagsOf = (target: PdfDocument | LoadedDocument): ReadonlyArray<string> =>
   copiesOf(target).flatMap(copy => [...(/\/([A-Z]{6}\+\w+)/u.exec(copy) ?? [])].slice(1));
@@ -1236,6 +1246,10 @@ describe('the work of a copy', () => {
   it('charges VALUE_WEIGHT for each page and page tree node on the first copy from a source only', () => {
     const [first = 0, second = 0] = chargesOf(pagesDocument(40), [0, 0]);
     expect(first - second).toBe((40 + 1) * VALUE_WEIGHT);
+  });
+
+  it('charges the stream data a copy copies', () => {
+    expect(chargedForCopiedData(4 * 1024 * 1024 + 32) - chargedForCopiedData(32)).toBe(4 * 1024 * 1024);
   });
 
   it('charges VALUE_WEIGHT for each value the walk visits and each object it reaches', () => {
