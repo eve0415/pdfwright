@@ -18,11 +18,13 @@ import { PdfDictionaryEntries, pdfDictionary, pdfInteger, pdfLiteralString, pdfN
 import { comparison } from '../testing/byteComparison.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
+import { COMPRESSED } from '../xref/objectIndex.ts';
 
 import { internalsOf } from './documentInternals.ts';
 import { entry, keys, objectText, pageContent, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { currentMeter, withOperation } from './operation.ts';
+import { placePage } from './place/placePage.ts';
 
 const generate = { objectStreams: 'generate' } as const;
 const full = { mode: 'full', ...generate } as const;
@@ -84,7 +86,34 @@ const expectSamePages = (actual: LoadedDocument, expected: LoadedDocument): void
   expect(readMetadata(actual, { scope: 'catalog' })).toStrictEqual(readMetadata(expected, { scope: 'catalog' }));
 };
 
+const documentValues = (document: LoadedDocument) => {
+  const index = internalsOf(document)?.objects.store.index;
+  if (index === undefined) {
+    throw new Error('the loaded document has no object index');
+  }
+  return [...index.inUse()].flatMap(number => {
+    const entry = index.get(number);
+    const reference = pdfReference(number, entry.type === COMPRESSED ? 0 : entry.generation);
+    const value = document.get(reference);
+    const type = value.kind === 'stream' ? value.dictionary.get(pdfName('Type').bytes) : undefined;
+    return type?.kind === 'name' && ['ObjStm', 'XRef'].includes(latin1Text(type.bytes)) ? [] : [[reference, value]];
+  });
+};
+
 describe('object streams in loaded saves', () => {
+  it('reloads all the objects of a loaded page placement after packing', () => {
+    const source = loadDocument(buildPdf([classic()]).bytes);
+    const target = loadDocument(buildPdf([classic([{ number: 7, body: '(target)' }])]).bytes);
+    const form = placePage(target, source, 0);
+    target.page(0).appendContent(writer => {
+      writer.form(form, [0.5, 0, 0, 0.5, 10, 10]);
+    });
+    const saved = reload(target.save(full));
+    const expected = reload(target.save(preserve));
+    expect(documentValues(saved)).toStrictEqual(documentValues(expected));
+    expect(internalsOf(saved)?.objects.store.index.get(3).type).toBe(COMPRESSED);
+  });
+
   it.each([
     ['classic', [classic()], 7, [1, 4, 5, 7, 8], '1.5'],
     ['cross-reference stream', [{ ...classic(), xref: 'stream' }], 8, [1, 4, 5, 8, 9], '1.7'],
