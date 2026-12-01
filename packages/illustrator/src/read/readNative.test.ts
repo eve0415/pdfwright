@@ -2447,6 +2447,15 @@ describe('skipped content', () => {
     expect(skipped).toStrictEqual([]);
   });
 
+  it('leaves out a clipping group with an opacity trailer and a named appearance', () => {
+    const { bytes, items, skipped } = readBody([...blackFill, ...clipBody, '0 0.83 0 2 0 Xy', '0 0 Xd', '7 (Finish) XW']);
+    expect(items).toStrictEqual([]);
+    expect(skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: startOf(bytes, '0 Ae\rq') }]);
+    const error = refusal(bytes);
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-appearance' });
+  });
+
   it('reads a sole clipping group with opacity and reports a translucent clipping group with no readable art', () => {
     const absent = ['0 Ae', 'q', ...savedPath(second, ['n']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q'];
     const bytes = savedNative(
