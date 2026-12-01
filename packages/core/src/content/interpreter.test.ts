@@ -1,7 +1,17 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
-import type { ColorSelectEvent, ColorSpaceUse, CoverEvent, InterpretOptions, InterpretResult, PaintEvent, TextShowEvent } from './interpreter.ts';
+import type {
+  ColorSelectEvent,
+  ColorSpaceUse,
+  CoverEvent,
+  InterpretOptions,
+  InterpretResult,
+  MissingAppearanceEvent,
+  PaintEvent,
+  TextShowEvent,
+} from './interpreter.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -24,6 +34,7 @@ interface Run {
   readonly paints: Array<PaintEvent>;
   readonly texts: Array<TextShowEvent>;
   readonly selects: Array<ColorSelectEvent>;
+  readonly missing: Array<MissingAppearanceEvent>;
   readonly result: InterpretResult;
 }
 
@@ -46,12 +57,13 @@ const form = (number: number, dictionary: string, content: string): TestObject =
   body: streamBody(`/Type/XObject/Subtype/Form${dictionary}`, content),
 });
 
-const run = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: InterpretOptions = {}): Run => {
+const run = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: InterpretOptions = {}, catalog = ''): Run => {
   const paints: Array<PaintEvent> = [];
   const texts: Array<TextShowEvent> = [];
   const selects: Array<ColorSelectEvent> = [];
   const covers: Array<CoverEvent> = [];
-  const document = textPdf({ pages: [page], objects: [...FONTS, ...objects] });
+  const missing: Array<MissingAppearanceEvent> = [];
+  const document = textPdf({ pages: [page], objects: [...FONTS, ...objects], catalog });
   const result = interpretPage(document, 0, {
     ...options,
     cover: event => {
@@ -66,8 +78,11 @@ const run = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: I
     select: event => {
       selects.push(event);
     },
+    missingAppearance: event => {
+      missing.push(event);
+    },
   });
-  return { covers, paints, texts, selects, result };
+  return { covers, paints, texts, selects, missing, result };
 };
 
 const textRun = (content: string, objects: ReadonlyArray<TestObject> = [], resources = ''): Run =>
@@ -627,7 +642,7 @@ describe('transparency', () => {
       form(121, '/BBox[0 0 100 100]/Group<</S/Transparency>>', '0 0 1 1 re f'),
     ]);
     expect(paints.map(paint => [paint.state.fillAlpha, paint.state.blendMode, paint.state.group])).toStrictEqual([
-      [1, 'Normal', { alpha: 0.25, blendMode: 'Multiply', softMasked: false }],
+      [1, 'Normal', { alpha: 0.25, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
     ]);
   });
 
@@ -689,9 +704,9 @@ describe('transparency', () => {
     );
     // ISO 32000-1:2008, 8.4.1, Table 52: the blend mode, soft mask and alpha constants are reset "at the beginning of execution of a transparency group XObject", and the group as a whole is composited with the values outside it.
     expect(paints.map(paint => [paint.state.fillAlpha, paint.state.blendMode, paint.state.group])).toStrictEqual([
-      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false }],
-      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false }],
-      [0.5, 'Multiply', { alpha: 1, blendMode: 'Normal', softMasked: false }],
+      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
+      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
+      [0.5, 'Multiply', { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }],
     ]);
     expect(covers).toStrictEqual([]);
   });
@@ -738,6 +753,130 @@ describe('transparency', () => {
     expect(covers.map(cover => [cover.rectangle, cover.clip.classifyPoint(7, 7)])).toStrictEqual([
       [[0, 0, 10, 10], 'outside'],
       [[0, 0, 10, 10], 'inside'],
+    ]);
+  });
+});
+
+// A transfer function as the object number of the function, the object numbers of an array of four, or `none`.
+const transferName = (transfer: PdfDirectObject | undefined): string => {
+  if (transfer === undefined) {
+    return 'none';
+  }
+  if (transfer.kind === 'array') {
+    return transfer.items.map(item => transferName(item)).join(' ');
+  }
+  return transfer.kind === 'reference' ? String(transfer.objectNumber) : transfer.kind;
+};
+
+const transferOf = ({ state }: PaintEvent): string => transferName(state.transfer);
+
+// The transfer function of the state, and after a slash that of the paint that draws the tiling cell the paint is in.
+const transfersOf = ({ state }: PaintEvent): string => `${transferName(state.transfer)}/${transferName(state.group.transfer)}`;
+
+describe('transfer functions', () => {
+  // Function 140 inverts and 141 halves; neither is the identity.
+  const FUNCTIONS: ReadonlyArray<TestObject> = [
+    { number: 140, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+    { number: 141, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[0.5]/N 1>>' },
+  ];
+  const STATES =
+    '/ExtGState<</Inverting<</TR 140 0 R>>/Identity<</TR/Identity>>/Default<</TR 140 0 R/TR2/Default>>/Second<</TR/Identity/TR2 141 0 R>>/Four<</TR[140 0 R 141 0 R 140 0 R 141 0 R]>>/Half<</ca 0.5>>>>';
+  const FILL = '0 0 1 1 re f';
+
+  it('keeps the transfer function TR or TR2 sets, TR2 first, other than the identity and the default', () => {
+    // ISO 32000-1:2008, 8.4.5, Table 58: TR2 is "Same as TR except that the value may also be the name Default, denoting the transfer function that was in effect at the start of the page. If both TR and TR2 are present in the same graphics state parameter dictionary, TR2 shall take precedence."
+    const content = [
+      FILL,
+      '/Inverting gs',
+      FILL,
+      'q /Identity gs',
+      FILL,
+      'Q',
+      FILL,
+      '/Default gs',
+      FILL,
+      '/Inverting gs /Second gs',
+      FILL,
+      '/Four gs',
+      FILL,
+      '/Half gs',
+      FILL,
+    ].join(' ');
+    const { paints } = run({ content, resources: STATES }, FUNCTIONS);
+    expect(paints.map(paint => transferOf(paint))).toStrictEqual(['none', '140', 'none', '140', 'none', '141', '140 141 140 141', '140 141 140 141']);
+  });
+
+  it('keeps a transfer function that cannot be read, without reporting it', () => {
+    // Object 150 does not parse; reading it to check for Identity is not a read of the page's content, which stays complete.
+    const states = '/ExtGState<</Broken<</TR 150 0 R>>>>';
+    const { paints, result } = run({ content: `/Broken gs ${FILL}`, resources: states }, [...FUNCTIONS, { number: 150, body: '<zz>' }]);
+    expect([paints.map(paint => transferOf(paint)), result.complete, result.warnings]).toStrictEqual([['150'], true, []]);
+  });
+
+  it('paints a shading pattern under the transfer function of its own ExtGState', () => {
+    // ISO 32000-1:2008, 8.7.4.1, Table 76: a shading pattern's ExtGState holds "graphics state parameters to be put into effect temporarily while the shading pattern is painted".
+    const shading = '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>>>';
+    const patterns = `/Pattern<</Plain<</PatternType 2/Shading ${shading}>>/Inverted<</PatternType 2/Shading ${shading}/ExtGState<</TR 140 0 R>>>>/Reset<</PatternType 2/Shading ${shading}/ExtGState<</TR/Identity>>>>>>`;
+    const content = `/Pattern cs /Plain scn ${FILL} /Inverted scn ${FILL} /Inverting gs /Plain scn ${FILL} /Reset scn ${FILL}`;
+    const { paints } = run({ content, resources: `${STATES}${patterns}` }, FUNCTIONS);
+    // A pattern that resets the transfer function keeps the paint's, which a renderer that does not apply the pattern's ExtGState applies.
+    expect(paints.map(paint => transferOf(paint))).toStrictEqual(['none', '140', '140', '140']);
+  });
+
+  it('reads a TR or TR2 that refers to no object as absent', () => {
+    // ISO 32000-1:2008, 7.3.10: a reference to an object that does not exist is "treated as a reference to the null object", and 7.3.7 reads a null entry as absent.
+    const states = '/ExtGState<</Inverting<</TR 140 0 R>>/Missing2<</TR2 199 0 R/TR 141 0 R>>/Missing<</TR 199 0 R>>>>';
+    const { paints } = run({ content: `/Inverting gs /Missing gs ${FILL} /Missing2 gs ${FILL}`, resources: states }, FUNCTIONS);
+    expect(paints.map(paint => transferOf(paint))).toStrictEqual(['140', '141']);
+  });
+
+  const PATTERN: TestObject = {
+    number: 142,
+    body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '1 g 0 0 5 5 re f'),
+  };
+
+  it("draws a tiling cell under its parent stream's initial transfer function, and records the paint's apart", () => {
+    // ISO 32000-1:2008, 8.7.3.1 installs "the graphics state that was in effect at the beginning of the pattern's parent content stream" for the cell, as Ghostscript 10.05.1 applies its transfer function; 11.7.5.2 takes the transfer function "in effect at the time of painting the last (topmost) elementary graphics object", the paint whose colour the cell is, as Poppler 25.03 applies it.
+    const page = run({ content: `/Inverting gs /Pattern cs /P scn ${FILL}`, resources: `${STATES}/Pattern<</P 142 0 R>>` }, [...FUNCTIONS, PATTERN]);
+    // The form begins under 140 and paints the pattern under 141.
+    const objects = [
+      ...FUNCTIONS,
+      PATTERN,
+      form(143, `/BBox[0 0 10 10]/Resources<<${STATES}/Pattern<</P 142 0 R>>>>`, `/Second gs /Pattern cs /P scn ${FILL}`),
+    ];
+    const formed = run({ content: '/Inverting gs /Fm Do', resources: `${STATES}/XObject<</Fm 143 0 R>>` }, objects);
+    expect([page.paints.map(paint => transfersOf(paint)), formed.paints.map(paint => transfersOf(paint))]).toStrictEqual([
+      ['140/none', 'none/140'],
+      ['141/none', '140/141'],
+    ]);
+  });
+
+  it('draws a form and a glyph procedure under the transfer function where they are drawn, and an annotation appearance under none', () => {
+    const glyphFont: TestObject = {
+      number: 143,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 144 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<>>>>',
+    };
+    const objects = [
+      ...FUNCTIONS,
+      glyphFont,
+      { number: 144, body: streamBody('', '1000 0 d0 0 0 10 10 re f') },
+      form(145, '/BBox[0 0 10 10]/Resources<<>>', FILL),
+      annotation(120, '/F 4/AP<</N 145 0 R>>'),
+    ];
+    const { paints } = run(
+      {
+        content: '/Inverting gs /Fm Do BT /T3 10 Tf (a) Tj ET',
+        resources: `${STATES}/XObject<</Fm 145 0 R>>/Font<</T3 143 0 R>>`,
+        entries: '/Annots[120 0 R]',
+      },
+      objects,
+      { annotations: 'printable' },
+    );
+    expect(paints.map(paint => [paint.context.sources.at(-1)?.kind, transferOf(paint)])).toStrictEqual([
+      ['form', '140'],
+      ['page', '140'],
+      ['type3-glyph', '140'],
+      ['annotation', 'none'],
     ]);
   });
 });
@@ -964,23 +1103,23 @@ describe('patterns', () => {
     // ISO 32000-1:2008, 11.6.7: in the cell "those parameters related to transparency (blend mode, soft mask, and alpha constant) shall be initialized to their standard default values", and the result is painted "subject to the values of the graphics state parameters in effect at the time".
     it('composites the cell at the alpha of the paint, not of the stream that chose the pattern', () => {
       // The form starts at ca 0 and paints the pattern after setting ca 1.
-      expect(cells('/Clear gs /Fm Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false }]]);
+      expect(cells('/Clear gs /Fm Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }]]);
     });
 
     it('composites the cell of a paint in a transparency group drawn at alpha 0 at alpha 0', () => {
-      expect(cells('/Clear gs /G Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false }]]);
+      expect(cells('/Clear gs /G Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined }]]);
     });
 
     it('composites the cells of a fill and stroke at the fill alpha and the stroke alpha', () => {
       expect(cells('/NoStroke gs /Pattern cs /P scn /Pattern CS /Q SCN 0 0 10 10 re B')).toStrictEqual([
-        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false }],
-        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false }],
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }],
+        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined }],
       ]);
     });
 
     it('composites the cell with the blend mode and soft mask of the paint, and resets them inside it', () => {
       expect(cells('/Pattern cs /P scn /Mask gs 0 0 10 10 re f')).toStrictEqual([
-        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Multiply', softMasked: true }],
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Multiply', softMasked: true, transfer: undefined }],
       ]);
     });
   });
@@ -1167,18 +1306,102 @@ describe('annotations and soft masks', () => {
   });
 
   it.each([
+    ['no AP', '/F 4/Rect[100 100 200 150]'],
+    ['an AP without N', '/F 4/Rect[100 100 200 150]/AP<</D 130 0 R>>'],
     ['an appearance subdictionary and no AS', '/F 4/Rect[100 100 200 150]/AP<</N<</On 130 0 R>>>>'],
     ['an AS that names no state of the subdictionary', '/F 4/Rect[100 100 200 150]/AS/Off/AP<</N<</On 130 0 R>>>>'],
     ['no Rect', '/F 4/AP<</N 130 0 R>>'],
-  ])('draws nothing and warns of nothing for an annotation with %s', (_, entries) => {
-    const { texts, result } = run(
-      { content: '', entries: '/Annots[120 0 R]' },
+  ])('draws nothing, warns of nothing and reports the missing appearance of an annotation with %s', (_, entries) => {
+    const { texts, missing, result } = run(
+      { content: '0 0 1 1 re f', entries: '/Annots[120 0 R]' },
       [{ number: 120, body: `<</Type/Annot/Subtype/Square${entries}>>` }, appearance(130, '')],
       {
         annotations: 'all',
       },
     );
-    expect([texts, result.warnings]).toStrictEqual([[], []]);
+    // The page's fill is event 0 and its cover event 1.
+    expect([texts, result.warnings, missing]).toStrictEqual([
+      [],
+      [],
+      [{ index: 0, printable: true, hidden: false, reason: 'no-normal-appearance', sequence: 2 }],
+    ]);
+  });
+
+  it('reports a missing appearance only for an annotation the mode chooses', () => {
+    const page: TestPage = { content: '', entries: '/Annots[120 0 R 121 0 R]' };
+    const objects = [annotation(120, '/F 0'), annotation(121, '/F 6')];
+    // F 6 sets Hidden and Print: it does not print.
+    expect([
+      run(page, objects).missing,
+      run(page, objects, { annotations: 'printable' }).missing,
+      run(page, objects, { annotations: 'all' }).missing,
+    ]).toStrictEqual([
+      [],
+      [],
+      [
+        { index: 0, printable: false, hidden: false, reason: 'no-normal-appearance', sequence: 0 },
+        { index: 1, printable: false, hidden: false, reason: 'no-normal-appearance', sequence: 1 },
+      ],
+    ]);
+  });
+
+  it('reports the missing appearance of an annotation whose normal appearance stream cannot be decoded', () => {
+    const { missing, result } = run(
+      { content: '', entries: '/Annots[120 0 R]' },
+      [annotation(120, '/F 4/AP<</N 130 0 R>>'), { number: 130, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 5]/Filter/NoSuchFilter', 'x') }],
+      { annotations: 'printable' },
+    );
+    expect([missing, result.warnings.map(warning => warning.code)]).toStrictEqual([
+      [{ index: 0, printable: true, hidden: false, reason: 'no-normal-appearance', sequence: 0 }],
+      ['content-unreadable'],
+    ]);
+  });
+
+  it('reads the interactive form only for a handler of missing appearances', () => {
+    // An AcroForm that cannot be parsed, and a widget with an appearance.
+    const document = textPdf({
+      pages: [{ content: '', entries: '/Annots[120 0 R]' }],
+      objects: [
+        ...FONTS,
+        { number: 120, body: '<</Type/Annot/Subtype/Widget/FT/Tx/Rect[100 100 200 150]/F 4/AP<</N 130 0 R>>>>' },
+        appearance(130, ''),
+        { number: 150, body: '<</Fields[ /NeedAppearances true' },
+      ],
+      catalog: '/AcroForm 150 0 R',
+    });
+    const without = interpretPage(document, 0, { annotations: 'printable' });
+    const reasons: Array<string> = [];
+    const withHandler = interpretPage(document, 0, {
+      annotations: 'printable',
+      missingAppearance: event => {
+        reasons.push(event.reason);
+      },
+    });
+    expect([without.complete, without.warnings, withHandler.complete, withHandler.warnings.map(warning => warning.code), reasons]).toStrictEqual([
+      true,
+      [],
+      false,
+      ['content-unreadable'],
+      [],
+    ]);
+  });
+
+  it('reports a widget whose appearance a reader constructs under NeedAppearances, and draws the appearance it has', () => {
+    // ISO 32000-1:2008, 12.7.2, Table 218: NeedAppearances is "A flag specifying whether to construct appearance streams and appearance dictionaries for all widget annotations in the document".
+    const page: TestPage = { content: '', entries: '/Annots[120 0 R 121 0 R]' };
+    const objects = [
+      { number: 120, body: '<</Type/Annot/Subtype/Widget/FT/Tx/Rect[100 100 200 150]/F 4/AP<</N 130 0 R>>>>' },
+      annotation(121, '/F 4/AP<</N 130 0 R>>'),
+      appearance(130, ''),
+    ];
+    const needed = run(page, objects, { annotations: 'printable' }, '/AcroForm<</Fields[]/NeedAppearances true>>');
+    const notNeeded = run(page, objects, { annotations: 'printable' }, '/AcroForm<</Fields[]/NeedAppearances false>>');
+    expect([needed.missing, sourceKinds(needed.texts), notNeeded.missing, sourceKinds(notNeeded.texts)]).toStrictEqual([
+      [{ index: 0, printable: true, hidden: false, reason: 'need-appearances', sequence: 0 }],
+      ['annotation', 'annotation'],
+      [],
+      ['annotation', 'annotation'],
+    ]);
   });
 
   it('maps an appearance onto a Rect given by any two opposite corners', () => {
