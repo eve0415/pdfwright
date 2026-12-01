@@ -481,6 +481,14 @@ describe('reading the source', () => {
     ]);
   });
 
+  it('returns boxes that share nothing with the source or with each other', () => {
+    const source = load('/Resources<<>>', [], { pages: '/MediaBox[0 0 200 300]', mediaBox: '' });
+    const { boxes } = copyPage(createDocument(), source, 0);
+    const node = internalsOf(source)?.pages[0]?.parent?.reference;
+    const rects = [boxes.MediaBox.rect, boxes.CropBox.rect, boxes.BleedBox.rect, boxes.TrimBox.rect, boxes.ArtBox.rect];
+    expect([boxes.MediaBox.inheritedFrom, boxes.MediaBox.inheritedFrom === node, new Set(rects).size]).toStrictEqual([pdfReference(2, 0), false, 5]);
+  });
+
   it('copies a page of the target itself, reading its edits before it is saved', () => {
     const document = load('/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R', [
       { number: 4, body: CONTENT },

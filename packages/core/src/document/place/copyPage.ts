@@ -1,7 +1,7 @@
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
-import type { EffectiveBoxes } from '../loadedPage.ts';
+import type { EffectiveBox, EffectiveBoxes } from '../loadedPage.ts';
 import type { PageEntry } from '../pageTree.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopiedObject, PlacementHost, SourceCopy } from './placementHost.ts';
@@ -257,6 +257,26 @@ const tagKeyOf = (value: PdfObject): Uint8Array | undefined => {
   }
   return type === 'FontDescriptor' ? FONT_NAME : undefined;
 };
+
+// A box that shares nothing with the one read from the source: its rectangle and the reference to the node it is inherited from are new.
+const ownBox = (box: EffectiveBox): EffectiveBox => {
+  const rect: EffectiveBox['rect'] = [box.rect[0], box.rect[1], box.rect[2], box.rect[3]];
+  const from = box.inheritedFrom;
+  return from === undefined
+    ? { rect, explicit: box.explicit }
+    : { rect, explicit: box.explicit, inheritedFrom: { kind: 'reference', objectNumber: from.objectNumber, generation: from.generation } };
+};
+
+// The effective boxes with nothing shared with the source's page tree or between boxes, which the source reads share.
+const ownBoxes = (boxes: EffectiveBoxes): EffectiveBoxes => ({
+  MediaBox: ownBox(boxes.MediaBox),
+  CropBox: ownBox(boxes.CropBox),
+  BleedBox: ownBox(boxes.BleedBox),
+  TrimBox: ownBox(boxes.TrimBox),
+  ArtBox: ownBox(boxes.ArtBox),
+  rotate: boxes.rotate,
+  userUnit: boxes.userUnit,
+});
 
 const positiveCount = (value: number | undefined, fallback: number, name: string): number => {
   const result = value ?? fallback;
@@ -671,7 +691,7 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
   const existing = placementHostOf(target);
 
   const staged = withDocumentOperation(source, () => {
-    const boxes = effectiveBoxes(edited, entry);
+    const boxes = ownBoxes(effectiveBoxes(edited, entry));
     const page = edited.resolve(entry.reference.objectNumber, entry.reference.generation);
     if (page.kind !== 'dictionary') {
       throw new ParseError(`page ${String(entry.reference.objectNumber)} ${String(entry.reference.generation)} R is not a dictionary`, 0);
