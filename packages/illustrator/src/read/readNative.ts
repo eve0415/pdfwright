@@ -1372,7 +1372,15 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       if (peekLine(cursor) !== '0 Ae' || opener?.kind !== 'line' || opener.text !== 'u') {
         throw unsupported(`unknown native layer operator ${line}`, offset);
       }
-      const drawn = readObject(cursor, scope, state, skipLog('skip'), previous === undefined);
+      const drawnAt = cursor.at();
+      cursor.takeLine();
+      cursor.takeLine();
+      const drawn = parseItems(cursor, { ending: 'group', depth: scope.depth + 1, clipObject: ending === 'clip' }, state, skipLog('skip'));
+      expectLine(cursor, 'U');
+      while (peekLine(cursor) === '%_/ArtDictionary :') {
+        skipArtDictionary(cursor);
+      }
+      expectLine(cursor, '9 () XW');
       expectLine(cursor, '0 Ae');
       checkPluginLine(cursor.takeRecord());
       while (peekLine(cursor) === '%_/ArtDictionary :') {
@@ -1383,8 +1391,8 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       state.named = false;
       apart = false;
       log.refuse(left.skip, offset, left.description);
-      if ('clip' in drawn) {
-        finishClipItems(cursor, ending, drawn.at);
+      if (drawn.clip !== undefined) {
+        finishClipItems(cursor, ending, drawnAt);
         return { items, clip: left };
       }
       log.skip(left.skip, offset, left.description);

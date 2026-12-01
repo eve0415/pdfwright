@@ -2165,6 +2165,26 @@ describe('skipped content', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, at))));
   });
 
+  // The drawn group ends as written too, since anything between its U and the plugin line's 0 Ae would set state for the objects after the construct, or give the group a transparency or appearance of its own.
+  it.each([
+    { name: 'a fill rule line with 0 0 Xd', end: ['1 XR', '0 0 Xd', '6 () XW'], at: '1 XR' },
+    { name: 'a fill rule line', end: ['1 XR'], at: '1 XR' },
+    { name: 'a paint line', end: ['0 1 0 0 k'], at: '0 1 0 0 k' },
+    { name: 'a named appearance', end: ['0 0 Xd', '1 (placeholder) XW'], at: '0 0 Xd' },
+    { name: 'an opacity', end: ['0 0.5 0 0 0 Xy', '0 0 Xd', '6 () XW'], at: '0 0.5 0 0 0 Xy' },
+  ])('refuses plugin art with its source art whose drawn group ends with $name', ({ end, at }) => {
+    const plugin = savedPluginArtWithSource(savedPath(fourth, ['f']), savedPath(second, ['f']));
+    const drawnEnd = plugin.indexOf('U', plugin.indexOf('u') + 1);
+    const lines = [...plugin.slice(0, drawnEnd + 1), ...end, ...plugin.slice(drawnEnd + 2)];
+    const bytes = savedNative([[...blackFill, ...lines, ...savedPath(first, ['f'])]], date);
+    for (const mode of ['skip', 'refuse'] as const) {
+      const error = thrown(() => readNative(bytes, date, mode));
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, at))));
+    }
+  });
+
   // A state line after the plugin line would set state for the objects after a construct left out whole, so the plugin line ends exactly as written.
   it.each([
     {
