@@ -11,6 +11,7 @@ import { ParseError } from '../error/parseError.ts';
 import { isWhitespace } from './characterClass.ts';
 import { Lexer } from './lexer.ts';
 import { chargeLexer, fileValueLimit, parseObject } from './parseObject.ts';
+import { WindowEndError } from './windowEndError.ts';
 
 /** Where an indirect object's bytes are: absolute offsets in the file. `clean` is false when parsing it raised a warning. */
 export interface FileSource {
@@ -229,22 +230,40 @@ interface Ending {
   readonly objectEnd: number;
 }
 
-// Reads endstream and endobj after stream data that ends at the absolute offset `dataEnd`, from the source at that offset; undefined when endstream does not follow the data there. Its warnings go to `warn` and its bytes are charged to `meter`.
-const endingInSource = (source: ByteSource, dataEnd: number, context: LexContext, meter: WorkBudget): Ending | undefined =>
-  source.parseAt(dataEnd, context, (window, local, windowContext) => {
-    const lexer = new Lexer(window, local, windowContext);
-    try {
-      const endstream = endstreamAfterData(lexer, local);
-      if (endstream === undefined) {
-        return undefined;
-      }
-      const endstreamEnd = endstream + ENDSTREAM.length;
-      lexer.seek(endstreamEnd);
-      return { endstreamEnd: lexer.base + endstreamEnd, objectEnd: lexer.base + closeObject(lexer, endstreamEnd) };
-    } finally {
-      chargeLexer(meter, lexer);
+// Reads endstream and endobj after stream data that ends at `local` in `window`; undefined when endstream does not follow the data there.
+const endingAt = (window: LexWindow, local: number, context: LexContext, meter: WorkBudget): Ending | undefined => {
+  const lexer = new Lexer(window, local, context);
+  try {
+    const endstream = endstreamAfterData(lexer, local);
+    if (endstream === undefined) {
+      return undefined;
     }
-  });
+    const endstreamEnd = endstream + ENDSTREAM.length;
+    lexer.seek(endstreamEnd);
+    return { endstreamEnd: lexer.base + endstreamEnd, objectEnd: lexer.base + closeObject(lexer, endstreamEnd) };
+  } finally {
+    chargeLexer(meter, lexer);
+  }
+};
+
+// Reads the ending of stream data that ends at `dataEnd` in `window`: in the window while it holds the ending, as a parse without the source does, and otherwise from the source at the ending's own offset.
+const endingInSource = (source: ByteSource, window: LexWindow, dataEnd: number, context: LexContext, meter: WorkBudget): Ending | undefined => {
+  if (dataEnd < window.bytes.length) {
+    const warnings: Array<LoadWarning> = [];
+    try {
+      const ending = endingAt(window, dataEnd, { ...context, warn: warning => warnings.push(warning) }, meter);
+      for (const warning of warnings) {
+        context.warn(warning);
+      }
+      return ending;
+    } catch (error: unknown) {
+      if (!(error instanceof WindowEndError)) {
+        throw error;
+      }
+    }
+  }
+  return source.parseAt(window.base + dataEnd, context, (sourceWindow, local, sourceContext) => endingAt(sourceWindow, local, sourceContext, meter));
+};
 
 // The object number once its header is read, for warnings, and whether any warning was reported.
 interface ParseState {
@@ -263,13 +282,17 @@ export const parseIndirectObject = (window: LexWindow, local: number, context: I
     },
   });
   try {
-    return parseFrom(lexer, context, state, meter);
+    return parseFrom(lexer, window, { context, state, meter });
   } finally {
     chargeLexer(meter, lexer);
   }
 };
 
-const parseFrom = (lexer: Lexer, context: IndirectObjectContext, state: ParseState, meter: WorkBudget): ParsedIndirectObject => {
+const parseFrom = (
+  lexer: Lexer,
+  window: LexWindow,
+  { context, state, meter }: { readonly context: IndirectObjectContext; readonly state: ParseState; readonly meter: WorkBudget },
+): ParsedIndirectObject => {
   lexer.skipWhitespace();
   const objectStart = lexer.position;
   const header = readHeader(lexer);
@@ -288,7 +311,7 @@ const parseFrom = (lexer: Lexer, context: IndirectObjectContext, state: ParseSta
     const dataStart = dataStartAfter(lexer, afterValue.end);
     const length = declaredLength(direct.entries, context);
     const { source: whole } = context;
-    const ending = whole === undefined || length === undefined ? undefined : endingInSource(whole, base + dataStart + length, lexer.context, meter);
+    const ending = whole === undefined || length === undefined ? undefined : endingInSource(whole, window, dataStart + length, lexer.context, meter);
     if (whole !== undefined && length !== undefined && ending !== undefined) {
       const dataEnd = base + dataStart + length;
       const read: FileSource['stream'] = { dictionaryEnd: base + valueEnd, dataStart: base + dataStart, dataEnd };
