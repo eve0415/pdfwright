@@ -125,6 +125,16 @@ describe('optional content configuration', () => {
     expect(memberships(properties(`/AS[<<${application}/OCGs[13 0 R]>>]`, `${A} 13 0 R`), objects, [13, 10])).toStrictEqual([expected, 'visible']);
   });
 
+  it('reads the usage dictionary of a group that printing names only when the group is read', () => {
+    // Group 13's Usage cannot be read; a membership of group A, which the same dictionary names, needs nothing of it.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage 30 0 R>>' },
+      { number: 30, body: '<</Damaged' },
+    ];
+    const catalog = properties(`/AS[<</Event/Print/Category[/Print]/OCGs[${A} 13 0 R]>>]`, `${A} 13 0 R`);
+    expect(memberships(catalog, objects, [10, 13])).toStrictEqual(['visible', 'visible content-unreadable incomplete']);
+  });
+
   it('does not warn of printing that can only give a group the state it has', () => {
     // Table 103: a group is ON only when every category recommends ON, so a PrintState of OFF decides an off group's printed state whatever Zoom gives.
     const objects = [{ number: 13, body: '<</Type/OCG/Usage<</Zoom<</min 2>>/Print<</PrintState/OFF>>>>>>' }];
