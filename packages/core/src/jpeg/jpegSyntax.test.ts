@@ -7,17 +7,26 @@ import { buildHuffmanTable, EntropyReader } from './jpegSyntax.ts';
 const zeroCode = () => buildHuffmanTable(Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xc1), 0, 1);
 
 describe('JPEG entropy reader', () => {
-  it('looks up a six-bit code and decodes a seven-bit code by extending its prefix', () => {
-    const table = buildHuffmanTable(Uint8Array.of(0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x7d, 0xf2), 0, 3);
-    const reader = new EntropyReader(Uint8Array.of(0x04, 0x27), 0, 2);
+  it('decodes canonical Huffman codes of every length from one to sixteen bits', () => {
+    const symbols = Uint8Array.from({ length: 16 }, (_, index) => 0x80 + index);
+    const table = buildHuffmanTable(Uint8Array.of(...new Uint8Array(16).fill(1), ...symbols), 0, symbols.length);
+    // One code per length gives 0, 10, 110 and so on, ending with fifteen ones and a zero.
+    const bits = Array.from(symbols, (_, index) => `${'1'.repeat(index)}0`).join('');
+    const bytes: Array<number> = [];
+    for (let offset = 0; offset < bits.length; offset += 8) {
+      const value = Number.parseInt(bits.slice(offset, offset + 8), 2);
+      bytes.push(value);
+      if (value === 0xff) {
+        bytes.push(0);
+      }
+    }
+    const reader = new EntropyReader(Uint8Array.from(bytes), 0, bytes.length);
 
-    expect(table.codes[1]).toBe((6 << 8) | 0x7d);
-    expect(table.codes[2]).toBe(0);
-    expect([reader.huffman(table), reader.huffman(table), reader.bitsOf(3)]).toStrictEqual([0x7d, 0xf2, 7]);
+    expect(symbols.map(() => reader.huffman(table))).toStrictEqual(symbols);
     reader.finish();
   });
 
-  it('refills three ordinary bytes at once and serves later reads from them', () => {
+  it('reads each entropy byte once and stops at the scan end', () => {
     const reads: Array<string> = [];
     const data = new Proxy(Uint8Array.of(0xa6, 0x53, 0x96), {
       get(target, property: string | symbol): number | undefined {
@@ -28,13 +37,13 @@ describe('JPEG entropy reader', () => {
         return target[Number(property)];
       },
     });
-    const reader = new EntropyReader(data, 0, 3);
+    const reader = new EntropyReader(data, 0, 2);
 
-    expect(reader.bitsOf(8)).toBe(0xa6);
-    expect(reads).toStrictEqual(['0', '1', '2']);
-    expect(reader.bitsOf(16)).toBe(0x53_96);
-    expect(reads).toStrictEqual(['0', '1', '2']);
+    expect([reader.bitsOf(5), reader.bitsOf(11)]).toStrictEqual([0x14, 0x06_53]);
     reader.finish();
+    expect(() => reader.bit()).toThrow(ParseError);
+    expect(() => reader.bit()).toThrow(expect.objectContaining({ reason: 'image-truncated', offset: 2 }));
+    expect(reads).toStrictEqual(['0', '1']);
   });
 
   it('leaves a restart marker at the refill boundary unread until the interval ends', () => {
@@ -54,6 +63,27 @@ describe('JPEG entropy reader', () => {
     };
     expect(readAcrossMarker).toThrow(ParseError);
     expect(readAcrossMarker).toThrow(expect.objectContaining({ reason: 'image-invalid', offset: 2 }));
+  });
+
+  it('checks the restart marker immediately after the pad bits even with whole bytes buffered', () => {
+    const table = buildHuffmanTable(Uint8Array.of(1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xc1, 0x35), 0, 2);
+    // The intervals contain codes 0 and 10, each followed by ones to fill the byte.
+    const valid = Uint8Array.of(0x7f, 0xff, 0xd0, 0xbf);
+    const reader = new EntropyReader(valid, 0, valid.length);
+    const before = reader.huffman(table);
+    reader.restart(0);
+    expect([before, reader.huffman(table)]).toStrictEqual([0xc1, 0x35]);
+    reader.finish();
+
+    // Losing the FF makes both former marker bytes ordinary data that can be buffered before the restart.
+    const damaged = Uint8Array.of(0x7f, 0x00, 0xd0, 0xbf);
+    const restart = (): void => {
+      const reader = new EntropyReader(damaged, 0, damaged.length);
+      reader.huffman(table);
+      reader.restart(0);
+    };
+    expect(restart).toThrow(ParseError);
+    expect(restart).toThrow(expect.objectContaining({ reason: 'image-invalid', offset: 2 }));
   });
 
   it('drops a zero stuffed after FF at the refill boundary', () => {
