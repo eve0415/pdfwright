@@ -395,27 +395,33 @@ export const jpegEnd = (bytes: Uint8Array): number | undefined => {
 };
 
 /**
- * The offset after the byte that holds the end of the EOFB of CCITT group 4 data, two EOL codes (ITU-T T.6 (1988), 2.4.3), or undefined where none comes.
- * An EOL, eleven 0 bits and a 1, is the only code in group 4 data with more than seven 0 bits in a row, so the first such run starts the EOFB.
+ * The offset after the byte that holds the end of the marker that ends CCITT data encoded with `k` (ISO 32000-1:2008, 7.4.6, Table 11), or undefined where none comes: EOFB, two EOL codes, for group 4 (ITU-T T.6 (1988), 2.4.3), and RTC, six EOL codes each followed by a tag bit where `k` is positive, otherwise (ITU-T T.4 (2003), 4.1.4 and 4.2.4).
+ * An EOL is eleven 0 bits and a 1, which fill bits may lengthen; no other code has more than seven 0 bits in a row, so the codes of the marker are the first EOLs that follow one another.
+ * Each bit is read once.
  */
-export const ccittEofbEnd = (bytes: Uint8Array): number | undefined => {
-  const bit = (index: number): number => ((bytes[index >> 3] ?? 0) >> (7 - (index & 7))) & 1;
+export const ccittEnd = (bytes: Uint8Array, k: number): number | undefined => {
+  const count = k < 0 ? 2 : 6;
+  const tag = k > 0 ? 1 : 0;
   const total = bytes.length * 8;
   let zeros = 0;
+  let runStart = 0;
+  let lastEnd = -1;
+  let streak = 0;
   for (let index = 0; index < total; index++) {
-    if (bit(index) === 0) {
+    if ((((bytes[index >> 3] ?? 0) >> (7 - (index & 7))) & 1) === 0) {
       zeros++;
       continue;
     }
     if (zeros >= 11) {
-      for (let next = 1; next <= 12; next++) {
-        if (index + next >= total || bit(index + next) !== (next === 12 ? 1 : 0)) {
-          return undefined;
-        }
+      streak = streak > 0 && runStart === lastEnd ? streak + 1 : 1;
+      index += tag;
+      lastEnd = index + 1;
+      if (streak === count) {
+        return lastEnd <= total ? Math.ceil(lastEnd / 8) : undefined;
       }
-      return ((index + 12) >> 3) + 1;
     }
     zeros = 0;
+    runStart = index + 1;
   }
   return undefined;
 };
@@ -423,15 +429,10 @@ export const ccittEofbEnd = (bytes: Uint8Array): number | undefined => {
 // Whether one filter's input ends at its end-of-data marker, with only white space after it.
 const endsAtMarker = (step: FilterOutput & { readonly input: Uint8Array }): boolean => step.end !== undefined && onlyWhitespace(step.input, step.end);
 
-const integerEntry = (parameters: PdfDictionaryEntries | undefined, key: string): number | undefined => {
-  const value = parameters?.get(pdfName(key).bytes);
-  return value?.kind === 'integer' ? value.value : undefined;
-};
-
 /**
  * Whether Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 all end the data of an inline image where this does: `length` bytes from `start` in its stream, which white space and EI follow.
  * 8.9.7 does not say how the end is found. All three read unfiltered data by the length the parameters give, and decode filtered data, where Ghostscript then runs what follows each filter's end-of-data marker as operators up to EI, and MuPDF and Poppler, which stop decoding once they have the samples the image needs, skip to the next EI.
- * So unfiltered data has that length; filtered data decodes, through filters this implements, to each filter's end-of-data marker with only white space after it, and to no more samples than the image needs; data whose first filter is DCTDecode ends at its EOI marker; and CCITTFaxDecode data, which this does not decode, at the EOFB of group 4 data where it has one, with no E followed by I in it.
+ * So unfiltered data has that length; filtered data decodes, through filters this implements, to each filter's end-of-data marker with only white space after it, and to no more samples than the image needs; data whose first filter is DCTDecode ends at its EOI marker; and CCITTFaxDecode data, which this does not decode, has no E followed by I in it and ends at its EOFB or RTC marker, or is group 4 data without EOFB, which all three read to EI.
  * For parameters all three refuse, all three end the data at the first EI, which this reads alike where no E followed by I lies in it; for parameters they read differently, and for filters this does not implement, no data ends alike.
  * The data's length and what decoding it costs are charged to `context`, and an operation budget running out is thrown.
  */
@@ -505,13 +506,16 @@ export const endsWhereRenderersEnd = (
   if (image.name !== 'CCITTFaxDecode' || hasEi(data)) {
     return false;
   }
-  // ISO 32000-1:2008, 7.4.6, Table 11: K defaults to 0 and EndOfBlock to true; a negative K is pure two-dimensional (group 4) encoding.
+  // ISO 32000-1:2008, 7.4.6, Table 11: K defaults to 0 and EndOfBlock to true. Without EndOfBlock the data ends after Rows rows, which this does not decode, and Ghostscript runs what follows them as operators.
+  const k = image.parameters?.get(pdfName('K').bytes);
   const endOfBlock = image.parameters?.get(pdfName('EndOfBlock').bytes);
-  if ((integerEntry(image.parameters, 'K') ?? 0) >= 0 || (endOfBlock?.kind === 'boolean' && !endOfBlock.value)) {
-    return true;
+  if ((k !== undefined && k.kind !== 'integer') || (endOfBlock?.kind === 'boolean' && !endOfBlock.value)) {
+    return false;
   }
-  const end = ccittEofbEnd(input);
-  return end === undefined || onlyWhitespace(input, end);
+  const encoding = k?.kind === 'integer' ? k.value : 0;
+  const end = ccittEnd(input, encoding);
+  // Group 4 data without EOFB all three read to EI; Ghostscript runs what follows other data that has no RTC.
+  return end === undefined ? encoding < 0 : onlyWhitespace(input, end);
 };
 
 // ISO 32000-1:2008, 8.9.7: "Unless the image uses ASCIIHexDecode or ASCII85Decode as one of its filters, the ID operator shall be followed by a single white-space character, and the next character shall be interpreted as the first byte of image data."

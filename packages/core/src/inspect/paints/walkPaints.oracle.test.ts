@@ -104,6 +104,11 @@ const JPEG = latin1Of(
 );
 // Forty rows of group 4 data that each repeat the white line above (ITU-T T.6 (1988), 2.2.4), then EOFB.
 const G4_ROWS = '\u00ff'.repeat(5) + '\u0000\u0010\u0001';
+// Forty rows of eight white pixels in one-dimensional coding, the white run of 8 (ITU-T T.4 (2003), Table 2), then RTC, six EOL codes.
+const G3_ROWS = ((): string => {
+  const bits = `${'10011'.repeat(40)}${'000000000001'.repeat(6)}`.padEnd(272, '0');
+  return Array.from({ length: bits.length / 8 }, (_, index) => String.fromCodePoint(Number.parseInt(bits.slice(index * 8, index * 8 + 8), 2))).join('');
+})();
 const storedBlock = (bytes: Uint8Array, final: boolean): Array<number> => [
   final ? 1 : 0,
   bytes.length & 255,
@@ -382,6 +387,14 @@ const CASES: ReadonlyArray<Case> = [
     name: 'a white image mask with operators that fill black between the EOFB of its CCITTFaxDecode data and EI',
     page: { content: `1 g BI /IM true /W 8 /H 40 /F /CCF /DP <</K -1 /Columns 8 /Rows 40>> ID ${G4_ROWS}${FILL_BLACK} EI` },
   },
+  {
+    name: 'a white image mask with operators that fill black between the RTC of its group 3 CCITTFaxDecode data and EI',
+    page: { content: `1 g BI /IM true /W 8 /H 40 /F /CCF /DP <</K 0 /Columns 8 /Rows 40>> ID ${G3_ROWS}${FILL_BLACK} EI` },
+  },
+  {
+    name: 'a white image mask with operators that fill black after the rows of its CCITTFaxDecode data without EndOfBlock',
+    page: { content: `1 g BI /IM true /W 8 /H 40 /F /CCF /DP <</K -1 /EndOfBlock false /Columns 8 /Rows 40>> ID ${'\u00ff'.repeat(5)}${FILL_BLACK} EI` },
+  },
   // MuPDF and Poppler stop decoding once they have the samples an image needs, and skip to the next EI from there.
   {
     name: 'a white image mask whose FlateDecode data holds EI and operators that fill black in a block past its samples',
@@ -572,6 +585,8 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['a white image mask with operators that fill black between the end of its LZWDecode data and EI', false, true, false, false],
   ['an image off the page with operators that fill black between the EOI of its DCTDecode data and EI', false, true, false, false],
   ['a white image mask with operators that fill black between the EOFB of its CCITTFaxDecode data and EI', false, true, false, false],
+  ['a white image mask with operators that fill black between the RTC of its group 3 CCITTFaxDecode data and EI', false, true, false, false],
+  ['a white image mask with operators that fill black after the rows of its CCITTFaxDecode data without EndOfBlock', false, true, false, false],
   // Poppler stops decoding once it has the samples the image needs; the walk is incomplete for data that decodes to more.
   ['a white image mask whose FlateDecode data holds EI and operators that fill black in a block past its samples', false, false, false, true],
   // MuPDF rounds a width of 8.5 up, and the others cut it; Poppler ends the data at the first EI without BitsPerComponent or ColorSpace, MuPDF reads it by a length where the others end it there for 0 bits, a Pattern space, an ImageMask of 1 or a filter none implements. The walk is incomplete for each.

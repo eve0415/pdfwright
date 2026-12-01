@@ -12,7 +12,7 @@ import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
 import { directValues, readContent } from './contentOperations.ts';
-import { ccittEofbEnd, endsAtFirstEi, endsWhereRenderersEnd, InlineImageEnds, inlineImageData, jpegEnd } from './inlineImageData.ts';
+import { ccittEnd, endsAtFirstEi, endsWhereRenderersEnd, InlineImageEnds, inlineImageData, jpegEnd } from './inlineImageData.ts';
 
 const integer = (value: number): PdfDirectObject => ({ kind: 'integer', value });
 
@@ -285,6 +285,20 @@ const G4 = 'ÿ'.repeat(5);
 const EOFB = '\u0000\u0010\u0001';
 const CCF = '/IM true /W 8 /H 40 /F /CCF /DP <</K -1 /Columns 8 /Rows 40>>';
 
+// Bits written high-order first into Latin-1 text, the last byte filled out with 0 bits.
+const packBits = (bits: string): string => {
+  const whole = bits.padEnd(Math.ceil(bits.length / 8) * 8, '0');
+  return Array.from({ length: whole.length / 8 }, (_, index) => String.fromCodePoint(Number.parseInt(whole.slice(index * 8, index * 8 + 8), 2))).join('');
+};
+const EOL = '000000000001';
+// Forty rows of eight white pixels in one-dimensional coding, the white run of 8 (ITU-T T.4 (2003), Table 2), with `eols` EOL codes after them.
+const g3 = (eols: number): string => packBits(`${'10011'.repeat(40)}${EOL.repeat(eols)}`);
+const G3_ROWS = g3(6);
+// The same rows each after an EOL, as EndOfLine writes them, then RTC.
+const G3_EOL_ROWS = packBits(`${`${EOL}10011`.repeat(40)}${EOL.repeat(6)}`);
+// The same rows in mixed coding, each EOL followed by the tag bit 1 of a one-dimensional row, then RTC.
+const G3_TAGGED = packBits(`${`${EOL}110011`.repeat(40)}${`${EOL}1`.repeat(6)}`);
+
 // What follows a filter's end of data in the cases below: operators Ghostscript 10.05.1 runs and MuPDF 1.25.1 and Poppler 25.03 skip.
 const OPERATORS = ' 0 g 0 0 1 1 re f';
 const MASK = '/IM true /W 32 /H 4';
@@ -357,6 +371,21 @@ describe('the end every renderer gives inline image data', () => {
     // Without EOFB all three decode the rows and skip to EI.
     ['group 4 CCITTFaxDecode data without EOFB, with operators after its rows', `BI ${CCF} ID ${G4}${OPERATORS}\nEI`, true],
     ['group 4 CCITTFaxDecode data with an EI in it', `BI ${CCF} ID ${G4}EI${EOFB}\nEI`, false],
+    // Without EndOfBlock, Ghostscript runs what follows the rows.
+    [
+      'group 4 CCITTFaxDecode data without EndOfBlock',
+      `BI /IM true /W 8 /H 40 /F /CCF /DP <</K -1 /EndOfBlock false /Columns 8 /Rows 40>> ID ${G4}\nEI`,
+      false,
+    ],
+    ['group 3 CCITTFaxDecode data that ends at RTC', `BI /IM true /W 8 /H 40 /F /CCF /DP <</Columns 8 /Rows 40>> ID ${G3_ROWS}\nEI`, true],
+    ['group 3 CCITTFaxDecode data with operators after RTC', `BI /IM true /W 8 /H 40 /F /CCF /DP <</Columns 8 /Rows 40>> ID ${G3_ROWS}${OPERATORS}\nEI`, false],
+    ['group 3 CCITTFaxDecode data without RTC', `BI /IM true /W 8 /H 40 /F /CCF /DP <</Columns 8 /Rows 40>> ID ${g3(0)}\nEI`, false],
+    [
+      'group 3 CCITTFaxDecode data in mixed coding that ends at RTC',
+      `BI /IM true /W 8 /H 40 /F /CCF /DP <</K 2 /EndOfLine true /Columns 8 /Rows 40>> ID ${G3_TAGGED}\nEI`,
+      true,
+    ],
+    ['CCITTFaxDecode data with a K that is no integer', `BI /IM true /W 8 /H 40 /F /CCF /DP <</K 0.0 /Columns 8 /Rows 40>> ID ${G3_ROWS}\nEI`, false],
   ] as const)('reads %s', (_name, content, expected) => {
     expect(alike(content)).toBe(expected);
   });
@@ -375,8 +404,26 @@ describe('the end every renderer gives inline image data', () => {
     ).toStrictEqual([whole.length, whole.length, undefined, undefined, undefined]);
   });
 
-  it('finds the end of group 4 data after its EOFB, and none for eleven zero bits that no second EOL follows or for ten', () => {
-    const answers = [`${G4}${EOFB}`, `${G4}${EOFB} EI`, `${G4}\u0000\u0010\u0000`, `${G4}\u00000\u0001`].map(value => ccittEofbEnd(latin1Bytes(value)));
-    expect(answers).toStrictEqual([8, 8, undefined, undefined]);
+  it('finds the end of CCITT data after its EOFB or RTC, and none where fewer EOL codes follow one another', () => {
+    const answers = [
+      [`${G4}${EOFB}`, -1],
+      [`${G4}${EOFB} EI`, -1],
+      [`${G4}\u0000\u0010\u0000`, -1],
+      [`${G4}\u00000\u0001`, -1],
+      [G3_ROWS, 0],
+      [g3(5), 0],
+      [G3_EOL_ROWS, 0],
+      [G3_TAGGED, 2],
+    ] as const;
+    expect(answers.map(([value, k]) => ccittEnd(latin1Bytes(value), k))).toStrictEqual([
+      8,
+      8,
+      undefined,
+      undefined,
+      G3_ROWS.length,
+      undefined,
+      G3_EOL_ROWS.length,
+      G3_TAGGED.length,
+    ]);
   });
 });
