@@ -1,6 +1,9 @@
+import type { WorkBudget } from '../error/workBudget.ts';
 import type { Length } from '../length/length.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfObject } from './pdfObject.ts';
+
+import { nullEntriesOf } from './pdfDictionaryEntries.ts';
 
 /**
  * `strict`: kinds must match (integer 1 differs from real 1) and strings must share their literal or hexadecimal form.
@@ -50,14 +53,31 @@ const scalarEqual = (left: PdfObject, right: PdfObject, mode: EqualityMode): boo
   return left.kind === 'null' && right.kind === 'null';
 };
 
+// The bytes a value holds for comparison: a string's, a name's, an invalid token's or a stream's data.
+const heldBytes = (value: PdfObject): Uint8Array | undefined => {
+  if (value.kind === 'string' || value.kind === 'name' || value.kind === 'invalid') {
+    return value.bytes;
+  }
+  return value.kind === 'stream' ? value.data : undefined;
+};
+
+// The bytes comparing two values walks: those of the left value when both hold bytes of the same length.
+const walkedBytes = (left: PdfObject, right: PdfObject): number => {
+  const bytes = heldBytes(left);
+  return bytes !== undefined && bytes.length === heldBytes(right)?.length ? bytes.length : 0;
+};
+
 class Equality {
   private readonly mode: EqualityMode;
+  private readonly meter: WorkBudget | undefined;
 
-  constructor(mode: EqualityMode) {
+  constructor(mode: EqualityMode, meter: WorkBudget | undefined) {
     this.mode = mode;
+    this.meter = meter;
   }
 
   equal(left: PdfObject, right: PdfObject): boolean {
+    this.meter?.charge(1 + walkedBytes(left, right));
     if (this.mode === 'lenient' && numberOf(left) !== undefined) {
       return numberOf(left) === numberOf(right);
     }
@@ -81,7 +101,10 @@ class Equality {
     if (left.size !== right.size) {
       return false;
     }
+    // The walk below passes the left side's null entries without comparing them; it is charged for them up front.
+    this.meter?.charge(nullEntriesOf(left));
     for (const [key, value] of left.entries()) {
+      this.meter?.charge(key.length);
       const other = right.get(key);
       if (other === undefined || !this.equal(value, other)) {
         return false;
@@ -91,5 +114,8 @@ class Equality {
   }
 }
 
-/** Structural equality of two values without following references; dictionaries compare as key sets, treating null values as absent (7.3.7). */
-export const deepEqual = (left: PdfObject, right: PdfObject, mode: EqualityMode): boolean => new Equality(mode).equal(left, right);
+/**
+ * Structural equality of two values without following references; dictionaries compare as key sets, treating null values as absent (7.3.7).
+ * A `meter` is charged as the comparison goes, 1 per value visited, 1 per null dictionary entry walked past, and the bytes of each dictionary key looked up and each string, name or stream data compared, so that it stops at the budget.
+ */
+export const deepEqual = (left: PdfObject, right: PdfObject, mode: EqualityMode, meter?: WorkBudget): boolean => new Equality(mode, meter).equal(left, right);

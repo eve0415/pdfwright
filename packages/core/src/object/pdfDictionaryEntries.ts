@@ -10,12 +10,21 @@ const byteKey = (bytes: Uint8Array): string => {
   return key;
 };
 
+// Reads an instance's count of null entries; the class sets it in its static block, so the count stays out of its public type.
+let nullCount: (entries: PdfDictionaryEntries) => number = () => 0;
+
 // Set only while parsedDictionaryEntries runs: parsed keys are kept as read, and they are already private interned arrays.
 let parsedKeys = false;
 
 /** Stores PDF dictionary entries keyed by raw name bytes; null entries read as absent under ISO 32000-1:2008, 7.3.7. The constructor defaults to no entries; `set` copies keys, rejects null bytes and names over 127 bytes with InvalidArgumentError without a reason, and preserves caller values. */
 export class PdfDictionaryEntries {
   private readonly values = new Map<string, { key: Uint8Array; value: PdfDirectObject }>();
+  // Stored entries whose value is null, kept up to date by every set and delete so that size needs no walk.
+  #nulls = 0;
+
+  static {
+    nullCount = entries => entries.#nulls;
+  }
 
   constructor(entries: Iterable<readonly [Uint8Array, PdfDirectObject]> = []) {
     for (const [key, value] of entries) {
@@ -30,17 +39,29 @@ export class PdfDictionaryEntries {
   }
 
   set(nameBytes: Uint8Array, value: PdfDirectObject): this {
-    if (parsedKeys) {
-      this.values.set(byteKey(nameBytes), { key: nameBytes, value });
-      return this;
+    if (!parsedKeys) {
+      assertNameBytes(nameBytes);
     }
-    assertNameBytes(nameBytes);
-    this.values.set(byteKey(nameBytes), { key: Uint8Array.from(nameBytes), value });
+    const name = byteKey(nameBytes);
+    this.forget(name);
+    this.values.set(name, { key: parsedKeys ? nameBytes : Uint8Array.from(nameBytes), value });
+    if (value.kind === 'null') {
+      this.#nulls++;
+    }
     return this;
   }
 
   delete(nameBytes: Uint8Array): boolean {
-    return this.values.delete(byteKey(nameBytes));
+    const name = byteKey(nameBytes);
+    this.forget(name);
+    return this.values.delete(name);
+  }
+
+  // Uncounts the null value stored under `name`, before it is replaced or removed.
+  private forget(name: string): void {
+    if (this.values.get(name)?.value.kind === 'null') {
+      this.#nulls--;
+    }
   }
 
   has(nameBytes: Uint8Array): boolean {
@@ -55,16 +76,14 @@ export class PdfDictionaryEntries {
     }
   }
 
+  /** The number of entries whose value is not null, which `entries()` yields. */
   get size(): number {
-    let count = 0;
-    for (const value of this.values.values()) {
-      if (value.value.kind !== 'null') {
-        count++;
-      }
-    }
-    return count;
+    return this.values.size - this.#nulls;
   }
 }
+
+/** The number of entries stored with a null value, which read as absent and which `entries()` walks past without yielding. Internal: not exported from the package. */
+export const nullEntriesOf = (entries: PdfDictionaryEntries): number => nullCount(entries);
 
 /** Builds entries from keys a parser read, without the validation and copying that keys from callers get; a later key replaces an earlier equal one. */
 export const parsedDictionaryEntries = (entries: ReadonlyArray<readonly [Uint8Array, PdfDirectObject]>): PdfDictionaryEntries => {

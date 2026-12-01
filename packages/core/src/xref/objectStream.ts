@@ -66,27 +66,35 @@ const readHeader = (data: Uint8Array, count: number, context: LexContext, meter:
   return pairs;
 };
 
-// The first start in `sorted` greater than `start`, or `fallback`.
-const nextStart = (sorted: ReadonlyArray<number>, start: number, fallback: number): number => {
-  let low = 0;
-  let high = sorted.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if ((sorted[middle] ?? 0) <= start) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-  return sorted[low] ?? fallback;
-};
+/** The ends of member spans by start offset, and the bytes walked back over to find them. */
+export interface SpanEnds {
+  readonly ends: ReadonlyMap<number, number>;
+  readonly walked: number;
+}
 
-const trimmedEnd = (data: Uint8Array, start: number, end: number): number => {
-  let trimmed = end;
-  while (trimmed > start && isWhitespace(data[trimmed - 1] ?? 0)) {
-    trimmed--;
+/**
+ * The end of the span at each distinct start in `sorted`, which lists member offsets in increasing order: the next greater start, or the end of the data, with the white space before it trimmed.
+ * One backward pass walks back from each distinct start's successor once, however many members share the start, so the walks cover disjoint gaps and `walked`, the bytes stepped over, is at most the length of `data`.
+ * The walk is therefore not charged: decoding `data` already charged its length.
+ */
+export const spanEnds = (data: Uint8Array, sorted: ReadonlyArray<number>): SpanEnds => {
+  const ends = new Map<number, number>();
+  let next = data.length;
+  let walked = 0;
+  for (let index = sorted.length - 1; index >= 0; index--) {
+    const start = sorted[index] ?? 0;
+    if (ends.has(start)) {
+      continue;
+    }
+    let end = next;
+    while (end > start && isWhitespace(data[end - 1] ?? 0)) {
+      end--;
+    }
+    walked += next - end;
+    ends.set(start, end);
+    next = start;
   }
-  return trimmed;
+  return { ends, walked };
 };
 
 /** Decodes an object stream and locates its members (ISO 32000-1:2008, 7.5.7, Table 16), charging the decode and the header's parse to `meter`. */
@@ -130,13 +138,11 @@ export const decodeObjectStream = (objectNumber: number, stream: PdfObject, cont
   if (sorted.some((start, index) => start !== starts[index])) {
     context.warn({ code: 'objstm-offsets-unsorted', detail: `object stream ${String(objectNumber)} lists member offsets out of order`, objectNumber });
   }
-  const members = starts.map((start, index) => {
-    if (start > data.length) {
-      throw new ParseError(`object stream ${String(objectNumber)} places a member beyond its data`, 0);
-    }
-    const next = nextStart(sorted, start, data.length);
-    return { objectNumber: pairs[index * 2] ?? 0, start, end: trimmedEnd(data, start, next) };
-  });
+  if ((sorted.at(-1) ?? 0) > data.length) {
+    throw new ParseError(`object stream ${String(objectNumber)} places a member beyond its data`, 0);
+  }
+  const { ends } = spanEnds(data, sorted);
+  const members = starts.map((start, index) => ({ objectNumber: pairs[index * 2] ?? 0, start, end: ends.get(start) ?? start }));
   const extended = dictionary.get(EXTENDS);
   const decoded = { objectNumber, data, members };
   return extended?.kind === 'reference' ? { ...decoded, extends: extended.objectNumber } : decoded;

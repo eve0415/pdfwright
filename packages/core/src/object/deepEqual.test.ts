@@ -1,8 +1,9 @@
 import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { mm } from '../length/length.ts';
 
 import { cloneObject } from './cloneObject.ts';
@@ -84,6 +85,48 @@ describe('structural equality', () => {
   it('compares numbers by value inside containers in lenient mode', () => {
     expect(both(pdfArray([pdfInteger(1)]), pdfArray([pdfReal(1)]))).toStrictEqual([false, true]);
     expect(both(dictionary([['A', pdfInteger(1)]]), dictionary([['A', pdfReal(1)]]))).toStrictEqual([false, true]);
+  });
+
+  it('charges a meter 1 per value visited and the bytes of each string, name or stream data compared, up to the first difference', () => {
+    const value = pdfArray([pdfString(new TextEncoder().encode('ab')), pdfName('C'), pdfInteger(1)]);
+    const chargedFor = (other: PdfObject): readonly [boolean, number] => {
+      const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+      return [deepEqual(value, other, 'strict', meter), meter.used];
+    };
+    // Equal: the array and its three items, plus 2 bytes of string and 1 of name. Different first item: the array and the string only.
+    expect([
+      chargedFor(pdfArray([pdfString(new TextEncoder().encode('ab')), pdfName('C'), pdfInteger(1)])),
+      chargedFor(pdfArray([pdfString(new TextEncoder().encode('xy')), pdfName('C'), pdfInteger(1)])),
+      chargedFor(stream('ab', 2)),
+    ]).toStrictEqual([
+      [true, 7],
+      [false, 4],
+      [false, 1],
+    ]);
+    // A dictionary entry also charges the bytes of the key it looks up: the dictionary, its value and the 3 bytes of /Key.
+    const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+    expect([deepEqual(dictionary([['Key', pdfInteger(1)]]), dictionary([['Key', pdfInteger(1)]]), 'strict', meter), meter.used]).toStrictEqual([true, 5]);
+  });
+
+  it('compares dictionary sizes without walking their entries', () => {
+    const large = dictionary(Array.from({ length: 1000 }, (_, index) => [`K${String(index)}`, pdfInteger(index)]));
+    const walks = vi.spyOn(Map.prototype, 'values');
+    try {
+      expect(deepEqual(large, dictionary([]), 'strict')).toBe(false);
+      // The large dictionary keeps its entries in a Map of 1000 entries, which a walk would iterate.
+      expect(walks.mock.contexts.filter(map => typeof map === 'object' && map !== null && 'size' in map && map.size === 1000)).toHaveLength(0);
+    } finally {
+      walks.mockRestore();
+    }
+  });
+
+  it('charges a meter 1 for each null entry a dictionary comparison walks past', () => {
+    const nulls = pdfDictionary(
+      new PdfDictionaryEntries(Array.from({ length: 1000 }, (_, index) => [pdfName(`N${String(index)}`).bytes, { kind: 'null' }] as const)),
+    );
+    const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+    // The dictionary itself and its 1000 null entries, which read as absent, so the two compare equal.
+    expect([deepEqual(nulls, dictionary([]), 'strict', meter), meter.used]).toStrictEqual([true, 1001]);
   });
 
   it('compares streams by dictionary and data', () => {

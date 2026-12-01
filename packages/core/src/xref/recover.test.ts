@@ -3,8 +3,9 @@ import type { TestSection } from '../testing/pdfBuilder.ts';
 import type { Reconstruction } from './recover.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
@@ -27,22 +28,50 @@ interface Result {
   warnings: Array<LoadWarning>;
 }
 
+const contextOf = (warnings: Array<LoadWarning>, maxObjectStreamMembers = 100, maxDecodedBytes = 1_048_576): Parameters<typeof reconstructIndexRaw>[1] => ({
+  warn: warning => {
+    warnings.push(warning);
+  },
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  names: new Map(),
+  maxNesting: 256,
+  maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+  maxDecodedBytes,
+  maxObjectStreamMembers,
+});
+
 const reconstruct = (text: string, maxObjectStreamMembers = 100, maxDecodedBytes = 1_048_576): Result => {
   const warnings: Array<LoadWarning> = [];
-  const warn = (warning: LoadWarning): void => {
-    warnings.push(warning);
-  };
-  const context = {
-    warn,
-    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-    names: new Map(),
-    maxNesting: 256,
-    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
-    maxDecodedBytes,
-    maxObjectStreamMembers,
-  };
-  return { reconstruction: reconstructIndex(new ByteSource(latin1Bytes(text)), context), warnings };
+  return { reconstruction: reconstructIndex(new ByteSource(latin1Bytes(text)), contextOf(warnings, maxObjectStreamMembers, maxDecodedBytes)), warnings };
 };
+
+// The bytes a reconstruction of `text` charges to the operation it runs in.
+const chargedBy = (text: string): number =>
+  withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    reconstructIndexRaw(new ByteSource(latin1Bytes(text)), contextOf([]));
+    return currentMeter().used;
+  });
+
+// Two top-level copies of object 1, a string of 1000 a's and then `later`.
+const copies = (later: string): string => `%PDF-1.4\n1 0 obj (${'a'.repeat(1000)}) endobj\n1 0 obj (${later}) endobj\n`;
+
+// Object stream `number`, holding object 11 with the value `data`.
+const oneMemberStream = (number: number, data: string): string =>
+  `${String(number)} 0 obj\n${streamBody('/Type/ObjStm/N 1/First 5', `11 0 ${data}`)}\nendobj\n`;
+
+// Object stream `number`, whose header lists `count` members in `header`, padded with spaces to 16 bytes so that files with different headers have the same length.
+const paddedStreamObject = (number: number, count: number, header: string, data: string): string =>
+  `${String(number)} 0 obj\n${streamBody(`/Type/ObjStm/N ${String(count)}/First 16`, header.padEnd(16) + data)}\nendobj\n`;
+
+// A file holding only object stream 3, as paddedStreamObject writes it.
+const paddedObjectStream = (count: number, header: string, data: string): string => `%PDF-1.5\n${paddedStreamObject(3, count, header, data)}`;
+
+// One hundred integers 1, each followed by a space.
+const HUNDRED_ONES = '1 '.repeat(100);
+
+// Object streams 3 and 4 listing `header` with `count` members, the first over an array of HUNDRED_ONES and the second over `later`.
+const twoObjectStreams = (count: number, header: string, later: string): string =>
+  `%PDF-1.5\n${paddedStreamObject(3, count, header, `[${HUNDRED_ONES}]`)}${paddedStreamObject(4, count, header, later)}`;
 
 // The object numbers of the streams reported for an Extends cycle, failing on any other warning.
 const cycleWarnings = (text: string): Array<number | string | undefined> =>
@@ -215,6 +244,128 @@ describe('cross-reference reconstruction', () => {
     const text = `3 0 obj\n${streamBody('/Type/ObjStm/N 1/First 4', '9 0 null')}\nendobj\n`;
     expect(() => reconstruct(text, 100, 4)).toThrow(ResourceLimitError);
     expect(() => reconstruct(text, 100, 4)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it.each([
+    ['three objects', '11 0 12 0 13 0 ', [11, 12, 13]],
+    ['one object three times', '11 0 11 0 11 0 ', [11]],
+  ])('parses and compares the span that members of %s share once', (_, header, numbers) => {
+    const data = `[${'1 '.repeat(100)}]`;
+    const shared = paddedObjectStream(3, header, data);
+    // The files differ only in their headers: the shared one scans 10 more header bytes and charges nothing for its second and third members.
+    expect(chargedBy(shared) - chargedBy(paddedObjectStream(1, '11 0', data))).toBe(10);
+    const { reconstruction, warnings } = reconstruct(shared);
+    expect([located(reconstruction), reconstruction.ambiguous, reconstruction.unreadable, warnings]).toStrictEqual([
+      [[3, 'file', 9], ...numbers.map(number => [number, 'compressed', 3])],
+      [],
+      [],
+      [],
+    ]);
+  });
+
+  it.each([
+    ['three objects', '11 0 12 0 13 0 '],
+    ['one object three times', '11 0 11 0 11 0 '],
+  ])('compares a span that members of %s share with a later copy of it once', (_, header) => {
+    // The later stream spells the same array with one more space, so its copies differ in bytes and are compared by value.
+    const later = `[ ${HUNDRED_ONES}]`;
+    // The files differ only in their headers: each shared one scans 10 more header bytes, and the copies are compared once whichever members share them.
+    expect(chargedBy(twoObjectStreams(3, header, later)) - chargedBy(twoObjectStreams(1, '11 0', later))).toBe(20);
+    const { reconstruction } = reconstruct(twoObjectStreams(3, header, later));
+    expect([reconstruction.ambiguous, reconstruction.index.get(11)]).toStrictEqual([[], { type: COMPRESSED, location: 4, generation: 0 }]);
+  });
+
+  it('compares a large dictionary that members share with earlier copies without walking its entries', () => {
+    const keys = Array.from({ length: 1000 }, (_, index) => `/K${String(index)} 1`).join('');
+    // Objects 11 to 13 have their own empty dictionaries in stream 3 and share one dictionary of 1000 entries in the later stream 4.
+    const text = `%PDF-1.5\n${paddedStreamObject(3, 3, '11 0 12 5 13 10 ', '<<>> <<>> <<>>')}${paddedStreamObject(4, 3, '11 0 12 0 13 0 ', `<<${keys}>>`)}`;
+    const walks = vi.spyOn(Map.prototype, 'values');
+    try {
+      expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([11, 12, 13]);
+      expect(walks.mock.contexts.filter(map => typeof map === 'object' && map !== null && 'size' in map && map.size === 1000)).toHaveLength(0);
+    } finally {
+      walks.mockRestore();
+    }
+  });
+
+  it('compares each copy with the latest copy of its own object, even when the copy shares its span with another object', () => {
+    // Objects 11 and 12 share `(a)` in stream 3; in the later stream 4, 11 is `(a)` again and 12 is `(b)`.
+    const text = `%PDF-1.5\n${paddedStreamObject(3, 2, '11 0 12 0 ', '(a)')}${paddedStreamObject(4, 2, '11 0 12 4 ', '(a) (b)')}`;
+    expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([12]);
+  });
+
+  it('charges the bytes it compares between two copies up to the first byte that differs', () => {
+    // Copies differing in their last string byte compare 1001 bytes; copies differing in the first compare 2. Everything else they cost is the same.
+    expect(chargedBy(copies(`${'a'.repeat(999)}b`)) - chargedBy(copies(`b${'a'.repeat(999)}`))).toBe(999);
+  });
+
+  it('charges the values it visits when it compares copies by value', () => {
+    const equal = twoObjectStreams(1, '11 0', `[ ${HUNDRED_ONES}]`);
+    const different = twoObjectStreams(1, '11 0', `[ 2${HUNDRED_ONES.slice(1)}]`);
+    // An equal copy is visited whole, the array and its 100 integers; one whose first integer differs stops after the array and that integer.
+    expect(chargedBy(equal) - chargedBy(different)).toBe(99);
+    expect([reconstruct(equal).reconstruction.ambiguous, reconstruct(different).reconstruction.ambiguous]).toStrictEqual([[], [11]]);
+  });
+
+  it('reports the warnings of a shared member span with each member number at that member, and charges each repeat', () => {
+    // Members 11 and 13 share a name with a malformed escape; member 12, listed between them, has a name with a null byte.
+    const warned = paddedObjectStream(3, '11 0 12 6 13 0 ', '/A#zz /B#00');
+    expect(reconstruct(warned).warnings.map(warning => [warning.code, warning.objectNumber])).toStrictEqual([
+      ['objstm-offsets-unsorted', 3],
+      ['malformed-name-escape', 11],
+      ['name-contains-null', 12],
+      ['malformed-name-escape', 13],
+    ]);
+  });
+
+  it.each([
+    // One warning, charged 128, less than the 133 its parse cost: one value and 5 bytes.
+    ['/A#zz', 128],
+    // Four warnings, which would be charged 512, charged the 133 their parse cost.
+    ['/####', 133],
+  ])('charges member 13 repeating the warnings of %s the smaller of 128 per warning and what the shared parse cost', (name, charge) => {
+    // The control spells the name with a well-formed escape, so member 13 repeats no warning.
+    expect(chargedBy(paddedObjectStream(3, '11 0 12 6 13 0 ', `${name} /B#00`)) - chargedBy(paddedObjectStream(3, '11 0 12 6 13 0 ', '/A#41 /B#00'))).toBe(
+      charge,
+    );
+  });
+
+  it('charges a repeated duplicate-key warning the bytes of the key it copies', () => {
+    const key = 'K'.repeat(100);
+    // The control's second key differs in its last byte, so it gives no warning; member 12 repeating the warning is charged 128 plus the 100 bytes of the copied key.
+    expect(
+      chargedBy(paddedObjectStream(2, '11 0 12 0 ', `<</${key} 1/${key} 2>>`)) -
+        chargedBy(paddedObjectStream(2, '11 0 12 0 ', `<</${key} 1/${key.slice(1)}L 2>>`)),
+    ).toBe(228);
+  });
+
+  it('gives each member sharing a span its own copy of a repeated key', () => {
+    const keys = reconstruct(paddedObjectStream(2, '11 0 12 0 ', '<</K 1/K 2>>')).warnings.map(warning => [warning.objectNumber, warning.key]);
+    expect(keys).toStrictEqual([
+      [11, latin1Bytes('K')],
+      [12, latin1Bytes('K')],
+    ]);
+    expect(keys[0]?.[1]).not.toBe(keys[1]?.[1]);
+  });
+
+  it('records every member of an unreadable shared span as unreadable', () => {
+    const { reconstruction } = reconstruct(paddedObjectStream(3, '11 0 12 0 13 4 ', '1 2 (c)'));
+    expect([located(reconstruction), reconstruction.unreadable, reconstruction.ambiguous]).toStrictEqual([
+      [
+        [3, 'file', 9],
+        [13, 'compressed', 3],
+      ],
+      [11, 12],
+      [],
+    ]);
+  });
+
+  it.each([
+    ['(b)', [11]],
+    ['(a)', []],
+  ])('compares members at the same offset of two object streams by their own values, %s after (a)', (later, ambiguous) => {
+    const { reconstruction } = reconstruct(`%PDF-1.5\n${oneMemberStream(3, '(a)')}\n${oneMemberStream(4, later)}\n`);
+    expect([reconstruction.index.get(11), reconstruction.ambiguous]).toStrictEqual([{ type: COMPRESSED, location: 4, generation: 0 }, ambiguous]);
   });
 
   it('ranks object-stream members at their stream position against top-level copies', () => {
