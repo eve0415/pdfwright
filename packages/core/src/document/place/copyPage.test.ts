@@ -105,8 +105,9 @@ const copiesOf = (target: PdfDocument | LoadedDocument): ReadonlyArray<string> =
 const copiedNumbers = (target: PdfDocument | LoadedDocument, source: LoadedDocument): ReadonlyArray<number> =>
   [...(placementHostOf(target)?.sources.get(editedOf(source))?.keys() ?? [])].map(key => Number(key.split(' ')[0])).toSorted((left, right) => left - right);
 
-// The heap estimate of an object read from the file: 40 bytes per byte of its syntax, a stream's dictionary only, and 128.
-const heap = (body: string): number => 40 * (body.includes('\nstream\n') ? body.slice(0, body.indexOf('\nstream\n')) : body).length + 128;
+// The heap estimate of an object read from the file: 40 bytes per byte of its syntax, a stream's dictionary only, and 128, and 256 for each name, string, invalid token and dictionary key the copy holds in a typed array of its own.
+const heap = (body: string, typedArrays: number): number =>
+  40 * (body.includes('\nstream\n') ? body.slice(0, body.indexOf('\nstream\n')) : body).length + 128 + 256 * typedArrays;
 
 const FONT = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>';
 const CONTENT = streamBody('', 'BT /F1 9 Tf ET');
@@ -159,7 +160,7 @@ describe('the objects a page reaches', () => {
       [FONT, '<<>> stream BT /F1 9 Tf ET'],
       '<</Font<</F1 0 0 R/F2 0 0 R>>>>',
       [1],
-      { objects: 2, bytes: heap(FONT) + heap(CONTENT) + resources, reused: 0 },
+      { objects: 2, bytes: heap(FONT, 6) + heap(CONTENT, 0) + resources, reused: 0 },
       { severedReferences: 0, droppedEntries: 0, resourceless: 0 },
     ]);
   });
@@ -273,7 +274,7 @@ describe('reusing copies across calls', () => {
     const again = copyPage(target, source, 0);
     expect([other.copied.objects, again.copied, copiesOf(target).slice(2), again.resources]).toStrictEqual([
       1,
-      { objects: 1, bytes: heap('<</Font<</F1 5 0 R>>>>'), reused: 1 },
+      { objects: 1, bytes: heap('<</Font<</F1 5 0 R>>>>', 2), reused: 1 },
       ['<</BaseFont/Times-Roman>>', '<</Font<</F1 2 0 R>>>>'],
       { kind: 'reference', objectNumber: 3, generation: 0 },
     ]);
@@ -512,7 +513,7 @@ describe('reading the source', () => {
     const page = copyPage(target, source, 0);
     expect([copiesOf(target), page.copied]).toStrictEqual([
       ['<</Font<</F1 1 0 R>>>>', FONT, '<<>> stream BT /F1 9 Tf ET'],
-      { objects: 3, bytes: heap('<</Font<</F1 6 0 R>>>>') + heap(FONT) + heap(CONTENT), reused: 0 },
+      { objects: 3, bytes: heap('<</Font<</F1 6 0 R>>>>', 2) + heap(FONT, 6) + heap(CONTENT, 0), reused: 0 },
     ]);
   });
 
@@ -758,6 +759,29 @@ describe('the limits of one copy', () => {
     expect(copyPage(target, source, 0, { maxCopiedObjects: 2 }).copied.objects).toBe(2);
   });
 
+  it('counts a typed array for each name, string, invalid token and dictionary key an object copied anew holds, edited or read from the file', () => {
+    const named = '<</Key/value/Text(x)>>';
+    const listed = '[/a (b) 1.2.3 4]';
+    const marked = streamBody('/Kind/Mark', 'x');
+    const source = load('/Resources 4 0 R', [
+      { number: 4, body: '<</Properties<</A 5 0 R/B 6 0 R/C 7 0 R/D 8 0 R/E 9 0 R>>>>' },
+      { number: 5, body: named },
+      { number: 6, body: listed },
+      { number: 7, body: '0' },
+      { number: 8, body: '(alone)' },
+      { number: 9, body: marked },
+    ]);
+    source.set(pdfReference(7, 0), {
+      kind: 'array',
+      items: [pdfName('n'), { kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('K').bytes, { kind: 'integer', value: 1 }]]) }],
+    });
+    // The edited object's syntax, as the estimate counts it: two for the array's brackets and one separator, two and the name, four for the dictionary's brackets, and two and the key, and the integer.
+    const edited = 40 * (3 + 2 + 4 + 3 + 1) + 128 + 256 * 2;
+    expect(copyPage(createDocument(), source, 0).copied.bytes).toBe(
+      heap('<</Properties<</A 5 0 R/B 6 0 R/C 7 0 R/D 8 0 R/E 9 0 R>>>>', 6) + heap(named, 4) + heap(listed, 3) + edited + heap('(alone)', 1) + heap(marked, 2),
+    );
+  });
+
   it('copies objects of exactly maxCopiedBytes and refuses one byte less', () => {
     const { bytes } = copyPage(createDocument(), load('/Resources 6 0 R/Contents 4 0 R', objects), 0).copied;
     const at = (maxCopiedBytes: number): string => {
@@ -767,7 +791,11 @@ describe('the limits of one copy', () => {
         return error instanceof ResourceLimitError ? error.reason : String(error);
       }
     };
-    expect([bytes, at(bytes), at(bytes - 1)]).toStrictEqual([heap(CONTENT) + heap(FONT) + heap('<</Font<</F1 5 0 R>>>>'), String(bytes), 'max-copied-bytes']);
+    expect([bytes, at(bytes), at(bytes - 1)]).toStrictEqual([
+      heap(CONTENT, 0) + heap(FONT, 6) + heap('<</Font<</F1 5 0 R>>>>', 2),
+      String(bytes),
+      'max-copied-bytes',
+    ]);
   });
 
   it('counts the direct Resources and Group of a page against maxCopiedBytes', () => {
@@ -785,7 +813,7 @@ describe('the limits of one copy', () => {
   });
 
   it('counts against the limits the objects copied anew only because they reach an edited one', () => {
-    const resources = heap('<</Font<</F1 5 0 R>>>>');
+    const resources = heap('<</Font<</F1 5 0 R>>>>', 2);
     const [, bytes = 0] = recopy({}).split(' ').map(Number);
     expect([
       recopy({ maxCopiedObjects: 2 }),
@@ -827,7 +855,7 @@ describe('the limits of one copy', () => {
         }
       }),
     ).toStrictEqual(Array.from({ length: calls.length }, () => 'InvalidArgumentError'));
-    expect(copyPage(target, source, 0, { maxCopiedObjects: 1, maxCopiedBytes: heap(CONTENT) }).contents).toStrictEqual([0]);
+    expect(copyPage(target, source, 0, { maxCopiedObjects: 1, maxCopiedBytes: heap(CONTENT, 0) }).contents).toStrictEqual([0]);
   });
 });
 

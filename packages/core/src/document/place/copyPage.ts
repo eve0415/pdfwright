@@ -51,6 +51,8 @@ export interface CopiedPage {
 }
 
 const GIBIBYTE = 1024 * 1024 * 1024;
+// Heap bytes of the typed array a copy holds for each name, string, invalid token and dictionary key: a name value holding a two-byte Uint8Array was measured at about 274 heap bytes against about 50 for an integer value, so about 224 for the typed array, rounded up.
+const TYPED_ARRAY_BYTES = 256;
 const STREAM_DATA = new Set<string>(['view', 'copy']);
 const DEFAULT_MAX_OBJECTS = 1_000_000;
 
@@ -349,6 +351,9 @@ const objectsLimit = (limit: number): ResourceLimitError =>
 const bytesLimit = (limit: number): ResourceLimitError =>
   new ResourceLimitError('max-copied-bytes', `the objects the page reaches would take more than maxCopiedBytes (${String(limit)} bytes) to copy`);
 
+// Whether a value is copied with a typed array of its own: a name, a string or an invalid token.
+const typed = (value: PdfObject): boolean => value.kind === 'name' || value.kind === 'string' || value.kind === 'invalid';
+
 // Whether a stream is a form or image XObject, whose DROPPED entries are left out.
 const isXObject = (dictionary: PdfDictionaryEntries): boolean => {
   const subtype = nameText(dictionary.get(SUBTYPE));
@@ -373,7 +378,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
   const { edited, structure, earlier, views, copyData, maxObjects, maxBytes } = context;
   const meter = currentMeter();
   const closure: Closure = { numbers: [], generations: [], values: [], changes: [], data: [], bytes: [], targets: [], prior: [], anew: [], index: new Map() };
-  const rootBytes = rootBytesOf(roots);
+  let rootBytes = rootBytesOf(roots);
   let anewObjects = 0;
   let anewBytes = rootBytes;
   if (anewBytes > maxBytes) {
@@ -389,6 +394,21 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
     values.push(value);
     owners.push(owner);
   };
+  // Adds bytes a copy of the owner's value takes, to the bytes copied anew when the owner is a direct root or an object copied anew, checking the cap as they grow.
+  const grow = (owner: number, amount: number): void => {
+    if (owner < 0) {
+      rootBytes += amount;
+    } else {
+      closure.bytes[owner] = (closure.bytes[owner] ?? 0) + amount;
+      if (closure.anew[owner] !== true) {
+        return;
+      }
+    }
+    anewBytes += amount;
+    if (anewBytes > maxBytes) {
+      throw bytesLimit(maxBytes);
+    }
+  };
   // Pushed one by one: spreading a large array into push can exceed the engine's argument limit.
   const pushChildren = (value: PdfObject, owner: number): void => {
     if (value.kind === 'array') {
@@ -396,6 +416,8 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
         push(item, owner);
       }
     } else if (value.kind === 'dictionary') {
+      // Each key is copied with a typed array of its own, as entries() yields.
+      grow(owner, TYPED_ARRAY_BYTES * value.entries.size);
       for (const [, item] of value.entries.entries()) {
         push(item, owner);
       }
@@ -411,6 +433,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
           droppedEntries++;
           continue;
         }
+        grow(owner, TYPED_ARRAY_BYTES);
         push(item, owner);
       }
     }
@@ -504,6 +527,9 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
     if (isResourceless(value)) {
       resourceless++;
     }
+    if (typed(value)) {
+      grow(index, TYPED_ARRAY_BYTES);
+    }
     pushChildren(value, index);
     return index;
   };
@@ -517,6 +543,9 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
   for (let value = values.pop(), owner = owners.pop() ?? -1; value !== undefined; value = values.pop(), owner = owners.pop() ?? -1) {
     meter.charge(VALUE_WEIGHT);
     if (value.kind !== 'reference') {
+      if (typed(value)) {
+        grow(owner, TYPED_ARRAY_BYTES);
+      }
       pushChildren(value, owner);
       continue;
     }
