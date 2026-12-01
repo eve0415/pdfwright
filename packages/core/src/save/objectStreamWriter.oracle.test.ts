@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { readerReports, runQpdf, runText } from '../../../../scripts/readerOracle.ts';
+import { readerReports, runChecked, runQpdf, runTool } from '../../../../scripts/readerOracle.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { packedPdf } from '../testing/packedPdf.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
@@ -56,7 +56,7 @@ const OBJECTS = new Map<number, PdfObject>([
   ...Array.from({ length: 200 }, (_, index) => [13 + index, pdfInteger(index)] as const),
 ]);
 
-// Members as qpdf and MuPDF print them: MuPDF between its own obj and endobj lines, which are dropped here, and with upper-case hexadecimal digits.
+// Members as qpdf and MuPDF print them: MuPDF between its own obj and endobj lines, which are dropped here, and with upper-case hexadecimal digits. Object 9, a null, stays top-level.
 const SHOWN = new Map<number, readonly [string, string]>([
   [2, ['190', '190']],
   [6, ['/EndsInAName', '/EndsInAName']],
@@ -68,7 +68,56 @@ const SHOWN = new Map<number, readonly [string, string]>([
   [212, ['199', '199']],
 ]);
 
-const mupdfValue = (shown: string): string => shown.trim().split('\n').slice(1, -1).join(' ');
+// What each reader prints for an object, and what it reports on stderr, where a repair or a parse error shows.
+const shownBy = async (file: string, objectNumber: number): Promise<ReadonlyArray<string>> => {
+  const qpdf = await runQpdf([`--show-object=${String(objectNumber)}`, file]);
+  const mupdf = await runChecked('mutool', ['show', file, String(objectNumber)]);
+  const value = new TextDecoder().decode(mupdf.stdout).trim().split('\n').slice(1, -1).join(' ');
+  return [qpdf.stdout.trim(), qpdf.stderr, value, mupdf.stderr];
+};
+
+// A page tree and a number far above it, so that the file is short for its highest object number: the members' stream is 301 and the cross-reference stream 302.
+const SPARSE = new Map<number, PdfObject>([
+  [
+    1,
+    dictionary([
+      ['Type', pdfName('Catalog')],
+      ['Pages', pdfReference(2, 0)],
+    ]),
+  ],
+  [
+    2,
+    dictionary([
+      ['Type', pdfName('Pages')],
+      ['Kids', pdfArray([pdfReference(3, 0)])],
+      ['Count', pdfInteger(1)],
+    ]),
+  ],
+  [
+    3,
+    dictionary([
+      ['Type', pdfName('Page')],
+      ['Parent', pdfReference(2, 0)],
+      ['MediaBox', box(pdfInteger(0), pdfInteger(0), pdfReference(300, 0), pdfInteger(10))],
+    ]),
+  ],
+  [300, pdfInteger(10)],
+]);
+
+// qpdf 12.2 reads no object numbered above a third of the file's length in bytes, rounded down; the packer's callers keep the highest number at or below it.
+const checked = async (
+  length: number,
+): Promise<{ readonly code: number; readonly warnings: ReadonlyArray<string>; readonly shown?: ReadonlyArray<string> }> => {
+  await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-objstm-'));
+  const file = path.join(directory.path, 'boundary.pdf');
+  await writeFile(file, packedPdf(SPARSE, [['Root', pdfReference(1, 0)]], { length, sparse: 'allow' }).bytes);
+  const check = await runTool('qpdf', ['--check', file]);
+  const warnings = check.output
+    .split('\n')
+    .filter(line => line.startsWith('WARNING'))
+    .map(line => line.replace(file, 'FILE'));
+  return check.code === 0 ? { code: check.code, warnings, shown: await shownBy(file, 300) } : { code: check.code, warnings };
+};
 
 describe('object streams read by qpdf, MuPDF, Ghostscript and poppler', () => {
   it('reads the box through a first member that is a bare number, and every member the packer wrote', async () => {
@@ -94,12 +143,18 @@ describe('object streams read by qpdf, MuPDF, Ghostscript and poppler', () => {
             : `${String(entry.objectNumber)}/0: compressed; stream = ${String(entry.field)}, index = ${String(entry.generation)}`,
         ),
     );
-    const shown = await Promise.all(
-      [...SHOWN.keys()].map(async objectNumber => [
-        (await runQpdf([`--show-object=${String(objectNumber)}`, file])).stdout.trim(),
-        mupdfValue(await runText('mutool', ['show', file, String(objectNumber)])),
-      ]),
-    );
-    expect(shown).toStrictEqual([...SHOWN.values()]);
+    const shown = await Promise.all([...SHOWN.keys()].map(async objectNumber => shownBy(file, objectNumber)));
+    expect(shown).toStrictEqual([...SHOWN.values()].map(([qpdf, mupdf]) => [qpdf, '', mupdf, '']));
+  });
+
+  it('checks a file whose highest object number, 302, is a third of its 906 bytes', async () => {
+    await expect(checked(906)).resolves.toStrictEqual({ code: 0, warnings: [], shown: ['10', '', '10', ''] });
+  });
+
+  it('warns about a file one byte shorter, whose highest object number qpdf does not read', async () => {
+    await expect(checked(905)).resolves.toStrictEqual({
+      code: 3,
+      warnings: ['WARNING: FILE: reported number of objects (303) is not one plus the highest object number (301)'],
+    });
   });
 });
