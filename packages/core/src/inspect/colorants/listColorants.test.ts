@@ -937,6 +937,18 @@ describe('optional content', () => {
     ]).toStrictEqual(['Gold spot p= s=colour-space-only d=resources,hidden-optional-content', 'Gold spot p= s=invisible-text d=resources']);
   });
 
+  it('reports text at alpha 0 in a form its own OC entry hides as hidden, not as invisible text', () => {
+    // Selected in the skipped form, the space is not selected at all, and its alpha-0 text claims no plate either.
+    const form: TestObject = {
+      number: 160,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 10 10]/OC 151 0 R/Resources<</ColorSpace<</CSf ${separation('Gold')}>>/ExtGState<</A0<</ca 0>>>>${FONT}>>`,
+        '/CSf cs 1 scn /A0 gs BT /F1 10 Tf (A) Tj ET',
+      ),
+    };
+    expect(gold('/Fm Do', { resources: '/XObject<</Fm 160 0 R>>', objects: [form] })).toBe('Gold spot p= s= d=resources,hidden-optional-content');
+  });
+
   it('reports an annotation its OC entry hides, whether or not it prints, as skippable', () => {
     const annotations =
       '/Annots[<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 151 0 R/AP<</N 160 0 R>>>> <</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 6/OC 151 0 R/AP<</N 166 0 R>>>>]';
