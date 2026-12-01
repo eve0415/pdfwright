@@ -88,6 +88,11 @@ const NONE: Membership = { visibility: 'none', warnings: [], complete: true };
 
 const POLICIES = new Set(['AllOn', 'AnyOn', 'AnyOff', 'AllOff']);
 
+// The categories of Table 102 a usage application dictionary can name.
+const CATEGORY_KEYS: ReadonlyMap<string, Uint8Array> = new Map(
+  ['Print', 'View', 'Export', 'Zoom', 'User', 'Language'].map(name => [name, pdfName(name).bytes]),
+);
+
 const STATE_ENTRIES: ReadonlyMap<string, string> = new Map([
   ['Print', 'PrintState'],
   ['View', 'ViewState'],
@@ -188,15 +193,20 @@ class Reads {
 
 // A usage dictionary's recommendation for one category, by the list after ISO 32000-1:2008, Table 103: `maybe` where it depends on the reader's surroundings, undefined for none. A Print category without PrintState leaves the state unchanged; a group without the Language or User entry gets OFF, as "All other groups" and "otherwise" say.
 const recommendation = (reads: Reads, usage: PdfDictionaryEntries | undefined, category: string, failed: Failed): 'on' | 'off' | 'maybe' | undefined => {
+  // Only the names Table 102 defines are looked up, so a name no constant spells, such as one with an escaped space, is passed over rather than rebuilt.
+  const key = CATEGORY_KEYS.get(category);
+  if (key === undefined) {
+    return undefined;
+  }
   const entry = STATE_ENTRIES.get(category);
-  const present = usage?.has(pdfName(category).bytes) ?? false;
+  const present = usage?.has(key) ?? false;
   if (entry === undefined) {
     if (category === 'Language' || category === 'User') {
       return present ? 'maybe' : 'off';
     }
     return category === 'Zoom' && present ? 'maybe' : undefined;
   }
-  const state = nameOf(reads.read(reads.dictionary(usage?.get(pdfName(category).bytes), failed)?.get(pdfName(entry).bytes), failed));
+  const state = nameOf(reads.read(reads.dictionary(usage?.get(key), failed)?.get(pdfName(entry).bytes), failed));
   if (state === 'ON') {
     return 'on';
   }

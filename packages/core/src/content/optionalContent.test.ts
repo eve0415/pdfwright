@@ -125,6 +125,7 @@ describe('optional content configuration', () => {
     ['Print with a category the usage dictionary lacks', `/Event/Print/Category[/Print]`, '/View<</ViewState/OFF>>', 'visible'],
     ['Print with a Language category the usage dictionary lacks', `/Event/Print/Category[/Language]`, '/View<</ViewState/ON>>', 'visible optional-content'],
     ['Print with a User category the usage dictionary lacks', `/Event/Print/Category[/User]`, '/View<</ViewState/ON>>', 'visible optional-content'],
+    ['Print with a category Table 102 does not name, spelled with an escape', '/Event/Print/Category[/Bad#20Name]', '/View<</ViewState/OFF>>', 'visible'],
   ])('warns of a usage application dictionary with Event %s only when printing could change a state', (_name, application, usage, expected) => {
     // Table 103: each category of a usage application dictionary for Print yields a recommended state; a printing application uses the default configuration (8.11.4.5), so the state stays as D gives it.
     const objects = [{ number: 13, body: `<</Type/OCG/Name(D)/Usage<<${usage}>>>>` }];
