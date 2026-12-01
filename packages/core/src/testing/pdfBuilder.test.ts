@@ -1,8 +1,9 @@
-import type { TestSection } from './pdfBuilder.ts';
+import type { TestObjectStream, TestSection } from './pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pdfReference, pdfString } from '../object/pdfObject.ts';
 
@@ -24,35 +25,52 @@ describe('Latin-1 text and bytes', () => {
     ['an en dash', 'a–b'],
     ['an astral character', 'x\u{1F600}'],
   ])('refuses %s', (_, text) => {
-    expect(() => latin1Bytes(text)).toThrow(RangeError);
+    expect(() => latin1Bytes(text)).toThrow(InvalidArgumentError);
+    expect(() => latin1Bytes(text)).toThrow(expect.objectContaining({ reason: 'not-latin1' }));
   });
 
   it('writes a Latin-1 stream body with a Length that counts its bytes, and refuses a body it cannot write', () => {
     const pdf = buildPdf([{ xref: 'classic', objects: [CATALOG, PAGES, { number: 3, body: streamBody('', 'été') }], trailer: '/Root 1 0 R' }]);
     expect([pdf.bytes.length, pdf.text.includes('/Length 3>>\nstream\nété\nendstream')]).toStrictEqual([pdf.text.length, true]);
-    expect(() => buildPdf([{ xref: 'classic', objects: [CATALOG, PAGES, { number: 3, body: streamBody('', '–') }] }])).toThrow(RangeError);
+    const unwritable = () => buildPdf([{ xref: 'classic', objects: [CATALOG, PAGES, { number: 3, body: streamBody('', '–') }] }]);
+    expect(unwritable).toThrow(InvalidArgumentError);
+    expect(unwritable).toThrow(expect.objectContaining({ reason: 'not-latin1' }));
   });
 });
 
 describe('sections the builder refuses', () => {
   const member = { number: 4, body: '(member)' };
   it.each([
-    ['object streams under a classic table', { xref: 'classic', objects: [CATALOG], objectStreams: [{ number: 3, members: [member] }] }],
-    ['object number 0', { xref: 'classic', objects: [{ number: 0, body: 'null' }] }],
-    ['a fractional object number', { xref: 'classic', objects: [{ number: 1.5, body: 'null' }] }],
-    ['a generation above 65535', { xref: 'classic', objects: [{ number: 1, generation: 65_536, body: 'null' }] }],
-    ['a negative generation', { xref: 'stream', objects: [{ number: 1, generation: -1, body: 'null' }] }],
-    ['an object-stream member numbered 0', { xref: 'stream', objects: [CATALOG], objectStreams: [{ number: 3, members: [{ number: 0, body: 'null' }] }] }],
-    ['a cross-reference stream numbered like an object', { xref: 'stream', objects: [CATALOG, PAGES], xrefStreamNumber: 2 }],
+    [
+      'object streams under a classic table',
+      { xref: 'classic', objects: [CATALOG], objectStreams: [{ number: 3, members: [member] }] },
+      'classic-object-streams',
+    ],
+    ['object number 0', { xref: 'classic', objects: [{ number: 0, body: 'null' }] }, 'cross-reference-entry'],
+    ['a fractional object number', { xref: 'classic', objects: [{ number: 1.5, body: 'null' }] }, 'cross-reference-entry'],
+    ['a generation above 65535', { xref: 'classic', objects: [{ number: 1, generation: 65_536, body: 'null' }] }, 'cross-reference-entry'],
+    ['a negative generation', { xref: 'stream', objects: [{ number: 1, generation: -1, body: 'null' }] }, 'cross-reference-entry'],
+    [
+      'an object-stream member numbered 0',
+      { xref: 'stream', objects: [CATALOG], objectStreams: [{ number: 3, members: [{ number: 0, body: 'null' }] }] },
+      'cross-reference-entry',
+    ],
+    ['a cross-reference stream numbered like an object', { xref: 'stream', objects: [CATALOG, PAGES], xrefStreamNumber: 2 }, 'xref-stream-number'],
     [
       'a cross-reference stream numbered like an object-stream member',
       { xref: 'stream', objects: [CATALOG], objectStreams: [{ number: 3, members: [member] }], xrefStreamNumber: 4 },
+      'xref-stream-number',
     ],
-    ['a cross-reference stream number on a classic section', { xref: 'classic', objects: [CATALOG], xrefStreamNumber: 9 }],
-    ['a cross-reference stream encoding on a classic section', { xref: 'classic', objects: [CATALOG], xrefStreamEncoding: 'none' }],
-    ['a cross-reference stream numbered 0', { xref: 'stream', objects: [CATALOG], xrefStreamNumber: 0 }],
-  ] as const)('refuses %s', (_, section) => {
-    expect(() => buildPdf([section])).toThrow(RangeError);
+    ['a cross-reference stream number on a classic section', { xref: 'classic', objects: [CATALOG], xrefStreamNumber: 9 }, 'xref-stream-number'],
+    [
+      'a cross-reference stream encoding on a classic section',
+      { xref: 'classic', objects: [CATALOG], xrefStreamEncoding: 'none' },
+      'classic-xref-stream-encoding',
+    ],
+    ['a cross-reference stream numbered 0', { xref: 'stream', objects: [CATALOG], xrefStreamNumber: 0 }, 'xref-stream-number'],
+  ] as const)('refuses %s', (_, section, reason) => {
+    expect(() => buildPdf([section])).toThrow(InvalidArgumentError);
+    expect(() => buildPdf([section])).toThrow(expect.objectContaining({ reason }));
   });
 
   it('accepts generation 65535, a number repeated within a section, and a later section reusing the stream number', () => {
@@ -246,11 +264,14 @@ describe('free lists', () => {
       ],
     ],
   ])('refuses to list %s as free', (_, free) => {
-    expect(() => buildPdf([{ xref: 'classic', objects, free }])).toThrow(RangeError);
+    expect(() => buildPdf([{ xref: 'classic', objects, free }])).toThrow(InvalidArgumentError);
+    expect(() => buildPdf([{ xref: 'classic', objects, free }])).toThrow(expect.objectContaining({ reason: 'free-entry' }));
   });
 
   it('refuses a cross-reference stream numbered like a free object', () => {
-    expect(() => buildPdf([{ xref: 'stream', objects, free: [{ number: 9, generation: 1 }], xrefStreamNumber: 9 }])).toThrow(RangeError);
+    const section = { xref: 'stream', objects, free: [{ number: 9, generation: 1 }], xrefStreamNumber: 9 } as const;
+    expect(() => buildPdf([section])).toThrow(InvalidArgumentError);
+    expect(() => buildPdf([section])).toThrow(expect.objectContaining({ reason: 'xref-stream-number' }));
   });
 
   it('leaves the members of an original hybrid section out of its classic table, so that its stream is consulted', () => {
@@ -345,5 +366,39 @@ describe('cross-reference stream encodings', () => {
   it('leaves the stream unfiltered when no encoding is given', () => {
     const { xrefStreamEncoding: _, ...original } = { ...ORIGINAL, xref: 'stream', xrefStreamEncoding: 'none' } as const;
     expect(buildPdf([original]).text).toBe(buildPdf([{ ...original, xrefStreamEncoding: 'none' }]).text);
+  });
+});
+
+// An object stream of two members of different lengths, so that a wrong second offset or a missing separator shows in the data.
+const STREAM_MEMBERS = [
+  { number: 4, body: '(four)' },
+  { number: 5, body: '[5 55]' },
+];
+
+const objectStream = (encoding: TestObjectStream['encoding']): TestSection => ({
+  xref: 'stream',
+  objects: [CATALOG, PAGES],
+  objectStreams: [encoding === undefined ? { number: 3, members: STREAM_MEMBERS } : { number: 3, members: STREAM_MEMBERS, encoding }],
+  trailer: '/Root 1 0 R',
+});
+
+describe('object stream encodings', () => {
+  const DATA = '4 0 5 7 \n(four)\n[5 55]\n';
+
+  it.each([
+    ['no encoding', undefined, '', (data: Uint8Array): Uint8Array => data],
+    ['none', 'none', '', (data: Uint8Array): Uint8Array => data],
+    ['flate', 'flate', '/Filter/FlateDecode', (data: Uint8Array): Uint8Array => inflateZlib(data).data],
+  ] as const)('writes %s as data that decodes to the members, and loads them', (_, encoding, filter, decode) => {
+    const pdf = buildPdf([objectStream(encoding)]);
+    const stream = pdf.offsets.get(3) ?? 0;
+    expect(pdf.text.slice(stream, pdf.text.indexOf('/Length', stream))).toBe(`3 0 obj\n<</Type/ObjStm/N 2/First 9${filter}`);
+    expect(latin1Text(decode(streamData(pdf.text, stream)))).toBe(DATA);
+    const document = loadDocument(pdf.bytes);
+    expect([document.structure.status, document.get(pdfReference(4, 0)), document.get(pdfReference(5, 0)).kind]).toStrictEqual([
+      'intact',
+      pdfString(latin1Bytes('four')),
+      'array',
+    ]);
   });
 });

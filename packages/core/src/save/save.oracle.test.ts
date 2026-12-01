@@ -1,5 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { BuildOptions, TestObject, TestSection } from '../testing/pdfBuilder.ts';
+import type { BuildPdfOptions, TestObject, TestSection } from '../testing/pdfBuilder.ts';
 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -143,7 +143,7 @@ const highPage = { number: 10_000, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0
 const highPages = { number: 2, body: '<</Type/Pages/Kids[10000 0 R]/Count 1>>' };
 const padding = (bytes: number): TestObject => ({ number: 5, body: streamBody('', `%${'0'.repeat(bytes)}`) });
 
-const rewrite = async <T>(sections: ReadonlyArray<TestSection>, options: BuildOptions, read: (file: string) => Promise<T>): Promise<T> => {
+const rewrite = async <T>(sections: ReadonlyArray<TestSection>, options: BuildPdfOptions, read: (file: string) => Promise<T>): Promise<T> => {
   const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-sparse-'));
   try {
     const file = path.join(directory, 'rewritten.pdf');

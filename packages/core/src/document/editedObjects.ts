@@ -17,7 +17,7 @@ export interface TrailerChange {
 }
 
 /** Why an edit needs the whole file written again: an incremental update would keep superseded content readable in earlier revisions. */
-export type FullRewriteReason = Exclude<InvalidArgumentReason, 'object-number-limit'>;
+export type FullRewriteReason = Extract<InvalidArgumentReason, 'metadata-history' | 'signed-document' | 'color-conversion'>;
 
 /** What a save hook needs to know about the save that runs it. */
 export interface SaveHookContext {

@@ -1,58 +1,75 @@
 // Builds small PDF files with computed offsets for parser, editor and comparison tests.
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 
+/** An indirect object of a test PDF, written as given; its body may be any text, so a test can write a malformed object on purpose. */
 export interface TestObject {
+  /** The object number, a positive safe integer. */
   readonly number: number;
+  /** The generation, from 0 to 65535; 0 by default. An object-stream member's generation is not written, since its cross-reference entry holds its index instead. */
   readonly generation?: number;
-  /** The text between "obj" and "endobj". */
+  /** The text between "obj" and "endobj", in Latin-1, written without a check that it is valid PDF syntax. */
   readonly body: string;
 }
 
+/** An object stream of a test PDF (ISO 32000-1:2008, 7.5.7), with N, First and the member offsets computed from its members. */
 export interface TestObjectStream {
+  /** The object number of the stream itself. */
   readonly number: number;
+  /** The objects stored in the stream, in this order, each followed by a line feed. */
   readonly members: ReadonlyArray<TestObject>;
-  /** Extra entries for the object stream dictionary, such as "/Extends 9 0 R". */
+  /** Extra entries for the object stream dictionary, written as given, such as "/Extends 9 0 R" or a second "/N" that contradicts the computed one. */
   readonly dictionary?: string;
-  /** How the object stream's data is encoded; unfiltered by default. */
-  readonly encoding?: 'flate';
+  /** How the object stream's data is stored: unfiltered (`'none'`, the default) or with FlateDecode (`'flate'`). */
+  readonly encoding?: 'none' | 'flate';
 }
 
 /** A free cross-reference entry. */
 export interface TestFreeObject {
+  /** The object number the entry frees, a positive safe integer that no other object or free entry of the section uses. */
   readonly number: number;
-  /** The generation the object number takes when it is next used. */
+  /** The generation the object number takes when it is next used, from 0 to 65535. */
   readonly generation: number;
 }
 
+/** One revision of a test PDF: its objects followed by a cross-reference section and trailer whose offsets the builder computes. */
 export interface TestSection {
+  /** The top-level objects, in file order. A number may appear twice in one section, which writes two objects and indexes the later one, as a damaged file can. */
   readonly objects: ReadonlyArray<TestObject>;
   /** Free entries, which object 0 links in ascending order with the last pointing back at 0 (ISO 32000-1:2008, 7.5.4); the list holds this section's entries only, not those an earlier section freed. The free entries an original section writes outside the list, object 0 when nothing is listed and every unused number of a classic or hybrid table, point at object 0 with generation 65535. */
   readonly free?: ReadonlyArray<TestFreeObject>;
-  /** A hybrid section writes top-level objects to a classic section whose XRefStm entry names a cross-reference stream for object-stream members. */
+  /** The cross-reference format: a classic table (ISO 32000-1:2008, 7.5.4), a cross-reference stream (7.5.8), or a hybrid section (7.5.8.4), which writes top-level objects to a classic table whose XRefStm entry names a cross-reference stream for object-stream members. */
   readonly xref: 'classic' | 'stream' | 'hybrid';
-  /** Trailer entries other than Size and Prev, such as "/Root 1 0 R". */
+  /** Trailer entries other than Size and Prev, written as given, such as "/Root 1 0 R"; a stream section writes them into the cross-reference stream's dictionary. */
   readonly trailer?: string;
-  /** Object streams, which need a cross-reference stream to index their members. */
+  /** Object streams, which need a cross-reference stream to index their members, so a classic section cannot have them. */
   readonly objectStreams?: ReadonlyArray<TestObjectStream>;
-  /** Object number of the cross-reference stream; defaults to one above every other number. */
+  /** Object number of the cross-reference stream, which no object, member or free entry of the section may use; defaults to one above every other number in the file, counting up for each section that takes the default. */
   readonly xrefStreamNumber?: number;
-  /** How the cross-reference stream's data is encoded: unfiltered by default, Flate, or Flate after the PNG Up predictor over rows of 7 bytes, as most writers do. */
+  /** How the cross-reference stream's data is encoded: unfiltered by default, Flate, or Flate after the PNG Up predictor over rows of 7 bytes, as most writers do. A classic section has no cross-reference stream to encode. */
   readonly xrefStreamEncoding?: 'none' | 'flate' | 'flate-up';
 }
 
+/** A built test PDF, with the text and offsets a test needs to damage it on purpose: edit `text` and encode it again with `latin1Bytes`. */
 export interface TestPdf {
+  /** The file, one byte per character of `text`. */
   readonly bytes: Uint8Array;
+  /** The file as Latin-1 text. */
   readonly text: string;
   /** Offset of each top-level object's header, by object number, for the newest copy. */
   readonly offsets: ReadonlyMap<number, number>;
-  /** Offset of each cross-reference section, oldest first. */
+  /** Offset of each cross-reference section, oldest first, which is what each startxref names. */
   readonly sections: ReadonlyArray<number>;
+  /** One above the highest object number in the file, cross-reference streams included, which the newest section writes as Size. */
   readonly size: number;
 }
 
-export interface BuildOptions {
+/** What `buildPdf` writes before the first object. */
+export interface BuildPdfOptions {
+  /** The header line, written as given; "%PDF-1.7" by default. A binary comment line follows it. */
   readonly header?: string;
+  /** Text written before the header, such as junk bytes a reader must skip; empty by default. The offsets count it. */
   readonly prefix?: string;
 }
 
@@ -62,19 +79,20 @@ interface Entry {
   readonly third: number;
 }
 
-/** One byte per character; a character above U+00FF has no single byte and would wrap, so it is refused. */
+/** Encodes text as Latin-1, one byte per character, for a test PDF's bytes or binary data inside a `TestObject` body; throws `InvalidArgumentError` `not-latin1` for a character above U+00FF, which has no single byte. */
 export const latin1Bytes = (text: string): Uint8Array => {
   const bytes = new Uint8Array(text.length);
   for (let index = 0; index < bytes.length; index++) {
     const codePoint = text.codePointAt(index) ?? 0;
     if (codePoint > 0xff) {
-      throw new RangeError(`U+${codePoint.toString(16).toUpperCase()} is not a Latin-1 character`);
+      throw new InvalidArgumentError(`U+${codePoint.toString(16).toUpperCase()} is not a Latin-1 character`, 'not-latin1');
     }
     bytes[index] = codePoint;
   }
   return bytes;
 };
 
+/** Decodes bytes as Latin-1, one character per byte, so binary data such as a compressed stream can be written into a `TestObject` body and comes out unchanged in the built file. */
 export const latin1Text = (bytes: Uint8Array): string => {
   let text = '';
   for (const byte of bytes) {
@@ -83,7 +101,7 @@ export const latin1Text = (bytes: Uint8Array): string => {
   return text;
 };
 
-/** A stream object body whose Length matches its data. */
+/** A stream object body whose Length counts the characters of its data, which is the byte count once `buildPdf` writes it; data with a character above U+00FF is refused there, not here. The dictionary entries are written as given before Length, so a test can add a Filter or a second Length. */
 export const streamBody = (dictionary: string, data: string): string => `<<${dictionary}/Length ${String(data.length)}>>\nstream\n${data}\nendstream`;
 
 const pad = (value: number, width: number): string => String(value).padStart(width, '0');
@@ -193,7 +211,7 @@ class TestPdfWriter {
   readonly offsets = new Map<number, number>();
   readonly sections: Array<number> = [];
 
-  constructor(sections: ReadonlyArray<TestSection>, options: BuildOptions) {
+  constructor(sections: ReadonlyArray<TestSection>, options: BuildPdfOptions) {
     this.text = `${options.prefix ?? ''}${options.header ?? '%PDF-1.7'}\n%\u00E2\u00E3\u00CF\u00D3\n`;
     this.size = highestNumber(sections) + 1;
     this.xrefNumber = this.size;
@@ -282,14 +300,17 @@ class TestPdfWriter {
 const checkSection = (section: TestSection, index: number): void => {
   // ISO 32000-1:2008, 7.5.8.3: only a cross-reference stream has type 2 entries for object-stream members; a classic table would list them as free.
   if (section.xref === 'classic' && (section.objectStreams?.length ?? 0) > 0) {
-    throw new RangeError(`section ${String(index)} has object streams but a classic cross-reference table`);
+    throw new InvalidArgumentError(`section ${String(index)} has object streams but a classic cross-reference table`, 'classic-object-streams');
   }
   const objects = [...section.objects, ...(section.objectStreams ?? []).flatMap(stream => [stream, ...stream.members])];
   // ISO 32000-1:2008, 7.3.10: object numbers are positive integers and generations are non-negative; 7.5.4 limits a generation to five digits, at most 65535.
   for (const object of objects) {
     const generation = 'generation' in object ? (object.generation ?? 0) : 0;
     if (!Number.isSafeInteger(object.number) || object.number < 1 || !Number.isInteger(generation) || generation < 0 || generation > 65_535) {
-      throw new RangeError(`section ${String(index)} has object ${String(object.number)} ${String(generation)}, which a cross-reference entry cannot hold`);
+      throw new InvalidArgumentError(
+        `section ${String(index)} has object ${String(object.number)} ${String(generation)}, which a cross-reference entry cannot hold`,
+        'cross-reference-entry',
+      );
     }
   }
   const free = section.free ?? [];
@@ -303,7 +324,7 @@ const checkSection = (section: TestSection, index: number): void => {
       object.generation > 65_535 ||
       taken
     ) {
-      throw new RangeError(`section ${String(index)} cannot list object ${String(object.number)} ${String(object.generation)} as free`);
+      throw new InvalidArgumentError(`section ${String(index)} cannot list object ${String(object.number)} ${String(object.generation)} as free`, 'free-entry');
     }
   }
   const stream = section.xrefStreamNumber;
@@ -311,15 +332,24 @@ const checkSection = (section: TestSection, index: number): void => {
     stream !== undefined &&
     (section.xref === 'classic' || !Number.isSafeInteger(stream) || stream < 1 || [...objects, ...free].some(object => object.number === stream))
   ) {
-    throw new RangeError(`section ${String(index)} cannot number its cross-reference stream ${String(stream)}`);
+    throw new InvalidArgumentError(`section ${String(index)} cannot number its cross-reference stream ${String(stream)}`, 'xref-stream-number');
   }
   if (section.xref === 'classic' && section.xrefStreamEncoding !== undefined) {
-    throw new RangeError(`section ${String(index)} has a classic table, so it has no cross-reference stream to encode`);
+    throw new InvalidArgumentError(
+      `section ${String(index)} has a classic table, so it has no cross-reference stream to encode`,
+      'classic-xref-stream-encoding',
+    );
   }
 };
 
-/** Writes one PDF: the first section is the original file and each further section an incremental update whose Prev points at the one before. */
-export const buildPdf = (sections: ReadonlyArray<TestSection>, options: BuildOptions = {}): TestPdf => {
+/**
+ * Writes one PDF for a test: the first section is the original file and each further section an incremental update (ISO 32000-1:2008, 7.5.6) whose Prev points at the one before, with every offset, Size, First and Length the builder writes computed.
+ * Bodies, trailer entries and dictionary additions are written as given, so a test can build malformed objects, a missing or wrong Root, duplicate objects and contradictory entries; edit the returned `text` for damage the sections cannot express, such as a wrong startxref or a truncated file.
+ * An empty list of sections writes only the header lines.
+ * The output is for tests: its layout follows what pdfwright's own tests need, not what a production writer emits.
+ * Throws `InvalidArgumentError` for a section no cross-reference section can express, with the reason `classic-object-streams`, `cross-reference-entry`, `free-entry`, `xref-stream-number` or `classic-xref-stream-encoding`, and `not-latin1` for text with a character above U+00FF.
+ */
+export const buildPdf = (sections: ReadonlyArray<TestSection>, options: BuildPdfOptions = {}): TestPdf => {
   for (const [index, section] of sections.entries()) {
     checkSection(section, index);
   }
