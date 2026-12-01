@@ -6,6 +6,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { isRegular, isWhitespace } from './characterClass.ts';
+import { REGULAR_NUMBER_LENGTH } from './numberSpelling.ts';
 import { WindowEndError } from './windowEndError.ts';
 
 export type Keyword = 'true' | 'false' | 'null' | 'obj' | 'endobj' | 'stream' | 'endstream' | 'R' | 'xref' | 'trailer' | 'startxref' | 'other';
@@ -44,7 +45,17 @@ export interface LexContext {
   readonly warn: (warning: LoadWarning) => void;
   /** Decoded name bytes by their latin1 spelling, so that equal names share one array; absent, every name is an array of its own. */
   readonly names?: Map<string, Uint8Array> | undefined;
+  /**
+   * Called, for a reader that asks, with the source offset of each token that renderers have been seen to read differently, each time the token is read, and with what it is:
+   * a `number`, a token that begins as one, of more than 32 characters, where Ghostscript 10.05.1 and MuPDF 1.25.1 read a number into 256 characters and cut a longer one;
+   * a `name` with a null byte, where Ghostscript and Poppler 25.03 end it, a NUMBER SIGN that two hexadecimal digits do not follow, where Poppler reads a delimiter as a digit, or more than 127 bytes, of which MuPDF keeps 127;
+   * a literal `string` with a CARRIAGE RETURN, which ISO 32000-1:2008, 7.3.4.2 reads as a LINE FEED, alone or with one, and the renderers each otherwise.
+   */
+  readonly irregularToken?: ((offset: number, kind: IrregularToken) => void) | undefined;
 }
+
+/** What a token a lexer reports as irregular is. */
+export type IrregularToken = 'number' | 'name' | 'string';
 
 const KEYWORDS: ReadonlyMap<string, Keyword> = new Map(
   (['true', 'false', 'null', 'obj', 'endobj', 'stream', 'endstream', 'R', 'xref', 'trailer', 'startxref'] as const).map(keyword => [keyword, keyword]),
@@ -84,6 +95,16 @@ const hexValue = (byte: number | undefined): number => {
     return byte - 0x57;
   }
   return -1;
+};
+
+// Whether the bytes of a name hold a NUMBER SIGN that two hexadecimal digits do not follow (7.3.5).
+const malformed = (bytes: Uint8Array, start: number, end: number): boolean => {
+  for (let index = start; index < end; index++) {
+    if (bytes[index] === 0x23 && (index + 2 >= end || hexValue(bytes[index + 1]) < 0 || hexValue(bytes[index + 2]) < 0)) {
+      return true;
+    }
+  }
+  return false;
 };
 
 const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
@@ -286,6 +307,9 @@ export class Lexer {
     if (isRegular(byte)) {
       const end = this.regularEnd(start);
       if (startsNumber(byte)) {
+        if (end - start > REGULAR_NUMBER_LENGTH) {
+          this.context.irregularToken?.(this.base + start, 'number');
+        }
         return numberToken(this.bytes, start, end);
       }
       return { kind: 'keyword', keyword: KEYWORDS.get(latin1(this.bytes, start, end)) ?? 'other', start, end };
@@ -348,8 +372,11 @@ export class Lexer {
     if (decoded.length > 127) {
       this.warn({ code: 'name-too-long', detail: `a name has ${String(decoded.length)} bytes` }, start);
     }
+    const { names, irregularToken } = this.context;
+    if (irregularToken !== undefined && (decoded.includes(0) || decoded.length > 127 || malformed(bytes, start + 1, end))) {
+      irregularToken(this.base + start, 'name');
+    }
     const candidate = Uint8Array.from(decoded);
-    const { names } = this.context;
     if (names === undefined) {
       return { kind: 'name', bytes: candidate, start, end };
     }
@@ -401,6 +428,9 @@ export class Lexer {
         }
         output.writeByte(byte);
       }
+    }
+    if (this.context.irregularToken !== undefined && bytes.subarray(start, index).includes(0x0d)) {
+      this.context.irregularToken(this.base + start, 'string');
     }
     return { kind: 'string', bytes: output.toUint8Array(), encoding: 'literal', start, end: index };
   }

@@ -180,10 +180,10 @@ describe('indexed palettes', () => {
   );
 
   it(
-    'gives no colour for an index that rounds past hival, a hival past 255 or written as a real, or a palette too short for the entry',
+    'gives no colour for an index that rounds past hival, a hival past 255 or written as a real, or a palette too short for its hival, whichever entry is asked',
     inside(() => {
       const lookup = palettes();
-      // 8.6.6.3 adjusts an index past hival "to the nearest value within that range", as Ghostscript 10.05.1 and MuPDF 1.25.1 paint it, but Poppler 25.03 paints black. 8.6.6.3 also says "hival shall be no greater than 255". The palette of S8 holds 5 bytes, one short of the second entry.
+      // 8.6.6.3 adjusts an index past hival "to the nearest value within that range", as Ghostscript 10.05.1 and MuPDF 1.25.1 paint it, but Poppler 25.03 paints black. 8.6.6.3 also says "hival shall be no greater than 255". The palette of S8 holds 5 bytes, one short of the second entry, and Poppler 25.03 refuses the whole palette.
       // 8.6.6.3: hival "shall be an integer"; Poppler 25.03 refuses a real one and paints black.
       expect([
         lookup('S4', 1.49),
@@ -194,7 +194,7 @@ describe('indexed palettes', () => {
         lookup('S8', 0),
         lookup('S11', 0),
         lookup('S0', 0),
-      ]).toStrictEqual([[1, 128 / 255, 0], undefined, undefined, undefined, undefined, [0, 0, 0], undefined, [0]]);
+      ]).toStrictEqual([[1, 128 / 255, 0], undefined, undefined, undefined, undefined, undefined, undefined, [0]]);
     }),
   );
 });

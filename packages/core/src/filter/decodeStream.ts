@@ -11,12 +11,12 @@ import { InflateOutput, inflateZlibInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
-import { decodeAscii85 } from './ascii85.ts';
-import { decodeAsciiHex } from './asciiHex.ts';
+import { ascii85End, decodeAscii85 } from './ascii85.ts';
+import { asciiHexEnd, decodeAsciiHex } from './asciiHex.ts';
 import { BoundedOutput } from './boundedOutput.ts';
-import { decodeLzw } from './lzw.ts';
+import { decodeLzwWithEnd } from './lzw.ts';
 import { predictorInputLimit, undoPredictor, validatePredictor } from './predictor.ts';
-import { decodeRunLength } from './runLength.ts';
+import { decodeRunLength, runLengthEnd } from './runLength.ts';
 
 export interface DecodeContext {
   /** Largest decoded size accepted, in bytes; larger output throws ResourceLimitError. */
@@ -236,7 +236,13 @@ const FLATE_WARNINGS = {
   'checksum-mismatch': 'flate-checksum-mismatch',
 } as const;
 
-const inflate = (data: Uint8Array, context: DecodeContext, limit: number): Uint8Array => {
+/** One filter's output, and the offset in its input after its end-of-data marker, or undefined where the input ends without one. */
+export interface FilterOutput {
+  readonly data: Uint8Array;
+  readonly end: number | undefined;
+}
+
+const inflate = (data: Uint8Array, context: DecodeContext, limit: number): FilterOutput => {
   const output = new InflateOutput(limit, context.meter);
   const inflated = ((): ReturnType<typeof inflateZlibInto> => {
     try {
@@ -255,7 +261,7 @@ const inflate = (data: Uint8Array, context: DecodeContext, limit: number): Uint8
   for (const warning of inflated.warnings) {
     context.warn({ code: FLATE_WARNINGS[warning.code], detail: `FlateDecode data: ${warning.code} at byte ${String(warning.offset)}` });
   }
-  return inflated.data;
+  return { data: inflated.data, end: inflated.end };
 };
 
 // Runs one decoder into a bounded output and charges what it produced, also when it throws.
@@ -274,33 +280,45 @@ const checkDecodedLength = (data: Uint8Array, limit: number): void => {
   }
 };
 
-const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: DecodeContext): Uint8Array => {
+const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: DecodeContext): FilterOutput => {
   switch (name) {
     case 'FlateDecode': {
       const parameters = predictorParameters(values);
       const limit = predictorInputLimit(parameters, context.maxDecodedBytes);
-      return undoPredictor(inflate(data, context, limit), parameters, context.meter);
+      const inflated = inflate(data, context, limit);
+      return { data: undoPredictor(inflated.data, parameters, context.meter), end: inflated.end };
     }
     case 'LZWDecode': {
       const earlyChange = integerParameter(values, 'EarlyChange', 1);
       const parameters = predictorParameters(values);
       const limit = predictorInputLimit(parameters, context.maxDecodedBytes);
-      const decoded = bounded(name, context, output => decodeLzw(data, { earlyChange, output }), limit);
-      return undoPredictor(decoded, parameters, context.meter);
+      let end: number | undefined;
+      const decoded = bounded(
+        name,
+        context,
+        output => {
+          const lzw = decodeLzwWithEnd(data, { earlyChange, output });
+          end = lzw.end;
+          return lzw.data;
+        },
+        limit,
+      );
+      return { data: undoPredictor(decoded, parameters, context.meter), end };
     }
     case 'ASCIIHexDecode': {
-      return bounded(name, context, output => decodeAsciiHex(data, output));
+      return { data: bounded(name, context, output => decodeAsciiHex(data, output)), end: asciiHexEnd(data) };
     }
     case 'ASCII85Decode': {
-      return bounded(name, context, output => decodeAscii85(data, output));
+      return { data: bounded(name, context, output => decodeAscii85(data, output)), end: ascii85End(data) };
     }
     case 'RunLengthDecode': {
-      return bounded(name, context, output => decodeRunLength(data, output));
+      return { data: bounded(name, context, output => decodeRunLength(data, output)), end: runLengthEnd(data) };
     }
     case 'Crypt': {
       validateCrypt(values);
       checkDecodedLength(data, context.maxDecodedBytes);
-      return data;
+      // The Identity crypt filter has no end-of-data marker.
+      return { data, end: undefined };
     }
     default: {
       throw unsupportedFilter(name);
@@ -315,7 +333,7 @@ const applyFilters = (input: Uint8Array, filters: ReadonlyArray<PlannedFilter>, 
     if (step instanceof ParseError) {
       throw step;
     }
-    data = applyFilter(step, data, outputContext);
+    data = applyFilter(step, data, outputContext).data;
   }
   checkDecodedLength(data, context.maxDecodedBytes);
   return data;
@@ -338,10 +356,13 @@ interface FilteredData {
   readonly remainingFilters: ReadonlyArray<StreamFilter>;
 }
 
-/** Validates the chain before applying the filters up to the first image filter. */
-export const decodeToImage = (stream: PdfStream, context: DecodeContext): FilteredData => {
-  context.meter.charge(stream.data.length);
-  const deref = context.deref ?? direct;
+interface ImageChain {
+  readonly prefix: ReadonlyArray<DecoderStep>;
+  readonly remainingFilters: ReadonlyArray<StreamFilter>;
+}
+
+// The filters before the first image filter, with their decode parameters, and the filters from it on; the whole chain is validated first.
+const imageChain = (stream: PdfStream, deref: Deref): ImageChain => {
   const chain = resolveFilterChain(stream, deref);
   const prefix: Array<DecoderStep> = [];
   const remaining: Array<StreamFilter> = [];
@@ -373,8 +394,40 @@ export const decodeToImage = (stream: PdfStream, context: DecodeContext): Filter
       remaining.push(step);
     }
   }
-  const remainingFilters = copyFilters(remaining);
+  return { prefix, remainingFilters: copyFilters(remaining) };
+};
+
+/** Validates the chain before applying the filters up to the first image filter. */
+export const decodeToImage = (stream: PdfStream, context: DecodeContext): FilteredData => {
+  context.meter.charge(stream.data.length);
+  const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
   return { data: applyFilters(stream.data, prefix, context), remainingFilters };
+};
+
+/** The filters before the first image filter applied in turn, each with its input, and the filters from the first image filter on. */
+export interface FilterSteps {
+  readonly steps: ReadonlyArray<FilterOutput & { readonly input: Uint8Array }>;
+  readonly remainingFilters: ReadonlyArray<StreamFilter>;
+}
+
+/**
+ * Applies the filters up to the first image filter as decodeToImage does, and tells for each where in its input it ended: what is needed to find where data that is not delimited by a length, such as an inline image's (ISO 32000-1:2008, 8.9.7), ends.
+ * `finalLimit`, where given, bounds the output of the last filter when no image filter follows it, as maxDecodedBytes does, and is passed when what follows the output a reader needs matters.
+ */
+export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalLimit?: number): FilterSteps => {
+  context.meter.charge(stream.data.length);
+  const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
+  const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
+  const steps: Array<FilterOutput & { readonly input: Uint8Array }> = [];
+  let data = stream.data;
+  for (const [index, step] of prefix.entries()) {
+    const last = index === prefix.length - 1 && remainingFilters.length === 0 && finalLimit !== undefined;
+    const output = applyFilter(step, data, last ? { ...outputContext, maxDecodedBytes: Math.min(context.maxDecodedBytes, finalLimit) } : outputContext);
+    checkDecodedLength(output.data, last ? Math.min(context.maxDecodedBytes, finalLimit) : context.maxDecodedBytes);
+    steps.push({ ...output, input: data });
+    data = output.data;
+  }
+  return { steps, remainingFilters };
 };
 
 /**

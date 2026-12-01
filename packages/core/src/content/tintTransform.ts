@@ -65,6 +65,10 @@ export class TintTransforms {
     const resolved = new Map<string, PdfObject>();
     // 7.10.5: a Type 4 function is a stream whose data is a program without loops, so an evaluation executes at most its operators; 7.10.2: a sampled function interpolates between the 2^m samples around its input for each output. A stream that cannot be decoded is a function that cannot be read.
     const decode = (value: PdfDirectObject): PdfObject => {
+      // A function object a renderer fails to read makes it refuse the whole function, as Ghostscript 10.05.1 does for a number of 256 characters or more.
+      if (value.kind === 'reference' && !document.objects.spelling(value.objectNumber).regular) {
+        throw new ParseError('an object of a tint transform is not regularly written', 0);
+      }
       const object = document.objects.deref(value);
       if (object?.kind !== 'stream') {
         return object ?? { kind: 'null' };
@@ -112,7 +116,7 @@ export class TintTransforms {
 
   /**
    * The colour that `tints` in a Separation or DeviceN space give in its alternate space (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5): the tint transform "shall be called with a tint value and shall return the corresponding colour component values", one value for each colorant.
-   * Undefined for another space, a number of tints the space does not take, a transform that cannot be read or evaluated or gives a number of outputs the alternate space does not take, a transform outside the regular class of `createBoundedFunctionReader` or a tint it does not admit, and a component that `agrees` does not accept. A transform past the limits of PDF functions, or evaluations past the operation's processed bytes, throw ResourceLimitError.
+   * Undefined for another space, a number of tints the space does not take, a transform that cannot be read or evaluated or gives a number of outputs the alternate space does not take, a transform outside the regular class of `createBoundedFunctionReader` or a tint it does not admit, a transform with an indirect object that is not regularly written, and a component that `agrees` does not accept. A transform past the limits of PDF functions, or evaluations past the operation's processed bytes, throw ResourceLimitError.
    */
   alternate(space: PdfObject | undefined, tints: ReadonlyArray<number>): AlternateColour | undefined {
     const family = colorSpaceFamily(this.read, space);

@@ -3,7 +3,8 @@ import type { Lexer } from '../parse/lexer.ts';
 
 import { isWhitespace } from '../parse/characterClass.ts';
 
-const inlineParameter = (values: ReadonlyArray<PdfDirectObject>, names: ReadonlyArray<string>): PdfDirectObject | undefined => {
+/** The value of the first key among `names` in the key and value operands of an inline image. */
+export const inlineParameter = (values: ReadonlyArray<PdfDirectObject>, names: ReadonlyArray<string>): PdfDirectObject | undefined => {
   for (let index = 0; index + 1 < values.length; index += 2) {
     const key = values[index];
     if (key?.kind === 'name' && names.includes(new TextDecoder('latin1').decode(key.bytes))) {
@@ -72,10 +73,10 @@ const firstFilterIsDct = (parameters: ReadonlyArray<PdfDirectObject>): boolean =
   return name === 'DCT' || name === 'DCTDecode';
 };
 
-const MARKER = 0xff;
+export const MARKER = 0xff;
 
 // ITU-T T.81 (1992), B.1.1.3: RSTm (0xD0 to 0xD7), SOI, EOI and TEM stand alone; every other marker begins a segment with a length.
-const isRestart = (code: number): boolean => code >= 0xd0 && code <= 0xd7;
+export const isRestart = (code: number): boolean => code >= 0xd0 && code <= 0xd7;
 
 // Bytes per entry of the tables of run ends.
 const BLOCK = 64;
@@ -134,7 +135,7 @@ class RunEnds {
 const whitespaceContinues = (bytes: Uint8Array, position: number): boolean => isWhitespace(bytes[position] ?? 0);
 
 // ITU-T T.81 (1992), B.1.1.5: entropy-coded data runs to the next marker that is not a stuffed 0xFF00 or an RSTm; the last byte of the stream cannot start a marker.
-const scanContinues = (bytes: Uint8Array, position: number): boolean =>
+export const scanContinues = (bytes: Uint8Array, position: number): boolean =>
   position + 1 < bytes.length && !(bytes[position] === MARKER && bytes[position + 1] !== 0 && !isRestart(bytes[position + 1] ?? 0));
 
 /**
@@ -218,6 +219,27 @@ export class InlineImageEnds {
     }
   }
 }
+
+/**
+ * Whether the data of an inline image, `length` bytes from `start` in its stream, ends where every renderer ends it: no E followed by I lies in it, white space follows it, EI follows that white space, and white space or the end of the stream follows the EI.
+ * 8.9.7 does not say how the end of the data is found. `inlineImageData` measures unfiltered data and passes an EI that white space does not surround; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end `ID AEI` at that EI, and paint what follows.
+ * The bytes read are those of the data and of the white space after it, so that the images of a stream are read once between them.
+ */
+export const endsAtFirstEi = (stream: Uint8Array, start: number, length: number): boolean => {
+  const end = start + length;
+  for (let index = start; index + 1 < end; index++) {
+    if (stream[index] === 0x45 && stream[index + 1] === 0x49) {
+      return false;
+    }
+  }
+  let position = end;
+  while (position < stream.length && isWhitespace(stream[position] ?? 0)) {
+    position++;
+  }
+  return (
+    position > end && stream[position] === 0x45 && stream[position + 1] === 0x49 && (position + 2 >= stream.length || isWhitespace(stream[position + 2] ?? 0))
+  );
+};
 
 // ISO 32000-1:2008, 8.9.7: "Unless the image uses ASCIIHexDecode or ASCII85Decode as one of its filters, the ID operator shall be followed by a single white-space character, and the next character shall be interpreted as the first byte of image data."
 /**

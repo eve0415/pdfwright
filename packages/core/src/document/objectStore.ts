@@ -1,6 +1,7 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { FileSource } from '../parse/indirectObject.ts';
+import type { LexContext } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
 import type { ObjectIndex } from '../xref/objectIndex.ts';
@@ -9,9 +10,13 @@ import type { DecodedObjectStream, ObjectStreamContext } from '../xref/objectStr
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { isExhausted } from '../error/workBudget.ts';
 import { readDecodeInputs } from '../filter/decodeStream.ts';
+import { pdfName } from '../object/pdfObject.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
-import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
+import { Lexer } from '../parse/lexer.ts';
+import { chargeLexer } from '../parse/parseObject.ts';
+import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { currentMeter } from './operation.ts';
@@ -88,6 +93,34 @@ interface CachedStream {
   readonly cost: number;
 }
 
+/** How the source writes an object: whether every renderer reads it as the store does, and whether a literal string in it holds a CARRIAGE RETURN, which they read differently. */
+export interface Spelling {
+  readonly regular: boolean;
+  readonly carriageReturn: boolean;
+}
+
+const REGULAR: Spelling = { regular: true, carriageReturn: false };
+const IRREGULAR: Spelling = { regular: false, carriageReturn: true };
+
+// An object of the file read as the holder of a Length: its value where it is a length, and whether it is regular.
+interface LengthHolder {
+  readonly length: number | undefined;
+  readonly regular: boolean;
+}
+
+// An object read again: its value, how it is written, and the objects its stream's Length names.
+interface Reread {
+  readonly value: PdfObject;
+  readonly spelling: Spelling;
+  readonly lengths: ReadonlyArray<number>;
+}
+
+const LENGTH = pdfName('Length').bytes;
+
+const quietly = (): void => {
+  // Reported when the object was first read.
+};
+
 const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
 
 /** The objects of a source file: resolved lazily from their byte spans and kept in a bounded cache. */
@@ -110,6 +143,11 @@ export class ObjectStore {
   // Parses and decodes in progress, each nested in the one before; at most MAX_RESOLUTION_DEPTH.
   private depth = 0;
   private readonly duplicateKeys = new Set<number>();
+  // How the source writes each object asked about, and whether each object stream asked about can hold regular members.
+  private readonly spellings = new Map<number, Spelling>();
+  private readonly containers = new Map<number, boolean>();
+  private readonly lengthHolders = new Map<number, LengthHolder>();
+  private watcher: ((objectNumber: number) => void) | undefined = undefined;
   private readonly dangling = new Set<string>();
   private lastEndstream: number | undefined;
 
@@ -349,6 +387,7 @@ export class ObjectStore {
    * A stream whose Length does not hold is read as load reads it, its end found through windows that may copy data, with the same span.
    */
   loadWithoutData(objectNumber: number): StoredObject | undefined {
+    this.watcher?.(objectNumber);
     const hit = this.cache.get(objectNumber);
     if (hit !== undefined) {
       this.cache.delete(objectNumber);
@@ -363,8 +402,304 @@ export class ObjectStore {
     return object;
   }
 
+  /** Tells a watcher that an object was read otherwise than from the store, as one that was set is. */
+  noteRead(objectNumber: number): void {
+    this.watcher?.(objectNumber);
+  }
+
+  /** Runs `run`, calling `seen` with the number of each object read from the store meanwhile, from the cache or not. */
+  watch<T>(seen: (objectNumber: number) => void, run: () => T): T {
+    const outer = this.watcher;
+    this.watcher = seen;
+    try {
+      return run();
+    } finally {
+      this.watcher = outer;
+    }
+  }
+
+  /**
+   * How the source writes object `objectNumber`, read again from its bytes: whether it is regular, and whether a literal string in it holds a CARRIAGE RETURN.
+   * An object is regular where no number or name in it is one `LexContext.irregularToken` reports, its stream ends where its Length says, and the object that holds an indirect Length is regular and no stream; a member of an object stream, where the stream's own object is regular so, with a Length that is direct or held in an object of the file (ISO 32000-1:2008, 7.5.7), and the header of the stream gives one pair of numbers a member, with no object number twice and offsets that increase.
+   * Nothing further is followed, so no chain or cycle of Length objects or object streams is walked. A free object number is regular, one the cross-reference data has no entry for is not, and neither is an object that cannot be read again.
+   * The read charges the operation as a parse does, once for each object of a document and once for each object that holds a Length however many streams name it, and leaves the parsed objects kept, the decoded object streams kept and their order, the warnings and the repeated keys as they are. `decoded` keeps the object streams decoded for the calls that share it, where the store does not hold them.
+   * Only the exhaustion of an operation's budget is thrown.
+   */
+  spelling(objectNumber: number, decoded: Map<number, DecodedObjectStream> = new Map<number, DecodedObjectStream>()): Spelling {
+    const known = this.spellings.get(objectNumber);
+    if (known !== undefined) {
+      return known;
+    }
+    let spelling = IRREGULAR;
+    try {
+      const entry = this.index.get(objectNumber);
+      if (entry.type === COMPRESSED) {
+        spelling = this.container(entry.location, decoded) ? this.member(objectNumber, entry, decoded).spelling : IRREGULAR;
+      } else if (entry.type === IN_FILE) {
+        spelling = this.inFile(objectNumber, decoded);
+      } else {
+        // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for, and reads one written there, where this reads null; Ghostscript, MuPDF 1.25.1 and Poppler 25.03 read a free one as null.
+        spelling = entry.type === ABSENT ? IRREGULAR : REGULAR;
+      }
+    } catch (error: unknown) {
+      if (isExhausted(error)) {
+        throw error;
+      }
+    }
+    this.spellings.set(objectNumber, spelling);
+    return spelling;
+  }
+
+  // Reads an object of the file again from its span, without the store's caches or its record of what is being read. `lengthOf` gives the value of an indirect Length.
+  private reread(objectNumber: number, data: 'read' | 'skip', lengthOf: (objectNumber: number) => number | undefined): Reread {
+    const entry = this.index.get(objectNumber);
+    // What the parse's callbacks find.
+    const read = { regular: true, carriageReturn: false, missingEndobj: false };
+    const lengths: Array<number> = [];
+    const context: StoreContext = {
+      ...this.context,
+      // The warnings were reported when the object was first read. A stream that does not end where its Length says is read otherwise by Ghostscript 10.05.1 and Poppler 25.03, which read to the Length; all three renderers read an object without endobj at the offset the cross-reference data gives, as this does, but for an integer, which MuPDF 1.25.1 reads on as the start of a reference into the next object.
+      warn: warning => {
+        read.regular &&= warning.code !== 'stream-length-recovered';
+        read.missingEndobj ||= warning.code === 'missing-endobj';
+      },
+      irregularToken: (_offset, kind) => {
+        if (kind === 'string') {
+          read.carriageReturn = true;
+        } else {
+          read.regular = false;
+        }
+      },
+    };
+    const meter = currentMeter();
+    const parsed = this.source.parseAt(entry.location, context, (window, local, lexContext) =>
+      parseIndirectObject(
+        window,
+        local,
+        {
+          ...lexContext,
+          maxNesting: this.context.maxNesting,
+          maxObjectValues: this.context.maxObjectValues,
+          resolveLength: number => {
+            lengths.push(number);
+            return lengthOf(number);
+          },
+          lastEndstream: () => this.endstreamHint(),
+          source: this.source,
+          data,
+        },
+        meter,
+      ),
+    );
+    if (parsed.objectNumber !== objectNumber || parsed.generation !== entry.generation) {
+      throw new ParseError(`object ${String(objectNumber)} ${String(entry.generation)} is not at its cross-reference offset`, entry.location);
+    }
+    return {
+      value: parsed.value,
+      spelling: { regular: read.regular && !(read.missingEndobj && parsed.value.kind === 'integer'), carriageReturn: read.carriageReturn },
+      lengths,
+    };
+  }
+
+  // An object of the file that the store keeps parsed, with the tokens of its value read again and nothing built from them: the same answer as reading it again whole, for the bytes of the value alone. Undefined for an object the store does not keep.
+  private scanned(objectNumber: number, lengthOf: (objectNumber: number) => number | undefined): Reread | undefined {
+    const kept = this.cache.get(objectNumber)?.object;
+    if (kept?.source.kind !== 'file') {
+      return undefined;
+    }
+    const { value, source } = kept;
+    const end = source.stream?.dictionaryEnd ?? source.valueEnd;
+    let regular = true;
+    let carriageReturn = false;
+    const context: LexContext = {
+      maxTokenBytes: this.context.maxTokenBytes,
+      warn: quietly,
+      irregularToken: (_offset, kind) => {
+        if (kind === 'string') {
+          carriageReturn = true;
+        } else {
+          regular = false;
+        }
+      },
+    };
+    const meter = currentMeter();
+    this.source.parseAt(source.valueStart, context, (window, local, lexContext) => {
+      const lexer = new Lexer(window, local, lexContext);
+      try {
+        for (let token = lexer.peek(); token.kind !== 'eof' && window.base + token.start < end; token = lexer.peek()) {
+          lexer.next();
+        }
+      } finally {
+        chargeLexer(meter, lexer);
+      }
+    });
+    // What the parse recorded says whether an integer has endobj after it: without the keyword, the object ends where its value does.
+    regular &&= value.kind !== 'integer' || source.objectEnd > source.valueEnd;
+    // A stream ends where its Length says when the Length is the length of the data it was read with.
+    const lengths: Array<number> = [];
+    if (value.kind === 'stream' && source.stream !== undefined) {
+      const length = value.dictionary.get(LENGTH);
+      if (length?.kind === 'reference') {
+        lengths.push(length.objectNumber);
+      }
+      const declared = length?.kind === 'reference' ? lengthOf(length.objectNumber) : length?.kind === 'integer' ? length.value : undefined;
+      regular &&= declared === source.stream.dataEnd - source.stream.dataStart;
+    }
+    return { value, spelling: { regular, carriageReturn }, lengths };
+  }
+
+  // An object of the file read as the Length of a stream, or as a value a decode needs: with no Length of its own followed.
+  private leaf(objectNumber: number): Reread {
+    return this.reread(objectNumber, 'skip', () => undefined);
+  }
+
+  // An object that holds a Length, of the file or a member of an object stream, read once however many streams name it: its value where it is a length, and whether it is regular and no stream with a Length of its own. A member is read only where its object stream can hold regular members, through `decoded`. Kept only once the read has finished; one that cannot be read is no length and not regular.
+  private lengthHolder(objectNumber: number, decoded: Map<number, DecodedObjectStream> = new Map<number, DecodedObjectStream>()): LengthHolder {
+    const known = this.lengthHolders.get(objectNumber);
+    if (known !== undefined) {
+      return known;
+    }
+    let holder: LengthHolder = { length: undefined, regular: false };
+    try {
+      const entry = this.index.get(objectNumber);
+      let read: Reread | undefined;
+      if (entry.type === IN_FILE) {
+        read = this.leaf(objectNumber);
+      } else if (entry.type === COMPRESSED && this.container(entry.location, decoded)) {
+        read = this.member(objectNumber, entry, decoded);
+      }
+      if (read !== undefined) {
+        const { value, spelling, lengths } = read;
+        holder = { length: value.kind === 'integer' && value.value >= 0 ? value.value : undefined, regular: spelling.regular && lengths.length === 0 };
+      }
+    } catch (error: unknown) {
+      if (isExhausted(error)) {
+        throw error;
+      }
+    }
+    this.lengthHolders.set(objectNumber, holder);
+    return holder;
+  }
+
+  // The value of an indirect Length held in an object of the file, and nothing for one held elsewhere.
+  private lengthInFile(objectNumber: number): number | undefined {
+    return this.index.get(objectNumber).type === IN_FILE ? this.lengthHolder(objectNumber).length : undefined;
+  }
+
+  // Whether the object that holds a Length in the file is regular: no stream with a Length of its own.
+  private regularLength(objectNumber: number): boolean {
+    return this.index.get(objectNumber).type === IN_FILE && this.lengthHolder(objectNumber).regular;
+  }
+
+  // An object of the file, whose stream's Length an object of the file or a member of an object stream holds.
+  private inFile(objectNumber: number, decoded: Map<number, DecodedObjectStream>): Spelling {
+    const lengthOf = (length: number): number | undefined => this.lengthHolder(length, decoded).length;
+    const { spelling, lengths } = this.scanned(objectNumber, lengthOf) ?? this.reread(objectNumber, 'skip', lengthOf);
+    const regular = spelling.regular && lengths.every(length => this.lengthHolder(length, decoded).regular);
+    return { regular, carriageReturn: spelling.carriageReturn };
+  }
+
+  // Whether an object stream is one whose members can be regular: an object of the file, regular with a Length that is direct or held in an object of the file, and with a regular header. Read once for each stream, and kept only once the read has finished, so that a read the budget ends is made again in full.
+  private container(streamNumber: number, decoded: Map<number, DecodedObjectStream>): boolean {
+    const known = this.containers.get(streamNumber);
+    if (known !== undefined) {
+      return known;
+    }
+    const entry = this.index.get(streamNumber);
+    let regular = false;
+    try {
+      if (entry.type === IN_FILE && entry.generation === 0) {
+        const { spelling, lengths } = this.reread(streamNumber, 'skip', length => this.lengthInFile(length));
+        regular = spelling.regular && lengths.every(length => this.regularLength(length)) && this.regularHeader(this.decodedStream(streamNumber, decoded));
+      }
+    } catch (error: unknown) {
+      if (isExhausted(error)) {
+        throw error;
+      }
+    }
+    this.containers.set(streamNumber, regular);
+    return regular;
+  }
+
+  // A decoded object stream from where the store keeps it, without moving it there, or decoded for `decoded` alone.
+  private decodedStream(streamNumber: number, decoded: Map<number, DecodedObjectStream>): DecodedObjectStream {
+    const kept = this.pinned.get(streamNumber)?.stream ?? this.spare.get(streamNumber)?.decoded.stream ?? decoded.get(streamNumber);
+    if (kept !== undefined) {
+      return kept;
+    }
+    const value = this.cache.get(streamNumber)?.object.value ?? this.reread(streamNumber, 'read', length => this.lengthInFile(length)).value;
+    // What a decode reads besides the stream is read as a Length is: from an object of the file, which the store's caches are not asked for.
+    const deref = (item: PdfDirectObject | undefined): PdfObject | undefined => {
+      if (item?.kind !== 'reference') {
+        return item;
+      }
+      if (this.index.get(item.objectNumber).type !== IN_FILE) {
+        throw new ParseError(`object stream ${String(streamNumber)} is decoded with an object that is no object of the file`, 0);
+      }
+      return this.cache.get(item.objectNumber)?.object.value ?? this.leaf(item.objectNumber).value;
+    };
+    const stream = decodeObjectStream(streamNumber, value, { ...this.context, warn: quietly, deref }, currentMeter());
+    decoded.set(streamNumber, stream);
+    return stream;
+  }
+
+  // Whether the header of an object stream gives one pair of numbers a member, none of them irregular, with no object number twice and offsets that increase (7.5.7: "The offsets shall be in increasing order"): Poppler 25.03 refuses a stream whose offsets decrease, and MuPDF 1.25.1 reads the first member of a repeated number.
+  private regularHeader(stream: DecodedObjectStream): boolean {
+    let regular = true;
+    const lexer = new Lexer({ bytes: stream.data.subarray(0, stream.first), base: 0, final: true }, 0, {
+      maxTokenBytes: this.context.maxTokenBytes,
+      warn: quietly,
+      irregularToken: () => {
+        regular = false;
+      },
+    });
+    const numbers = new Set<number>();
+    let last = -1;
+    let count = 0;
+    try {
+      for (let token = lexer.next(); token.kind !== 'eof'; token = lexer.next()) {
+        const number = token.kind === 'integer' ? token.value : -1;
+        if (count % 2 === 0) {
+          regular &&= number >= 0 && !numbers.has(number);
+          numbers.add(number);
+        } else {
+          regular &&= number > last;
+          last = number;
+        }
+        count++;
+      }
+    } finally {
+      chargeLexer(currentMeter(), lexer);
+    }
+    return regular && count === stream.members.length * 2;
+  }
+
+  // A member of an object stream whose container is regular, read with a context of its own so that its warnings, reported when it was first read, are not reported again.
+  private member(objectNumber: number, entry: { readonly location: number; readonly generation: number }, decoded: Map<number, DecodedObjectStream>): Reread {
+    let regular = true;
+    let carriageReturn = false;
+    const value = parseMember(
+      this.decodedStream(entry.location, decoded),
+      { objectNumber, index: entry.generation },
+      {
+        ...this.context,
+        warn: quietly,
+        irregularToken: (_offset, kind) => {
+          if (kind === 'string') {
+            carriageReturn = true;
+          } else {
+            regular = false;
+          }
+        },
+      },
+      currentMeter(),
+    );
+    return { value, spelling: { regular, carriageReturn }, lengths: [] };
+  }
+
   /** The parsed object, from the cache when present. */
   load(objectNumber: number): StoredObject | undefined {
+    this.watcher?.(objectNumber);
     const hit = this.cache.get(objectNumber);
     if (hit !== undefined) {
       this.cache.delete(objectNumber);
@@ -385,6 +720,7 @@ export class ObjectStore {
   resolve(objectNumber: number, generation: number): PdfObject {
     const entry = this.index.get(objectNumber);
     if (entry.type !== IN_FILE && entry.type !== COMPRESSED) {
+      this.watcher?.(objectNumber);
       const label = `${String(objectNumber)} ${String(generation)} R`;
       if (!this.dangling.has(label)) {
         this.dangling.add(label);

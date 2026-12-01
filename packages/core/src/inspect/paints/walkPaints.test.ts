@@ -1,14 +1,20 @@
+import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
 import type { PagePaint, PaintColour, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { currentMeter, withOperation } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
-import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
+import { pdfDictionary, pdfReference } from '../../object/pdfObject.ts';
+import { buildPdf, latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { listColorants } from '../colorants/listColorants.ts';
+import { listFonts } from '../fonts/listFonts.ts';
+import { extractText } from '../text/extractText.ts';
 
 import { walkPaints } from './walkPaints.ts';
 
@@ -600,6 +606,364 @@ describe('content renderers draw differently', () => {
         annotations: 'printable',
       }).walk;
     expect([flagged('4.0').complete, flagged('4').complete, flagged('0').complete]).toStrictEqual([false, true, true]);
+  });
+});
+
+// What a walk says of the content it read: whether it is complete, and its renderers-differ warnings.
+const reading = ({ walk: result }: Walked): readonly [boolean, number] => [
+  result.complete,
+  result.warnings.filter(warning => warning.code === 'renderers-differ').length,
+];
+
+// The gray 1 written in the number of characters given.
+const one = (characters: number): string => `1.${'0'.repeat(characters - 2)}`;
+
+// A tint transform that gives the gray 1, written in the number of characters given, at tint 0.
+const whiteTint = (characters: number): string => `<</FunctionType 2/Domain[0 1]/C0[${one(characters)}]/C1[0]/N 1>>`;
+
+// A Separation space with that tint transform.
+const whiteSpot = (characters: number): string => `[/Separation/Spot/DeviceGray ${whiteTint(characters)}]`;
+
+// A spot at tint 0 whose colour space is object 100, beside object 101.
+const spot = (space: string, other: string): Walked =>
+  walk({ content: `/S cs 0 sc ${FILL}`, resources: '/ColorSpace<</S 100 0 R>>' }, [
+    { number: 100, body: space },
+    { number: 101, body: other },
+  ]);
+
+const told = (walked: Walked): ReadonlyArray<unknown> => [walked.paints.map(paint => describePaint(paint)), ...reading(walked)];
+
+// The paints of the first page of a file, and whether its walk is complete.
+const completed = (bytes: Uint8Array): ReadonlyArray<unknown> => {
+  const paints: Array<string> = [];
+  const result = walkPaints(loadDocument(bytes), 0, paint => {
+    paints.push(describePaint(paint));
+    return undefined;
+  });
+  return [paints, result.complete];
+};
+
+// Whether the walk of a page is complete whose graphics state, object 100, the source writes with the line width given, before and after the object is set.
+const completeAroundSet = (written: string): ReadonlyArray<boolean> => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ content: `/A gs 1 g ${FILL}`, resources: '/ExtGState<</A 100 0 R>>' }],
+      objects: [{ number: 100, body: `<</LW ${written}>>` }],
+    }),
+  );
+  const before = walkPaints(document, 0, none).complete;
+  internalsOf(document)?.objects.set(pdfReference(100, 0), pdfDictionary());
+  return [before, walkPaints(document, 0, none).complete];
+};
+
+// The elements of the arrays a walk searches, on a page whose content streams of q Q come before one stream of as many inline images.
+const searched = (images: number): number => {
+  const document = loadDocument(
+    textPdfBytes({ pages: [{ content: [...Array.from({ length: images }, () => 'q Q'), '1 g BI /IM true /W 8 /H 1 ID x\nEI\n'.repeat(images)] }] }),
+  );
+  using finds = vi.spyOn(Array.prototype, 'find');
+  expect(walkPaints(document, 0, none).complete).toBe(true);
+  return finds.mock.contexts.reduce((sum: number, array: unknown) => sum + (Array.isArray(array) ? array.length : 0), 0);
+};
+
+describe('numbers outside the regular spelling', () => {
+  // Ghostscript 10.05.1 and MuPDF 1.25.1 read a number into 256 characters and cut a longer one, which paints black.
+  it.each([
+    ['a number of 32 characters', `${one(32)} g ${FILL}`, true],
+    ['a number of 33 characters', `${one(33)} g ${FILL}`, false],
+    ['numbers with a minus sign, without an integer part and without a fraction', `-0 -.0 0. .0 k ${FILL}`, true],
+    // All three renderers read a plus sign and zeros before a digit as 7.3.3 does.
+    ['a plus sign', `+1 g ${FILL}`, true],
+    ['a zero before a digit', `01 g ${FILL}`, true],
+    ['a number of 33 characters in an array operand', `[${one(33)}] 0 d 1 g ${FILL}`, false],
+    ['a number of 33 characters in a form', '/F Do', false],
+    ['a number of 33 characters after the last operator', `1 g ${FILL} ${one(33)}`, false],
+    // Ghostscript 10.05.1 and Poppler 25.03 end a name at a null byte, Poppler reads a delimiter after one hexadecimal digit as the second, and MuPDF 1.25.1 keeps 127 bytes of a name.
+    ['a name with an escaped space', `/T#20A BMC 1 g ${FILL} EMC`, true],
+    ['a name with a null byte', `/T#00A BMC 1 g ${FILL} EMC`, false],
+    ['a name with a number sign before one hexadecimal digit', `/T#4 BMC 1 g ${FILL} EMC`, false],
+    ['a name of 127 bytes', `/${'T'.repeat(127)} BMC 1 g ${FILL} EMC`, true],
+    ['a name of 128 bytes', `/${'T'.repeat(128)} BMC 1 g ${FILL} EMC`, false],
+    // A string of content gives no paint its colour.
+    ['a string with a carriage return', `/T <</K (a\rb)>> DP 1 g ${FILL}`, true],
+  ])('reads content with %s', (_name, content, complete) => {
+    const objects = [form(100, `${one(33)} g ${FILL}`)];
+    expect(reading(walk({ content, resources: '/XObject<</F 100 0 R>>' }, objects))).toStrictEqual([complete, complete ? 0 : 1]);
+  });
+
+  // Ghostscript 10.05.1 fails to read an object with a number of 256 characters or more, and paints black where the object is a colour space or a function.
+  it('marks the walk incomplete where an object it reads writes a number of 33 characters, and gives no alternate colour through a function object that does, which it does not read', () => {
+    expect([
+      told(spot(`[/Separation/Spot/DeviceGray ${whiteTint(32)}]`, 'null')),
+      told(spot(`[/Separation/Spot/DeviceGray ${whiteTint(33)}]`, 'null')),
+      told(spot('[/Separation/Spot/DeviceGray 101 0 R]', whiteTint(32))),
+      told(spot('[/Separation/Spot/DeviceGray 101 0 R]', whiteTint(33))),
+    ]).toStrictEqual([
+      [['fill Separation(Spot) 0 -> DeviceGray 1'], true, 0],
+      [['fill Separation(Spot) 0 -> DeviceGray 1'], false, 1],
+      [['fill Separation(Spot) 0 -> DeviceGray 1'], true, 0],
+      [['fill unknown colour-unresolved [Separation(Spot) 0]'], true, 0],
+    ]);
+  });
+
+  it('names the objects that write such a number, in order, and not the objects the walk does not read', () => {
+    const { walk: result } = walk({ content: `/A gs /B gs 1 g ${FILL}`, resources: '/ExtGState<</B 102 0 R/A 101 0 R>>' }, [
+      { number: 101, body: `<</LW ${one(33)}>>` },
+      { number: 102, body: '<</LW 1/A#00B 1>>' },
+      { number: 103, body: `<</LW ${one(33)}>>` },
+    ]);
+    const details = result.warnings.filter(warning => warning.code === 'renderers-differ').map(warning => warning.detail);
+    expect(details.map(detail => /^objects ([\d, ]+) /u.exec(detail)?.[1])).toStrictEqual(['101, 102']);
+  });
+
+  // A page whose colour space is object 5: a member of an object stream, whose header writes the member's offset as given.
+  const compressed = (space: string): Uint8Array => {
+    const built = buildPdf([
+      {
+        xref: 'stream',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R/Resources<</ColorSpace<</S 5 0 R>>>>>>' },
+          { number: 4, body: streamBody('', `/S cs 0 sc ${FILL}`) },
+        ],
+        objectStreams: [{ number: 6, members: [{ number: 5, body: space }] }],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    return built.bytes;
+  };
+
+  it('reads a member of an object stream as it reads an object of the file', () => {
+    expect([completed(compressed(whiteSpot(32))), completed(compressed(whiteSpot(33)))]).toStrictEqual([
+      [['fill Separation(Spot) 0 -> DeviceGray 1'], true],
+      [['fill Separation(Spot) 0 -> DeviceGray 1'], false],
+    ]);
+  });
+
+  // 7.3.4.2 reads a carriage return in a literal string as a line feed, alone or with one; MuPDF 1.25.1 and Poppler 25.03 keep both bytes of a pair, so that the entries of an Indexed lookup written as a string move.
+  it.each([
+    ['an Indexed lookup string with a carriage return and a line feed', '[/Indexed/DeviceGray 1(\r\n\\377)]', '<</LW 1>>', false],
+    ['an Indexed lookup string with a line feed', '[/Indexed/DeviceGray 1(\n\\377)]', '<</LW 1>>', true],
+    ['an Indexed lookup string beside another object whose string has a carriage return', '[/Indexed/DeviceGray 1<0AFF>]', '<</LW 1/T(a\rb)>>', false],
+    ['an Indexed lookup stream beside an object whose string has a carriage return', '[/Indexed/DeviceGray 1 102 0 R]', '<</LW 1/T(a\rb)>>', true],
+    ['no Indexed space, and an object whose string has a carriage return', '/DeviceGray', '<</LW 1/T(a\rb)>>', true],
+  ])('reads %s', (_name, space, state, complete) => {
+    const page: TestPage = { content: `/A gs /I cs 1 sc ${FILL}`, resources: '/ColorSpace<</I 100 0 R>>/ExtGState<</A 101 0 R>>' };
+    const objects = [
+      { number: 100, body: space },
+      { number: 101, body: state },
+      { number: 102, body: streamBody('', '\n\u00ff') },
+    ];
+    expect(reading(walk(page, objects))).toStrictEqual([complete, complete ? 0 : 1]);
+  });
+
+  // 8.9.7 does not say how the end of inline image data is found; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end `ID AEI` at that EI and paint what follows, which this reads as image data.
+  it.each([
+    ['white space before EI', `BI /IM true /W 8 /H 1 ID A EI 0 g ${FILL}`, ['image-mask', 'fill'], true],
+    ['no white space before EI', `BI /IM true /W 8 /H 1 ID AEI 0 g ${FILL}`, ['image-mask'], false],
+    // All three read unfiltered data by the length its parameters give, so that an EI inside it does not end it.
+    ['an EI inside its data that white space does not surround', `BI /IM true /W 24 /H 1 ID AEI EI 0 g ${FILL}`, ['image-mask', 'fill'], true],
+    ['no EI at all', `BI /IM true /W 8 /H 1 ID A 0 g ${FILL}`, ['image-mask'], false],
+    // Ghostscript writes a small image mask unfiltered, here one whose samples spell EI.
+    ['data of the length its parameters give that spells EI', `BI /IM true /W 8 /H 8 ID EIEIEIEI\nEI 0 g ${FILL}`, ['image-mask', 'fill'], true],
+    // Ghostscript 10.05.1 runs what follows a filter's end of data before EI, and MuPDF 1.25.1 and Poppler 25.03 skip it.
+    ['operators between the end of its ASCII85Decode data and EI', `BI /IM true /W 32 /H 4 /F /A85 ID zzzz~> 0 g ${FILL} EI`, ['image-mask'], false],
+    ['white space between the end of its ASCII85Decode data and EI', `BI /IM true /W 32 /H 4 /F /A85 ID zzzz~>\n EI 0 g ${FILL}`, ['image-mask', 'fill'], true],
+    // Ghostscript and Poppler end the data of an image in a Pattern space at the first EI, and MuPDF reads it by its length.
+    ['a Pattern space', `BI /W 1 /H 1 /BPC 8 /CS /Pattern ID A\nEI 0 g ${FILL}`, ['image', 'fill'], false],
+  ])('reads an inline image with %s', (_name, content, operations, complete) => {
+    const walked = walk({ content: `1 g ${content}` });
+    expect([walked.paints.map(paint => paint.operation), ...reading(walked)]).toStrictEqual([operations, complete, complete ? 0 : 1]);
+  });
+
+  it('finds the stream of each inline image in steps linear in the streams and the images', () => {
+    const [few, many] = [searched(200), searched(400)];
+    expect([few > 0, many]).toStrictEqual([true, 2 * few]);
+  });
+
+  // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for, and draws a content stream written there.
+  it('marks the walk incomplete for a page whose Contents names an object the cross-reference data has no entry for', () => {
+    const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: `1 g ${FILL}` }] }));
+    const answers = [text, text.replace('/Contents[4 0 R]', '/Contents[4 0 R 99 0 R]')].map(
+      file => walkPaints(loadDocument(latin1Bytes(file)), 0, none).complete,
+    );
+    expect(answers).toStrictEqual([true, false]);
+  });
+
+  // An object stream that an unsupported filter encodes cannot be read: the walk reports it, as it did before it read objects again.
+  it('reports an object that cannot be read as it reports any other, without throwing', () => {
+    const built = buildPdf([
+      {
+        xref: 'stream',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R/Resources<</ExtGState<</A 5 0 R>>>>>>' },
+          { number: 4, body: streamBody('', `/A gs 1 g ${FILL}`) },
+        ],
+        objectStreams: [{ number: 6, members: [{ number: 5, body: '<</ca 1>>' }], dictionary: '/Filter/Foo' }],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const result = walkPaints(loadDocument(built.bytes), 0, none);
+    expect([result.complete, result.warnings.some(warning => warning.code === 'content-unreadable')]).toStrictEqual([false, true]);
+  });
+
+  // Table 30: the Type of a page "shall be Page"; Ghostscript 10.05.1 finds no page in a leaf without it, and no renderer draws a page of a file whose trailer names no catalog. All three read a null Contents entry as an absent one.
+  it('marks the walk incomplete for a page object without a Type of Page or with a Type that is no name, and a trailer without a Root, and complete for a null Contents entry', () => {
+    const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: `1 g ${FILL}` }] }));
+    const files = [
+      text,
+      text.replace('/Type/Page/Parent', '/Tipe/Page/Parent'),
+      text.replace('/Type/Page/Parent', '/Type 1234/Parent'),
+      text.replace('/Contents[4 0 R]', '/Contents null  '),
+      text.replace('/Root 1 0 R', '/Rood 1 0 R'),
+    ];
+    expect(
+      files.map(file => {
+        const result = walkPaints(loadDocument(latin1Bytes(file)), 0, none);
+        return [file.length, result.complete, result.warnings.length];
+      }),
+    ).toStrictEqual([
+      [text.length, true, 0],
+      [text.length, false, 1],
+      [text.length, false, 1],
+      [text.length, true, 0],
+      [text.length, false, 1],
+    ]);
+  });
+
+  const STATE = '/ExtGState<</Z<</ca 0>>>>';
+
+  // MuPDF 1.25.1 inherits along Parent, and Ghostscript 10.05.1 and MuPDF take a null Resources entry for resources of the page's own.
+  it.each([
+    ['its own Resources', { resources: STATE }, '', '/Parent 2 0 R', true, 0],
+    ['inherited Resources', {}, `/Resources<<${STATE}>>`, '/Parent 2 0 R', true, 0],
+    ['a null Resources entry', { entries: '/Resources null' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false, 1],
+    // The object it names has no entry in the cross-reference data, which Ghostscript looks for in the body of the file.
+    ['a Resources entry that names no object', { entries: '/Resources 99 0 R' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false, 2],
+    ['a null Resources entry in the node above it', { resources: STATE }, '/Resources null', '/Parent 2 0 R', false, 1],
+    // Ghostscript 10.05.1 reports an error in drawing a page whose Annots entry is null, and draws it as the others do.
+    ['a null Annots entry', { resources: STATE, entries: '/Annots null' }, '', '/Parent 2 0 R', true, 0],
+    ['a null Rotate entry', { resources: STATE, entries: '/Rotate null' }, '', '/Parent 2 0 R', true, 0],
+    ['a Parent that is not the node holding it', { resources: STATE }, '', '/Parent 1 0 R', false, 1],
+  ])('reads a page with %s', (_name, page, root, parent, complete, differences) => {
+    const bytes = textPdfBytes({ pages: [{ content: `/Z gs 1 0 0 rg ${FILL}`, ...page }], root });
+    const file = latin1Bytes(new TextDecoder('latin1').decode(bytes).replace('/Type/Page/Parent 2 0 R', `/Type/Page${parent}`));
+    const result = walkPaints(loadDocument(file), 0, none);
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, differences]);
+  });
+
+  it('gives the same answer whatever read the document before', () => {
+    const bytes = textPdfBytes({
+      pages: [{ content: `/S cs 0 sc /A gs ${FILL}`, resources: '/ColorSpace<</S 100 0 R>>/ExtGState<</A 101 0 R>>' }],
+      objects: [
+        { number: 100, body: '[/Separation/Spot/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]' },
+        { number: 101, body: `<</LW ${one(33)}>>` },
+      ],
+    });
+    const fresh = walkPaints(loadDocument(bytes), 0, none);
+    const document = loadDocument(bytes);
+    listColorants(document);
+    const afterColorants = walkPaints(document, 0, none);
+    const again = walkPaints(document, 0, none);
+    expect([fresh, afterColorants, again].map(result => [result.complete, result.warnings])).toStrictEqual([
+      [false, fresh.warnings],
+      [false, fresh.warnings],
+      [false, fresh.warnings],
+    ]);
+    expect(fresh.warnings.map(warning => warning.code)).toStrictEqual(['renderers-differ']);
+  });
+
+  // A save copies the values a change left alone from the source as they are written.
+  it('judges an object that was set by what the source wrote for it', () => {
+    expect([completeAroundSet(one(33)), completeAroundSet(one(32))]).toStrictEqual([
+      [false, false],
+      [true, true],
+    ]);
+  });
+
+  it('reports the warnings of the load once, and repeats none where the walk reads an object again', () => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `/A gs 1 g ${FILL}`, resources: '/ExtGState<</A 100 0 R>>' }],
+        objects: [{ number: 100, body: '<</LW 1/Na#me 2>>' }],
+      }),
+    );
+    const codes = (): Array<string> => document.warnings.map(warning => warning.code);
+    walkPaints(document, 0, none);
+    const afterFirst = codes();
+    walkPaints(document, 0, none);
+    expect([afterFirst.filter(code => code === 'malformed-name-escape').length, codes()]).toStrictEqual([1, afterFirst]);
+  });
+});
+
+// A document whose first page repeats a key, so that every read of the page object from the source adds a warning to the load's.
+const CHARGED = textPdfBytes({
+  pages: [
+    {
+      content: `/A gs /S cs 0.5 sc ${FILL} BT /F1 10 Tf (AB) Tj ET`,
+      resources: '/ExtGState<</A 100 0 R>>/ColorSpace<</S 101 0 R>>/Font<</F1 102 0 R>>',
+      entries: '/Rotate 0/Rotate 0',
+    },
+    { content: `1 g ${FILL}` },
+  ],
+  root: '/Resources<</ExtGState<</A 100 0 R>>>>',
+  objects: [
+    { number: 100, body: '<</ca 1>>' },
+    { number: 101, body: '[/Separation/Spot/DeviceGray 103 0 R]' },
+    { number: 102, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    { number: 103, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 exch sub }') },
+  ],
+});
+
+// The bytes an inspection of that document is charged, and the warnings it adds to the load's, with the cache of parsed objects given.
+const charged = (parsedObjectCacheBytes: number, inspect: (document: LoadedDocument) => void): ReadonlyArray<number> => {
+  const document = loadDocument(CHARGED, { parsedObjectCacheBytes });
+  const before = document.warnings.length;
+  const used = withOperation([document], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    inspect(document);
+    return currentMeter().used;
+  });
+  return [used, document.warnings.length - before];
+};
+
+const walked = (document: LoadedDocument): void => {
+  walkPaints(document, 0, none, { annotations: 'printable' });
+};
+
+describe('the work of the inspections that do not walk paints', () => {
+  // The charges and warnings of these inspections before the walk read objects again: nothing of the walk's checks runs for them, whatever the cache holds.
+  it.each([
+    [0, [36_662, 3], [24_361, 4], [39_321, 4]],
+    [4096, [34_790, 3], [24_361, 4], [37_449, 4]],
+  ])('charges and warns as before with a cache of %d bytes', (cache, colorants, text, fonts) => {
+    expect([
+      charged(cache, document => {
+        listColorants(document);
+      }),
+      charged(cache, document => {
+        extractText(document, 0);
+      }),
+      charged(cache, document => {
+        listFonts(document);
+      }),
+    ]).toStrictEqual([colorants, text, fonts]);
+  });
+
+  it('adds to a walk the reading of each object again, once for a document, and no warning', () => {
+    expect([
+      charged(0, walked),
+      charged(0, document => {
+        walked(document);
+        walked(document);
+      }),
+    ]).toStrictEqual([
+      // A second walk is charged what it was before the walk read objects again: 15,562.
+      [26_934, 3],
+      [26_934 + 15_562, 5],
+    ]);
   });
 });
 

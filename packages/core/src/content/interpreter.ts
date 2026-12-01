@@ -6,26 +6,30 @@ import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
-import type { ContentOperand, ContentOperation, InlineImage } from './contentOperations.ts';
+import type { ContentOperand, ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
+import type { InlineImageSpace } from './inlineImageEnd.ts';
 import type { InspectWarning, InspectWarningCode } from './inspectWarning.ts';
 import type { Matrix } from './matrix.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
 
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
+import { currentMeter } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodedData, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
-import { nullEntriesOf, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
+import { nullEntriesOf, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
-import { MAX_OPERATIONS, readContent, readTransientContent } from './contentOperations.ts';
+import { directValues, MAX_OPERATIONS, readContent, readTransientContent } from './contentOperations.ts';
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
+import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
@@ -40,6 +44,8 @@ const EXT_G_STATE = pdfName('ExtGState').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const SHADING = pdfName('Shading').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
+const TYPE = pdfName('Type').bytes;
+const PARENT = pdfName('Parent').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
 const PROPERTIES = pdfName('Properties').bytes;
 const FILL_ALPHA = pdfName('ca').bytes;
@@ -347,6 +353,8 @@ export interface InterpretHandlers {
    * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 92), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
+  /** Given to the reader of every content stream as `LexContext.irregularToken`, with offsets in the token's stream. */
+  readonly irregularToken?: (offset: number, kind: IrregularToken) => void;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
   readonly fontKey?: (key: string) => InterpretControl;
 }
@@ -797,7 +805,9 @@ interface PaintCount {
 /** The operation being executed in one stream, with its location formatted when needed. */
 class Step {
   readonly scope: Scope;
-  operation: ContentOperation = { operator: '', operands: [], stream: 0, offset: 0 };
+  operation: SpannedContentOperation = { operator: '', operands: [], stream: 0, offset: 0, start: 0, endStream: 0, end: 0 };
+  /** The streams the operation is read from. */
+  streams: ReadonlyArray<Uint8Array> = [];
 
   constructor(scope: Scope) {
     this.scope = scope;
@@ -992,7 +1002,8 @@ class Interpreter {
     try {
       const step = new Step(scope);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-      for (const operation of readTransientContent(streams, this.document.maxNesting)) {
+      step.streams = streams;
+      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }
@@ -1143,6 +1154,35 @@ class Interpreter {
     if (entries !== undefined && repeatsKeys(entries) && !this.repeatedReported.has(entries)) {
       this.repeatedReported.add(entries);
       this.ambiguity('a dictionary repeats a key, which renderers read differently');
+    }
+  }
+
+  // 7.7.3.3, Table 30: the Type of a page object "shall be Page"; Ghostscript 10.05.1 finds no page in a leaf of the page tree without it. Reported for a handler that asks.
+  pageType(page: PdfObject | undefined): void {
+    const type = dictionaryOf(page)?.get(TYPE);
+    if (this.handlers.ambiguous !== undefined && !(type?.kind === 'name' && latin1(type.bytes) === 'Page')) {
+      this.ambiguity('the page object has no Type of Page');
+    }
+  }
+
+  // 7.7.3.4 inherits Resources from the nodes the page tree reaches the page through, and a null entry is an absent one (7.3.7); MuPDF 1.25.1 inherits along the Parent entries instead, and Ghostscript 10.05.1 and MuPDF read a Resources entry that is null or names no object as resources of their own. Reported for a handler that asks, for a page or a node above it whose Parent is not the node that holds it or whose Resources entry is null or not a dictionary.
+  inheritance(nodes: ReadonlyArray<PdfReference>, read: ReadonlyArray<PdfObject | undefined>): void {
+    if (this.handlers.ambiguous === undefined) {
+      return;
+    }
+    for (const index of nodes.keys()) {
+      const node = dictionaryOf(read[index]);
+      const resources = node?.get(RESOURCES);
+      const parent = node?.get(PARENT);
+      const above = nodes[index + 1];
+      const held = above === undefined ? parent === undefined : parent?.kind === 'reference' && parent.objectNumber === above.objectNumber;
+      const nullResources = node !== undefined && storesNull(node, RESOURCES);
+      if (!held || nullResources || (resources !== undefined && this.quietly(resources)?.kind !== 'dictionary')) {
+        this.ambiguity(
+          'the page or a page tree node above it has a Parent that is not the node holding it, or a Resources entry that is null or not a dictionary',
+        );
+        return;
+      }
     }
   }
 
@@ -2513,6 +2553,43 @@ class Interpreter {
     }
   }
 
+  // Whether every renderer ends the data of an inline image where this does (`endsWhereRenderersEnd`). The data is a view of the stream that holds EI.
+  private endsPlainly(step: Step, image: InlineImage, space: InlineImageSpace): boolean {
+    const stream = step.streams[step.operation.endStream];
+    const { data } = image;
+    if (stream?.buffer !== data.buffer || data.byteOffset < stream.byteOffset || data.byteOffset + data.length > stream.byteOffset + stream.length) {
+      return false;
+    }
+    return endsWhereRenderersEnd(stream, data.byteOffset - stream.byteOffset, data.length, directValues(image.parameters), space, {
+      maxDecodedBytes: this.document.maxDecodedBytes,
+      meter: currentMeter(),
+      warn: (): void => {
+        // What a decode warns of leaves where the data ends as it is.
+      },
+    });
+  }
+
+  // What the colour space of an inline image that is not an image mask gives its data, from the operand and the space it names.
+  private inlineSpace(operand: ContentOperand | undefined, use: ColorSpaceUse | undefined): InlineImageSpace {
+    if (operand === undefined || operand.kind === 'stray-delimiter') {
+      return { kind: 'absent' };
+    }
+    // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the name Pattern as the family, not as a resource.
+    if (operand.kind === 'name' && latin1(operand.bytes) === 'Pattern') {
+      return { kind: 'pattern' };
+    }
+    const space = use?.space;
+    if (space === undefined) {
+      return { kind: operand.kind === 'name' ? 'unnamed' : 'unknown' };
+    }
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? this.deref(value) : value);
+    if (colorSpaceFamily(read, space) === 'Pattern') {
+      return { kind: 'pattern' };
+    }
+    const ranges = componentRanges(read, space);
+    return ranges === undefined ? { kind: 'unknown' } : { kind: 'components', count: ranges.length / 2 };
+  }
+
   private inlineImage(step: Step, image: InlineImage): void {
     const { scope } = step;
     const parameter = (keys: ReadonlyArray<string>): ContentOperand | undefined => {
@@ -2524,6 +2601,31 @@ class Interpreter {
       }
       return undefined;
     };
+    const mask = parameter(['IM', 'ImageMask']);
+    const isMask = mask?.kind === 'boolean' && mask.value;
+    const bits = parameter(['BPC', 'BitsPerComponent']);
+    const maskBits = bits?.kind === 'stray-delimiter' ? undefined : bits;
+    const space = isMask ? undefined : parameter(['CS', 'ColorSpace']);
+    let use: ColorSpaceUse | undefined;
+    if (space?.kind === 'name') {
+      const family = INLINE_FAMILIES.get(latin1(space.bytes));
+      // 8.9.7: the value "may also be the name of a colour space in the ColorSpace subdictionary of the current resource dictionary".
+      use =
+        family === undefined
+          ? { space: this.deref(this.resource(step, COLOR_SPACE, space.bytes)), resourceName: space.bytes, components: [], pattern: undefined }
+          : { space: pdfName(family), resourceName: undefined, components: [], pattern: undefined };
+    } else if (space !== undefined && space.kind !== 'stray-delimiter') {
+      use = this.imageUse(space);
+    }
+    // An image mask of other than 1 bit a sample, whose data renderers also end in other places, is reported as such below.
+    const reportedBits = isMask && maskBits !== undefined && numberOf(maskBits) !== 1;
+    if (
+      this.handlers.ambiguous !== undefined &&
+      !reportedBits &&
+      !this.endsPlainly(step, image, isMask ? { kind: 'components', count: 1 } : this.inlineSpace(space, use))
+    ) {
+      this.ambiguity(`${step.where}: renderers end the data of the inline image in other places`);
+    }
     // 8.9.7, Table 92 gives each key an abbreviation; renderers choose differently among a key written more than once, in either form.
     const counts = new Map<string, number>();
     for (let index = 0; index + 1 < image.parameters.length; index += 2) {
@@ -2537,25 +2639,12 @@ class Interpreter {
         break;
       }
     }
-    const mask = parameter(['IM', 'ImageMask']);
-    if (mask?.kind === 'boolean' && mask.value) {
-      const bits = parameter(['BPC', 'BitsPerComponent']);
-      this.maskBits(step.where, bits?.kind === 'stray-delimiter' ? undefined : bits);
+    if (isMask) {
+      this.maskBits(step.where, maskBits);
       this.paintWith('inline-image-mask', this.state.fill, undefined, step);
       return;
     }
-    const space = parameter(['CS', 'ColorSpace']);
-    if (space?.kind === 'name') {
-      const family = INLINE_FAMILIES.get(latin1(space.bytes));
-      // 8.9.7: the value "may also be the name of a colour space in the ColorSpace subdictionary of the current resource dictionary".
-      const use: ColorSpaceUse =
-        family === undefined
-          ? { space: this.deref(this.resource(step, COLOR_SPACE, space.bytes)), resourceName: space.bytes, components: [], pattern: undefined }
-          : { space: pdfName(family), resourceName: undefined, components: [], pattern: undefined };
-      this.emitPaint('inline-image', [use], scope);
-    } else {
-      this.emitPaint('inline-image', space === undefined || space.kind === 'stray-delimiter' ? [] : [this.imageUse(space)], scope);
-    }
+    this.emitPaint('inline-image', use === undefined ? [] : [use], scope);
   }
 }
 
@@ -2628,9 +2717,16 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   };
   try {
     // The page, the page tree nodes it inherits from and the catalog, which renderers read differently where one repeats a key.
-    for (const reference of [page.reference, ...ancestorsOf(page), document.structure.trailer.get(ROOT)]) {
-      interpreter.repeatedKeys(interpreter.quietly(reference));
+    const nodes = [page.reference, ...ancestorsOf(page)];
+    const read: Array<PdfObject | undefined> = [];
+    for (const reference of [...nodes, document.structure.trailer.get(ROOT)]) {
+      const object = interpreter.quietly(reference);
+      interpreter.repeatedKeys(object);
+      read.push(object);
     }
+    // The page and the nodes above it as they were just read, so that the checks of a handler that asks read none of them again.
+    interpreter.pageType(read[0]);
+    interpreter.inheritance(nodes, read);
     interpreter.commentsAcrossStreams(content.streams);
     interpreter.run(content.streams, scope);
     interpreter.finish();

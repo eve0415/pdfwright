@@ -5,6 +5,7 @@ import type { EntryReader, FunctionResolver } from './pdfFunction.ts';
 
 import { currentMeter } from '../document/operation.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
+import { calculatorNumber } from '../parse/numberSpelling.ts';
 
 import { readCalculatorProgram } from './calculatorFunction.ts';
 import { deterministicExp } from './deterministicMath.ts';
@@ -21,8 +22,27 @@ export interface Bounded {
   readonly integer: boolean;
 }
 
+/** The inputs and outputs of a function whose every part, reached by an input or not, is in the regular class, and its Domain. */
+export interface FunctionShape {
+  readonly inputs: number;
+  readonly outputs: number;
+  readonly domain: ReadonlyArray<number>;
+}
+
 /** A function evaluated on bounds: undefined for a function or an input outside the regular class that `createBoundedFunctionReader` describes. */
-export type BoundedFunction = (input: ReadonlyArray<Bounded>) => ReadonlyArray<Bounded> | undefined;
+export interface BoundedFunction {
+  (input: ReadonlyArray<Bounded>): ReadonlyArray<Bounded> | undefined;
+  /** Undefined for a function outside the regular class, which gives undefined for every input. */
+  readonly shape: FunctionShape | undefined;
+}
+
+type Evaluate = (input: ReadonlyArray<Bounded>) => ReadonlyArray<Bounded> | undefined;
+
+/** A function's evaluation on bounds and the number of its outputs, or undefined for a function outside the regular class. */
+interface Regular {
+  readonly evaluate: Evaluate;
+  readonly outputs: number;
+}
 
 // Table C.1: the largest real and the 32-bit integer range.
 const REAL_MAXIMUM = 3.4028234663852886e38;
@@ -35,7 +55,7 @@ const UNDERFLOW = 2 ** -126;
 // pow, which a type 2 function uses, is taken to be within 2^-16 of its value, relatively or absolutely, in every renderer's library.
 const LIBRARY = 2 ** -16;
 
-const NEVER: BoundedFunction = () => undefined;
+const NEVER: BoundedFunction = Object.assign((): undefined => undefined, { shape: undefined });
 
 const point = (value: number, integer = false): Bounded => ({ low: value, high: value, integer });
 
@@ -166,12 +186,12 @@ const boundedAll = (values: ReadonlyArray<number>): Array<Bounded> | undefined =
 const ARITHMETIC = new Set(['add', 'sub', 'mul', 'div']);
 const COUNTED = new Set(['copy', 'index', 'roll']);
 
-// A number written as a plain decimal, without exponent or plus sign, below 2^31 in magnitude, and an integer one exactly representable in single precision: Ghostscript 10.05.1 and Poppler 25.03 read other forms differently (7.10.5.1 refers to the PostScript syntax, which allows them).
+// A number written as a plain decimal, without exponent or plus sign, that Ghostscript 10.05.1 reads as its value (`calculatorNumber`), below 2^31 in magnitude, and an integer one exactly representable in single precision: Ghostscript and Poppler 25.03 read other forms differently (7.10.5.1 refers to the PostScript syntax, which allows them).
 const plainNumber = (word: string): Bounded | undefined => {
-  if (!/^-?(?:\d+\.?\d*|\.\d+)$/u.test(word)) {
+  const value = calculatorNumber(word);
+  if (value === undefined) {
     return undefined;
   }
-  const value = Number(word);
   if (!(Math.abs(value) < 2 ** 31)) {
     return undefined;
   }
@@ -181,25 +201,43 @@ const plainNumber = (word: string): Bounded | undefined => {
   return boundedReal(value);
 };
 
-// A type 4 program run on bounds, or undefined where it leaves the regular class: a procedure (branches), an operator not admitted, a count not written as an integer just before the operator that takes it, or a stack it does not have.
-const calculator = (data: Uint8Array): BoundedFunction => {
-  // 7.2.2, Table 1 makes NUL white space, which Ghostscript 10.05.1 and Poppler 25.03 do not read as such in a calculator program.
-  if (data.includes(0)) {
-    return NEVER;
+const SIMPLE = new Set(['neg', 'abs', 'cvr', 'pop', 'dup', 'exch']);
+const isInteger = (word: CalculatorWord | undefined): boolean => typeof word === 'string' && plainNumber(word)?.integer === true;
+
+// Whether a word of a type 4 program is one the regular class admits where it stands: a number in the regular spelling, an admitted operator, and a counted one only after its counts written as integers; a procedure (branches) is not.
+const admitted = (word: CalculatorWord, previous: CalculatorWord | undefined, before: CalculatorWord | undefined): boolean => {
+  if (typeof word !== 'string') {
+    return false;
+  }
+  if (plainNumber(word) !== undefined || ARITHMETIC.has(word) || SIMPLE.has(word)) {
+    return true;
+  }
+  return COUNTED.has(word) && isInteger(previous) && (word !== 'roll' || isInteger(before));
+};
+
+// A type 4 program run on bounds, or undefined for one outside the regular class, whatever its input: a word not admitted anywhere in it, or white space other than SP, HT, LF and CR. A program in the class gives undefined for an input that leaves it a stack it does not have.
+const calculator = (data: Uint8Array): Evaluate | undefined => {
+  // 7.2.2, Table 1 makes NUL and FF white space, which Ghostscript 10.05.1 does not read as such in a calculator program, nor Poppler 25.03 NUL.
+  if (data.includes(0x00) || data.includes(0x0c)) {
+    return undefined;
   }
   const words = readCalculatorProgram(data);
+  if (!words.every((word, position) => admitted(word, words[position - 1], words[position - 2]))) {
+    return undefined;
+  }
+  const numbers = words.map(word => (typeof word === 'string' ? plainNumber(word) : undefined));
   return input => {
     const stack: Array<Bounded> = [...input];
     for (const [position, word] of words.entries()) {
       if (typeof word !== 'string') {
         return undefined;
       }
-      const written = plainNumber(word);
+      const written = numbers[position];
       if (written !== undefined) {
         stack.push(written);
         continue;
       }
-      if (!operate(word, stack, words[position - 1], words[position - 2])) {
+      if (!operate(word, stack)) {
         return undefined;
       }
     }
@@ -207,7 +245,7 @@ const calculator = (data: Uint8Array): BoundedFunction => {
   };
 };
 
-const operate = (operator: string, stack: Array<Bounded>, previous: CalculatorWord | undefined, before: CalculatorWord | undefined): boolean => {
+const operate = (operator: string, stack: Array<Bounded>): boolean => {
   if (ARITHMETIC.has(operator)) {
     const right = stack.pop();
     const left = stack.pop();
@@ -255,13 +293,7 @@ const operate = (operator: string, stack: Array<Bounded>, previous: CalculatorWo
     stack.push(top, under);
     return true;
   }
-  if (!COUNTED.has(operator) || typeof previous !== 'string' || plainNumber(previous)?.integer !== true) {
-    return false;
-  }
-  if (operator === 'roll' && (typeof before !== 'string' || plainNumber(before)?.integer !== true)) {
-    return false;
-  }
-  return counted(operator, stack);
+  return COUNTED.has(operator) && counted(operator, stack);
 };
 
 const push = (stack: Array<Bounded>, value: Bounded | undefined): boolean => {
@@ -296,15 +328,15 @@ const counted = (operator: string, stack: Array<Bounded>): boolean => {
 };
 
 // A type 2 function on bounds (7.10.3): C0 + x^N × (C1 − C0).
-const exponential = (entry: EntryReader, resolve: FunctionResolver): BoundedFunction => {
+const exponential = (entry: EntryReader, resolve: FunctionResolver): Regular | undefined => {
   const c0 = boundedAll(entry('C0') === undefined ? [0] : numberArray(entry('C0'), 'C0', resolve));
   const c1 = boundedAll(entry('C1') === undefined ? [1] : numberArray(entry('C1'), 'C1', resolve));
   const exponent = numeric(entry('N'), 'N');
   const n = readable([exponent]) ? boundedReal(exponent) : undefined;
-  if (c0 === undefined || c1 === undefined || n === undefined) {
-    return NEVER;
+  if (c0 === undefined || c1?.length !== c0.length || n === undefined) {
+    return undefined;
   }
-  return input => {
+  const evaluate: Evaluate = input => {
     const [x] = input;
     const t = x === undefined ? undefined : power(x, n);
     if (t === undefined) {
@@ -318,15 +350,17 @@ const exponential = (entry: EntryReader, resolve: FunctionResolver): BoundedFunc
     });
     return outputs.every(value => value !== undefined) ? outputs : undefined;
   };
+  return { evaluate, outputs: c0.length };
 };
 
 // A type 3 function on bounds (7.10.4), in the regular class only with Bounds in increasing order strictly inside the Domain and an Encode that maps each subdomain onto itself, so that no interpolation is computed, and for an input strictly inside one subdomain: Ghostscript 10.05.1 places an input on a bound in the subdomain to its left, 7.10.4 and the other renderers in the one to its right.
+// Every subfunction, reached by the input or not, is in the class, is "1-input" with "the same output dimensionality" as the others, and has a Domain holding its subdomain, as "the domain of each function" must hold "the corresponding pair of values in Encode": Ghostscript 10.05.1 and Poppler 25.03 refuse the whole function for a subfunction that is not.
 const stitching = (
   entry: EntryReader,
   resolve: FunctionResolver,
   domain: ReadonlyArray<number>,
   child: (value: PdfObject) => BoundedFunction,
-): BoundedFunction => {
+): Regular | undefined => {
   const functions = entry('Functions');
   const bounds = numberArray(entry('Bounds'), 'Bounds', resolve);
   const encode = numberArray(entry('Encode'), 'Encode', resolve);
@@ -334,11 +368,27 @@ const stitching = (
   const ends = [start, ...bounds, end];
   const ordered = ends.every((value, index) => index === 0 || value > (ends[index - 1] ?? 0));
   const identity = ends.slice(1).every((value, index) => encode[index * 2] === ends[index] && encode[index * 2 + 1] === value);
-  if (functions?.kind !== 'array' || !readable(ends) || !ordered || !identity || encode.length !== bounds.length * 2 + 2) {
-    return NEVER;
+  if (
+    functions?.kind !== 'array' ||
+    functions.items.length !== bounds.length + 1 ||
+    !readable(ends) ||
+    !ordered ||
+    !identity ||
+    encode.length !== bounds.length * 2 + 2
+  ) {
+    return undefined;
   }
   const subfunctions = functions.items.map(item => child(item));
-  return input => {
+  const outputs = subfunctions[0]?.shape?.outputs;
+  const valid = subfunctions.every((subfunction, index) => {
+    const { shape } = subfunction;
+    const [from = 0, to = 0] = shape?.domain ?? [];
+    return shape?.inputs === 1 && shape.outputs === outputs && from <= (ends[index] ?? 0) && to >= (ends[index + 1] ?? 0);
+  });
+  if (outputs === undefined || !valid) {
+    return undefined;
+  }
+  const evaluate: Evaluate = input => {
     const [x] = input;
     if (x === undefined) {
       return undefined;
@@ -352,16 +402,23 @@ const stitching = (
     }
     return subfunctions[segment]?.([x]);
   };
+  return { evaluate, outputs };
 };
 
-// A type 0 function on bounds (7.10.2), in the regular class only with Domain [0 1], the default Encode and a Decode of [0 1] for each output, at inputs of exactly 0 or 1, which are its first and last samples in every order of computing the sample position.
+// Whether a value is written as an integer, or each item of an array is: Table 39 makes Size, BitsPerSample and Order integers, and Ghostscript 10.05.1 or Poppler 25.03 refuse a function that writes Size or BitsPerSample as a real.
+const writtenAsIntegers = (value: PdfObject | undefined, resolve: FunctionResolver): boolean =>
+  value?.kind === 'array'
+    ? value.items.every(item => (item.kind === 'reference' ? resolve(item) : item).kind === 'integer')
+    : value === undefined || value.kind === 'integer';
+
+// A type 0 function on bounds (7.10.2), in the regular class only with Domain [0 1], the default Encode and a Decode of [0 1] for each output, with Size, BitsPerSample and Order written as integers, at inputs of exactly 0 or 1, which are its first and last samples in every order of computing the sample position.
 const sampled = (
   entry: EntryReader,
   resolve: FunctionResolver,
   data: Uint8Array,
   domain: ReadonlyArray<number>,
   range: ReadonlyArray<number>,
-): BoundedFunction => {
+): Evaluate | undefined => {
   const sizes = numberArray(entry('Size'), 'Size', resolve);
   const bits = numeric(entry('BitsPerSample'), 'BitsPerSample');
   const order = entry('Order');
@@ -371,8 +428,9 @@ const sampled = (
   const defaultEncode = encode === undefined || encode.every((value, index) => value === (index % 2 === 0 ? 0 : (sizes[(index - 1) / 2] ?? 1) - 1));
   const unitDecode = decode.every((value, index) => value === index % 2);
   const maximum = boundedReal(2 ** bits - 1);
-  if ((order !== undefined && numeric(order, 'Order') !== 1) || !unitDomain || !defaultEncode || !unitDecode || maximum === undefined) {
-    return NEVER;
+  const integers = ['Size', 'BitsPerSample', 'Order'].every(name => writtenAsIntegers(entry(name), resolve));
+  if ((order !== undefined && numeric(order, 'Order') !== 1) || !integers || !unitDomain || !defaultEncode || !unitDecode || maximum === undefined) {
+    return undefined;
   }
   const outputs = range.length / 2;
   const sample = (index: number): number => {
@@ -409,7 +467,9 @@ const referenceKey = (reference: PdfReference): string => `${String(reference.ob
 
 /**
  * Builds functions on bounds from function objects that a PDF function reader has built already, sharing one resolver as it does; a function outside the regular class gives undefined for every input.
- * The regular class: a type 2 function; a type 4 program of numbers written as plain decimals and the operators add, sub, mul, div, neg, abs, cvr, pop, dup, exch, and copy, index and roll after counts written as integers; a type 0 function at the ends of a [0 1] Domain with the default Encode and a [0 1] Decode; and a type 3 function whose Encode maps each subdomain onto itself, at an input strictly inside a subdomain, of functions in the class. Each function admits an input only where every reading of it lies within the Domain, and gives outputs only where every reading lies within the Range, so that no renderer's clipping, or its absence, changes the result.
+ * The regular class: a type 2 function; a type 4 program of numbers written as plain decimals that Ghostscript reads as their values (`calculatorNumber`) and the operators add, sub, mul, div, neg, abs, cvr, pop, dup, exch, and copy, index and roll after counts written as integers, separated by SP, HT, LF and CR; a type 0 function at the ends of a [0 1] Domain with the default Encode and a [0 1] Decode, its Size, BitsPerSample and Order written as integers; and a type 3 function whose Encode maps each subdomain onto itself, at an input strictly inside a subdomain, of functions in the class.
+ * A function is in the class only when every part of it is, reached by an input or not: each subfunction of a type 3 function takes one input, gives as many outputs as the others and as the Range, and has a Domain holding its subdomain (7.10.4), since a renderer refuses the whole function for one part it cannot read.
+ * Each function admits an input only where every reading of it lies within the Domain, and gives outputs only where every reading lies within the Range, so that no renderer's clipping, or its absence, changes the result.
  * The bounds are those of every arithmetic rounding each operation to single precision or finer; each function evaluated counts one byte against the operation's processed bytes.
  */
 export const createBoundedFunctionReader = (resolve: FunctionResolver): ((value: PdfObject) => BoundedFunction) => {
@@ -441,15 +501,21 @@ export const createBoundedFunctionReader = (resolve: FunctionResolver): ((value:
     if (!readable(domain) || !readable(range ?? [])) {
       return NEVER;
     }
-    let evaluate: BoundedFunction = NEVER;
+    let regular: Regular | undefined;
     if (type === 2) {
-      evaluate = exponential(entry, resolve);
+      regular = exponential(entry, resolve);
     } else if (type === 3) {
-      evaluate = stitching(entry, resolve, domain, read);
+      regular = stitching(entry, resolve, domain, read);
     } else if (object.kind === 'stream' && range !== undefined) {
-      evaluate = type === 4 ? calculator(object.data) : type === 0 ? sampled(entry, resolve, object.data, domain, range) : NEVER;
+      const evaluate = type === 4 ? calculator(object.data) : type === 0 ? sampled(entry, resolve, object.data, domain, range) : undefined;
+      regular = evaluate === undefined ? undefined : { evaluate, outputs: range.length / 2 };
     }
-    return input => {
+    // Table 38: Range holds a pair for each output.
+    if (regular === undefined || (range !== undefined && range.length !== regular.outputs * 2)) {
+      return NEVER;
+    }
+    const { evaluate, outputs } = regular;
+    const bounded: Evaluate = input => {
       // Each function evaluated on bounds counts one byte against the operation's processed bytes.
       currentMeter().charge(1);
       if (input.length * 2 !== domain.length || !input.every((value, index) => within(value, domain[index * 2] ?? 0, domain[index * 2 + 1] ?? 0))) {
@@ -463,6 +529,7 @@ export const createBoundedFunctionReader = (resolve: FunctionResolver): ((value:
         ? output
         : undefined;
     };
+    return Object.assign(bounded, { shape: { inputs: domain.length / 2, outputs, domain } });
   };
   return read;
 };

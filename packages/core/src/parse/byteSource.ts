@@ -201,6 +201,7 @@ export class ByteSource {
         warn: warning => {
           warnings.push(warning);
         },
+        ...(context.irregularToken === undefined ? undefined : { irregularToken: context.irregularToken }),
       };
       try {
         const result = parse(window, offset - window.base, buffered);

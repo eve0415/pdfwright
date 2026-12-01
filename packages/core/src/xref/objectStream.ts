@@ -23,6 +23,8 @@ export interface DecodedObjectStream {
   readonly data: Uint8Array;
   /** Members in the order of the stream's header, which is the order of the indices cross-reference entries use. */
   readonly members: ReadonlyArray<ObjectStreamMember>;
+  /** Where the header of object numbers and offsets ends in `data`: the First entry. */
+  readonly first: number;
   /** The stream this one extends, from its Extends entry. */
   readonly extends?: number;
 }
@@ -144,7 +146,7 @@ export const decodeObjectStream = (objectNumber: number, stream: PdfObject, cont
   const { ends } = spanEnds(data, sorted);
   const members = starts.map((start, index) => ({ objectNumber: pairs[index * 2] ?? 0, start, end: ends.get(start) ?? start }));
   const extended = dictionary.get(EXTENDS);
-  const decoded = { objectNumber, data, members };
+  const decoded = { objectNumber, data, members, first };
   return extended?.kind === 'reference' ? { ...decoded, extends: extended.objectNumber } : decoded;
 };
 

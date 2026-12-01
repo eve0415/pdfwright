@@ -13,6 +13,9 @@ const byteKey = (bytes: Uint8Array): string => {
 // Reads an instance's count of null entries; the class sets it in its static block, so the count stays out of its public type.
 let nullCount: (entries: PdfDictionaryEntries) => number = () => 0;
 
+// Whether an instance stores a null value under a name.
+let nullAt: (entries: PdfDictionaryEntries, nameBytes: Uint8Array) => boolean = () => false;
+
 // Reads an instance's count of stored keys, null entries included.
 let storedCount: (entries: PdfDictionaryEntries) => number = () => 0;
 
@@ -30,6 +33,7 @@ export class PdfDictionaryEntries {
 
   static {
     nullCount = entries => entries.#nulls;
+    nullAt = (entries, nameBytes) => entries.#nulls > 0 && entries.values.get(byteKey(nameBytes))?.value.kind === 'null';
     storedCount = entries => entries.values.size;
   }
 
@@ -88,6 +92,9 @@ export class PdfDictionaryEntries {
     return this.values.size - this.#nulls;
   }
 }
+
+/** Whether an entry is stored under the name with a null value, which reads as absent. Internal: not exported from the package. */
+export const storesNull = (entries: PdfDictionaryEntries, nameBytes: Uint8Array): boolean => nullAt(entries, nameBytes);
 
 /** The number of entries stored with a null value, which read as absent and which `entries()` walks past without yielding. Internal: not exported from the package. */
 export const nullEntriesOf = (entries: PdfDictionaryEntries): number => nullCount(entries);

@@ -7,11 +7,11 @@ import { comparison } from '../testing/byteComparison.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
-import { decodeAscii85 as decodeAscii85Into } from './ascii85.ts';
-import { decodeAsciiHex as decodeAsciiHexInto } from './asciiHex.ts';
+import { ascii85End, decodeAscii85 as decodeAscii85Into } from './ascii85.ts';
+import { asciiHexEnd, decodeAsciiHex as decodeAsciiHexInto } from './asciiHex.ts';
 import { BoundedOutput } from './boundedOutput.ts';
-import { decodeLzw as decodeLzwInto } from './lzw.ts';
-import { decodeRunLength as decodeRunLengthInto } from './runLength.ts';
+import { decodeLzw as decodeLzwInto, decodeLzwWithEnd } from './lzw.ts';
+import { decodeRunLength as decodeRunLengthInto, runLengthEnd } from './runLength.ts';
 
 const LIMIT = 1_048_576;
 
@@ -359,6 +359,51 @@ describe('LZWDecode', () => {
     expect(decodeLzw(data, { earlyChange: 1, maxOutputBytes: 4 })).toStrictEqual(latin1Bytes('ABAB'));
     expect(() => decodeLzw(data, { earlyChange: 1, maxOutputBytes: 3 })).toThrow(ResourceLimitError);
     expect(() => decodeLzw(data, { earlyChange: 1, maxOutputBytes: 3 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+});
+
+describe('where filtered data ends', () => {
+  // ISO 32000-1:2008, 7.4.2 to 7.4.5: the end-of-data marker of each filter, and what follows it.
+  it.each([
+    ['ASCIIHexDecode data at its >', asciiHexEnd, '41 42> EI', 6],
+    ['ASCIIHexDecode data with no >', asciiHexEnd, '41 42 EI', undefined],
+    ['ASCII85Decode data at its ~>', ascii85End, 'zz~> EI', 4],
+    ['ASCII85Decode data whose ~ no > follows', ascii85End, 'zz~ > EI', undefined],
+    ['ASCII85Decode data with no ~', ascii85End, 'zz EI', undefined],
+    ['RunLengthDecode data at its 128, stepping over a run that holds 128', runLengthEnd, '\u0001\u0080\u0080\u00ff\u0080\u0080 EI', 6],
+    ['RunLengthDecode data whose last run passes its end', runLengthEnd, '\u0005AB', undefined],
+    ['RunLengthDecode data with no 128', runLengthEnd, '\u0000A\u00ffB', undefined],
+  ] as const)('finds the end of %s', (_name, end, text, expected) => {
+    expect(end(latin1Bytes(text))).toBe(expected);
+  });
+
+  it('finds the end of LZWDecode data after the byte that holds the end of its EOD code, and none without one', () => {
+    // Three 9-bit codes end in the fourth byte, and four in the fifth.
+    const three = packCodes([
+      [65, 9],
+      [66, 9],
+      [257, 9],
+    ]);
+    const four = packCodes([
+      [65, 9],
+      [66, 9],
+      [65, 9],
+      [257, 9],
+    ]);
+    const unended = packCodes([
+      [65, 9],
+      [66, 9],
+    ]);
+    expect(
+      [Uint8Array.of(...three, 0x20, 0x45), four, unended].map(data => {
+        const { data: decoded, end } = decodeLzwWithEnd(data, { earlyChange: 1, output: new BoundedOutput(LIMIT, 'LZWDecode', undefined) });
+        return [new TextDecoder('latin1').decode(decoded), end];
+      }),
+    ).toStrictEqual([
+      ['AB', 4],
+      ['ABA', 5],
+      ['AB', undefined],
+    ]);
   });
 });
 

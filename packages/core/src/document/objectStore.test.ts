@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
@@ -92,6 +93,10 @@ class ObjectStore extends ObjectStoreOutsideOperation {
 
   override resolve(...args: Parameters<ObjectStoreOutsideOperation['resolve']>): ReturnType<ObjectStoreOutsideOperation['resolve']> {
     return inOperation(() => super.resolve(...args));
+  }
+
+  override spelling(...args: Parameters<ObjectStoreOutsideOperation['spelling']>): ReturnType<ObjectStoreOutsideOperation['spelling']> {
+    return inOperation(() => super.spelling(...args));
   }
 }
 
@@ -957,5 +962,431 @@ describe('properties', () => {
         },
       ),
     );
+  });
+});
+
+// Whether object 2, the first of two members of an object stream, is regularly written after the text of the file is changed as given, and whether the change keeps the file's length.
+const changed = (from: string, to: string): Array<boolean> => {
+  const pdf = buildPdf([
+    {
+      xref: 'stream',
+      objects: [],
+      objectStreams: [
+        {
+          number: 4,
+          members: [
+            { number: 2, body: '[1]' },
+            { number: 3, body: '[2]' },
+          ],
+        },
+      ],
+    },
+  ]);
+  const bytes = latin1Bytes(pdf.text.replace(from, to));
+  const { store } = storeFrom(bytes, lastSection(pdf.sections));
+  return [store.spelling(2).regular, bytes.length === pdf.bytes.length && pdf.text.includes(from)];
+};
+
+// Whether the store of the objects given reads each of the numbers given as regularly written, after resolving them.
+const regular = (objects: ReadonlyArray<TestObject>, numbers: ReadonlyArray<number>): Array<boolean> => {
+  const { store } = storeOf(objects);
+  for (const number of numbers) {
+    store.resolve(number, 0);
+  }
+  return numbers.map(number => store.spelling(number).regular);
+};
+
+// The bytes an operation is charged for what it runs.
+const used = (run: () => void): number =>
+  withOperation([], { maxProcessedBytes: 1_000_000, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    run();
+    return currentMeter().used;
+  });
+
+// A stream, object 1, whose Length is object 2, a member of object stream 4 with the value given.
+const lengthInObjectStream = (length: string, from = '', to = ''): TestPdf => {
+  const pdf = buildPdf([
+    {
+      xref: 'stream',
+      objects: [{ number: 1, body: '<</Length 2 0 R>>\nstream\nabc\nendstream' }],
+      objectStreams: [{ number: 4, members: [{ number: 2, body: length }] }],
+    },
+  ]);
+  return { ...pdf, bytes: latin1Bytes(pdf.text.replace(from, to)) };
+};
+
+// Whether the store of such a file reads the stream, object 1, as regularly written.
+const lengthRegular = (pdf: TestPdf): boolean => storeFrom(pdf.bytes, lastSection(pdf.sections)).store.spelling(1).regular;
+
+// What reading members of the five streams costs after the reads given, with the spelling of every object asked in between or not: the bytes charged and the streams decoded.
+const afterSpelling = (parsedObjectCacheBytes: number, ask: boolean): ReadonlyArray<number> => {
+  const { store, decodes } = countingStore(parsedObjectCacheBytes, 'flate');
+  const resolve = (number: number): PdfObject => ObjectStoreOutsideOperation.prototype.resolve.call(store, number, 0);
+  return withOperation([], { maxProcessedBytes: 10_000_000, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    for (const number of [20, 22, 24, 26, 28, 21, 1]) {
+      resolve(number);
+    }
+    if (ask) {
+      const decoded = new Map<number, DecodedObjectStream>();
+      for (const number of [1, 7, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]) {
+        ObjectStoreOutsideOperation.prototype.spelling.call(store, number, decoded);
+      }
+    }
+    const before = [currentMeter().used, decodes()];
+    for (const number of [29, 20, 23, 1, 26, 21, 25]) {
+      resolve(number);
+    }
+    return [currentMeter().used - (before[0] ?? 0), decodes() - (before[1] ?? 0)];
+  });
+};
+
+// Whether the two members of object stream 4, objects 2 and 3, are regularly written where the twelve bytes of its header are as given; the stream says it has two members and that its header ends at byte 13.
+const headerOfTwelve = (header: string): ReadonlyArray<boolean> => {
+  const pdf = buildPdf([{ xref: 'classic', objects: [{ number: 4, body: streamBody('/Type/ObjStm/N 2/First 13', `${header}\n[1]\n[2]\n`) }] }]);
+  const { store } = storeOfEntries(pdf.bytes, [
+    { objectNumber: 4, type: 'file', location: pdf.offsets.get(4) ?? 0, generation: 0 },
+    compressed(2, 4, 0),
+    compressed(3, 4, 1),
+  ]);
+  return [header.length === 12, store.spelling(2).regular, store.spelling(3).regular];
+};
+
+// Whether a stream whose Length is object 2 is regularly written, where asked, and what the read of object 2 after it is charged, with a cache that keeps one object.
+const lengthReadNext = (ask: boolean): readonly [boolean, number] =>
+  withOperation([], { maxProcessedBytes: 1_000_000, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    const { store } = storeOf(
+      [
+        { number: 1, body: '<</Length 2 0 R>>\nstream\nabc\nendstream' },
+        { number: 2, body: '3' },
+      ],
+      { parsedObjectCacheBytes: 0 },
+    );
+    const resolve = (number: number): PdfObject => ObjectStoreOutsideOperation.prototype.resolve.call(store, number, 0);
+    // The stream is read last, so that an empty cache keeps it and not its Length.
+    resolve(2);
+    resolve(1);
+    const regular = ask ? ObjectStoreOutsideOperation.prototype.spelling.call(store, 1).regular : true;
+    const before = currentMeter().used;
+    resolve(2);
+    return [regular, currentMeter().used - before];
+  });
+
+// The bytes the spellings of `streams` streams are charged, streams 10 onwards that each take their Length from object 2, which follows a comment of 10,000 bytes in the file, or which is a member of object stream 4 beside a string of 10,000 bytes.
+const sharedLengthCharge = (streams: number, holder: 'file' | 'object stream' = 'file'): number => {
+  const objects: Array<TestObject> = Array.from({ length: streams }, (_, index) => ({ number: 10 + index, body: '<</Length 2 0 R>>\nstream\nabc\nendstream' }));
+  const pdf = buildPdf([
+    holder === 'file'
+      ? { xref: 'classic', objects: [{ number: 2, body: `%${'x'.repeat(10_000)}\n3` }, ...objects] }
+      : {
+          xref: 'stream',
+          objects,
+          objectStreams: [
+            {
+              number: 4,
+              members: [
+                { number: 3, body: `(${'x'.repeat(10_000)})` },
+                { number: 2, body: '3' },
+              ],
+            },
+          ],
+        },
+  ]);
+  const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections));
+  return used(() => {
+    for (let index = 0; index < streams; index++) {
+      expect(ObjectStoreOutsideOperation.prototype.spelling.call(store, 10 + index).regular).toBe(true);
+    }
+  });
+};
+
+// Whether object 2, a member of an object stream, is regular in the store given.
+const memberRegular = (store: ObjectStoreOutsideOperation): boolean => ObjectStoreOutsideOperation.prototype.spelling.call(store, 2).regular;
+
+describe('how the source writes an object', () => {
+  // Ghostscript 10.05.1 and MuPDF 1.25.1 read a number into 256 characters; all three renderers read a plus sign, a zero before a digit and a number of 32 characters alike.
+  it('reads a number of 32 characters as regular and one of 33 as not, whatever its sign or its zeros', () => {
+    const objects = ['1.' + '0'.repeat(30), '1.' + '0'.repeat(31), '[+1 01 -.5 5. 00]', `<</K +${'0'.repeat(31)}>>`, `<</K +${'0'.repeat(32)}>>`].map(
+      (body, index) => ({
+        number: index + 1,
+        body,
+      }),
+    );
+    // Object 6 has no entry in the cross-reference data.
+    expect(regular(objects, [1, 2, 3, 4, 5, 6])).toStrictEqual([true, false, true, true, false, false]);
+  });
+
+  it('reads a name that renderers read differently as not regular, and tells a literal string with a carriage return apart', () => {
+    const bodies = ['<</A#20B 1>>', '<</A#00B 1>>', '[/A#4 1]', `/${'N'.repeat(127)}`, `/${'N'.repeat(128)}`, '(a\nb)', '(a\rb)', String.raw`(a\rb)`, '<0D>'];
+    const { store } = storeOf(bodies.map((body, index) => ({ number: index + 1, body })));
+    expect(bodies.map((_, index) => store.spelling(index + 1))).toStrictEqual([
+      { regular: true, carriageReturn: false },
+      { regular: false, carriageReturn: false },
+      { regular: false, carriageReturn: false },
+      { regular: true, carriageReturn: false },
+      { regular: false, carriageReturn: false },
+      { regular: true, carriageReturn: false },
+      { regular: true, carriageReturn: true },
+      { regular: true, carriageReturn: false },
+      { regular: true, carriageReturn: false },
+    ]);
+  });
+
+  // Where the cross-reference data names an object's offset, Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the object there without endobj, and a later copy of it in the file is not read; but MuPDF reads an integer on into the next object as the start of a reference, and fails.
+  it('reads an object without endobj as regular, kept parsed or not, unless it is an integer', () => {
+    const answers = [0, 1_048_576].map(parsedObjectCacheBytes => {
+      const pdf = buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</K 1>>' },
+            { number: 2, body: '<</K 2>>' },
+            { number: 3, body: '<</Length 3>>\nstream\nabc\nendstream' },
+            { number: 4, body: '22' },
+            { number: 5, body: '23' },
+          ],
+        },
+      ]);
+      const bytes = latin1Bytes(
+        pdf.text.replace('<</K 2>>\nendobj', '<</K 2>>\n      ').replace('endstream\nendobj', 'endstream\n      ').replace('22\nendobj', '22\n      '),
+      );
+      const { store, warnings } = storeFrom(bytes, lastSection(pdf.sections), { parsedObjectCacheBytes });
+      const numbers = [1, 2, 3, 4, 5];
+      const values = numbers.map(number => store.resolve(number, 0).kind);
+      return [values, numbers.map(number => store.spelling(number).regular), warnings.map(warning => [warning.code, warning.objectNumber])];
+    });
+    const expected = [
+      ['dictionary', 'dictionary', 'stream', 'integer', 'integer'],
+      [true, true, true, false, true],
+      [
+        ['missing-endobj', 2],
+        ['missing-endobj', 3],
+        ['missing-endobj', 4],
+      ],
+    ];
+    expect(answers).toStrictEqual([expected, expected]);
+  });
+
+  // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for; Ghostscript, MuPDF 1.25.1 and Poppler 25.03 read a free object as null.
+  it('reads an object number the cross-reference data has no entry for as not regular, and a free one as regular', () => {
+    const pdf = buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '(x)' }] }]);
+    const { store } = storeOfEntries(pdf.bytes, [
+      { objectNumber: 1, type: 'file', location: pdf.offsets.get(1) ?? 0, generation: 0 },
+      { objectNumber: 2, type: 'free', location: 0, generation: 1 },
+    ]);
+    expect([1, 2, 3].map(number => [store.resolve(number, 0).kind, store.spelling(number).regular])).toStrictEqual([
+      ['string', true],
+      ['null', true],
+      ['null', false],
+    ]);
+  });
+
+  // Ghostscript 10.05.1 and Poppler 25.03 read a stream to its Length, where the store reads to endstream.
+  it('reads a stream that does not end where its Length says as not regular', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 1, body: '<</Length 3>>\nstream\nabc\nendstream' },
+      { number: 2, body: '<</Length 2>>\nstream\nabc\nendstream' },
+      { number: 3, body: '<</Length 5>>\nstream\nabc\nendstream' },
+      { number: 4, body: '<</Length 6 0 R>>\nstream\nabc\nendstream' },
+      { number: 5, body: '<</Length 7 0 R>>\nstream\nabc\nendstream' },
+      { number: 6, body: '3' },
+      { number: 7, body: '2' },
+    ];
+    expect(regular(objects, [1, 2, 3, 4, 5])).toStrictEqual([true, false, false, true, false]);
+  });
+
+  // 7.5.7: the offsets increase and each object has one number; Poppler 25.03 refuses a stream whose offsets decrease, and MuPDF 1.25.1 reads the first member of a repeated number.
+  it('reads a member of an object stream whose header repeats a number, lists offsets that do not increase or holds another count of pairs as not regular', () => {
+    expect([
+      changed('2 0 3 4 ', '2 0 3 4 '),
+      changed('2 0 3 4 ', '2 4 3 0 '),
+      changed('2 0 3 4 ', '2 0 2 4 '),
+      changed('2 0 3 4 ', '2 0 3 0 '),
+      changed('/N 2', '/N 1'),
+    ]).toStrictEqual([
+      [true, true],
+      [false, true],
+      [false, true],
+      [false, true],
+      [false, true],
+    ]);
+  });
+
+  it('reads a member as not regular where the header holds a pair more than the stream has members', () => {
+    expect([headerOfTwelve('2 0 3 4     '), headerOfTwelve('2 0 3 4 7 8 ')]).toStrictEqual([
+      [true, true, true],
+      [true, false, false],
+    ]);
+  });
+
+  it('reads the Length of a stream without keeping it parsed, so that the next read of it is charged as before', () => {
+    const unasked = lengthReadNext(false);
+    expect([lengthReadNext(true), unasked[1] > 0]).toStrictEqual([unasked, true]);
+  });
+
+  it('follows the Length of a stream to an object of the file and no further', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 1, body: '<</Length 2 0 R>>\nstream\nabc\nendstream' },
+      { number: 2, body: '3' },
+      { number: 3, body: '<</Length 4 0 R>>\nstream\nabc\nendstream' },
+      { number: 4, body: `${'0'.repeat(32)}3` },
+      // A holder of 32 characters, the most a number may have.
+      { number: 10, body: '<</Length 11 0 R>>\nstream\nabc\nendstream' },
+      { number: 11, body: `${'0'.repeat(31)}3` },
+      // The Length of 5 is a stream with an indirect Length of its own, one object further than is followed.
+      { number: 5, body: '<</Length 6 0 R>>\nstream\nabc\nendstream' },
+      { number: 6, body: '<</Length 2 0 R>>\nstream\nabc\nendstream' },
+      // The Length of 7 is the stream itself, and those of 8 and 9 each other.
+      { number: 7, body: '<</Length 7 0 R>>\nstream\nabc\nendstream' },
+      { number: 8, body: '<</Length 9 0 R>>\nstream\nabc\nendstream' },
+      { number: 9, body: '<</Length 8 0 R>>\nstream\nabc\nendstream' },
+    ];
+    expect(regular(objects, [1, 3, 10, 5, 6, 7, 8, 9])).toStrictEqual([true, false, true, false, true, false, false, false]);
+  });
+
+  // Ghostscript's pdfwrite holds the Length of every stream in an object stream; 7.5.7 forbids it only for the Length of an object stream.
+  it('follows the Length of a stream into an object stream that is regular, and refuses one that is not or that holds another length', () => {
+    expect([
+      lengthRegular(lengthInObjectStream('3')),
+      lengthRegular(lengthInObjectStream('2')),
+      lengthRegular(lengthInObjectStream(`${'0'.repeat(31)}3`)),
+      lengthRegular(lengthInObjectStream(`${'0'.repeat(32)}3`)),
+      lengthRegular(lengthInObjectStream('3', '2 0 \n', '2 00\n')),
+      lengthRegular(lengthInObjectStream('3', '2 0 \n', '2 .0\n')),
+    ]).toStrictEqual([true, false, true, false, true, false]);
+  });
+
+  it('refuses a member of an object stream that is no object of the file, however long the chain of such streams or whether it closes', () => {
+    const pdf = buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '(x)' }] }]);
+    // Objects 2 to 20,001 each name the next as their object stream, and the last names the first.
+    const chain = Array.from({ length: 20_000 }, (_, index) => compressed(index + 2, index === 19_999 ? 2 : index + 3, 0));
+    const { store } = storeOfEntries(pdf.bytes, [{ objectNumber: 1, type: 'file', location: pdf.offsets.get(1) ?? 0, generation: 0 }, ...chain]);
+    expect([1, 2, 20_001].map(number => store.spelling(number).regular)).toStrictEqual([true, false, false]);
+  });
+
+  // A member of an object stream that an unsupported filter encodes cannot be read: the first read throws, and the spelling is not regular.
+  it('reads an object that cannot be read again as not regular, without throwing', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [{ number: 1, body: '(x)' }],
+        objectStreams: [{ number: 4, members: [{ number: 2, body: '[1]' }], dictionary: '/Filter/Foo' }],
+      },
+    ]);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections));
+    expect(() => store.resolve(2, 0)).toThrow(UnsupportedFeatureError);
+    expect(() => store.resolve(2, 0)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+    expect([store.spelling(1), store.spelling(2), store.spelling(4)]).toStrictEqual([
+      { regular: true, carriageReturn: false },
+      { regular: false, carriageReturn: true },
+      { regular: true, carriageReturn: false },
+    ]);
+  });
+
+  // ISO 32000-1:2008, 7.5.8.3, Table 18, type 2: "The generation number of the object stream shall be implicitly 0"; the store reads no member of another.
+  it('reads a member of an object stream whose own object has a generation other than 0 as not regular', () => {
+    const pdf = buildPdf([{ xref: 'stream', objects: [], objectStreams: [{ number: 5, members: [{ number: 2, body: '(member)' }] }] }]);
+    const location = pdf.offsets.get(5) ?? 0;
+    const member = (generation: number, bytes: Uint8Array): boolean =>
+      storeOfEntries(bytes, [
+        { objectNumber: 5, type: 'file', location, generation },
+        { objectNumber: 2, type: 'compressed', location: 5, generation: 0 },
+      ]).store.spelling(2).regular;
+    expect([member(1, latin1Bytes(pdf.text.replace('5 0 obj', '5 1 obj'))), member(0, pdf.bytes)]).toStrictEqual([false, true]);
+  });
+
+  it('lets the exhaustion of the operation budget through', () => {
+    const { store } = storeOf([{ number: 1, body: `[${'1 '.repeat(100)}]` }]);
+    const asked = (): boolean =>
+      withOperation(
+        [],
+        { maxProcessedBytes: 50, maxImageBytes: Number.MAX_SAFE_INTEGER },
+        () => ObjectStoreOutsideOperation.prototype.spelling.call(store, 1).regular,
+      );
+    expect(asked).toThrow(ResourceLimitError);
+    expect(asked).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it.each([
+    ['an object of the file', 'file'],
+    ['a member of an object stream', 'object stream'],
+  ] as const)('reads a Length that many streams share once, however many streams name it, held in %s', (_name, holder) => {
+    const [ten = 0, twenty = 0, thirty = 0] = [10, 20, 30].map(streams => sharedLengthCharge(streams, holder));
+    expect([twenty - ten === thirty - twenty, twenty - ten < 10_000]).toStrictEqual([true, true]);
+  });
+
+  it('reads a member of an object stream as regular after a read of it ran out of budget at any point', () => {
+    const pdf = buildPdf([{ xref: 'stream', objects: [{ number: 1, body: '(x)' }], objectStreams: [{ number: 4, members: [{ number: 2, body: '[1]' }] }] }]);
+    const fresh = (): ObjectStoreOutsideOperation => storeFrom(pdf.bytes, lastSection(pdf.sections)).store;
+    const first = fresh();
+    const full = used(() => memberRegular(first));
+    const answers = Array.from({ length: full }, (_, budget) => {
+      const store = fresh();
+      const exhausted = ((): boolean => {
+        try {
+          withOperation([], { maxProcessedBytes: budget, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => memberRegular(store));
+          return false;
+        } catch (error: unknown) {
+          if (!(error instanceof ResourceLimitError && error.reason === 'max-processed-bytes')) {
+            throw error;
+          }
+          return true;
+        }
+      })();
+      return [exhausted, withOperation([], { maxProcessedBytes: full, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => memberRegular(store))];
+    });
+    expect([full > 0, answers]).toStrictEqual([true, Array.from({ length: full }, () => [true, true])]);
+  });
+
+  it('reads each object again once, and leaves the warnings, the repeated keys and the parsed objects as they were', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [{ number: 1, body: `<</K 1/Na#me 2/K ${'1.' + '0'.repeat(31)}>>` }],
+        objectStreams: [
+          {
+            number: 4,
+            members: [
+              { number: 2, body: `[/Na#me ${'1.' + '0'.repeat(31)}]` },
+              { number: 3, body: '[1]' },
+            ],
+          },
+        ],
+      },
+    ]);
+    const parses: Array<number> = [];
+    class Counting extends ObjectStore {
+      override parse(...args: Parameters<ObjectStore['parse']>): ReturnType<ObjectStore['parse']> {
+        parses.push(args[0]);
+        return super.parse(...args);
+      }
+    }
+    const warnings: Array<LoadWarning> = [];
+    const context = contextOf(warnings);
+    const source = new ByteSource(pdf.bytes);
+    const store = new Counting(
+      source,
+      ObjectIndex.fromSections(searchOrder(readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context))),
+      context,
+    );
+    const values = [1, 2, 3].map(number => store.resolve(number, 0));
+    const before = [warnings.map(warning => warning.code), store.hasDuplicateKeys(1), [...parses]];
+    const answers = [1, 2, 3, 1, 2, 3].map(number => store.spelling(number).regular);
+    expect([answers, [warnings.map(warning => warning.code), store.hasDuplicateKeys(1), parses]]).toStrictEqual([
+      [false, false, true, false, false, true],
+      before,
+    ]);
+    expect(warnings.flatMap(warning => (warning.code === 'malformed-name-escape' ? [warning.objectNumber] : []))).toStrictEqual([1, 2]);
+    expect([1, 2, 3].map(number => store.resolve(number, 0) === values[number - 1])).toStrictEqual([true, true, true]);
+  });
+
+  it('charges reading an object again to the operation, once', () => {
+    const { store } = storeOf([{ number: 1, body: `[${'1 '.repeat(100)}]` }]);
+    const asked = (): number => used(() => ObjectStoreOutsideOperation.prototype.spelling.call(store, 1));
+    const parsed = used(() => ObjectStoreOutsideOperation.prototype.parse.call(store, 1));
+    expect([parsed > 0, asked(), asked()]).toStrictEqual([true, parsed, 0]);
+  });
+
+  it.each([0, 4096, 1_048_576])('leaves what the next reads decode and charge as it was, with a cache of %d bytes', budget => {
+    expect(afterSpelling(budget, true)).toStrictEqual(afterSpelling(budget, false));
   });
 });

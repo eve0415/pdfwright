@@ -52,9 +52,10 @@ const evaluate = (number: number, tints: ReadonlyArray<number>): string =>
   });
 
 // The alternate colour of a Separation with a DeviceGray alternate whose tint transform is the function given; objects 120 and 121 are the constants 0.2 and 0.8.
-const evaluateFunction = (body: string, tints: ReadonlyArray<number>): string =>
+const evaluateFunction = (body: string, tints: ReadonlyArray<number>, further: ReadonlyArray<TestObject> = []): string =>
   inOperation(() => {
     const objects: ReadonlyArray<TestObject> = [
+      ...further,
       { number: 100, body: '[/Separation/Spot/DeviceGray 119 0 R]' },
       { number: 119, body },
       { number: 120, body: '<</FunctionType 2/Domain[0 1]/C0[0.2]/C1[0.2]/N 1>>' },
@@ -67,6 +68,14 @@ const evaluateFunction = (body: string, tints: ReadonlyArray<number>): string =>
   });
 
 const bounds = (low: number, high: number): Bounded => ({ low, high, integer: false });
+
+const calculated = (program: string): string => evaluateFunction(streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program), [0]);
+
+// A sampled transform of two 8-bit samples, 0x40 and 0xFF, at tint 0.
+const sampledAtZero = (entries: string): string => evaluateFunction(streamBody(`/FunctionType 0/Domain[0 1]/Range[0 1]${entries}`, '\u0040\u00ff'), [0]);
+
+// A type 2 function that gives 0.2, written in the number of characters given.
+const constant = (characters: number): string => `<</FunctionType 2/Domain[0 1]/C0[0.2${'0'.repeat(characters - 3)}]/C1[0.2]/N 1>>`;
 
 describe('tint transforms', () => {
   it('evaluates the tint transform of a Separation or DeviceN space in its alternate space', () => {
@@ -210,6 +219,81 @@ describe('tint transforms', () => {
       evaluateFunction('<</FunctionType 2.0/Domain[0 1]/C0[1]/C1[0]/N 1>>', [0]),
       evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>', [0]),
     ]).toStrictEqual(['undefined', 'undefined', 'DeviceGray 1']);
+  });
+
+  // Ghostscript 10.05.1 reads the first 16 characters of a number in a calculator program, fails on an integer of more, and does not read a form feed as white space; it paints the spot black.
+  it('reads the numbers of a calculator transform that Ghostscript reads as their values, and refuses the others and a form feed', () => {
+    expect([
+      calculated('{ pop 0.25000000000000 }'),
+      calculated('{ pop 0.2500000000000000000 }'),
+      calculated('{ pop 00.25 }'),
+      calculated('{ pop 0000000000000001 pop 0.25 }'),
+      calculated('{ pop 00000000000000001 pop 0.25 }'),
+      calculated('{ pop 0.00000000000001 pop 0.25 }'),
+      calculated('{ pop 0.000000000000001 pop 0.25 }'),
+      calculated('{ pop 0.30000000000000004 0.3 sub 0.25 add }'),
+      calculated('{ pop\t-.25\r\nneg }'),
+      calculated('{ pop\f0.25 }'),
+    ]).toStrictEqual([
+      'DeviceGray 0.25',
+      'DeviceGray 0.25',
+      'DeviceGray 0.25',
+      'DeviceGray 0.25',
+      'undefined',
+      'DeviceGray 0.25',
+      'undefined',
+      'DeviceGray 0.25',
+      'DeviceGray 0.25',
+      'undefined',
+    ]);
+  });
+
+  // Table 39 makes these integers; Ghostscript 10.05.1 and Poppler 25.03 refuse a real Size, and Poppler a real BitsPerSample.
+  it('gives no colour for a sampled transform whose Size, BitsPerSample or Order is written as a real', () => {
+    expect([
+      sampledAtZero('/Size[2]/BitsPerSample 8/Order 1'),
+      sampledAtZero('/Size[2.0]/BitsPerSample 8'),
+      sampledAtZero('/Size[2]/BitsPerSample 8.0'),
+      sampledAtZero('/Size[2]/BitsPerSample 8/Order 1.0'),
+    ]).toStrictEqual(['DeviceGray 0.25098', 'undefined', 'undefined', 'undefined']);
+  });
+
+  // 7.10.4: the subfunctions are "1-input functions" with "the same output dimensionality", and "the domain of each function" holds its Encode pair; Ghostscript 10.05.1 refuses the whole function otherwise, and Poppler 25.03 for the counts, whichever subfunction the tint selects.
+  it('gives no colour through a stitching transform with a subfunction the tint does not reach that is outside the class', () => {
+    const further: ReadonlyArray<TestObject> = [
+      { number: 130, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ pop pop 0.8 }') },
+      { number: 131, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 0.5 lt { 0.8 } { 0.8 } ifelse }') },
+      { number: 132, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop 0.000000000000001 pop 0.8 }') },
+    ];
+    const stitched = (second: string): string =>
+      evaluateFunction(`<</FunctionType 3/Domain[0 1]/Functions[120 0 R ${second}]/Bounds[0.5]/Encode[0 0.5 0.5 1]>>`, [0.25], further);
+    expect([
+      stitched('121 0 R'),
+      stitched('<</FunctionType 2/Domain[0.5 1]/C0[0.8]/C1[0.8]/N 1>>'),
+      stitched('<</FunctionType 2/Domain[0.5625 1]/C0[0.8]/C1[0.8]/N 1>>'),
+      stitched('<</FunctionType 2/Domain[0 0.9375]/C0[0.8]/C1[0.8]/N 1>>'),
+      stitched('<</FunctionType 2/Domain[0 1]/C0[0.8 0.8]/C1[0.8 0.8]/N 1>>'),
+      stitched('<</FunctionType 2/Domain[0 1]/C0[0.8]/C1[0.8]/N 1/Range[0 1 0 1]>>'),
+      stitched('130 0 R'),
+      stitched('131 0 R'),
+      stitched('132 0 R'),
+    ]).toStrictEqual(['DeviceGray 0.2', 'DeviceGray 0.2', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined']);
+  });
+
+  // Ghostscript 10.05.1 fails to read an object with a number of 256 characters or more, and paints the spot black.
+  it('reads a function object with a number of 32 characters and refuses one of 33, in the function or in a subfunction the tint does not reach', () => {
+    const stitched = (digits: number): string =>
+      evaluateFunction(
+        '<</FunctionType 3/Domain[0 1]/Functions[120 0 R 130 0 R]/Bounds[0.5]/Encode[0 0.5 0.5 1]>>',
+        [0.25],
+        [{ number: 130, body: constant(digits) }],
+      );
+    expect([evaluateFunction(constant(32), [0]), evaluateFunction(constant(33), [0]), stitched(32), stitched(33)]).toStrictEqual([
+      'DeviceGray 0.2',
+      'undefined',
+      'DeviceGray 0.2',
+      'undefined',
+    ]);
   });
 
   it('evaluates one path through nested stitching functions on bounds, one function each, counting each against the processed bytes', () => {
