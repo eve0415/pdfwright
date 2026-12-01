@@ -403,6 +403,38 @@ describe('decode parameters given by reference', () => {
   });
 });
 
+describe('references read before decoding', () => {
+  // A decode stops at a filter it refuses, so the parameters of the filters after it are never read; the Columns of the FlateDecode after it, object 14, must not be followed.
+  it.each([
+    ['a filter it does not implement', pdfName('DCTDecode'), NULL, UnsupportedFeatureError],
+    ['a crypt filter that needs decryption', pdfName('Crypt'), dictionary([['Name', pdfReference(13, 0)]]), UnsupportedFeatureError],
+    ['a Filter item that is not a name', pdfInteger(1), NULL, ParseError],
+  ])('follows no reference of the filters after %s', (_, first, parameters, error) => {
+    const followed: Array<string> = [];
+    const recording = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+      if (value?.kind === 'reference') {
+        followed.push(`${String(value.objectNumber)} ${String(value.generation)}`);
+      }
+      return deref(value);
+    };
+    const input = stream(deflateZlib(upRows3), [
+      ['Filter', pdfArray([first, pdfName('FlateDecode')])],
+      [
+        'DecodeParms',
+        pdfArray([
+          parameters,
+          dictionary([
+            ['Predictor', pdfInteger(12)],
+            ['Columns', pdfReference(14, 0)],
+          ]),
+        ]),
+      ],
+    ]);
+    expect(() => decodeStream(input, { maxDecodedBytes: 1_048_576, warn: ignore, deref: recording, meter: unlimited() })).toThrow(error);
+    expect(followed).toStrictEqual(parameters === NULL ? [] : ['13 0']);
+  });
+});
+
 describe('stream filter refusals', () => {
   it.each([
     ['a Filter that is not a name', stream(text, [['Filter', pdfInteger(1)]])],
