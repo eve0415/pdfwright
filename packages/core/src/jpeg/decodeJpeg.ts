@@ -96,6 +96,8 @@ type ScanEntry = SequentialEntry | ProgressiveEntry;
 
 interface ParserState {
   readonly quantization: Array<Uint16Array | undefined>;
+  /** How many times each quantization table destination has been given values other than those it held. */
+  readonly quantizationChanges: Array<number>;
   readonly dc: Array<HuffmanTable | undefined>;
   readonly ac: Array<HuffmanTable | undefined>;
   frame: Frame | undefined;
@@ -103,6 +105,8 @@ interface ParserState {
   progressive: boolean;
   /** Each frame component's quantization table, taken when its first scan starts. */
   readonly latched: Array<Uint16Array | undefined>;
+  /** The changes its quantization table destination had seen when each frame component's first scan started. */
+  readonly latchedChanges: Array<number>;
   /** For a progressive frame, the Al of the last scan that coded each component's coefficient at each zigzag position, 64 per component, or −1 before any scan has coded it. */
   approximation: Int8Array;
   restartInterval: number;
@@ -216,7 +220,12 @@ const frameHeader = (data: Uint8Array, bounds: SegmentBounds): Frame => {
 };
 
 // ITU-T T.81 (1992), B.2.4.1 and Figure B.6 specify DQT element precision and zigzag ordering.
-const quantizationTables = (data: Uint8Array, bounds: SegmentBounds, tables: Array<Uint16Array | undefined>, steps: WorkBudget): void => {
+const quantizationTables = (
+  data: Uint8Array,
+  bounds: SegmentBounds,
+  state: { readonly quantization: Array<Uint16Array | undefined>; readonly quantizationChanges: Array<number>; readonly steps: WorkBudget },
+): void => {
+  const { quantization: tables, quantizationChanges: changes, steps } = state;
   const { start, end } = bounds;
   let position = start;
   while (position < end) {
@@ -241,6 +250,10 @@ const quantizationTables = (data: Uint8Array, bounds: SegmentBounds, tables: Arr
         return invalid(position, 'zero quantization value');
       }
       table[ZIGZAG[index] ?? 0] = value;
+    }
+    const previous = tables[destination];
+    if (previous !== undefined && previous.some((value, index) => value !== table[index])) {
+      changes[destination] = (changes[destination] ?? 0) + 1;
     }
     tables[destination] = table;
   }
@@ -356,9 +369,6 @@ const scanHeader = (data: Uint8Array, bounds: SegmentBounds, state: ParserState,
   return components;
 };
 
-// Whether two quantization tables hold the same values.
-const sameTable = (first: Uint16Array, second: Uint16Array): boolean => first === second || first.every((value, index) => value === second[index]);
-
 interface ProgressiveHeader {
   readonly components: Array<ProgressiveScanComponent>;
   readonly spectralStart: number;
@@ -385,7 +395,7 @@ const progressiveHeader = (data: Uint8Array, bounds: SegmentBounds, state: Parse
   if (!dc && selectors.length > 1) {
     return invalid(end - 3, 'AC scan interleaves components');
   }
-  const { approximation, latched, quantization } = state;
+  const { approximation, latched, latchedChanges, quantization, quantizationChanges } = state;
   const components = selectors.map(({ component, index, selector, position }): ProgressiveScanComponent => {
     const dcSelector = selector >> 4;
     const acSelector = selector & 15;
@@ -395,13 +405,14 @@ const progressiveHeader = (data: Uint8Array, bounds: SegmentBounds, state: Parse
       return invalid(position, 'scan table is missing');
     }
     const table = quantization[component.quantization];
-    const first = latched[index];
-    if (first === undefined) {
+    const changes = quantizationChanges[component.quantization] ?? 0;
+    if (latched[index] === undefined) {
       if (table === undefined) {
         return invalid(position, 'scan table is missing');
       }
       latched[index] = table;
-    } else if (table === undefined || !sameTable(first, table)) {
+      latchedChanges[index] = changes;
+    } else if (latchedChanges[index] !== changes) {
       return invalid(position, 'quantization table changed between scans of a component');
     }
     const base = index * 64;
@@ -804,7 +815,7 @@ const parseHeaderSegment = (input: {
     state.progressive = marker === 0xc2;
     state.approximation = new Int8Array(state.frame.components.length * 64).fill(-1);
   } else if (marker === 0xdb) {
-    quantizationTables(data, bounds, state.quantization, state.steps);
+    quantizationTables(data, bounds, state);
   } else if (marker === 0xc4) {
     huffmanTables(data, bounds, state);
   } else if (marker === 0xdd) {
@@ -979,11 +990,13 @@ export const decodeJpeg = (data: Uint8Array, options: DecodeJpegOptions = {}): D
   }
   const state: ParserState = {
     quantization: [],
+    quantizationChanges: [],
     dc: [],
     ac: [],
     frame: undefined,
     progressive: false,
     latched: [],
+    latchedChanges: [],
     approximation: new Int8Array(0),
     restartInterval: 0,
     adobeColorTransform: undefined,

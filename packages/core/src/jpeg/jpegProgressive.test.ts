@@ -798,6 +798,12 @@ describe('jpeg progression rules', () => {
     expect(rows).toStrictEqual(expected);
     expect(rows[0]?.filter((_, index) => index % 3 === 0)).not.toStrictEqual(rows[0]?.filter((_, index) => index % 3 === 1));
     expect(failure(() => decodeJpeg(bytes(q16, [])))).toStrictEqual(INVALID);
+    // A table changed and then restored to its first values was still altered between the component's scans.
+    const q1 = dqt(
+      0,
+      Array.from({ length: 64 }, () => 1),
+    );
+    expect(failure(() => decodeJpeg(bytes([...q1, ...Q_EIGHT], [])))).toStrictEqual(INVALID);
   });
 
   it('decodes each scan with the Huffman tables installed when its SOS marker is read', () => {
