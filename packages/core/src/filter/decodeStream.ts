@@ -136,8 +136,11 @@ const cryptFilter = (name: PdfObject | undefined): 'identity' | 'other' | 'not-a
 
 /**
  * Reads through `deref`, one step each, the decode parameters each filter of `chain` reads, in chain order, before any filter runs.
- * It stops after the first filter a decode refuses without applying it: a malformed one, one that is not implemented, or a Crypt filter that needs decryption. The filters after it are never applied, so nothing they would read is read.
+ * It stops after the first filter a decode refuses: a malformed one, one with a decode parameter of the wrong type, one that is not implemented, or a Crypt filter that needs decryption. The filters after it are never applied, so nothing they would read is read.
  */
+// ISO 32000-1:2008, 7.3.9: a null value is the same as omitting the entry, and 7.3.10 reads a reference to a nonexistent object as null.
+const integerOrAbsent = (value: PdfObject | undefined): boolean => value === undefined || value.kind === 'null' || value.kind === 'integer';
+
 const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): ReadonlyArray<PlannedFilter> => {
   const planned: Array<PlannedFilter> = [];
   for (const [index, link] of chain.entries()) {
@@ -149,7 +152,8 @@ const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): R
     const keys = DECODER_KEYS.get(step.name);
     const values = new Map((keys ?? []).map(key => [key, deref(step.parameters?.get(pdfName(key).bytes))]));
     planned.push({ ...step, values });
-    if (keys === undefined || (step.name === 'Crypt' && cryptFilter(values.get('Name')) !== 'identity')) {
+    const refused = step.name === 'Crypt' ? cryptFilter(values.get('Name')) !== 'identity' : [...values.values()].some(value => !integerOrAbsent(value));
+    if (keys === undefined || refused) {
       break;
     }
   }
@@ -158,14 +162,10 @@ const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): R
 
 const integerParameter = (values: DecoderValues, key: string, fallback: number): number => {
   const value = values.get(key);
-  // ISO 32000-1:2008, 7.3.9: a null value is the same as omitting the entry, and 7.3.10 reads a reference to a nonexistent object as null.
-  if (value === undefined || value.kind === 'null') {
-    return fallback;
-  }
-  if (value.kind !== 'integer') {
+  if (!integerOrAbsent(value)) {
     throw new ParseError(`the decode parameter ${key} is not an integer`, 0, 'stream-filter');
   }
-  return value.value;
+  return value?.kind === 'integer' ? value.value : fallback;
 };
 
 // ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, Colors to 1, BitsPerComponent to 8 and Columns to 1.

@@ -406,10 +406,12 @@ describe('decode parameters given by reference', () => {
 describe('references read before decoding', () => {
   // A decode stops at a filter it refuses, so the parameters of the filters after it are never read; the Columns of the FlateDecode after it, object 14, must not be followed.
   it.each([
-    ['a filter it does not implement', pdfName('DCTDecode'), NULL, UnsupportedFeatureError],
-    ['a crypt filter that needs decryption', pdfName('Crypt'), dictionary([['Name', pdfReference(13, 0)]]), UnsupportedFeatureError],
-    ['a Filter item that is not a name', pdfInteger(1), NULL, ParseError],
-  ])('follows no reference of the filters after %s', (_, first, parameters, error) => {
+    ['a filter it does not implement', pdfName('DCTDecode'), NULL, UnsupportedFeatureError, []],
+    ['a crypt filter that needs decryption', pdfName('Crypt'), dictionary([['Name', pdfReference(13, 0)]]), UnsupportedFeatureError, ['13 0']],
+    ['a Filter item that is not a name', pdfInteger(1), NULL, ParseError, []],
+    ['an LZWDecode whose EarlyChange is not an integer', pdfName('LZWDecode'), dictionary([['EarlyChange', pdfName('X')]]), ParseError, []],
+    ['a FlateDecode whose Columns is not an integer', pdfName('FlateDecode'), dictionary([['Columns', pdfReal(3)]]), ParseError, []],
+  ])('follows no reference of the filters after %s', (_, first, parameters, error, references) => {
     const followed: Array<string> = [];
     const recording = (value: PdfDirectObject | undefined): PdfObject | undefined => {
       if (value?.kind === 'reference') {
@@ -431,7 +433,7 @@ describe('references read before decoding', () => {
       ],
     ]);
     expect(() => decodeStream(input, { maxDecodedBytes: 1_048_576, warn: ignore, deref: recording, meter: unlimited() })).toThrow(error);
-    expect(followed).toStrictEqual(parameters === NULL ? [] : ['13 0']);
+    expect(followed).toStrictEqual(references);
   });
 });
 
