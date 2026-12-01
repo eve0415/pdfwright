@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
-import { artDictionary, savedEffect, savedNative, savedPath, savedPluginArt, savedText } from '../testing/nativeBuilder.ts';
+import { artDictionary, savedEffect, savedNative, savedPath, savedPluginArt, savedPluginArtWithSource, savedText } from '../testing/nativeBuilder.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
 
 import { tokenizeNative } from './nativeTokenizer.ts';
@@ -1360,12 +1360,36 @@ describe('grammar of files saved by Illustrator', () => {
     },
     {
       name: 'a clipping path after a painted path in a group in a clipping group',
-      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', ...savedPath(third, ['f']), ...savedPath(second, ['h', 'W', 'n']), 'U', '9 () XW', 'Q', '9 () XW'],
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        'u',
+        ...savedPath(third, ['f']),
+        ...savedPath(second, ['h', 'W', 'n']),
+        'U',
+        '9 () XW',
+        'Q',
+        '9 () XW',
+      ],
       at: 'h\rW\rn\rU',
     },
     {
       name: 'a clipping path before a painted path in a group in a clipping group',
-      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), ...savedPath(third, ['f']), 'U', '9 () XW', 'Q', '9 () XW'],
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        'u',
+        ...savedPath(second, ['h', 'W', 'n']),
+        ...savedPath(third, ['f']),
+        'U',
+        '9 () XW',
+        'Q',
+        '9 () XW',
+      ],
       at: '3 10 m',
     },
     {
@@ -1375,12 +1399,40 @@ describe('grammar of files saved by Illustrator', () => {
     },
     {
       name: 'a group holding a clipping path with an opacity',
-      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', '0 0.5 0 0 0 Xy', '0 0 Xd', '6 () XW', 'Q', '9 () XW'],
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        'u',
+        ...savedPath(second, ['h', 'W', 'n']),
+        'U',
+        '0 0.5 0 0 0 Xy',
+        '0 0 Xd',
+        '6 () XW',
+        'Q',
+        '9 () XW',
+      ],
       at: '0 0.5 0 0 0 Xy',
     },
     {
       name: 'a clipping path in a group in a group in a clipping group',
-      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', 'u', '0 Ae', 'u', ...savedPath(second, ['h', 'W', 'n']), 'U', '9 () XW', 'U', '9 () XW', 'Q', '9 () XW'],
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        'u',
+        '0 Ae',
+        'u',
+        ...savedPath(second, ['h', 'W', 'n']),
+        'U',
+        '9 () XW',
+        'U',
+        '9 () XW',
+        'Q',
+        '9 () XW',
+      ],
       at: 'h\rW\rn\rU',
     },
     {
@@ -1395,7 +1447,18 @@ describe('grammar of files saved by Illustrator', () => {
     },
     {
       name: 'compound clipping path members of which one also fills',
-      body: ['0 Ae', 'q', ...savedPath(first, ['f']), '0 Ae', '*u', ...savedPath(second, ['h', 'W', 'f']), ...savedPath(third, ['h', 'W', 'n']), '*U', 'Q', '9 () XW'],
+      body: [
+        '0 Ae',
+        'q',
+        ...savedPath(first, ['f']),
+        '0 Ae',
+        '*u',
+        ...savedPath(second, ['h', 'W', 'f']),
+        ...savedPath(third, ['h', 'W', 'n']),
+        '*U',
+        'Q',
+        '9 () XW',
+      ],
       at: 'h\rW\rn\r*U',
     },
     {
@@ -1433,6 +1496,21 @@ describe('grammar of files saved by Illustrator', () => {
     },
     { name: 'a text record with a line that is no entry', body: ['/AI11Text :', '0 /FreeUndo ,', '1 2 m', ';', ''], at: '1 2 m' },
     { name: 'plugin art without its numbers', body: ['0 Ae', '(placeholder) XP', '9 () XW'], at: '(placeholder) XP' },
+    {
+      name: 'commented-out art followed by a path rather than a group',
+      body: ['%_0 Ae', '%_u', '%_U', ...savedPath(second, ['f'])],
+      at: '%_0 Ae',
+    },
+    {
+      name: 'commented-out art and a group that no plugin line follows',
+      body: ['%_0 Ae', '%_u', '%_U', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', ...savedPath(third, ['f'])],
+      at: '3 10 m',
+    },
+    {
+      name: 'commented-out art and a group followed by a group rather than plugin art',
+      body: ['%_0 Ae', '%_u', '%_U', '0 Ae', 'u', ...savedPath(second, ['f']), 'U', '9 () XW', '0 Ae', 'u', ...savedPath(third, ['f']), 'U', '9 () XW'],
+      at: 'u\r3 10 m',
+    },
     { name: 'a commented-out point', body: ['%_0 0 m'], at: '%_0 0 m' },
     { name: 'a commented-out stroke width', body: ['%_1 w'], at: '%_1 w' },
     { name: 'a commented-out paint', body: ['%_0 0 0 1 k'], at: '%_0 0 0 1 k' },
@@ -1475,6 +1553,12 @@ describe('skipped content', () => {
   const constructs = [
     { name: 'a text object', kind: 'text', lines: savedText, start: '/AI11Text :' },
     { name: 'plugin art', kind: 'plugin-art', lines: savedPluginArt, start: '0 Ae\r(placeholder) 0 1 2 XP' },
+    {
+      name: 'plugin art with its source art',
+      kind: 'plugin-art',
+      lines: savedPluginArtWithSource(savedPath(outline(20), ['f']), savedPath(outline(21), ['f'])),
+      start: '%_0 Ae',
+    },
     { name: 'a guide', kind: 'guide', lines: savedPath(outline(5), ['(placeholder) *']), start: '5 10 m' },
     { name: 'an unpainted path', kind: 'unpainted-path', lines: savedPath(outline(6), ['n']), start: '6 10 m' },
     { name: 'a hidden path', kind: 'hidden-object', lines: ['1 Xw', ...savedPath(outline(7), ['f']), '0 Xw'], start: '7 10 m' },
@@ -1500,7 +1584,18 @@ describe('skipped content', () => {
     {
       name: 'a clipping group whose compound clipping path also fills',
       kind: 'filled-clip',
-      lines: ['0 Ae', 'q', ...savedPath(outline(17), ['f']), '0 Ae', '*u', ...savedPath(outline(18), ['h', 'W', 'f']), ...savedPath(outline(19), ['h', 'W', 'f']), '*U', 'Q', '9 () XW'],
+      lines: [
+        '0 Ae',
+        'q',
+        ...savedPath(outline(17), ['f']),
+        '0 Ae',
+        '*u',
+        ...savedPath(outline(18), ['h', 'W', 'f']),
+        ...savedPath(outline(19), ['h', 'W', 'f']),
+        '*U',
+        'Q',
+        '9 () XW',
+      ],
       start: '0 Ae\rq\r17 10 m',
     },
     {
@@ -1894,6 +1989,70 @@ describe('skipped content', () => {
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r;\r'))));
+  });
+
+  // Commented-out art belongs to the object before it when a named appearance follows, and to the plugin art after it when a group and a plugin line follow.
+  it('leaves out the object before commented-out art only when a named appearance follows the art', () => {
+    const source = ['%_0 Ae', '%_u', ...savedPath(fourth, ['f']).map(line => `%_${line}`), '%_U', '%_9 () XW'];
+    const effect = readBody([...blackFill, ...savedPath(second, ['f']), ...source, '1 (placeholder) XW', ...savedPath(first, ['f'])]);
+    expect(effect.items).toStrictEqual([kept]);
+    expect(effect.skipped).toStrictEqual([{ kind: 'appearance', count: 1, firstOffset: startOf(effect.bytes, '2 10 m') }]);
+    const plugin = readBody([
+      ...blackFill,
+      ...savedPath(second, ['f']),
+      ...savedPluginArtWithSource(savedPath(fourth, ['f']), savedPath(third, ['f'])),
+      ...savedPath(first, ['f']),
+    ]);
+    expect(plugin.items).toStrictEqual([filled([second], black), kept]);
+    expect(plugin.skipped).toStrictEqual([{ kind: 'plugin-art', count: 1, firstOffset: startOf(plugin.bytes, '%_0 Ae') }]);
+  });
+
+  // The group the plugin draws sets magenta, which stays in effect; the commented-out source art's cyan sets nothing.
+  it('keeps the paint the art plugin art draws sets in effect after it', () => {
+    const { items, skipped } = readBody([
+      ...blackFill,
+      ...savedPluginArtWithSource(['1 0 0 0 k', ...savedPath(fourth, ['f'])], ['0 1 0 0 k', ...savedPath(second, ['f'])]),
+      ...savedPath(first, ['f']),
+    ]);
+    expect(items).toStrictEqual([filled([first], magenta)]);
+    expect(skipped).toMatchObject([{ kind: 'plugin-art', count: 1 }]);
+  });
+
+  // The clipping path is plugin art's drawn art, and a clipping path is never left out alone.
+  it('leaves out a clipping group whose clipping path is drawn by plugin art with its source art, counted once', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPath(third, ['f']),
+      ...savedPluginArtWithSource(savedPath(fourth, ['n']), savedPath(second, ['h', 'W', 'n'])),
+      'Q',
+      '9 () XW',
+      ...savedPath(first, ['f']),
+    ];
+    const { bytes, items, skipped } = readBody(body);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'plugin-art', count: 1, firstOffset: offsetOf(bytes, '0 Ae\rq\r') }]);
+    const error = refusal(bytes);
+    expect(error).toMatchObject({ reason: 'native-plugin-art' });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '%_0 Ae'))));
+  });
+
+  it('refuses plugin art with its source art whose drawn clipping path is not the last object of its clipping group', () => {
+    const body = [
+      ...blackFill,
+      '0 Ae',
+      'q',
+      ...savedPluginArtWithSource(savedPath(fourth, ['n']), savedPath(second, ['h', 'W', 'n'])),
+      ...savedPath(third, ['f']),
+      'Q',
+      '9 () XW',
+    ];
+    const bytes = savedNative([body], date);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '3 10 m'))));
   });
 
   // The art an effect draws sets magenta, which stays in effect; the source art's commented-out cyan sets nothing.

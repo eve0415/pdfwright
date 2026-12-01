@@ -1167,6 +1167,18 @@ const skipTextRecord = (cursor: Cursor): void => {
 // Plugin art: its name and three numbers, after 0 Ae.
 const PLUGIN_ART = /^\(.*\) (\S+) (\S+) (\S+) XP$/u;
 
+const PLUGIN: Unholdable = { skip: 'plugin-art', description: 'native plugin art' };
+
+// Reads the plugin line after its 0 Ae, with the art dictionaries and appearance lines after it.
+const readPluginLine = (cursor: Cursor, opening: LineRecord, state: LayerState, ending: ItemScope['ending']): void => {
+  const plugin = PLUGIN_ART.exec(opening.text);
+  if (plugin === null) {
+    throw unsupported(`unknown native group opener ${opening.text}`, opening.offset);
+  }
+  numbers(plugin.slice(1, 4), opening.offset);
+  readGroupEnd(cursor, state, 'group', ending);
+};
+
 /** One object as read: an item, a clipping path with the offset a misplaced one is refused at, or a construct the model cannot hold. */
 type ObjectRead = { readonly item: Item } | { readonly clip: ClipRead; readonly at: number } | Unholdable;
 
@@ -1220,13 +1232,8 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       const { geometry, drawing } = compound;
       return drawing.painting === undefined ? { clip: { geometry }, at: offset } : { item: pathItem(geometry, drawing.painting, drawing.locked) };
     }
-    const plugin = PLUGIN_ART.exec(opening.text);
-    if (plugin !== null) {
-      numbers(plugin.slice(1, 4), opening.offset);
-      readGroupEnd(cursor, state, 'group', ending);
-      return { skip: 'plugin-art', description: 'native plugin art' };
-    }
-    throw unsupported(`unknown native group opener ${opening.text}`, opening.offset);
+    readPluginLine(cursor, opening, state, ending);
+    return PLUGIN;
   }
   if (isPathStart(line)) {
     const object = parsePathObject(cursor, state);
@@ -1301,15 +1308,40 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       throw unsupported('sublayers are unsupported', offset);
     }
     if (line.startsWith('%_') || isNamedAppearance(line)) {
-      // An object with an effect is written as a group holding the art the effect draws, then its source art commented out with %_, then its named appearance, as observed in files saved by Illustrator 28 to 31; one without an effect has the named appearance right after it.
-      if (previous === undefined || previous.named || apart) {
-        throw unsupported(line.startsWith('%_') ? `unknown native layer operator ${line}` : 'named native appearances are unsupported', offset);
-      }
       while (peekLine(cursor)?.startsWith('%_') === true) {
         cursor.takeLine();
       }
-      if (!isNamedAppearance(peekLine(cursor) ?? '')) {
-        throw unsupported(`unknown native layer operator ${line}`, offset);
+      if (line.startsWith('%_') && !isNamedAppearance(peekLine(cursor) ?? '')) {
+        // Plugin art kept with its source art is written as that source art commented out with %_, state lines, a group holding the art the plugin draws, then 0 Ae and the plugin line. It is read through, so that the drawn art's state lines set state, and left out whole, as one object.
+        const mark = log.mark();
+        while (consumeStateLine(cursor, state)) {
+          // State lines before the drawn art set state like any other.
+        }
+        const opener = cursor.peekOffset(1);
+        if (!/^[01] Ae$/u.test(peekLine(cursor) ?? '') || opener?.kind !== 'line' || opener.text !== 'u') {
+          throw unsupported(`unknown native layer operator ${line}`, offset);
+        }
+        const left = state.hidden ? HIDDEN : PLUGIN;
+        log.refuse(left.skip, offset, left.description);
+        const drawn = readObject(cursor, scope, state, log);
+        expectLine(cursor, '0 Ae');
+        readPluginLine(cursor, cursor.takeRecord(), state, ending);
+        apart = state.loose;
+        const { named } = state;
+        state.loose = false;
+        state.named = false;
+        log.rollback(mark);
+        if ('clip' in drawn) {
+          finishClipItems(cursor, ending, drawn.at);
+          return { items, clip: left };
+        }
+        log.skip(left.skip, offset, left.description);
+        previous = { offset, mark, kept: false, named, emptied: false };
+        continue;
+      }
+      // An object with an effect is written as a group holding the art the effect draws, then its source art commented out with %_, then its named appearance, as observed in files saved by Illustrator 28 to 31; one without an effect has the named appearance right after it.
+      if (previous === undefined || previous.named || apart) {
+        throw unsupported(line.startsWith('%_') ? `unknown native layer operator ${line}` : 'named native appearances are unsupported', offset);
       }
       cursor.takeLine();
       leaveOutPrevious(previous);
