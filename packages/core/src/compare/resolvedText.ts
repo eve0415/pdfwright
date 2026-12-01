@@ -417,7 +417,10 @@ export class ResolvedTexts {
   private step(count: number): void {
     this.cycleSteps.taken += count;
     if (this.cycleSteps.taken > this.maxCycleSteps) {
-      throw new ResourceLimitError('max-cycle-steps', `describing the reference cycles of compared values takes more than ${String(this.maxCycleSteps)} steps`);
+      throw new ResourceLimitError(
+        'reference-cycle-steps',
+        `describing the reference cycles of compared values takes more than ${String(this.maxCycleSteps)} steps`,
+      );
     }
   }
 

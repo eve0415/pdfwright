@@ -291,7 +291,7 @@ describe('text matching', () => {
     const proof = page({ texts: ['山'], content: `BT /T 1 Tf 0 700 Td ${show(...Array.from({ length: 2000 }, () => 1))} ET` });
     expect(() => matchText(proof, 'Ａ'.repeat(2000), { select: () => true, duplicates: 'keep' })).toThrow(ResourceLimitError);
     expect(() => matchText(proof, 'Ａ'.repeat(2000), { select: () => true, duplicates: 'keep' })).toThrow(
-      expect.objectContaining({ reason: 'alignment-work' }),
+      expect.objectContaining({ reason: 'alignment-steps' }),
     );
   });
 

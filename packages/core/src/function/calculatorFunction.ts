@@ -407,7 +407,7 @@ const execute = (tokens: ReadonlyArray<Token>, stack: Array<Value>): void => {
         throw error(`unknown operator ${token}`, 'calculator-syntax');
       }
       if (stack.length > 100) {
-        throw new ResourceLimitError('calculator-stack', 'calculator stack exceeds 100 values');
+        throw new ResourceLimitError('calculator-stack-values', 'calculator stack exceeds 100 values');
       }
     }
   };
