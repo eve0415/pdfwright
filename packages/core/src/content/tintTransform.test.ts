@@ -3,6 +3,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
@@ -11,7 +12,10 @@ import { textPdf } from '../testing/textPdf.ts';
 
 import { TintTransforms } from './tintTransform.ts';
 
-// Spaces 100 to 107; the functions follow them.
+// 4,999 operator pairs that leave the tint as it is.
+const LONG_PROGRAM = `{ ${'dup pop '.repeat(4999)}}`;
+
+// Spaces 100 to 108; the functions follow them.
 const OBJECTS: ReadonlyArray<TestObject> = [
   { number: 100, body: '[/Separation/Spot/DeviceCMYK 110 0 R]' },
   { number: 101, body: '[/DeviceN[/A/B]/DeviceRGB 111 0 R]' },
@@ -28,6 +32,8 @@ const OBJECTS: ReadonlyArray<TestObject> = [
   { number: 111, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ exch pop 1 exch sub dup 0 }') },
   // 101 values on a calculator stack that holds 100.
   { number: 112, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', `{ ${'dup '.repeat(100)}}`) },
+  { number: 108, body: '[/Separation/Spot/DeviceGray 113 0 R]' },
+  { number: 113, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', LONG_PROGRAM) },
 ];
 
 const evaluate = (number: number, tints: ReadonlyArray<number>): string =>
@@ -78,6 +84,35 @@ describe('tint transforms', () => {
       return new Set(Array.from({ length: 65_537 }, () => transforms.alternate(space, [0.5])));
     });
     expect(results).toStrictEqual(new Set([undefined]));
+  });
+
+  it("charges each evaluation of a calculator function the length of its program to the operation's processed bytes", () => {
+    // A Type 4 function has no loops (7.10.5), so one evaluation executes at most its program's operators.
+    const charges = inOperation(() => {
+      const document = textPdf({ pages: [{ content: '' }], objects: OBJECTS });
+      const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+      const transforms = new TintTransforms(document, read);
+      const space = read(pdfReference(108, 0));
+      transforms.alternate(space, [0.5]);
+      const used = [currentMeter().used];
+      for (let index = 0; index < 2; index++) {
+        transforms.alternate(space, [0.5]);
+        used.push(currentMeter().used);
+      }
+      return used.slice(1).map((value, index) => value - (used[index] ?? 0));
+    });
+    expect(charges).toStrictEqual([LONG_PROGRAM.length, LONG_PROGRAM.length]);
+    // Under a budget of 100 programs, which reading the document also spends, 100 evaluations are refused rather than run.
+    expect(() => {
+      withOperation([], { maxProcessedBytes: LONG_PROGRAM.length * 100, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+        const document = textPdf({ pages: [{ content: '' }], objects: OBJECTS });
+        const transforms = new TintTransforms(document, value => (value?.kind === 'stream' ? value : document.objects.deref(value)));
+        const space = document.objects.deref(pdfReference(108, 0));
+        for (let index = 0; index < 100; index++) {
+          transforms.alternate(space, [0.5]);
+        }
+      });
+    }).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
 
   it('lets a function past its limits throw', () => {
