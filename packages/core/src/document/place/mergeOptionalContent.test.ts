@@ -639,3 +639,46 @@ it('reports hidden groups on each placement and lists group names on first prepa
   ]);
   expect(visible(loadDocument(target.save().chunks))).toBe('A');
 });
+
+it.each([
+  ['lock', '/Locked[21 0 R]'],
+  ['usage', usage(20)],
+] as const)('refuses a changed source %s for a copy already registered', (_, changed) => {
+  const source = pdf([basicPage], [...layers, { number: 28, body: '<</OCGs[20 0 R 21 0 R]/D<</OFF[21 0 R]>>>>' }], '/OCProperties 28 0 R');
+  const target = pdf([{ content: '', resources: '' }], []);
+  append(target, placePage(target, source, 0));
+  const replacement = pdf([basicPage], layers, config(`/OFF[21 0 R]${changed}`))
+    .catalog()
+    .get(key('OCProperties'));
+  if (replacement === undefined) {
+    throw new Error('expected a layer configuration');
+  }
+  source.set({ kind: 'reference', objectNumber: 28, generation: 0 }, replacement);
+  const form = placePage(target, source, 0);
+  const draw = (): void => {
+    append(target, form);
+  };
+  expect(draw).toThrow(UnsupportedFeatureError);
+  expect(draw).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+  expect([visible(target), properties(target)]).toStrictEqual(['A', { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] } }]);
+});
+
+it('refuses a source intent that changes group visibility in a new target', () => {
+  const source = pdf([basicPage], [group(20, 'A', '/Intent/Design'), group(21, 'B')], config('/Intent/Design/OFF[20 0 R]'));
+  const place = (): PdfForm => placePage(createDocument(), source, 0);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
+it('does not read a stale reference to an optional content lock array', () => {
+  const source = pdf([basicPage], [...layers, { number: 24, generation: 1, body: '[21 0 R]' }], config('/OFF[21 0 R]/Locked 24 0 R'));
+  const { document } = placement(source);
+  expect(properties(document)).toStrictEqual({ OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] } });
+});
+
+it('refuses an optional content usage application without categories', () => {
+  const source = pdf([basicPage], layers, config('/AS[<</Event/View/Category[]/OCGs[20 0 R]>>]'));
+  const place = (): PdfForm => placePage(createDocument(), source, 0);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+});
