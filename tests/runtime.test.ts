@@ -42,10 +42,11 @@ describe('runtime', () => {
   });
 
   it('loads every entry the exports maps name, each with exports', () => {
-    const loaded = Object.fromEntries(Object.entries(entries).map(([file, entry]) => [file, Object.keys(entry).length > 0]));
+    const loaded = Object.entries(entries).map(([file, entry]) => `${file} ${Object.keys(entry).length > 0 ? 'has exports' : 'is empty'}`);
+    // A list rather than a map, so that two subpaths naming one source module fail rather than collapse into one entry.
     const named = Object.entries(manifests).flatMap(([file, module]) =>
-      readManifest(file, 'default' in module ? module.default : undefined).entries.map(({ source }) => [`${packageDirectory(file)}/${source}`, true] as const),
+      readManifest(file, 'default' in module ? module.default : undefined).entries.map(({ source }) => `${packageDirectory(file)}/${source} has exports`),
     );
-    expect(loaded).toStrictEqual(Object.fromEntries(named));
+    expect(loaded.toSorted()).toStrictEqual(named.toSorted());
   });
 });
