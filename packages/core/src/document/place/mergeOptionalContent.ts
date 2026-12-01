@@ -810,8 +810,10 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
   append(read, nextProperties, GROUPS, all);
   writeStates(read, nextDefault, on, off);
   append(read, nextDefault, LOCKED, locked);
-  // Table 101: append the placed groups as layer-list entries in source catalog order.
-  append(read, nextDefault, ORDER, all);
+  // ISO 32000-1:2008, Table 101: Order controls the layer list. An existing configuration keeps the viewer's fallback when it has no Order.
+  if (defaults === undefined || nextDefault.has(ORDER)) {
+    append(read, nextDefault, ORDER, all);
+  }
   if (newApps.length > 0 || changed.size > 0) {
     nextDefault.set(AS, layerArray(raw, newApps, false, changed));
   }
@@ -836,6 +838,9 @@ const mergeGroups = (batch: ReadonlyArray<Registration>, objects: FormObjects, c
   const nextAlternates = alternates.map(entries => {
     const next = parsedDictionaryEntries([...entries.entries()]);
     writeStates(read, next, on, off);
+    if (next.has(ORDER)) {
+      append(read, next, ORDER, all);
+    }
     return next;
   });
   if (nextAlternates.length > 0) {

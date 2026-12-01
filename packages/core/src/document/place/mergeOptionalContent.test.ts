@@ -410,7 +410,7 @@ it('rechecks the target configuration when drawing and can retry after restoring
     ),
   );
   draw();
-  expect([visible(target), properties(target)]).toStrictEqual(['A', { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] } }]);
+  expect([visible(target), properties(target)]).toStrictEqual(['A', { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'] } }]);
 });
 
 it('counts optional content against the copy object and byte limits', () => {
@@ -532,7 +532,7 @@ it('writes placed states before the target’s existing state entries', () => {
   append(target, placePage(target, source, 0));
   expect(properties(target)).toStrictEqual({
     OCGs: ['Target', 'A', 'B'],
-    D: { ON: ['A', 'Unknown', 'Target'], OFF: ['B', 'Unknown'], Order: ['A', 'B'] },
+    D: { ON: ['A', 'Unknown', 'Target'], OFF: ['B', 'Unknown'] },
   });
 });
 
@@ -564,19 +564,31 @@ it.each(['loaded target', 'two sources'])('keeps equal groups distinct when plac
   ]);
 });
 
-it('sets placed states first in each alternate configuration', () => {
-  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+it('sets placed states in every configuration and appends layers only to existing orders', () => {
+  const source = pdf([basicPage], layers, config(`/OFF[21 0 R]/Locked[21 0 R]/RBGroups[[20 0 R 21 0 R]]${usage(20)}`));
   const target = pdf(
     [{ content: '', resources: '' }],
-    [group(20, 'Target')],
-    config('', '20 0 R', '/Configs[<</BaseState/OFF/ON[20 0 R]>><</BaseState/ON/OFF[20 0 R]>>]'),
+    [group(20, 'Target'), { number: 25, body: '[[(Target list) 20 0 R]]' }],
+    config(
+      '',
+      '20 0 R',
+      '/Configs[<</BaseState/OFF/ON[20 0 R]/Order 25 0 R/Locked[20 0 R]/RBGroups[[20 0 R]]/AS[<</Event/Print/Category[/Print]/OCGs[20 0 R]>>]>><</BaseState/ON/OFF[20 0 R]>>]',
+    ),
   );
   append(target, placePage(target, source, 0));
   expect(properties(loadDocument(target.save().chunks))).toStrictEqual({
     OCGs: ['Target', 'A', 'B'],
-    D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] },
+    D: { ON: ['A'], OFF: ['B'], Locked: ['B'], RBGroups: [['A', 'B']], AS: [{ Event: 'Print', Category: ['Print'], OCGs: ['A'] }] },
     Configs: [
-      { BaseState: 'OFF', ON: ['A', 'Target'], OFF: ['B'] },
+      {
+        BaseState: 'OFF',
+        ON: ['A', 'Target'],
+        OFF: ['B'],
+        Order: [['Target list', 'Target'], 'A', 'B'],
+        Locked: ['Target'],
+        RBGroups: [['Target']],
+        AS: [{ Event: 'Print', Category: ['Print'], OCGs: ['Target'] }],
+      },
       { BaseState: 'ON', ON: ['A'], OFF: ['B', 'Target'] },
     ],
   });
@@ -622,7 +634,7 @@ it('sets both placed states in a target with BaseState Unchanged', () => {
   append(target, placePage(target, source, 0));
   expect([visible(target), properties(target)]).toStrictEqual([
     'A',
-    { OCGs: ['Target', 'A', 'B'], D: { BaseState: 'Unchanged', ON: ['A'], OFF: ['B', 'Target'], Order: ['A', 'B'] } },
+    { OCGs: ['Target', 'A', 'B'], D: { BaseState: 'Unchanged', ON: ['A'], OFF: ['B', 'Target'] } },
   ]);
 });
 
@@ -870,7 +882,7 @@ it('preserves every default and alternate layer state through a packed rewrite o
     'A',
     {
       OCGs: ['Target', 'A', 'B'],
-      D: { ON: ['A'], OFF: ['B', 'Target'], Locked: ['B'], Order: ['A', 'B'] },
+      D: { ON: ['A'], OFF: ['B', 'Target'], Locked: ['B'] },
       Configs: [{ BaseState: 'OFF', ON: ['A', 'Target'], OFF: ['B'] }],
     },
   ]);
