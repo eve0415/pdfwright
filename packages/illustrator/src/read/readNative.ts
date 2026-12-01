@@ -1593,7 +1593,7 @@ const cropmarksOf = (header: ReadonlyMap<string, LineRecord>): NativeBox & { rea
   return { left, bottom, right, top, name: undefined, offset: crop.offset, text: crop.text };
 };
 
-/** The most artboards the reader accepts, as many as Illustrator lets a document hold. */
+/** The most artboards the reader accepts. */
 export const ARTBOARD_LIMIT = 1000;
 
 const ARTBOARD_ARRAY_END = '%_; (ArtboardArray) ,';
@@ -1646,6 +1646,11 @@ const artboardEntries = (lines: ReadonlyArray<LineRecord>): Array<NativeBox> => 
     throw unsupported('native document data has a second artboard array', lines[second]?.offset ?? 0);
   }
   if (end === undefined) {
+    // Artboard entries outside an artboard array would be artboards left out unreported.
+    const stray = lines.find(line => /^%_ \(PositionPoint[12]\) ,$/u.test(line.text) || line.text.endsWith('/String (ArtboardUUID) ,'));
+    if (stray !== undefined) {
+      throw unsupported('native artboard entry outside an artboard array', stray.offset);
+    }
     return [];
   }
   const spans: Array<readonly [number, number]> = [];
@@ -1658,8 +1663,9 @@ const artboardEntries = (lines: ReadonlyArray<LineRecord>): Array<NativeBox> => 
     let open = index - 1;
     for (; lines[open]?.text !== '%_/Dictionary :'; open--) {
       const line = lines[open];
-      if (line === undefined || line.text === '%_; ,') {
-        throw unsupported('native artboard dictionary holds a dictionary', line?.offset ?? 0);
+      // A line that closes a structure, or opens an array, belongs to a structure inside the dictionary, which places no artboard the reader can read.
+      if (line === undefined || line.text.startsWith('%_;') || line.text === '%_/Array :') {
+        throw unsupported('native artboard dictionary holds a dictionary or an array', line?.offset ?? 0);
       }
     }
     if (spans.length === ARTBOARD_LIMIT) {
@@ -1671,8 +1677,9 @@ const artboardEntries = (lines: ReadonlyArray<LineRecord>): Array<NativeBox> => 
   return spans.toReversed().map(([open, close]) => artboardOf(lines.slice(open + 1, close), lines[open]?.offset ?? 0));
 };
 
+// Edges are compared at native precision, as the reader keeps every coordinate.
 const sameEdges = (one: NativeBox, other: NativeBox): boolean =>
-  one.left === other.left && one.bottom === other.bottom && one.right === other.right && one.top === other.top;
+  (['left', 'bottom', 'right', 'top'] as const).every(edge => nativePrecision(one[edge]) === nativePrecision(other[edge]));
 
 /** The artboards and the bleed the native data defines, with the axes that measure from the first artboard's lower-left corner. */
 interface ArtboardsRead extends ModelAxes {

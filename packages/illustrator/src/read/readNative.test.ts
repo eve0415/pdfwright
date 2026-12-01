@@ -2619,6 +2619,17 @@ const many = (count: number): Uint8Array =>
     [0, 0, 100, 70],
   );
 
+// An artboard entry with an array of one dictionary, closed by keyed lines, before its own closing line.
+const nested = (lines: ReadonlyArray<string>): Array<string> => [
+  ...lines.slice(0, -1),
+  '%_/Array :',
+  '%_/Dictionary :',
+  '%_0 /Int (Placeholder) ,',
+  '%_; (Inner) ,',
+  '%_; (Outer) ,',
+  ...lines.slice(-1),
+];
+
 describe('several artboards', () => {
   // Three artboards whose order is neither by position nor by size, the second of them selected and in the cropmarks, so that coordinates measured from the first, from the selected one or from the cropmarks all differ.
   const front = { left: -40.5, bottom: 12.25, right: 59.5, top: 82.25 };
@@ -2710,6 +2721,37 @@ describe('several artboards', () => {
     // The line is the second entry's, found after the first entry's closing line.
     const second = offsetAfter(bytes, '%_; ,\r');
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(second + new TextDecoder().decode(bytes.subarray(second)).indexOf(`${at}\r`))));
+  });
+
+  // A structure inside an entry, closed by a keyed line, would otherwise end the walk early and leave artboards out unreported.
+  it.each([
+    { case: 'the second', at: 1 },
+    { case: 'the first', at: 0 },
+  ])('refuses an array closed by keyed lines inside $case artboard entry', ({ at }) => {
+    const entries = [artboardEntry(front), artboardEntry(back)].map((lines, index) => (index === at ? nested(lines) : lines));
+    const bytes = withArtboards(savedNative([body], date), entries, [-40.5, 12.25, 59.5, 82.25]);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%_; (Outer) ,'))));
+  });
+
+  // Position points with no artboard array around them place artboards the reader cannot read, so they are refused rather than left out.
+  it.each(['%_; (ArtboardArray) , ', '%_;  (ArtboardArray) ,', '%_; (Artboards) ,'])('refuses artboard entries whose array ends with %j', end => {
+    const bytes = edited(three(body), '%_; (ArtboardArray) ,\r', `${end}\r`);
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%_ (PositionPoint1) ,'))));
+  });
+
+  // Each edge is compared at native precision, so an entry written with an eleventh fractional digit is still the cropmarks' artboard.
+  it('compares an artboard one unit in the eleventh fractional digit wider than the cropmarks at native precision', () => {
+    const bytes = withArtboards(savedNative([[]], date), [artboardEntry({ left: 0, bottom: 0, right: 100.00000000001, top: 70 })], [0, 0, 100, 70]);
+    expect(readNative(bytes, date).document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70 }]);
+  });
+
+  it('refuses an artboard one unit in the tenth fractional digit wider than the cropmarks', () => {
+    const bytes = withArtboards(savedNative([[]], date), [artboardEntry({ left: 0, bottom: 0, right: 100.0000000001, top: 70 })], [0, 0, 100, 70]);
+    expect(thrown(() => readNative(bytes, date))).toBeInstanceOf(UnsupportedFeatureError);
   });
 
   it.each([
