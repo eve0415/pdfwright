@@ -266,6 +266,8 @@ class LoadedPdf implements LoadedDocument {
     const previous = this.objects.fork();
     const images = new Map(this.placed.imageNumbers);
     const groups = new Map(this.placed.groupNumbers);
+    const fonts = new Map(this.placed.fontNumbers);
+    const fontBuilds = new Map(this.fontBuilds);
     const { transparency } = this.features;
     try {
       run();
@@ -278,6 +280,12 @@ class LoadedPdf implements LoadedDocument {
       }
       this.placed.imageNumbers = images;
       this.placed.groupNumbers = groups;
+      // The fonts' objects go with the objects undone; the units the failed content recorded stay, and the next append that shows the font builds them again.
+      this.placed.fontNumbers = fonts;
+      this.fontBuilds.clear();
+      for (const [font, build] of fontBuilds) {
+        this.fontBuilds.set(font, build);
+      }
       this.features.transparency = transparency;
       throw error;
     }

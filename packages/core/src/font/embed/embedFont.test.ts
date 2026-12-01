@@ -10,6 +10,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { ValidationError } from '../../error/validationError.ts';
 import { inflateZlib } from '../../flate/inflate.ts';
@@ -456,6 +457,34 @@ describe('embedFont', () => {
         const saved = loadDocument(document.save({ mode }).toBytes());
         expect([mode, extractText(saved, 0).glyphs.map(glyph => glyph.text)]).toStrictEqual([mode, expected]);
       }
+    });
+
+    it('undoes the objects an append that fails reserved for the font, so a later append writes them again', () => {
+      const bytes = buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>' },
+            // Page 0's Contents is neither a stream nor an array, which appending finds after the content has placed its resources.
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>/Contents 7>>' },
+            { number: 4, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes;
+      const document = loadDocument(bytes);
+      const handle = embedFont(document, FONT);
+      expect(() => {
+        document.page(0).appendContent(content => {
+          showText(content, handle, 10, [10, 10], 'A');
+        });
+      }).toThrow(ParseError);
+      document.page(1).appendContent(content => {
+        showText(content, handle, 10, [10, 10], 'B');
+      });
+      expect(extractText(document, 1).glyphs.map(glyph => [glyph.text, glyph.gid])).toStrictEqual([['B', 2]]);
+      expect(extractText(loadDocument(document.save().toBytes()), 1).glyphs.map(glyph => [glyph.text, glyph.gid])).toStrictEqual([['B', 2]]);
     });
 
     it('reuses the name an earlier append gave the font on the same page', () => {
