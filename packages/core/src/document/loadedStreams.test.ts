@@ -195,6 +195,32 @@ describe('loaded stream decoding', () => {
     expect(read).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
   });
 
+  it('leaves the stage sum uncapped when only a per-stage limit is set', () => {
+    const document = load('/Filter[/FlateDecode/RunLengthDecode]', deflateZlib(runLength));
+    expect(document.decodeStream(reference, { maxDecodedBytes: runLength.length })).toStrictEqual({
+      data: raw,
+      filterOutputBytes: runLength.length + raw.length,
+      remainingFilters: [],
+      warnings: [],
+    });
+  });
+
+  it('reports the operation limit when its remaining bytes tie the filter allowance', () => {
+    const rows = new Uint8Array(16_384).fill(1);
+    const data = deflateZlib(rows);
+    const samples = Uint8Array.from(rows, (_, index) => 1 + (index % 2));
+    const total = rows.length + samples.length;
+    const loadWithBudget = (maxFilterOutputBytes: number) => {
+      const document = load('/Filter/FlateDecode/DecodeParms<</Predictor 2/Columns 2>>', data, { maxProcessedBytes: data.length + maxFilterOutputBytes });
+      expect(document.encodedStream(reference).data).toStrictEqual(data);
+      return () => document.decodeStream(reference, { maxFilterOutputBytes });
+    };
+    expect(loadWithBudget(total)()).toStrictEqual({ data: samples, filterOutputBytes: total, remainingFilters: [], warnings: [] });
+    const read = loadWithBudget(total - 1);
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('counts a PNG predictor separately even when row tags fit the per-filter allowance', () => {
     const total = predictorRows.length + predicted.length;
     const document = load(`/Filter/FlateDecode${predictor}`, deflateZlib(predictorRows));

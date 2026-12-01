@@ -694,6 +694,27 @@ describe('private-data block bytes', () => {
     expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
   });
 
+  it('charges Identity Crypt block bytes against the allowance for the next block', () => {
+    const headerSize = limit - wrapped.length;
+    const pdf = (extra: number): Uint8Array =>
+      illustratorShapedPdf({
+        streams: [
+          { ...block, stored: new Uint8Array(headerSize + extra).fill(0x25), filter: 'Crypt', dictionary: '/DecodeParms<</Name/Identity>>' },
+          { ...block, key: 'AIPDFPrivateData2' },
+        ],
+      });
+    const atLimit = readIllustratorContainer(pdf(0), decompress, maxNativeBytes);
+    expect([atLimit.native, atLimit.blockLengths]).toStrictEqual([native, [headerSize, wrapped.length]]);
+    expect(atLimit.privateDataHeader === undefined ? undefined : comparison(atLimit.privateDataHeader, new Uint8Array(headerSize).fill(0x25))).toStrictEqual([
+      headerSize,
+      -1,
+    ]);
+    const pastLimit = pdf(1);
+    const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decompress, maxNativeBytes);
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+  });
+
   it('stops at the block that crosses the limit without reading the blocks after it', () => {
     // Block 3 is not a zlib stream, so inflating it would raise a ParseError instead.
     const header = new Uint8Array(limit - 10).fill(0x41);
