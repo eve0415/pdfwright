@@ -883,8 +883,50 @@ const mixedChain = (n: number, tail: boolean): TestPdf =>
 
 const depthExceeded: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'stream-resolution-depth' });
 
+// The Length holders are members of a single object stream, whose DecodeParms each read another in-file stream with its own indirect Length.
+const wideDecodeParms = (count: number) => {
+  const objects = Array.from({ length: count }, (_, index) => ({
+    number: 100_000 + index,
+    body: `<</Length ${String(20_000 + index)} 0 R>>\nstream\n${lengthStreamText(index)}\nendstream`,
+  }));
+  const members = objects.map((_, index) => ({ number: 20_000 + index, body: String(lengthStreamText(index).length) }));
+  const parameters = objects.map((_, index) => 300_000 + 2 * index);
+  const holders = parameters.flatMap(number => [
+    { number, body: `<</Length ${String(number + 1)} 0 R>>\nstream\nab\nendstream` },
+    { number: number + 1, body: '2' },
+  ]);
+  const dictionary = `/DecodeParms [${parameters.map(number => `${String(number)} 0 R`).join(' ')}]`;
+  const pdf = buildPdf([{ xref: 'stream', objects: [...objects, ...holders], objectStreams: [{ number: 5, members, dictionary }] }]);
+  const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: 8 * 1_048_576 });
+  const { values, used } = inOperation(() => ({
+    values: objects.map(({ number }) => data(store.resolve(number, 0))),
+    used: currentMeter().used,
+  }));
+  expect(values).toStrictEqual(objects.map((_, index) => lengthStreamText(index)));
+  return { ...store.cacheResolutionCounts(), used };
+};
+
 describe('stream resolution work', () => {
-  it.each([100, 1000, 4000])('reads %i members of an object stream with a cyclic Length with linear work', count => {
+  it.each([250, 1000])('keeps cycle checks within the nesting limit per cache entry with %i DecodeParms', count => {
+    expect(wideDecodeParms(count).max).toBeLessThanOrEqual(32);
+  });
+
+  it.each([
+    [250, 327_379],
+    [500, 653_379],
+    [1000, 1_306_382],
+  ])('keeps total cache cycle checks linear with %i DecodeParms', (count, charged) => {
+    const { entries, total, used } = wideDecodeParms(count);
+    expect(entries).toBe(4 * count + 2);
+    expect(total).toBeLessThanOrEqual(entries);
+    expect(used).toBe(charged);
+  });
+
+  it.each([
+    [100, 58_225],
+    [1000, 576_813],
+    [4000, 2_319_813],
+  ])('reads %i members of an object stream with a cyclic Length with linear work', (count, charged) => {
     const pdf = objectStreamWithCyclicLength(count);
     const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: 8 * 1_048_576, maxObjectStreamMembers: count });
     const { members, used } = inOperation(() => ({
@@ -892,10 +934,14 @@ describe('stream resolution work', () => {
       used: currentMeter().used,
     }));
     expect(members).toStrictEqual(Array.from({ length: count }, (_, index) => literal(memberText(index))));
-    expect(used).toBeLessThanOrEqual(650 * count);
+    expect(used).toBe(charged);
   });
 
-  it.each([200, 1000, 3000])('resolves %i streams sharing one Length with linear work', count => {
+  it.each([
+    [200, 193_461],
+    [1000, 971_022],
+    [3000, 2_925_879],
+  ])('resolves %i streams sharing one Length with linear work', (count, charged) => {
     const pdf = lengthsInObjectStream(count, 'same-holder');
     const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), {
       parsedObjectCacheBytes: 8 * 1_048_576,
@@ -907,22 +953,32 @@ describe('stream resolution work', () => {
       used: currentMeter().used,
     }));
     expect(values).toStrictEqual(Array.from({ length: count }, (_, index) => lengthStreamText(index)));
-    expect(used).toBeLessThanOrEqual(1400 * count);
+    expect(used).toBe(charged);
   });
 
   it.each([
-    [12, 1],
-    [15, 1],
-    [18, 1],
-    [8, 32],
-    [10, 32],
-    [12, 32],
-  ])('resolves a shared DecodeParms graph of %i levels at object number stride %i with linear work', (levels, stride) => {
+    [12, 1, 42_666],
+    [15, 1, 54_078],
+    [18, 1, 65_490],
+    [8, 32, 27_518],
+    [10, 32, 35_166],
+    [12, 32, 42_814],
+  ])('resolves a shared DecodeParms graph of %i levels at object number stride %i with linear work', (levels, stride, charged) => {
     const pdf = objectStreamDag(levels, stride);
     const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: 8 * 1_048_576 });
     const { value, used } = inOperation(() => ({ value: store.resolve(11, 0), used: currentMeter().used }));
     expect(value).toStrictEqual(pdfDictionary());
-    expect(used).toBeLessThanOrEqual(4000 * levels);
+    expect(used).toBe(charged);
+  });
+
+  it('keeps shared DecodeParms work and cycle checks bounded when ancestor numbers lie between dependency numbers', () => {
+    // Multiplication by 47 permutes the 52 positions, so ancestors can lie inside the numerical span of their dependencies.
+    const pdf = objectStreamDag(26, 1, false, position => (position * 47) % 52);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: 8 * 1_048_576 });
+    const { value, used } = inOperation(() => ({ value: store.resolve(11, 0), used: currentMeter().used }));
+    expect(value).toStrictEqual(pdfDictionary());
+    expect(used).toBe(95_952);
+    expect(store.cacheResolutionCounts().max).toBeLessThanOrEqual(32);
   });
 });
 

@@ -29,8 +29,11 @@ export const lengthsInObjectStream = (count: number, layout: 'same-holder' | 're
 };
 
 /** Each object stream's DecodeParms names a member of both streams on the next level. */
-export const objectStreamDag = (levels: number, stride: number, reachable = false): TestPdf => {
-  const at = (level: number, side: number): number => 10 + stride * (4 * level + 2 * side);
+export const objectStreamDag = (levels: number, stride: number, reachable = false, permute?: (position: number) => number): TestPdf => {
+  const at = (level: number, side: number): number => {
+    const position = 2 * level + side;
+    return 10 + 2 * stride * (permute?.(position) ?? position);
+  };
   const objectStreams: Array<TestObjectStream> = [];
   for (let level = 0; level < levels; level++) {
     for (const side of [0, 1]) {

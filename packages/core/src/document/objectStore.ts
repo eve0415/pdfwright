@@ -18,6 +18,7 @@ import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
+import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { currentMeter } from './operation.ts';
 
@@ -74,15 +75,62 @@ const PINNED_STREAMS = 4;
 
 // House limit, not a PDF rule: parses of in-file objects and decodes of object streams nested in one another, as resolving a stream's Length, Filter or DecodeParms nests them, at most this many deep, so that a chain of such references cannot exhaust the call stack.
 const MAX_RESOLUTION_DEPTH = 32;
+const BUCKET_BITS = 5;
+const BUCKET_MASK = (1 << BUCKET_BITS) - 1;
+
+// A fixed-size cover of the object numbers that answered inactive, using 32 buckets sharing a prefix and a mask of their low bits.
+// A number inside the bounds that matches both masks can request a fresh read.
+interface InactiveChecks {
+  readonly first: number;
+  readonly last: number;
+  readonly shift: number;
+  readonly buckets: number;
+  readonly lowBits: number;
+}
+
+const bucket = (number: number, shift: number): number => 1 << ((number >>> shift) & BUCKET_MASK);
+
+const widenBuckets = (checks: InactiveChecks, shift: number): number => {
+  if (shift === checks.shift) {
+    return checks.buckets;
+  }
+  const prefix = (checks.first >>> checks.shift) & ~BUCKET_MASK;
+  let widened = 0;
+  for (let remaining = checks.buckets; remaining !== 0; remaining &= remaining - 1) {
+    const index = 31 - Math.clz32(remaining & -remaining);
+    widened = bucket(prefix + index, shift - checks.shift) | widened;
+  }
+  return widened;
+};
+
+const mergeInactive = (left: InactiveChecks | undefined, right: InactiveChecks): InactiveChecks => {
+  if (left === undefined || left === right) {
+    return right;
+  }
+  const first = Math.min(left.first, right.first);
+  const last = Math.max(left.last, right.last);
+  // Use the finest buckets whose upper bits agree for the whole range.
+  const shift = Math.max(0, 32 - BUCKET_BITS - Math.clz32(first ^ last));
+  const buckets = widenBuckets(left, shift) | widenBuckets(right, shift);
+  const lowBits = left.lowBits | right.lowBits;
+  return first === left.first && last === left.last && buckets === left.buckets && lowBits === left.lowBits ? left : { first, last, shift, buckets, lowBits };
+};
 
 interface Resolution {
   readonly start: number;
   depth: number;
-  // The cycle checks this read and its dependencies made against objects outside the read, with the answer each check got.
-  // A parse or decode entered within the read supplies its own active object, so checks it answers true need no entry here.
-  // When the active ancestors give all recorded checks the same answers, the read follows the same dependencies to the same result at the recorded depth, whatever was read first.
-  checks?: Map<number, boolean>;
-  requiredActive: number;
+  // Only active ancestors at the starting depth or shallower are recorded individually, so at most MAX_RESOLUTION_DEPTH object numbers.
+  requiredActive?: Array<number>;
+  inactive?: InactiveChecks;
+}
+
+// Heap estimate for the array of active ancestors, including its header and backing storage.
+const resolutionCost = (resolution: Resolution): number => (resolution.requiredActive === undefined ? 0 : 48 + 16 * resolution.requiredActive.length);
+
+interface ResolutionCounts {
+  readonly entries: number;
+  readonly total: number;
+  readonly max: number;
 }
 
 // A parsed object or a spare decoded object stream, with the cost it was counted at.
@@ -176,6 +224,21 @@ export class ObjectStore {
     return this.context;
   }
 
+  /** Counts cycle checks and fixed-size covers retained by the store's caches. */
+  cacheResolutionCounts(): ResolutionCounts {
+    let total = 0;
+    let max = 0;
+    for (const group of [this.cache.values(), this.pinned.values(), this.spare.values()]) {
+      for (const entry of group) {
+        const resolution = 'decoded' in entry ? entry.decoded.resolution : entry.resolution;
+        const count = (resolution.requiredActive?.length ?? 0) + Number(resolution.inactive !== undefined);
+        total += count;
+        max = Math.max(max, count);
+      }
+    }
+    return { entries: this.cache.size + this.pinned.size + this.spare.size, total, max };
+  }
+
   // Adds a parsed object as the most recently used, then trims the cache to its budget without evicting that object.
   private remember(object: StoredObject, resolution: Resolution): void {
     // A parse nested in a parse of the same object adds it twice; the later copy takes the earlier one's place in the order and replaces its cost.
@@ -183,7 +246,7 @@ export class ObjectStore {
     if (earlier !== undefined) {
       this.cached -= earlier.cost;
     }
-    const cost = objectCost(object, this.source);
+    const cost = objectCost(object, this.source) + resolutionCost(resolution);
     this.cache.set(object.objectNumber, { object, cost, resolution });
     this.cached += cost;
     this.trim(object.objectNumber);
@@ -223,15 +286,17 @@ export class ObjectStore {
   }
 
   private recordCheck(resolution: Resolution, objectNumber: number, activeDepth: number | undefined): void {
-    if (activeDepth !== undefined && activeDepth > resolution.start) {
+    if (activeDepth === undefined) {
+      if (objectNumber <= MAX_OBJECT_NUMBER) {
+        const lowBits = bucket(objectNumber, 0);
+        resolution.inactive = mergeInactive(resolution.inactive, { first: objectNumber, last: objectNumber, shift: 0, buckets: lowBits, lowBits });
+      }
       return;
     }
-    const checks = (resolution.checks ??= new Map());
-    if (!checks.has(objectNumber)) {
-      const active = activeDepth !== undefined;
-      checks.set(objectNumber, active);
-      if (active) {
-        resolution.requiredActive++;
+    if (activeDepth <= resolution.start) {
+      const required = (resolution.requiredActive ??= []);
+      if (!required.includes(objectNumber)) {
+        required.push(objectNumber);
       }
     }
   }
@@ -239,8 +304,14 @@ export class ObjectStore {
   private recordResolution(depth: number, child: Resolution): void {
     this.recordDepth(depth);
     const resolution = this.resolution;
-    if (resolution !== undefined && child.checks !== undefined) {
-      for (const number of child.checks.keys()) {
+    if (resolution === undefined) {
+      return;
+    }
+    if (child.inactive !== undefined) {
+      resolution.inactive = mergeInactive(resolution.inactive, child.inactive);
+    }
+    if (child.requiredActive !== undefined) {
+      for (const number of child.requiredActive) {
         this.recordCheck(resolution, number, this.activeObjects.get(number));
       }
     }
@@ -250,7 +321,7 @@ export class ObjectStore {
   private measure<T>(read: () => T) {
     const outer = this.resolution;
     const start = this.depth;
-    const resolution: Resolution = { start, depth: 0, requiredActive: 0 };
+    const resolution: Resolution = { start, depth: 0 };
     this.resolution = resolution;
     try {
       return { value: read(), resolution };
@@ -260,16 +331,21 @@ export class ObjectStore {
     }
   }
 
-  // An ancestor can change a cycle check made during the earlier read. Check only the objects in progress, at most MAX_RESOLUTION_DEPTH.
+  // Reuse only when every required ancestor is still active and every other active ancestor is outside the cover of earlier inactive answers.
   private canReuse(resolution: Resolution): boolean {
-    let unmatched = resolution.requiredActive;
+    const { requiredActive, inactive } = resolution;
+    let unmatched = requiredActive?.length ?? 0;
     for (const number of this.activeObjects.keys()) {
-      const wasActive = resolution.checks?.get(number);
-      if (wasActive === false) {
-        return false;
-      }
-      if (wasActive === true) {
+      if (requiredActive?.includes(number) === true) {
         unmatched--;
+      } else if (
+        inactive !== undefined &&
+        number >= inactive.first &&
+        number <= inactive.last &&
+        (inactive.buckets & bucket(number, inactive.shift)) !== 0 &&
+        (inactive.lowBits & bucket(number, 0)) !== 0
+      ) {
+        return false;
       }
     }
     return unmatched === 0;
@@ -305,14 +381,24 @@ export class ObjectStore {
   // ISO 32000-1:2008, 7.3.10, EXAMPLE 3: a stream's Length may be an indirect object, even one that follows the stream. A Length whose resolution is already in progress cannot be used.
   private resolveLength(objectNumber: number, generation: number): number | undefined {
     const entry = this.index.get(objectNumber);
-    // ISO 32000-1:2008, 7.5.7 forbids storing "An object representing the value of the Length entry in an object stream dictionary" in an object stream; such a Length is read as unresolvable.
-    if (this.inProgress(objectNumber) || (entry.type === COMPRESSED && this.inProgress(entry.location))) {
-      return undefined;
-    }
     if ((entry.type !== IN_FILE && entry.type !== COMPRESSED) || (entry.type === IN_FILE && entry.generation !== generation)) {
       return undefined;
     }
+    // ISO 32000-1:2008, 7.5.7 forbids storing "An object representing the value of the Length entry in an object stream dictionary" in an object stream; such a Length is read as unresolvable.
+    const checked = entry.type === COMPRESSED ? entry.location : objectNumber;
+    const activeDepth = this.activeObjects.get(checked);
+    const resolution = this.resolution;
+    if (activeDepth !== undefined) {
+      if (resolution !== undefined) {
+        this.recordCheck(resolution, checked, activeDepth);
+      }
+      return undefined;
+    }
     const value = this.load(objectNumber)?.value;
+    // An in-file object that is no stream cannot be active during a nested read: neither parsing nor decoding it follows references.
+    if (resolution !== undefined && (entry.type === COMPRESSED || value?.kind === 'stream')) {
+      this.recordCheck(resolution, checked, undefined);
+    }
     return value?.kind === 'integer' && value.value >= 0 ? value.value : undefined;
   }
 
@@ -320,7 +406,7 @@ export class ObjectStore {
   private inProgress(objectNumber: number): boolean {
     const activeDepth = this.activeObjects.get(objectNumber);
     const resolution = this.resolution;
-    if (resolution !== undefined) {
+    if (resolution !== undefined && activeDepth !== undefined) {
       this.recordCheck(resolution, objectNumber, activeDepth);
     }
     return activeDepth !== undefined;
@@ -339,7 +425,16 @@ export class ObjectStore {
       return pinned.stream;
     }
     const kept = this.spare.get(objectNumber)?.decoded;
-    const { value, resolution } = this.measure(() => this.decode(objectNumber, kept !== undefined && this.canReuse(kept.resolution) ? kept : undefined));
+    const { value, resolution } = this.measure(() => {
+      const value = this.decode(objectNumber, kept !== undefined && this.canReuse(kept.resolution) ? kept : undefined);
+      const resolution = this.resolution;
+      // The inactive Length checks already guard against newly active ancestors.
+      // A successful decode can take a new path when started outside this read only if it needed an active ancestor from this read to complete.
+      if (resolution?.requiredActive !== undefined) {
+        this.recordCheck(resolution, objectNumber, undefined);
+      }
+      return value;
+    });
     const decoded = { ...value, resolution };
     // Keep the previous decode until its replacement succeeds. Nested reads may have moved it to the spare pool.
     this.pinned.delete(objectNumber);
@@ -362,7 +457,7 @@ export class ObjectStore {
 
   // Adds a stream that left the pinned ones to the spare pool, then evicts the other spare streams, least recently used first, until the pool is within its budget. A stream costing more than the whole budget is dropped instead, so that it does not empty the pool.
   private keepSpare(objectNumber: number, decoded: CachedDecoded): void {
-    const cost = this.decodedCost(decoded.stream);
+    const cost = this.decodedCost(decoded.stream) + resolutionCost(decoded.resolution);
     if (cost > this.context.parsedObjectCacheBytes) {
       return;
     }
