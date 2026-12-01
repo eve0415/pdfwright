@@ -46,6 +46,7 @@ export class TintTransforms {
     }
     const { document } = this;
     let cost = 0;
+    const read = { renderersDiffer: false };
     // 7.10.5: a Type 4 function is a stream whose data is a program without loops, so an evaluation executes at most its operators; 7.10.2: a sampled function interpolates between the 2^m samples around its input for each output. A stream that cannot be decoded is a function that cannot be read.
     const functions = createPdfFunctionReader(value => {
       const object = document.objects.deref(value);
@@ -59,6 +60,8 @@ export class TintTransforms {
       const type = numberOf(document.objects.deref(object.dictionary.get(FUNCTION_TYPE)));
       if (type === 4) {
         cost += data.length;
+        // Poppler 25.03 evaluates round and bitshift otherwise than Ghostscript and MuPDF on negative operands, which 7.10.5.1 leaves to the PostScript definitions.
+        read.renderersDiffer ||= /(?:^|[\s{}])(?:round|bitshift)(?=$|[\s{}])/u.test(new TextDecoder('latin1').decode(data));
       } else if (type === 0) {
         const inputs = document.objects.deref(object.dictionary.get(SIZE));
         const range = document.objects.deref(object.dictionary.get(RANGE));
@@ -69,7 +72,8 @@ export class TintTransforms {
     const value = space.items[3];
     let built: Built | undefined;
     try {
-      built = value === undefined ? undefined : { evaluate: functions(value), cost };
+      const evaluate = value === undefined ? undefined : functions(value);
+      built = evaluate === undefined || read.renderersDiffer ? undefined : { evaluate, cost };
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
@@ -81,7 +85,7 @@ export class TintTransforms {
 
   /**
    * The colour that `tints` in a Separation or DeviceN space give in its alternate space (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5): the tint transform "shall be called with a tint value and shall return the corresponding colour component values", one value for each colorant, and its outputs are clipped to the alternate space's ranges.
-   * Undefined for another space, a number of tints the space does not take, and a transform that cannot be read or evaluated or gives a number of outputs the alternate space does not take; a transform past the limits of PDF functions, or evaluations past the operation's processed bytes, throw ResourceLimitError.
+   * Undefined for another space, a number of tints the space does not take, a transform that cannot be read or evaluated or gives a number of outputs the alternate space does not take, and one whose Type 4 program uses round or bitshift, which renderers evaluate differently; a transform past the limits of PDF functions, or evaluations past the operation's processed bytes, throw ResourceLimitError.
    */
   alternate(space: PdfObject | undefined, tints: ReadonlyArray<number>): AlternateColour | undefined {
     const family = colorSpaceFamily(this.read, space);

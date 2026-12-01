@@ -33,6 +33,8 @@ const OBJECTS: ReadonlyArray<TestObject> = [
   // 101 values on a calculator stack that holds 100.
   { number: 112, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', `{ ${'dup '.repeat(100)}}`) },
   { number: 108, body: '[/Separation/Spot/DeviceGray 113 0 R]' },
+  { number: 109, body: '[/Separation/Spot/DeviceGray 114 0 R]' },
+  { number: 114, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 0.5 sub round abs }') },
   { number: 113, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', LONG_PROGRAM) },
 ];
 
@@ -113,6 +115,11 @@ describe('tint transforms', () => {
         }
       });
     }).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
+  });
+
+  it('gives no colour for a calculator transform that uses round or bitshift, which renderers evaluate differently on negative operands', () => {
+    // round of -0.5 is 0 in Ghostscript and MuPDF and -1 in Poppler 25.03.
+    expect(evaluate(109, [0])).toBe('undefined');
   });
 
   it('lets a function past its limits throw', () => {
