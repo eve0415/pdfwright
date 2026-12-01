@@ -292,7 +292,7 @@ export interface DrawnEvent {
 }
 
 /**
- * An annotation the annotations mode chooses whose normal appearance is not drawn as it stands: it has no normal appearance stream that its AS entry selects, or no Rect to place one (ISO 32000-1:2008, 12.5.5), or it is a widget in a document whose interactive form sets NeedAppearances, "specifying whether to construct appearance streams and appearance dictionaries for all widget annotations in the document" (12.7.2, Table 218); the appearance a widget has is still drawn.
+ * An annotation the annotations mode chooses whose normal appearance is not drawn as it stands: it has no normal appearance stream that its AS entry selects, one that cannot be decoded, or no Rect to place one (ISO 32000-1:2008, 12.5.5), or it is a widget in a document whose interactive form sets NeedAppearances, "specifying whether to construct appearance streams and appearance dictionaries for all widget annotations in the document" (12.7.2, Table 218); the appearance a widget has is still drawn.
  */
 export interface MissingAppearanceEvent {
   /** The annotation's index in the page's Annots array. */
@@ -1160,7 +1160,20 @@ class Interpreter {
   // 8.10.1: Do saves the graphics state, "Concatenates the matrix from the form dictionary’s Matrix entry with the current transformation matrix (CTM)", "Clips according to the form dictionary’s BBox entry", paints the content and restores the state.
   drawForm(
     where: string,
-    { value, stream, parentScope, drawing }: { value: PdfDirectObject | undefined; stream: PdfStream; parentScope: Scope; drawing: FormDrawing },
+    {
+      value,
+      stream,
+      parentScope,
+      drawing,
+      decoded,
+    }: {
+      value: PdfDirectObject | undefined;
+      stream: PdfStream;
+      parentScope: Scope;
+      drawing: FormDrawing;
+      /** The stream's data, when the caller has decoded it already. */
+      decoded?: Uint8Array | undefined;
+    },
   ): void {
     const { base, source } = drawing;
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, base.ctm);
@@ -1170,7 +1183,7 @@ class Interpreter {
     const reference = value?.kind === 'reference' ? value : undefined;
     const parent: Scope = { ...parentScope, context: { sources: drawing.parent, colour: drawing.colour } };
     const scope = this.childScope(parent, { stream, reference, source, colour: drawing.colour, state, hidden: drawing.hidden, skippable: drawing.skippable });
-    const data = this.decoded(stream, where);
+    const data = decoded ?? this.decoded(stream, where);
     if (data !== undefined) {
       this.nested(where, { value, data, scope, markedContent: drawing.markedContent });
     }
@@ -1807,7 +1820,7 @@ class Interpreter {
           needAppearances ??= this.needAppearances();
         }
         const constructed = widget && needAppearances === true;
-        if (constructed || !drawable) {
+        if (constructed || decoded === undefined) {
           stopAt(missingAppearance({ index, printable, hidden, reason: constructed ? 'need-appearances' : 'no-normal-appearance', sequence: this.sequence++ }));
         }
       }
@@ -1815,7 +1828,11 @@ class Interpreter {
         continue;
       }
       const drawing: FormDrawing = {
+      const where = `the appearance of annotation ${String(index)}`;
+      let decoded: Uint8Array | undefined;
         source: { kind: 'annotation', index, printable },
+        // A stream that cannot be decoded draws nothing, and is reported as a missing one.
+        decoded = stream?.kind === 'stream' && rectangle !== undefined ? this.decoded(stream, where) : undefined;
         base: { ...INITIAL_STATE, ctm: this.appearanceMatrix(stream, rectangle) },
         parent: [],
         colour: 'used',
@@ -1823,8 +1840,11 @@ class Interpreter {
         hidden,
         skippable: hidden,
       };
-      this.drawForm(`the appearance of annotation ${String(index)}`, { value, stream, parentScope: pageScope, drawing });
+      this.drawForm(where, { value, stream, parentScope: pageScope, drawing, decoded });
     }
+        if (decoded === undefined) {
+          continue;
+        }
   }
 
   // 12.5.5, Algorithm: the BBox transformed by Matrix, "the smallest upright rectangle that encompasses this quadrilateral", is mapped onto Rect by A; Do then applies Matrix, making AA = Matrix × A. An empty box along an axis is not scaled along it.

@@ -1326,6 +1326,18 @@ describe('annotations and soft masks', () => {
     ]);
   });
 
+  it('reports the missing appearance of an annotation whose normal appearance stream cannot be decoded', () => {
+    const { missing, result } = run(
+      { content: '', entries: '/Annots[120 0 R]' },
+      [annotation(120, '/F 4/AP<</N 130 0 R>>'), { number: 130, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 5]/Filter/NoSuchFilter', 'x') }],
+      { annotations: 'printable' },
+    );
+    expect([missing, result.warnings.map(warning => warning.code)]).toStrictEqual([
+      [{ index: 0, printable: true, hidden: false, reason: 'no-normal-appearance', sequence: 0 }],
+      ['content-unreadable'],
+    ]);
+  });
+
   it('reads the interactive form only for a handler of missing appearances', () => {
     // An AcroForm that cannot be parsed, and a widget with an appearance.
     const document = textPdf({
