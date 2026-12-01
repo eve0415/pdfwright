@@ -2,6 +2,7 @@ import type { ObjectStore } from '../document/objectStore.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SourceEntry, SourceNode } from '../parse/parseObject.ts';
+import type { PdfEmitter } from './emitter.ts';
 import type { SaveWarning } from './saveWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -9,7 +10,7 @@ import { deepEqual } from '../object/deepEqual.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { isRegular } from '../parse/characterClass.ts';
-import { needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
+import { STREAM_END, needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
 
 import { originalValue } from './originalValue.ts';
 
@@ -128,24 +129,39 @@ class MergeWriter {
   }
 }
 
-/** Serializes `value` against its original (ISO 32000-1:2008, 7.3.8.1: a stream's dictionary is followed by the keyword stream, its data and endstream). */
-export const mergeSerialize = (writer: ByteWriter, value: PdfObject, context: MergeContext): void => {
-  const merger = new MergeWriter(writer, context);
-  if (value.kind !== 'stream') {
-    merger.value(value, context.original);
-    return;
-  }
+// Writes a stream's dictionary against its original, with Length set to the length of its data, and the keyword stream with its end-of-line marker.
+const mergeStreamHead = (writer: ByteWriter, value: Extract<PdfObject, { kind: 'stream' }>, context: MergeContext): void => {
   const entries = parsedDictionaryEntries([...value.dictionary.entries()]);
   // Table 5, Length: "The number of bytes from the beginning of the line following the keyword stream to the last byte just before the keyword endstream".
   entries.set(LENGTH, pdfInteger(value.data.length));
   if (context.original !== undefined && deepEqual({ kind: 'dictionary', entries }, context.original.value, 'strict')) {
     writer.writeBytes(context.bytes.subarray(context.original.start, context.original.end));
   } else {
-    merger.dictionary(entries, context.original);
+    new MergeWriter(writer, context).dictionary(entries, context.original);
   }
   writer.writeAscii('\nstream\n');
+};
+
+/** Serializes `value` against its original (ISO 32000-1:2008, 7.3.8.1: a stream's dictionary is followed by the keyword stream, its data and endstream). */
+export const mergeSerialize = (writer: ByteWriter, value: PdfObject, context: MergeContext): void => {
+  if (value.kind !== 'stream') {
+    new MergeWriter(writer, context).value(value, context.original);
+    return;
+  }
+  mergeStreamHead(writer, value, context);
   writer.writeBytes(value.data);
-  writer.writeAscii('\nendstream');
+  writer.writeAscii(STREAM_END);
+};
+
+/** Emits what mergeSerialize writes, with a stream's data emitted as `PdfEmitter.data` emits it, so that long data is a view rather than a copy. */
+export const emitMerged = (emitter: PdfEmitter, value: PdfObject, context: MergeContext): void => {
+  if (value.kind !== 'stream') {
+    mergeSerialize(emitter.writer, value, context);
+    return;
+  }
+  mergeStreamHead(emitter.writer, value, context);
+  emitter.data(value.data);
+  emitter.writer.writeAscii(STREAM_END);
 };
 
 export interface ChangedObjectOptions {

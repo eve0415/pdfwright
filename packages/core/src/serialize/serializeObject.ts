@@ -167,18 +167,26 @@ const writeDirectObject = (writer: ByteWriter, object: PdfDirectObject, options:
   }
 };
 
-export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: SerializeOptions): void => {
-  if (object.kind !== 'stream') {
-    writeDirectObject(writer, object, options);
-    return;
-  }
+/** Writes a stream's dictionary, with Length set to the length of its data, and the keyword stream with its end-of-line marker; the data and `STREAM_END` follow. */
+export const writeStreamHead = (writer: ByteWriter, object: Extract<PdfObject, { kind: 'stream' }>, options: SerializeOptions): void => {
   const entries = new PdfDictionaryEntries(object.dictionary.entries());
   entries.set(pdfName('Length').bytes, pdfInteger(object.data.length));
   writeDirectObject(writer, { kind: 'dictionary', entries }, options);
   // ISO 32000-1:2008, 7.3.8.1 permits LF after stream and recommends an EOL after data before endstream.
   writer.writeAscii('\nstream\n');
+};
+
+/** What follows a stream's data: an end-of-line marker and the keyword endstream. */
+export const STREAM_END = '\nendstream';
+
+export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: SerializeOptions): void => {
+  if (object.kind !== 'stream') {
+    writeDirectObject(writer, object, options);
+    return;
+  }
+  writeStreamHead(writer, object, options);
   writer.writeBytes(object.data);
-  writer.writeAscii('\nendstream');
+  writer.writeAscii(STREAM_END);
 };
 
 /** Serializes a PDF object using the selected real-number precision; an integer object is written as any safe integer, so one read beyond the range pdfInteger accepts is written back as read, and an integer object holding any other number raises InvalidArgumentError. */

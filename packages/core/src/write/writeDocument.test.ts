@@ -46,6 +46,26 @@ describe('classic PDF writer', () => {
     expect(chunks[0]).toBe(saved.chunks[0]);
   });
 
+  it('writes stream data of 16,384 bytes or more as a chunk of its own and shorter data inside its object', () => {
+    const trailer = new PdfDictionaryEntries([[pdfName('Root').bytes, pdfReference(1, 0)]]);
+    for (const [size, viewed] of [
+      [16_384, true],
+      [16_383, false],
+    ] as const) {
+      const data = Uint8Array.from({ length: size }, (_, index) => index % 251);
+      const saved = writeDocument([{ objectNumber: 1, generation: 0, value: { kind: 'stream', dictionary: new PdfDictionaryEntries(), data } }], trailer, {
+        fractionDigits: 5,
+      });
+      const object = `1 0 obj\n<</Length ${String(size)}>>\nstream\n${ascii(data)}\nendstream\nendobj\n`;
+      const text = ascii(saved.toBytes());
+      expect([saved.chunks.includes(data), text.slice(HEADER.length, HEADER.length + object.length) === object, text.indexOf('xref\n')]).toStrictEqual([
+        viewed,
+        true,
+        HEADER.length + object.length,
+      ]);
+    }
+  });
+
   it('points each twenty-byte xref entry at its indirect object', () => {
     const bytes = sample();
     const text = ascii(bytes);

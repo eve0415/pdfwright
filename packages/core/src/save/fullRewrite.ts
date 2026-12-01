@@ -19,7 +19,7 @@ import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 
 import { PdfEmitter, emittedChunks } from './emitter.ts';
 import { refuseObjectNumber } from './incrementalSave.ts';
-import { mergeSerialize } from './mergeSerialize.ts';
+import { emitMerged, mergeSerialize } from './mergeSerialize.ts';
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
@@ -310,7 +310,7 @@ class FullRewriter {
       };
       const produced = input.produced.get(number);
       if (produced === undefined) {
-        mergeSerialize(emitter.writer, object.value, context);
+        emitMerged(emitter, object.value, context);
       } else {
         writeProducedStream(emitter, object.value, { stream: produced, context });
       }

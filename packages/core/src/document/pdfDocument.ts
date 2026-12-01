@@ -12,6 +12,7 @@ import type { PdfRect } from './rect.ts';
 import type { GroupRecord, ImageObjectNumbers, ResourceNumbers, ResourceRecord } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
 
+import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { pdfDateObject } from '../date/pdfDate.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
@@ -69,6 +70,7 @@ export interface PdfDocument {
   separation: (options: SeparationOptions) => Separation;
   image: (options: ImageOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
+  /** Adds an indirect object, kept as given except a stream's data whose memory is shared or resizable, which is copied: it must not change afterwards, since `save` writes it then and returns stream data of 16,384 bytes or more as a view of it. */
   object: (value: PdfObject) => PdfReference;
   pieceInfo: (input: DocumentPieceInfoInput) => void;
   save: () => BufferedSavedPdf;
@@ -275,7 +277,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   const document: PdfDocument = {
     object: (value): PdfReference => {
       const reference = pdfReference(callerObjects.length + 3, 0);
-      callerObjects.push(value);
+      callerObjects.push(value.kind === 'stream' ? { ...value, data: fixedBytes(value.data) } : value);
       return reference;
     },
     pieceInfo: (input): void => {

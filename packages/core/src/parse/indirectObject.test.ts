@@ -1,6 +1,7 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { IndirectObjectContext, ParsedIndirectObject } from './indirectObject.ts';
+import type { LexContext } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
 import fc from 'fast-check';
@@ -77,27 +78,82 @@ const parse = (text: string, offset = 0, base = 0, hooks: Hooks = {}, warnings: 
 
 const data = (result: Result): string => (result.object.value.kind === 'stream' ? new TextDecoder('latin1').decode(result.object.value.data) : '');
 
-const parseInSource = (source: ByteSource, offset: number): ParsedIndirectObject =>
+// The context a parse gets: with the source when it reads from the source, and with the window alone otherwise.
+const objectContext = (context: LexContext, source: ByteSource, reading: 'window' | 'source'): IndirectObjectContext => {
+  const limits = { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES };
+  return reading === 'source' ? { ...limits, source } : limits;
+};
+
+const parseInSource = (source: ByteSource, offset: number, reading: 'window' | 'source' = 'window'): ParsedIndirectObject =>
   source.parseAt(offset, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, unlimited()),
+    parseIndirectObject(window, local, objectContext(context, source, reading), unlimited()),
   );
 
 // Parses the object after the comment that starts the file, collecting its warnings.
-const parseCollecting = (source: ByteSource): Result => {
+const parseCollecting = (source: ByteSource, reading: 'window' | 'source' = 'window'): Result => {
   const warnings: Array<LoadWarning> = [];
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
   const parsedObject = source.parseAt(7, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, unlimited()),
+    parseIndirectObject(window, local, objectContext(context, source, reading), unlimited()),
   );
   return { object: parsedObject, warnings };
 };
+
+// Records the length of every window copied out of the segments.
+class CopyCountingSource extends ByteSource {
+  readonly copied: Array<number> = [];
+
+  override copy(start: number, end: number): ReturnType<ByteSource['copy']> {
+    const window = super.copy(start, end);
+    this.copied.push(window.bytes.length);
+    return window;
+  }
+}
 
 const dataOf = (object: ParsedIndirectObject): Uint8Array => (object.value.kind === 'stream' ? object.value.data : new Uint8Array());
 
 const lengthEntry = (result: Result): PdfDirectObject | undefined =>
   result.object.value.kind === 'stream' ? result.object.value.dictionary.get(pdfName('Length').bytes) : undefined;
+
+// White space longer than the segment that `splitAround` cuts out of it.
+const SPACES = 65_536;
+
+// What a parse charged and the lengths of the windows it copied.
+interface CountedRead {
+  readonly charged: number;
+  readonly copied: ReadonlyArray<number>;
+}
+
+const readCounting = (segments: ReadonlyArray<Uint8Array>, reading: 'window' | 'source', budget = Number.MAX_SAFE_INTEGER): CountedRead => {
+  const source = new CopyCountingSource(segments);
+  const meter = processedBytesBudget(budget);
+  source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+    parseIndirectObject(window, local, objectContext(context, source, reading), meter),
+  );
+  return { charged: meter.used, copied: source.copied };
+};
+
+// Cuts at `at` and 4,096 bytes later, so that the white space runs through a segment of its own.
+const splitAround = (whole: Uint8Array, at: number): Array<Uint8Array> => [whole.subarray(0, at), whole.subarray(at, at + 4096), whole.subarray(at + 4096)];
+
+// Whether a read from the source succeeds with `charged` bytes of budget, and with one byte fewer.
+const underBudgets = (segments: ReadonlyArray<Uint8Array>, charged: number): ReadonlyArray<string> =>
+  [charged, charged - 1].map(budget => {
+    try {
+      readCounting(segments, 'source', budget);
+      return 'read';
+    } catch (error: unknown) {
+      return error instanceof ResourceLimitError ? error.reason : 'other';
+    }
+  });
+
+// A one-byte stream with `spaces` spaces before endobj.
+const endobjAfterSpaces = (spaces: number): Uint8Array => encode(`1 0 obj <</Length 1>> stream\nx\nendstream${' '.repeat(spaces)}endobj\n`);
+
+// A one-byte stream with `spaces` spaces before endstream.
+const endstreamAfterSpaces = (spaces: number): Uint8Array => encode(`1 0 obj <</Length 1>> stream\nx\n${' '.repeat(spaces)}endstream\nendobj\n`);
 
 describe('indirect object parser', () => {
   it('reads the header, the value and the extent of an object', () => {
@@ -254,6 +310,86 @@ describe('indirect object parser', () => {
     const across = dataOf(parseInSource(source, first.length));
     expect([inSegment.buffer === first.buffer, across.buffer.byteLength]).toStrictEqual([true, 10]);
   });
+
+  it('reading from the source, takes data that one segment holds as a view of it, and copies no window holding the data', () => {
+    const data = Uint8Array.from({ length: 20_000 }, (_, index) => index % 251);
+    const head = encode(`1 0 obj <</Length ${String(data.length)}>> stream\n`);
+    const tail = encode('\nendstream\nendobj\n');
+    // The dictionary and the endstream keyword both cross a segment boundary, and the data has a segment of its own.
+    const segments = [head.subarray(0, 10), head.subarray(10), data, tail.subarray(0, 4), tail.subarray(4)];
+    const source = new CopyCountingSource(segments);
+    const object = parseInSource(source, 0, 'source');
+    const read = dataOf(object);
+    expect([read.buffer === data.buffer, read.byteOffset, read.length, object.source.objectEnd, object.source.clean]).toStrictEqual([
+      true,
+      0,
+      data.length,
+      head.length + data.length + tail.length - 1,
+      true,
+    ]);
+    expect(Math.max(...source.copied)).toBeLessThan(data.length);
+  });
+
+  it('reading from the source, copies no more windows than reading windows alone when a window holds the ending', () => {
+    const whole = encode('1 0 obj <</Length 40>> stream\n0123456789012345678901234567890123456789\nendstream\nendobj\n');
+    const segments = Array.from({ length: Math.ceil(whole.length / 16) }, (_, index) => whole.subarray(index * 16, index * 16 + 16));
+    const copied = (reading: 'window' | 'source'): ReadonlyArray<number> => {
+      const source = new CopyCountingSource(segments);
+      parseInSource(source, 0, reading);
+      return source.copied;
+    };
+    expect(copied('source')).toStrictEqual(copied('window'));
+  });
+
+  it('reading from the source, charges less than reading windows when the ending runs out of the segment that holds the data', () => {
+    const whole = encode(`1 0 obj <</Length 5>> stream\nhello\nendstream${' '.repeat(3000)}endobj\n`);
+    // The cut falls in the white space before endobj, so the segment holds the data but not the ending.
+    const segments = [whole.subarray(0, whole.length - 10), whole.subarray(whole.length - 10)];
+    const charged = (reading: 'window' | 'source'): number => {
+      const source = new ByteSource(segments);
+      const meter = unlimited();
+      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+        parseIndirectObject(window, local, objectContext(context, source, reading), meter),
+      );
+      return meter.used;
+    };
+    expect(charged('source')).toBeLessThan(charged('window'));
+  });
+
+  describe('reading an ending split across segments from the source', () => {
+    it('charges white space before endobj once, as one window does, and copies no window', () => {
+      const whole = endobjAfterSpaces(SPACES);
+      const segments = splitAround(whole, whole.length - SPACES - 'endobj\n'.length - 'endstream'.length);
+      const { charged, copied } = readCounting(segments, 'source');
+      expect([charged, copied, charged - readCounting([endobjAfterSpaces(0)], 'window').charged]).toStrictEqual([
+        readCounting([whole], 'window').charged,
+        [],
+        SPACES,
+      ]);
+      expect(underBudgets(segments, charged)).toStrictEqual(['read', 'max-processed-bytes']);
+    });
+
+    it('charges white space before endstream once and copies no window', () => {
+      const whole = endstreamAfterSpaces(SPACES);
+      const segments = splitAround(whole, whole.indexOf(0x78) + 1);
+      const { charged, copied } = readCounting(segments, 'source');
+      expect([charged, copied, charged - readCounting([endstreamAfterSpaces(0)], 'source').charged]).toStrictEqual([
+        readCounting([whole], 'source').charged,
+        [],
+        SPACES,
+      ]);
+      expect(underBudgets(segments, charged)).toStrictEqual(['read', 'max-processed-bytes']);
+    });
+  });
+
+  it('reading from the source, copies data that spans segments once, into an array of its own length', () => {
+    const data = Uint8Array.from({ length: 20_000 }, (_, index) => index % 251);
+    const head = encode(`1 0 obj <</Length ${String(data.length)}>> stream\n`);
+    const tail = encode('\nendstream\nendobj\n');
+    const source = new CopyCountingSource([head, data.subarray(0, 7000), data.subarray(7000), tail]);
+    const read = dataOf(parseInSource(source, 0, 'source'));
+    expect([read, read.buffer.byteLength, source.copied]).toStrictEqual([data, data.length, []]);
+  });
 });
 
 describe('properties', () => {
@@ -278,6 +414,16 @@ describe('properties', () => {
         const points = [...new Set(cuts.map(cut => cut % (whole.length + 1)))].toSorted((left, right) => left - right);
         const segments = [0, ...points].map((start, index) => whole.subarray(start, points[index] ?? whole.length));
         expect(parseCollecting(new ByteSource(segments))).toStrictEqual(parseCollecting(new ByteSource(whole)));
+      }),
+    );
+  });
+
+  it('parses an object the same way reading from the source as from windows, however the file is split', () => {
+    fc.assert(
+      fc.property(object, fc.array(fc.nat(), { maxLength: 6 }), (whole, cuts) => {
+        const points = [...new Set(cuts.map(cut => cut % (whole.length + 1)))].toSorted((left, right) => left - right);
+        const segments = [0, ...points].map((start, index) => whole.subarray(start, points[index] ?? whole.length));
+        expect(parseCollecting(new ByteSource(segments), 'source')).toStrictEqual(parseCollecting(new ByteSource(whole)));
       }),
     );
   });

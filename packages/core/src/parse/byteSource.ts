@@ -1,8 +1,10 @@
 import type { LexContext, LexWindow } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
+import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 
+import { isWhitespace } from './characterClass.ts';
 import { WindowEndError } from './windowEndError.ts';
 
 const MIN_COPY = 4096;
@@ -15,9 +17,10 @@ export class ByteSource {
   readonly segments: ReadonlyArray<Uint8Array>;
   readonly length: number;
   private readonly starts: Array<number>;
+  private buffers: Set<ArrayBufferLike> | undefined;
 
   constructor(input: Uint8Array | ReadonlyArray<Uint8Array>) {
-    const segments = isUint8Array(input) ? [input] : input.filter(segment => segment.length > 0);
+    const segments = (isUint8Array(input) ? [input] : input.filter(segment => segment.length > 0)).map(segment => fixedBytes(segment));
     this.segments = segments;
     this.starts = [];
     let length = 0;
@@ -124,6 +127,53 @@ export class ByteSource {
       views.push(segment.subarray(Math.max(start - base, 0), Math.min(end - base, segment.length)));
     }
     return views;
+  }
+
+  /**
+   * The offset of the first byte from `offset` on that is not white space, nor, with `comments`, part of a comment, or the source's length; each byte is read once, across segments.
+   * ISO 32000-1:2008, 7.2.3: a comment runs from % to the end of the line, and the end-of-line marker is white space.
+   */
+  blankEnd(offset: number, comments: boolean): number {
+    let comment = false;
+    for (let index = this.segmentIndex(Math.max(offset, 0)); index < this.segments.length; index++) {
+      const segment = this.segments[index] ?? new Uint8Array();
+      const base = this.starts[index] ?? 0;
+      for (let local = Math.max(offset - base, 0); local < segment.length; local++) {
+        const byte = segment[local] ?? 0;
+        if (comment && byte !== 0x0a && byte !== 0x0d) {
+          continue;
+        }
+        comment = false;
+        if (comments && byte === 0x25) {
+          comment = true;
+        } else if (!isWhitespace(byte)) {
+          return base + local;
+        }
+      }
+    }
+    return Math.max(offset, this.length);
+  }
+
+  /** Whether `bytes` lies in the memory of a segment, so that holding it keeps no memory alive beyond the source's. */
+  holds(bytes: Uint8Array): boolean {
+    this.buffers ??= new Set(this.segments.map(segment => segment.buffer));
+    return this.buffers.has(bytes.buffer);
+  }
+
+  /** The bytes from `start` to `end`: a view of the segment that holds them all, or else one copy of exactly that length. */
+  range(start: number, end: number): Uint8Array {
+    const views = this.views(start, end);
+    const [first] = views;
+    if (views.length === 1 && first !== undefined) {
+      return first;
+    }
+    const bytes = new Uint8Array(views.reduce((length, view) => length + view.length, 0));
+    let offset = 0;
+    for (const view of views) {
+      bytes.set(view, offset);
+      offset += view.length;
+    }
+    return bytes;
   }
 
   /**

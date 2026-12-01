@@ -51,7 +51,7 @@ export interface LoadedPage {
   setBox: (box: BoxName, rect: PdfRect | undefined) => void;
   /**
    * Adds a resource under the first free name made of the prefix and a number (CS1, CS2, … for colour spaces by default) and returns the name's bytes.
-   * A stream value is added as a new object. Only the page, its own resources object, or new copies of resources other pages share are changed; while another page's Resources does not parse, a category object read from the file is copied once, since that Resources may name it, and later additions change the copy in place.
+   * A stream value is added as a new object that keeps its data, as `LoadedDocument.set` does. Only the page, its own resources object, or new copies of resources other pages share are changed; while another page's Resources does not parse, a category object read from the file is copied once, since that Resources may name it, and later additions change the copy in place.
    * A Resources that does not parse or is not a dictionary throws ParseError before anything changes.
    */
   addResource: (category: ResourceCategory, value: PdfObject, options?: { prefix?: string }) => Uint8Array;
