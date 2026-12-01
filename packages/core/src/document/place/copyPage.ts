@@ -54,6 +54,9 @@ export interface CopiedPage {
 const GIBIBYTE = 1024 * 1024 * 1024;
 // Heap bytes of the typed array a copy holds for each name, string, invalid token and dictionary key: a name value holding a two-byte Uint8Array was measured at about 274 heap bytes against about 50 for an integer value, so about 224 for the typed array, rounded up.
 const TYPED_ARRAY_BYTES = 256;
+// Heap bytes of a copied dictionary and array beyond those of an integer value, measured at about 272 for a dictionary value with empty entries and 80 for an empty array value, against 48 for an integer value.
+const DICTIONARY_BYTES = 224;
+const ARRAY_BYTES = 32;
 const STREAM_DATA = new Set<string>(['view', 'copy']);
 const DEFAULT_MAX_OBJECTS = 1_000_000;
 
@@ -345,6 +348,12 @@ const positiveCount = (value: number | undefined, fallback: number, name: string
   return result;
 };
 
+// How a stream's data is copied: from its span in the source, or from the edit's data when it has none, and whether into one array of the copy's own rather than as views.
+interface StreamData {
+  readonly span: { readonly start: number; readonly end: number } | undefined;
+  readonly join: boolean;
+}
+
 // What the walk keeps for each object the page reaches, by closure index.
 interface Closure {
   readonly numbers: Array<number>;
@@ -352,7 +361,8 @@ interface Closure {
   readonly values: Array<PdfObject>;
   readonly changes: Array<ObjectChange | undefined>;
   // The span of the data of a stream read unchanged from the file, as offsets in the source.
-  readonly data: Array<{ readonly start: number; readonly end: number } | undefined>;
+  // How each stream's data is copied.
+  readonly data: Array<StreamData | undefined>;
   readonly bytes: Array<number>;
   // The closure index of each reference in the object, in walk order, or NO_COPY.
   readonly targets: Array<Array<number>>;
@@ -469,17 +479,19 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
   // Pushed one by one: spreading a large array into push can exceed the engine's argument limit.
   const pushChildren = (value: PdfObject, owner: number): void => {
     if (value.kind === 'array') {
+      grow(owner, ARRAY_BYTES);
       for (const item of value.items) {
         push(item, owner);
       }
     } else if (value.kind === 'dictionary') {
       // Each key is copied with a typed array of its own, as entries() yields.
-      grow(owner, TYPED_ARRAY_BYTES * value.entries.size);
+      grow(owner, DICTIONARY_BYTES + TYPED_ARRAY_BYTES * value.entries.size);
       for (const [, item] of value.entries.entries()) {
         push(item, owner);
       }
     } else if (value.kind === 'stream') {
       // A stream's data is bytes, not objects (ISO 32000-1:2008, 7.3.8.1); only its dictionary references other objects.
+      grow(owner, DICTIONARY_BYTES);
       const xobject = isXObject(edited, value.dictionary);
       for (const [key, item] of value.dictionary.entries()) {
         const name = latin1(key);
@@ -524,7 +536,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
     const change = edited.changes.get(objectNumber);
     let value: PdfObject;
     let bytes: number;
-    let data: { readonly start: number; readonly end: number } | undefined;
+    let span: { readonly start: number; readonly end: number } | undefined;
     if (change === undefined) {
       const stored = edited.store.loadWithoutData(objectNumber);
       if (stored === undefined) {
@@ -532,9 +544,9 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
       }
       ({ value } = stored);
       bytes = heapEstimate(syntaxLength(stored.source));
-      const span = stored.source.kind === 'file' ? stored.source.stream : undefined;
-      if (value.kind === 'stream' && span !== undefined) {
-        data = { start: span.dataStart, end: span.dataEnd };
+      const stream = stored.source.kind === 'file' ? stored.source.stream : undefined;
+      if (value.kind === 'stream' && stream !== undefined) {
+        span = { start: stream.dataStart, end: stream.dataEnd };
       }
     } else {
       value = 'value' in change ? change.value : { kind: 'null' };
@@ -554,9 +566,15 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
           'external-stream',
         );
       }
-      if (copyData) {
-        bytes += data === undefined ? value.data.length : data.end - data.start;
-      }
+    }
+    let data: StreamData | undefined;
+    if (value.kind === 'stream') {
+      // Copied data takes its length and one typed array. Data kept as views takes a typed array for each segment it spans, and is joined into one array when that would take more than the data; an edit's data is shared, not copied.
+      const length = span === undefined ? value.data.length : span.end - span.start;
+      const views = span === undefined ? 0 : edited.store.source.segmentsSpanned(span.start, span.end) * TYPED_ARRAY_BYTES;
+      const join = copyData || views > length;
+      bytes += join ? length + TYPED_ARRAY_BYTES : views;
+      data = { span, join };
     }
     const earlierCopy = earlier?.get(`${String(objectNumber)} ${String(generation)}`);
     const prior = earlierCopy !== undefined && earlierCopy.change === change && !(copyData && views(earlierCopy.id)) ? earlierCopy : undefined;
@@ -765,6 +783,7 @@ class ValueCopier {
  * - every dictionary that isStructure classifies: by Type, by a Parent or P naming one of those objects, or by the entries of a structure element, an outline item, an annotation, an action or an interactive form field.
  * Objects such structure alone reaches are not copied. Anything else is copied, whatever document data it holds.
  * An object found to be document structure is resolved, and charged to the operation, but copies nothing, so it does not count against maxCopiedObjects; the walk stays linear in what it resolves.
+ * The bytes counted against maxCopiedBytes estimate the heap a copy takes: 40 bytes for each byte of an object's syntax and 128, with more for each dictionary, array and typed array the copy holds, each view of stream data and data copied. On Node, the heap copies were measured to retain was between 0.43 and 0.93 of the estimate, for arrays of dictionaries, arrays, integers, names and strings, many small objects, and stream data split across segments.
  * A copied font whose subset tag a font of the target holds is given another tag. A loaded target's own fonts are listed once per target, on the first copy that needs them, as embedFont lists them, so a font added to the target after that is not seen.
  * Throws InvalidArgumentError for a document this library did not load or create, a page index out of range or an invalid option; UnsupportedFeatureError for a stream generated on save or held in an external file; ResourceLimitError past either cap; ParseError for an object that does not parse. A call that throws copies nothing.
  */
@@ -865,7 +884,7 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
       if (!isAnew || value === undefined) {
         continue;
       }
-      copies.push(copyObject({ copier, value, data: closure.data[index], source: edited, streamData, tag: tags.names.get(index) }));
+      copies.push(copyObject({ copier, value, data: closure.data[index], source: edited, tag: tags.names.get(index) }));
     }
     const result: CopiedPage = {
       resources: resources === undefined ? undefined : copier.value(resources),
@@ -953,13 +972,12 @@ const contentIds = (contents: ReadonlyArray<PdfDirectObject>, closure: Closure, 
 const copyObject = (input: {
   readonly copier: ValueCopier;
   readonly value: PdfObject;
-  readonly data: { readonly start: number; readonly end: number } | undefined;
+  readonly data: StreamData | undefined;
   readonly source: EditedObjects;
-  readonly streamData: 'view' | 'copy';
   // The tag a name object is given.
   readonly tag: string | undefined;
 }): CopiedObject => {
-  const { copier, value, data, source, streamData, tag } = input;
+  const { copier, value, data, source, tag } = input;
   if (value.kind !== 'stream') {
     const copy = copier.value(value);
     return { kind: 'value', value: copy.kind === 'name' && tag !== undefined ? retagged(copy, tag) : copy };
@@ -969,9 +987,10 @@ const copyObject = (input: {
     const name = latin1(key);
     return name !== LENGTH && !(xobject && DROPPED.has(name));
   });
-  // Data read unchanged from the file, the only data with a span, is taken from the source's segments as views, never copied; ByteSource holds fixed buffers only. An edit's data is kept as the edit holds it.
-  const chunks = data !== undefined ? source.store.source.views(data.start, data.end) : [value.data];
-  if (streamData === 'view') {
+  // Data read unchanged from the file, the only data with a span, is taken from the source's segments as views; ByteSource holds fixed buffers only. An edit's data is kept as the edit holds it.
+  const span = data?.span;
+  const chunks = span === undefined ? [value.data] : source.store.source.views(span.start, span.end);
+  if (data?.join !== true) {
     return { kind: 'stream', dictionary, chunks, views: true };
   }
   const joined = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
