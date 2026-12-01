@@ -1,0 +1,753 @@
+import type { TrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import type { ContentBuilder, PathBuilder } from './contentBuilder.ts';
+import type { PdfFont } from './fontRecord.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import { MissingGlyphError, ValidationError } from '../error/validationError.ts';
+import { inflateZlib } from '../flate/inflate.ts';
+import { embedFont } from '../font/embed/embedFont.ts';
+import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { extractText } from '../inspect/text/extractText.ts';
+import { matchText } from '../inspect/text/matchText.ts';
+import { pt } from '../length/length.ts';
+import { buildPdf } from '../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
+
+import { cmyk, gray } from './color.ts';
+import { pageContent } from './inspectSaved.ts';
+import { loadDocument } from './loadDocument.ts';
+import { createDocument } from './pdfDocument.ts';
+import { rect } from './rect.ts';
+
+// 2048 units to the em, so widths in text space are fractions. U+0020 and U+00A0 share glyph 3; U+20BB7 is astral; U+00AD (soft hyphen) and U+200B are mapped, U+200D (zero width joiner) is not.
+const FONT = parseTrueTypeFont(
+  syntheticTrueType({
+    name: 'TextTest-Regular',
+    unitsPerEm: 2048,
+    glyphs: [
+      { advance: 1024, box: [100, 0, 900, 1400] },
+      { advance: 1229, box: [20, 0, 1200, 1434] },
+      { advance: 1100, box: [100, 0, 950, 1434] },
+      { advance: 512 },
+      { advance: 2048, box: [50, -200, 2000, 1800] },
+      { advance: 683, box: [60, 500, 600, 600] },
+      { advance: 0 },
+      { advance: 1900, box: [60, -100, 1800, 1700] },
+    ],
+    characters: [
+      [0x41, 1],
+      [0x42, 2],
+      [0x20, 3],
+      [0xa0, 3],
+      [0x2_0b_b7, 4],
+      [0xad, 5],
+      [0x20_0b, 6],
+      [0x84_5b, 7],
+    ],
+    variations: [{ selector: 0xe_01_00, defaults: [0x84_5b], glyphs: [] }],
+  }),
+);
+
+const PAGE = { mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) };
+
+// The content a created page holds after `render`, as its saved file gives it back.
+const drawn = (render: (content: ContentBuilder, font: PdfFont) => void, font: TrueTypeFont = FONT): string => {
+  const document = createDocument();
+  const handle = embedFont(document, font);
+  document.addPage(PAGE).draw(content => {
+    render(content, handle);
+  });
+  return pageContent(loadDocument(document.save().toBytes()), 0);
+};
+
+// A saved document whose page drew nothing, after a draw that showed text and then threw when `fail` is set; a draw that did not throw would leave its content in the file.
+const failedDrawSave = (fail: boolean): Uint8Array => {
+  const document = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
+  const font = embedFont(document, FONT);
+  const page = document.addPage(PAGE);
+  if (fail) {
+    try {
+      page.draw(content => {
+        content.text(text => {
+          text.font(font, 9);
+          text.show('A');
+        });
+        throw new RangeError('stop');
+      });
+    } catch {
+      // The draw fails by design.
+    }
+  }
+  return document.save().toBytes();
+};
+
+const refusedText = (content: ContentBuilder): void => {
+  expect(() => {
+    content.text(() => undefined);
+  }).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'text-object' }));
+};
+
+describe('content.text', () => {
+  it('writes BT, Tf, Tm, Tj with two-byte codes, Td, Tc, Tz, Ts and ET, one operator to a line', () => {
+    const content = drawn((page, font) => {
+      page.text(text => {
+        text.font(font, 9);
+        text.matrix(1, 0, 0, 1, 72, 250.5);
+        text.show('AB A');
+        text.move(0, -12);
+        text.characterSpacing(0.25);
+        text.horizontalScaling(90);
+        text.rise(-2);
+        text.show('B');
+      });
+    });
+    expect(content).toBe(
+      ['q', 'BT', '/F1 9 Tf', '1 0 0 1 72 250.5 Tm', '<0001000200030001> Tj', '0 -12 Td', '0.25 Tc', '90 Tz', '-2 Ts', '<0002> Tj', 'ET', 'Q', ''].join('\n'),
+    );
+  });
+
+  it('writes lengths as the document writes every number', () => {
+    const content = drawn((page, font) => {
+      page.text(text => {
+        text.font(font, pt(12));
+        text.move(pt(10), pt(-4 / 3));
+        text.show('A');
+      });
+    });
+    expect(content).toBe(['q', 'BT', '/F1 12 Tf', '10 -1.33333 Td', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+  });
+
+  it('lets colour and graphics state operators into a text object and refuses every other operation, and text in text', () => {
+    const content = drawn((page, font) => {
+      page.text(text => {
+        page.fillColor(cmyk(0, 0, 0, 1));
+        page.strokeColor(gray(0.5));
+        page.graphicsState({ fillAlpha: 0.5 });
+        text.font(font, 9);
+        text.show('A');
+        for (const refused of [
+          () => {
+            page.save();
+          },
+          () => {
+            page.restore();
+          },
+          () => {
+            page.transform(1, 0, 0, 1, 0, 0);
+          },
+          () => {
+            page.path(path => path.rect(0, 0, 1, 1));
+          },
+          () => {
+            page.fill('nonzero');
+          },
+          () => {
+            page.stroke();
+          },
+          () => {
+            page.clip('nonzero');
+          },
+          () => {
+            page.lineWidth(1);
+          },
+          () => {
+            page.text(() => undefined);
+          },
+        ]) {
+          expect(refused).toThrow(ValidationError);
+          expect(refused).toThrow(expect.objectContaining({ reason: 'text-object' }));
+        }
+      });
+    });
+    expect(content).toBe(['q', 'BT', '0 0 0 1 k', '0.5 G', '/GS1 gs', '/F1 9 Tf', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+  });
+
+  it('refuses show before font in each text object, and a text builder used after its text object ends', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        expect(() => {
+          text.show('A');
+        }).toThrow(expect.objectContaining({ reason: 'text-object' }));
+        text.font(font, 9);
+        text.show('A');
+      });
+      let kept: Parameters<Parameters<ContentBuilder['text']>[0]>[0] | undefined;
+      content.text(text => {
+        kept = text;
+        // The font set in the text object before does not carry over.
+        expect(() => {
+          text.show('A');
+        }).toThrow(expect.objectContaining({ reason: 'text-object' }));
+      });
+      expect(() => {
+        kept?.font(font, 9);
+      }).toThrow(expect.objectContaining({ reason: 'text-object' }));
+    });
+  });
+
+  it('ends the content when a text callback throws, since its text object was left open', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const page = document.addPage(PAGE);
+    expect(() => {
+      page.draw(content => {
+        expect(() => {
+          content.text(text => {
+            text.font(font, 9);
+            text.show('A');
+            throw new RangeError('stop');
+          });
+        }).toThrow(RangeError);
+        content.fillColor(gray(0));
+      });
+    }).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'text-object' }));
+    // An error caught inside the callback leaves the text object whole.
+    page.draw(content => {
+      content.text(text => {
+        text.font(font, 9);
+        expect(() => {
+          text.show('Z');
+        }).toThrow(MissingGlyphError);
+        text.show('B');
+      });
+    });
+    expect(pageContent(loadDocument(document.save().toBytes()), 0)).toBe(['q', 'BT', '/F1 9 Tf', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+  });
+
+  it('refuses an unmapped code point with MissingGlyphError naming it and its UTF-16 offset, writing and recording nothing', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const page = document.addPage(PAGE);
+    const missing = (shown: string): MissingGlyphError | undefined => {
+      try {
+        page.draw(content => {
+          content.text(text => {
+            text.font(font, 9);
+            text.show(shown);
+          });
+        });
+      } catch (error: unknown) {
+        if (error instanceof MissingGlyphError) {
+          return error;
+        }
+        throw error;
+      }
+      return undefined;
+    };
+    for (const [shown, codePoint, index] of [
+      ['AZ', 0x5a, 1],
+      ['A\u{20BB7}\u{1F600}', 0x1_f6_00, 3],
+      ['B\u{D800}A', 0xd8_00, 1],
+      ['AB\u{DC00}', 0xdc_00, 2],
+      ['A\u{200D}B', 0x20_0d, 1],
+    ] as const) {
+      const error = missing(shown);
+      expect(error).toBeInstanceOf(MissingGlyphError);
+      expect(error).toBeInstanceOf(ValidationError);
+      expect(error).toMatchObject({ reason: 'glyph-missing', codePoint, index });
+    }
+    page.draw(content => {
+      content.text(text => {
+        text.font(font, 9);
+        text.show('B');
+      });
+    });
+    // Every refused string wrote nothing, and B, recorded first, takes CID 1.
+    expect(pageContent(loadDocument(document.save().toBytes()), 0)).toBe(['q', 'BT', '/F1 9 Tf', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+  });
+
+  it('draws default-ignorable code points the font maps with their glyphs, and drops a variation selector with nothing before it', () => {
+    const content = drawn((page, font) => {
+      page.text(text => {
+        text.font(font, 9);
+        text.show('\u{E0100}A\u{AD}\u{200B}\u{845B}\u{E0100}');
+      });
+    });
+    expect(content).toContain('<0001000200030004> Tj');
+  });
+
+  it('records nothing on the font for a draw that fails after showing text', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const page = document.addPage(PAGE);
+    expect(() => {
+      page.draw(content => {
+        content.text(text => {
+          text.font(font, 9);
+          text.show('A');
+        });
+        content.restore();
+      });
+    }).toThrow(ValidationError);
+    page.draw(content => {
+      content.text(text => {
+        text.font(font, 9);
+        text.show('B');
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['B', 1]]);
+  });
+
+  it('keeps the characters of content another draw committed while a draw around it failed', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const [outer, inner] = [document.addPage(PAGE), document.addPage(PAGE)];
+    expect(() => {
+      outer.draw(() => {
+        inner.draw(content => {
+          content.text(text => {
+            text.font(font, 9);
+            text.show('B');
+          });
+        });
+        throw new RangeError('outer');
+      });
+    }).toThrow(RangeError);
+    outer.draw(content => {
+      content.text(text => {
+        text.font(font, 9);
+        text.show('A');
+      });
+    });
+    const saved = loadDocument(document.save().toBytes());
+    expect([0, 1].map(index => extractText(saved, index).glyphs.map(glyph => [glyph.text, glyph.cid]))).toStrictEqual([[['A', 2]], [['B', 1]]]);
+  });
+
+  it('leaves no font in the page or the file after a draw that fails', () => {
+    expect(failedDrawSave(true)).toStrictEqual(failedDrawSave(false));
+  });
+
+  it('forgets the characters of a failed draw when what committed inside it showed no text', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const [outer, inner] = [document.addPage(PAGE), document.addPage(PAGE)];
+    expect(() => {
+      outer.draw(content => {
+        content.text(text => {
+          text.font(font, 9);
+          text.show('A');
+        });
+        inner.draw(empty => {
+          empty.path(path => path.rect(0, 0, 1, 1));
+          empty.fill('nonzero');
+        });
+        throw new RangeError('outer');
+      });
+    }).toThrow(RangeError);
+    outer.draw(content => {
+      content.text(text => {
+        text.font(font, 9);
+        text.show('B');
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['B', 1]]);
+  });
+
+  it('forgets the characters of an append nested in a failed append, which the failure undoes too', () => {
+    const source = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+    const document = loadDocument(source);
+    const font = embedFont(document, FONT);
+    const show =
+      (text: string) =>
+      (content: ContentBuilder): void => {
+        content.text(builder => {
+          builder.font(font, 9);
+          builder.show(text);
+        });
+      };
+    expect(() => {
+      document.page(0).appendContent(content => {
+        show('A')(content);
+        document.page(0).appendContent(show('B'));
+        throw new RangeError('outer');
+      });
+    }).toThrow(RangeError);
+    document.page(0).appendContent(show('\u{20BB7}'));
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['\u{20BB7}', 1]]);
+  });
+
+  it('records nothing for a draw whose content fails to finish', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const page = document.addPage(PAGE);
+    expect(() => {
+      page.draw(content => {
+        content.text(text => {
+          text.font(font, 9);
+          text.show('B');
+        });
+        content.save();
+      });
+    }).toThrow(ValidationError);
+    page.draw(content => {
+      content.text(text => {
+        text.font(font, 9);
+        text.show('A');
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['A', 1]]);
+  });
+
+  it('refuses path construction inside a text object, and a text object while a path is open until a paint or clip ends it', () => {
+    const content = drawn((page, font) => {
+      let captured: PathBuilder | undefined;
+      page.path(path => {
+        captured = path;
+        // No path has started yet, so a text object may come first.
+        page.text(text => {
+          text.font(font, 9);
+          text.show('A');
+        });
+        return path.rect(0, 0, 1, 1);
+      });
+      refusedText(page);
+      // An empty path callback starts and ends nothing, so the open path stays open.
+      page.path(path => path);
+      refusedText(page);
+      page.fill('nonzero');
+      page.text(text => {
+        text.font(font, 9);
+        expect(() => captured?.rect(0, 0, 1, 1)).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'text-object' }));
+      });
+      page.path(path => path.moveTo(0, 0).lineTo(1, 1));
+      page.stroke();
+      page.path(path => path.rect(0, 0, 2, 2));
+      page.clip('nonzero');
+      page.text(text => {
+        text.font(font, 9);
+        text.show('B');
+      });
+    });
+    expect(content).toBe(
+      [
+        'q',
+        'BT',
+        '/F1 9 Tf',
+        '<0001> Tj',
+        'ET',
+        '0 0 1 1 re',
+        'f',
+        'BT',
+        '/F1 9 Tf',
+        'ET',
+        '0 0 m',
+        '1 1 l',
+        'S',
+        '0 0 2 2 re',
+        'W',
+        'n',
+        'BT',
+        '/F1 9 Tf',
+        '<0002> Tj',
+        'ET',
+        'Q',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('checks only text that paints for invisible white', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    const group = document.group({ bbox: rect(pt(0), pt(0), pt(100), pt(100)) }, content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.text(text => {
+        text.font(font, 9);
+        text.show('');
+        text.show('\u{E0100}');
+        expect(() => {
+          text.show('Z');
+        }).toThrow(MissingGlyphError);
+      });
+      content.fillColor(cmyk(0, 0, 0, 1));
+      content.text(text => {
+        text.font(font, 9);
+        text.show('A');
+      });
+    });
+    document.addPage(PAGE).draw(content => {
+      content.graphicsState({ overprintFill: true, overprintMode: 1 });
+      content.group(group, [1, 0, 0, 1, 0, 0]);
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.text(text => {
+        text.font(font, 9);
+        text.show('');
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => glyph.text)).toStrictEqual(['A']);
+  });
+
+  it('checks text appended without isolation as fill is checked there, from the initial colour and overprint state', () => {
+    // The page's own content leaves white with overprint mode 1 set, which content appended without isolation does not see.
+    const source = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</ExtGState<</GS0<</OP true/op true/OPM 1>>>>>>/Contents 4 0 R>>' },
+          { number: 4, body: '<</Length 18>>stream\n/GS0 gs 0 0 0 0 k\nendstream' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+    const append = (paint: 'text' | 'fill', white: boolean): string => {
+      const document = loadDocument(source);
+      const font = embedFont(document, FONT);
+      try {
+        document.page(0).appendContent(
+          content => {
+            if (white) {
+              content.fillColor(cmyk(0, 0, 0, 0));
+              content.graphicsState({ overprintFill: true, overprintMode: 1 });
+            }
+            if (paint === 'fill') {
+              content.path(path => path.rect(0, 0, 1, 1));
+              content.fill('nonzero');
+            } else {
+              content.text(text => {
+                text.font(font, 9);
+                text.show('A');
+              });
+            }
+          },
+          { isolate: false },
+        );
+      } catch (error: unknown) {
+        return error instanceof ValidationError ? `ValidationError ${String(error.reason)}` : String(error);
+      }
+      return 'accepted';
+    };
+    expect([append('text', false), append('fill', false), append('text', true), append('fill', true)]).toStrictEqual([
+      'accepted',
+      'accepted',
+      'ValidationError invisible-overprint',
+      'ValidationError invisible-overprint',
+    ]);
+  });
+
+  it('refuses text white and overprinted in overprint mode 1 unless acknowledged, as fill does', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    document.addPage(PAGE).draw(content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.graphicsState({ overprintFill: true, overprintMode: 1 });
+      content.text(text => {
+        text.font(font, 9);
+        expect(() => {
+          text.show('A');
+        }).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'invisible-overprint' }));
+        text.show('A', { acknowledgeInvisibleOverprint: true });
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['A', 1]]);
+  });
+
+  it.each([
+    [16_383, [16_383]],
+    [16_384, [16_383, 1]],
+    [32_767, [16_383, 16_383, 1]],
+  ])('shows %i codes in strings of at most 16,383 codes (Annex C), each string carrying on where the last stopped', (count, strings) => {
+    // A, B and space cycle, so a string that restarted or skipped a code would show another sequence.
+    const shown = Array.from({ length: count }, (_, index) => 'AB '[index % 3] ?? '').join('');
+    const content = drawn((page, font) => {
+      page.text(text => {
+        text.font(font, 9);
+        text.show(shown);
+      });
+    });
+    const chunks = [...content.matchAll(/<([0-9A-F]*)> Tj/gu)].map(match => match[1] ?? '');
+    expect(chunks.map(chunk => chunk.length / 4)).toStrictEqual(strings);
+    const codes =
+      chunks
+        .join('')
+        .match(/.{4}/gu)
+        ?.map(code => Number.parseInt(code, 16)) ?? [];
+    expect(codes).toStrictEqual(Array.from({ length: count }, (_, index) => (index % 3) + 1));
+  });
+
+  it('keeps character spacing, horizontal scaling and rise from one text object to the next', () => {
+    const document = createDocument();
+    const font = embedFont(document, FONT);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(font, 10);
+        text.characterSpacing(1);
+        text.horizontalScaling(50);
+        text.rise(2);
+        text.matrix(1, 0, 0, 1, 10, 100);
+        text.show('A');
+      });
+      content.text(text => {
+        text.font(font, 10);
+        text.matrix(1, 0, 0, 1, 10, 50);
+        text.show('BA');
+      });
+    });
+    const loaded = loadDocument(document.save().toBytes());
+    expect(pageContent(loaded, 0)).toBe(
+      [
+        'q',
+        'BT',
+        '/F1 10 Tf',
+        '1 Tc',
+        '50 Tz',
+        '2 Ts',
+        '1 0 0 1 10 100 Tm',
+        '<0001> Tj',
+        'ET',
+        'BT',
+        '/F1 10 Tf',
+        '1 0 0 1 10 50 Tm',
+        '<00020001> Tj',
+        'ET',
+        'Q',
+        '',
+      ].join('\n'),
+    );
+    // B advances by (1100 / 2048 × 10 + 1) × 0.5, and the rise of 2 lifts both glyphs.
+    const origins = extractText(loaded, 0)
+      .glyphs.slice(1)
+      .map(glyph => glyph.origin);
+    expect(origins).toStrictEqual([
+      [10, expect.closeTo(52, 5)],
+      [expect.closeTo(10 + ((1100 / 2048) * 10 + 1) * 0.5, 5), expect.closeTo(52, 5)],
+    ]);
+  });
+
+  describe('text state the content inherits', () => {
+    const RESETS = ['0 Tc', '100 Tz', '0 Ts', '0 Tr'];
+
+    it('writes Tc, Tz, Ts and Tr before the first show of a group, except what the group set, and again once a restore brings back what it inherited', () => {
+      const document = createDocument();
+      const font = embedFont(document, FONT);
+      const group = document.group({ bbox: rect(pt(0), pt(0), pt(100), pt(100)) }, content => {
+        content.save();
+        content.text(text => {
+          text.font(font, 9);
+          text.characterSpacing(1);
+          text.show('A');
+          text.show('B');
+        });
+        content.restore();
+        content.text(text => {
+          text.font(font, 9);
+          text.horizontalScaling(80);
+          text.show('A');
+        });
+      });
+      document.addPage(PAGE).draw(content => {
+        content.group(group, [1, 0, 0, 1, 0, 0]);
+      });
+      const loaded = loadDocument(document.save().toBytes());
+      const form = loaded.get({ kind: 'reference', objectNumber: 5, generation: 0 });
+      expect(form.kind === 'stream' ? new TextDecoder().decode(inflateZlib(form.data).data) : '').toBe(
+        [
+          'q',
+          'BT',
+          '/F1 9 Tf',
+          '1 Tc',
+          '100 Tz',
+          '0 Ts',
+          '0 Tr',
+          '<0001> Tj',
+          '<0002> Tj',
+          'ET',
+          'Q',
+          'BT',
+          '/F1 9 Tf',
+          '80 Tz',
+          '0 Tc',
+          '0 Ts',
+          '0 Tr',
+          '<0001> Tj',
+          'ET',
+          '',
+        ].join('\n'),
+      );
+    });
+
+    it('writes them in content appended without isolation, and not in isolated content or on a created page', () => {
+      const source = buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes;
+      const appended = (isolate: boolean): string => {
+        const document = loadDocument(source);
+        const font = embedFont(document, FONT);
+        document.page(0).appendContent(
+          content => {
+            content.text(text => {
+              text.font(font, 9);
+              text.show('A');
+            });
+          },
+          { isolate },
+        );
+        return pageContent(loadDocument(document.save().toBytes()), 0);
+      };
+      expect(appended(false)).toBe(['q', 'BT', '/F1 9 Tf', ...RESETS, '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+      expect(appended(true)).toBe(['q', 'BT', '/F1 9 Tf', '<0001> Tj', 'ET', 'Q', ''].join('\n'));
+    });
+  });
+
+  describe('properties', () => {
+    it('places each glyph where textWidth, Tc and Tz put it, with its text and glyph, and matchText finds it unverified only for the missing cmap', () => {
+      const characters = ['A', 'B', ' ', '\u{A0}', '\u{20BB7}', '\u{845B}', '\u{845B}\u{E0100}'];
+      fc.assert(
+        fc.property(
+          fc.array(fc.constantFrom(...characters), { minLength: 1, maxLength: 30 }),
+          fc.integer({ min: 4, max: 40 }),
+          fc.integer({ min: -20, max: 40 }).map(value => value / 10),
+          fc.integer({ min: 50, max: 200 }),
+          (units, size, spacing, scaling) => {
+            const document = createDocument();
+            const font = embedFont(document, FONT);
+            document.addPage(PAGE).draw(content => {
+              content.text(text => {
+                text.font(font, size);
+                text.matrix(1, 0, 0, 1, 10, 100);
+                text.characterSpacing(spacing);
+                text.horizontalScaling(scaling);
+                text.show(units.join(''));
+              });
+            });
+            const page = extractText(loadDocument(document.save().toBytes()), 0);
+            expect(page.glyphs.map(glyph => glyph.text)).toStrictEqual(units);
+            expect(page.glyphs.map(glyph => glyph.gid)).toStrictEqual(units.map(unit => FONT.glyphId(unit.codePointAt(0) ?? 0)));
+            let x = 10;
+            for (const [index, glyph] of page.glyphs.entries()) {
+              // ISO 32000-1:2008, 9.4.4: tx = (w0 × Tfs + Tc) × Th, with w0 in text space as textWidth measures it.
+              expect([index, glyph.origin[0]]).toStrictEqual([index, expect.closeTo(x, 5)]);
+              x += (FONT.textWidth(units[index] ?? '', size) + spacing) * (scaling / 100);
+            }
+            // The subset has no cmap, so nothing in the program confirms a glyph's text.
+            const match = matchText(page, units.join(''));
+            expect([match.status, new Set(match.differences.map(difference => difference.kind))]).toStrictEqual(['unverified', new Set(['glyph-unchecked'])]);
+          },
+        ),
+      );
+    });
+  });
+});

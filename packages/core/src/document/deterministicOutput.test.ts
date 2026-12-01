@@ -9,7 +9,6 @@ import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { setMetadata } from '../metadata/setMetadata.ts';
-import { showText } from '../testing/showText.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { rgb } from './color.ts';
@@ -71,13 +70,21 @@ const fontPdfs = (): readonly [Uint8Array, Uint8Array] => {
   const fonts = [embedFont(created, parseTrueTypeFont(bytes)), embedFont(created, parseTrueTypeFont(bytes))];
   created.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
     for (const font of fonts) {
-      showText(content, font, 12, [10, 10], 'A\u{C4}B');
+      content.text(writer => {
+        writer.font(font, 12);
+        writer.matrix(1, 0, 0, 1, 10, 10);
+        writer.show('A\u{C4}B');
+      });
     }
   });
   const loaded = loadDocument(created.save().toBytes());
   const font = embedFont(loaded, parseTrueTypeFont(bytes));
   loaded.page(0).appendContent(content => {
-    showText(content, font, 9, [10, 50], 'BA');
+    content.text(writer => {
+      writer.font(font, 9);
+      writer.matrix(1, 0, 0, 1, 10, 50);
+      writer.show('BA');
+    });
   });
   return [created.save().toBytes(), loaded.save().toBytes()];
 };

@@ -15,7 +15,6 @@ import { inflateZlib } from '../../flate/inflate.ts';
 import { md5 } from '../../hash/md5.ts';
 import { pt } from '../../length/length.ts';
 import { pdfInteger, pdfName, pdfReference } from '../../object/pdfObject.ts';
-import { showText } from '../../testing/showText.ts';
 import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 
 import { embedFont } from './embedFont.ts';
@@ -38,8 +37,16 @@ const textPdf = (font: TrueTypeFont | undefined): Uint8Array => {
   if (font !== undefined) {
     const handle = embedFont(document, font, { embeddingRights: 'granted' });
     page.draw(content => {
-      showText(content, handle, 18, [10, 50], LINES[0]);
-      showText(content, handle, 18, [10, 20], LINES[1]);
+      content.text(writer => {
+        writer.font(handle, 18);
+        writer.matrix(1, 0, 0, 1, 10, 50);
+        writer.show(LINES[0]);
+      });
+      content.text(writer => {
+        writer.font(handle, 18);
+        writer.matrix(1, 0, 0, 1, 10, 20);
+        writer.show(LINES[1]);
+      });
     });
   }
   return document.save().toBytes();
@@ -131,7 +138,11 @@ describe('embedFont against qpdf, Ghostscript, MuPDF, Poppler and FreeType', () 
     const loaded = loadDocument(SUBSET);
     const handle = embedFont(loaded, FONT, { embeddingRights: 'granted' });
     loaded.page(0).appendContent(content => {
-      showText(content, handle, 9, [150, 5], '追記 OK');
+      content.text(writer => {
+        writer.font(handle, 9);
+        writer.matrix(1, 0, 0, 1, 150, 5);
+        writer.show('追記 OK');
+      });
     });
     for (const bytes of [SUBSET, loaded.save().toBytes(), loaded.save({ mode: 'full' }).toBytes()]) {
       const output = await withFile(bytes, 'check.pdf', async file => runText('qpdf', ['--check', file]));

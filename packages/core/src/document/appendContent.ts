@@ -260,7 +260,7 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
 };
 
 // Content drawn with the content builder, with resource names that the page does not use yet.
-const built = (context: ContentContext, page: PageEntry, render: (content: ContentBuilder) => void): Uint8Array => {
+const built = (context: ContentContext, page: PageEntry, render: (content: ContentBuilder) => void, isolate: boolean): Uint8Array => {
   const taken = new Map<ResourceCategory, Set<string>>();
   const takenIn = (category: ResourceCategory): Set<string> => {
     let names = taken.get(category);
@@ -287,6 +287,8 @@ const built = (context: ContentContext, page: PageEntry, render: (content: Conte
   });
   // As for created pages, the content is wrapped in q and Q, which counts as one level of the 28 that ISO 32000-1:2008, Annex C allows.
   hooks.maxDepth = 27;
+  // Without isolation the content follows the page's own, which can leave any text state set.
+  hooks.inheritsTextState = !isolate;
   const session = createContentBuilder(context.fractionDigits, hooks);
   render(session.content);
   const data = isolateContent(session.finish().data);
@@ -333,7 +335,7 @@ const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDi
 export const appendPageContent = (context: ContentContext, page: PageEntry, request: AppendRequest): void => {
   let data: Uint8Array;
   if (typeof request.content === 'function') {
-    data = built(context, page, request.content);
+    data = built(context, page, request.content, request.isolate);
   } else {
     // One copy, so the bytes written are the bytes checked; set reads indexed bytes and never calls the content's own iterator.
     data = new Uint8Array(request.content.length);

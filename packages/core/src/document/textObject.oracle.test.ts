@@ -1,0 +1,96 @@
+import type { PdfFont } from './fontRecord.ts';
+
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { describe, expect, it } from 'vitest';
+
+import { runChecked, runText } from '../../../../scripts/readerOracle.ts';
+import { embedFont } from '../font/embed/embedFont.ts';
+import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { md5 } from '../hash/md5.ts';
+import { pt } from '../length/length.ts';
+
+import { createDocument } from './pdfDocument.ts';
+import { rect } from './rect.ts';
+
+// The devcontainer and the CI oracle job install fonts-ipafont-gothic.
+const FONT = parseTrueTypeFont(new Uint8Array(await readFile('/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf')));
+
+// Proportional ASCII, kana, kanji and fullwidth forms, and a line with character spacing and horizontal scaling.
+const LINES = [
+  { text: 'Proof 校正 OK', y: 60, spacing: 0, scaling: 100 },
+  { text: 'テスト ＡＢＣ 校', y: 30, spacing: 1.5, scaling: 90 },
+] as const;
+
+const SIZE = 18;
+
+const digest = (bytes: Uint8Array): string => [...md5(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+// The lines shown with one show each, or each character in a text object of its own at the position textWidth, Tc and Tz give it (ISO 32000-1:2008, 9.4.4).
+const linesPdf = (placement: 'show' | 'one-by-one' | 'blank'): Uint8Array => {
+  const document = createDocument();
+  const font: PdfFont = embedFont(document, FONT, { embeddingRights: 'granted' });
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(260), pt(80)) }).draw(content => {
+    for (const line of placement === 'blank' ? [] : LINES) {
+      if (placement === 'show') {
+        content.text(text => {
+          text.font(font, SIZE);
+          text.characterSpacing(line.spacing);
+          text.horizontalScaling(line.scaling);
+          text.matrix(1, 0, 0, 1, 10, line.y);
+          text.show(line.text);
+        });
+        continue;
+      }
+      let x = 10;
+      for (const character of line.text) {
+        const origin = x;
+        content.text(text => {
+          text.font(font, SIZE);
+          text.characterSpacing(line.spacing);
+          text.horizontalScaling(line.scaling);
+          text.matrix(1, 0, 0, 1, origin, line.y);
+          text.show(character);
+        });
+        x += (FONT.textWidth(character, SIZE) + line.spacing) * (line.scaling / 100);
+      }
+    }
+  });
+  return document.save().toBytes();
+};
+
+const withFile = async <T>(bytes: Uint8Array, use: (file: string) => Promise<T>): Promise<T> => {
+  await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-text-'));
+  const file = path.join(directory.path, 'text.pdf');
+  await writeFile(file, bytes);
+  return await use(file);
+};
+
+// Grayscale rasters without metadata, so that equal pixels give equal bytes.
+const renders = async (bytes: Uint8Array): Promise<Record<string, string>> =>
+  withFile(bytes, async file => {
+    const [ghostscript, mupdf, poppler] = await Promise.all([
+      runChecked('gs', ['-q', '-dSAFER', '-dNOPAUSE', '-dBATCH', '-sDEVICE=pgmraw', '-r150', '-sOutputFile=-', file]),
+      runChecked('mutool', ['draw', '-q', '-r', '150', '-c', 'gray', '-F', 'pgm', '-o', '-', file]),
+      runChecked('pdftoppm', ['-r', '150', '-gray', '-singlefile', file]),
+    ]);
+    return { ghostscript: digest(ghostscript.stdout), mupdf: digest(mupdf.stdout), poppler: digest(poppler.stdout) };
+  });
+
+describe('content.text against Ghostscript, MuPDF, Poppler and pdftotext', () => {
+  it('advances each glyph by textWidth with Tc and Tz, as each glyph placed on its own at that position renders', async () => {
+    const [shown, placed, blank] = await Promise.all([renders(linesPdf('show')), renders(linesPdf('one-by-one')), renders(linesPdf('blank'))]);
+    expect(shown).toStrictEqual(placed);
+    // The text paints something in every renderer, so equal rasters are not two blank pages.
+    for (const renderer of ['ghostscript', 'mupdf', 'poppler'] as const) {
+      expect([renderer, shown[renderer] === blank[renderer]]).toStrictEqual([renderer, false]);
+    }
+  });
+
+  it('extracts the lines with pdftotext', async () => {
+    const text = await withFile(linesPdf('show'), async file => runText('pdftotext', ['-raw', file, '-']));
+    expect(text.split(/[\n\f]/u).filter(line => line.length > 0)).toStrictEqual(LINES.map(line => line.text));
+  });
+});

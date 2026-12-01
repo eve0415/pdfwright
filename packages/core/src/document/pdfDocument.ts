@@ -26,7 +26,7 @@ import { writeDocument } from '../write/writeDocument.ts';
 
 import { createContentBuilder } from './contentBuilder.ts';
 import { createDocumentHandles } from './documentHandles.ts';
-import { registerFontHost } from './fontRecord.ts';
+import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
@@ -318,8 +318,22 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           const hooks = createContentHooks(record, records, { blendingSpace: normalized.group?.colorSpace ?? 'DeviceCMYK' });
           hooks.maxDepth = 27;
           const session = createContentBuilder(fractionDigits, hooks);
-          render(session.content);
-          record.contents.push(isolateContent(session.finish().data));
+          // A draw that fails leaves no font in the page's resources, as it leaves no units on the fonts, unless a draw it made on this page committed and may name them.
+          const fonts = new Map(record.fonts);
+          const { draws } = handles.fontHost.commits;
+          let data: Uint8Array;
+          try {
+            data = undoUnitsOnFailure(handles.fontHost, 'draw', () => {
+              render(session.content);
+              return session.finish().data;
+            });
+          } catch (error: unknown) {
+            if (handles.fontHost.commits.draws === draws) {
+              record.fonts = fonts;
+            }
+            throw error;
+          }
+          record.contents.push(isolateContent(data));
         },
         pieceInfo: (input): void => {
           record.pieceInfo = pieceInfoRecord(input.lastModified, input.data);

@@ -8,7 +8,7 @@ import { withDocumentOperation } from '../../document/documentInternals.ts';
 import { fontHostOf } from '../../document/fontRecord.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { ValidationError } from '../../error/validationError.ts';
+import { MissingGlyphError, ValidationError } from '../../error/validationError.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
 
@@ -44,7 +44,7 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
       const fresh = new Map<string, number>();
       for (const unit of units) {
         if (unit.glyph === 0) {
-          throw new ValidationError(`the font maps no glyph to ${codePointLabel(unit.codePoint)} at index ${String(unit.index)}`);
+          throw new MissingGlyphError(`the font maps no glyph to ${codePointLabel(unit.codePoint)} at index ${String(unit.index)}`, unit.codePoint, unit.index);
         }
         if (!cids.has(unit.text)) {
           fresh.set(unit.text, unit.glyph);
