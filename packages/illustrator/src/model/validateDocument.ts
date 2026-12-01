@@ -59,7 +59,7 @@ const unitInterval = (value: number, name: string): void => {
   }
 };
 
-// Native strings are written as UTF-8 in a literal string on one native line, which a control character could end or break.
+// Native strings are written as UTF-8 in a literal string on one native line, which a C0 control or U+007F could end or break.
 const nativeText = (value: unknown, name: string): string => {
   if (typeof value !== 'string') {
     throw new ValidationError(`${name} must be a string`, 'illustrator-model');

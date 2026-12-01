@@ -459,7 +459,7 @@ const defaultStyleFields = fc.record(
 // One alternate per spot name, because the model refuses one name with two alternates.
 const spotArbitrary = fc.constantFrom<SpotColor>({ name: 'Cut', alternate: [0, 1, 0, 0] }, { name: 'White', alternate: [0.2, 0, 0, 0] });
 
-// Any code point but a control character or a surrogate, with the literal string's delimiters and escape drawn often.
+// Any code point but a C0 control, U+007F or a surrogate, with the literal string's delimiters and escape drawn often.
 const titleCharacter = fc.oneof(
   fc.constantFrom('(', ')', '\\', '%', ' '),
   fc
