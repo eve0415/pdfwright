@@ -775,7 +775,10 @@ const drawingOf = ({ subpath, ending, operator: { offset } }: PathObject, state:
     const fillRule = usedFillRule(state, offset);
     used(state, 'transparency', offset);
     fillOf(state, offset);
-    return { skip: 'filled-clip', description: 'native clipping path that also fills', signature: `filled-clip ${fillRule} ${String(lock)}` };
+    const { graphic } = state;
+    // Compound clipping path members that also fill are compared on everything the fill uses, as painted members are.
+    const signature = JSON.stringify(['filled-clip', fillRule, lock, identityOf(graphic, 'fill'), graphic.overprintFill, identityOf(graphic, 'transparency')]);
+    return { skip: 'filled-clip', description: 'native clipping path that also fills', signature };
   }
   // Every value the operator uses is refused when it is unset or ambiguous, before any of them decides that the path is left out.
   const transparency = used(state, 'transparency', offset).value;
