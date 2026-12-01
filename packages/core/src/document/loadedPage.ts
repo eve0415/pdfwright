@@ -282,6 +282,13 @@ const userUnitOf = (resolver: ObjectResolver, entry: PageEntry): number => {
 };
 
 export const effectivePageBox = (resolver: ObjectResolver, entry: PageEntry, name: BoxName): EffectiveBox => {
+  // A BleedBox, TrimBox or ArtBox of the page's own needs neither the CropBox nor the MediaBox.
+  if (name !== 'MediaBox' && name !== 'CropBox') {
+    const value = dictionaryOf(resolver, entry.reference).get(pdfName(name).bytes);
+    if (present(resolver, value)) {
+      return effectiveBox(resolver, { value }, `the ${name} of page ${label(entry.reference)}`);
+    }
+  }
   const mediaBox = mediaBoxOf(resolver, entry);
   if (name === 'MediaBox') {
     return mediaBox;

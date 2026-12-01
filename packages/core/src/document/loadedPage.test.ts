@@ -179,6 +179,10 @@ describe('one page box', () => {
     expect(() => boxedPage(extra).boxes()).toThrow(ParseError);
   });
 
+  it('reads a TrimBox of its own without reading a malformed CropBox', () => {
+    expect(load('/MediaBox[0 0 100 70]/CropBox[0 0 x]/TrimBox[3 3 97 67]').page(0).box('TrimBox')).toStrictEqual({ rect: [3, 3, 97, 67], explicit: true });
+  });
+
   it('reads a MediaBox from an ancestor', () => {
     const inherited = loadDocument(
       buildPdf([
