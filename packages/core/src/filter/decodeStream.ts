@@ -69,7 +69,7 @@ const integerParameter = (parameters: PdfDictionaryEntries | undefined, key: str
     return fallback;
   }
   if (value.kind !== 'integer') {
-    throw new ParseError(`the decode parameter ${key} is not an integer`, 0);
+    throw new ParseError(`the decode parameter ${key} is not an integer`, 0, 'stream-filter');
   }
   return value.value;
 };
@@ -153,16 +153,16 @@ const applyFilter = ({ name, parameters }: FilterStep, data: Uint8Array, context
         return data;
       }
       if (cryptFilter.kind !== 'name') {
-        throw new ParseError('the Crypt filter Name is not a name', 0);
+        throw new ParseError('the Crypt filter Name is not a name', 0, 'stream-filter');
       }
       if (latin1(cryptFilter.bytes) === 'Identity') {
         return data;
       }
       // Every other crypt filter needs the document's security handler; pdfwright does not decrypt.
-      throw new UnsupportedFeatureError('the Crypt filter needs decryption, which pdfwright does not perform');
+      throw new UnsupportedFeatureError('the Crypt filter needs decryption, which pdfwright does not perform', 'crypt-filter');
     }
     default: {
-      throw new UnsupportedFeatureError(`the ${name} filter is not supported for decoding`);
+      throw new UnsupportedFeatureError(`the ${name} filter is not supported for decoding`, 'stream-filter');
     }
   }
 };
@@ -179,18 +179,18 @@ export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Ar
   let { data } = stream;
   for (const [index, filter] of filters.entries()) {
     if (filter?.kind !== 'name') {
-      throw new ParseError('a stream filter is not a name', 0);
+      throw new ParseError('a stream filter is not a name', 0, 'stream-filter');
     }
     const written = latin1(filter.bytes);
     const name = NAMES.get(written) ?? written;
     // ISO 32000-1:2008, 7.4.10: "The Crypt filter shall be the first filter in the Filter array entry."
     if (name === 'Crypt' && index !== 0) {
-      throw new ParseError('the Crypt filter is not the first filter', 0);
+      throw new ParseError('the Crypt filter is not the first filter', 0, 'stream-filter');
     }
     const parameter = parameters[index];
     // ISO 32000-1:2008, 7.3.8.2, Table 5: DecodeParms is a parameter dictionary, or an array of them with null for a filter that takes the defaults.
     if (parameter !== undefined && parameter.kind !== 'null' && parameter.kind !== 'dictionary') {
-      throw new ParseError('a stream DecodeParms entry is not a dictionary or null', 0);
+      throw new ParseError('a stream DecodeParms entry is not a dictionary or null', 0, 'stream-filter');
     }
     data = applyFilter({ name, parameters: parameter?.kind === 'dictionary' ? parameter.entries : undefined }, data, context);
   }

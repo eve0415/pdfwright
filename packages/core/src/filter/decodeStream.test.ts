@@ -331,6 +331,58 @@ describe('stream decoding', () => {
   });
 });
 
+// PNG Up rows of three columns and the rows they decode to; read as rows of one column they decode to other bytes.
+const upRows3 = Uint8Array.of(2, 1, 2, 3, 2, 1, 1, 1);
+const upDecoded3 = Uint8Array.of(1, 2, 3, 2, 3, 4);
+
+const flateWith = (data: Uint8Array, parameters: Array<[string, PdfDirectObject]>): PdfStream =>
+  stream(deflateZlib(data), [
+    ['Filter', pdfName('FlateDecode')],
+    ['DecodeParms', dictionary(parameters)],
+  ]);
+
+const filterRefused: unknown = expect.objectContaining({ reason: 'stream-filter' });
+
+describe('stream filter refusals', () => {
+  it.each([
+    ['a Filter that is not a name', stream(text, [['Filter', pdfInteger(1)]])],
+    [
+      'a DecodeParms that is not a dictionary',
+      stream(deflateZlib(upRows), [
+        ['Filter', pdfName('FlateDecode')],
+        ['DecodeParms', pdfInteger(5)],
+      ]),
+    ],
+    ['a Crypt filter after the first filter', stream(deflateZlib(text), [['Filter', pdfArray([pdfName('FlateDecode'), pdfName('Crypt')])]])],
+    ['a decode parameter that is not an integer', flateWith(upRows3, [['Columns', pdfReal(3)]])],
+    [
+      'a crypt filter Name that is not a name',
+      stream(text, [
+        ['Filter', pdfName('Crypt')],
+        ['DecodeParms', dictionary([['Name', pdfInteger(1)]])],
+      ]),
+    ],
+  ])('refuses %s with the reason stream-filter', (_, input) => {
+    expect(() => decode(input)).toThrow(ParseError);
+    expect(() => decode(input)).toThrow(filterRefused);
+  });
+
+  it.each([
+    ['a filter it does not implement', 'stream-filter', stream(text, [['Filter', pdfName('JBIG2Decode')]])],
+    [
+      'a crypt filter that needs decryption',
+      'crypt-filter',
+      stream(text, [
+        ['Filter', pdfName('Crypt')],
+        ['DecodeParms', dictionary([['Name', pdfName('StdCF')]])],
+      ]),
+    ],
+  ])('refuses %s with the reason %s', (_, reason, input) => {
+    expect(() => decode(input)).toThrow(UnsupportedFeatureError);
+    expect(() => decode(input)).toThrow(expect.objectContaining({ reason }));
+  });
+});
+
 describe('filter names', () => {
   const payload = new TextEncoder().encode('Man is distinguished');
 
