@@ -1,3 +1,4 @@
+import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { TestSection } from '../testing/pdfBuilder.ts';
 import type { Reconstruction } from './recover.ts';
@@ -7,16 +8,19 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { deepEqual } from '../object/deepEqual.ts';
+import { pdfDictionary, pdfName, pdfString } from '../object/pdfObject.ts';
+import { valueDigest } from '../object/valueDigest.ts';
 import { ByteSource } from '../parse/byteSource.ts';
-import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
-import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
+import { DEFAULT_MAX_OBJECT_VALUES, parseObject } from '../parse/parseObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
-import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { locateStartxref as locateStartxrefRaw } from './locate.ts';
 import { ABSENT, COMPRESSED, IN_FILE, ObjectIndex } from './objectIndex.ts';
-import { extendsCycles, reconstructIndex as reconstructIndexRaw } from './recover.ts';
+import { defaultMaxRecoveredObjects, extendsCycles, reconstructIndex as reconstructIndexRaw } from './recover.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from './sectionChain.ts';
 
 const reconstructIndex = inOperationOf(reconstructIndexRaw);
@@ -28,7 +32,12 @@ interface Result {
   warnings: Array<LoadWarning>;
 }
 
-const contextOf = (warnings: Array<LoadWarning>, maxObjectStreamMembers = 100, maxDecodedBytes = 1_048_576): Parameters<typeof reconstructIndexRaw>[1] => ({
+const contextOf = (
+  warnings: Array<LoadWarning>,
+  maxObjectStreamMembers = 100,
+  maxDecodedBytes = 1_048_576,
+  maxRecoveredObjects = defaultMaxRecoveredObjects(0),
+): Parameters<typeof reconstructIndexRaw>[1] => ({
   warn: warning => {
     warnings.push(warning);
   },
@@ -38,6 +47,7 @@ const contextOf = (warnings: Array<LoadWarning>, maxObjectStreamMembers = 100, m
   maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
   maxDecodedBytes,
   maxObjectStreamMembers,
+  maxRecoveredObjects,
 });
 
 const reconstruct = (text: string, maxObjectStreamMembers = 100, maxDecodedBytes = 1_048_576): Result => {
@@ -166,6 +176,7 @@ describe('cross-reference reconstruction', () => {
         maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
         maxDecodedBytes: 1_048_576,
         maxObjectStreamMembers: 100,
+        maxRecoveredObjects: defaultMaxRecoveredObjects(0),
       });
       expect(reconstruction.unreadable).toHaveLength(count);
       expect(bytes.searchedBytes).toBeLessThanOrEqual(8 * bytes.length);
@@ -269,20 +280,20 @@ describe('cross-reference reconstruction', () => {
   ])('compares a span that members of %s share with a later copy of it once', (_, header) => {
     // The later stream spells the same array with one more space, so its copies differ in bytes and are compared by value.
     const later = `[ ${HUNDRED_ONES}]`;
-    // The files differ only in their headers: each shared one scans 10 more header bytes, and the copies are compared once whichever members share them.
-    expect(chargedBy(twoObjectStreams(3, header, later)) - chargedBy(twoObjectStreams(1, '11 0', later))).toBe(20);
+    // The files differ only in their headers: each shared one scans 10 more header bytes when the scan decodes it and again when the copies, whose digests are equal, are read again, and the copies are compared once whichever members share them.
+    expect(chargedBy(twoObjectStreams(3, header, later)) - chargedBy(twoObjectStreams(1, '11 0', later))).toBe(40);
     const { reconstruction } = reconstruct(twoObjectStreams(3, header, later));
     expect([reconstruction.ambiguous, reconstruction.index.get(11)]).toStrictEqual([[], { type: COMPRESSED, location: 4, generation: 0 }]);
   });
 
-  it('compares a large dictionary that members share with earlier copies without walking its entries', () => {
+  it('walks a large dictionary that members share once, to digest it, and never to compare it with earlier copies', () => {
     const keys = Array.from({ length: 1000 }, (_, index) => `/K${String(index)} 1`).join('');
     // Objects 11 to 13 have their own empty dictionaries in stream 3 and share one dictionary of 1000 entries in the later stream 4.
     const text = `%PDF-1.5\n${paddedStreamObject(3, 3, '11 0 12 5 13 10 ', '<<>> <<>> <<>>')}${paddedStreamObject(4, 3, '11 0 12 0 13 0 ', `<<${keys}>>`)}`;
     const walks = vi.spyOn(Map.prototype, 'values');
     try {
       expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([11, 12, 13]);
-      expect(walks.mock.contexts.filter(map => typeof map === 'object' && map !== null && 'size' in map && map.size === 1000)).toHaveLength(0);
+      expect(walks.mock.contexts.filter(map => typeof map === 'object' && map !== null && 'size' in map && map.size === 1000)).toHaveLength(1);
     } finally {
       walks.mockRestore();
     }
@@ -300,9 +311,11 @@ describe('cross-reference reconstruction', () => {
   });
 
   it('charges the values it visits when it compares copies by value', () => {
-    const equal = twoObjectStreams(1, '11 0', `[ ${HUNDRED_ONES}]`);
-    const different = twoObjectStreams(1, '11 0', `[ 2${HUNDRED_ONES.slice(1)}]`);
-    // An equal copy is visited whole, the array and its 100 integers; one whose first integer differs stops after the array and that integer.
+    // The digests of the strings (egqcoofr) and (uezwcrgw) collide, so both later arrays have the digest of the earlier one and are compared by value.
+    const earlier = paddedStreamObject(3, 1, '11 0', `[(egqcoofr) ${'1 '.repeat(99)}]`);
+    const equal = `%PDF-1.5\n${earlier}${paddedStreamObject(4, 1, '11 0', `[ (egqcoofr) ${'1 '.repeat(99)}]`)}`;
+    const different = `%PDF-1.5\n${earlier}${paddedStreamObject(4, 1, '11 0', `[ (uezwcrgw) ${'1 '.repeat(99)}]`)}`;
+    // An equal copy is visited whole, the array, its string and its 99 integers; one whose string differs stops after the array and that string.
     expect(chargedBy(equal) - chargedBy(different)).toBe(99);
     expect([reconstruct(equal).reconstruction.ambiguous, reconstruct(different).reconstruction.ambiguous]).toStrictEqual([[], [11]]);
   });
@@ -531,6 +544,7 @@ describe('cross-reference reconstruction', () => {
       maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
       maxDecodedBytes: 1_048_576,
       maxObjectStreamMembers: 100,
+      maxRecoveredObjects: defaultMaxRecoveredObjects(0),
     };
     const whole = reconstructIndex(new ByteSource(pdf.bytes), context);
     expect(summary(reconstructIndex(new ByteSource(chunks), context))).toStrictEqual(summary(whole));
@@ -555,10 +569,220 @@ describe('cross-reference reconstruction', () => {
         maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
         maxDecodedBytes: 1_048_576,
         maxObjectStreamMembers: 100,
+        maxRecoveredObjects: defaultMaxRecoveredObjects(0),
       });
     expect(located(nested(3))).toStrictEqual([[1, 'file', 9]]);
     expect(() => nested(2)).toThrow(ResourceLimitError);
     expect(() => nested(2)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+  });
+});
+
+// A value parsed from text.
+const parsed = (text: string): PdfObject =>
+  parseObject(
+    new Lexer({ bytes: latin1Bytes(text), base: 0, final: true }, 0, { warn: () => undefined, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }),
+    256,
+  );
+
+// Copies of object 1, a stream with an empty dictionary apart from its Length, holding each of `data` in turn.
+const streamCopies = (...data: ReadonlyArray<string>): string => `%PDF-1.4\n${data.map(item => `1 0 obj\n${streamBody('', item)}\nendobj\n`).join('')}`;
+
+// Two strings whose value digests collide.
+const COLLIDING = ['(egqcoofr)', '(uezwcrgw)'] as const;
+
+// Object stream `number` holding `members`, each an object number and the text of its value, followed by `padding` spaces, and Flate-encoded when `flate` is set.
+const objectStreamText = (number: number, members: ReadonlyArray<readonly [number, string]>, { flate = false, padding = 0 } = {}): string => {
+  const pairs: Array<string> = [];
+  let body = '';
+  for (const [member, text] of members) {
+    pairs.push(`${String(member)} ${String(body.length)}`);
+    body += `${text} `;
+  }
+  const header = `${pairs.join(' ')} `;
+  const data = header + body + ' '.repeat(padding);
+  const dictionary = `/Type/ObjStm/N ${String(members.length)}/First ${String(header.length)}${flate ? '/Filter/FlateDecode' : ''}`;
+  return `${String(number)} 0 obj\n${streamBody(dictionary, flate ? latin1Text(deflateZlib(latin1Bytes(data))) : data)}\nendobj\n`;
+};
+
+describe('copies compared by digest', () => {
+  it('reports copies whose digests collide as differing', () => {
+    const [left, right] = COLLIDING.map(text => valueDigest(pdfString(latin1Bytes(text.slice(1, -1)))));
+    expect(left).toBe(right);
+    const topLevel = `%PDF-1.4\n11 0 obj ${COLLIDING[0]} endobj\n11 0 obj ${COLLIDING[1]} endobj\n`;
+    const members = `%PDF-1.5\n${objectStreamText(3, [[11, COLLIDING[0]]])}${objectStreamText(4, [[11, COLLIDING[1]]])}`;
+    const mixed = `%PDF-1.5\n11 0 obj ${COLLIDING[0]} endobj\n${objectStreamText(4, [[11, COLLIDING[1]]])}`;
+    expect([topLevel, members, mixed].map(text => reconstruct(text).reconstruction.ambiguous)).toStrictEqual([[11], [11], [11]]);
+  });
+
+  it.each([8, 16])('decodes each object stream once more to compare %i objects whose copies have equal digests', count => {
+    const padding = 1_000_000;
+    // Objects 11 onwards have a top-level copy each, then a member copy in stream 3 or 4 by turns, then the latest copy in stream 5, which spells the name differently; the digests of all copies are equal, so each pair is read again.
+    const numbers = Array.from({ length: count }, (_, index) => 11 + index);
+    const text = [
+      '%PDF-1.5\n',
+      ...numbers.map(number => `${String(number)} 0 obj /A endobj\n`),
+      objectStreamText(
+        3,
+        numbers.filter(number => number % 2 === 1).map(number => [number, '/A'] as const),
+        { flate: true, padding },
+      ),
+      objectStreamText(
+        4,
+        numbers.filter(number => number % 2 === 0).map(number => [number, '/A'] as const),
+        { flate: true, padding },
+      ),
+      objectStreamText(
+        5,
+        numbers.map(number => [number, '/#41'] as const),
+        { flate: true, padding },
+      ),
+    ].join('');
+    // Each decode charges more than `padding`, and everything else the reconstruction charges is far less: the scan decodes the three streams once, and the comparisons decode each once more.
+    expect(Math.floor(chargedBy(text) / padding)).toBe(6);
+    expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([]);
+  });
+
+  it.each([4, 8])('decodes two streams once more when each of %i later streams holds a copy of one object of each', count => {
+    const padding = 1_000_000;
+    // Streams 3 and 4 hold objects 11 onwards; each later stream holds the latest copies of one object of each, spelled differently, so every later stream pairs with both.
+    const numbers = Array.from({ length: count }, (_, index) => 11 + index * 2);
+    const text = [
+      '%PDF-1.5\n',
+      objectStreamText(
+        3,
+        numbers.map(number => [number, '/A'] as const),
+        { flate: true, padding },
+      ),
+      objectStreamText(
+        4,
+        numbers.map(number => [number + 1, '/A'] as const),
+        { flate: true, padding },
+      ),
+      ...numbers.map((number, index) =>
+        objectStreamText(100 + index, [
+          [number, '/#41'],
+          [number + 1, '/#41'],
+        ]),
+      ),
+    ].join('');
+    // Each decode of stream 3 or 4 charges more than `padding`, and everything else the reconstruction charges is far less: the scan decodes them once, and the comparisons once more.
+    expect(Math.floor(chargedBy(text) / padding)).toBe(4);
+    expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([]);
+  });
+
+  it.each([
+    ['equal', '<</L 2/K 1>>', []],
+    ['different', '<</L 2/K 3>>', [12]],
+  ])('compares copies kept from earlier streams whose spans together exceed maxDecodedBytes, with %s values', (_, second, ambiguous) => {
+    // Streams 3, 4 and 5 hold objects 11 to 13, each a span of 12 bytes; stream 6 holds their latest copies, spelled with the keys in the other order. At a maxDecodedBytes of 60, the spans of streams 3 to 6 total 72 bytes, more than one stream may decode to.
+    const text = [
+      '%PDF-1.5\n',
+      objectStreamText(3, [[11, '<</K 1/L 2>>']]),
+      objectStreamText(4, [[12, '<</K 1/L 2>>']]),
+      objectStreamText(5, [[13, '<</K 1/L 2>>']]),
+      objectStreamText(6, [
+        [11, '<</L 2/K 1>>'],
+        [12, second],
+        [13, '<</L 2/K 1>>'],
+      ]),
+    ].join('');
+    const results = [1_048_576, 60].map(maxDecodedBytes => {
+      const { reconstruction, warnings } = reconstruct(text, 100, maxDecodedBytes);
+      return [located(reconstruction), reconstruction.ambiguous, warnings];
+    });
+    const expected = [
+      [
+        [3, 'file', text.indexOf('3 0 obj')],
+        [4, 'file', text.indexOf('4 0 obj')],
+        [5, 'file', text.indexOf('5 0 obj')],
+        [6, 'file', text.indexOf('6 0 obj')],
+        [11, 'compressed', 6],
+        [12, 'compressed', 6],
+        [13, 'compressed', 6],
+      ],
+      ambiguous,
+      [],
+    ];
+    expect(results).toStrictEqual([expected, expected]);
+  });
+
+  it('groups copies by their whole object number, apart from numbers that agree in their low 16 bits', () => {
+    // 65541 is 5 + 65536: between the two copies of object 5, which differ.
+    const text = '%PDF-1.4\n5 0 obj (a) endobj\n65541 0 obj (b) endobj\n5 0 obj (c) endobj\n';
+    const { reconstruction } = reconstruct(text);
+    expect([located(reconstruction), reconstruction.ambiguous]).toStrictEqual([
+      [
+        [5, 'file', text.lastIndexOf('5 0 obj')],
+        [65_541, 'file', text.indexOf('65541')],
+      ],
+      [5],
+    ]);
+  });
+
+  it('charges nothing for the data of a stream with one copy', () => {
+    // The files differ only in the length of one stream's data, and their Length entries have as many digits.
+    expect(chargedBy(streamCopies('x'.repeat(2_000_000))) - chargedBy(streamCopies('x'.repeat(1_000_000)))).toBe(0);
+  });
+
+  it('compares copies of a stream whose data differs only in its bytes by that data', () => {
+    expect(['abcd', 'abce', 'abc'].map(later => reconstruct(streamCopies('abcd', later)).reconstruction.ambiguous)).toStrictEqual([[], [1], [1]]);
+  });
+
+  it.each([4, 8])('decodes each of %i object streams once more when every pair of them shares an object of 100 KB', count => {
+    const text = 'a'.repeat(100_000);
+    // Each pair of streams shares one object, spelled with its keys in one order in the earlier stream and the other in the later, so each pair is read again. The first pair's values hold strings whose digests collide, so that object differs.
+    const spelling = (earlier: boolean, first: boolean): string => {
+      const other = first ? (earlier ? COLLIDING[0] : COLLIDING[1]) : '1';
+      return earlier ? `<</A (${text})/B ${other}>>` : `<</B ${other}/A (${text})>>`;
+    };
+    const pairs = Array.from({ length: count }, (_, left) =>
+      Array.from({ length: count - left - 1 }, (__, offset) => [left, left + 1 + offset] as const),
+    ).flat();
+    const file = (padding: number): string =>
+      `%PDF-1.5\n${Array.from({ length: count }, (_, stream) =>
+        objectStreamText(
+          100 + stream,
+          pairs.flatMap(([left, right], index) => (left === stream || right === stream ? [[11 + index, spelling(left === stream, index === 0)] as const] : [])),
+          { padding },
+        ),
+      ).join('')}`;
+    // The spans total more than maxDecodedBytes. Only the padding after the last member differs between the files, and each decode charges it once: the scan decodes each stream once, and the comparisons once more.
+    expect((chargedBy(file(100_000)) - chargedBy(file(0))) / 100_000).toBe(count * 2);
+    expect(reconstruct(file(0)).reconstruction.ambiguous).toStrictEqual([11]);
+  });
+
+  it('compares copies of a stream whose Length is indirect by the data the scan found before endstream', () => {
+    // Read to endstream, both copies hold A; read at the Length that object 9 gives, they would hold A and a line feed, and A and a carriage return.
+    const text = '%PDF-1.4\n9 0 obj 2 endobj\n1 0 obj <</Length 9 0 R>>stream\nA\nendstream endobj\n1 0 obj <</Length 9 0 R>>stream\nA\r\nendstream endobj\n';
+    const { reconstruction } = reconstruct(text);
+    expect([located(reconstruction), reconstruction.ambiguous]).toStrictEqual([
+      [
+        [1, 'file', text.lastIndexOf('1 0 obj')],
+        [9, 'file', 9],
+      ],
+      [],
+    ]);
+  });
+
+  it('defaults maxRecoveredObjects to 1,000,000 or one copy per 9 bytes of the file, whichever is larger', () => {
+    // 9,000,009 bytes hold 1,000,001 copies of the shortest readable object, 1 0 obj() with no endobj.
+    expect([0, 9_000_008, 9_000_009, 90_000_000].map(defaultMaxRecoveredObjects)).toStrictEqual([1_000_000, 1_000_000, 1_000_001, 10_000_000]);
+    const shortest = '1 0 obj()'.repeat(3);
+    expect(reconstructIndex(new ByteSource(latin1Bytes(shortest)), contextOf([], 100, 1_048_576, 3)).objects).toBe(1);
+    expect(() => reconstructIndex(new ByteSource(latin1Bytes(shortest)), contextOf([], 100, 1_048_576, 2))).toThrow(
+      expect.objectContaining({ reason: 'max-recovered-objects' }),
+    );
+  });
+
+  it('records as many readable copies as maxRecoveredObjects and refuses one more', () => {
+    // Object 1 twice, object 2, and object stream 3 holding object 11: five readable copies of four objects. Object stream 7 does not decode, so it is not one.
+    const undecodable = `7 0 obj\n${streamBody('/Type/ObjStm/N 1/First 4/Filter/UnknownDecode', '9 0 null')}\nendobj\n`;
+    const text = `%PDF-1.5\n1 0 obj (a) endobj\n1 0 obj (b) endobj\n2 0 obj (c) endobj\n${objectStreamText(3, [[11, '(d)']])}${undecodable}`;
+    const recovered = (maxRecoveredObjects: number): Reconstruction =>
+      reconstructIndex(new ByteSource(latin1Bytes(text)), contextOf([], 100, 1_048_576, maxRecoveredObjects));
+    expect([recovered(5).ambiguous, recovered(5).unreadable]).toStrictEqual([[1], [7]]);
+    expect(() => recovered(4)).toThrow(ResourceLimitError);
+    expect(() => recovered(4)).toThrow(expect.objectContaining({ reason: 'max-recovered-objects' }));
   });
 });
 
@@ -593,7 +817,75 @@ describe('properties', () => {
     maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
     maxDecodedBytes: 1_048_576,
     maxObjectStreamMembers: 100,
+    maxRecoveredObjects: defaultMaxRecoveredObjects(0),
   };
+
+  // Damaged files of top-level objects and object streams holding copies of objects 1 to 4 and 20, often equal in other spellings; half the values are one of the two whose digests collide.
+  const spelling = fc.oneof(
+    fc.constantFrom('1', ' 1', '1.0', '1.00', '(a)', '<61>', '<6 1>', '/A', '/#41', '<</A 1/B 2>>', '<</B 2/A 1>>', '<</A 2/B 1>>', '[1 2]', '[2 1]'),
+    fc.constantFrom(...COLLIDING),
+  );
+  const unit = fc.oneof(
+    fc.record({ kind: fc.constant('object' as const), number: fc.integer({ min: 1, max: 4 }), spelling }),
+    fc.record({
+      kind: fc.constant('stream' as const),
+      number: fc.integer({ min: 20, max: 21 }),
+      members: fc.array(fc.tuple(fc.constantFrom(1, 2, 3, 4, 20), spelling), { minLength: 1, maxLength: 4 }),
+      flate: fc.boolean(),
+    }),
+  );
+
+  interface ExpectedCopy {
+    readonly number: number;
+    readonly position: number;
+    readonly located: Array<number | string>;
+    readonly value: PdfObject;
+  }
+
+  it('locates the latest copy of each object and reports exactly the objects with a copy whose value differs from it', () => {
+    fc.assert(
+      fc.property(fc.array(unit, { minLength: 1, maxLength: 6 }), units => {
+        let text = '%PDF-1.5\n';
+        const topLevel: Array<ExpectedCopy> = [];
+        const streams: Array<ExpectedCopy> = [];
+        for (const item of units) {
+          const position = text.length;
+          if (item.kind === 'object') {
+            text += `${String(item.number)} 0 obj ${item.spelling} endobj\n`;
+            topLevel.push({ number: item.number, position, located: [item.number, 'file', position], value: parsed(item.spelling) });
+          } else {
+            text += objectStreamText(item.number, item.members, { flate: item.flate });
+            // An object stream is a copy of its own object, recorded before its members, and equal to another copy only when it holds the same members.
+            streams.push({
+              number: item.number,
+              position,
+              located: [item.number, 'file', position],
+              value: { kind: 'stream', dictionary: pdfDictionary().entries, data: latin1Bytes(JSON.stringify(item)) },
+            });
+            for (const [number, member] of item.members) {
+              streams.push({ number, position, located: [number, 'compressed', item.number], value: parsed(member) });
+            }
+          }
+        }
+        // Top-level objects are recorded before object streams and their members; among copies at the greatest position, the one recorded first is the latest.
+        const copies = [...topLevel, ...streams];
+        const numbers = [...new Set(copies.map(copy => copy.number))].toSorted((left, right) => left - right);
+        const latest = numbers.map(number =>
+          copies.filter(copy => copy.number === number).reduce((best, copy) => (copy.position > best.position ? copy : best)),
+        );
+        const ambiguous = numbers.filter((number, index) =>
+          copies.some(copy => copy.number === number && !deepEqual(copy.value, latest[index]?.value ?? copy.value, 'strict')),
+        );
+        const { reconstruction, warnings } = reconstruct(text);
+        expect([located(reconstruction), reconstruction.ambiguous, reconstruction.unreadable, warnings]).toStrictEqual([
+          latest.map(copy => copy.located),
+          ambiguous,
+          [],
+          [],
+        ]);
+      }),
+    );
+  });
 
   it('rebuilds the index the cross-reference chain of an intact file gives', () => {
     fc.assert(

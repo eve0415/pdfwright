@@ -43,7 +43,7 @@ export interface DocumentStructure {
 export interface LoadSession {
   readonly source: ByteSource;
   readonly log: LoadLog;
-  readonly options: Omit<StoreContext, 'warn' | 'names'> & { readonly recovery: 'refuse-ambiguous' | 'latest' };
+  readonly options: Omit<StoreContext, 'warn' | 'names'> & { readonly recovery: 'refuse-ambiguous' | 'latest'; readonly maxRecoveredObjects: number };
   readonly names: Map<string, Uint8Array>;
 }
 
@@ -246,7 +246,7 @@ export const readFromChain = (session: LoadSession, header: HeaderLocation): Rea
 /** Rebuilds the cross-reference data by scanning the file; ISO 32000-1:2008, Annex C.2 says a reader "may attempt to rebuild the table by scanning all the objects in the file" without defining how. */
 export const reconstruct = (session: LoadSession, reason: string, header: HeaderLocation): ReadStructure => {
   const context = logged(session);
-  const reconstruction = reconstructIndex(session.source, context);
+  const reconstruction = reconstructIndex(session.source, { ...context, maxRecoveredObjects: session.options.maxRecoveredObjects });
   // Encryption is checked on every trailer the scan found before any of them is used.
   refuseEncryption(reconstruction.trailers);
   if (reconstruction.objects === 0) {
