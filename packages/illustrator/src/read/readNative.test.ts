@@ -590,6 +590,9 @@ const clipped = (inside: string, after: ReadonlyArray<string>): Array<string> =>
   ...after,
   ...savedPath(third, ['f']),
 ];
+// A path filled and stroked with the given paint lines, after every other value they use, and the item it reads as.
+const fillAndStroke = (fill: string, stroke: string): Array<string> => [...blackFill, '0 R', defaultStyle, fill, stroke, ...savedPath(first, ['b'])];
+const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false } });
 const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => [
   '0 R',
   '0 0 0 1 K',
@@ -881,9 +884,6 @@ describe('grammar of files saved by Illustrator', () => {
   });
 
   describe('paints', () => {
-    const fillAndStroke = (fill: string, stroke: string): Array<string> => [...blackFill, '0 R', defaultStyle, fill, stroke, ...savedPath(first, ['b'])];
-    const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false } });
-
     // A gray level of 0.25 is black 0.75, which reading the level itself as black would not give.
     it('reads gray g and G as process black of one minus the level', () => {
       expect(read(fillAndStroke('0.25 g', '0 G'))).toStrictEqual([
@@ -931,7 +931,9 @@ describe('grammar of files saved by Illustrator', () => {
         { kind: 'path', locked: false, geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' }, stroke: { paint: black, width: 1, overprint: false } },
       ]);
       expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '1 10 m') }]);
-      expect(refusal(bytes)).toMatchObject({ reason: 'native-paint', message: expect.stringMatching(atOffset(startOf(bytes, '1 10 m'))) });
+      const error = refusal(bytes);
+      expect(error).toMatchObject({ reason: 'native-paint' });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, '1 10 m'))));
     });
 
     it('leaves out a path stroked with a spot colour whose alternate is RGB', () => {
@@ -979,7 +981,8 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = savedNative([body], date);
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined, message: expect.stringMatching(/drawn differently/u) });
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(/drawn differently/u));
     });
 
     // The stroke style is a refusal, which comes before the path is left out for its paint.
@@ -1009,7 +1012,8 @@ describe('grammar of files saved by Illustrator', () => {
       const bytes = savedNative([[...blackFill, ...savedPath(fourth, ['f']), line, ...savedPath(first, ['f'])]], date);
       const error = thrown(() => readNative(bytes, date));
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
-      expect(error).toMatchObject({ reason: undefined, message: expect.stringMatching(atOffset(startOf(bytes, line))) });
+      expect(error).toMatchObject({ reason: undefined });
+      expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, line))));
     });
 
     // 0 and 1 are read by the tests above; a level just outside either end is no gray level.
@@ -1625,7 +1629,9 @@ describe('skipped content', () => {
         const read = readNative(bytes, date);
         expect(read.document).toStrictEqual(withoutDesignItem(2));
         expect(read.skipped).toStrictEqual([{ kind: 'raster-overprint', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
-        expect(refusal(bytes)).toMatchObject({ reason: 'native-raster-overprint', message: expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_File:'))) });
+        const error = refusal(bytes);
+        expect(error).toMatchObject({ reason: 'native-raster-overprint' });
+        expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_File:'))));
       }
     });
 
