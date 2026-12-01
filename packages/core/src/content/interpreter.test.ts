@@ -1,7 +1,16 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
-import type { ColorSelectEvent, ColorSpaceUse, CoverEvent, InterpretOptions, InterpretResult, PaintEvent, TextShowEvent } from './interpreter.ts';
+import type {
+  ColorSelectEvent,
+  ColorSpaceUse,
+  CoverEvent,
+  InterpretOptions,
+  InterpretResult,
+  MissingAppearanceEvent,
+  PaintEvent,
+  TextShowEvent,
+} from './interpreter.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -24,6 +33,7 @@ interface Run {
   readonly paints: Array<PaintEvent>;
   readonly texts: Array<TextShowEvent>;
   readonly selects: Array<ColorSelectEvent>;
+  readonly missing: Array<MissingAppearanceEvent>;
   readonly result: InterpretResult;
 }
 
@@ -46,12 +56,13 @@ const form = (number: number, dictionary: string, content: string): TestObject =
   body: streamBody(`/Type/XObject/Subtype/Form${dictionary}`, content),
 });
 
-const run = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: InterpretOptions = {}): Run => {
+const run = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: InterpretOptions = {}, catalog = ''): Run => {
   const paints: Array<PaintEvent> = [];
   const texts: Array<TextShowEvent> = [];
   const selects: Array<ColorSelectEvent> = [];
   const covers: Array<CoverEvent> = [];
-  const document = textPdf({ pages: [page], objects: [...FONTS, ...objects] });
+  const missing: Array<MissingAppearanceEvent> = [];
+  const document = textPdf({ pages: [page], objects: [...FONTS, ...objects], catalog });
   const result = interpretPage(document, 0, {
     ...options,
     cover: event => {
@@ -66,8 +77,11 @@ const run = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: I
     select: event => {
       selects.push(event);
     },
+    missingAppearance: event => {
+      missing.push(event);
+    },
   });
-  return { covers, paints, texts, selects, result };
+  return { covers, paints, texts, selects, missing, result };
 };
 
 const textRun = (content: string, objects: ReadonlyArray<TestObject> = [], resources = ''): Run =>
@@ -742,6 +756,90 @@ describe('transparency', () => {
   });
 });
 
+// A transfer function as the object number of the function, `array` for an array of four, or `none`.
+const transferOf = ({ state: { transfer } }: PaintEvent): string => {
+  if (transfer === undefined) {
+    return 'none';
+  }
+  return transfer.kind === 'reference' ? String(transfer.objectNumber) : transfer.kind;
+};
+
+describe('transfer functions', () => {
+  // Function 140 inverts and 141 halves; neither is the identity.
+  const FUNCTIONS: ReadonlyArray<TestObject> = [
+    { number: 140, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+    { number: 141, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[0.5]/N 1>>' },
+  ];
+  const STATES =
+    '/ExtGState<</Inverting<</TR 140 0 R>>/Identity<</TR/Identity>>/Default<</TR 140 0 R/TR2/Default>>/Second<</TR/Identity/TR2 141 0 R>>/Four<</TR[140 0 R 141 0 R 140 0 R 141 0 R]>>/Half<</ca 0.5>>>>';
+  const FILL = '0 0 1 1 re f';
+
+  it('keeps the transfer function TR or TR2 sets, TR2 first, other than the identity and the default', () => {
+    // ISO 32000-1:2008, 8.4.5, Table 58: TR2 is "Same as TR except that the value may also be the name Default, denoting the transfer function that was in effect at the start of the page. If both TR and TR2 are present in the same graphics state parameter dictionary, TR2 shall take precedence."
+    const content = [
+      FILL,
+      '/Inverting gs',
+      FILL,
+      'q /Identity gs',
+      FILL,
+      'Q',
+      FILL,
+      '/Default gs',
+      FILL,
+      '/Inverting gs /Second gs',
+      FILL,
+      '/Four gs',
+      FILL,
+      '/Half gs',
+      FILL,
+    ].join(' ');
+    const { paints } = run({ content, resources: STATES }, FUNCTIONS);
+    expect(paints.map(paint => transferOf(paint))).toStrictEqual(['none', '140', 'none', '140', 'none', '141', 'array', 'array']);
+  });
+
+  it("draws a tiling cell under the transfer function of the paint, which its parent stream's initial state does not have", () => {
+    const pattern: TestObject = {
+      number: 142,
+      body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '1 g 0 0 5 5 re f'),
+    };
+    // ISO 32000-1:2008, 11.7.5.2: the transfer function at a point is that "in effect at the time of painting the last (topmost) elementary graphics object", which for a tiling pattern is the paint whose colour it is.
+    const { paints } = run({ content: `/Inverting gs /Pattern cs /P scn ${FILL}`, resources: `${STATES}/Pattern<</P 142 0 R>>` }, [...FUNCTIONS, pattern]);
+    expect(paints.map(paint => [paint.context.sources.at(-1)?.kind, transferOf(paint)])).toStrictEqual([
+      ['page', '140'],
+      ['tiling-pattern', '140'],
+    ]);
+  });
+
+  it('draws a form and a glyph procedure under the transfer function where they are drawn, and an annotation appearance under none', () => {
+    const glyphFont: TestObject = {
+      number: 143,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 144 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<>>>>',
+    };
+    const objects = [
+      ...FUNCTIONS,
+      glyphFont,
+      { number: 144, body: streamBody('', '1000 0 d0 0 0 10 10 re f') },
+      form(145, '/BBox[0 0 10 10]/Resources<<>>', FILL),
+      annotation(120, '/F 4/AP<</N 145 0 R>>'),
+    ];
+    const { paints } = run(
+      {
+        content: '/Inverting gs /Fm Do BT /T3 10 Tf (a) Tj ET',
+        resources: `${STATES}/XObject<</Fm 145 0 R>>/Font<</T3 143 0 R>>`,
+        entries: '/Annots[120 0 R]',
+      },
+      objects,
+      { annotations: 'printable' },
+    );
+    expect(paints.map(paint => [paint.context.sources.at(-1)?.kind, transferOf(paint)])).toStrictEqual([
+      ['form', '140'],
+      ['page', '140'],
+      ['type3-glyph', '140'],
+      ['annotation', 'none'],
+    ]);
+  });
+});
+
 describe('marked content', () => {
   it('allows 64 nested graphics states and marked-content sequences', () => {
     expect([textRun('q '.repeat(64)).result.warnings, textRun('/Span BMC '.repeat(64)).result.warnings.map(warning => warning.code)]).toStrictEqual([
@@ -1167,18 +1265,61 @@ describe('annotations and soft masks', () => {
   });
 
   it.each([
+    ['no AP', '/F 4/Rect[100 100 200 150]'],
+    ['an AP without N', '/F 4/Rect[100 100 200 150]/AP<</D 130 0 R>>'],
     ['an appearance subdictionary and no AS', '/F 4/Rect[100 100 200 150]/AP<</N<</On 130 0 R>>>>'],
     ['an AS that names no state of the subdictionary', '/F 4/Rect[100 100 200 150]/AS/Off/AP<</N<</On 130 0 R>>>>'],
     ['no Rect', '/F 4/AP<</N 130 0 R>>'],
-  ])('draws nothing and warns of nothing for an annotation with %s', (_, entries) => {
-    const { texts, result } = run(
-      { content: '', entries: '/Annots[120 0 R]' },
+  ])('draws nothing, warns of nothing and reports the missing appearance of an annotation with %s', (_, entries) => {
+    const { texts, missing, result } = run(
+      { content: '0 0 1 1 re f', entries: '/Annots[120 0 R]' },
       [{ number: 120, body: `<</Type/Annot/Subtype/Square${entries}>>` }, appearance(130, '')],
       {
         annotations: 'all',
       },
     );
-    expect([texts, result.warnings]).toStrictEqual([[], []]);
+    // The page's fill is event 0 and its cover event 1.
+    expect([texts, result.warnings, missing]).toStrictEqual([
+      [],
+      [],
+      [{ index: 0, printable: true, hidden: false, reason: 'no-normal-appearance', sequence: 2 }],
+    ]);
+  });
+
+  it('reports a missing appearance only for an annotation the mode chooses', () => {
+    const page: TestPage = { content: '', entries: '/Annots[120 0 R 121 0 R]' };
+    const objects = [annotation(120, '/F 0'), annotation(121, '/F 6')];
+    // F 6 sets Hidden and Print: it does not print.
+    expect([
+      run(page, objects).missing,
+      run(page, objects, { annotations: 'printable' }).missing,
+      run(page, objects, { annotations: 'all' }).missing,
+    ]).toStrictEqual([
+      [],
+      [],
+      [
+        { index: 0, printable: false, hidden: false, reason: 'no-normal-appearance', sequence: 0 },
+        { index: 1, printable: false, hidden: false, reason: 'no-normal-appearance', sequence: 1 },
+      ],
+    ]);
+  });
+
+  it('reports a widget whose appearance a reader constructs under NeedAppearances, and draws the appearance it has', () => {
+    // ISO 32000-1:2008, 12.7.2, Table 218: NeedAppearances is "A flag specifying whether to construct appearance streams and appearance dictionaries for all widget annotations in the document".
+    const page: TestPage = { content: '', entries: '/Annots[120 0 R 121 0 R]' };
+    const objects = [
+      { number: 120, body: '<</Type/Annot/Subtype/Widget/FT/Tx/Rect[100 100 200 150]/F 4/AP<</N 130 0 R>>>>' },
+      annotation(121, '/F 4/AP<</N 130 0 R>>'),
+      appearance(130, ''),
+    ];
+    const needed = run(page, objects, { annotations: 'printable' }, '/AcroForm<</Fields[]/NeedAppearances true>>');
+    const notNeeded = run(page, objects, { annotations: 'printable' }, '/AcroForm<</Fields[]/NeedAppearances false>>');
+    expect([needed.missing, sourceKinds(needed.texts), notNeeded.missing, sourceKinds(notNeeded.texts)]).toStrictEqual([
+      [{ index: 0, printable: true, hidden: false, reason: 'need-appearances', sequence: 0 }],
+      ['annotation', 'annotation'],
+      [],
+      ['annotation', 'annotation'],
+    ]);
   });
 
   it('maps an appearance onto a Rect given by any two opposite corners', () => {

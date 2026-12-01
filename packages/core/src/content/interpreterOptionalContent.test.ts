@@ -49,7 +49,7 @@ const annotation = (number: number, entries: string): TestObject => ({
 
 // Interprets the page with a reader of its optional content, unless `reader` is false, when `options` alone decides.
 const run = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: InterpretOptions = {}, reader = true, catalog = CATALOG): Run => {
-  const run: Run = { paints: [], texts: [], selects: [], covers: [], glyphs: [], result: { complete: true, warnings: [], operations: 0 } };
+  const run: Run = { paints: [], texts: [], selects: [], covers: [], glyphs: [], result: { complete: true, warnings: [], operations: 0, stopped: false } };
   const document = textPdf({ pages: [page], objects: [...GROUPS, ...objects], catalog });
   const base: InterpretOptions = reader ? { optionalContent: new OptionalContent(document), ...options } : options;
   const result = interpretPage(document, 0, {
@@ -319,6 +319,33 @@ describe('optional content of nested streams', () => {
       [true, false, false],
       [true, false, false],
       [0, 0, 0],
+    ]);
+  });
+
+  it('says whether optional content hides an annotation whose appearance is missing', () => {
+    const missing: Array<{ readonly index: number; readonly hidden: boolean }> = [];
+    const document = textPdf({
+      pages: [{ ...page(''), entries: '/Annots[20 0 R 21 0 R]' }],
+      objects: [
+        ...GROUPS,
+        { number: 20, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 11 0 R>>' },
+        { number: 21, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 10 0 R>>' },
+      ],
+      catalog: CATALOG,
+    });
+    const options: InterpretOptions = {
+      annotations: 'printable',
+      missingAppearance: ({ index, hidden }) => {
+        missing.push({ index, hidden });
+      },
+    };
+    interpretPage(document, 0, { ...options, optionalContent: new OptionalContent(document) });
+    interpretPage(document, 0, options);
+    expect(missing).toStrictEqual([
+      { index: 0, hidden: true },
+      { index: 1, hidden: false },
+      { index: 0, hidden: false },
+      { index: 1, hidden: false },
     ]);
   });
 

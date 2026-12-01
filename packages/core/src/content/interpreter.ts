@@ -59,6 +59,11 @@ const RANGE = pdfName('Range').bytes;
 const COMPONENT_COUNT = pdfName('N').bytes;
 const RECT = pdfName('Rect').bytes;
 const OPTIONAL_CONTENT = pdfName('OC').bytes;
+const TRANSFER = pdfName('TR').bytes;
+const TRANSFER_2 = pdfName('TR2').bytes;
+const ROOT = pdfName('Root').bytes;
+const ACRO_FORM = pdfName('AcroForm').bytes;
+const NEED_APPEARANCES = pdfName('NeedAppearances').bytes;
 
 /** The default for `InterpretOptions.maxOperations`. */
 export const MAX_OPERATIONS = 10_000_000;
@@ -157,6 +162,8 @@ export interface GraphicsState {
   /** The current blend mode, a name from 11.3.5, Tables 136 and 137; Compatible reads as Normal. */
   readonly blendMode: string;
   readonly softMask: SoftMask | undefined;
+  /** The transfer function TR2, or else TR, last set (ISO 32000-1:2008, 8.4.5, Table 58; 10.4), as written: a function, an array of four, or a name other than Identity and Default; undefined for the identity and for the function in effect at the start of the page, which is none. */
+  readonly transfer: PdfDirectObject | undefined;
   /** How the transparency groups enclosing the content are composited, a tiling pattern's cell counting as one composited with the transparency of the paint that draws it (ISO 32000-1:2008, 11.6.7): the product of their alpha constants, the first blend mode other than Normal, and whether any of them is soft-masked. Content is seen at `fillAlpha` × `group.alpha`. */
   readonly group: GroupCompositing;
 }
@@ -284,15 +291,33 @@ export interface DrawnEvent {
   readonly visiblePaints: number;
 }
 
+/**
+ * An annotation the annotations mode chooses whose normal appearance is not drawn as it stands: it has no normal appearance stream that its AS entry selects, or no Rect to place one (ISO 32000-1:2008, 12.5.5), or it is a widget in a document whose interactive form sets NeedAppearances, "specifying whether to construct appearance streams and appearance dictionaries for all widget annotations in the document" (12.7.2, Table 218); the appearance a widget has is still drawn.
+ */
+export interface MissingAppearanceEvent {
+  /** The annotation's index in the page's Annots array. */
+  readonly index: number;
+  readonly printable: boolean;
+  /** Whether the annotation's own OC entry hides it (8.11.3.3); always false when optional content is ignored. */
+  readonly hidden: boolean;
+  readonly reason: 'no-normal-appearance' | 'need-appearances';
+  readonly sequence: number;
+}
+
+/** What an event handler returns: `stop` ends the interpretation at the event, which `InterpretResult.stopped` then says; anything else goes on. */
+export type InterpretControl = 'stop' | undefined;
+
 export interface InterpretHandlers {
-  readonly paint?: (event: PaintEvent) => void;
+  readonly paint?: (event: PaintEvent) => InterpretControl;
   /** Called after the procedure of each glyph of page text in a Type 3 font runs. */
-  readonly glyph?: (event: GlyphDrawnEvent) => void;
+  readonly glyph?: (event: GlyphDrawnEvent) => InterpretControl;
   /** Called after each tiling pattern cell and Type 3 glyph procedure runs. */
-  readonly drawn?: (event: DrawnEvent) => void;
-  readonly cover?: (event: CoverEvent) => void;
-  readonly text?: (event: TextShowEvent) => void;
-  readonly select?: (event: ColorSelectEvent) => void;
+  readonly drawn?: (event: DrawnEvent) => InterpretControl;
+  readonly cover?: (event: CoverEvent) => InterpretControl;
+  readonly text?: (event: TextShowEvent) => InterpretControl;
+  readonly select?: (event: ColorSelectEvent) => InterpretControl;
+  /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
+  readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
   readonly fontKey?: (key: string) => void;
 }
@@ -347,9 +372,27 @@ export interface InterpretResult {
   /** False when some content could not be read or interpreted: undecodable streams, bad operands, missing resources. */
   readonly complete: boolean;
   readonly warnings: ReadonlyArray<InspectWarning>;
-  /** The operations executed. */
+  /** The operations executed, counting the one whose event a handler stopped at. */
   readonly operations: number;
+  /** Whether a handler stopped the interpretation: the rest of the content and the annotations were not interpreted, and nothing was reported of what the stop left open. */
+  readonly stopped: boolean;
 }
+
+// Thrown when a handler stops the interpretation, through every stream being interpreted, to interpretPage; private, so no caller can throw or catch it.
+class Stopped extends Error {
+  constructor() {
+    super('interpretation stopped');
+    this.name = 'Stopped';
+  }
+}
+
+const STOPPED = new Stopped();
+
+const stopAt = (control: InterpretControl): void => {
+  if (control === 'stop') {
+    throw STOPPED;
+  }
+};
 
 const INITIAL_COLOR: ColorSpaceUse = { space: pdfName('DeviceGray'), resourceName: undefined, components: [0], pattern: undefined };
 
@@ -371,6 +414,7 @@ const INITIAL_STATE: GraphicsState = {
   strokeAlpha: 1,
   blendMode: 'Normal',
   softMask: undefined,
+  transfer: undefined,
   group: { alpha: 1, blendMode: 'Normal', softMasked: false },
 };
 
@@ -641,8 +685,8 @@ class Interpreter {
     }
   }
 
-  result(): InterpretResult {
-    return { complete: this.complete, warnings: this.warnings, operations: this.operations };
+  result(stopped: boolean): InterpretResult {
+    return { complete: this.complete, warnings: this.warnings, operations: this.operations, stopped };
   }
 
   warn(code: InspectWarningCode, detail: string, incomplete: boolean): void {
@@ -803,17 +847,19 @@ class Interpreter {
         }
       }
     }
-    this.handlers.paint?.({
-      kind,
-      colorSpaces,
-      resources: scope.resources,
-      spaceOf,
-      state: this.state,
-      context: scope.context,
-      markedContent: this.markedContent,
-      sequence: this.sequence++,
-      hidden,
-    });
+    stopAt(
+      this.handlers.paint?.({
+        kind,
+        colorSpaces,
+        resources: scope.resources,
+        spaceOf,
+        state: this.state,
+        context: scope.context,
+        markedContent: this.markedContent,
+        sequence: this.sequence++,
+        hidden,
+      }),
+    );
   }
 
   // A paint in colours that may be patterns: the event lists the spaces patterns paint in, and each tiling pattern's cell is drawn after it, hidden with the paint.
@@ -824,7 +870,9 @@ class Interpreter {
     const marking: Array<number> = [];
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
-      const painted = isPatternSpace(use) ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), hidden, space: index }) : undefined;
+      const painted = isPatternSpace(use)
+        ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), transfer: this.state.transfer, hidden, space: index })
+        : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
         spaceOf.push(index);
@@ -851,16 +899,24 @@ class Interpreter {
     };
   }
 
-  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group`.
+  // The space a pattern paints in, when it has one of its own; a tiling pattern's cell is queued to be drawn after the paint, composited as `group` under the paint's transfer function.
   private pattern(
     step: Step,
     {
       use,
       cells,
       group,
+      transfer,
       hidden,
       space,
-    }: { use: ColorSpaceUse; cells: Array<(paint: number) => void>; group: GroupCompositing; hidden: boolean; space: number },
+    }: {
+      use: ColorSpaceUse;
+      cells: Array<(paint: number) => void>;
+      group: GroupCompositing;
+      transfer: PdfDirectObject | undefined;
+      hidden: boolean;
+      space: number;
+    },
   ): ColorSpaceUse | undefined {
     const value = use.pattern?.value;
     const dictionary = dictionaryOf(value);
@@ -881,7 +937,7 @@ class Interpreter {
     if (parent !== undefined) {
       cells.push(paint => {
         this.counted({ paint, space }, () => {
-          this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group, hidden });
+          this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group, transfer, hidden });
         });
       });
     }
@@ -889,6 +945,7 @@ class Interpreter {
   }
 
   // 8.7.3.1: the cell is painted after the reader "Installs the graphics state that was in effect at the beginning of the pattern’s parent content stream, with the current transformation matrix altered by the pattern matrix"; 11.6.7: "those parameters related to transparency (blend mode, soft mask, and alpha constant) shall be initialized to their standard default values".
+  // 11.7.5.2: the transfer function at a point is that "in effect at the time of painting the last (topmost) elementary graphics object", here the paint whose colour the pattern is; one the parent stream began with is kept where the paint has none.
   private tilingCell(
     step: Step,
     {
@@ -897,10 +954,27 @@ class Interpreter {
       base,
       parent,
       group,
+      transfer,
       hidden,
-    }: { value: PdfObject; stream: PdfStream; base: ColorSpaceUse | undefined; parent: PatternUse; group: GroupCompositing; hidden: boolean },
+    }: {
+      value: PdfObject;
+      stream: PdfStream;
+      base: ColorSpaceUse | undefined;
+      parent: PatternUse;
+      group: GroupCompositing;
+      transfer: PdfDirectObject | undefined;
+      hidden: boolean;
+    },
   ): void {
-    const initial: GraphicsState = { ...parent.parentState, fillAlpha: 1, strokeAlpha: 1, blendMode: 'Normal', softMask: undefined, group };
+    const initial: GraphicsState = {
+      ...parent.parentState,
+      fillAlpha: 1,
+      strokeAlpha: 1,
+      blendMode: 'Normal',
+      softMask: undefined,
+      transfer: transfer ?? parent.parentState.transfer,
+      group,
+    };
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, initial.ctm);
     const state: GraphicsState = base === undefined ? { ...initial, ctm } : { ...initial, ctm, fill: base, stroke: base };
     const reference = value.kind === 'reference' ? value : undefined;
@@ -1211,6 +1285,7 @@ class Interpreter {
       this.warn('resource-missing', `${where}: the ExtGState resource ${latin1(name)} is not a dictionary`, true);
     }
     if (parameters !== undefined) {
+      this.transferFunction(parameters);
       this.transparency(parameters, step);
     }
     const font = this.deref(parameters?.get(FONT));
@@ -1226,6 +1301,17 @@ class Interpreter {
         this.state = { ...this.state, font: this.font(key, () => this.fonts.font(fontValue, key)), fontSize };
       }
     }
+  }
+
+  // 8.4.5, Table 58: TR2 is "Same as TR except that the value may also be the name Default, denoting the transfer function that was in effect at the start of the page. If both TR and TR2 are present in the same graphics state parameter dictionary, TR2 shall take precedence"; for TR, "The name Identity may be used to represent the identity function".
+  private transferFunction(parameters: PdfDictionaryEntries): void {
+    const value = parameters.get(TRANSFER_2) ?? parameters.get(TRANSFER);
+    if (value === undefined) {
+      return;
+    }
+    const resolved = this.deref(value);
+    const name = resolved?.kind === 'name' ? latin1(resolved.bytes) : undefined;
+    this.state = { ...this.state, transfer: name === 'Identity' || name === 'Default' ? undefined : value };
   }
 
   // 8.4.5, Table 58: ca, CA, BM and SMask. 11.7.4.2: "The Compatible blend mode shall be treated as equivalent to Normal".
@@ -1388,19 +1474,21 @@ class Interpreter {
     }
     const text = this.sequence;
     if (scope.pageText) {
-      this.handlers.text?.({
-        font,
-        string,
-        adjustment,
-        ...start,
-        glyphs,
-        unsplit: split.kind === 'glyphs' ? undefined : split,
-        state: this.state,
-        context: scope.context,
-        markedContent: this.markedContent,
-        sequence: this.sequence++,
-        hidden,
-      });
+      stopAt(
+        this.handlers.text?.({
+          font,
+          string,
+          adjustment,
+          ...start,
+          glyphs,
+          unsplit: split.kind === 'glyphs' ? undefined : split,
+          state: this.state,
+          context: scope.context,
+          markedContent: this.markedContent,
+          sequence: this.sequence++,
+          hidden,
+        }),
+      );
     }
     // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so in every other mode each glyph is drawn.
     if (font.type3 !== undefined && renderMode !== 3) {
@@ -1450,7 +1538,7 @@ class Interpreter {
       this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
     });
     if (pageGlyph !== undefined) {
-      this.handlers.glyph?.({ ...pageGlyph, described, paints: counted.paints, visiblePaints: counted.visible, seenPaints: counted.seen });
+      stopAt(this.handlers.glyph?.({ ...pageGlyph, described, paints: counted.paints, visiblePaints: counted.visible, seenPaints: counted.seen }));
     }
   }
 
@@ -1463,7 +1551,7 @@ class Interpreter {
     } finally {
       this.counters.pop();
     }
-    this.handlers.drawn?.({ ...drawn, paints: counter.paints, visiblePaints: counter.visible });
+    stopAt(this.handlers.drawn?.({ ...drawn, paints: counter.paints, visiblePaints: counter.visible }));
     return counter;
   }
 
@@ -1528,7 +1616,7 @@ class Interpreter {
     } else {
       this.ignored = target === 'fill' ? { ...this.ignored, fill: use } : { ...this.ignored, stroke: use };
     }
-    this.handlers.select?.({ target, use, context: scope.context, sequence: this.sequence++, skippable: scope.skippable });
+    stopAt(this.handlers.select?.({ target, use, context: scope.context, sequence: this.sequence++, skippable: scope.skippable }));
   }
 
   private device(target: 'fill' | 'stroke', family: string, step: Step & { readonly values: ReadonlyArray<PdfDirectObject> }): void {
@@ -1675,15 +1763,25 @@ class Interpreter {
     this.path = undefined;
   }
 
-  // 12.5.5: the normal appearance of each chosen annotation, a single stream or the state of a subdictionary that AS names, drawn under the matrix AA.
+  // 12.7.2, Table 218: the interactive form dictionary's NeedAppearances.
+  private needAppearances(): boolean {
+    const catalog = dictionaryOf(this.deref(this.document.structure.trailer.get(ROOT)));
+    const flag = this.deref(dictionaryOf(this.deref(catalog?.get(ACRO_FORM)))?.get(NEED_APPEARANCES));
+    return flag?.kind === 'boolean' && flag.value;
+  }
+
+  // 12.5.5: the normal appearance of each chosen annotation, a single stream or the state of a subdictionary that AS names, drawn under the matrix AA; an appearance that is missing or that a reader constructs is reported.
   drawAnnotations(page: PageEntry, pageScope: Scope, mode: 'printable' | 'all'): void {
     const annotations = this.deref(dictionaryOf(this.deref(page.reference))?.get(ANNOTS));
+    let needAppearances: boolean | undefined;
     for (const [index, item] of annotations?.kind === 'array' ? annotations.items.entries() : []) {
       const annotation = dictionaryOf(this.deref(item));
       const { printable } = annotationFlags(this.deref(annotation?.get(FLAGS)));
       if (annotation === undefined || (mode === 'printable' && !printable)) {
         continue;
       }
+      // 8.11.3.3: an annotation with an OC entry is visible "only if the flags have the appropriate settings and the group or membership dictionary indicates it shall be visible"; 8.11.3.1 lets a reader skip one that is hidden.
+      const hidden = this.optionalContent !== undefined && this.visibility(annotation.get(OPTIONAL_CONTENT)) === 'hidden';
       const normal = dictionaryOf(this.deref(annotation.get(APPEARANCE)))?.get(NORMAL_APPEARANCE);
       const resolved = this.deref(normal);
       const state = this.deref(annotation.get(APPEARANCE_STATE));
@@ -1693,11 +1791,18 @@ class Interpreter {
       }
       const stream = this.deref(value);
       const rectangle = this.rectangleOf(annotation.get(RECT));
+      const subtype = this.deref(annotation.get(SUBTYPE));
+      if (subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget') {
+        needAppearances ??= this.needAppearances();
+      }
+      const constructed = needAppearances === true && subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget';
+      if (constructed || stream?.kind !== 'stream' || rectangle === undefined) {
+        const reason = constructed ? 'need-appearances' : 'no-normal-appearance';
+        stopAt(this.handlers.missingAppearance?.({ index, printable, hidden, reason, sequence: this.sequence++ }));
+      }
       if (stream?.kind !== 'stream' || rectangle === undefined) {
         continue;
       }
-      // 8.11.3.3: an annotation with an OC entry is visible "only if the flags have the appropriate settings and the group or membership dictionary indicates it shall be visible"; 8.11.3.1 lets a reader skip one that is hidden.
-      const hidden = this.optionalContent !== undefined && this.visibility(annotation.get(OPTIONAL_CONTENT)) === 'hidden';
       const drawing: FormDrawing = {
         source: { kind: 'annotation', index, printable },
         base: { ...INITIAL_STATE, ctm: this.appearanceMatrix(stream, rectangle) },
@@ -1764,7 +1869,7 @@ class Interpreter {
       const [left, bottom, right, top] = rectangle;
       const placed = clip.classifyQuad([left, bottom, right, bottom, right, top, left, top]);
       if (placed !== 'outside' && placed !== 'unknown') {
-        this.handlers.cover?.({ rectangle, clip, context: scope.context, sequence: this.sequence++ });
+        stopAt(this.handlers.cover?.({ rectangle, clip, context: scope.context, sequence: this.sequence++ }));
       }
     }
   }
@@ -1916,7 +2021,7 @@ const pageResources = (
 };
 
 /**
- * Interprets a page's content: the graphics state, colour, text state and text positioning, calling the handlers with each paint, text-show and colour-space selection event in content order.
+ * Interprets a page's content: the graphics state, colour, text state and text positioning, calling the handlers with each paint, text-show and colour-space selection event in content order, until a handler returns `stop`.
  * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, an annotations mode outside the type, or a limit that is not a non-negative safe integer throws InvalidArgumentError, and a decoded size past the document's limits, content past the interpreter's limits or optional content past the reader's limits ResourceLimitError.
  */
 export const interpretPage = (document: DocumentInternals, pageIndex: number, options: InterpretOptions = {}): InterpretResult => {
@@ -1949,10 +2054,17 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
     hidden: false,
     skippable: false,
   };
-  interpreter.run(content.streams, scope);
-  interpreter.finish();
-  if (annotations !== 'none') {
-    interpreter.drawAnnotations(page, scope, annotations);
+  try {
+    interpreter.run(content.streams, scope);
+    interpreter.finish();
+    if (annotations !== 'none') {
+      interpreter.drawAnnotations(page, scope, annotations);
+    }
+  } catch (error: unknown) {
+    if (error !== STOPPED) {
+      throw error;
+    }
+    return interpreter.result(true);
   }
-  return interpreter.result();
+  return interpreter.result(false);
 };
