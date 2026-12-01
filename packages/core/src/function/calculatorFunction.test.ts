@@ -233,6 +233,8 @@ describe('calculator programs', () => {
     ['{ 1 } true exch if', 'calculator-syntax'],
     ['true { 1 } { 2 } exch ifelse', 'calculator-syntax'],
     ['pop 1 { 0 } pop', 'calculator-syntax'],
+    ['true 1 { 0.2 } ifelse', 'calculator-syntax'],
+    ['true { 0.1 } { 0.2 } { 0.3 } ifelse', 'calculator-syntax'],
     ['1 0 div', 'calculator-undefined-result'],
     ['1e308 10 mul', 'calculator-undefined-result'],
     ['-1 sqrt', 'calculator-range'],

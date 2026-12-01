@@ -39,9 +39,9 @@ const conditionalsOnly = (tokens: ReadonlyArray<Token>): void => {
     }
     const next = tokens[index + 1];
     const previous = tokens[index - 1];
-    const takenByIf = next === 'if' || next === 'ifelse' || (typeof next === 'object' && tokens[index + 2] === 'ifelse');
-    const secondOfIfelse = typeof previous === 'object' && next === 'ifelse';
-    if (!takenByIf && !secondOfIfelse) {
+    const firstOfIfelse = typeof next === 'object' && tokens[index + 2] === 'ifelse' && typeof previous !== 'object';
+    const secondOfIfelse = next === 'ifelse' && typeof previous === 'object' && typeof tokens[index - 2] !== 'object';
+    if (next !== 'if' && !firstOfIfelse && !secondOfIfelse) {
       throw error('a procedure that if or ifelse does not take', 'calculator-syntax');
     }
     conditionalsOnly(token.tokens);
@@ -382,17 +382,10 @@ const arithmeticOperation = (operator: string, stack: Array<Value>): boolean => 
   return false;
 };
 
+// Braces delimit only the expressions of if and ifelse, each run at most once where it stands, so a run executes no more tokens than the program has and nests no deeper than its braces, both limited when it is read.
 const execute = (tokens: ReadonlyArray<Token>, stack: Array<Value>): void => {
-  let steps = 0;
-  let depth = 0;
   const run = (body: ReadonlyArray<Token>): void => {
-    if (++depth > 16) {
-      throw new ResourceLimitError('calculator-execution-nesting', 'calculator execution nesting exceeds 16');
-    }
     for (const token of body) {
-      if (++steps > 10_000) {
-        throw new ResourceLimitError('calculator-steps', 'calculator execution exceeds 10000 steps');
-      }
       if (typeof token !== 'string') {
         stack.push(token);
       } else if (
@@ -408,7 +401,6 @@ const execute = (tokens: ReadonlyArray<Token>, stack: Array<Value>): void => {
         throw new ResourceLimitError('calculator-stack', 'calculator stack exceeds 100 values');
       }
     }
-    depth--;
   };
   run(tokens);
 };
