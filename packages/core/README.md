@@ -121,6 +121,7 @@ What does not count, and what bounds it instead:
 - Content that `checkPdfX4` and `preparePdfX4Pages` lex outside the interpreter, and CMap programs, are lexed without the per-value charge; decoding them counts.
 - `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile`, `parseTrueTypeFont` and `createPdfFunction` called directly, and Illustrator's private data, are bounded by their own caps.
 - Writing a save's output is not counted; the objects it parses and the streams it decodes are.
+- Building an embedded font's objects (`embedFont`) is not counted, since it reads the font, not the document: `maxFontBytes` bounds the font, and the build is linear in it. The append that shows the font reads the page as any append does, and the font's streams count like any other once a later call decodes them.
 - The search for a stream's `endstream` keyword when its Length is wrong is not counted.
 
 ### Image bytes
@@ -224,7 +225,7 @@ A created document numbers each font's six objects after its groups, in the orde
 | Restricted or bitmap-only fsType without `'granted'`                             | `ValidationError`      | `'font-embedding-restricted'` |
 | A document or font this library did not make, or another `embeddingRights`       | `InvalidArgumentError` |                               |
 
-The work is linear in the font's `loca`, `hmtx` and kept glyph data plus the characters shown, and `maxFontBytes` already bounds the font.
+The work is linear in the font's `loca`, `hmtx` and kept glyph data plus the characters shown, and `maxFontBytes` already bounds the font. `embedFont` reads nothing of a loaded document, so it is no operation of its own; each append that shows the font builds its objects inside that append's operation, without charging `maxProcessedBytes`, and an append that fails undoes the objects it wrote for the font.
 
 ## Resource limit errors
 

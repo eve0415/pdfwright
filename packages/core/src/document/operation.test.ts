@@ -305,9 +305,15 @@ type Row<Target> =
   | { readonly exempt: string; readonly rereads?: { readonly read: (target: Target) => PdfObject | PdfDictionaryEntries | undefined; readonly gives: string } };
 
 type Core = typeof core;
-// The exports whose first parameter is a loaded document.
+// The exports whose first parameter accepts a loaded document; a function without parameters infers unknown, which accepts anything and takes no document.
 type TakesDocument = {
-  [Name in keyof Core]: Core[Name] extends (document: infer First, ...rest: never) => void ? ([First] extends [LoadedDocument] ? Name : never) : never;
+  [Name in keyof Core]: Core[Name] extends (document: infer First, ...rest: never) => void
+    ? [LoadedDocument] extends [First]
+      ? unknown extends First
+        ? never
+        : Name
+      : never
+    : never;
 }[keyof Core];
 
 const exhaustible = <Target>(rows: Readonly<Record<string, Row<Target>>>): Array<readonly [string, (target: Target) => void]> =>
@@ -433,6 +439,11 @@ describe('every public entry point that takes a document', () => {
     pieceInfo: { exhausts: page => page.pieceInfo() },
   } as const satisfies Record<keyof LoadedPage, Row<LoadedPage>>;
 
+  // The function exports that take a loaded document and read none of it, and why.
+  const exemptFunctions = {
+    embedFont: 'a handle for appended content, made from the font alone; the appends that show text with it build its objects in their own operations',
+  } as const satisfies Partial<Record<TakesDocument, string>>;
+
   const functionRows = {
     convertToCmyk: document =>
       core.convertToCmyk(document, {
@@ -452,7 +463,7 @@ describe('every public entry point that takes a document', () => {
     readMetadata: document => core.readMetadata(document),
     setMetadata: document => core.setMetadata(document, { title: 'New', modificationDate: date }),
     compareDocuments: document => core.compareDocuments(document, loadDocument(variant, { maxProcessedBytes: budget })),
-  } as const satisfies Record<TakesDocument, (document: LoadedDocument) => void>;
+  } as const satisfies Record<Exclude<TakesDocument, keyof typeof exemptFunctions>, (document: LoadedDocument) => void>;
 
   // The function exports that take no loaded document: values, bytes, profiles, created documents, or text already extracted. loadDocument is an operation of its own, tested above.
   const takesNoDocument = [
@@ -528,7 +539,7 @@ describe('every public entry point that takes a document', () => {
     const exported = Object.entries(core)
       .filter(([, value]) => typeof value === 'function')
       .map(([name]) => name);
-    expect([...Object.keys(functionRows), ...takesNoDocument].toSorted()).toStrictEqual(exported.toSorted());
+    expect([...Object.keys(functionRows), ...Object.keys(exemptFunctions), ...takesNoDocument].toSorted()).toStrictEqual(exported.toSorted());
   });
 
   const calls = [
