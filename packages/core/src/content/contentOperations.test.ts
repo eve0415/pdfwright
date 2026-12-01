@@ -10,6 +10,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfName } from '../object/pdfObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
@@ -532,6 +533,18 @@ describe('readContentOperations', () => {
     expect(operators(outcome(reader))).toStrictEqual(['BI']);
   });
 
+  it('yields operations that a caller can keep, each unchanged after the ones read later', () => {
+    const content = '1 0 0 RG 2 w /A gs q Q';
+    const at = (operator: string): number => content.indexOf(` ${operator}`) + 1;
+    expect([...readContentOperations(latin1Bytes(content))]).toStrictEqual([
+      { operator: 'RG', operands: [integer(1), integer(0), integer(0)], stream: 0, offset: at('RG') },
+      { operator: 'w', operands: [integer(2)], stream: 0, offset: at('w') },
+      { operator: 'gs', operands: [name('A')], stream: 0, offset: at('gs') },
+      { operator: 'q', operands: [], stream: 0, offset: at('q') },
+      { operator: 'Q', operands: [], stream: 0, offset: at('Q') },
+    ]);
+  });
+
   it('keeps names that a caller changes out of later operations', () => {
     const reader = readContentOperations(latin1Bytes('/A gs /A gs'));
     const first = reader.next();
@@ -630,6 +643,8 @@ describe('readContentOperations', () => {
     it.each([
       ['a negative maxNesting', { maxNesting: -1 }],
       ['a fractional maxNesting', { maxNesting: 1.5 }],
+      ['a negative maxOperations', { maxOperations: -1 }],
+      ['a fractional maxOperations', { maxOperations: 1.5 }],
       ['a maxNesting that is not a number', { maxNesting: '8' }],
       ['an infinite maxOperations', { maxOperations: Number.POSITIVE_INFINITY }],
       ['a maxOperations of NaN', { maxOperations: Number.NaN }],
@@ -646,6 +661,19 @@ describe('readContentOperations', () => {
     ])('refuses content that is %s when called', (_, content) => {
       // @ts-expect-error -- a caller without type checking can pass any value.
       expect(() => readContentOperations(content)).toThrow(InvalidArgumentError);
+    });
+
+    // As LoadOptions and InflateOptions read them, null takes the default.
+    it('reads a maxNesting of null as 256 and a maxOperations of null as 10,000,000', () => {
+      // @ts-expect-error -- a caller without type checking can pass null.
+      const nullNesting = (depth: number): Outcome => publicRead(nested(depth), { maxNesting: null });
+      // @ts-expect-error -- a caller without type checking can pass null.
+      const nullOperations = publicRead('q 1 w Q 2', { maxOperations: null });
+      expect([operators(nullNesting(256)), nullNesting(257), nullOperations]).toStrictEqual([
+        ['TJ'],
+        { read: [], thrown: 'ResourceLimitError max-nesting' },
+        publicRead('q 1 w Q 2'),
+      ]);
     });
 
     it('accepts the largest safe integer as maxOperations', () => {
@@ -765,87 +793,185 @@ const ANNEX_A_OPERATORS =
   'b B b* B* BDC BMC BT BX c cm CS cs d d0 d1 Do DP EMC ET EX f F f* G g gs h i j J K k l m M MP n q Q re RG rg ri s S SC sc SCN scn sh T* Tc Td TD Tf Tj TJ TL Tm Tr Ts Tw Tz v w W W* y \' "'.split(
     ' ',
   );
-// Table 94 abbreviations and the full names of the standard filters.
-const FILTERS = [
-  'AHx',
-  'A85',
-  'LZW',
-  'Fl',
-  'RL',
-  'CCF',
-  'DCT',
-  'ASCIIHexDecode',
-  'ASCII85Decode',
-  'LZWDecode',
-  'FlateDecode',
-  'RunLengthDecode',
-  'CCITTFaxDecode',
-  'DCTDecode',
-];
-const SCALARS = [
-  '0',
-  '-12',
-  '+7',
-  '1.5',
-  '-.5',
-  '4.',
-  '/A',
-  '/#41b',
-  '/',
-  String.raw`(a\)b)`,
-  '(nested (pair))',
-  String.raw`(\101\n)`,
-  '<41 42>',
-  '<>',
-  '<4>',
-  'true',
-  'false',
-  'null',
-  '3 0 R',
-];
-const MALFORMED = ['1..2', '--1', ']', '>>', ')', '{', '}', 'ID', 'EI'];
+// A value with the text that writes it.
+interface Written {
+  readonly text: string;
+  readonly value: PdfDirectObject;
+}
 
-const { anyOperand } = fc.letrec<{ anyOperand: string }>(tie => ({
-  anyOperand: fc.oneof(
-    { depthSize: 'small', maxDepth: 6 },
-    fc.constantFrom(...SCALARS, ...MALFORMED),
-    fc.array(tie('anyOperand'), { maxLength: 3 }).map(items => `[${items.join(' ')}]`),
+const written = (text: string, value: PdfDirectObject): Written => ({ text, value });
+const stringValue = (text: string, encoding: 'literal' | 'hex'): PdfDirectObject => ({ kind: 'string', bytes: latin1Bytes(text), encoding });
+
+const SCALARS: ReadonlyArray<Written> = [
+  written('0', { kind: 'integer', value: 0 }),
+  written('-12', { kind: 'integer', value: -12 }),
+  written('+7', { kind: 'integer', value: 7 }),
+  written('1.5', { kind: 'real', value: 1.5 }),
+  written('-.5', { kind: 'real', value: -0.5 }),
+  written('4.', { kind: 'real', value: 4 }),
+  written('/A', { kind: 'name', bytes: latin1Bytes('A') }),
+  written('/#41b', { kind: 'name', bytes: latin1Bytes('Ab') }),
+  written('/', { kind: 'name', bytes: latin1Bytes('') }),
+  written(String.raw`(a\)b)`, stringValue('a)b', 'literal')),
+  written('(nested (pair))', stringValue('nested (pair)', 'literal')),
+  written(String.raw`(\101\n)`, stringValue('A\n', 'literal')),
+  written('<41 42>', stringValue('AB', 'hex')),
+  written('<>', stringValue('', 'hex')),
+  written('<4>', stringValue('@', 'hex')),
+  written('true', { kind: 'boolean', value: true }),
+  written('false', { kind: 'boolean', value: false }),
+  written('null', { kind: 'null' }),
+  written('3 0 R', { kind: 'reference', objectNumber: 3, generation: 0 }),
+  written('1..2', { kind: 'invalid', bytes: latin1Bytes('1..2'), reason: 'malformed-number' }),
+];
+
+const { value: anyValue } = fc.letrec<{ value: Written }>(tie => ({
+  value: fc.oneof(
+    { depthSize: 'small', maxDepth: 3 },
+    fc.constantFrom(...SCALARS),
     fc
-      .array(fc.tuple(fc.constantFrom('/K', '/L', '/K'), tie('anyOperand')), { maxLength: 3 })
-      .map(entries => `<<${entries.map(([key, value]) => `${key} ${value}`).join(' ')}>>`),
+      .array(tie('value'), { maxLength: 3 })
+      .map(items => written(`[${items.map(item => item.text).join(' ')}]`, { kind: 'array', items: items.map(item => item.value) })),
+    fc.uniqueArray(fc.tuple(fc.constantFrom('K', 'L', 'M'), tie('value')), { selector: ([key]) => key, maxLength: 3 }).map(entries =>
+      written(`<<${entries.map(([key, entry]) => `/${key} ${entry.text}`).join(' ')}>>`, {
+        kind: 'dictionary',
+        entries: new PdfDictionaryEntries(entries.map(([key, entry]) => [latin1Bytes(key), entry.value])),
+      }),
+    ),
   ),
 }));
-const inlineImage = fc
-  .tuple(
-    fc.option(
-      fc.oneof(
-        fc.constantFrom(...FILTERS).map(filter => `/${filter}`),
-        fc.array(fc.constantFrom(...FILTERS), { minLength: 1, maxLength: 2 }).map(list => `[/${list.join(' /')}]`),
-      ),
-    ),
-    fc.integer({ min: 1, max: 3 }),
-    fc.array(fc.constantFrom('E', 'I', ' ', '\n', 'A', '\u0000', 'ÿ', 'Ø', 'Ù', 'þ'), { maxLength: 12 }),
-  )
-  .map(([filter, width, data]) => `BI /W ${String(width)} /H 1 /BPC 8 /CS /G${filter === null ? '' : ` /F ${filter}`} ID ${data.join('')} EI`);
-const unit = fc.oneof(
-  { weight: 4, arbitrary: anyOperand },
-  { weight: 3, arbitrary: fc.constantFrom(...ANNEX_A_OPERATORS, 'foo', 'BX', 'EX') },
-  { weight: 1, arbitrary: inlineImage },
-  { weight: 1, arbitrary: fc.constantFrom('% comment Do\n', '%\r', '%%EOF\r\n') },
+
+// An operand as it is written and as it reads: a value, or a closing delimiter or brace with nothing open.
+interface WrittenOperand {
+  readonly text: string;
+  readonly value: ContentOperand;
+}
+
+const operand = fc.oneof(
+  { weight: 6, arbitrary: anyValue.map((entry): WrittenOperand => entry) },
+  {
+    weight: 1,
+    arbitrary: fc
+      .constantFrom(']', '>>', ')', '{', '}')
+      .map((text): WrittenOperand => ({ text, value: { kind: 'stray-delimiter', bytes: latin1Bytes(text) } })),
+  },
 );
-const separator = fc.constantFrom(' ', '\n', '\r\n', '\t', '\f', '\u0000', '  ');
-const tail = fc.constantFrom('', '(unterminated', '<4G>', '[1 m]', '<<1 2>>', '[[[[[[]]]]]] TJ', 'BI /W 1 ID xx', '[1 2');
-const contentStreams = fc.tuple(fc.array(fc.tuple(unit, separator, fc.boolean()), { maxLength: 30 }), tail).map(([units, end]) => {
-  const streams: Array<Array<string>> = [[]];
-  for (const [text, space, cut] of units) {
-    if (cut) {
-      streams.push([]);
-    }
-    streams.at(-1)?.push(text, space);
-  }
-  streams.at(-1)?.push(end);
-  return streams.map(stream => stream.join(''));
+
+// An inline image as it is written, the parameters and data it reads as, and the white space between its data and EI.
+interface WrittenImage {
+  readonly parameters: string;
+  readonly values: ReadonlyArray<PdfDirectObject>;
+  readonly data: string;
+  readonly before: string;
+}
+
+const grayParameters = (width: number): ReadonlyArray<PdfDirectObject> => [
+  ...['W', width, 'H', 1, 'BPC', 8].map((entry): PdfDirectObject => (typeof entry === 'number' ? { kind: 'integer', value: entry } : pdfName(entry))),
+  pdfName('CS'),
+  pdfName('G'),
+];
+
+// SOI, a COM segment holding EI between white space, SOS, scan data and EOI (ITU-T T.81 (1992), B.1.1.4).
+const DCT_DATA = `ÿØÿþ\u0000\u0006 EI ÿÚ\u0000\u0008\u0001\u0001\u0000\u0000?\u0000abcÿÙ`;
+
+const image = fc.oneof(
+  // Unfiltered data is measured, so the EI in its samples and the white space before EI, however long, do not end it early.
+  fc.integer({ min: 1, max: 4 }).chain(width =>
+    fc
+      .tuple(
+        fc.array(fc.constantFrom('E', 'I', ' ', '\n', 'A', 'ÿ'), { minLength: width, maxLength: width }),
+        fc.array(fc.constantFrom(' ', '\n', '\r', '\t', '\f', '\u0000'), { minLength: 1, maxLength: 80 }),
+      )
+      .map(([samples, space]): WrittenImage => ({
+        parameters: `/W ${String(width)} /H 1 /BPC 8 /CS /G`,
+        values: grayParameters(width),
+        data: samples.join(''),
+        before: space.join(''),
+      })),
+  ),
+  // ISO 32000-1:2008, 8.9.7, Table 94 abbreviations and full names; hexadecimal digits never hold EI between white space.
+  fc
+    .tuple(
+      fc.constantFrom('AHx', 'A85', 'LZW', 'Fl', 'RL', 'CCF', 'ASCIIHexDecode', 'FlateDecode'),
+      fc.array(fc.constantFrom(...'0123456789ABCDEF'.split('')), { maxLength: 8 }),
+    )
+    .map(([filter, digits]): WrittenImage => ({
+      parameters: `/W 1 /H 1 /BPC 8 /CS /G /F /${filter}`,
+      values: [...grayParameters(1), pdfName('F'), pdfName(filter)],
+      data: digits.join(''),
+      before: ' ',
+    })),
+  fc.constantFrom('DCT', 'DCTDecode').map((filter): WrittenImage => ({
+    parameters: `/W 1 /H 1 /BPC 8 /CS /G /F /${filter}`,
+    values: [...grayParameters(1), pdfName('F'), pdfName(filter)],
+    data: DCT_DATA,
+    before: '\n',
+  })),
+);
+
+const item = fc.oneof(
+  { weight: 4, arbitrary: fc.tuple(fc.array(operand, { maxLength: 4 }), fc.constantFrom(...ANNEX_A_OPERATORS, 'foo', 'BX', 'EX')) },
+  { weight: 1, arbitrary: fc.tuple(fc.array(operand, { maxLength: 2 }), image) },
+);
+
+// Separators start with white space, so that EI is followed by white space; a comment holds an operator and a delimiter that must not be read.
+const layout = fc.array(fc.tuple(fc.constantFrom(' ', '\n', '\r\n', '\t', '\f', '\u0000', '  ', '\n% Do ] (\n'), fc.boolean()), {
+  minLength: 1,
+  maxLength: 64,
 });
+
+interface Place {
+  readonly stream: number;
+  readonly offset: number;
+}
+
+interface Expected {
+  readonly streams: ReadonlyArray<string>;
+  readonly outcome: Outcome;
+}
+
+// Writes the items and leftover operands as content, divided into streams between tokens, and the operations and return value they read as.
+const assemble = (
+  items: ReadonlyArray<readonly [ReadonlyArray<WrittenOperand>, string | WrittenImage]>,
+  leftover: ReadonlyArray<WrittenOperand>,
+  spacing: ReadonlyArray<readonly [string, boolean]>,
+): Expected => {
+  const streams: Array<string> = [];
+  let current = '';
+  let unit = 0;
+  const put = (text: string): Place => {
+    const [space, cut] = spacing[unit++ % spacing.length] ?? [' ', false];
+    if (cut) {
+      streams.push(current);
+      current = '';
+    }
+    const place = { stream: streams.length, offset: current.length };
+    current = `${current}${text}${space}`;
+    return place;
+  };
+  const read: Array<ContentOperation> = [];
+  for (const [operands, last] of items) {
+    for (const { text } of operands) {
+      put(text);
+    }
+    const values = operands.map(({ value }) => value);
+    if (typeof last === 'string') {
+      read.push({ operator: last, operands: values, ...put(last) });
+    } else {
+      const place = put(`BI ${last.parameters} ID ${last.data}${last.before}EI`);
+      read.push({ operator: 'BI', operands: values, inlineImage: { parameters: last.values, data: latin1Bytes(last.data) }, ...place });
+    }
+  }
+  for (const { text } of leftover) {
+    put(text);
+  }
+  streams.push(current);
+  return { streams, outcome: { read, returned: leftover.map(({ value }) => value) } };
+};
+
+const content = fc
+  .tuple(fc.array(item, { maxLength: 20 }), fc.array(operand, { maxLength: 3 }), layout)
+  .map(([items, leftover, spacing]) => assemble(items, leftover, spacing));
 
 // Whole objects and operators, so that every boundary between two of them is a boundary between lexical tokens.
 const OPERAND_UNITS = ['0', '-12', '1.5', '/A', '/Name#20x', '(a b)', '<41>', '[1 (x) /N]', '<</K 1/L[2]>>', 'true', 'null'];
@@ -914,13 +1040,10 @@ describe('properties', () => {
       }),
     );
   });
-  it('yields from readContentOperations exactly what the internal reader yields, returns and throws', () => {
+  it('yields the operations and returns the operands that generated content was written from', () => {
     fc.assert(
-      fc.property(contentStreams, streams => {
-        const split = streams.map(text => latin1Bytes(text));
-        const whole = latin1Bytes(streams.join(''));
-        expect(outcome(readContentOperations(split, { maxNesting: 4 }))).toStrictEqual(outcome(readContent(split, 4)));
-        expect(outcome(readContentOperations(whole, { maxNesting: 4 }))).toStrictEqual(outcome(readContent(whole, 4)));
+      fc.property(content, ({ streams, outcome: expected }) => {
+        expect(outcome(readContentOperations(streams.map(text => latin1Bytes(text))))).toStrictEqual(expected);
       }),
     );
   });

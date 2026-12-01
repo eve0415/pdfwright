@@ -142,6 +142,8 @@ describe('public API', () => {
   });
 });
 
+const integers = (...values: ReadonlyArray<number>) => values.map(value => ({ kind: 'integer', value }));
+
 const syntheticFont = (fsType: number) =>
   parseTrueTypeFont(syntheticTrueType({ name: 'PublicApi', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]], os2: { fsType } }));
 
@@ -250,12 +252,15 @@ describe('@pdfwright/core', () => {
       throw new Error('the saved page has no content stream');
     }
     const data = contents.dictionary.has(pdfName('Filter').bytes) ? inflateZlib(contents.data).data : contents.data;
-    expect([...readContentOperations(data)].map(({ operator, operands }) => [operator, operands.length])).toStrictEqual([
-      ['q', 0],
-      ['k', 4],
-      ['re', 4],
-      ['f', 0],
-      ['Q', 0],
+    const text = new TextDecoder('latin1').decode(data);
+    // Where the operator is, as the first token that is written as it.
+    const at = (operator: string): number => [...text.matchAll(/\S+/gu)].find(([token]) => token === operator)?.index ?? -1;
+    expect([...readContentOperations(data)]).toStrictEqual([
+      { operator: 'q', operands: [], stream: 0, offset: at('q') },
+      { operator: 'k', operands: integers(0, 0, 0, 1), stream: 0, offset: at('k') },
+      { operator: 're', operands: integers(10, 20, 30, 40), stream: 0, offset: at('re') },
+      { operator: 'f', operands: [], stream: 0, offset: at('f') },
+      { operator: 'Q', operands: [], stream: 0, offset: at('Q') },
     ]);
   });
 
