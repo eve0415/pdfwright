@@ -449,6 +449,35 @@ describe('readXmp', () => {
     expect(limitReason(text, maxXmpTokens === undefined ? {} : { maxXmpTokens })).toBe(reason);
   });
 
+  it('reads a packet of exactly maxXmpBytes bytes and throws ResourceLimitError one byte past it, before decoding', () => {
+    const bytes = encode(sevenTokens);
+    // An undecodable byte after the packet: refused for its length, not for its encoding.
+    const undecodable = Uint8Array.from([...bytes, 0xff]);
+    expect([
+      limitReason(sevenTokens, { maxXmpBytes: bytes.length }),
+      limitReason(sevenTokens, { maxXmpBytes: bytes.length - 1 }),
+      readXmp(undecodable, { maxXmpBytes: bytes.length + 1 }),
+    ]).toStrictEqual([readXmp(bytes), 'max-xmp-bytes', { ok: false, reason: 'undecodable' }]);
+    expect(() => readXmp(undecodable, { maxXmpBytes: bytes.length })).toThrow(
+      expect.objectContaining({ constructor: ResourceLimitError, reason: 'max-xmp-bytes' }),
+    );
+  });
+
+  // White space after the root element is read without making a token.
+  const padded = (length: number): string => `${sevenTokens}${' '.repeat(length - sevenTokens.length)}`;
+
+  it('reads 16 MiB by default and throws ResourceLimitError at one byte more', () => {
+    expect([limitReason(padded(16 * 1024 * 1024)), limitReason(padded(16 * 1024 * 1024 + 1))]).toStrictEqual([readXmp(encode(sevenTokens)), 'max-xmp-bytes']);
+  }, 60_000);
+
+  it.each([0, -1, 1.5, Number.NaN, 536_870_889])('refuses maxXmpBytes %d before reading', maxXmpBytes => {
+    expect(() => readXmp(encode(sevenTokens), { maxXmpBytes })).toThrow(InvalidArgumentError);
+  });
+
+  it('accepts maxXmpBytes up to 536,870,888, the longest string every runtime holds', () => {
+    expect(readXmp(encode(sevenTokens), { maxXmpBytes: 536_870_888 })).toStrictEqual(readXmp(encode(sevenTokens)));
+  });
+
   it.each([0, -1, 1.5, Number.POSITIVE_INFINITY, Number.NaN])('refuses maxXmpTokens %d before reading', maxXmpTokens => {
     expect(() => readXmp(encode(sevenTokens), { maxXmpTokens })).toThrow(InvalidArgumentError);
   });

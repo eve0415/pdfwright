@@ -102,7 +102,21 @@ export type XmpReadResult = { readonly ok: true; readonly packet: XmpPacket } | 
 export interface ReadXmpOptions {
   /** Most XML tokens in the packet, counting each start or empty-element tag, end tag, run of character data, CDATA section, comment and processing instruction as one; default 160,000. Past it `readXmp` throws `ResourceLimitError` with reason `max-xmp-tokens`. */
   readonly maxXmpTokens?: number;
+  /** Most bytes in the packet, checked before any of them is decoded; default 16 MiB, the default `maxDecodedBytes` of a loaded document's streams, and at most 536,870,888, the longest string every supported runtime can hold. Past it `readXmp` throws `ResourceLimitError` with reason `max-xmp-bytes`. */
+  readonly maxXmpBytes?: number;
 }
+
+const DEFAULT_XMP_BYTES = 16 * 1024 * 1024;
+// 2 ** 29 - 24 code units, V8's longest string on 64-bit platforms and the smallest such limit among the runtimes pdfwright supports; a packet decodes to at most one code unit per byte.
+const LONGEST_XMP_BYTES = 536_870_888;
+
+const xmpByteLimit = (options: ReadXmpOptions): number => {
+  const limit = options.maxXmpBytes ?? DEFAULT_XMP_BYTES;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > LONGEST_XMP_BYTES) {
+    throw new InvalidArgumentError(`maxXmpBytes must be a positive safe integer of at most ${String(LONGEST_XMP_BYTES)}`);
+  }
+  return limit;
+};
 
 /** The XMP token limit `options` give, the default when they give none; throws InvalidArgumentError unless it is a positive safe integer. */
 export const xmpTokenLimit = (options: ReadXmpOptions): number => {
@@ -596,11 +610,15 @@ const publicProperty = ({ namespace, localName, form, span, value }: ReadPropert
  * Reads one XMP packet from its bytes (XMP Part 1, 7): UTF-8, UTF-16 or UTF-32 by its byte-order mark, UTF-32 without one by the encoding of the first "<" and UTF-16 without one by that of a leading "<?", the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements, each with its span in `bytes`.
  * Values that are not simple text, a URI or an array of simple items are reported as opaque and never interpreted, and no DOCTYPE or entity other than the five XML predefines is read.
  * A packet that is not XMP is returned with the reason; the work is linear in the length of `bytes`.
- * @throws ResourceLimitError with reason `max-xmp-tokens` past `maxXmpTokens` tokens, `xmp-depth` past 64 nested elements with start and end tags (an empty-element tag has no content and may sit one level deeper), or `xmp-attributes` past 256 attributes on one element.
- * @throws InvalidArgumentError when `maxXmpTokens` is not a positive safe integer.
+ * @throws ResourceLimitError with reason `max-xmp-bytes` past `maxXmpBytes` bytes, before decoding any, `max-xmp-tokens` past `maxXmpTokens` tokens, `xmp-depth` past 64 nested elements with start and end tags (an empty-element tag has no content and may sit one level deeper), or `xmp-attributes` past 256 attributes on one element.
+ * @throws InvalidArgumentError when `maxXmpTokens` is not a positive safe integer, or `maxXmpBytes` is not one of at most 536,870,888.
  */
 export const readXmp = (bytes: Uint8Array, options: ReadXmpOptions = {}): XmpReadResult => {
   const maxTokens = xmpTokenLimit(options);
+  const maxBytes = xmpByteLimit(options);
+  if (bytes.length > maxBytes) {
+    throw new ResourceLimitError('max-xmp-bytes', `the XMP packet has more than maxXmpBytes (${String(maxBytes)}) bytes`);
+  }
   const read = parseXmp(bytes, maxTokens);
   if (read.ok) {
     const { encoding, wrapper: packetWrapper, subject, properties, findings } = read.packet;
