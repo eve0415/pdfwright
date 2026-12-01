@@ -178,7 +178,8 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line('%%AI8_CreatorVersion: 30.8.2');
   writer.line('%%For: () ()');
   writer.raw(encoder.encode('%%Title: '));
-  writer.raw(escapeNativeString(document.title ?? '', 'ascii'));
+  // The title is the literal string's UTF-8 bytes, with only the parentheses and the backslash escaped (PostScript Language Reference, 3.2.2).
+  writer.raw(escapeNativeString(document.title ?? ''));
   writer.line();
   const { year, month, day, hour, minute } = document.lastModified;
   writer.line(`%%CreationDate: ${pad(year, 4)}/${pad(month, 2)}/${pad(day, 2)} ${pad(hour, 2)}:${pad(minute, 2)}`);

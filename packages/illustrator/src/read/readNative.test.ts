@@ -193,6 +193,23 @@ describe('native model reader', () => {
     expect(readNative(native, date).document.artboards).toMatchObject([{ name: 'Bo\u2029ard' }]);
   });
 
+  // The writer puts these separators in the name line as raw UTF-8, and only CR ends a native line.
+  it.each([
+    { case: 'a line separator', name: 'A\u2028B' },
+    { case: 'a paragraph separator', name: 'A\u2029B' },
+    { case: 'a next line (U+0085)', name: 'A\u0085B' },
+  ])('reads back an artboard name with $case as the writer wrote it', ({ name }) => {
+    const named: IllustratorDocument = { ...document, artboards: [{ width: 100, height: 70, name }] };
+    expect(readNative(writeNative(named).bytes, date).document.artboards).toStrictEqual([{ x: 0, y: 0, width: 100, height: 70, name }]);
+  });
+
+  // A raw LF is no character of a name the writer writes, so a name line holding one is still refused.
+  it('refuses an artboard name line with a raw line feed', () => {
+    const native = edited(nativeBytes, '%_(Board) /UnicodeString', '%_(Bo\nard) /UnicodeString');
+    expect(() => readNative(native, date)).toThrow(UnsupportedFeatureError);
+    expect(() => readNative(native, date)).toThrow(/^unsupported native artboard line /u);
+  });
+
   it('reports only the setup blocks it does not know', () => {
     const native = edited(
       edited(nativeBytes, '%%BeginSetup\r', '%%BeginSetup\r%AI9_BeginFoo\r%AI9_EndFoo\r'),

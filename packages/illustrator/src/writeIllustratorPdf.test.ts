@@ -5,6 +5,7 @@ import { InvalidArgumentError, ValidationError, compareDocuments, loadDocument, 
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from './native/writeNative.ts';
+import { endCommentsLength } from './testing/endComments.ts';
 import { normalizeModel } from './testing/normalizeModel.ts';
 import { rawZstandardFrame } from './testing/rawZstandardFrame.ts';
 import { readIllustratorContainer, readIllustratorPdf } from './testing/readIllustratorPdf.ts';
@@ -48,6 +49,11 @@ const pinned: IllustratorDocument = {
   artboards: [{ width: 100.5, height: 70 / 3 + 50, name: 'Board' }],
   bleed: { top: 1, right: 2, bottom: 3, left: 4 },
 };
+let printable = '';
+for (let code = 0x20; code <= 0x7e; code++) {
+  printable += String.fromCodePoint(code);
+}
+const printableTitled: IllustratorDocument = { ...pinned, title: printable };
 
 describe('single-artboard output', () => {
   it.each([
@@ -63,6 +69,17 @@ describe('single-artboard output', () => {
       name: 'the native copy of a named artboard with bleed sides from the top-left origin',
       bytes: () => writeNative(pinned, { nativeOrigin: 'artboard-top-left' }).bytes,
       digest: '52e259270b431b5e2bc1276337b23e83',
+    },
+    { name: 'a title of every printable ASCII character', bytes: () => writeIllustratorPdf(printableTitled), digest: '01c2e7c93a0f33b6483f26511aa3c5a2' },
+    {
+      name: 'a title of every printable ASCII character from the top-left origin',
+      bytes: () => writeIllustratorPdf(printableTitled, { nativeOrigin: 'artboard-top-left' }),
+      digest: '2e8bf5ee058bfdff3aafe6d43fabf2d1',
+    },
+    {
+      name: 'the native copy of a title of every printable ASCII character',
+      bytes: () => writeNative(printableTitled).bytes,
+      digest: '2e81028068ef733ce26a91ac8d28582a',
     },
   ])('is the same for $name', ({ bytes, digest }) => {
     expect(hex(bytes())).toBe(digest);
@@ -236,6 +253,39 @@ const spotModel: IllustratorDocument = {
 };
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
+
+describe('title', () => {
+  it.each([
+    { script: 'Latin', title: 'Café crème' },
+    { script: 'Greek', title: 'Ωμέγα' },
+    { script: 'Cyrillic', title: 'Привет' },
+    { script: 'Arabic', title: 'مرحبا' },
+    { script: 'Hebrew', title: 'שלום' },
+    { script: 'Devanagari', title: 'नमस्ते' },
+    { script: 'Han and kana', title: '型抜き（表面）' },
+    { script: 'Hangul', title: '안녕하세요' },
+    { script: 'characters outside the Basic Multilingual Plane', title: '𠮷 😀 𝄞' },
+    { script: 'a decomposed letter', title: 'e\u0301' },
+    { script: 'a leading byte order mark', title: '\uFEFFA' },
+    { script: 'a leading byte order mark and escaped delimiters', title: '\uFEFF(表)\\' },
+  ])('reads back a title in $script as written', ({ title }) => {
+    expect(readIllustratorPdf(writeIllustratorPdf({ ...model, title })).document.title).toBe(title);
+  });
+
+  it('copies the header with the title as UTF-8 into AIMetaData, measured in bytes', () => {
+    const facts = readIllustratorContainer(writeIllustratorPdf({ ...model, title: 'Ωμέγα 😀' }));
+    const encoder = new TextEncoder();
+    // The title is 15 bytes of UTF-8 in 7 code points and 8 UTF-16 code units.
+    const utf8 = [0xce, 0xa9, 0xce, 0xbc, 0xce, 0xad, 0xce, 0xb3, 0xce, 0xb1, 0x20, 0xf0, 0x9f, 0x98, 0x80];
+    const line = Uint8Array.from([...encoder.encode('\r%%Title: ('), ...utf8, ...encoder.encode(')\r')]);
+    const length = endCommentsLength(facts.native);
+    expect(facts.metaData).toStrictEqual(facts.native.slice(0, length));
+    expect(latin1(facts.native.slice(length - 14, length))).toBe('%%EndComments\r');
+    const metaData = facts.metaData ?? new Uint8Array();
+    const at = metaData.findIndex((_byte, index) => line.every((value, offset) => metaData[index + offset] === value));
+    expect(metaData.slice(at, at + line.length)).toStrictEqual(line);
+  });
+});
 
 describe('document information and page precision', () => {
   it('writes no Info dictionary and no XMP packet unless asked', () => {

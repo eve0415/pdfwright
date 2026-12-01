@@ -459,6 +459,16 @@ const defaultStyleFields = fc.record(
 // One alternate per spot name, because the model refuses one name with two alternates.
 const spotArbitrary = fc.constantFrom<SpotColor>({ name: 'Cut', alternate: [0, 1, 0, 0] }, { name: 'White', alternate: [0.2, 0, 0, 0] });
 
+// Any code point but a C0 control, U+007F or a surrogate, with the literal string's delimiters and escape drawn often.
+const titleCharacter = fc.oneof(
+  fc.constantFrom('(', ')', '\\', '%', ' '),
+  fc
+    .integer({ min: 0x20, max: 0x10_ff_ff })
+    .filter(code => code !== 0x7f && (code < 0xd8_00 || code > 0xdf_ff))
+    .map(code => String.fromCodePoint(code)),
+);
+const titleArbitrary = fc.string({ unit: titleCharacter, maxLength: 12 });
+
 // Models over the supported grammar: paths of lines, curves and quadratics, compound paths under both fill rules, clip groups, groups, CMYK and spot rasters, locks, overprint, bleeds and layer colours.
 const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbitrary<IllustratorDocument> => {
   const unit = real(0, 1);
@@ -558,7 +568,7 @@ const modelsFrom = ({ real, quadratics, derived = real }: NumberDomain): fc.Arbi
         .array(layerArbitrary, { minLength: 1, maxLength: 3 })
         .map(layers => layers.map((layer, index) => ({ ...layer, name: `Layer ${String(index)}` }))),
       lastModified: fc.constant(date),
-      title: fc.constantFrom('Die sheet', 'Proof (2)'),
+      title: titleArbitrary,
     },
     { requiredKeys: ['artboards', 'layers', 'lastModified'] },
   );

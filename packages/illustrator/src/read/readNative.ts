@@ -1599,7 +1599,8 @@ export const ARTBOARD_LIMIT = 1000;
 const ARTBOARD_ARRAY_END = '%_; (ArtboardArray) ,';
 const ENTRY_POINT = /^%_(\S+) (\S+) \/RealPointRelToROrigin$/u;
 const ENTRY_POINT_KEY = /^%_ \((PositionPoint[12])\) ,$/u;
-const ENTRY_NAME = /^%_(\(.*\)) \/UnicodeString \(Name\) ,$/u;
+// A name is written as raw UTF-8, so it can hold U+2028 and U+2029, which `.` does not match; only CR ends a native line, and a raw LF is still refused.
+const ENTRY_NAME = /^%_(\([^\r\n]*\)) \/UnicodeString \(Name\) ,$/u;
 const ENTRY_DEFAULT_NAME = /^%_([01]) \/Bool \(IsArtboardDefaultName\) ,$/u;
 // The lines of the document data that open a structure, a dictionary, an array or binary data among them, and the lines that close one.
 const STRUCTURE_OPEN = /^%_\/(Document|Dictionary|XMLNode|Array|Binary) :(?: .*)?$/u;
