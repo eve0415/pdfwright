@@ -945,7 +945,7 @@ class Interpreter {
   }
 
   // 8.7.3.1: the cell is painted after the reader "Installs the graphics state that was in effect at the beginning of the pattern’s parent content stream, with the current transformation matrix altered by the pattern matrix"; 11.6.7: "those parameters related to transparency (blend mode, soft mask, and alpha constant) shall be initialized to their standard default values".
-  // 11.7.5.2: the transfer function at a point is that "in effect at the time of painting the last (topmost) elementary graphics object", here the paint whose colour the pattern is; one the parent stream began with is kept where the paint has none.
+  // 11.7.5.2: the transfer function at a point is that "in effect at the time of painting the last (topmost) elementary graphics object", here the paint whose colour the pattern is, as Poppler 25.03 applies it; 8.7.3.1 installs the parent stream's initial state instead, whose transfer function Ghostscript 10.05.1 applies and the paint's not. The cell keeps the paint's, else the parent's, so that it carries one wherever either renderer applies one.
   private tilingCell(
     step: Step,
     {
@@ -1304,14 +1304,17 @@ class Interpreter {
   }
 
   // 8.4.5, Table 58: TR2 is "Same as TR except that the value may also be the name Default, denoting the transfer function that was in effect at the start of the page. If both TR and TR2 are present in the same graphics state parameter dictionary, TR2 shall take precedence"; for TR, "The name Identity may be used to represent the identity function".
+  // 7.3.10 treats a reference to an object that does not exist as null, which 7.3.7 reads as an absent entry; a value that cannot be read is kept as a transfer function.
   private transferFunction(parameters: PdfDictionaryEntries): void {
-    const value = parameters.get(TRANSFER_2) ?? parameters.get(TRANSFER);
-    if (value === undefined) {
-      return;
+    for (const key of [TRANSFER_2, TRANSFER]) {
+      const value = parameters.get(key);
+      const resolved = this.deref(value);
+      if (value !== undefined && resolved?.kind !== 'null') {
+        const name = resolved?.kind === 'name' ? latin1(resolved.bytes) : undefined;
+        this.state = { ...this.state, transfer: name === 'Identity' || name === 'Default' ? undefined : value };
+        return;
+      }
     }
-    const resolved = this.deref(value);
-    const name = resolved?.kind === 'name' ? latin1(resolved.bytes) : undefined;
-    this.state = { ...this.state, transfer: name === 'Identity' || name === 'Default' ? undefined : value };
   }
 
   // 8.4.5, Table 58: ca, CA, BM and SMask. 11.7.4.2: "The Compatible blend mode shall be treated as equivalent to Normal".
@@ -1780,8 +1783,6 @@ class Interpreter {
       if (annotation === undefined || (mode === 'printable' && !printable)) {
         continue;
       }
-      // 8.11.3.3: an annotation with an OC entry is visible "only if the flags have the appropriate settings and the group or membership dictionary indicates it shall be visible"; 8.11.3.1 lets a reader skip one that is hidden.
-      const hidden = this.optionalContent !== undefined && this.visibility(annotation.get(OPTIONAL_CONTENT)) === 'hidden';
       const normal = dictionaryOf(this.deref(annotation.get(APPEARANCE)))?.get(NORMAL_APPEARANCE);
       const resolved = this.deref(normal);
       const state = this.deref(annotation.get(APPEARANCE_STATE));
@@ -1791,14 +1792,24 @@ class Interpreter {
       }
       const stream = this.deref(value);
       const rectangle = this.rectangleOf(annotation.get(RECT));
-      const subtype = this.deref(annotation.get(SUBTYPE));
-      if (subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget') {
-        needAppearances ??= this.needAppearances();
+      const drawable = stream?.kind === 'stream' && rectangle !== undefined;
+      const { missingAppearance } = this.handlers;
+      // What only the report of a missing appearance needs is read only for a handler, so that callers without one see what they saw before it existed.
+      if (!drawable && missingAppearance === undefined) {
+        continue;
       }
-      const constructed = needAppearances === true && subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget';
-      if (constructed || stream?.kind !== 'stream' || rectangle === undefined) {
-        const reason = constructed ? 'need-appearances' : 'no-normal-appearance';
-        stopAt(this.handlers.missingAppearance?.({ index, printable, hidden, reason, sequence: this.sequence++ }));
+      // 8.11.3.3: an annotation with an OC entry is visible "only if the flags have the appropriate settings and the group or membership dictionary indicates it shall be visible"; 8.11.3.1 lets a reader skip one that is hidden.
+      const hidden = this.optionalContent !== undefined && this.visibility(annotation.get(OPTIONAL_CONTENT)) === 'hidden';
+      if (missingAppearance !== undefined) {
+        const subtype = this.deref(annotation.get(SUBTYPE));
+        const widget = subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget';
+        if (widget) {
+          needAppearances ??= this.needAppearances();
+        }
+        const constructed = widget && needAppearances === true;
+        if (constructed || !drawable) {
+          stopAt(missingAppearance({ index, printable, hidden, reason: constructed ? 'need-appearances' : 'no-normal-appearance', sequence: this.sequence++ }));
+        }
       }
       if (stream?.kind !== 'stream' || rectangle === undefined) {
         continue;

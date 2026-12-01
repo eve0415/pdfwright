@@ -797,15 +797,37 @@ describe('transfer functions', () => {
     expect(paints.map(paint => transferOf(paint))).toStrictEqual(['none', '140', 'none', '140', 'none', '141', 'array', 'array']);
   });
 
+  it('reads a TR or TR2 that refers to no object as absent', () => {
+    // ISO 32000-1:2008, 7.3.10: a reference to an object that does not exist is "treated as a reference to the null object", and 7.3.7 reads a null entry as absent.
+    const states = '/ExtGState<</Inverting<</TR 140 0 R>>/Missing2<</TR2 199 0 R/TR 141 0 R>>/Missing<</TR 199 0 R>>>>';
+    const { paints } = run({ content: `/Inverting gs /Missing gs ${FILL} /Missing2 gs ${FILL}`, resources: states }, FUNCTIONS);
+    expect(paints.map(paint => transferOf(paint))).toStrictEqual(['140', '141']);
+  });
+
+  const PATTERN: TestObject = {
+    number: 142,
+    body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '1 g 0 0 5 5 re f'),
+  };
+
   it("draws a tiling cell under the transfer function of the paint, which its parent stream's initial state does not have", () => {
-    const pattern: TestObject = {
-      number: 142,
-      body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '1 g 0 0 5 5 re f'),
-    };
-    // ISO 32000-1:2008, 11.7.5.2: the transfer function at a point is that "in effect at the time of painting the last (topmost) elementary graphics object", which for a tiling pattern is the paint whose colour it is.
-    const { paints } = run({ content: `/Inverting gs /Pattern cs /P scn ${FILL}`, resources: `${STATES}/Pattern<</P 142 0 R>>` }, [...FUNCTIONS, pattern]);
+    // ISO 32000-1:2008, 11.7.5.2: the transfer function at a point is that "in effect at the time of painting the last (topmost) elementary graphics object", which for a tiling pattern is the paint whose colour it is; Poppler 25.03 inverts a white cell so, Ghostscript 10.05.1 does not.
+    const { paints } = run({ content: `/Inverting gs /Pattern cs /P scn ${FILL}`, resources: `${STATES}/Pattern<</P 142 0 R>>` }, [...FUNCTIONS, PATTERN]);
     expect(paints.map(paint => [paint.context.sources.at(-1)?.kind, transferOf(paint)])).toStrictEqual([
       ['page', '140'],
+      ['tiling-pattern', '140'],
+    ]);
+  });
+
+  it("draws a tiling cell under the transfer function its parent stream began with, where the paint's is the identity", () => {
+    // 8.7.3.1 installs "the graphics state that was in effect at the beginning of the pattern's parent content stream" for the cell, as Ghostscript 10.05.1 does with its transfer function.
+    const objects = [
+      ...FUNCTIONS,
+      PATTERN,
+      form(143, `/BBox[0 0 10 10]/Resources<<${STATES}/Pattern<</P 142 0 R>>>>`, `/Identity gs /Pattern cs /P scn ${FILL}`),
+    ];
+    const { paints } = run({ content: '/Inverting gs /Fm Do', resources: `${STATES}/XObject<</Fm 143 0 R>>` }, objects);
+    expect(paints.map(paint => [paint.context.sources.at(-1)?.kind, transferOf(paint)])).toStrictEqual([
+      ['form', 'none'],
       ['tiling-pattern', '140'],
     ]);
   });
@@ -1301,6 +1323,35 @@ describe('annotations and soft masks', () => {
         { index: 0, printable: false, hidden: false, reason: 'no-normal-appearance', sequence: 0 },
         { index: 1, printable: false, hidden: false, reason: 'no-normal-appearance', sequence: 1 },
       ],
+    ]);
+  });
+
+  it('reads the interactive form only for a handler of missing appearances', () => {
+    // An AcroForm that cannot be parsed, and a widget with an appearance.
+    const document = textPdf({
+      pages: [{ content: '', entries: '/Annots[120 0 R]' }],
+      objects: [
+        ...FONTS,
+        { number: 120, body: '<</Type/Annot/Subtype/Widget/FT/Tx/Rect[100 100 200 150]/F 4/AP<</N 130 0 R>>>>' },
+        appearance(130, ''),
+        { number: 150, body: '<</Fields[ /NeedAppearances true' },
+      ],
+      catalog: '/AcroForm 150 0 R',
+    });
+    const without = interpretPage(document, 0, { annotations: 'printable' });
+    const reasons: Array<string> = [];
+    const withHandler = interpretPage(document, 0, {
+      annotations: 'printable',
+      missingAppearance: event => {
+        reasons.push(event.reason);
+      },
+    });
+    expect([without.complete, without.warnings, withHandler.complete, withHandler.warnings.map(warning => warning.code), reasons]).toStrictEqual([
+      true,
+      [],
+      false,
+      ['content-unreadable'],
+      [],
     ]);
   });
 
