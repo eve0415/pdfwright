@@ -485,6 +485,43 @@ describe('object store', () => {
     expect(decodes()).toBe(7);
   });
 
+  it('decodes a spare stream again when the stream object read now spans other data than the one it was decoded from', () => {
+    // Object stream 10 takes its Length from object 5 in stream 11, whose DecodeParms is in-file stream 3, whose Length is stream 10. Reading object 2 decodes 11, which parses 3, which parses 10 while 11's resolution is in progress, so 10's Length cannot be resolved and 10 ends at the `endstream endobj` inside the string of object 1.
+    const tens = '4 0 1 5 (ok) (abc endstream endobj\n)';
+    const elevens = `5 0 2 3 ${String(tens.length)} (m2)`;
+    const bodies: ReadonlyArray<readonly [number, string]> = [
+      [10, `<</Type/ObjStm/N 2/First 8/Length 5 0 R>>\nstream\n${tens}\nendstream`],
+      [11, `<</Type/ObjStm/N 2/First 8/DecodeParms[3 0 R]/Length ${String(elevens.length)}>>\nstream\n${elevens}\nendstream`],
+      [3, '<</Length 10 0 R>>\nstream\nxyz\nendstream'],
+      ...[20, 21, 22, 23].map(number => [number, `<</Type/ObjStm/N 1/First 5/Length 7>>\nstream\n${String(number + 10)} 0 (f)\nendstream`] as const),
+    ];
+    let text = '%PDF-1.7\n';
+    const offsets = new Map<number, number>();
+    for (const [number, body] of bodies) {
+      offsets.set(number, text.length);
+      text += `${String(number)} 0 obj\n${body}\nendobj\n`;
+    }
+    const file = (objectNumber: number): XrefEntry => ({ objectNumber, type: 'file', location: offsets.get(objectNumber) ?? 0, generation: 0 });
+    const compressed = (objectNumber: number, location: number, index: number): XrefEntry => ({ objectNumber, type: 'compressed', location, generation: index });
+    const { store } = storeOfEntries(latin1Bytes(text), [
+      compressed(1, 10, 1),
+      compressed(2, 11, 1),
+      file(3),
+      compressed(4, 10, 0),
+      compressed(5, 11, 0),
+      file(10),
+      file(11),
+      ...[20, 21, 22, 23].flatMap(number => [file(number), compressed(number + 10, number, 0)]),
+    ], { parsedObjectCacheBytes: 8000 });
+    store.resolve(2, 0);
+    // Object 4 decodes the short stream 10, and streams 20 to 23 move it to the spare pool. Stream 10's object is parsed again when object 1 is read, now with its Length.
+    store.resolve(4, 0);
+    for (const number of [30, 31, 32, 33]) {
+      store.resolve(number, 0);
+    }
+    expect(store.resolve(1, 0)).toStrictEqual(literal('abc endstream endobj\n'));
+  });
+
   it('reads the DecodeParms a decode reads when it takes a stream from the spare pool instead of decoding it', () => {
     const { store, decodes, lookups } = countingStore(1_048_576);
     for (const number of [20, 22, 24, 26, 28, 21]) {
