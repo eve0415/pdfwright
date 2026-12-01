@@ -292,9 +292,9 @@ const huffmanTables = (
     let allOnes = false;
     for (let length = 1; length <= 16; length++) {
       const count = data[countsStart + length - 1] ?? 0;
-      oversubscribed ||= code + count > 2 ** length;
+      oversubscribed ||= code + count > 1 << length;
       // ITU-T T.81 (1992), C.2: the code of all 1 bits of each length is reserved as a prefix for longer codes, so the last code of a length is below it.
-      allOnes ||= count > 0 && code + count === 2 ** length;
+      allOnes ||= count > 0 && code + count === 1 << length;
       code = (code + count) * 2;
       symbolCount += count;
     }
