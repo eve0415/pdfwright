@@ -246,9 +246,10 @@ const endingAt = (window: LexWindow, local: number, context: LexContext, meter: 
   }
 };
 
-// Reads the ending of stream data that ends at `dataEnd` in `window`: in the window while it holds the ending, as a parse without the source does, and otherwise from the source at the ending's own offset.
+// Reads the ending of stream data that ends at `dataEnd` in `window`: in a copied window while it holds the ending, as a parse without the source does, and otherwise from the source at the ending's own offset.
+// A window that is a segment is where the source starts reading that offset, so reading it first would scan and charge the same bytes twice.
 const endingInSource = (source: ByteSource, window: LexWindow, dataEnd: number, context: LexContext, meter: WorkBudget): Ending | undefined => {
-  if (dataEnd < window.bytes.length) {
+  if (window.copied === true && dataEnd < window.bytes.length) {
     const warnings: Array<LoadWarning> = [];
     try {
       const ending = endingAt(window, dataEnd, { ...context, warn: warning => warnings.push(warning) }, meter);

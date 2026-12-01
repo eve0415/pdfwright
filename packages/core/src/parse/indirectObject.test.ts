@@ -303,6 +303,21 @@ describe('indirect object parser', () => {
     expect(copied('source')).toStrictEqual(copied('window'));
   });
 
+  it('reading from the source, charges less than reading windows when the ending runs out of the segment that holds the data', () => {
+    const whole = encode(`1 0 obj <</Length 5>> stream\nhello\nendstream${' '.repeat(3000)}endobj\n`);
+    // The cut falls in the white space before endobj, so the segment holds the data but not the ending.
+    const segments = [whole.subarray(0, whole.length - 10), whole.subarray(whole.length - 10)];
+    const charged = (reading: 'window' | 'source'): number => {
+      const source = new ByteSource(segments);
+      const meter = unlimited();
+      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
+        parseIndirectObject(window, local, objectContext(context, source, reading), meter),
+      );
+      return meter.used;
+    };
+    expect(charged('source')).toBeLessThan(charged('window'));
+  });
+
   it('reading from the source, copies data that spans segments once, into an array of its own length', () => {
     const data = Uint8Array.from({ length: 20_000 }, (_, index) => index % 251);
     const head = encode(`1 0 obj <</Length ${String(data.length)}>> stream\n`);
