@@ -2138,6 +2138,69 @@ describe('skipped content', () => {
     expect(skipped).toStrictEqual([]);
   });
 
+  it.each([
+    { name: 'neutral transparency with an earlier transparency at q', before: ['0 0.76 0 0 0 Xy', ...savedPath(first, ['f'])], inside: '0 1 0 0 0 Xy' },
+    { name: 'alpha-is-shape transparency with no earlier transparency at q', before: [], inside: '0 1 0 0 1 Xy' },
+  ])('refuses to carry $name past Q', ({ before, inside }) => {
+    const bytes = savedNative(
+      [
+        [
+          '0 O',
+          '0 0 0 1 k',
+          '0 XR',
+          ...before,
+          '0 Ae',
+          'q',
+          inside,
+          ...savedPath(second, ['f']),
+          ...savedPath(fourth, ['h', 'W', 'n']),
+          'Q',
+          '9 () XW',
+          ...savedPath(third, ['f']),
+        ],
+      ],
+      date,
+    );
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringContaining('native transparency state was last set inside a clipping group'));
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+  });
+
+  it.each([
+    { name: 'fill paint', changed: '0 1 0 0 k', key: 'fill', close: 'f' },
+    { name: 'stroke width', changed: '3.75 w', key: 'strokeWidth', close: 's' },
+  ])('refuses ambiguous $name after carrying neutral transparency past Q', ({ changed, key, close }) => {
+    const bytes = savedNative(
+      [
+        [
+          '0 R',
+          '0 0 0 1 K',
+          defaultStyle,
+          '0 O',
+          '0 0 0 1 k',
+          '0 XR',
+          '0 Ae',
+          'q',
+          '0 1 0 0 0 Xy',
+          changed,
+          ...savedPath(second, [close]),
+          ...savedPath(fourth, ['h', 'W', 'n']),
+          'Q',
+          '9 () XW',
+          ...savedPath(third, [close]),
+        ],
+      ],
+      date,
+    );
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: undefined });
+    expect(error).toHaveProperty('message', expect.stringContaining(`native ${key} state was last set inside a clipping group`));
+    expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetAfter(bytes, '\r3 10 L\r'))));
+  });
+
   // The transparency Q may restore is refused before its value would leave the path out.
   it('refuses a path under a transparency a clipping group leaves ambiguous', () => {
     const body = [
