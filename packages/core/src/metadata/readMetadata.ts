@@ -313,7 +313,7 @@ const walkPackets = (internals: DocumentInternals, { reader, catalog, xmp }: Met
 
 /**
  * Reads the document's metadata: the document information dictionary, the catalog's XMP packet, their agreement row by row of XMP Part 3 Table 20 and the authority ISO 32000-1:2008, 14.3.2 gives, and, with the default scope `'all'`, the component and orphaned metadata streams and the packet headers a byte scan finds.
- * With scope `'catalog'` it resolves only the trailer's Info and Root entries, the objects Info's values name, the catalog's Version and Metadata entries, and what decoding the metadata stream needs, such as an indirect Length; `packets` is then `'not-read'`.
+ * With scope `'catalog'` it resolves only the trailer's Info and Root entries, the objects Info's values name, the catalog's Version and Metadata entries, what decoding the metadata stream needs, such as an indirect Length, and the object streams that hold any of these; `packets` is then `'not-read'`.
  * It never throws for damaged metadata; what cannot be read is reported as a finding.
  * With scope `'all'`, the reachability walk parses every object reachable from the trailer once, the orphan check every object in use, and the byte scan reads the whole source.
  */

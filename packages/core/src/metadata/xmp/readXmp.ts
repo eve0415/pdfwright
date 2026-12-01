@@ -593,10 +593,10 @@ export const parseXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMI
 const publicProperty = ({ namespace, localName, form, span, value }: ReadProperty): XmpProperty => ({ namespace, localName, form, span, value });
 
 /**
- * Reads one XMP packet from its bytes (XMP Part 1, 7): UTF-8, UTF-16 or UTF-32 by a byte-order mark or the encoding of the first "<", the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements, each with its span in `bytes`.
+ * Reads one XMP packet from its bytes (XMP Part 1, 7): UTF-8, UTF-16 or UTF-32 by its byte-order mark, UTF-32 without one by the encoding of the first "<" and UTF-16 without one by that of a leading "<?", the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements, each with its span in `bytes`.
  * Values that are not simple text, a URI or an array of simple items are reported as opaque and never interpreted, and no DOCTYPE or entity other than the five XML predefines is read.
  * A packet that is not XMP is returned with the reason; the work is linear in the length of `bytes`.
- * @throws ResourceLimitError with reason `max-xmp-tokens` past `maxXmpTokens` tokens, `xmp-depth` past 64 nested elements, or `xmp-attributes` past 256 attributes on one element.
+ * @throws ResourceLimitError with reason `max-xmp-tokens` past `maxXmpTokens` tokens, `xmp-depth` past 64 nested elements with start and end tags (an empty-element tag has no content and may sit one level deeper), or `xmp-attributes` past 256 attributes on one element.
  * @throws InvalidArgumentError when `maxXmpTokens` is not a positive safe integer.
  */
 export const readXmp = (bytes: Uint8Array, options: ReadXmpOptions = {}): XmpReadResult => {
@@ -610,7 +610,7 @@ export const readXmp = (bytes: Uint8Array, options: ReadXmpOptions = {}): XmpRea
     case 'too-many-tokens':
       throw new ResourceLimitError('max-xmp-tokens', `the XMP packet has more than maxXmpTokens (${String(maxTokens)}) XML tokens`);
     case 'too-deep':
-      throw new ResourceLimitError('xmp-depth', `the XMP packet nests more than ${String(DEFAULT_XML_LIMITS.maxDepth)} elements`);
+      throw new ResourceLimitError('xmp-depth', `the XMP packet nests more than ${String(DEFAULT_XML_LIMITS.maxDepth)} elements with start and end tags`);
     case 'too-many-attributes':
       throw new ResourceLimitError('xmp-attributes', `an element of the XMP packet has more than ${String(DEFAULT_XML_LIMITS.maxAttributes)} attributes`);
     default:

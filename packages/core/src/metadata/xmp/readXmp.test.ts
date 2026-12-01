@@ -400,8 +400,15 @@ describe('readXmp', () => {
   const nested = (depth: number): string =>
     `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p">${'<p:a>'.repeat(depth - 2)}${'</p:a>'.repeat(depth - 2)}</rdf:Description></rdf:RDF>`;
 
+  // The limit counts elements with start and end tags, so an empty-element tag inside the 64th level reads.
+  const emptyInside = `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p">${'<p:a>'.repeat(62)}<p:b/>${'</p:a>'.repeat(62)}</rdf:Description></rdf:RDF>`;
+
   it('reads 64 nested elements and throws ResourceLimitError at 65', () => {
-    expect([limitReason(nested(64)), limitReason(nested(65))]).toStrictEqual([expect.objectContaining({ ok: true }), 'xmp-depth']);
+    expect([limitReason(nested(64)), limitReason(emptyInside), limitReason(nested(65))]).toStrictEqual([
+      expect.objectContaining({ ok: true }),
+      expect.objectContaining({ ok: true }),
+      'xmp-depth',
+    ]);
   });
 
   // The namespace declaration is one of the element's attributes.

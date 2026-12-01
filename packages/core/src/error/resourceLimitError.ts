@@ -67,7 +67,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
  * - `visibility-expression-depth` — Nested arrays of one optional content visibility expression.
  * - `xmp-attributes` — Attributes on one element of an XMP packet `readXmp` reads, at most 256.
- * - `xmp-depth` — Nested elements of an XMP packet `readXmp` reads, at most 64.
+ * - `xmp-depth` — Nested elements with start and end tags in an XMP packet `readXmp` reads, at most 64.
  */
 export type ResourceLimitReason =
   | 'alignment-work'
