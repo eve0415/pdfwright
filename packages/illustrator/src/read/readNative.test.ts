@@ -1167,6 +1167,16 @@ describe('grammar of files saved by Illustrator', () => {
       expect(readNative(kindTwo, date).document).toStrictEqual(normalizeModel(document));
     });
 
+    it('refuses a spot raster whose name bytes differ from the fill even when both decode to the same text', () => {
+      const fill = edited(nativeBytes, '0 O\r0.2 0 0 0 (White) 0 x\r', '0 O\r0.2 0 0 0 (\\200) 0 x\r');
+      const bytes = edited(fill, '/DeviceCMYK (White) /Separation] XC', String.raw`/DeviceCMYK (\377) /Separation] XC`);
+      const read = (): void => {
+        readNative(bytes, date);
+      };
+      expect(read).toThrow(UnsupportedFeatureError);
+      expect(read).toThrow(atOffset(lineStart(bytes, 'F\r%_/ArtDictionary')));
+    });
+
     it('reads a CMYK raster after the alpha-is-shape transparency line', () => {
       const raster = '0 1 0 0 0 Xy\r0 J 0 j 1 w 10 M []0 d\r0 XR\r%AI5_File:';
       const alphaIsShape = edited(nativeBytes, `q\r${raster}`, `q\r${raster.replace('0 1 0 0 0 Xy', '0 1 0 0 1 Xy')}`);
@@ -1355,6 +1365,31 @@ describe('grammar of files saved by Illustrator', () => {
       const name = String.raw`(Spot \( (inner) x)`;
       expect(read(fillAndStroke(`0.1 0.2 0.3 0.4 ${name} 0 x`, '0 G'))).toStrictEqual([
         [painted({ kind: 'spot', spot: { name: 'Spot ( (inner) x', alternate: [0.1, 0.2, 0.3, 0.4] }, tint: 1 }, { kind: 'process', cmyk: [0, 0, 0, 1] })],
+      ]);
+    });
+
+    it('keeps raw and octal bytes that do not decode as UTF-8 in a literal spot name', () => {
+      const paint = '0.1 0.2 0.3 0.4 (placeholder) 0 x';
+      const fixture = savedNative([fillAndStroke(paint, '0 G')], date);
+      const replacement = Uint8Array.of(0x28, 0xff, ...encoder.encode(String.raw`\200`), 0x41, 0x29);
+      const bytes = edited(fixture, '(placeholder)', replacement);
+      expect(readNative(bytes, date).document.layers[0]?.items).toStrictEqual([
+        painted(
+          { kind: 'spot', spot: { name: '��A', nameBytes: Uint8Array.of(0xff, 0x80, 0x41), alternate: [0.1, 0.2, 0.3, 0.4] }, tint: 1 },
+          { kind: 'process', cmyk: [0, 0, 0, 1] },
+        ),
+      ]);
+    });
+
+    it('keeps a raw spot name even when its literal has no escapes', () => {
+      const paint = '0.1 0.2 0.3 0.4 (placeholder) 0 x';
+      const fixture = savedNative([fillAndStroke(paint, '0 G')], date);
+      const bytes = edited(fixture, '(placeholder)', Uint8Array.of(0x28, 0x80, 0x29));
+      expect(readNative(bytes, date).document.layers[0]?.items).toStrictEqual([
+        painted(
+          { kind: 'spot', spot: { name: '�', nameBytes: Uint8Array.of(0x80), alternate: [0.1, 0.2, 0.3, 0.4] }, tint: 1 },
+          { kind: 'process', cmyk: [0, 0, 0, 1] },
+        ),
       ]);
     });
 

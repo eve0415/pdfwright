@@ -26,10 +26,11 @@ import type { PdfDate } from '@pdfwright/core';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
+import { decodeSpotName, spotNameBytes, spotNameKey } from '../model/spotName.ts';
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
 
-import { parseNativeLiteral, tokenizeNative } from './nativeTokenizer.ts';
+import { parseNativeLiteral, parseNativeLiteralBytes, tokenizeNative } from './nativeTokenizer.ts';
 import { skipLog } from './skippedNativeContent.ts';
 
 export interface NativeReadResult {
@@ -288,6 +289,8 @@ const SPOT_PAINT = new RegExp(String.raw`^(\S+) (\S+) (\S+) (\S+) ${LITERAL} (\S
 const NAMED_PAINT = new RegExp(String.raw`^(\S+) (\S+) (\S+) (\S+) ${LITERAL} (\S+) (\S+) X[kK]$`, 'u');
 const CUSTOM_PAINT = new RegExp(String.raw`^(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) ${LITERAL} (\S+) (\S+) X[xX]$`, 'u');
 
+const readSpotName = (literal: string, offset: number): Pick<SpotColor, 'name' | 'nameBytes'> => decodeSpotName(parseNativeLiteralBytes(literal, offset));
+
 const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
   const process = /^(\S+) (\S+) (\S+) (\S+) [kK]$/u.exec(text);
   if (process !== null) {
@@ -300,7 +303,7 @@ const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
   }
   const spot = SPOT_PAINT.exec(text);
   if (spot !== null) {
-    const color: SpotColor = { name: parseNativeLiteral(spot[5] ?? '', offset), alternate: cmykOf(spot, offset) };
+    const color: SpotColor = { ...readSpotName(spot[5] ?? '', offset), alternate: cmykOf(spot, offset) };
     return { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) };
   }
   // A named process colour: its CMYK components, its name, then two numbers. As observed in files saved by Illustrator 28 to 31, both numbers are 0 and the page paints the components in DeviceCMYK without naming a colorant; what either paints when it is not 0 is not known, so such a line is refused.
@@ -317,7 +320,7 @@ const parsePaint = ({ text, offset }: LineRecord): PaintRead => {
   const custom = CUSTOM_PAINT.exec(text);
   if (custom !== null) {
     const components = numbers(custom.slice(1, 8), offset);
-    const name = parseNativeLiteral(custom[8] ?? '', offset);
+    const name = spotNameKey(parseNativeLiteralBytes(custom[8] ?? '', offset));
     const tint = real(custom[9], offset);
     if (!equalsInteger(decimalOf(custom[10], offset), 1)) {
       throw unsupported(`unsupported native spot colour ${text}`, offset);
@@ -958,10 +961,10 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   const declaration = cursor.takeRecord();
   const separation = SEPARATION_DECLARATION.exec(declaration.text);
   const process = PROCESS_DECLARATION.exec(declaration.text);
-  let spot: SpotColor | undefined;
+  let spot: { readonly nameBytes: Uint8Array; readonly alternate: SpotColor['alternate'] } | undefined;
   if (separation !== null) {
     spot = {
-      name: parseNativeLiteral(separation[5] ?? '', declaration.offset),
+      nameBytes: parseNativeLiteralBytes(separation[5] ?? '', declaration.offset),
       alternate: [
         real(separation[1], declaration.offset),
         real(separation[2], declaration.offset),
@@ -1041,7 +1044,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
     spot !== undefined &&
     (fill?.kind !== 'spot' ||
       (fill.tint ?? 1) !== 1 ||
-      fill.spot.name !== spot.name ||
+      spotNameKey(spotNameBytes(fill.spot)) !== spotNameKey(spot.nameBytes) ||
       fill.spot.alternate.some((component, index) => component !== spot.alternate[index]))
   ) {
     throw unsupported('unsupported native spot raster', ending.offset);

@@ -8,6 +8,7 @@ import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from
 import { integerBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { writtenArtboard } from '../model/firstArtboard.ts';
+import { spotNameBytes, spotNameKey } from '../model/spotName.ts';
 
 import { formatNativeNumber, nativeFractionDigits } from './formatNativeNumber.ts';
 import { nativeArtBounds } from './nativeArtBounds.ts';
@@ -28,24 +29,12 @@ const encoder = new TextEncoder();
 const PROCESS_PLATES = ['Cyan', 'Magenta', 'Yellow', 'Black'] as const;
 const number = coordinateNumber;
 
-const byteCompare = (left: string, right: string): number => {
-  const first = encoder.encode(left);
-  const second = encoder.encode(right);
-  for (let index = 0; index < Math.min(first.length, second.length); index++) {
-    const difference = (first[index] ?? 0) - (second[index] ?? 0);
-    if (difference !== 0) {
-      return difference;
-    }
-  }
-  return first.length - second.length;
-};
-
 export const documentColors = (document: IllustratorDocument): DocumentColors => {
   const spots = new Map<string, SpotColor>();
   const used = new Set<string>();
   const paint = (value: Paint, visible: boolean): void => {
     if (value.kind === 'spot') {
-      spots.set(value.spot.name, value.spot);
+      spots.set(spotNameKey(spotNameBytes(value.spot)), value.spot);
     } else if (visible) {
       for (const [index, component] of value.cmyk.entries()) {
         if (component > 0) {
@@ -75,7 +64,7 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
         }
         case 'raster': {
           if (item.color.space === 'spot') {
-            spots.set(item.color.spot.name, item.color.spot);
+            spots.set(spotNameKey(spotNameBytes(item.color.spot)), item.color.spot);
           } else if (visible) {
             scanRaster(item.color.samples);
           }
@@ -95,22 +84,20 @@ export const documentColors = (document: IllustratorDocument): DocumentColors =>
   for (const layer of document.layers) {
     visit(layer.items, layer.visible !== false);
   }
-  return { spots: [...spots.values()].toSorted((left, right) => byteCompare(left.name, right.name)), process: PROCESS_PLATES.filter(name => used.has(name)) };
-};
-
-const postScriptComment = (writer: NativeWriter, prefix: string, value: string): void => {
-  writer.raw(encoder.encode(prefix));
-  writer.raw(escapeNativeString(value));
-  writer.line();
+  return {
+    spots: [...spots.entries()].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)).map(([, spot]) => spot),
+    process: PROCESS_PLATES.filter(name => used.has(name)),
+  };
 };
 
 const writeSpotComments = (writer: NativeWriter, spots: ReadonlyArray<SpotColor>): void => {
   for (const [index, spot] of spots.entries()) {
-    postScriptComment(writer, index === 0 ? '%%DocumentCustomColors: ' : '%%+ ', spot.name);
+    writer.line(index === 0 ? '%%DocumentCustomColors:' : '%%+', { literalBytes: spotNameBytes(spot) });
   }
   for (const [index, spot] of spots.entries()) {
-    const prefix = index === 0 ? '%%CMYKCustomColor: ' : '%%+ ';
-    postScriptComment(writer, `${prefix}${spot.alternate.map(component => formatNativeNumber(component)).join(' ')} `, spot.name);
+    writer.line(index === 0 ? '%%CMYKCustomColor:' : '%%+', ...spot.alternate.map(component => formatNativeNumber(component)), {
+      literalBytes: spotNameBytes(spot),
+    });
   }
 };
 
