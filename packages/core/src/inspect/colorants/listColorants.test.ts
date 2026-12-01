@@ -930,6 +930,13 @@ describe('optional content', () => {
     );
   });
 
+  it('reports text in render mode 3 that optional content hides as hidden, not as invisible text', () => {
+    expect([
+      gold('/OC /Off BDC /CS1 cs 1 scn BT /F1 10 Tf 3 Tr (A) Tj ET EMC', { resources: FONT }),
+      gold('/CS1 cs 1 scn BT /F1 10 Tf 3 Tr (A) Tj ET', { resources: FONT }),
+    ]).toStrictEqual(['Gold spot p= s=colour-space-only d=resources,hidden-optional-content', 'Gold spot p= s=invisible-text d=resources']);
+  });
+
   it('reports an annotation its OC entry hides, whether or not it prints, as skippable', () => {
     const annotations =
       '/Annots[<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/OC 151 0 R/AP<</N 160 0 R>>>> <</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 6/OC 151 0 R/AP<</N 166 0 R>>>>]';
