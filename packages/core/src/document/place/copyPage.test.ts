@@ -26,6 +26,7 @@ import { setMetadata } from '../../metadata/setMetadata.ts';
 import { PdfDictionaryEntries, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { internalsOf } from '../documentInternals.ts';
@@ -634,7 +635,27 @@ describe('reading the source', () => {
   });
 });
 
+// The length of the data the store holds for a stream: 0 unless something read the stream with its data, which load caches.
+const dataRead = (source: LoadedDocument, objectNumber: number): number | undefined => {
+  const stored = inOperation(() => editedOf(source).store.loadWithoutData(objectNumber));
+  return stored?.value.kind === 'stream' ? stored.value.data.length : undefined;
+};
+
 describe('stream data', () => {
+  it('reads the content streams of a page and every stream it reaches without their data, so that no data is copied before it is viewed', () => {
+    const direct = load('/Contents 4 0 R/Resources<</XObject<</X 5 0 R>>>>', [
+      { number: 4, body: CONTENT },
+      { number: 5, body: streamBody('/Subtype/Form/BBox[0 0 1 1]', 'q Q') },
+    ]);
+    const indirect = load('/Contents 6 0 R', [
+      { number: 4, body: CONTENT },
+      { number: 6, body: '[4 0 R]' },
+    ]);
+    copyPage(createDocument(), direct, 0);
+    copyPage(createDocument(), indirect, 0);
+    expect([dataRead(direct, 4), dataRead(direct, 5), dataRead(indirect, 4)]).toStrictEqual([0, 0, 0]);
+  });
+
   it('keeps unchanged stream data as views of the source segments, a stream split across them included, or copies it into one array', () => {
     const data = 'q 1 0 0 1 0 0 cm Q';
     const pdf = buildPdf([
@@ -1003,19 +1024,17 @@ describe('subset tags', () => {
 
 describe('the work of a copy', () => {
   it('charges VALUE_WEIGHT for each value the walk visits and each object it reaches', () => {
-    const source = load('/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R', [
-      { number: 4, body: CONTENT },
-      { number: 5, body: FONT },
-    ]);
+    // No Contents: a stream is read without its data and not cached, so a content stream is parsed again on every call.
+    const source = load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: FONT }]);
     const target = createDocument();
-    // The second call parses nothing, so what it charges is the walk alone: the Resources dictionary, its Font dictionary, the references to 5 and 4, the font's three values, and objects 5 and 4.
+    // The second call parses nothing, so what it charges is the walk alone: the Resources dictionary, its Font dictionary, the reference to 5, the font's three values, and object 5.
     const charged = withOperation([source], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
       copyPage(target, source, 0);
       const before = currentMeter().used;
       copyPage(target, source, 0);
       return currentMeter().used - before;
     });
-    expect(charged).toBe(9 * VALUE_WEIGHT);
+    expect(charged).toBe(7 * VALUE_WEIGHT);
   });
 
   it('walks an edited value nested 100,000 arrays deep and an array of 200,000 references without exhausting the stack', () => {

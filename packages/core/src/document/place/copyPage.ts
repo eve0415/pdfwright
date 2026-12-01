@@ -823,8 +823,10 @@ const contentStreams = (edited: EditedObjects, contents: PdfDirectObject | undef
     if (!current(edited, contents)) {
       return [];
     }
-    const value = edited.resolve(contents.objectNumber, contents.generation);
-    return value.kind === 'array' ? value.items : [contents];
+    // Read without a stream's data, which the walk takes as views later, so that a content stream split across segments is not copied to tell it from an array.
+    const change = edited.changes.get(contents.objectNumber);
+    const value = change === undefined ? edited.store.loadWithoutData(contents.objectNumber)?.value : 'value' in change ? change.value : undefined;
+    return value?.kind === 'array' ? value.items : [contents];
   }
   if (contents.kind === 'array') {
     return contents.items;
