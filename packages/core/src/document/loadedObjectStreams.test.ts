@@ -18,7 +18,7 @@ import { PdfDictionaryEntries, pdfDictionary, pdfInteger, pdfLiteralString, pdfN
 import { comparison } from '../testing/byteComparison.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
-import { COMPRESSED } from '../xref/objectIndex.ts';
+import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 
 import { internalsOf } from './documentInternals.ts';
 import { entry, keys, objectText, pageContent, reload } from './inspectSaved.ts';
@@ -238,6 +238,18 @@ describe('object streams in loaded saves', () => {
     expect(topLevel(saved.toBytes())).toStrictEqual([1, 4, 5, 7, 8, 9, 10, 12, 13, 11, 14, 15]);
     expect(extras.map(({ number }) => loaded.get(pdfReference(number, 0)))).toStrictEqual(extras.map(({ number }) => document.get(pdfReference(number, 0))));
     expectSamePages(loaded, document);
+  });
+
+  it('packs a 65,536-byte source value and leaves a 65,537-byte value top-level', () => {
+    const values = [
+      { number: 7, body: `(${'a'.repeat(65_534)})` },
+      { number: 8, body: `(${'b'.repeat(65_535)})` },
+    ];
+    const document = loadDocument(buildPdf([classic(values)], pdf14).bytes);
+    const loaded = reload(document.save(full));
+    const index = internalsOf(loaded)?.objects.store.index;
+    expect(values.map(({ number }) => index?.get(number).type)).toStrictEqual([COMPRESSED, IN_FILE]);
+    expect(values.map(({ number }) => loaded.get(pdfReference(number, 0)))).toStrictEqual(values.map(({ number }) => document.get(pdfReference(number, 0))));
   });
 
   it('packs edited values and font dictionaries while preserving replaced and appended content', () => {
