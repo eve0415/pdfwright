@@ -22,7 +22,7 @@ export interface DecodeStreamOptions {
    * The operation's maxProcessedBytes budget still applies. The read can allocate buffers up to the requested limit, plus space for row tags and decoder work.
    */
   readonly maxDecodedBytes?: number;
-  /** Largest sum of bytes produced by the filters and predictors that run, without a separate allowance for row tags. Defaults to no additional limit. Past it, the read throws ResourceLimitError with reason `max-decoded-bytes`. The operation's maxProcessedBytes still applies. */
+  /** Largest sum of bytes produced by the filters and predictors that run, without a separate allowance for row tags. Defaults to no additional limit. Past it, the read throws ResourceLimitError with reason `max-filter-output-bytes`. The operation's maxProcessedBytes still applies and takes precedence when the remaining budgets are equal. */
   readonly maxFilterOutputBytes?: number;
   /**
    * 'refuse', the default, throws on an image filter. 'stop' returns the bytes before the first image filter and lists that filter and the rest of the chain with copies of their decode parameters.
@@ -89,7 +89,7 @@ class FilterOutputMeter implements WorkMeter {
   }
 
   private exceeded(): never {
-    throw new ResourceLimitError('max-decoded-bytes', `stream filters produce more than maxFilterOutputBytes (${String(this.limit)} bytes)`);
+    throw new ResourceLimitError('max-filter-output-bytes', `stream filters produce more than maxFilterOutputBytes (${String(this.limit)} bytes)`);
   }
 }
 

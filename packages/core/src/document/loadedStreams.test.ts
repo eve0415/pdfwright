@@ -192,7 +192,7 @@ describe('loaded stream decoding', () => {
     const malformed = load('/Filter[/FlateDecode/RunLengthDecode]', deflateZlib(Uint8Array.of(3, ...raw, 129)));
     const read = () => malformed.decodeStream(reference, { maxFilterOutputBytes: total - 1 });
     expect(read).toThrow(ResourceLimitError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
   });
 
   it('counts a PNG predictor separately even when row tags fit the per-filter allowance', () => {
@@ -206,7 +206,7 @@ describe('loaded stream decoding', () => {
     });
     const read = () => document.decodeStream(reference, { maxDecodedBytes: predicted.length, maxFilterOutputBytes: total - 1 });
     expect(read).toThrow(ResourceLimitError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
   });
 
   it.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1])('refuses an invalid filter output limit of %s', maxFilterOutputBytes => {
@@ -290,7 +290,7 @@ describe('image filters', () => {
     expect(document.decodeStream(reference, options)).toStrictEqual(expected);
     const read = () => document.decodeStream(reference, { ...options, maxFilterOutputBytes: raw.length - 1 });
     expect(read).toThrow(ResourceLimitError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
   });
 
   it('keeps every supported filter after the first image filter in order', () => {

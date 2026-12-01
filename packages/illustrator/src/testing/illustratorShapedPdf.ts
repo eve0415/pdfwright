@@ -18,6 +18,7 @@ export interface ShapedStream {
 export interface ShapedPdfInput {
   readonly streams: ReadonlyArray<ShapedStream>;
   readonly objects?: ReadonlyArray<TestObject>;
+  readonly objectStreams?: TestSection['objectStreams'];
   /** Direct `/Private` entries after the stream references, such as `/ContainerVersion 9`. */
   readonly privateEntries?: string;
   /** The page's `/LastModified` string body. */
@@ -125,10 +126,11 @@ export const illustratorShapedPdf = (input: ShapedPdfInput): Uint8Array => {
     }),
     ...(input.objects ?? []),
   ];
-  const first: TestSection =
-    input.pageInObjectStream === true
-      ? { xref: 'stream', objects, objectStreams: [{ number: 9, members: [{ number: 3, body: page }] }], trailer: '/Root 1 0 R' }
-      : { xref: 'classic', objects, trailer: '/Root 1 0 R' };
+  const objectStreams = [...(input.objectStreams ?? [])];
+  if (input.pageInObjectStream === true) {
+    objectStreams.push({ number: 9, members: [{ number: 3, body: page }] });
+  }
+  const first: TestSection = { xref: objectStreams.length === 0 ? 'classic' : 'stream', objects, objectStreams, trailer: '/Root 1 0 R' };
   const sections: Array<TestSection> = input.update === undefined ? [first] : [first, { xref: 'classic', objects: input.update, trailer: '/Root 1 0 R' }];
   return buildPdf(sections).bytes;
 };

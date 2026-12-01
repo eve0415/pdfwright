@@ -7,8 +7,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * A stack of more than 100 values, the overflow 7.10.5.2 also names, throws ResourceLimitError instead, as the calculator's other limits do.
  * The `font-*` reasons are a font file's: `font-truncated` for a structure or table that runs past the end of the file, `font-invalid` for any other malformed structure or value, and `font-missing-` followed by a table tag for a required table the font lacks.
  * `stream-filter` is a stream's malformed filter chain (ISO 32000-1:2008, 7.3.8.2, Table 5): a Filter item that is not a name, a DecodeParms item that is not a dictionary or null, a Crypt filter after the first, or a malformed byte-decoder parameter, including a parameter of the wrong type or a predictor dimension outside its allowed range.
- * `stream-resolution-depth` is a private-data stream whose entries require more than 32 nested object parses or object-stream decodes.
- * The `illustrator-*` reasons distinguish invalid private-data block numbering, mixed key spellings, two keys referencing one stream, and an entry whose value is not a stream.
  */
 export type ParseReason =
   | 'image-truncated'
@@ -30,12 +28,7 @@ export type ParseReason =
   | 'font-missing-hmtx'
   | 'font-missing-loca'
   | 'font-missing-maxp'
-  | 'stream-filter'
-  | 'stream-resolution-depth'
-  | 'illustrator-block-numbering'
-  | 'illustrator-block-spelling'
-  | 'illustrator-block-reference'
-  | 'illustrator-stream-type';
+  | 'stream-filter';
 
 /** PDF, image, font or compressed data could not be parsed at the reported offset. */
 export class ParseError extends PdfwrightError {

@@ -165,7 +165,7 @@ A reference to a free, absent, deleted or non-stream object throws `InvalidArgum
 
 Each decoded filter's output and the final result must fit `maxDecodedBytes`, even when no filter was applied. The option accepts a non-negative safe integer and defaults to the document's limit (16 MiB by default). The caller can set it higher or lower for a read. Invalid options throw `InvalidArgumentError` with reason `stream-options`. Past the byte limit the read throws `ResourceLimitError` with reason `max-decoded-bytes`. PNG predictors count the sample bytes after stripping row tags. Flate or LZW output before prediction is separately capped at the sample limit plus the possible row tags. Both stages count against `maxProcessedBytes`. The read can allocate buffers up to the requested limit plus space for row tags and decoder work.
 
-`filterOutputBytes` counts all bytes produced by the filters and predictors that ran, including the output before and after prediction and any row tags. Raw input and bytes passed through unchanged by Identity Crypt do not count. Set `maxFilterOutputBytes` to a non-negative safe integer to cap this sum. The decoder checks each stage against what remains before it produces output. Past the cap it throws `ResourceLimitError` with reason `max-decoded-bytes`. By default the sum has no additional cap, and `maxDecodedBytes` and `maxProcessedBytes` still apply.
+`filterOutputBytes` counts all bytes produced by the filters and predictors that ran, including the output before and after prediction and any row tags. Raw input and bytes passed through unchanged by Identity Crypt do not count. Set `maxFilterOutputBytes` to a non-negative safe integer to cap this sum. The decoder checks each stage against what remains before it produces output. Past the cap it throws `ResourceLimitError` with reason `max-filter-output-bytes`. When both have the same number of bytes left, the operation budget takes precedence over the filter allowance. By default the sum has no additional cap, and `maxDecodedBytes` and `maxProcessedBytes` still apply.
 
 ## Reading content
 
@@ -421,7 +421,8 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `max-copied-objects` — Objects copied for one placed page, bounded by maxCopiedObjects.
 - `max-cycle-steps` — Work spent describing reference cycles during comparison.
 - `max-decode-steps` — Steps spent reading a JPEG's headers or decoding its scans, bounded by maxDecodeSteps.
-- `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes, or total filter output bounded by maxFilterOutputBytes.
+- `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
+- `max-filter-output-bytes` — Combined output of a stream's filters and predictors, bounded by maxFilterOutputBytes.
 - `max-font-bytes` — Bytes of a font file's tables after unwrapping, bounded by maxFontBytes.
 - `max-font-tables` — Tables in a font file's table directory, bounded by maxFontTables.
 - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.

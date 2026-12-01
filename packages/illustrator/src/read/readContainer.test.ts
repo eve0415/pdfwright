@@ -33,6 +33,7 @@ import {
 import { rawZstandardFrame } from '../testing/rawZstandardFrame.ts';
 import { encodeRawFrame, encodeZstandardFrame } from '../zstd/frame.ts';
 
+import { IllustratorContainerError } from './illustratorContainerError.ts';
 import { readIllustratorContainer, readPrivateStream } from './readContainer.ts';
 
 const encoder = new TextEncoder();
@@ -268,8 +269,8 @@ describe('Illustrator container refusals', () => {
   it('refuses a private-data block that references a non-stream object', () => {
     const pdf = illustratorShapedPdf({ streams: [], privateEntries: '/AIPDFPrivateData1 10 0 R', objects: [{ number: 10, body: '17' }] });
     const read = (): ContainerFacts => readIllustratorContainer(pdf, decompress);
-    expect(read).toThrow(ParseError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'illustrator-stream-type' }));
+    expect(read).toThrow(IllustratorContainerError);
+    expect(read).toThrow(expect.objectContaining({ containerReason: 'stream-type' }));
   });
 
   it('reads a private-data block at the stream resolution depth limit and refuses one level deeper', () => {
@@ -285,8 +286,34 @@ describe('Illustrator container refusals', () => {
     expect([atLimit.native, atLimit.blockLengths]).toStrictEqual([native, [wrapped.length]]);
     const pastLimit = pdf(33);
     const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decompress);
-    expect(read).toThrow(ParseError);
+    expect(read).toThrow(ResourceLimitError);
     expect(read).toThrow(expect.objectContaining({ reason: 'stream-resolution-depth' }));
+  });
+
+  it('retains the PDF decoded-byte limit for an object stream that holds a block Length', () => {
+    const limit = 16 * 1024 * 1024;
+    const length = String(wrapped.length);
+    const overhead = `20 0 21 ${String(length.length + 1)} \n${length}\n()\n`.length;
+    const pdf = (size: number): Uint8Array =>
+      illustratorShapedPdf({
+        streams: [{ ...block, lengthReference: 20 }],
+        objectStreams: [
+          {
+            number: 9,
+            encoding: 'flate',
+            members: [
+              { number: 20, body: length },
+              { number: 21, body: `(${' '.repeat(size - overhead)})` },
+            ],
+          },
+        ],
+      });
+    const atLimit = readIllustratorContainer(pdf(limit), decompress, 2 ** 40);
+    expect([atLimit.native, atLimit.blockLengths]).toStrictEqual([native, [wrapped.length]]);
+    const pastLimit = pdf(limit + 1);
+    const read = (): ContainerFacts => readIllustratorContainer(pastLimit, decompress, 2 ** 40);
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 });
 
@@ -339,8 +366,8 @@ describe('NumBlock', () => {
     // Reading block 3 would raise UnsupportedFeatureError for its filter, so a ParseError shows the count was checked first.
     const streams = [...blockStreams(['1']), { key: 'AIPDFPrivateData3', stored: pieces[2] ?? new Uint8Array(), filter: 'Unknown' }];
     const pdf = illustratorShapedPdf({ streams, privateEntries: '/NumBlock 3' });
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ reason: 'illustrator-block-numbering' }));
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(IllustratorContainerError);
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ containerReason: 'block-numbering' }));
   });
 
   // The dictionary as read keeps only the last of a repeated key, so blocks 1, 1, 2 and 3 read as three blocks numbered 1 to 3.
@@ -550,8 +577,8 @@ describe('private-data key spellings and layouts', () => {
     { name: 'with NumBlock', privateEntries: '/AIPrivateData2 10 0 R /NumBlock 2' },
   ])('refuses two block keys that name one stream object, $name, before reading a block', ({ privateEntries }) => {
     const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPrivateData1', stored: zlibWrapped(native), filter: 'Unknown' }], privateEntries });
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ reason: 'illustrator-block-reference' }));
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(IllustratorContainerError);
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ containerReason: 'block-reference' }));
   });
 
   // The payload after each wrapper is cut short, so the error offset is the end of the joined blocks whichever block the wrapper starts.
@@ -579,8 +606,8 @@ describe('private-data key spellings and layouts', () => {
         { key: 'AIPrivateData2', stored: new Uint8Array(), filter: 'Unknown' },
       ],
     });
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(ParseError);
-    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ reason: 'illustrator-block-spelling' }));
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(IllustratorContainerError);
+    expect(() => readIllustratorContainer(pdf, decompress)).toThrow(expect.objectContaining({ containerReason: 'block-spelling' }));
   });
 
   it('refuses a repeated AIPrivateData key before decoding', () => {

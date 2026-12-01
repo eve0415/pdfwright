@@ -139,7 +139,7 @@ describe('public API', () => {
         'writePdfX4Metadata',
       ],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
-      '@pdfwright/illustrator': ['readIllustratorPdf', 'writeIllustratorPdf'],
+      '@pdfwright/illustrator': ['IllustratorContainerError', 'readIllustratorPdf', 'writeIllustratorPdf'],
     });
   });
 });
