@@ -179,7 +179,13 @@ const interpolate = (value: Bounded, from: readonly [Bounded, Bounded], to: read
   return ratio === undefined ? undefined : add(to[0], ratio);
 };
 
+// Ghostscript 10.05.1 reads a number of 2^31 or more in magnitude in a function dictionary otherwise than its value.
+const readable = (values: ReadonlyArray<number>): boolean => values.every(value => Math.abs(value) < 2 ** 31);
+
 const boundedAll = (values: ReadonlyArray<number>): Array<Bounded> | undefined => {
+  if (!readable(values)) {
+    return undefined;
+  }
   const bounded = values.map(value => boundedReal(value));
   return bounded.every(value => value !== undefined) ? bounded : undefined;
 };
@@ -565,7 +571,8 @@ const calculator = (data: Uint8Array): BoundedFunction => {
 const exponential = (entry: EntryReader, resolve: FunctionResolver, domain: ReadonlyArray<number>): BoundedFunction => {
   const c0 = boundedAll(entry('C0') === undefined ? [0] : numberArray(entry('C0'), 'C0', resolve));
   const c1 = boundedAll(entry('C1') === undefined ? [1] : numberArray(entry('C1'), 'C1', resolve));
-  const n = boundedReal(numeric(entry('N'), 'N'));
+  const exponent = numeric(entry('N'), 'N');
+  const n = readable([exponent]) ? boundedReal(exponent) : undefined;
   if (c0 === undefined || c1 === undefined || n === undefined) {
     return NEVER;
   }
@@ -594,6 +601,9 @@ const stitching = (
 ): BoundedFunction => {
   const functions = entry('Functions');
   const bounds = numberArray(entry('Bounds'), 'Bounds', resolve);
+  if (!readable(bounds)) {
+    return NEVER;
+  }
   const encode = boundedAll(numberArray(entry('Encode'), 'Encode', resolve));
   const [start = 0, end = 0] = domain;
   const points = [start, ...bounds, end];
@@ -751,6 +761,9 @@ export const createBoundedFunctionReader = (resolve: FunctionResolver): ((value:
     const type = numeric(entry('FunctionType'), 'FunctionType');
     const domain = numberArray(entry('Domain'), 'Domain', resolve);
     const range = entry('Range') === undefined ? undefined : numberArray(entry('Range'), 'Range', resolve);
+    if (!readable(domain) || !readable(range ?? [])) {
+      return NEVER;
+    }
     let evaluate: BoundedFunction = NEVER;
     if (type === 2) {
       evaluate = exponential(entry, resolve, domain);

@@ -182,6 +182,14 @@ describe('tint transforms', () => {
     ]);
   });
 
+  it('gives no colour for a transform with a number of 2^31 or more in magnitude, which Ghostscript reads otherwise', () => {
+    expect([
+      evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[3000000000.0]/C1[0]/N 1>>', [0]),
+      evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1/Range[-3000000000.0 3000000000.0]>>', [0]),
+      evaluateFunction('<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1/Range[-2147483647 2147483647]>>', [0]),
+    ]).toStrictEqual(['undefined', 'undefined', 'DeviceGray 1']);
+  });
+
   it('lets a function past its limits throw', () => {
     expect(() => evaluate(106, [0.5])).toThrow(ResourceLimitError);
   });
