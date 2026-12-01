@@ -1,0 +1,833 @@
+import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { LoadedDocument } from '../loadDocument.ts';
+import type { PdfDocument } from '../pdfDocument.ts';
+import type { CopiedPage } from './copyPage.ts';
+import type { CopiedObject } from './placementHost.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it, vi } from 'vitest';
+
+import fograBytes from '../../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { convertToCmyk } from '../../colorConvert/convertToCmyk.ts';
+import { pdfDate } from '../../date/pdfDate.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
+import { embedFont } from '../../font/embed/embedFont.ts';
+import { nextTag } from '../../font/embed/fontNames.ts';
+import { parseTrueTypeFont } from '../../font/fontFile/parseTrueTypeFont.ts';
+import { listFonts } from '../../inspect/fonts/listFonts.ts';
+import { setMetadata } from '../../metadata/setMetadata.ts';
+import { PdfDictionaryEntries, pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
+import { serializeObject } from '../../serialize/serializeObject.ts';
+import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { internalsOf } from '../documentInternals.ts';
+import { fontHostOf } from '../fontRecord.ts';
+import { loadDocument } from '../loadDocument.ts';
+import { currentMeter, withOperation } from '../operation.ts';
+import { createDocument } from '../pdfDocument.ts';
+
+import { copyPage } from './copyPage.ts';
+import { placementHostOf } from './placementHost.ts';
+
+const sourceOf = (catalog: string, pages: string, page: string, objects: ReadonlyArray<TestObject>): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
+        { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1${pages}>>` },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]${page}>>` },
+        ...objects,
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+// A one-page source whose page dictionary adds `page` to its Parent and MediaBox.
+const load = (page: string, objects: ReadonlyArray<TestObject>, structure: { catalog?: string; pages?: string } = {}): LoadedDocument =>
+  loadDocument(sourceOf(structure.catalog ?? '', structure.pages ?? '', page, objects));
+
+const editedOf = (document: LoadedDocument): NonNullable<ReturnType<typeof internalsOf>>['objects'] => {
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('the document has no internals');
+  }
+  return internals.objects;
+};
+
+const joined = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const bytes = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+};
+
+const syntax = (value: PdfDirectObject): string => latin1Text(serializeObject(value, { fractionDigits: 5 }));
+
+// A copy as PDF syntax: a value as written, a stream as its dictionary, the word stream and its data.
+const text = (copy: CopiedObject): string =>
+  copy.kind === 'value' ? syntax(copy.value) : `${syntax({ kind: 'dictionary', entries: copy.dictionary })} stream ${latin1Text(joined(copy.chunks))}`;
+
+const copiesOf = (target: PdfDocument | LoadedDocument): ReadonlyArray<string> => (placementHostOf(target)?.copies ?? []).map(copy => text(copy));
+
+// The source object numbers copied into the target, ascending.
+const copiedNumbers = (target: PdfDocument | LoadedDocument, source: LoadedDocument): ReadonlyArray<number> =>
+  [...(placementHostOf(target)?.sources.get(editedOf(source))?.keys() ?? [])].map(key => Number(key.split(' ')[0])).toSorted((left, right) => left - right);
+
+// The heap estimate of an object read from the file: 40 bytes per byte of its syntax, a stream's dictionary only, and 128.
+const heap = (body: string): number => 40 * (body.includes('\nstream\n') ? body.slice(0, body.indexOf('\nstream\n')) : body).length + 128;
+
+const FONT = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>';
+const CONTENT = streamBody('', 'BT /F1 9 Tf ET');
+
+// A Type 0 font, its CIDFont and their descriptor, all named with `tag`.
+const type0 = (tag: string, first: number): ReadonlyArray<TestObject> => [
+  { number: first, body: `<</Type/Font/Subtype/Type0/BaseFont/${tag}+Sans/Encoding/Identity-H/DescendantFonts[${String(first + 1)} 0 R]>>` },
+  { number: first + 1, body: `<</Type/Font/Subtype/CIDFontType2/BaseFont/${tag}+Sans/FontDescriptor ${String(first + 2)} 0 R>>` },
+  { number: first + 2, body: `<</Type/FontDescriptor/FontName/${tag}+Sans/Flags 4>>` },
+];
+
+const tagsOf = (target: PdfDocument | LoadedDocument): ReadonlyArray<string> =>
+  copiesOf(target).flatMap(copy => [...(/\/(?:BaseFont|FontName)\/([A-Z]{6}\+\w+)/gu.exec(copy) ?? [])].slice(1));
+
+const FONT_FILE = parseTrueTypeFont(
+  syntheticTrueType({ name: 'Copied-Regular', glyphs: [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] }),
+);
+
+// The data chunks of a target's first copy, a stream.
+const chunksOf = (target: PdfDocument): ReadonlyArray<Uint8Array> => {
+  const copy = placementHostOf(target)?.copies[0];
+  return copy?.kind === 'stream' ? copy.chunks : [];
+};
+
+describe('the objects a page reaches', () => {
+  it('copies an object two resources name once, and maps every reference to its copy id', () => {
+    const source = load('/Resources<</Font<</F1 5 0 R/F2 5 0 R>>>>/Contents 4 0 R', [
+      { number: 4, body: CONTENT },
+      { number: 5, body: FONT },
+      { number: 6, body: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' },
+    ]);
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([copiesOf(target), page.resources === undefined ? '' : syntax(page.resources), page.contents, page.copied, page.leftBehind]).toStrictEqual([
+      [FONT, '<<>> stream BT /F1 9 Tf ET'],
+      '<</Font<</F1 0 0 R/F2 0 0 R>>>>',
+      [1],
+      { objects: 2, bytes: heap(FONT) + heap(CONTENT), reused: 0 },
+      { severedReferences: 0, droppedEntries: 0, resourceless: 0 },
+    ]);
+  });
+
+  it('adds nothing when the same page is copied again, reusing every copy', () => {
+    const source = load('/Resources 7 0 R/Contents[4 0 R 8 0 R]', [
+      { number: 4, body: CONTENT },
+      { number: 5, body: FONT },
+      { number: 7, body: '<</Font<</F1 5 0 R>>>>' },
+      { number: 8, body: streamBody('', 'q Q') },
+    ]);
+    const target = createDocument();
+    const first = copyPage(target, source, 0);
+    const copies = copiesOf(target);
+    const second = copyPage(target, source, 0);
+    expect([first.copied.objects, second.copied, copiesOf(target), second.resources, second.contents]).toStrictEqual([
+      4,
+      { objects: 0, bytes: 0, reused: 4 },
+      copies,
+      first.resources,
+      first.contents,
+    ]);
+  });
+});
+
+describe('reusing copies across calls', () => {
+  // Resources 8 names form 6, which names font 5 in its own resources, and font 7.
+  const FORM = streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</Font<</F 5 0 R>>>>', '');
+  const objects = [
+    { number: 4, body: CONTENT },
+    { number: 5, body: FONT },
+    { number: 6, body: FORM },
+    { number: 7, body: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' },
+    { number: 8, body: '<</XObject<</X 6 0 R>>/Font<</F1 7 0 R>>>>' },
+  ];
+
+  it('copies an edited object anew, with every object that reaches it, and reuses the rest', () => {
+    const source = load('/Resources 8 0 R/Contents 4 0 R', objects);
+    const target = createDocument();
+    copyPage(target, source, 0);
+    const before = copiesOf(target);
+    source.set(pdfReference(5, 0), { kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('BaseFont').bytes, pdfName('Times-Roman')]]) });
+    const second = copyPage(target, source, 0);
+    // The first call copied 8, 7, 6, 5 and 4 as copies 0 to 4.
+    expect([before, copiesOf(target).slice(5), second.copied.objects, second.copied.reused, second.resources]).toStrictEqual([
+      [
+        '<</XObject<</X 2 0 R>>/Font<</F1 1 0 R>>>>',
+        '<</Type/Font/Subtype/Type1/BaseFont/Courier>>',
+        '<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</Font<</F 3 0 R>>>>>> stream ',
+        FONT,
+        '<<>> stream BT /F1 9 Tf ET',
+      ],
+      [
+        '<</XObject<</X 6 0 R>>/Font<</F1 1 0 R>>>>',
+        '<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</Font<</F 7 0 R>>>>>> stream ',
+        '<</BaseFont/Times-Roman>>',
+      ],
+      3,
+      2,
+      { kind: 'reference', objectNumber: 5, generation: 0 },
+    ]);
+  });
+
+  it('keeps reusing copies after edits that keep each change, such as setting metadata and appending content to another page', () => {
+    const source = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R 9 0 R]/Count 2/MediaBox[0 0 100 100]>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources 8 0 R/Contents 4 0 R>>' },
+            { number: 9, body: '<</Type/Page/Parent 2 0 R/Resources<<>>/Contents 10 0 R>>' },
+            { number: 10, body: streamBody('', 'q Q') },
+            ...objects,
+          ],
+          trailer: '/Root 1 0 R/ID[<0102030405060708090A0B0C0D0E0F10><0102030405060708090A0B0C0D0E0F10>]',
+        },
+      ]).bytes,
+    );
+    source.set(pdfReference(7, 0), { kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('BaseFont').bytes, pdfName('Times-Roman')]]) });
+    const target = createDocument();
+    const first = copyPage(target, source, 0);
+    setMetadata(source, { title: 'Proof', modificationDate: pdfDate({ year: 2024, month: 3, day: 1, hour: 12, minute: 0, second: 0, offset: 'Z' }) });
+    source.page(1).appendContent(Uint8Array.from([0x71, 0x20, 0x51]));
+    expect([first.copied.objects, copyPage(target, source, 0).copied]).toStrictEqual([5, { objects: 0, bytes: 0, reused: 5 }]);
+  });
+
+  it('copies anew an object whose earlier copy names a copy another page has since replaced', () => {
+    // Pages 3 and 9 both reach font 5: page 3 through resources object 8, page 9 directly.
+    const source = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R 9 0 R]/Count 2/MediaBox[0 0 100 100]>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources 8 0 R>>' },
+            { number: 5, body: FONT },
+            { number: 8, body: '<</Font<</F1 5 0 R>>>>' },
+            { number: 9, body: '<</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const target = createDocument();
+    copyPage(target, source, 0);
+    source.set(pdfReference(5, 0), { kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('BaseFont').bytes, pdfName('Times-Roman')]]) });
+    const other = copyPage(target, source, 1);
+    const again = copyPage(target, source, 0);
+    expect([other.copied.objects, again.copied, copiesOf(target).slice(2), again.resources]).toStrictEqual([
+      1,
+      { objects: 1, bytes: heap('<</Font<</F1 5 0 R>>>>'), reused: 1 },
+      ['<</BaseFont/Times-Roman>>', '<</Font<</F1 2 0 R>>>>'],
+      { kind: 'reference', objectNumber: 3, generation: 0 },
+    ]);
+  });
+
+  it('copies anew an object whose earlier copy names an object that now reads as null', () => {
+    const source = load('/Resources 8 0 R', [
+      { number: 5, body: FONT },
+      { number: 8, body: '<</Font<</F1 5 0 R>>>>' },
+    ]);
+    const target = createDocument();
+    copyPage(target, source, 0);
+    source.delete(pdfReference(5, 0));
+    const again = copyPage(target, source, 0);
+    expect([again.copied.objects, again.copied.reused, copiesOf(target).slice(2)]).toStrictEqual([1, 0, ['<</Font<<>>>>']]);
+  });
+});
+
+describe('what a copy leaves behind', () => {
+  it('copies references to document structure as null, counting each, and copies nothing outside the page', () => {
+    // Form 6 names itself and every kind of document structure; only it and the content stream are the page's own.
+    const form = streamBody(
+      '/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Self 6 0 R/Page 3 0 R/Tree 2 0 R/Catalog 1 0 R/Annotation 10 0 R/Element 11 0 R/Item 13 0 R/Root 15 0 R/Outline 14 0 R/Typed 16 0 R/TypedElement 17 0 R/Orphan 18 0 R/Destination[3 0 R/Fit]/Again[3 0 R]',
+      '',
+    );
+    const source = load(
+      '/Resources<</XObject<</X 6 0 R>>>>/Contents 4 0 R',
+      [
+        { number: 4, body: CONTENT },
+        { number: 6, body: form },
+        // An annotation without Type, a structure element and an outline item, each told by its entries.
+        { number: 10, body: '<</Subtype/Link/Rect[0 0 1 1]/P 3 0 R>>' },
+        { number: 11, body: '<</S/P/P 12 0 R/K 0>>' },
+        { number: 12, body: '<</S/Document/P 15 0 R>>' },
+        { number: 13, body: '<</Title(One)/Parent 14 0 R>>' },
+        // The outline dictionary without its optional Type, known only as the one the catalog names.
+        { number: 14, body: '<</First 13 0 R/Last 13 0 R/Count 1>>' },
+        { number: 15, body: '<</Type/StructTreeRoot/K 12 0 R>>' },
+        // Known by Type alone: an annotation without Rect, a structure element without S and P, and a page outside the page tree.
+        { number: 16, body: '<</Type/Annot/Subtype/Text>>' },
+        { number: 17, body: '<</Type/StructElem/K 0>>' },
+        { number: 18, body: '<</Type/Page/MediaBox[0 0 1 1]>>' },
+      ],
+      { catalog: '/StructTreeRoot 15 0 R/Outlines 14 0 R' },
+    );
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([copiedNumbers(target, source), copiesOf(target), page.leftBehind.severedReferences]).toStrictEqual([
+      [4, 6],
+      ['<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Self 0 0 R/Destination[null /Fit]/Again[null]>> stream ', '<<>> stream BT /F1 9 Tf ET'],
+      13,
+    ]);
+  });
+
+  it('follows no page entry other than Resources, Group and Contents', () => {
+    const source = load(
+      '/Resources<<>>/Contents 4 0 R/Annots[10 0 R]/Metadata 11 0 R/PieceInfo 12 0 R/Thumb 13 0 R/B[14 0 R]/AA 15 0 R/StructParents 0/Trans 16 0 R',
+      [
+        { number: 4, body: CONTENT },
+        { number: 10, body: '<</Subtype/Text/Contents(note)>>' },
+        { number: 11, body: streamBody('/Type/Metadata/Subtype/XML', 'packet') },
+        { number: 12, body: '<</Piece<</Private 17 0 R>>>>' },
+        { number: 13, body: streamBody('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'x') },
+        { number: 14, body: '<</T 18 0 R>>' },
+        { number: 15, body: '<</O<</S/JavaScript/JS(x)>>>>' },
+        { number: 16, body: '<</S/Dissolve>>' },
+        { number: 17, body: '(private)' },
+        { number: 18, body: '<</Type/Thread>>' },
+      ],
+    );
+    const target = createDocument();
+    copyPage(target, source, 0);
+    expect(copiedNumbers(target, source)).toStrictEqual([4]);
+  });
+
+  it('leaves the entries that tie them to the source out of form and image XObjects only', () => {
+    const tied = '/Metadata 20 0 R/PieceInfo 21 0 R/LastModified(D:2024)/StructParent 1/StructParents 2/OPI 22 0 R/Ref 23 0 R/AF[24 0 R]';
+    const source = load('/Resources<</XObject<</X 6 0 R/I 7 0 R>>/ColorSpace<</CS[/ICCBased 8 0 R]>>/Font<</F 9 0 R>>>>', [
+      { number: 6, body: streamBody(`/Subtype/Form/BBox[0 0 1 1]${tied}`, '') },
+      { number: 7, body: streamBody(`/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8${tied}`, 'x') },
+      { number: 8, body: streamBody('/N 1/Metadata 25 0 R', 'icc') },
+      { number: 9, body: '<</Type/Font/Subtype/TrueType/BaseFont/Sans/FontDescriptor 10 0 R>>' },
+      { number: 10, body: '<</Type/FontDescriptor/FontName/Sans/Metadata 26 0 R/StructParent 3>>' },
+      { number: 20, body: streamBody('/Type/Metadata/Subtype/XML', 'form packet') },
+      { number: 21, body: '<<>>' },
+      { number: 22, body: '<<>>' },
+      { number: 23, body: '<<>>' },
+      { number: 24, body: '<<>>' },
+      { number: 25, body: streamBody('/Type/Metadata/Subtype/XML', 'profile packet') },
+      { number: 26, body: streamBody('/Type/Metadata/Subtype/XML', 'descriptor packet') },
+    ]);
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([copiedNumbers(target, source), copiesOf(target), page.leftBehind.droppedEntries]).toStrictEqual([
+      [6, 7, 8, 9, 10, 25, 26],
+      [
+        '<</Type/Font/Subtype/TrueType/BaseFont/Sans/FontDescriptor 1 0 R>>',
+        '<</Type/FontDescriptor/FontName/Sans/Metadata 2 0 R/StructParent 3>>',
+        '<</Type/Metadata/Subtype/XML>> stream descriptor packet',
+        '<</N 1/Metadata 4 0 R>> stream icc',
+        '<</Type/Metadata/Subtype/XML>> stream profile packet',
+        '<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8>> stream x',
+        '<</Subtype/Form/BBox[0 0 1 1]>> stream ',
+      ],
+      16,
+    ]);
+  });
+
+  it('counts forms, tiling patterns and Type 3 fonts without Resources of their own', () => {
+    const source = load('/Resources<</XObject<</A 5 0 R/B 6 0 R>>/Pattern<</P 7 0 R/Q 8 0 R/S 11 0 R>>/Font<</T 9 0 R/U 10 0 R>>>>', [
+      { number: 5, body: streamBody('/Subtype/Form/BBox[0 0 1 1]', '') },
+      { number: 6, body: streamBody('/Subtype/Form/BBox[0 0 1 1]/Resources<<>>', '') },
+      { number: 7, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1', '') },
+      { number: 8, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '') },
+      { number: 9, body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<<>>/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]>>' },
+      {
+        number: 10,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<<>>/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]/Resources<<>>>>',
+      },
+      // A shading pattern has no content of its own.
+      { number: 11, body: '<</PatternType 2/Shading<<>>>>' },
+    ]);
+    const target = createDocument();
+    expect(copyPage(target, source, 0).leftBehind).toStrictEqual({ severedReferences: 0, droppedEntries: 0, resourceless: 3 });
+  });
+});
+
+describe('reading the source', () => {
+  it('leaves an indirect Length out and copies an indirect Filter and DecodeParms', () => {
+    const data = latin1Text(deflateZlib(Uint8Array.from([0x71, 0x20, 0x51])));
+    const source = load('/Contents 4 0 R', [
+      { number: 4, body: `<</Length 5 0 R/Filter 6 0 R/DecodeParms 7 0 R>>\nstream\n${data}\nendstream` },
+      { number: 5, body: String(data.length) },
+      { number: 6, body: '[/FlateDecode]' },
+      { number: 7, body: '[null]' },
+    ]);
+    const target = createDocument();
+    copyPage(target, source, 0);
+    expect([copiedNumbers(target, source), copiesOf(target)]).toStrictEqual([
+      [4, 6, 7],
+      [`<</Filter 2 0 R/DecodeParms 1 0 R>> stream ${data}`, '[null]', '[/FlateDecode]'],
+    ]);
+  });
+
+  it('copies objects that live in object streams', () => {
+    const source = loadDocument(
+      buildPdf([
+        {
+          xref: 'stream',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources 5 0 R/Contents 4 0 R>>' },
+            { number: 4, body: CONTENT },
+          ],
+          objectStreams: [
+            {
+              number: 8,
+              members: [
+                { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+                { number: 5, body: '<</Font<</F1 6 0 R>>>>' },
+                { number: 6, body: FONT },
+              ],
+            },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([copiesOf(target), page.copied]).toStrictEqual([
+      ['<</Font<</F1 1 0 R>>>>', FONT, '<<>> stream BT /F1 9 Tf ET'],
+      { objects: 3, bytes: heap('<</Font<</F1 6 0 R>>>>') + heap(FONT) + heap(CONTENT), reused: 0 },
+    ]);
+  });
+
+  it('copies the Resources a page inherits, its Group with an ICC profile, and returns its inherited boxes and rotation', () => {
+    const source = load(
+      '/Contents 4 0 R/Group<</S/Transparency/CS[/ICCBased 5 0 R]>>/TrimBox[10 10 90 90]/UserUnit 2',
+      [
+        { number: 4, body: CONTENT },
+        { number: 5, body: streamBody('/N 3', 'profile') },
+        { number: 6, body: '<</Font<</F1 7 0 R>>>>' },
+        { number: 7, body: FONT },
+      ],
+      { pages: '/Resources 6 0 R/MediaBox[0 0 200 300]/CropBox[0 0 150 250]/Rotate 90' },
+    );
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([copiesOf(target), page.resources, page.group === undefined ? '' : syntax(page.group), page.contents, page.boxes]).toStrictEqual([
+      ['<</Font<</F1 1 0 R>>>>', FONT, '<</N 3>> stream profile', '<<>> stream BT /F1 9 Tf ET'],
+      { kind: 'reference', objectNumber: 0, generation: 0 },
+      '<</S/Transparency/CS[/ICCBased 2 0 R]>>',
+      [3],
+      {
+        MediaBox: { rect: [0, 0, 100, 100], explicit: true },
+        CropBox: { rect: [0, 0, 150, 250], explicit: true, inheritedFrom: pdfReference(2, 0) },
+        BleedBox: { rect: [0, 0, 150, 250], explicit: false },
+        TrimBox: { rect: [10, 10, 90, 90], explicit: true },
+        ArtBox: { rect: [0, 0, 150, 250], explicit: false },
+        rotate: 90,
+        userUnit: 2,
+      },
+    ]);
+  });
+
+  it('copies a page of the target itself, reading its edits before it is saved', () => {
+    const document = load('/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R', [
+      { number: 4, body: CONTENT },
+      { number: 5, body: FONT },
+    ]);
+    document.set(pdfReference(5, 0), {
+      kind: 'dictionary',
+      entries: new PdfDictionaryEntries([[pdfName('Added').bytes, document.object({ kind: 'integer', value: 7 })]]),
+    });
+    const page = copyPage(document, document, 0);
+    expect([copiesOf(document), page.copied.objects, document.get(pdfReference(5, 0)).kind]).toStrictEqual([
+      ['<</Added 1 0 R>>', '7', '<<>> stream BT /F1 9 Tf ET'],
+      3,
+      'dictionary',
+    ]);
+  });
+
+  it('copies a reference to a free object or to another generation as null, without counting it as severed', () => {
+    const source = load('/Resources<</Properties<</List[5 1 R 6 0 R 9 0 R 7 0 R]>>>>', [
+      { number: 5, body: FONT },
+      { number: 6, body: FONT },
+      { number: 7, body: '<</Next 8 0 R>>' },
+      { number: 8, body: FONT },
+    ]);
+    source.delete(pdfReference(6, 0));
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([copiesOf(target), page.resources === undefined ? '' : syntax(page.resources), page.leftBehind.severedReferences]).toStrictEqual([
+      ['<</Next 1 0 R>>', FONT],
+      '<</Properties<</List[null null null 0 0 R]>>>>',
+      0,
+    ]);
+  });
+
+  it('refuses a stream generated on save and a stream whose data is in an external file, and lets a parse error through', () => {
+    const rgb = deflateZlib(new Uint8Array(4 * 4 * 3).fill(0x80));
+    const converted = load('/Resources<</XObject<</Im 5 0 R>>>>/Contents 4 0 R', [
+      { number: 4, body: streamBody('', '/Im Do') },
+      {
+        number: 5,
+        body: streamBody('/Type/XObject/Subtype/Image/Width 4/Height 4/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode', latin1Text(rgb)),
+      },
+    ]);
+    convertToCmyk(converted, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } });
+    const external = load('/Contents 4 0 R', [{ number: 4, body: streamBody('/F(data.bin)', '') }]);
+    const unparsable = load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: '<</A [1 2>>' }]);
+    expect(
+      [() => copyPage(createDocument(), converted, 0), () => copyPage(createDocument(), external, 0), () => copyPage(createDocument(), unparsable, 0)].map(
+        run => {
+          try {
+            run();
+            return 'copied';
+          } catch (error: unknown) {
+            return error instanceof UnsupportedFeatureError
+              ? `${error.name} ${String(error.reason)}`
+              : error instanceof ParseError
+                ? error.name
+                : String(error);
+          }
+        },
+      ),
+    ).toStrictEqual(['UnsupportedFeatureError produced-stream', 'UnsupportedFeatureError external-stream', 'ParseError']);
+  });
+});
+
+describe('stream data', () => {
+  it('keeps unchanged stream data as views of the source segments, a stream split across them included, or copies it into one array', () => {
+    const data = 'q 1 0 0 1 0 0 cm Q';
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', data) },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const start = pdf.text.indexOf(data);
+    // The data's first five bytes end one segment and the rest begins the next.
+    const segments = [pdf.bytes.slice(0, start + 5), pdf.bytes.slice(start + 5)];
+    const source = loadDocument(segments);
+    const viewed = createDocument();
+    copyPage(viewed, source, 0);
+    const copied = createDocument();
+    copyPage(copied, source, 0, { streamData: 'copy' });
+    const views = chunksOf(viewed);
+    const [single] = chunksOf(copied);
+    expect([
+      views.map(chunk => latin1Text(chunk)),
+      views.map((chunk, index) => chunk.buffer === segments[index]?.buffer),
+      chunksOf(copied).map(chunk => latin1Text(chunk)),
+      segments.some(segment => segment.buffer === single?.buffer),
+    ]).toStrictEqual([[data.slice(0, 5), data.slice(5)], [true, true], [data], false]);
+  });
+
+  it('copies an edited stream with its own data', () => {
+    const source = load('/Contents 4 0 R', [{ number: 4, body: CONTENT }]);
+    const replaced = Uint8Array.from([0x71, 0x20, 0x51]);
+    source.set(pdfReference(4, 0), {
+      kind: 'stream',
+      dictionary: new PdfDictionaryEntries([[pdfName('Length').bytes, { kind: 'integer', value: 3 }]]),
+      data: replaced,
+    });
+    const target = createDocument();
+    const page = copyPage(target, source, 0, { streamData: 'copy' });
+    expect([copiesOf(target), page.copied.bytes]).toStrictEqual([['<<>> stream q Q'], 40 * '<</Length 3>>'.length + 128 + 3]);
+  });
+});
+
+describe('the limits of one copy', () => {
+  const objects = [
+    { number: 4, body: CONTENT },
+    { number: 5, body: FONT },
+    { number: 6, body: '<</Font<</F1 5 0 R>>>>' },
+  ];
+
+  it('copies exactly maxCopiedObjects objects and refuses one more, leaving the host as it was', () => {
+    const source = load('/Resources 6 0 R/Contents 4 0 R', objects);
+    const target = createDocument();
+    copyPage(target, source, 0, { maxCopiedObjects: 3 });
+    // A reused object costs nothing: the same page again copies nothing under the smallest limit.
+    copyPage(target, source, 0, { maxCopiedObjects: 1 });
+    source.set(pdfReference(5, 0), { kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('BaseFont').bytes, pdfName('Courier')]]) });
+    const copies = copiesOf(target);
+    const fontHost = placementHostOf(target);
+    const copied = [...(fontHost?.sources.get(editedOf(source))?.entries() ?? [])];
+    expect(() => copyPage(target, source, 0, { maxCopiedObjects: 1 })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-copied-objects' }),
+    );
+    expect([copiesOf(target), [...(fontHost?.sources.get(editedOf(source))?.entries() ?? [])]]).toStrictEqual([copies, copied]);
+    expect(copyPage(target, source, 0, { maxCopiedObjects: 2 }).copied.objects).toBe(2);
+  });
+
+  it('copies objects of exactly maxCopiedBytes and refuses one byte less', () => {
+    const { bytes } = copyPage(createDocument(), load('/Resources 6 0 R/Contents 4 0 R', objects), 0).copied;
+    const at = (maxCopiedBytes: number): string => {
+      try {
+        return String(copyPage(createDocument(), load('/Resources 6 0 R/Contents 4 0 R', objects), 0, { maxCopiedBytes }).copied.bytes);
+      } catch (error: unknown) {
+        return error instanceof ResourceLimitError ? error.reason : String(error);
+      }
+    };
+    expect([bytes, at(bytes), at(bytes - 1)]).toStrictEqual([heap(CONTENT) + heap(FONT) + heap('<</Font<</F1 5 0 R>>>>'), String(bytes), 'max-copied-bytes']);
+  });
+
+  it('stops walking a long chain at the first object past the limit', () => {
+    const chain = Array.from({ length: 1000 }, (_, index) => ({ number: 5 + index, body: `<</Next ${String(6 + index)} 0 R>>` }));
+    const source = load('/Resources<</Properties<</P 5 0 R>>>>', chain);
+    const loads = vi.spyOn(editedOf(source).store, 'load');
+    expect(() => copyPage(createDocument(), source, 0, { maxCopiedObjects: 10 })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-copied-objects' }),
+    );
+    expect(loads.mock.calls.map(([number]) => number).filter(number => number >= 5)).toStrictEqual(Array.from({ length: 11 }, (_, index) => 5 + index));
+  });
+
+  it('refuses a foreign document, a page index out of range and invalid options', () => {
+    const source = load('/Contents 4 0 R', [{ number: 4, body: CONTENT }]);
+    const target = createDocument();
+    const calls: ReadonlyArray<() => CopiedPage> = [
+      // @ts-expect-error -- a created document has no source to copy from
+      () => copyPage(target, createDocument(), 0),
+      // @ts-expect-error -- a plain object is no document
+      () => copyPage({}, source, 0),
+      () => copyPage(target, source, 1),
+      () => copyPage(target, source, -1),
+      () => copyPage(target, source, 0.5),
+      // @ts-expect-error -- a caller without type checking can pass any value
+      () => copyPage(target, source, 0, { streamData: 'move' }),
+      () => copyPage(target, source, 0, { maxCopiedObjects: 0 }),
+      () => copyPage(target, source, 0, { maxCopiedObjects: 1.5 }),
+      () => copyPage(target, source, 0, { maxCopiedBytes: 0 }),
+      () => copyPage(target, source, 0, { maxCopiedBytes: Number.POSITIVE_INFINITY }),
+    ];
+    expect(
+      calls.map(call => {
+        try {
+          call();
+          return 'copied';
+        } catch (error: unknown) {
+          return error instanceof InvalidArgumentError ? error.name : String(error);
+        }
+      }),
+    ).toStrictEqual(Array.from({ length: calls.length }, () => 'InvalidArgumentError'));
+    expect(copyPage(target, source, 0, { maxCopiedObjects: 1, maxCopiedBytes: heap(CONTENT) }).contents).toStrictEqual([0]);
+  });
+});
+
+describe('subset tags', () => {
+  it('moves a tag a font of a loaded target holds, consistently across a Type 0 font, and keeps a tag nobody holds', () => {
+    const target = load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: '<</Type/Font/Subtype/TrueType/BaseFont/ABCDEF+Held>>' }]);
+    // The walk reaches the Type 0 font first, so a tag moved for it must step over the tag font 9 keeps.
+    const source = load('/Resources<</Font<</F1 9 0 R/F2 10 0 R/F3 6 0 R>>>>', [
+      ...type0('ABCDEF', 6),
+      { number: 9, body: '<</Type/Font/Subtype/TrueType/BaseFont/ABCDEG+Kept>>' },
+      { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/QWERTY+Mono/FontDescriptor 11 0 R>>' },
+      { number: 11, body: '<</Type/FontDescriptor/FontName/QWERTY+Mono/Flags 4>>' },
+    ]);
+    copyPage(target, source, 0);
+    expect([tagsOf(target), [...(fontHostOf(target)?.existingTags ?? [])].toSorted(), placementHostOf(target)?.fontsListed]).toStrictEqual([
+      ['ABCDEH+Sans', 'ABCDEH+Sans', 'ABCDEH+Sans', 'QWERTY+Mono', 'QWERTY+Mono', 'ABCDEG+Kept'],
+      ['ABCDEF', 'ABCDEG', 'ABCDEH', 'QWERTY'],
+      true,
+    ]);
+  });
+
+  it('gives a re-copied font the tag its reused descendants carry', () => {
+    const target = load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: '<</Type/Font/Subtype/TrueType/BaseFont/ABCDEF+Held>>' }]);
+    const source = load('/Resources<</Font<</F1 6 0 R>>>>', type0('ABCDEF', 6));
+    copyPage(target, source, 0);
+    source.set(pdfReference(6, 0), {
+      kind: 'dictionary',
+      entries: new PdfDictionaryEntries([
+        [pdfName('Type').bytes, pdfName('Font')],
+        [pdfName('BaseFont').bytes, pdfName('ABCDEF+Sans')],
+        [pdfName('DescendantFonts').bytes, { kind: 'array', items: [pdfReference(7, 0)] }],
+      ]),
+    });
+    const again = copyPage(target, source, 0);
+    expect([again.copied.objects, tagsOf(target)]).toStrictEqual([1, ['ABCDEG+Sans', 'ABCDEG+Sans', 'ABCDEG+Sans', 'ABCDEG+Sans']]);
+  });
+
+  it('moves a tag a font the loaded target built holds', () => {
+    const target = load('/Resources<<>>/Contents 4 0 R', [{ number: 4, body: CONTENT }]);
+    copyPage(target, load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: '<</Type/Font/Subtype/TrueType/BaseFont/QWERTY+Mono>>' }]), 0);
+    const handle = embedFont(target, FONT_FILE);
+    target.page(0).appendContent(content => {
+      content.text(writer => {
+        writer.font(handle, 9);
+        writer.show('A');
+      });
+    });
+    const built = listFonts(target, { shownOn: false }).fonts.flatMap(font => (font.subset.state === 'subset' ? [font.subset.tag] : []));
+    const [tag = ''] = built;
+    const fresh = createDocument();
+    copyPage(fresh, load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: `<</Type/Font/Subtype/TrueType/BaseFont/${tag}+Mono>>` }]), 0);
+    copyPage(target, load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: `<</Type/Font/Subtype/TrueType/BaseFont/${tag}+Mono>>` }]), 0);
+    expect([built.length, tagsOf(fresh), tagsOf(target).slice(1)]).toStrictEqual([1, [`${tag}+Mono`], [`${nextTag(tag)}+Mono`]]);
+  });
+});
+
+describe('the work of a copy', () => {
+  it('charges VALUE_WEIGHT for each value the walk visits and each object it reaches', () => {
+    const source = load('/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R', [
+      { number: 4, body: CONTENT },
+      { number: 5, body: FONT },
+    ]);
+    const target = createDocument();
+    // The second call parses nothing, so what it charges is the walk alone: the Resources dictionary, its Font dictionary, the references to 5 and 4, the font's three values, and objects 5 and 4.
+    const charged = withOperation([source], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+      copyPage(target, source, 0);
+      const before = currentMeter().used;
+      copyPage(target, source, 0);
+      return currentMeter().used - before;
+    });
+    expect(charged).toBe(9 * VALUE_WEIGHT);
+  });
+
+  it('walks an edited value nested 100,000 arrays deep and an array of 200,000 references without exhausting the stack', () => {
+    const source = load('/Resources<</Properties<</Deep 5 0 R/Wide 6 0 R>>>>', [
+      { number: 5, body: 'null' },
+      { number: 6, body: 'null' },
+      { number: 7, body: FONT },
+    ]);
+    // Set through the edits map, since set copies its value recursively; the copier's own walk is what this checks.
+    let deep: PdfDirectObject = { kind: 'integer', value: 1 };
+    for (let level = 0; level < 100_000; level++) {
+      deep = { kind: 'array', items: [deep] };
+    }
+    const edited = editedOf(source);
+    edited.changes.set(5, { generation: 0, value: deep });
+    edited.changes.set(6, { generation: 0, value: { kind: 'array', items: Array.from({ length: 200_000 }, () => pdfReference(7, 0)) } });
+    const target = createDocument();
+    // A first copy into another target parses what the walk reads, so that the copy measured charges the walk alone.
+    const charged = withOperation([source], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+      copyPage(createDocument(), source, 0);
+      const before = currentMeter().used;
+      copyPage(target, source, 0);
+      return currentMeter().used - before;
+    });
+    const copies = placementHostOf(target)?.copies ?? [];
+    let depth = 0;
+    const [, , first] = copies;
+    for (let value = first?.kind === 'value' ? first.value : undefined; value?.kind === 'array'; value = value.items[0]) {
+      depth++;
+    }
+    const [wide] = copies;
+    const items = wide?.kind === 'value' && wide.value.kind === 'array' ? wide.value.items : [];
+    // The walk reaches 6, then 7 through it, then 5. Values visited: the Resources and Properties dictionaries, the references to 5 and 6, the 100,000 values nested in 5, the 200,000 references in 6 and the font's three values; objects reached: 5, 6 and 7, each with its own value.
+    expect([copies.length, depth, items.length, items.every(item => item.kind === 'reference' && item.objectNumber === 1), charged]).toStrictEqual([
+      3,
+      100_000,
+      200_000,
+      true,
+      (2 + 2 + 100_000 + 200_000 + 3 + 3) * VALUE_WEIGHT,
+    ]);
+  });
+});
+
+describe('properties', () => {
+  const FIRST = 5;
+
+  interface Graph {
+    readonly roots: ReadonlyArray<number>;
+    readonly objects: ReadonlyArray<{
+      // What the object is: a dictionary, a form XObject, whose Metadata is left out, or an annotation, which is document structure.
+      readonly kind: 'dictionary' | 'form' | 'annotation';
+      readonly links: ReadonlyArray<number>;
+      readonly metadata: number | undefined;
+    }>;
+  }
+
+  interface Reach {
+    readonly numbers: ReadonlyArray<number>;
+    readonly severed: number;
+  }
+
+  const graphs = fc.integer({ min: 1, max: 10 }).chain(count =>
+    fc.record({
+      roots: fc.array(fc.integer({ min: 0, max: count - 1 }), { minLength: 1, maxLength: 4 }),
+      objects: fc.array(
+        fc.record({
+          kind: fc.constantFrom('dictionary', 'form', 'annotation'),
+          links: fc.array(fc.integer({ min: 0, max: count - 1 }), { maxLength: 4 }),
+          metadata: fc.option(fc.integer({ min: 0, max: count - 1 }), { nil: undefined }),
+        }),
+        { minLength: count, maxLength: count },
+      ),
+    }),
+  );
+
+  const body = (object: Graph['objects'][number]): string => {
+    const entries = `${object.links.map((target, index) => `/L${String(index)} ${String(FIRST + target)} 0 R`).join('')}${object.metadata === undefined ? '' : `/Metadata ${String(FIRST + object.metadata)} 0 R`}`;
+    if (object.kind === 'form') {
+      return streamBody(`/Subtype/Form/BBox[0 0 1 1]${entries}`, '');
+    }
+    return object.kind === 'annotation' ? `<</Type/Annot${entries}>>` : `<<${entries}>>`;
+  };
+
+  // Breadth-first over the generated graph: annotations are not entered, a form's Metadata is not followed, and every reference to an annotation from a reached object is severed.
+  const reachable = (graph: Graph): Reach => {
+    const reached = new Set<number>();
+    let severed = 0;
+    const queue: Array<number> = [];
+    const visit = (target: number): void => {
+      if (graph.objects[target]?.kind === 'annotation') {
+        severed++;
+      } else if (!reached.has(target)) {
+        reached.add(target);
+        queue.push(target);
+      }
+    };
+    for (const root of graph.roots) {
+      visit(root);
+    }
+    for (let index = 0; index < queue.length; index++) {
+      const object = graph.objects[queue[index] ?? 0];
+      for (const target of [...(object?.links ?? []), ...(object?.kind !== 'form' && object?.metadata !== undefined ? [object.metadata] : [])]) {
+        visit(target);
+      }
+    }
+    return { numbers: [...reached].map(index => FIRST + index).toSorted((left, right) => left - right), severed };
+  };
+
+  it('copies exactly what an independent search reaches, and nothing more when copied again', () => {
+    fc.assert(
+      fc.property(graphs, graph => {
+        const source = load(
+          `/Resources<</Properties<<${graph.roots.map((root, index) => `/R${String(index)} ${String(FIRST + root)} 0 R`).join('')}>>>>`,
+          graph.objects.map((object, index) => ({ number: FIRST + index, body: body(object) })),
+        );
+        const target = createDocument();
+        const first = copyPage(target, source, 0);
+        const again = copyPage(target, source, 0);
+        const { numbers, severed } = reachable(graph);
+        expect([copiedNumbers(target, source), first.copied.objects, first.leftBehind.severedReferences, again.copied]).toStrictEqual([
+          numbers,
+          numbers.length,
+          severed,
+          { objects: 0, bytes: 0, reused: numbers.length },
+        ]);
+      }),
+    );
+  });
+});

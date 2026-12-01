@@ -1,0 +1,49 @@
+import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
+import type { LoadedDocument } from '../loadDocument.ts';
+import type { PdfDocument } from '../pdfDocument.ts';
+
+/**
+ * An object copied from a source document into a target, kept apart from the target's own objects.
+ * Its references name other copies by copy id: `{ kind: 'reference', objectNumber: <copy id>, generation: 0 }`, where the copy id is the copy's index in `PlacementHost.copies`. A stream's dictionary holds no Length; its data is `chunks` in order.
+ */
+export type CopiedObject =
+  | { readonly kind: 'value'; readonly value: PdfDirectObject }
+  | { readonly kind: 'stream'; readonly dictionary: PdfDictionaryEntries; readonly chunks: ReadonlyArray<Uint8Array> };
+
+/** The copy of one source object. */
+export interface SourceCopy {
+  readonly id: number;
+  /** The source's change of the object when it was copied, by identity; undefined for an object read unchanged from the file. */
+  readonly change: ObjectChange | undefined;
+  /** The copy id each reference in the object was copied as, in the order the copier walks them, with -1 for a reference copied as null. */
+  readonly targets: ReadonlyArray<number>;
+}
+
+/** The objects copied into one target document, from every source, and what the target's own subset tags were found to be. */
+export interface PlacementHost {
+  /** Every object copied into the target, by copy id. */
+  readonly copies: Array<CopiedObject>;
+  /** For each source, keyed by its edited objects, the copy of each source object by `${objectNumber} ${generation}`. */
+  readonly sources: WeakMap<EditedObjects, Map<string, SourceCopy>>;
+  /** Whether a loaded target's own fonts were listed, so that their subset tags are in the target's FontHost. */
+  fontsListed: boolean;
+}
+
+// Keyed by the document objects createDocument and loadDocument return, as fontRecord.ts keys FontHost.
+const hosts = new WeakMap<PdfDocument | LoadedDocument, PlacementHost>();
+
+/** The objects copied into `target` so far, or undefined when nothing has been copied into it. */
+export const placementHostOf = (target: PdfDocument | LoadedDocument): PlacementHost | undefined => hosts.get(target);
+
+/** The placement host of `target`, registered empty on first use. */
+export const placementHostFor = (target: PdfDocument | LoadedDocument): PlacementHost => {
+  const known = hosts.get(target);
+  if (known !== undefined) {
+    return known;
+  }
+  const host: PlacementHost = { copies: [], sources: new WeakMap(), fontsListed: false };
+  hosts.set(target, host);
+  return host;
+};
