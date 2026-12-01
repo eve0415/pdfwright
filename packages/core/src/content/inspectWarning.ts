@@ -15,6 +15,8 @@ export type InspectWarningCode =
   | 'colorspace-unreadable'
   | 'marked-content-unbalanced'
   | 'optional-content'
+  /** Inline image data that exceeds the document's maxDecodedBytes while the paint walk checks where it ends. */
+  | 'inline-image-decode-limit'
   /** Content the specification does not define that renderers draw differently, which a caller deciding what a page shows cannot rely on. */
   | 'renderers-differ';
 

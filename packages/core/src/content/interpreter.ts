@@ -2569,6 +2569,19 @@ class Interpreter {
     });
   }
 
+  private checkInlineImageEnd(step: Step, image: InlineImage, space: InlineImageSpace): void {
+    try {
+      if (!this.endsPlainly(step, image, space)) {
+        this.ambiguity(`${step.where}: renderers end the data of the inline image in other places`);
+      }
+    } catch (error: unknown) {
+      if (!(error instanceof ResourceLimitError) || error.reason !== 'max-decoded-bytes') {
+        throw error;
+      }
+      this.warn('inline-image-decode-limit', `${step.where}: the inline image exceeds maxDecodedBytes (${String(this.document.maxDecodedBytes)} bytes)`, true);
+    }
+  }
+
   // What the colour space of an inline image that is not an image mask gives its data, from the operand and the space it names.
   private inlineSpace(operand: ContentOperand | undefined, use: ColorSpaceUse | undefined): InlineImageSpace {
     if (operand === undefined || operand.kind === 'stray-delimiter') {
@@ -2619,12 +2632,8 @@ class Interpreter {
     }
     // An image mask of other than 1 bit a sample, whose data renderers also end in other places, is reported as such below.
     const reportedBits = isMask && maskBits !== undefined && numberOf(maskBits) !== 1;
-    if (
-      this.handlers.ambiguous !== undefined &&
-      !reportedBits &&
-      !this.endsPlainly(step, image, isMask ? { kind: 'components', count: 1 } : this.inlineSpace(space, use))
-    ) {
-      this.ambiguity(`${step.where}: renderers end the data of the inline image in other places`);
+    if (this.handlers.ambiguous !== undefined && !reportedBits) {
+      this.checkInlineImageEnd(step, image, isMask ? { kind: 'components', count: 1 } : this.inlineSpace(space, use));
     }
     // 8.9.7, Table 92 gives each key an abbreviation; renderers choose differently among a key written more than once, in either form.
     const counts = new Map<string, number>();

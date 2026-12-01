@@ -682,9 +682,11 @@ describe('processed bytes', () => {
 });
 
 // What decoding with ends gives: for each filter its input length, end and output length, and the filters left.
-const ends = (input: PdfStream, finalLimit?: number): ReadonlyArray<unknown> => {
-  const { steps, remainingFilters } = decodeWithEnds(input, { maxDecodedBytes: 1_000_000, meter: unlimited(), warn: ignore }, finalLimit);
-  return [steps.map(step => [step.input.length, step.end, step.data.length]), remainingFilters.map(filter => filter.name)];
+const ends = (input: PdfStream, finalLimit?: number): ReadonlyArray<unknown> | undefined => {
+  const found = decodeWithEnds(input, { maxDecodedBytes: 1_000_000, meter: unlimited(), warn: ignore }, finalLimit);
+  return found === undefined
+    ? undefined
+    : [found.steps.map(step => [step.input.length, step.end, step.data.length]), found.remainingFilters.map(filter => filter.name)];
 };
 
 describe('decoding with the end of each filter', () => {
@@ -711,7 +713,6 @@ describe('decoding with the end of each filter', () => {
 
   it('bounds the output of the last filter by the limit given, and refuses a byte more', () => {
     expect(ends(chained(), 8)).toStrictEqual(ends(chained()));
-    expect(() => ends(chained(), 7)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
-    expect(() => ends(chained(), 7)).toThrow(ResourceLimitError);
+    expect(ends(chained(), 7)).toBeUndefined();
   });
 });
