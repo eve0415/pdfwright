@@ -23,7 +23,7 @@ import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 import { readInfoValues } from './documentInfo.ts';
 import { mapMetadata } from './mapping.ts';
 import { scanPackets } from './packetScan.ts';
-import { parseXmp } from './xmp/readXmp.ts';
+import { parseXmp, xmpTokenLimit } from './xmp/readXmp.ts';
 import { DEFAULT_XML_LIMITS } from './xmp/xmlTokenizer.ts';
 
 /** Limits XML parsing to 160,000 XMP tokens by default; a larger packet is reported unreadable and an invalid limit raises InvalidArgumentError without a reason under XMP Part 1, 7.4. */
@@ -31,14 +31,6 @@ export interface ReadMetadataOptions {
   /** Most XML tokens in one XMP packet; default 160,000. A packet above the cap is reported as unreadable and its bytes are left intact. */
   readonly maxXmpTokens?: number;
 }
-
-export const xmpTokenLimit = (options: ReadMetadataOptions): number => {
-  const limit = options.maxXmpTokens ?? DEFAULT_XML_LIMITS.maxTokens;
-  if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw new InvalidArgumentError('maxXmpTokens must be a positive safe integer');
-  }
-  return limit;
-};
 
 /** A metadata stream reached through the Metadata entry of an object other than the catalog (ISO 32000-1:2008, Table 316). */
 export interface ComponentPacket {

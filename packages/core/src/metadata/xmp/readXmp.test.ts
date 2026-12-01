@@ -1,8 +1,12 @@
-import type { ReadXmp, XmpProperty } from './readXmp.ts';
+import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
+import type { ReadXmp, ReadXmpOptions, XmpProperty, XmpReadResult } from './readXmp.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { RDF_NAMESPACE, parseXmp } from './readXmp.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+
+import { RDF_NAMESPACE, parseXmp, readXmp } from './readXmp.ts';
 
 const RDF = 'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"';
 const DC = 'xmlns:dc="http://purl.org/dc/elements/1.1/"';
@@ -278,5 +282,109 @@ describe('reading XMP packets', () => {
     expect(summary(packet(`<rdf:Description rdf:about="" ${DC}>${property}</rdf:Description>`))).toStrictEqual([
       ['http://purl.org/dc/elements/1.1/subject', 'element', { kind: 'opaque' }],
     ]);
+  });
+});
+
+const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+// What readXmp returns for `text` under `options`, or the reason of the ResourceLimitError it throws.
+const limitReason = (text: string, options?: ReadXmpOptions): XmpReadResult | ResourceLimitReason => {
+  try {
+    return readXmp(encode(text), options);
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error.reason;
+    }
+    throw error;
+  }
+};
+
+describe('readXmp', () => {
+  it('returns the packet with its properties, wrapper, subject and findings, and none of the text an edit needs', () => {
+    const text = packet(
+      `<rdf:Description rdf:about="uuid:a" ${PDF} ${DC} pdf:Producer="P"><dc:format>application/pdf</dc:format><dc:format>x</dc:format></rdf:Description>`,
+    );
+    // Spans are byte offsets, and the wrapper's byte-order mark is three bytes in UTF-8.
+    const byteOffset = (index: number): number => encode(text.slice(0, index)).length;
+    const producer = byteOffset(text.indexOf('pdf:Producer="P"'));
+    const first = byteOffset(text.indexOf('<dc:format>'));
+    const second = byteOffset(text.lastIndexOf('<dc:format>'));
+    expect(readXmp(encode(text))).toStrictEqual({
+      ok: true,
+      packet: {
+        encoding: 'utf8',
+        wrapper: { begin: true, end: 'w' },
+        subject: 'uuid:a',
+        properties: [
+          {
+            namespace: 'http://ns.adobe.com/pdf/1.3/',
+            localName: 'Producer',
+            form: 'attribute',
+            span: { start: producer, end: producer + 'pdf:Producer="P"'.length },
+            value: { kind: 'text', text: 'P', language: undefined },
+          },
+          {
+            namespace: 'http://purl.org/dc/elements/1.1/',
+            localName: 'format',
+            form: 'element',
+            span: { start: first, end: first + '<dc:format>application/pdf</dc:format>'.length },
+            value: { kind: 'text', text: 'application/pdf', language: undefined },
+          },
+          {
+            namespace: 'http://purl.org/dc/elements/1.1/',
+            localName: 'format',
+            form: 'element',
+            span: { start: second, end: second + '<dc:format>x</dc:format>'.length },
+            value: { kind: 'text', text: 'x', language: undefined },
+          },
+        ],
+        findings: [{ code: 'duplicate-property', detail: 'http://purl.org/dc/elements/1.1/format occurs more than once' }],
+      },
+    });
+  });
+
+  it('returns why a packet is not XMP rather than throwing', () => {
+    expect([readXmp(encode('<!DOCTYPE x><x/>')), readXmp(encode('<a/>')), readXmp(Uint8Array.of(0x3c, 0xff))]).toStrictEqual([
+      { ok: false, reason: 'doctype' },
+      { ok: false, reason: 'no-rdf' },
+      { ok: false, reason: 'undecodable' },
+    ]);
+  });
+
+  // Seven tokens: the rdf:RDF, rdf:Description and dc:format start tags, the text "a", and the three end tags.
+  const sevenTokens = `<rdf:RDF ${RDF}><rdf:Description ${DC}><dc:format>a</dc:format></rdf:Description></rdf:RDF>`;
+
+  it('reads a packet of exactly maxXmpTokens tokens and throws ResourceLimitError one token past it', () => {
+    expect([limitReason(sevenTokens, { maxXmpTokens: 7 }), limitReason(sevenTokens, { maxXmpTokens: 6 })]).toStrictEqual([
+      expect.objectContaining({ ok: true }),
+      'max-xmp-tokens',
+    ]);
+  });
+
+  // Four tokens around the items: the rdf:RDF and rdf:Description start and end tags; each empty-element item is one token.
+  const items = (count: number): string => `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p">${'<p:x/>'.repeat(count)}</rdf:Description></rdf:RDF>`;
+
+  it('reads 160,000 tokens by default and throws ResourceLimitError at 160,001', () => {
+    expect([limitReason(items(159_996)), limitReason(items(159_997))]).toStrictEqual([expect.objectContaining({ ok: true }), 'max-xmp-tokens']);
+  }, 60_000);
+
+  // rdf:RDF and rdf:Description are the first two levels.
+  const nested = (depth: number): string =>
+    `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p">${'<p:a>'.repeat(depth - 2)}${'</p:a>'.repeat(depth - 2)}</rdf:Description></rdf:RDF>`;
+
+  it('reads 64 nested elements and throws ResourceLimitError at 65', () => {
+    expect([limitReason(nested(64)), limitReason(nested(65))]).toStrictEqual([expect.objectContaining({ ok: true }), 'xmp-depth']);
+  });
+
+  // The namespace declaration is one of the element's attributes.
+  const attributes = (count: number): string =>
+    `<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p" ${Array.from({ length: count - 1 }, (_, index) => `p:a${String(index)}="1"`).join(' ')}/></rdf:RDF>`;
+
+  it('reads 256 attributes on one element and throws ResourceLimitError at 257', () => {
+    expect([limitReason(attributes(256)), limitReason(attributes(257))]).toStrictEqual([expect.objectContaining({ ok: true }), 'xmp-attributes']);
+  });
+
+  it.each([0, -1, 1.5, Number.POSITIVE_INFINITY, Number.NaN])('refuses maxXmpTokens %d before reading', maxXmpTokens => {
+    expect(() => readXmp(encode(sevenTokens), { maxXmpTokens })).toThrow(InvalidArgumentError);
   });
 });

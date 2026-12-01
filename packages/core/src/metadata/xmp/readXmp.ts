@@ -1,5 +1,8 @@
 import type { XmlAttribute, XmlEncoding, XmlRefusal, XmlSpan, XmlToken } from './xmlTokenizer.ts';
 
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+
 import { DEFAULT_XML_LIMITS, decodeXml, visitXml } from './xmlTokenizer.ts';
 
 export const RDF_NAMESPACE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
@@ -88,6 +91,27 @@ export interface ReadPacket extends XmpPacket {
 export type XmpUnreadableReason = XmlRefusal | 'undecodable' | 'unbound-prefix' | 'no-rdf' | 'multiple-rdf' | 'not-xmp';
 
 export type ReadXmp = { readonly ok: true; readonly packet: ReadPacket } | { readonly ok: false; readonly reason: XmpUnreadableReason };
+
+/** Why `readXmp` cannot read a packet: a DOCTYPE declaration, an entity other than the five XML predefines, a character XML does not allow, XML that is not well-formed, bytes that do not decode, a prefix bound to no namespace, or a structure other than the RDF subset of XMP Part 1, 7.4. */
+export type XmpRefusalReason = Exclude<XmpUnreadableReason, 'too-deep' | 'too-many-attributes' | 'too-many-tokens'>;
+
+/** The packet `readXmp` read, or why it is not an XMP packet. */
+export type XmpReadResult = { readonly ok: true; readonly packet: XmpPacket } | { readonly ok: false; readonly reason: XmpRefusalReason };
+
+/** The limit `readXmp` applies to one packet. */
+export interface ReadXmpOptions {
+  /** Most XML tokens in the packet, counting each start or empty-element tag, end tag, run of character data, CDATA section, comment and processing instruction as one; default 160,000. Past it `readXmp` throws `ResourceLimitError` with reason `max-xmp-tokens`. */
+  readonly maxXmpTokens?: number;
+}
+
+/** The XMP token limit `options` give, the default when they give none; throws InvalidArgumentError unless it is a positive safe integer. */
+export const xmpTokenLimit = (options: ReadXmpOptions): number => {
+  const limit = options.maxXmpTokens ?? DEFAULT_XML_LIMITS.maxTokens;
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new InvalidArgumentError('maxXmpTokens must be a positive safe integer');
+  }
+  return limit;
+};
 
 interface Attribute extends XmlAttribute {
   readonly namespace: string | undefined;
@@ -546,5 +570,33 @@ export const parseXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMI
       return { ok: false, reason: error.reason };
     }
     throw error;
+  }
+};
+
+const publicProperty = ({ namespace, localName, form, span, value }: ReadProperty): XmpProperty => ({ namespace, localName, form, span, value });
+
+/**
+ * Reads one XMP packet from its bytes (XMP Part 1, 7): UTF-8, UTF-16 or UTF-32 by a byte-order mark or the encoding of the first "<", the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements, each with its span in `bytes`.
+ * Values that are not simple text, a URI or an array of simple items are reported as opaque and never interpreted, and no DOCTYPE or entity other than the five XML predefines is read.
+ * A packet that is not XMP is returned with the reason; the work is linear in the length of `bytes`.
+ * @throws ResourceLimitError with reason `max-xmp-tokens` past `maxXmpTokens` tokens, `xmp-depth` past 64 nested elements, or `xmp-attributes` past 256 attributes on one element.
+ * @throws InvalidArgumentError when `maxXmpTokens` is not a positive safe integer.
+ */
+export const readXmp = (bytes: Uint8Array, options: ReadXmpOptions = {}): XmpReadResult => {
+  const maxTokens = xmpTokenLimit(options);
+  const read = parseXmp(bytes, maxTokens);
+  if (read.ok) {
+    const { encoding, wrapper: packetWrapper, subject, properties, findings } = read.packet;
+    return { ok: true, packet: { encoding, wrapper: packetWrapper, subject, properties: properties.map(publicProperty), findings } };
+  }
+  switch (read.reason) {
+    case 'too-many-tokens':
+      throw new ResourceLimitError('max-xmp-tokens', `the XMP packet has more than maxXmpTokens (${String(maxTokens)}) XML tokens`);
+    case 'too-deep':
+      throw new ResourceLimitError('xmp-depth', `the XMP packet nests more than ${String(DEFAULT_XML_LIMITS.maxDepth)} elements`);
+    case 'too-many-attributes':
+      throw new ResourceLimitError('xmp-attributes', `an element of the XMP packet has more than ${String(DEFAULT_XML_LIMITS.maxAttributes)} attributes`);
+    default:
+      return { ok: false, reason: read.reason };
   }
 };
