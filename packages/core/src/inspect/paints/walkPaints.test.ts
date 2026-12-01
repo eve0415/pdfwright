@@ -778,8 +778,8 @@ describe('numbers outside the regular spelling', () => {
     expect([result.complete, result.warnings.some(warning => warning.code === 'content-unreadable')]).toStrictEqual([false, true]);
   });
 
-  // Table 30: the Type of a page "shall be Page"; Ghostscript 10.05.1 finds no page in a leaf without it, and no renderer draws a page of a file whose trailer names no catalog.
-  it('marks the walk incomplete for a page object without a Type of Page, a null Contents entry, and a trailer without a Root', () => {
+  // Table 30: the Type of a page "shall be Page"; Ghostscript 10.05.1 finds no page in a leaf without it, and no renderer draws a page of a file whose trailer names no catalog. All three read a null Contents entry as an absent one.
+  it('marks the walk incomplete for a page object without a Type of Page and a trailer without a Root, and complete for a null Contents entry', () => {
     const text = new TextDecoder('latin1').decode(textPdfBytes({ pages: [{ content: `1 g ${FILL}` }] }));
     const files = [
       text,
@@ -795,7 +795,7 @@ describe('numbers outside the regular spelling', () => {
     ).toStrictEqual([
       [text.length, true, 0],
       [text.length, false, 1],
-      [text.length, false, 1],
+      [text.length, true, 0],
       [text.length, false, 1],
     ]);
   });
@@ -809,8 +809,8 @@ describe('numbers outside the regular spelling', () => {
     ['a null Resources entry', { entries: '/Resources null' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false],
     ['a Resources entry that names no object', { entries: '/Resources 99 0 R' }, `/Resources<<${STATE}>>`, '/Parent 2 0 R', false],
     ['a null Resources entry in the node above it', { resources: STATE }, '/Resources null', '/Parent 2 0 R', false],
-    // Ghostscript 10.05.1 reports an error in drawing a page whose Annots or Contents entry is null; a null entry of another key it reads as absent, as the others do.
-    ['a null Annots entry', { resources: STATE, entries: '/Annots null' }, '', '/Parent 2 0 R', false],
+    // Ghostscript 10.05.1 reports an error in drawing a page whose Annots entry is null, and draws it as the others do.
+    ['a null Annots entry', { resources: STATE, entries: '/Annots null' }, '', '/Parent 2 0 R', true],
     ['a null Rotate entry', { resources: STATE, entries: '/Rotate null' }, '', '/Parent 2 0 R', true],
     ['a Parent that is not the node holding it', { resources: STATE }, '', '/Parent 1 0 R', false],
   ])('reads a page with %s', (_name, page, root, parent, complete) => {

@@ -43,7 +43,6 @@ const XOBJECT = pdfName('XObject').bytes;
 const SHADING = pdfName('Shading').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const TYPE = pdfName('Type').bytes;
-const CONTENTS = pdfName('Contents').bytes;
 const PARENT = pdfName('Parent').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
 const PROPERTIES = pdfName('Properties').bytes;
@@ -1188,11 +1187,6 @@ class Interpreter {
         this.ambiguity(
           'the page or a page tree node above it has a Parent that is not the node holding it, or a Resources entry that is null or not a dictionary',
         );
-        return;
-      }
-      // Ghostscript 10.05.1 reports an error in drawing a page whose Contents or Annots entry is null.
-      if (index === 0 && node !== undefined && (storesNull(node, CONTENTS) || storesNull(node, ANNOTS))) {
-        this.ambiguity('the page has a null Contents or Annots entry, at which Ghostscript reports an error in drawing the page');
         return;
       }
     }
