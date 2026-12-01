@@ -465,6 +465,7 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
     throw unsupported(`unsupported native paint ${line}`, offset);
   }
   if (TRANSPARENCY_LINE.test(line)) {
+    numbers(line.split(' ').slice(1, 5), offset);
     const transparency = transparencyOf(cursor.takeRecord());
     setGraphic(state, 'transparency', tagged(state, transparency.kind === 'neutral' ? 'neutral' : line.split(' ').map(Number).join(' '), transparency));
     return true;

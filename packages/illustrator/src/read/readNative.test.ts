@@ -1234,6 +1234,16 @@ describe('skipped content', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '0 0.3 0 2 0 Xy'))));
   });
 
+  it('refuses a transparency line with an operand that is no number as malformed', () => {
+    const bytes = savedNative(
+      [['0 O', '0 0 0 1 k', '0 XR', '0 placeholder 0 0 0 Xy', ...savedPath(second, ['f']), '0 1 0 0 0 Xy', ...savedPath(first, ['f'])]],
+      date,
+    );
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ offset: offsetOf(bytes, '0 placeholder 0 0 0 Xy') });
+  });
+
   // Skipping the lines from 1 Xw to 0 Xw would leave the black fill in effect for the path after it.
   it('keeps the paint a hidden object sets in effect after it', () => {
     const { items, skipped } = readBody([...blackFill, '1 Xw', '0 1 0 0 k', ...savedPath(second, ['f']), '0 Xw', ...savedPath(first, ['f'])]);
