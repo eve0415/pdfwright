@@ -312,6 +312,28 @@ describe('content renderers draw differently', () => {
     expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([false, 1]);
   });
 
+  const resources =
+    '/ExtGState<</D<</BM/Difference>>/U<</BM/Foo>>/UA<</BM[/Foo]>>>>/ColorSpace<</DeviceRGB[/DeviceN[/A/B/C]/DeviceGray 100 0 R]/DeviceCMYK/DeviceCMYK>>/XObject<</F 101 0 R>>/Pattern<</C 102 0 R>>';
+  const objects: ReadonlyArray<TestObject> = [
+    { number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1]', '{ pop pop pop 0 }') },
+    form(101, `Q 1 g ${FILL}`),
+    { number: 102, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', `Q 1 g ${FILL}`) },
+  ];
+  // Ghostscript 10.05.1 and Poppler 25.03 ignore a Q with no state to restore, and MuPDF 1.25.1 resets the state in page content, a tiling cell and a glyph procedure; Ghostscript and Poppler keep the blend mode for a BM name they do not know, and MuPDF sets Normal; Poppler reads a ColorSpace resource named like a device family.
+  it.each([
+    ['a Q with no state to restore in page content', `1 g Q ${FILL}`, false],
+    ['a Q with no state to restore in a tiling cell', `/Pattern cs /C scn ${FILL}`, false],
+    ['a Q with no state to restore in a form, which renderers all ignore', '/F Do', true],
+    ['a blend mode name renderers do not know, after another blend mode', `/D gs /U gs 1 g ${FILL}`, false],
+    ['a blend mode name renderers do not know, after Normal', `/U gs 1 g ${FILL}`, true],
+    ['an array of blend modes none of which is known, which 11.3.5 reads as Normal', `/D gs /UA gs 1 g ${FILL}`, true],
+    ['a ColorSpace resource named DeviceRGB', `/DeviceRGB cs 1 1 1 sc ${FILL}`, false],
+    ['a ColorSpace resource named DeviceCMYK that is DeviceCMYK', `/DeviceCMYK cs 0 0 0 0 sc ${FILL}`, true],
+  ])('reads %s', (_name, content, complete) => {
+    const { walk: result } = walk({ content, resources }, objects);
+    expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
+  });
+
   it('marks the walk incomplete for printable annotation flags that are not an integer, and not for those that are', () => {
     const page: TestPage = { content: '', entries: '/Annots[100 0 R]' };
     const flagged = (flags: string): PaintWalk =>

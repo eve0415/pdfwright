@@ -328,7 +328,7 @@ export interface InterpretHandlers {
   /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
   readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
   /**
-   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), and an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89).
+   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource named like a colour space family that cs or CS selects (Table 74).
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
@@ -824,7 +824,7 @@ class Interpreter {
       this.ambiguity(`${where}: ${String(checked.surplus)} operands past those the operator takes`);
     }
     const step: Step = { scope, where };
-    if (this.graphics(operator, values)) {
+    if (this.graphics(operator, values, step)) {
       return;
     }
     if (this.textState(operator, values, step)) {
@@ -1215,16 +1215,21 @@ class Interpreter {
     }
   }
 
-  private graphics(operator: string, values: ReadonlyArray<PdfDirectObject>): boolean {
+  private graphics(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
     if (operator === 'q') {
       if (this.stack.length >= MAX_STATE_DEPTH) {
         throw new ResourceLimitError('graphics-state-depth', `graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
       }
       this.stack.push(this.state);
     }
-    // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored.
+    // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored, as renderers ignore it in a form or an annotation appearance, where MuPDF 1.25.1 resets the state elsewhere.
     else if (operator === 'Q') {
-      this.state = this.stack.pop() ?? this.state;
+      const saved = this.stack.pop();
+      const kind = step.scope.context.sources.at(-1)?.kind;
+      if (saved === undefined && kind !== 'form' && kind !== 'annotation') {
+        this.ambiguity(`${step.where}: Q has no saved state to restore`);
+      }
+      this.state = saved ?? this.state;
     } else if (operator === 'cm') {
       // 8.3.4: the operand matrix is premultiplied with the CTM.
       const matrix: Matrix = [number(values, 0), number(values, 1), number(values, 2), number(values, 3), number(values, 4), number(values, 5)];
@@ -1380,8 +1385,12 @@ class Interpreter {
     const strokeAlpha = numberOf(this.deref(parameters.get(STROKE_ALPHA)));
     const blend = this.deref(parameters.get(BLEND_MODE));
     const names = blend?.kind === 'array' ? blend.items.map(item => this.deref(item)) : [blend];
-    const recognised =
-      blend === undefined ? undefined : (names.map(name => (name?.kind === 'name' ? latin1(name.bytes) : '')).find(name => BLEND_MODES.has(name)) ?? 'Normal');
+    const known = names.map(name => (name?.kind === 'name' ? latin1(name.bytes) : '')).find(name => BLEND_MODES.has(name));
+    // 11.3.5 reads an array with no blend mode a reader recognises as Normal; for any other value it gives none, and Ghostscript 10.05.1 and Poppler 25.03 keep the current blend mode where MuPDF 1.25.1 sets Normal.
+    if (blend !== undefined && known === undefined && blend.kind !== 'array' && this.state.blendMode !== 'Normal') {
+      this.ambiguity(`${step.where}: BM names no blend mode while ${this.state.blendMode} is current`);
+    }
+    const recognised = blend === undefined ? undefined : (known ?? 'Normal');
     const mask = this.deref(parameters.get(SOFT_MASK));
     const maskDictionary = dictionaryOf(mask);
     let { softMask } = this.state;
@@ -1633,6 +1642,11 @@ class Interpreter {
   private colorSpace(step: Step, name: Uint8Array): ColorSpaceUse {
     const family = latin1(name);
     if (FAMILIES.has(family)) {
+      // Table 74: a family name is the space itself; Poppler 25.03 looks it up in the ColorSpace resources first.
+      const shadowed = this.deref(dictionaryOf(this.deref(step.scope.resources?.get(COLOR_SPACE)))?.get(name));
+      if (shadowed !== undefined && shadowed.kind !== 'null' && !(shadowed.kind === 'name' && latin1(shadowed.bytes) === family)) {
+        this.ambiguity(`${step.where}: a ColorSpace resource is named ${family}`);
+      }
       const space = pdfName(family);
       return { space, resourceName: undefined, components: this.initialComponents(space), pattern: undefined };
     }
