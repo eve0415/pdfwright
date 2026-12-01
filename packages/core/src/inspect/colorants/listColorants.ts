@@ -147,13 +147,14 @@ interface Use {
 type Place = ReadonlyArray<'soft-mask' | 'annotation-not-printed' | 'hidden-optional-content'>;
 
 // `hidden` is whether optional content hides a paint, or lets a reader skip the stream a selection is made in.
+// A soft mask's group is named alone, before the annotation it is in, as before optional content was read; optional content adds its own reason.
 const placeOf = ({ sources }: PaintContext, hidden: boolean): Place => {
   const [outer] = sources;
-  return [
-    ...(sources.some(source => source.kind === 'soft-mask') ? ['soft-mask' as const] : []),
-    ...(outer?.kind === 'annotation' && !outer.printable ? ['annotation-not-printed' as const] : []),
-    ...(hidden ? ['hidden-optional-content' as const] : []),
-  ];
+  const hiding = hidden ? (['hidden-optional-content'] as const) : ([] as const);
+  if (sources.some(source => source.kind === 'soft-mask')) {
+    return ['soft-mask', ...hiding];
+  }
+  return outer?.kind === 'annotation' && !outer.printable ? ['annotation-not-printed', ...hiding] : hiding;
 };
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
