@@ -21,6 +21,7 @@ import { embedFont } from '../../font/embed/embedFont.ts';
 import { nextTag } from '../../font/embed/fontNames.ts';
 import { parseTrueTypeFont } from '../../font/fontFile/parseTrueTypeFont.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
+import { pt } from '../../length/length.ts';
 import { setMetadata } from '../../metadata/setMetadata.ts';
 import { PdfDictionaryEntries, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
@@ -32,6 +33,7 @@ import { fontHostOf } from '../fontRecord.ts';
 import { loadDocument } from '../loadDocument.ts';
 import { currentMeter, withOperation } from '../operation.ts';
 import { createDocument } from '../pdfDocument.ts';
+import { rect } from '../rect.ts';
 
 import { copyPage } from './copyPage.ts';
 import { placementHostOf } from './placementHost.ts';
@@ -108,6 +110,19 @@ const FONT_FILE = parseTrueTypeFont(
 const chunksOf = (target: PdfDocument): ReadonlyArray<Uint8Array> => {
   const copy = placementHostOf(target)?.copies[0];
   return copy?.kind === 'stream' ? copy.chunks : [];
+};
+
+// The subset tag a created document's embedded font gets when the document shows a character with it and is saved.
+const saved = (document: PdfDocument): string => {
+  const handle = embedFont(document, FONT_FILE);
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+    content.text(writer => {
+      writer.font(handle, 9);
+      writer.show('A');
+    });
+  });
+  const [font] = listFonts(loadDocument(document.save().toBytes()), { shownOn: false }).fonts;
+  return font?.subset.state === 'subset' ? font.subset.tag : '';
 };
 
 describe('the objects a page reaches', () => {
@@ -684,6 +699,13 @@ describe('subset tags', () => {
     copyPage(fresh, load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: `<</Type/Font/Subtype/TrueType/BaseFont/${tag}+Mono>>` }]), 0);
     copyPage(target, load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: `<</Type/Font/Subtype/TrueType/BaseFont/${tag}+Mono>>` }]), 0);
     expect([built.length, tagsOf(fresh), tagsOf(target).slice(1)]).toStrictEqual([1, [`${tag}+Mono`], [`${nextTag(tag)}+Mono`]]);
+  });
+
+  it('keeps the fonts a created document embeds later off the tags copied into it', () => {
+    const natural = saved(createDocument());
+    const target = createDocument();
+    copyPage(target, load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: `<</Type/Font/Subtype/TrueType/BaseFont/${natural}+Mono>>` }]), 0);
+    expect([natural.length, saved(target)]).toStrictEqual([6, nextTag(natural)]);
   });
 });
 
