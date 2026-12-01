@@ -1,6 +1,9 @@
 import { PdfwrightError } from './pdfwrightError.ts';
 
-/** Why a validation failed, for the failures callers are expected to handle by reason. */
+/**
+ * Why a validation failed, for the failures callers are expected to handle by reason.
+ * `foreign-form` is a placed form drawn outside the document that owns it.
+ */
 export type ValidationReason =
   | 'document-id-required'
   | 'metadata-date-required'

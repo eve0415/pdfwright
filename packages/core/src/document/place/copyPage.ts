@@ -29,7 +29,7 @@ import { copyLookup, placementHostFor, placementHostOf } from './placementHost.t
 
 /** How `copyPage` copies a page's objects. */
 export interface CopyPageOptions {
-  /** 'view' (default) keeps the data of a stream read unchanged from the source file as views of the source's bytes, which keeps them alive; 'copy' copies every stream's data into one new array. */
+  /** 'view' (default) keeps unchanged stream data as views of the source's bytes, so changing the input bytes can change what the target saves. 'copy' gives the target its own stream data. */
   readonly streamData?: 'view' | 'copy';
   /** The most objects one call copies anew; past it ResourceLimitError with reason `max-copied-objects` is thrown before anything is copied. Default 1,000,000. */
   readonly maxCopiedObjects?: number;

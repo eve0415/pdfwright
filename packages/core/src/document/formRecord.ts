@@ -13,24 +13,23 @@ export interface PlacementReport {
   /** The clockwise page rotation, normalized to one revolution. */
   readonly rotate: 0 | 90 | 180 | 270;
   readonly userUnit: number;
-  /** The form's transparency group, if any; added means the page had no group. */
+  /** The form's transparency group, if any; added means the page had no group. colorSpace is the PDF name of the blending space or the first name of its array definition. */
   readonly group: { readonly isolated: boolean; readonly knockout: boolean; readonly colorSpace: string | undefined; readonly added: boolean } | undefined;
   /** Where the effective resources come from; shared denotes an indirect resources dictionary used by more than one page. */
   readonly resources: 'own' | 'inherited' | 'shared';
   /** New copied objects, their estimated heap bytes including direct roots, and objects reused from earlier placements. */
   readonly copied: { readonly objects: number; readonly bytes: number; readonly reused: number };
-  /** Colorant names declared by copied colour space objects, in PDF byte order. */
-  readonly colorants: ReadonlyArray<string>;
+  /** Colorant names declared by copied Separation and DeviceN colour spaces, sorted by name bytes with #xx escapes decoded. Each name is an array of its own. */
+  readonly colorants: ReadonlyArray<Uint8Array>;
   /** Whether a copied graphics state enables stroking or nonstroking overprint. */
   readonly overprint: boolean;
   /** The source's output intent names, which stay with that document. */
   readonly outputIntents: ReadonlyArray<{ readonly subtype: string; readonly outputConditionIdentifier: string }>;
-  /** Optional content groups reached, including hidden groups. Placement accepts no registered groups. */
-  readonly optionalContent: { readonly groups: number; readonly hidden: number };
-  /** Printable annotations, page structure and entries left behind, and objects that use the caller's resources. */
+  /** Printable annotations and entries left behind, the source document's structure tree presence, and objects that use the caller's resources. */
   readonly leftBehind: {
     readonly printableAnnotations: number;
-    readonly structure: boolean;
+    /** Whether the source catalog has a StructTreeRoot entry. */
+    readonly sourceHasStructureTree: boolean;
     readonly severedReferences: number;
     readonly droppedEntries: number;
     readonly resourceless: number;

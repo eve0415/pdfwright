@@ -15,7 +15,7 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { ValidationError } from '../../error/validationError.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
-import { dictionaryOf, nameOf, numberOf } from '../../font/fontValues.ts';
+import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
 import { readTextString } from '../../metadata/documentInfo.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
@@ -49,7 +49,11 @@ const TRUE = { kind: 'boolean', value: true } as const;
 export interface PlacePageOptions extends CopyPageOptions {
   /** The box to place, intersected with MediaBox. Default 'CropBox'. */
   readonly box?: BoxName;
-  /** 'isolated' (default) isolates the page's transparency from the backdrop; 'as-page' keeps the page's Group unchanged. */
+  /**
+   * 'isolated' (default) isolates transparency from the target backdrop and preserves the source group's blending space and knockout setting.
+   * 'as-page' copies the source Group unchanged, so a non-isolated form blends with the target backdrop.
+   * With either option, a source page with an explicit blending colour space requires a target page with the same blending space to match its appearance.
+   */
   readonly group?: 'isolated' | 'as-page';
 }
 
@@ -151,7 +155,7 @@ const blends = (page: PageCopy, value: PdfDirectObject | undefined): boolean => 
 interface Features {
   readonly transparency: boolean;
   readonly overprint: boolean;
-  readonly colorants: ReadonlyArray<string>;
+  readonly colorants: ReadonlyArray<Uint8Array>;
 }
 
 // Scan copied dictionaries without decoding painting streams, so a single content stream can keep its encoding.
@@ -161,7 +165,7 @@ const featuresOf = (page: PageCopy): Features => {
     pending.push({ kind: 'reference', objectNumber: id, generation: 0 });
   }
   const visited = new Set<number>();
-  const colorants = new Set<string>();
+  const colorants = new Map<string, Uint8Array>();
   let transparency = false;
   let overprint = false;
   const scan = (entries: PdfDictionaryEntries, isStream: boolean): void => {
@@ -195,9 +199,9 @@ const featuresOf = (page: PageCopy): Features => {
     }
   };
   const addColorant = (value: PdfDirectObject | undefined): void => {
-    const name = nameOf(deref(page, value));
-    if (name !== undefined) {
-      colorants.add(name);
+    const name = deref(page, value);
+    if (name?.kind === 'name') {
+      colorants.set(latin1(name.bytes), name.bytes);
     }
   };
   while (pending.length > 0) {
@@ -237,7 +241,8 @@ const featuresOf = (page: PageCopy): Features => {
       }
     }
   }
-  return { transparency, overprint, colorants: [...colorants].toSorted() };
+  const sorted = [...colorants].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return { transparency, overprint, colorants: sorted.map(([, bytes]) => bytes.slice()) };
 };
 
 interface FormGroup {
@@ -480,7 +485,10 @@ const formRecord = (at: PageCopy['at'], entries: PdfDictionaryEntries, chunks: R
 /**
  * Places a zero-based page of a loaded PDF as a Form XObject for use with `content.form` in the target.
  * The caller may place into a created or loaded document, including the source itself. The form's size includes source rotation and UserUnit.
+ * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy.
+ * With streamData: 'view', changing the source input bytes after placement can change what the target saves.
  * Throws UnsupportedFeatureError for optional content, external-file streams or streams generated on save; ResourceLimitError past a copy cap or decoding limit; ValidationError for a box with no area; and ParseError for unreadable page data.
+ * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
 export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: PlacePageOptions = {}): PdfForm => {
   const records = formRecordsOf(target);
@@ -529,11 +537,10 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       colorants,
       overprint,
       outputIntents: outputIntents(page, catalog),
-      optionalContent: { groups: 0, hidden: 0 },
       leftBehind: {
         ...page.copy.leftBehind,
         printableAnnotations: printableAnnotations(page),
-        structure: page.page.has(key('StructParents')) || (catalog?.has(key('StructTreeRoot')) ?? false),
+        sourceHasStructureTree: catalog?.has(key('StructTreeRoot')) ?? false,
       },
     };
     const handle: PdfForm = Object.freeze({ kind: 'PdfForm', width, height, placement: report });

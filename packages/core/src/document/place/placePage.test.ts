@@ -199,6 +199,26 @@ describe('placePage', () => {
     expect(eighty).toBeLessThanOrEqual(2 * forty);
   });
 
+  it('reports copied colorant name bytes and the source document structure tree', () => {
+    const input = loadDocument(
+      makePdf(
+        '/Resources<</ColorSpace<</A[/Separation /#c3#a9 /DeviceGray null]/B[/DeviceN [/Z /#80 /#c3#a9] /DeviceGray null]>>>>',
+        [{ number: 4, body: '<</Type/StructTreeRoot/K[]>>' }],
+        '/StructTreeRoot 4 0 R',
+      ),
+    );
+    const report = placePage(createDocument(), input, 0).placement;
+    expect(report.colorants).toStrictEqual([Uint8Array.of(0x5a), Uint8Array.of(0x80), Uint8Array.of(0xc3, 0xa9)]);
+    expect(report.leftBehind).toStrictEqual({
+      printableAnnotations: 0,
+      sourceHasStructureTree: true,
+      severedReferences: 0,
+      droppedEntries: 0,
+      resourceless: 0,
+    });
+    expect(report).not.toHaveProperty('optionalContent');
+  });
+
   it('joins an array with whitespace so graphics state and operands cross stream boundaries', () => {
     const input = loadDocument(
       makePdf('/Contents[4 0 R null 4 1 R 5 0 R]', [
