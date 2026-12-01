@@ -191,7 +191,7 @@ const convertedMeshBytes = (pdf: Uint8Array): MeshBytes => {
   if (typeof data === 'string') {
     throw new TypeError(data);
   }
-  return { data, compressedBytes: shading.data.length };
+  return { data, compressedBytes: shading.data.byteLength };
 };
 
 interface MeshVertex {

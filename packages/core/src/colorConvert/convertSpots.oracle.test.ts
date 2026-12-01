@@ -20,6 +20,7 @@ import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -339,7 +340,7 @@ const streamData = (value: PdfObject): Uint8Array => {
   if (value.kind !== 'stream') {
     throw new Error('object is not a stream');
   }
-  return value.data;
+  return contiguousStreamBytes(value.data);
 };
 
 const boundNumber = (value: PdfObject): number => {

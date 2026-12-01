@@ -1,4 +1,4 @@
-import type { PdfDirectObject, PdfReference } from '../../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { FormObjects, FormRecord, PdfForm, PlacementReport } from '../formRecord.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { BoxName, EffectiveBoxes, ObjectResolver } from '../loadedPage.ts';
@@ -18,7 +18,7 @@ import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts
 import { readTextString } from '../../metadata/documentInfo.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
-import { streamFromViews } from '../../object/streamViews.ts';
+import { streamBytesFromSpans, streamDescriptorBytes } from '../../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { formRecordsOf } from '../formRecord.ts';
 import { createInheritedCache, inherited } from '../loadedPage.ts';
@@ -262,6 +262,15 @@ interface FormContents {
   readonly chunks: ReadonlyArray<Uint8Array>;
   readonly entries: ReadonlyArray<readonly [Uint8Array, PdfDirectObject]>;
 }
+
+const streamFromViews = (dictionary: PdfDictionaryEntries, chunks: ReadonlyArray<Uint8Array>): Extract<PdfObject, { kind: 'stream' }> => {
+  currentMeter().charge(streamDescriptorBytes(chunks.length));
+  const data = streamBytesFromSpans(
+    chunks,
+    chunks.reduce((length, chunk) => length + chunk.byteLength, 0),
+  );
+  return { kind: 'stream', dictionary, data };
+};
 
 const formContents = (page: PageCopy): FormContents => {
   if (page.hasNonStreamContents()) {

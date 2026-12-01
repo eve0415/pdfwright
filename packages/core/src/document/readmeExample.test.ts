@@ -7,6 +7,7 @@ import { inflateZlib } from '../flate/inflate.ts';
 import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { formatLength, mm } from '../length/length.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { loadDocument } from './loadDocument.ts';
@@ -21,7 +22,7 @@ const pageContent = (document: LoadedDocument): string => {
   if (stream?.kind !== 'stream') {
     throw new Error('expected one content stream');
   }
-  return latin1Text(inflateZlib(stream.data).data);
+  return latin1Text(inflateZlib(contiguousStreamBytes(stream.data)).data);
 };
 
 // The colorant of the Separation colour space a page resource name stands for (ISO 32000-1:2008, 8.6.6.4).

@@ -7,6 +7,7 @@ import type { PageEntry } from '../pageTree.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopiedObject, PlacementHost, SourceCopy } from './placementHost.ts';
 
+import { isUint8Array } from '../../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -17,7 +18,7 @@ import { formatLength } from '../../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../../number/formatNumber.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
-import { streamViews } from '../../object/streamViews.ts';
+import { contiguousStreamBytes, streamSpans } from '../../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
@@ -588,7 +589,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
     let data: StreamData | undefined;
     if (value.kind === 'stream') {
       // Copied data takes its length and one typed array. Data kept as views takes a typed array for each segment it spans, and is joined into one array when that would take more than the data; an edit's data is shared, not copied.
-      const length = span === undefined ? (streamViews(value)?.length ?? value.data.length) : span.end - span.start;
+      const length = span === undefined ? value.data.byteLength : span.end - span.start;
       const views = span === undefined ? 0 : edited.store.source.segmentsSpanned(span.start, span.end) * TYPED_ARRAY_BYTES;
       const join = copyData || views > length;
       bytes += join ? length + TYPED_ARRAY_BYTES : views;
@@ -1060,18 +1061,16 @@ const copyObject = (input: {
   });
   // Data read unchanged from the file, the only data with a span, is taken from the source's segments as views; ByteSource holds fixed buffers only. An edit's data is kept as the edit holds it.
   const span = data?.span;
-  const chunks = span === undefined ? (streamViews(value)?.chunks ?? [value.data]) : source.store.source.views(span.start, span.end);
+  const meter = currentMeter();
+  const bytes = span === undefined ? value.data : source.store.source.streamBytes(span.start, span.end, meter);
   if (data?.join !== true) {
-    return { kind: 'stream', dictionary, chunks, views: true };
+    return { kind: 'stream', dictionary, chunks: streamSpans(bytes), views: true };
   }
-  const joined = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
-  currentMeter().charge(joined.length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.length;
+  if (isUint8Array(bytes)) {
+    meter.charge(bytes.byteLength);
+    return { kind: 'stream', dictionary, chunks: [Uint8Array.from(bytes)], views: false };
   }
-  return { kind: 'stream', dictionary, chunks: [joined], views: false };
+  return { kind: 'stream', dictionary, chunks: [contiguousStreamBytes(bytes, meter)], views: false };
 };
 
 // ISO 32000-1:2008, Table 110: the font types, whose dictionaries name the font in BaseFont (Tables 111, 112, 117 and 121).

@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -29,7 +30,7 @@ const DECODE_PARMS = pdfName('DecodeParms').bytes;
 export interface GrayFunctionShading {
   readonly dictionary: PdfDictionaryEntries;
   readonly functionPlan: GrayFunctionPlan | undefined;
-  readonly data: Uint8Array | undefined;
+  readonly data: StreamBytes | undefined;
 }
 
 export type GrayFunctionPlan =

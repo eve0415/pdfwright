@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
@@ -36,7 +37,7 @@ const load = (): LoadedDocument =>
     ]).bytes,
   );
 
-const dataOf = (value: PdfObject): Uint8Array => (value.kind === 'stream' ? value.data : new Uint8Array());
+const dataOf = (value: PdfObject): Uint8Array => (value.kind === 'stream' ? contiguousStreamBytes(value.data) : new Uint8Array());
 
 const entriesOf = (value: PdfObject): PdfDictionaryEntries => {
   if (value.kind !== 'dictionary') {
@@ -309,12 +310,12 @@ describe('produced streams', () => {
     const objects = editsOf(load());
     const dictionary = new PdfDictionaryEntries([[name('Type'), pdfName('XObject')]]);
     objects.setProduced(ref(5, 2), dictionary, produce);
-    const reads = [objects.get(ref(5, 2)), objects.get(ref(5, 2))];
+    const reads = inOperation(() => [objects.get(ref(5, 2)), objects.get(ref(5, 2))]);
     const producers = [objects.producerFor(objects.resolve(5, 2)), objects.producerFor(reads[0] ?? { kind: 'null' })];
     expect([reads, calls, producers]).toStrictEqual([
       [
-        { kind: 'stream', dictionary, data: Uint8Array.of(1, 2, 3) },
-        { kind: 'stream', dictionary, data: Uint8Array.of(1, 2, 3) },
+        { kind: 'stream', dictionary, data: { byteLength: 3, spans: [Uint8Array.of(1, 2), Uint8Array.of(3)] } },
+        { kind: 'stream', dictionary, data: { byteLength: 3, spans: [Uint8Array.of(1, 2), Uint8Array.of(3)] } },
       ],
       2,
       [produce, undefined],

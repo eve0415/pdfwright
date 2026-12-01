@@ -7,12 +7,14 @@ import type { FileParseLimits } from '../parse/parseObject.ts';
 import type { ObjectIndex } from '../xref/objectIndex.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from '../xref/objectStream.ts';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { isExhausted } from '../error/workBudget.ts';
 import { readDecodeInputs } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { streamDescriptorBytes } from '../object/streamBytes.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
@@ -56,11 +58,15 @@ export const heapEstimate = (syntaxLength: number): number => HEAP_PER_SOURCE_BY
 export const syntaxLength = (span: IndirectSource): number =>
   (span.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : span.valueEnd) - span.valueStart;
 
-// Stream data is free while it is a view of the source; data copied because it spans segments counts in full.
+// Borrowed source buffers are free. A segmented value keeps a wrapper and one view per span.
 const objectCost = (object: StoredObject, source: ByteSource): number => {
   const { value } = object;
-  const data = value.kind === 'stream' && !source.holds(value.data) ? value.data.byteLength : 0;
-  return heapEstimate(syntaxLength(object.source)) + data;
+  const syntax = heapEstimate(syntaxLength(object.source));
+  if (value.kind !== 'stream') {
+    return syntax;
+  }
+  const { data } = value;
+  return syntax + (isUint8Array(data) ? (source.holds(data) ? 0 : data.byteLength) : streamDescriptorBytes(data.spans.length));
 };
 
 // Heap bytes per member of a decoded object stream, for its member table; 56 were measured.
@@ -383,7 +389,7 @@ export class ObjectStore {
   }
 
   /**
-   * The parsed object from the cache when present, and otherwise parsed without a stream's data, a stream then not cached: its data is then empty, and its source says where the data is, so that no data that spans segments is copied.
+   * The parsed object from the cache when present, and otherwise parsed without a stream's data, a stream then not cached: its data is then empty, and its source says where the data is, without allocating views of that data.
    * A stream whose Length does not hold is read as load reads it, its end found through windows that may copy data, with the same span.
    */
   loadWithoutData(objectNumber: number): StoredObject | undefined {

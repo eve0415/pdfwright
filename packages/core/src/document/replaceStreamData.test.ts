@@ -7,6 +7,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 
 import { loadDocument } from './loadDocument.ts';
@@ -39,7 +40,7 @@ describe('replacing decoded stream data', () => {
     expect(changed.dictionary.get(pdfName('Custom').bytes)).toStrictEqual({ kind: 'string', bytes: latin1Bytes('kept'), encoding: 'literal' });
     expect(changed.dictionary.get(pdfName('Filter').bytes)).toStrictEqual(pdfName('FlateDecode'));
     expect(changed.dictionary.get(pdfName('DecodeParms').bytes)).toBeUndefined();
-    expect(inflateZlib(changed.data).data).toStrictEqual(latin1Bytes('new decoded content'));
+    expect(inflateZlib(contiguousStreamBytes(changed.data)).data).toStrictEqual(latin1Bytes('new decoded content'));
     const saved = loadDocument(document.save({ mode: 'full' }).toBytes()).get(reference);
     expect(saved).toStrictEqual(changed);
   });
@@ -68,7 +69,7 @@ describe('replacing decoded stream data', () => {
     const document = loadDocument(source.bytes, { maxDecodedBytes: 3 });
     const reference = pdfReference(3, 0);
     document.replaceStreamData(reference, latin1Bytes('abc'), { filter: 'FlateDecode' });
-    expect(inflateZlib(streamValue(document.get(reference)).data).data).toStrictEqual(latin1Bytes('abc'));
+    expect(inflateZlib(contiguousStreamBytes(streamValue(document.get(reference)).data)).data).toStrictEqual(latin1Bytes('abc'));
   });
 });
 
@@ -101,7 +102,7 @@ describe('properties', () => {
             }
             throw error;
           }
-          return inflateZlib(streamValue(loadDocument(document.save({ mode: 'full' }).toBytes()).get(reference)).data).data;
+          return inflateZlib(contiguousStreamBytes(streamValue(loadDocument(document.save({ mode: 'full' }).toBytes()).get(reference)).data)).data;
         };
         const result = outcome();
         expect(result).toStrictEqual(data.length <= maxDecodedBytes ? data : 'refused');

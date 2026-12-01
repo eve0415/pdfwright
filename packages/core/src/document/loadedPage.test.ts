@@ -3,6 +3,7 @@ import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -374,8 +375,8 @@ describe('copies of page entries', () => {
   ] as const)('copies the bytes when %s refers to a stream', (key, accessor, data) => {
     const page = load(`/MediaBox[0 0 10 10]/${key} 9 0 R`, [{ number: 9, body: streamBody('/Name/Example', data) }]).page(0);
     const stream = page[accessor]();
-    if (stream?.kind !== 'stream') {
-      throw new Error('expected a stream');
+    if (stream?.kind !== 'stream' || !isUint8Array(stream.data)) {
+      throw new Error('expected a contiguous stream');
     }
     stream.data.fill(0x58);
     stream.dictionary.delete(pdfName('Name').bytes);

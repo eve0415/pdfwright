@@ -24,6 +24,7 @@ import {
   rect,
   rgb,
 } from '../../index.ts';
+import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
@@ -70,7 +71,9 @@ const formBody = (document: LoadedDocument): string | undefined => {
   if (form?.kind !== 'stream') {
     return undefined;
   }
-  return latin1Text(nameOf(form.dictionary.get(key('Filter'))) === 'FlateDecode' ? inflateZlib(form.data).data : form.data);
+  return latin1Text(
+    nameOf(form.dictionary.get(key('Filter'))) === 'FlateDecode' ? inflateZlib(contiguousStreamBytes(form.data)).data : contiguousStreamBytes(form.data),
+  );
 };
 
 const chargeForPlacingPages = (count: number): number => {
@@ -166,11 +169,11 @@ describe('placePage', () => {
       [start, split - start],
       [split, data.length - (split - start)],
     ]);
-    expect([nameOf(formEntry(parsed, 'Filter')), formEntry(parsed, 'DecodeParms'), stream?.kind === 'stream' && latin1Text(stream.data)]).toStrictEqual([
-      'ASCIIHexDecode',
-      pdfDictionary(),
-      data,
-    ]);
+    expect([
+      nameOf(formEntry(parsed, 'Filter')),
+      formEntry(parsed, 'DecodeParms'),
+      stream?.kind === 'stream' && latin1Text(contiguousStreamBytes(stream.data)),
+    ]).toStrictEqual(['ASCIIHexDecode', pdfDictionary(), data]);
   });
 
   it('saves a placed form with generated object streams without joining its stream views', () => {
@@ -368,7 +371,7 @@ describe('placePage', () => {
     expect([forms(saved).length, resource?.kind, dictionaryOf(b)?.get(key('Resources'))]).toStrictEqual([2, 'reference', resource]);
     const image = get(saved, dictionaryOf(get(saved, dictionaryOf(get(saved, resource))?.get(key('XObject'))))?.get(key('Im')));
     expect([
-      image?.kind === 'stream' && latin1Text(image.data),
+      image?.kind === 'stream' && latin1Text(contiguousStreamBytes(image.data)),
       dictionaryOf(image)?.has(key('Metadata')),
       dictionaryOf(image)?.has(key('PieceInfo')),
     ]).toStrictEqual(['A', false, false]);
@@ -398,7 +401,7 @@ describe('placePage', () => {
     const document = loadDocument(target.save().chunks);
     const stream = get(document, dictionaryOf(document.get(document.page(0).reference))?.get(key('Contents')));
     expect(formBody(document)).toBe(`${contents} ${pending}`);
-    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(stream.data).data)).toBe(
+    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(contiguousStreamBytes(stream.data)).data)).toBe(
       'q\nq\n1 0 0 1 0 0 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\n80 40 30 30 re\nf\nQ\n',
     );
   });
@@ -473,7 +476,7 @@ describe('placePage', () => {
     const page = dictionaryOf(document.get(document.page(0).reference));
     const stream = get(document, page?.get(key('Contents')));
     const state = dictionaryOf(get(document, document.page(0).resources().get(key('ExtGState'))));
-    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(stream.data).data)).toBe(
+    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(contiguousStreamBytes(stream.data)).data)).toBe(
       'q\n3 6 130 82 re\nW\nn\n1 0 0 1 12 7 cm\n9 w\n0 1 0 rg\nBT\n4 Tc\nET\nq\n2 0 0 0.5 17 21 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\nq\n1 0 0 1 0 0 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\n2 4 m\n7 11 l\nS\nQ\n',
     );
     const reset = state?.get(key('GS1'));

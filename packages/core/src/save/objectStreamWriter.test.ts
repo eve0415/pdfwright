@@ -10,6 +10,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
@@ -48,7 +49,7 @@ const compressed = (objectNumber: number, streamNumber: number, index: number): 
 const written = (packed: PackedObjects): Array<readonly [number, string, string]> =>
   packed.streams.map(({ objectNumber, value }) => {
     const head = serializeObject({ kind: 'dictionary', entries: value.dictionary }, OPTIONS);
-    return [objectNumber, latin1Text(head), latin1Text(inflateZlib(value.data).data)] as const;
+    return [objectNumber, latin1Text(head), latin1Text(inflateZlib(contiguousStreamBytes(value.data)).data)] as const;
   });
 
 // Each stream's number and N, the shape the limits decide.
@@ -92,7 +93,7 @@ describe('packObjects', () => {
     const reversed = pack(objects.toReversed(), trailer, 6);
     // ISO 32000-1:2008, 7.5.7, Table 16: "N pairs of integers", the object number and the offset relative to First, then the objects.
     const data = '2 0 3 4 5 35\n190\n<</Type/Pages/Kids[]/Count 0>>\n/Last';
-    const length = packed.streams[0]?.value.data.length ?? 0;
+    const length = packed.streams[0]?.value.data.byteLength ?? 0;
     expect([written(packed), packed.entries, numbers(packed.topLevel)]).toStrictEqual([
       [[6, `<</Type/ObjStm/N 3/First 13/Filter/FlateDecode/Length ${String(length)}>>`, data]],
       [compressed(2, 6, 0), compressed(3, 6, 1), compressed(5, 6, 2)],
@@ -257,7 +258,7 @@ describe('packObjects', () => {
         },
       },
     );
-    const data = packed.streams.map(({ value }) => latin1Text(inflateZlib(value.data).data));
+    const data = packed.streams.map(({ value }) => latin1Text(inflateZlib(contiguousStreamBytes(value.data)).data));
     expect([data.length, data.filter(text => text.includes('?')), returned.length]).toStrictEqual([10, [], 1000]);
     expect(data[9]?.endsWith('(member 0999)')).toBe(true);
   });

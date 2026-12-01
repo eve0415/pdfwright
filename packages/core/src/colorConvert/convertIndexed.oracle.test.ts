@@ -12,6 +12,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -196,7 +197,7 @@ const imageIndexed = (document: ReturnType<typeof loadDocument>): IndexedLookup 
   if (base?.kind !== 'name' || lookup?.kind !== 'string') {
     throw new Error('Indexed image colour space is invalid');
   }
-  return { base: new TextDecoder('latin1').decode(base.bytes), lookup: lookup.bytes, data: image.data };
+  return { base: new TextDecoder('latin1').decode(base.bytes), lookup: lookup.bytes, data: contiguousStreamBytes(image.data) };
 };
 
 const formIndexed = (document: ReturnType<typeof loadDocument>): IndexedLookup => {

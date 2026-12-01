@@ -20,6 +20,7 @@ import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { comparison } from '../testing/byteComparison.ts';
@@ -600,7 +601,7 @@ const imageData = (document: LoadedDocument): Uint8Array => {
   if (stream?.kind !== 'stream') {
     throw new Error('the fixture has no image Im1');
   }
-  return stream.data;
+  return contiguousStreamBytes(stream.data);
 };
 
 const streamed = (saved: SavedPdf): StreamedSavedPdf => {

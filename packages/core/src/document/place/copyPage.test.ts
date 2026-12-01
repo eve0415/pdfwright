@@ -744,7 +744,7 @@ describe('reading the source', () => {
 // The length of the data the store holds for a stream: 0 unless something read the stream with its data, which load caches.
 const dataRead = (source: LoadedDocument, objectNumber: number): number | undefined => {
   const stored = inOperation(() => editedOf(source).store.loadWithoutData(objectNumber));
-  return stored?.value.kind === 'stream' ? stored.value.data.length : undefined;
+  return stored?.value.kind === 'stream' ? stored.value.data.byteLength : undefined;
 };
 
 describe('stream data', () => {

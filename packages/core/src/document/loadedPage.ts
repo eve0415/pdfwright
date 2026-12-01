@@ -17,6 +17,7 @@ import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 
 import { appendPageContent } from './appendContent.ts';
+import { currentMeter } from './operation.ts';
 import { addPageResource } from './pageResources.ts';
 import { rect } from './rect.ts';
 
@@ -376,7 +377,7 @@ const setBox = (objects: PageObjects, entry: PageEntry, [name, corners]: readonl
   objects.set(entry.reference, { kind: 'dictionary', entries: dictionary });
 };
 
-const copied = (value: PdfObject | undefined): PdfObject | undefined => (value === undefined ? undefined : copyObject(value));
+const copied = (value: PdfObject | undefined): PdfObject | undefined => (value === undefined ? undefined : copyObject(value, currentMeter()));
 
 export const createLoadedPage = (context: ContentContext, entry: PageEntry, index: number): LoadedPage => {
   const resolver = context.objects;

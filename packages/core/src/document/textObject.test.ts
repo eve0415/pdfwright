@@ -12,6 +12,7 @@ import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { matchText } from '../inspect/text/matchText.ts';
 import { pt } from '../length/length.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
@@ -655,7 +656,7 @@ describe('content.text', () => {
       });
       const loaded = loadDocument(document.save().toBytes());
       const form = loaded.get({ kind: 'reference', objectNumber: 5, generation: 0 });
-      expect(form.kind === 'stream' ? new TextDecoder().decode(inflateZlib(form.data).data) : '').toBe(
+      expect(form.kind === 'stream' ? new TextDecoder().decode(inflateZlib(contiguousStreamBytes(form.data)).data) : '').toBe(
         [
           'q',
           'BT',

@@ -70,7 +70,7 @@ export interface LoadOptions {
   /** Most members one object stream may declare; default 100,000. */
   maxObjectStreamMembers?: number;
   /**
-   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), and 128 per value or dictionary key plus 1 per byte for file syntax parsed; default 1 GiB or 64 times the file's length, whichever is larger.
+   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), plus 128 per value or dictionary key and 1 per byte of file syntax parsed. Stream copies count by byte length, and segmented data costs 128 bytes per wrapper plus 256 per span. The default is 1 GiB or 64 times the file's length, whichever is larger.
    * Loading is one operation, and so is each later call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`; each read of a streamed save is its own operation. Past it, ResourceLimitError with reason `max-processed-bytes`.
    */
   maxProcessedBytes?: number;
@@ -79,7 +79,7 @@ export interface LoadOptions {
    * Soft masks and inline images count as images; an image converted again in another call or another read of a streamed save counts again. Past it, ResourceLimitError with reason `max-image-bytes`.
    */
   maxImageBytes?: number;
-  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes` of data and `maxObjectStreamMembers` members; 0 turns both caches off. Stream data that is a view of the input is not counted, since the document keeps the input anyway; data copied because it spans segments is. */
+  /** Approximate memory budget, in bytes, of each of two caches kept between reads: parsed objects, and decoded object streams beyond the four read last; default 8 MiB. Those four stay decoded outside both, each of at most `maxDecodedBytes` of data and `maxObjectStreamMembers` members; 0 turns both caches off. Borrowed input buffers are free. Segmented data costs 128 bytes per wrapper plus 256 per span. */
   parsedObjectCacheBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
   pageCountMismatch?: 'error' | 'use-leaves';
@@ -131,7 +131,7 @@ export interface LoadedDocument {
   readonly pageCount: number;
   /** The page at a 0-based index; InvalidArgumentError when out of range. */
   page: (index: number) => LoadedPage;
-  /** A fresh copy of the object on every call, changes included; null for free and absent objects. */
+  /** Returns a fresh copy of the object, including each span of stream data. Free and absent objects read as null. */
   get: (reference: PdfReference) => PdfObject;
   /**
    * Decodes a stream through its filters in order.
@@ -146,7 +146,11 @@ export interface LoadedDocument {
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
    */
   encodedStream: (reference: PdfReference) => EncodedStream;
-  /** Replaces an object in use, keeping its number and generation; the value is copied, except a stream's data, which is kept unless its memory is shared or resizable and must not change afterwards, since saves return data of 16,384 bytes or more as a view of it. */
+  /**
+   * Replaces an object in use, keeping its number and generation.
+   * It copies the object and snapshots a stream's span list. It borrows the fixed arrays, which must stay unchanged, and copies arrays in shared or resizable memory.
+   * Invalid segmented data throws InvalidArgumentError with reason `invalid-stream-data`.
+   */
   set: (reference: PdfReference, value: PdfObject) => void;
   /** Replaces a stream's decoded bytes and writes its data with FlateDecode, keeping its reference and unrelated dictionary entries. */
   replaceStreamData: (reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }) => void;
@@ -435,7 +439,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   private replaceData(reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }): void {
-    const stream = this.objects.get(reference);
+    const stream = this.objects.resolve(reference.objectNumber, reference.generation);
     if (stream.kind !== 'stream') {
       throw new InvalidArgumentError('replaceStreamData requires a stream object');
     }
@@ -446,7 +450,7 @@ class LoadedPdf implements LoadedDocument {
       throw new ResourceLimitError('max-decoded-bytes', `replacement stream exceeds maxDecodedBytes (${String(this.maxDecodedBytes)} bytes)`);
     }
     const compressed = deflateZlib(data);
-    const { dictionary } = stream;
+    const dictionary = cloneDictionaryShallow(stream.dictionary);
     dictionary.set(FILTER, pdfName(options.filter));
     dictionary.delete(DECODE_PARMS);
     dictionary.set(LENGTH, pdfInteger(compressed.length));

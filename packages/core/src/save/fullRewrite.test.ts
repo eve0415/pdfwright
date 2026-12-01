@@ -14,6 +14,7 @@ import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { FullRewriter } from './fullRewrite.ts';
@@ -275,7 +276,7 @@ describe('full rewrite', () => {
       saved.chunks.filter(chunk => chunk.buffer === source.buffer).length,
       reloaded.structure.status,
       reloaded.warnings.map(warning => warning.code),
-      seventh.kind === 'stream' ? latin1Text(seventh.data) : seventh.kind,
+      seventh.kind === 'stream' ? latin1Text(contiguousStreamBytes(seventh.data)) : seventh.kind,
       reloaded.get(pdfReference(8, 0)),
       reloaded.get(pdfReference(9, 0)),
     ]).toStrictEqual([['intact', innerString], 1, 'intact', [], data, innerString, { kind: 'string', bytes: latin1Bytes('nine'), encoding: 'literal' }]);
@@ -305,7 +306,7 @@ describe('full rewrite', () => {
       before,
       reloaded.structure.status,
       reloaded.warnings.map(warning => warning.code),
-      seventh.kind === 'stream' ? latin1Text(seventh.data) : seventh.kind,
+      seventh.kind === 'stream' ? latin1Text(contiguousStreamBytes(seventh.data)) : seventh.kind,
       reloaded.get(pdfReference(8, 0)),
     ]).toStrictEqual([['intact', spanning], 'intact', [], data, spanning]);
   });
@@ -616,7 +617,7 @@ describe('full rewrite', () => {
     expect([
       reloaded.structure.status,
       reloaded.warnings,
-      value.kind === 'stream' ? [latin1Text(value.data), value.dictionary.get(pdfName('Length').bytes)?.kind] : value.kind,
+      value.kind === 'stream' ? [latin1Text(contiguousStreamBytes(value.data)), value.dictionary.get(pdfName('Length').bytes)?.kind] : value.kind,
     ]).toStrictEqual(['intact', [], ['firstsecond', 'reference']]);
   });
 

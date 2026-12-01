@@ -7,7 +7,7 @@ import { MAX_INTEGER, formatInteger, formatNumber } from '../number/formatNumber
 import { assertNameBytes } from '../object/nameBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { streamViews } from '../object/streamViews.ts';
+import { retainStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { isRegular } from '../parse/characterClass.ts';
 
 export interface SerializeOptions {
@@ -171,7 +171,7 @@ const writeDirectObject = (writer: ByteWriter, object: PdfDirectObject, options:
 /** Writes a stream's dictionary, with Length set to the length of its data, and the keyword stream with its end-of-line marker; the data and `STREAM_END` follow. */
 export const writeStreamHead = (writer: ByteWriter, object: Extract<PdfObject, { kind: 'stream' }>, options: SerializeOptions): void => {
   const entries = new PdfDictionaryEntries(object.dictionary.entries());
-  entries.set(pdfName('Length').bytes, pdfInteger(streamViews(object)?.length ?? object.data.length));
+  entries.set(pdfName('Length').bytes, pdfInteger(object.data.byteLength));
   writeDirectObject(writer, { kind: 'dictionary', entries }, options);
   // ISO 32000-1:2008, 7.3.8.1 permits LF after stream and recommends an EOL after data before endstream.
   writer.writeAscii('\nstream\n');
@@ -186,15 +186,20 @@ export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: S
     return;
   }
   writeStreamHead(writer, object, options);
-  for (const chunk of streamViews(object)?.chunks ?? [object.data]) {
+  for (const chunk of streamSpans(object.data)) {
     writer.writeBytes(chunk);
   }
   writer.writeAscii(STREAM_END);
 };
 
-/** Serializes a PDF object using the selected real-number precision; an integer object is written as any safe integer, so one read beyond the range pdfInteger accepts is written back as read, and an integer object holding any other number raises InvalidArgumentError. */
+/**
+ * Serializes a PDF object into one contiguous array using the selected real-number precision.
+ * Integer objects accept any safe integer, including values outside the range for pdfInteger.
+ * Other integer values raise InvalidArgumentError. Invalid segmented stream data raises InvalidArgumentError with reason `invalid-stream-data`.
+ */
 export const serializeObject = (object: PdfObject, options: SerializeOptions): Uint8Array => {
+  const value = object.kind === 'stream' ? { ...object, data: retainStreamBytes(object.data) } : object;
   const writer = new ByteWriter();
-  writePdfObject(writer, object, options);
+  writePdfObject(writer, value, options);
   return writer.toUint8Array();
 };

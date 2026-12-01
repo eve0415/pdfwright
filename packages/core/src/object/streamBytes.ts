@@ -1,6 +1,8 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 
+import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { createMd5, md5 } from '../hash/md5.ts';
 
 /** The bytes of one stream, in order, held by two or more nonempty spans. */
@@ -29,8 +31,74 @@ export const contiguousStreamBytes = (bytes: StreamBytes, meter?: Pick<WorkMeter
   return joined;
 };
 
+type CopyMeter = Pick<WorkMeter, 'charge'>;
+
+/** The estimated space of a segmented value's wrapper and views. */
+export const streamDescriptorBytes = (count: number): number => (count > 1 ? 128 + 256 * count : 0);
+
 /** The arrays holding the encoded bytes, in stream order. */
 export const streamSpans = (bytes: StreamBytes): ReadonlyArray<Uint8Array> => (isUint8Array(bytes) ? [bytes] : bytes.spans);
+
+/** Builds stream data from owned descriptors of nonempty spans, preserving the contiguous representation whenever possible. */
+export const streamBytesFromSpans = (spans: ReadonlyArray<Uint8Array>, byteLength: number): StreamBytes => {
+  const [first] = spans;
+  return spans.length < 2 ? (first ?? new Uint8Array()) : Object.freeze({ byteLength, spans: Object.freeze(spans) });
+};
+
+const invalidStreamData = (): InvalidArgumentError =>
+  new InvalidArgumentError('stream data must contain two or more nonempty Uint8Array spans whose lengths sum to byteLength', 'invalid-stream-data');
+
+/** Checks the representation of a caller's encoded data before it is written. */
+function validateStreamBytes(bytes: SegmentedStreamBytes): void;
+function validateStreamBytes(bytes: unknown): void {
+  if (typeof bytes !== 'object' || bytes === null || !('spans' in bytes) || !Array.isArray(bytes.spans) || bytes.spans.length < 2) {
+    throw invalidStreamData();
+  }
+  let length = 0;
+  for (const span of bytes.spans) {
+    if (!isUint8Array(span) || span.byteLength === 0) {
+      throw invalidStreamData();
+    }
+    length += span.byteLength;
+  }
+  if (!('byteLength' in bytes) || !Number.isSafeInteger(length) || bytes.byteLength !== length) {
+    throw invalidStreamData();
+  }
+}
+
+/** Keeps fixed-length spans, taking a snapshot of the descriptors and copying any span in shared or resizable memory. */
+export const retainStreamBytes = (bytes: StreamBytes, meter?: CopyMeter): StreamBytes => {
+  if (isUint8Array(bytes)) {
+    return fixedBytes(bytes, meter);
+  }
+  validateStreamBytes(bytes);
+  meter?.charge(streamDescriptorBytes(bytes.spans.length));
+  let length = 0;
+  const spans: Array<Uint8Array> = [];
+  for (const span of bytes.spans) {
+    const fixed = fixedBytes(span, meter);
+    length += fixed.byteLength;
+    spans.push(fixed);
+  }
+  // A shared buffer can grow while its view is being read.
+  if (length !== bytes.byteLength) {
+    throw invalidStreamData();
+  }
+  return streamBytesFromSpans(spans, length);
+};
+
+/** Makes one owned copy of each array, keeping the span boundaries. */
+export const copyStreamBytes = (bytes: StreamBytes, meter: CopyMeter): StreamBytes => {
+  meter.charge(bytes.byteLength);
+  if (isUint8Array(bytes)) {
+    return Uint8Array.from(bytes);
+  }
+  meter.charge(streamDescriptorBytes(bytes.spans.length));
+  return streamBytesFromSpans(
+    bytes.spans.map(span => Uint8Array.from(span)),
+    bytes.byteLength,
+  );
+};
 
 /** Compares encoded byte sequences without copying, even when their span boundaries differ. */
 export const sameStreamBytes = (left: StreamBytes, right: StreamBytes): boolean => {

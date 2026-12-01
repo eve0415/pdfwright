@@ -9,6 +9,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { formatLength, mm, pt } from '../length/length.ts';
 import { pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { cmyk } from './color.ts';
@@ -29,7 +30,7 @@ const contentRects = (bytes: Uint8Array): Array<string | undefined> => {
   const references = contents?.kind === 'array' ? contents.items : [contents];
   return references.map(reference => {
     const stream = reference?.kind === 'reference' ? document.get(reference) : undefined;
-    return stream?.kind === 'stream' ? /(\S+ \S+ \S+ \S+) re/u.exec(latin1Text(inflateZlib(stream.data).data))?.[1] : undefined;
+    return stream?.kind === 'stream' ? /(\S+ \S+ \S+ \S+) re/u.exec(latin1Text(inflateZlib(contiguousStreamBytes(stream.data)).data))?.[1] : undefined;
   });
 };
 

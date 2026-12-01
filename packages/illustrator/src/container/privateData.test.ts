@@ -1,6 +1,6 @@
 import type { LoadedDocument, PdfDictionaryEntries, PdfObject, PdfReference } from '@pdfwright/core';
 
-import { InvalidArgumentError, createDocument, loadDocument, pdfDate, pdfName, pt, rect } from '@pdfwright/core';
+import { contiguousStreamBytes, InvalidArgumentError, createDocument, loadDocument, pdfDate, pdfName, pt, rect } from '@pdfwright/core';
 import fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
@@ -34,7 +34,7 @@ const streamData = (loaded: LoadedDocument, entries: PdfDictionaryEntries, name:
   if (value.dictionary.get(key('Filter')) !== undefined) {
     throw new Error('unexpected stream filter');
   }
-  return value.data;
+  return contiguousStreamBytes(value.data);
 };
 const privateData = (loaded: LoadedDocument) => {
   const pieceInfo = dictionary(loaded.page(0).pieceInfo());

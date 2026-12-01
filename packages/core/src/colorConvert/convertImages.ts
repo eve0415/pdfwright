@@ -15,7 +15,7 @@ import type { SourceSpace } from './sourceSpace.ts';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { chargeImage } from '../document/operation.ts';
+import { chargeImage, currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -27,6 +27,7 @@ import { decodedData } from '../font/fontValues.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { deleteDiscarded } from './discardedObjects.ts';
@@ -443,26 +444,14 @@ const flateImageChunks = function* (data: Uint8Array, expected: number): Generat
   }
 };
 
-const imageChunks = (image: PdfStream, filters: ReadonlyArray<string>, expected: number): Iterable<Uint8Array> | undefined => {
-  if (filters.length === 1 && filters[0] === 'FlateDecode') {
-    return flateImageChunks(image.data, expected);
-  }
-  if (filters.length === 0) {
-    return [image.data];
-  }
-  return undefined;
-};
-
 const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageGeometry): Generator<Uint8Array> {
   const filters = filterNames(scan, image);
   const settings = imagePredictor(scan, image);
   const encodedRow = geometry.inputRow + (settings.predictor >= 10 ? 1 : 0);
   const expected = encodedRow * geometry.height;
-  // The conversion's declared decoded size is charged before any row is decoded; decodeStream charges the data of other filters itself.
-  const chunks = imageChunks(image, filters, expected);
-  if (chunks !== undefined) {
-    chargeImageRead({ image: geometry, declared: geometry.inputRow * geometry.height, encoded: image.data });
-  } else {
+  // Other filters charge their encoded input through decodeStream.
+  const flate = filters.length === 1 && filters[0] === 'FlateDecode';
+  if (filters.length > 0 && !flate) {
     chargeImage(geometry, geometry.inputRow * geometry.height);
     const data = decodedData(scan.internals, image);
     if (typeof data === 'string') {
@@ -476,7 +465,9 @@ const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageG
     }
     return;
   }
-  const cursor = new ImageChunkCursor(chunks);
+  chargeImageRead({ image: geometry, declared: geometry.inputRow * geometry.height, encoded: image.data });
+  const bytes = contiguousStreamBytes(image.data, currentMeter());
+  const cursor = new ImageChunkCursor(flate ? flateImageChunks(bytes, expected) : [bytes]);
   let previous: Uint8Array = new Uint8Array(geometry.inputRow);
   for (let row = 0; row < geometry.height; row++) {
     const encoded = cursor.take(encodedRow);
@@ -606,7 +597,10 @@ const transcodeJpegImage = (
   const read = { image: geometry, declared: 3 * geometry.width * geometry.height, encoded: image.data };
   // Charged before the JPEG is parsed, so that a declared size past the budget is refused before any of it is decoded.
   chargeImage(read.image, read.declared);
-  const jpeg = decodeJpeg(image.data, colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform });
+  const jpeg = decodeJpeg(
+    contiguousStreamBytes(image.data, currentMeter()),
+    colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform },
+  );
   if (jpeg.components !== 3 || jpeg.width !== geometry.width || jpeg.height !== geometry.height) {
     return invalid('JPEG frame geometry differs from the image dictionary');
   }
@@ -643,7 +637,7 @@ const transcodeJpegImage = (
 
 const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; image: PdfStream }): void => {
   const { reference, image } = target;
-  if (!jpxHasRgbColor(image.data, Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES))) {
+  if (!jpxHasRgbColor(contiguousStreamBytes(image.data, currentMeter()), Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES))) {
     throw new UnsupportedFeatureError('JPX image has no classifiable RGB colour space', 'jpx-color-space');
   }
   if (scan.options.compressedRgbImages === 'refuse' || scan.options.compressedRgbImages === 'transcode') {

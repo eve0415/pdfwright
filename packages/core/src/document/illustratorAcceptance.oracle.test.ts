@@ -17,6 +17,7 @@ import { compareDocuments } from '../compare/compareDocuments.ts';
 import { pdfDate } from '../date/pdfDate.ts';
 import { pt } from '../length/length.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { originalValue as originalValueRaw } from '../save/originalValue.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
@@ -108,7 +109,8 @@ const privateStreams = async (document: ReturnType<typeof loadDocument>): Promis
       if (stream.kind !== 'stream') {
         throw new Error('private block is not a stream');
       }
-      return stream.dictionary.has(pdfName('Filter').bytes) ? inflateBytes(stream.data) : stream.data;
+      const data = contiguousStreamBytes(stream.data);
+      return stream.dictionary.has(pdfName('Filter').bytes) ? inflateBytes(data) : data;
     }),
   );
 };
@@ -133,7 +135,7 @@ const assertPieceBytes = (before: ReturnType<typeof loadDocument>, after: Return
     const source = before.get(reference);
     const result = after.get(reference);
     if (source.kind === 'stream' && result.kind === 'stream') {
-      expect(Buffer.compare(result.data, source.data)).toBe(0);
+      expect(Buffer.compare(contiguousStreamBytes(result.data), contiguousStreamBytes(source.data))).toBe(0);
     }
   }
 };

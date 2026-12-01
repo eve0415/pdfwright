@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { largeFile } from '../testing/largePdf.ts';
@@ -35,7 +37,12 @@ describe('large files', () => {
       const saved = document.save({ mode });
       const value = inOperation(() => internalsOf(loadDocument(saved.chunks))?.objects.resolve(reference.objectNumber, reference.generation));
       const read = value?.kind === 'stream' ? value.data : undefined;
-      expect([saved.chunks.includes(data), read?.buffer === data.buffer, read?.byteOffset, read?.length]).toStrictEqual([true, true, 0, data.length]);
+      expect([
+        saved.chunks.includes(data),
+        (read !== undefined && isUint8Array(read) ? read.buffer : undefined) === data.buffer,
+        read !== undefined && isUint8Array(read) ? read.byteOffset : undefined,
+        read?.byteLength,
+      ]).toStrictEqual([true, true, 0, data.length]);
     }
   });
 
@@ -49,9 +56,9 @@ describe('large files', () => {
     const value = inOperation(() => internalsOf(reloaded)?.objects.resolve(reference.objectNumber, reference.generation));
     const rewritten = reloaded.save({ mode: 'full' });
     const viewed = rewritten.chunks.filter(chunk => chunk.buffer === data.buffer).map(chunk => [chunk.byteOffset, chunk.length]);
-    expect([value?.kind === 'stream' && value.data.buffer === data.buffer, viewed]).toStrictEqual([true, [[0, data.length]]]);
+    expect([value?.kind === 'stream' && isUint8Array(value.data) && value.data.buffer === data.buffer, viewed]).toStrictEqual([true, [[0, data.length]]]);
     const stream = loadDocument(rewritten.chunks).get(reference);
-    expect(stream.kind === 'stream' ? { ...stream, data: comparison(stream.data, data) } : stream).toStrictEqual({
+    expect(stream.kind === 'stream' ? { ...stream, data: comparison(contiguousStreamBytes(stream.data), data) } : stream).toStrictEqual({
       kind: 'stream',
       dictionary: new PdfDictionaryEntries([[pdfName('Length').bytes, pdfInteger(data.length)]]),
       data: [data.byteLength, -1],

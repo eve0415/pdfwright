@@ -62,6 +62,24 @@ describe('structural equality', () => {
     },
   );
 
+  it('compares the whole stream across different span boundaries', () => {
+    const contiguous = stream('aBCde', 5);
+    const split = (spans: ReadonlyArray<Uint8Array>): PdfObject => {
+      if (contiguous.kind !== 'stream') {
+        throw new Error('missing stream');
+      }
+      return { ...contiguous, data: { byteLength: 5, spans } };
+    };
+    const left = split([Uint8Array.of(97, 66), Uint8Array.of(67, 100, 101)]);
+    const same = split([Uint8Array.of(97), Uint8Array.of(66, 67, 100), Uint8Array.of(101)]);
+    const other = split([Uint8Array.of(97), Uint8Array.of(66, 67, 100), Uint8Array.of(102)]);
+    expect([both(left, contiguous), both(left, same), both(left, other)]).toStrictEqual([
+      [true, true],
+      [true, true],
+      [false, false],
+    ]);
+  });
+
   it('compares dictionaries as key sets with null values absent, and arrays element by element', () => {
     const left = dictionary([
       ['A', pdfInteger(1)],

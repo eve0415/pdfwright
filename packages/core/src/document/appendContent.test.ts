@@ -14,6 +14,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -54,7 +55,7 @@ const content = (document: LoadedDocument, number: number): string => {
   if (value.kind !== 'stream') {
     return '';
   }
-  return latin1Text(value.dictionary.has(pdfName('Filter').bytes) ? inflateZlib(value.data).data : value.data);
+  return latin1Text(value.dictionary.has(pdfName('Filter').bytes) ? inflateZlib(contiguousStreamBytes(value.data)).data : contiguousStreamBytes(value.data));
 };
 
 describe('appending page content', () => {

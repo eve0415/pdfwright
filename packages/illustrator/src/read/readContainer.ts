@@ -7,6 +7,7 @@ import {
   UnsupportedFeatureError,
   ValidationError,
   compare,
+  contiguousStreamBytes,
   inflateZlib,
   loadDocument,
   multiply,
@@ -124,7 +125,7 @@ export const readPrivateStream = (loaded: LoadedDocument, value: PdfObject | und
   try {
     const encoded = loaded.encodedStream(value);
     // Unfiltered data and input passed through by a leading Identity Crypt must fit before any copying or decoding.
-    if (encoded.data.length > limit && (encoded.filters.length === 0 || encoded.filters[0]?.name === 'Crypt')) {
+    if (encoded.data.byteLength > limit && (encoded.filters.length === 0 || encoded.filters[0]?.name === 'Crypt')) {
       throw blockLimitError();
     }
     if (encoded.filters.length > 0) {
@@ -133,7 +134,7 @@ export const readPrivateStream = (loaded: LoadedDocument, value: PdfObject | und
       // Identity Crypt passes its input through without producing any bytes, but the bytes joined as a block still count.
       return { data, charged: Math.max(data.length, filterOutputBytes) };
     }
-    return { data: encoded.data, charged: encoded.data.length };
+    return { data: contiguousStreamBytes(encoded.data), charged: encoded.data.byteLength };
   } catch (error: unknown) {
     if (error instanceof ResourceLimitError && error.reason === 'max-filter-output-bytes') {
       throw blockLimitError();
