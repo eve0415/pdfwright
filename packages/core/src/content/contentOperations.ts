@@ -79,12 +79,13 @@ type NameSharing = 'per-stream' | 'none';
 /** Whether each operation is a new object with its own operand array, or one object and array that the reader refills, valid only until it advances. */
 type OperationStorage = 'fresh' | 'reused';
 
-const quiet = (names: NameSharing): LexContext => ({
+const quiet = (names: NameSharing, irregularToken: LexContext['irregularToken']): LexContext => ({
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
   warn: (): void => {
     // Malformed operands are kept as values; the reader of the operations decides what they mean.
   },
   names: names === 'per-stream' ? new Map() : undefined,
+  irregularToken,
 });
 
 const isOperator = (token: Token): boolean => token.kind === 'keyword' && token.keyword !== 'true' && token.keyword !== 'false' && token.keyword !== 'null';
@@ -163,17 +164,19 @@ class OperationReader {
   private readonly meter: WorkBudget | undefined;
   private readonly buffer: OperationBuffer | undefined;
   private readonly names: NameSharing;
+  private readonly irregularToken: LexContext['irregularToken'];
   private operands: Array<ContentOperand> = [];
   private firstStream = -1;
   private firstOffset = 0;
   private image: PendingImage | undefined = undefined;
   private open: OpenOperand | undefined = undefined;
 
-  constructor(maxNesting: number, meter: WorkBudget | undefined, names: NameSharing, storage: OperationStorage) {
+  constructor(maxNesting: number, meter: WorkBudget | undefined, names: NameSharing, storage: OperationStorage, irregularToken: LexContext['irregularToken']) {
     this.maxNesting = maxNesting;
     this.meter = meter;
     this.buffer = storage === 'reused' ? { operator: '', operands: this.operands, stream: 0, offset: 0, start: 0, endStream: 0, end: 0 } : undefined;
     this.names = names;
+    this.irregularToken = irregularToken;
   }
 
   private take(): Array<ContentOperand> {
@@ -227,7 +230,7 @@ class OperationReader {
   }
 
   *read(bytes: Uint8Array, stream: number, last: boolean): Generator<SpannedContentOperation> {
-    const context = quiet(this.names);
+    const context = quiet(this.names, this.irregularToken);
     const imageEnds = new InlineImageEnds(bytes);
     let start = 0;
     if (this.open !== undefined) {
@@ -369,8 +372,9 @@ const spannedOperations = function* (
   meter: WorkBudget | undefined,
   names: NameSharing,
   storage: OperationStorage,
+  irregularToken?: LexContext['irregularToken'],
 ): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> {
-  const reader = new OperationReader(maxNesting, meter, names, storage);
+  const reader = new OperationReader(maxNesting, meter, names, storage, irregularToken);
   const streams: ReadonlyArray<Uint8Array> = Array.isArray(content) ? content : [content];
   for (const [index, bytes] of streams.entries()) {
     yield* reader.read(bytes, index, index === streams.length - 1);
@@ -378,9 +382,15 @@ const spannedOperations = function* (
   return yield* reader.finish();
 };
 
-/** Reads operations for immediate execution. The operation and its operand array are valid only until the reader advances. */
-export const readTransientContent = (content: ReadonlyArray<Uint8Array>, maxNesting: number): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
-  spannedOperations(content, maxNesting, undefined, 'per-stream', 'reused');
+/**
+ * Reads operations for immediate execution. The operation and its operand array are valid only until the reader advances.
+ * `irregularToken`, where given, is called as `LexContext.irregularToken` is, with offsets in the token's stream, before the operation the token is an operand of is given.
+ */
+export const readTransientContent = (
+  content: ReadonlyArray<Uint8Array>,
+  maxNesting: number,
+  irregularToken?: LexContext['irregularToken'],
+): Generator<ContentOperation, ReadonlyArray<ContentOperand>> => spannedOperations(content, maxNesting, undefined, 'per-stream', 'reused', irregularToken);
 
 // Each operation past maxOperations is refused before it is yielded.
 const withoutSpans = function* (
