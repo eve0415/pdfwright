@@ -77,22 +77,43 @@ const parse = (text: string, offset = 0, base = 0, hooks: Hooks = {}, warnings: 
 
 const data = (result: Result): string => (result.object.value.kind === 'stream' ? new TextDecoder('latin1').decode(result.object.value.data) : '');
 
-const parseInSource = (source: ByteSource, offset: number): ParsedIndirectObject =>
+const parseInSource = (source: ByteSource, offset: number, reading: 'window' | 'source' = 'window'): ParsedIndirectObject =>
   source.parseAt(offset, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, unlimited()),
+    parseIndirectObject(
+      window,
+      local,
+      { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES, ...(reading === 'source' ? { source } : {}) },
+      unlimited(),
+    ),
   );
 
 // Parses the object after the comment that starts the file, collecting its warnings.
-const parseCollecting = (source: ByteSource): Result => {
+const parseCollecting = (source: ByteSource, reading: 'window' | 'source' = 'window'): Result => {
   const warnings: Array<LoadWarning> = [];
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
   const parsedObject = source.parseAt(7, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
-    parseIndirectObject(window, local, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, unlimited()),
+    parseIndirectObject(
+      window,
+      local,
+      { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES, ...(reading === 'source' ? { source } : {}) },
+      unlimited(),
+    ),
   );
   return { object: parsedObject, warnings };
 };
+
+// Records the length of every window copied out of the segments.
+class CopyCountingSource extends ByteSource {
+  readonly copied: Array<number> = [];
+
+  override copy(start: number, end: number): ReturnType<ByteSource['copy']> {
+    const window = super.copy(start, end);
+    this.copied.push(window.bytes.length);
+    return window;
+  }
+}
 
 const dataOf = (object: ParsedIndirectObject): Uint8Array => (object.value.kind === 'stream' ? object.value.data : new Uint8Array());
 
@@ -254,6 +275,34 @@ describe('indirect object parser', () => {
     const across = dataOf(parseInSource(source, first.length));
     expect([inSegment.buffer === first.buffer, across.buffer.byteLength]).toStrictEqual([true, 10]);
   });
+
+  it('reading from the source, takes data that one segment holds as a view of it, and copies no window holding the data', () => {
+    const data = Uint8Array.from({ length: 20_000 }, (_, index) => index % 251);
+    const head = encode(`1 0 obj <</Length ${String(data.length)}>> stream\n`);
+    const tail = encode('\nendstream\nendobj\n');
+    // The dictionary and the endstream keyword both cross a segment boundary, and the data has a segment of its own.
+    const segments = [head.subarray(0, 10), head.subarray(10), data, tail.subarray(0, 4), tail.subarray(4)];
+    const source = new CopyCountingSource(segments);
+    const object = parseInSource(source, 0, 'source');
+    const read = dataOf(object);
+    expect([read.buffer === data.buffer, read.byteOffset, read.length, object.source.objectEnd, object.source.clean]).toStrictEqual([
+      true,
+      0,
+      data.length,
+      head.length + data.length + tail.length - 1,
+      true,
+    ]);
+    expect(Math.max(...source.copied)).toBeLessThan(data.length);
+  });
+
+  it('reading from the source, copies data that spans segments once, into an array of its own length', () => {
+    const data = Uint8Array.from({ length: 20_000 }, (_, index) => index % 251);
+    const head = encode(`1 0 obj <</Length ${String(data.length)}>> stream\n`);
+    const tail = encode('\nendstream\nendobj\n');
+    const source = new CopyCountingSource([head, data.subarray(0, 7000), data.subarray(7000), tail]);
+    const read = dataOf(parseInSource(source, 0, 'source'));
+    expect([read, read.buffer.byteLength, source.copied]).toStrictEqual([data, data.length, []]);
+  });
 });
 
 describe('properties', () => {
@@ -278,6 +327,16 @@ describe('properties', () => {
         const points = [...new Set(cuts.map(cut => cut % (whole.length + 1)))].toSorted((left, right) => left - right);
         const segments = [0, ...points].map((start, index) => whole.subarray(start, points[index] ?? whole.length));
         expect(parseCollecting(new ByteSource(segments))).toStrictEqual(parseCollecting(new ByteSource(whole)));
+      }),
+    );
+  });
+
+  it('parses an object the same way reading from the source as from windows, however the file is split', () => {
+    fc.assert(
+      fc.property(object, fc.array(fc.nat(), { maxLength: 6 }), (whole, cuts) => {
+        const points = [...new Set(cuts.map(cut => cut % (whole.length + 1)))].toSorted((left, right) => left - right);
+        const segments = [0, ...points].map((start, index) => whole.subarray(start, points[index] ?? whole.length));
+        expect(parseCollecting(new ByteSource(segments), 'source')).toStrictEqual(parseCollecting(new ByteSource(whole)));
       }),
     );
   });

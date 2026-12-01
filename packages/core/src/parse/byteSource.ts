@@ -126,6 +126,22 @@ export class ByteSource {
     return views;
   }
 
+  /** The bytes from `start` to `end`: a view of the segment that holds them all, or else one copy of exactly that length. */
+  range(start: number, end: number): Uint8Array {
+    const views = this.views(start, end);
+    const [first] = views;
+    if (views.length === 1 && first !== undefined) {
+      return first;
+    }
+    const bytes = new Uint8Array(views.reduce((length, view) => length + view.length, 0));
+    let offset = 0;
+    for (const view of views) {
+      bytes.set(view, offset);
+      offset += view.length;
+    }
+    return bytes;
+  }
+
   /**
    * Runs `parse` at `offset` in the segment that holds it, and again over larger copied windows while it reaches the end of a window before the end of the source.
    * Warnings from an attempt that ran out of bytes are dropped, so each is reported once.

@@ -42,7 +42,7 @@ export interface StoredObject {
 // Heap bytes per source byte of a parsed dictionary, rounded up from the 10-entry page dictionary measured at 5,619 bytes of heap for about 150 source bytes.
 const HEAP_PER_SOURCE_BYTE = 40;
 
-// Stream data is free while it is a view of the source; data copied out of a window counts in full.
+// Stream data is free while it is a view of the source; data copied because it spans segments counts in full.
 const cost = (object: StoredObject, source: ByteSource): number => {
   const span = object.source;
   const end = span.kind === 'file' ? (span.stream?.dictionaryEnd ?? span.valueEnd) : span.valueEnd;
@@ -210,6 +210,7 @@ export class ObjectStore {
             maxObjectValues: this.context.maxObjectValues,
             resolveLength: (number, generation) => this.resolveLength(number, generation),
             lastEndstream: () => this.endstreamHint(),
+            source: this.source,
           },
           meter,
         ),

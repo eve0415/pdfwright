@@ -1,6 +1,7 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { ByteSource } from './byteSource.ts';
 import type { LexContext, LexWindow, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 import type { FileParseLimits } from './parseObject.ts';
@@ -36,6 +37,11 @@ export interface IndirectObjectContext extends LexContext, FileParseLimits {
   readonly lastEndstream?: number | (() => number);
   /** Finds a recovered endstream's absolute offset from an index of the source, without scanning its bytes again. */
   readonly findEndstream?: (dataStart: number) => number | undefined;
+  /**
+   * The source the window was taken from. Stream data is then taken from it rather than from the window, as a view of the segment that holds it or as one copy when it spans segments.
+   * With a Length that holds, the bytes after the data are read from the source at their own offset, so that no window has to hold the data.
+   */
+  readonly source?: ByteSource;
 }
 
 const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
@@ -171,9 +177,11 @@ interface StreamStart {
   readonly keywordEnd: number;
 }
 
-const streamExtent = (lexer: Lexer, { dictionary, keywordEnd }: StreamStart, context: IndirectObjectContext): StreamExtent => {
-  const dataStart = dataStartAfter(lexer, keywordEnd);
-  const length = declaredLength(dictionary, context);
+const streamExtent = (
+  lexer: Lexer,
+  { dataStart, length }: { readonly dataStart: number; readonly length: number | undefined },
+  context: IndirectObjectContext,
+): StreamExtent => {
   const endstream = length === undefined ? undefined : endstreamAfterData(lexer, dataStart + length);
   if (length !== undefined && endstream !== undefined) {
     return { dataStart, dataEnd: dataStart + length, endstreamEnd: endstream + ENDSTREAM.length };
@@ -208,6 +216,41 @@ const startsNextStructure = (lexer: Lexer, token: Token): boolean => {
   return generation.kind === 'integer' && isKeyword(keyword, 'obj');
 };
 
+// ISO 32000-1:2008, 7.3.10: endobj closes the object; the end of the object, local to the lexer's window, is returned.
+const closeObject = (lexer: Lexer, valueEnd: number): number => {
+  const closing = lexer.peek();
+  if (isKeyword(closing, 'endobj')) {
+    return lexer.next().end;
+  }
+  if (startsNextStructure(lexer, closing)) {
+    lexer.warn({ code: 'missing-endobj', detail: 'the object has no endobj keyword' }, closing.start);
+    return valueEnd;
+  }
+  throw new ParseError('expected endobj', lexer.base + closing.start);
+};
+
+interface Ending {
+  readonly endstreamEnd: number;
+  readonly objectEnd: number;
+}
+
+// Reads endstream and endobj after stream data that ends at the absolute offset `dataEnd`, from the source at that offset; undefined when endstream does not follow the data there. Its warnings go to `warn` and its bytes are charged to `meter`.
+const endingInSource = (source: ByteSource, dataEnd: number, context: LexContext, meter: WorkBudget): Ending | undefined =>
+  source.parseAt(dataEnd, context, (window, local, windowContext) => {
+    const lexer = new Lexer(window, local, windowContext);
+    try {
+      const endstream = endstreamAfterData(lexer, local);
+      if (endstream === undefined) {
+        return undefined;
+      }
+      const endstreamEnd = endstream + ENDSTREAM.length;
+      lexer.seek(endstreamEnd);
+      return { endstreamEnd: lexer.base + endstreamEnd, objectEnd: lexer.base + closeObject(lexer, endstreamEnd) };
+    } finally {
+      chargeLexer(meter, lexer);
+    }
+  });
+
 // The object number once its header is read, for warnings, and whether any warning was reported.
 interface ParseState {
   objectNumber: number | undefined;
@@ -225,13 +268,13 @@ export const parseIndirectObject = (window: LexWindow, local: number, context: I
     },
   });
   try {
-    return parseFrom(lexer, context, state);
+    return parseFrom(lexer, context, state, meter);
   } finally {
     chargeLexer(meter, lexer);
   }
 };
 
-const parseFrom = (lexer: Lexer, context: IndirectObjectContext, state: ParseState): ParsedIndirectObject => {
+const parseFrom = (lexer: Lexer, context: IndirectObjectContext, state: ParseState, meter: WorkBudget): ParsedIndirectObject => {
   lexer.skipWhitespace();
   const objectStart = lexer.position;
   const header = readHeader(lexer);
@@ -242,28 +285,45 @@ const parseFrom = (lexer: Lexer, context: IndirectObjectContext, state: ParseSta
   let valueEnd = lexer.position;
   let stream: FileSource['stream'];
   const afterValue = lexer.peek();
+  const { base } = lexer;
   if (isKeyword(afterValue, 'stream')) {
     if (direct.kind !== 'dictionary') {
-      throw new ParseError('a stream must follow a dictionary', lexer.base + afterValue.start);
+      throw new ParseError('a stream must follow a dictionary', base + afterValue.start);
     }
-    const extent = streamExtent(lexer, { dictionary: direct.entries, keywordEnd: afterValue.end }, context);
-    // Data from a copied window is copied out, so that keeping the object does not keep the whole window alive.
-    const data = lexer.copied ? lexer.bytes.slice(extent.dataStart, extent.dataEnd) : lexer.bytes.subarray(extent.dataStart, extent.dataEnd);
+    const dataStart = dataStartAfter(lexer, afterValue.end);
+    const length = declaredLength(direct.entries, context);
+    const { source: whole } = context;
+    const ending = whole === undefined || length === undefined ? undefined : endingInSource(whole, base + dataStart + length, lexer.context, meter);
+    if (whole !== undefined && length !== undefined && ending !== undefined) {
+      const dataEnd = base + dataStart + length;
+      const read: FileSource['stream'] = { dictionaryEnd: base + valueEnd, dataStart: base + dataStart, dataEnd };
+      const span = {
+        kind: 'file',
+        objectStart: base + objectStart,
+        valueStart: base + valueStart,
+        valueEnd: ending.endstreamEnd,
+        objectEnd: ending.objectEnd,
+      } as const;
+      return {
+        ...header,
+        value: { kind: 'stream', dictionary: direct.entries, data: whole.range(read.dataStart, dataEnd) },
+        source: { ...span, stream: read, clean: state.clean },
+      };
+    }
+    const extent = streamExtent(lexer, { dataStart, length }, context);
+    let data: Uint8Array;
+    if (whole !== undefined) {
+      data = whole.range(base + extent.dataStart, base + extent.dataEnd);
+    } else {
+      // Data from a copied window is copied out, so that keeping the object does not keep the whole window alive.
+      data = lexer.copied ? lexer.bytes.slice(extent.dataStart, extent.dataEnd) : lexer.bytes.subarray(extent.dataStart, extent.dataEnd);
+    }
     value = { kind: 'stream', dictionary: direct.entries, data };
-    stream = { dictionaryEnd: lexer.base + valueEnd, dataStart: lexer.base + extent.dataStart, dataEnd: lexer.base + extent.dataEnd };
+    stream = { dictionaryEnd: base + valueEnd, dataStart: base + extent.dataStart, dataEnd: base + extent.dataEnd };
     lexer.seek(extent.endstreamEnd);
     valueEnd = extent.endstreamEnd;
   }
-  const closing = lexer.peek();
-  let objectEnd = valueEnd;
-  if (isKeyword(closing, 'endobj')) {
-    objectEnd = lexer.next().end;
-  } else if (startsNextStructure(lexer, closing)) {
-    lexer.warn({ code: 'missing-endobj', detail: 'the object has no endobj keyword' }, closing.start);
-  } else {
-    throw new ParseError('expected endobj', lexer.base + closing.start);
-  }
-  const { base } = lexer;
+  const objectEnd = closeObject(lexer, valueEnd);
   const extent = {
     kind: 'file',
     objectStart: base + objectStart,
