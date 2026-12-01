@@ -259,7 +259,8 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     state = { ...state, ...INHERITED_TEXT };
   }
   let inText = false;
-  let inPath = false;
+  // Whether a path construction operator has been written that no painting or clipping operator has ended yet: ISO 32000-1:2008, 8.2, Figure 9 allows a text object only between path objects.
+  let pathOpen = false;
   // ISO 32000-1:2008, 8.2, Figure 9: a text object holds text operators and the general graphics state and colour operators, and nothing else.
   const outsideText = (): void => {
     ensureOpen();
@@ -365,26 +366,31 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     moveTo: (...coordinates): PathBuilder => {
       outsideText();
       emit('m', coordinates);
+      pathOpen = true;
       return pathBuilder;
     },
     lineTo: (...coordinates): PathBuilder => {
       outsideText();
       emit('l', coordinates);
+      pathOpen = true;
       return pathBuilder;
     },
     curveTo: (...coordinates): PathBuilder => {
       outsideText();
       emit('c', coordinates);
+      pathOpen = true;
       return pathBuilder;
     },
     rect: (...coordinates): PathBuilder => {
       outsideText();
       emit('re', coordinates);
+      pathOpen = true;
       return pathBuilder;
     },
     close: (): PathBuilder => {
       outsideText();
       emit('h');
+      pathOpen = true;
       return pathBuilder;
     },
   };
@@ -415,35 +421,34 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     path: (draw): void => {
       outsideText();
-      inPath = true;
-      try {
-        draw(pathBuilder);
-      } finally {
-        inPath = false;
-      }
+      draw(pathBuilder);
     },
     // ISO 32000-1:2008, 8.5.3.1, Table 60 defines f, f*, S, B, and B* as path-painting operators.
     fill: (rule, options): void => {
       outsideText();
       checkWhiteOverprint(false, options);
       emit(rule === 'evenodd' ? 'f*' : 'f');
+      pathOpen = false;
     },
     stroke: (options): void => {
       outsideText();
       checkWhiteOverprint(true, options);
       emit('S');
+      pathOpen = false;
     },
     fillAndStroke: (rule, options): void => {
       outsideText();
       checkWhiteOverprint(false, options);
       checkWhiteOverprint(true, options);
       emit(rule === 'evenodd' ? 'B*' : 'B');
+      pathOpen = false;
     },
     clip: (rule): void => {
       outsideText();
       // ISO 32000-1:2008, 8.5.4 applies W or W* before the path-ending n operator.
       emit(rule === 'evenodd' ? 'W*' : 'W');
       emit('n');
+      pathOpen = false;
     },
     lineWidth: (width): void => {
       outsideText();
@@ -544,8 +549,8 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     text: (draw): void => {
       outsideText();
-      if (inPath) {
-        throw new ValidationError('a text object cannot start inside path construction', 'text-object');
+      if (pathOpen) {
+        throw new ValidationError('a text object cannot start while a path is being constructed; paint or clip it first', 'text-object');
       }
       inText = true;
       try {

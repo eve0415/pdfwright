@@ -312,24 +312,67 @@ describe('content.text', () => {
     expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid])).toStrictEqual([['A', 1]]);
   });
 
-  it('refuses path construction inside a text object and a text object inside path construction', () => {
-    const document = createDocument();
-    const font = embedFont(document, FONT);
-    document.addPage(PAGE).draw(content => {
+  it('refuses path construction inside a text object, and a text object while a path is open until a paint or clip ends it', () => {
+    const refusedText = (content: ContentBuilder): void => {
+      expect(() => {
+        content.text(() => undefined);
+      }).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'text-object' }));
+    };
+    const content = drawn((page, font) => {
       let captured: PathBuilder | undefined;
-      content.path(path => {
+      page.path(path => {
         captured = path;
-        expect(() => {
-          content.text(() => undefined);
-        }).toThrow(expect.objectContaining({ reason: 'text-object' }));
+        // No path has started yet, so a text object may come first.
+        page.text(text => {
+          text.font(font, 9);
+          text.show('A');
+        });
         return path.rect(0, 0, 1, 1);
       });
-      content.fill('nonzero');
-      content.text(text => {
+      refusedText(page);
+      // An empty path callback starts and ends nothing, so the open path stays open.
+      page.path(path => path);
+      refusedText(page);
+      page.fill('nonzero');
+      page.text(text => {
         text.font(font, 9);
-        expect(() => captured?.rect(0, 0, 1, 1)).toThrow(expect.objectContaining({ reason: 'text-object' }));
+        expect(() => captured?.rect(0, 0, 1, 1)).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'text-object' }));
+      });
+      page.path(path => path.moveTo(0, 0).lineTo(1, 1));
+      page.stroke();
+      page.path(path => path.rect(0, 0, 2, 2));
+      page.clip('nonzero');
+      page.text(text => {
+        text.font(font, 9);
+        text.show('B');
       });
     });
+    expect(content).toBe(
+      [
+        'q',
+        'BT',
+        '/F1 9 Tf',
+        '<0001> Tj',
+        'ET',
+        '0 0 1 1 re',
+        'f',
+        'BT',
+        '/F1 9 Tf',
+        'ET',
+        '0 0 m',
+        '1 1 l',
+        'S',
+        '0 0 2 2 re',
+        'W',
+        'n',
+        'BT',
+        '/F1 9 Tf',
+        '<0002> Tj',
+        'ET',
+        'Q',
+        '',
+      ].join('\n'),
+    );
   });
 
   it('checks only text that paints for invisible white', () => {
