@@ -13,6 +13,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `'paint'`: a path that fills or strokes with a spot colour whose alternate is RGB, `c m y k r g b (name) t 1 Xx` or `XX`.
  * - `'plugin-art'`: plugin art, `(name) a b c XP` after `0 Ae`.
  * - `'raster-colour'`: a raster in a named process colour, `1 [c m y k /DeviceCMYK (name) /Process] XC`.
+ * - `'raster-overprint'`: a spot raster drawn with overprint, after `1 O`.
  * - `'raster-transform'`: a raster that is mirrored, rotated or skewed.
  * - `'text'`: a text object, `/AI11Text :`.
  * - `'unpainted-path'`: a path ended with `n`, `N` or `H` that neither paints nor clips.
@@ -26,6 +27,7 @@ export type SkippedNativeKind =
   | 'paint'
   | 'plugin-art'
   | 'raster-colour'
+  | 'raster-overprint'
   | 'raster-transform'
   | 'text'
   | 'unpainted-path';
@@ -53,6 +55,7 @@ const REFUSAL_REASONS = {
   paint: 'native-paint',
   'plugin-art': 'native-plugin-art',
   'raster-colour': 'native-raster-colour',
+  'raster-overprint': 'native-raster-overprint',
   'raster-transform': 'native-raster-transform',
   text: 'native-text',
   'unpainted-path': 'native-unpainted-path',

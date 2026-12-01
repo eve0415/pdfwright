@@ -803,6 +803,10 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
         real(separation[4], declaration.offset),
       ],
     };
+    // In files saved by Illustrator 28 to 31, the page draws a spot raster with overprint exactly where the fill overprint in effect before it is 1 O, which a raster in the model cannot do. Those files set no overprint before a CMYK raster, and this package writes none there, so a CMYK raster knocks out whatever overprint an earlier path set.
+    if (used(state, 'overprintFill', declaration.offset)) {
+      unholdable ??= { skip: 'raster-overprint', description: 'native spot raster drawn with overprint' };
+    }
   } else if (process !== null) {
     numbers(process.slice(1, 5), declaration.offset);
     unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
@@ -864,14 +868,13 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem | Unholdable
   if (data.color.length !== width * height * components) {
     throw new ParseError('raster colour plane does not hold one byte for each component of each pixel', data.offset);
   }
-  // A spot raster is read when the fill in effect, which this package writes before it, is the same colorant at full tint without overprint; reading one from its declaration alone is outside this reader, and that refusal comes before any skip.
+  // A spot raster is read when the fill in effect, which this package and files saved by Illustrator 28 to 31 write before it, is the same colorant at full tint; reading one from its declaration alone is outside this reader, and that refusal comes before any skip.
   const paint = spot === undefined ? undefined : used(state, 'fill', ending.offset).value;
   const fill = paint === undefined || 'skip' in paint ? undefined : paint;
   if (
     spot !== undefined &&
     (fill?.kind !== 'spot' ||
       (fill.tint ?? 1) !== 1 ||
-      used(state, 'overprintFill', ending.offset) ||
       fill.spot.name !== spot.name ||
       fill.spot.alternate.some((component, index) => component !== spot.alternate[index]))
   ) {

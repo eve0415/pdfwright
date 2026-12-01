@@ -1618,6 +1618,43 @@ describe('skipped content', () => {
     });
 
     // The page draws a spot raster with overprint where the fill overprint before it is 1 O; the path after the raster still reads its own overprint line.
+    // Mirrored too, it counts once, by its overprint, which its lines give first.
+    it('leaves out a spot raster drawn with overprint once, mirrored or not', () => {
+      const overprinted = edited(nativeBytes, '0 O\r0.2 0 0 0 (White) 0 x\r', '1 O\r0.2 0 0 0 (White) 0 x\r');
+      for (const bytes of [overprinted, edited(overprinted, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ -7 0 0 8 12 14 ] 1 1 3 Xh')]) {
+        const read = readNative(bytes, date);
+        expect(read.document).toStrictEqual(withoutDesignItem(2));
+        expect(read.skipped).toStrictEqual([{ kind: 'raster-overprint', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
+        expect(refusal(bytes)).toMatchObject({ reason: 'native-raster-overprint', message: expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_File:'))) });
+      }
+    });
+
+    // This package writes no overprint line before a CMYK raster, so the fill overprint a path sets before it must not reach it.
+    it('reads a CMYK raster written after a path that fills with overprint', () => {
+      const overprinted: IllustratorDocument = {
+        ...document,
+        layers: [
+          {
+            name: 'Design',
+            items: [
+              { kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0, 0.5, 0, 0] }, overprint: true } },
+              {
+                kind: 'raster',
+                width: 1,
+                height: 1,
+                bounds: { x: 1, y: 2, width: 3, height: 4 },
+                color: { space: 'cmyk', samples: new Uint8Array([1, 2, 3, 4]) },
+                alpha: new Uint8Array([128]),
+              },
+            ],
+          },
+        ],
+      };
+      const read = readNative(writeNative(overprinted).bytes, date);
+      expect(read.document).toStrictEqual(normalizeModel(overprinted));
+      expect(read.skipped).toStrictEqual([]);
+    });
+
     // The raster is in a process colour and mirrored, and counts once, by its colour, which its lines give first.
     it('leaves out a raster in a named process colour once, mirrored or not', () => {
       const process = edited(nativeBytes, '1 [0.2 0 0 0 /DeviceCMYK (White) /Separation] XC', '1 [0.2 0 0 0 /DeviceCMYK (placeholder) /Process] XC');
