@@ -144,6 +144,67 @@ const CASES: ReadonlyArray<Case> = [
   { name: 'red at alpha -1', page: { content: `/A gs 1 0 0 rg ${AREA} f`, resources: '/ExtGState<</A<</ca -1>>>>' } },
   { name: 'white text in an embedded font', bytes: () => embeddedText(false) },
   { name: 'black text in an embedded font', bytes: () => embeddedText(true) },
+  {
+    name: 'white in a form with its own Resources, under a DefaultGray separation of the page',
+    page: { content: '/F Do', resources: `/ColorSpace<</DefaultGray[/Separation/Spot/DeviceGray ${INVERT}]>>/XObject<</F 30 0 R>>` },
+    objects: [{ number: 30, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<>>', `1 g ${AREA} f`) }],
+  },
+  {
+    name: 'white in a printable appearance with its own Resources, under a DefaultGray separation of the page',
+    page: { content: '', resources: `/ColorSpace<</DefaultGray[/Separation/Spot/DeviceGray ${INVERT}]>>`, entries: '/Annots[30 0 R]' },
+    objects: [
+      { number: 30, body: '<</Type/Annot/Subtype/Square/Rect[20 20 80 80]/F 4/AP<</N 31 0 R>>>>' },
+      { number: 31, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 60 60]/Resources<<>>', '1 g 0 0 60 60 re f') },
+    ],
+  },
+  {
+    name: 'a spot at tint 0 whose calculator transform single precision makes black',
+    page: { content: `/S cs 0 sc ${AREA} f`, resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 30 0 R]>>' },
+    objects: [{ number: 30, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop 0.1 0.2 add 0.3 ne { 1 } { 0 } ifelse }') }],
+  },
+  {
+    name: 'a spot at tint 0 whose calculator transform a 32-bit integer sum makes black',
+    page: { content: `/S cs 0 sc ${AREA} f`, resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 30 0 R]>>' },
+    objects: [{ number: 30, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop 2147483647 1 add 0 gt { 1 } { 0 } ifelse }') }],
+  },
+  {
+    name: 'white over white after an unknown blend mode follows Difference',
+    page: { content: `1 g ${AREA} f /D gs /U gs ${AREA} f`, resources: '/ExtGState<</D<</BM/Difference>>/U<</BM/Foo>>>>' },
+  },
+  { name: 'red at alpha 0 after a Q with no state to restore', page: { content: `/A gs Q 1 0 0 rg ${AREA} f`, resources: '/ExtGState<</A<</ca 0>>>>' } },
+  {
+    name: 'white in a ColorSpace resource named DeviceGray',
+    page: { content: `/DeviceGray cs 1 sc ${AREA} f`, resources: `/ColorSpace<</DeviceGray[/Separation/Spot/DeviceGray ${INVERT}]>>` },
+  },
+  {
+    name: 'red hidden by a visibility expression',
+    page: { content: `/OC /M BDC 1 0 0 rg ${AREA} f EMC`, resources: '/Properties<</M 12 0 R>>' },
+    catalog: '/OCProperties<</OCGs[10 0 R 11 0 R]/D<</OFF[10 0 R]>>>>',
+    objects: [...OFF.objects, { number: 11, body: '<</Type/OCG/Name(On)>>' }, { number: 12, body: '<</Type/OCMD/VE[/Not 11 0 R]>>' }],
+  },
+  {
+    name: 'red hidden by AllOn over a group on and a group off',
+    page: { content: `/OC /M BDC 1 0 0 rg ${AREA} f EMC`, resources: '/Properties<</M 12 0 R>>' },
+    catalog: '/OCProperties<</OCGs[10 0 R 11 0 R]/D<</OFF[10 0 R]>>>>',
+    objects: [...OFF.objects, { number: 11, body: '<</Type/OCG/Name(On)>>' }, { number: 12, body: '<</Type/OCMD/OCGs[11 0 R 10 0 R]/P/AllOn>>' }],
+  },
+  {
+    name: 'a red appearance of a printable annotation its OC entry hides',
+    page: { content: '', entries: '/Annots[30 0 R]' },
+    ...OFF,
+    objects: [
+      ...OFF.objects,
+      { number: 30, body: '<</Type/Annot/Subtype/Square/Rect[20 20 80 80]/F 4/OC 10 0 R/AP<</N 31 0 R>>>>' },
+      { number: 31, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 60 60]/Resources<<>>', '1 0 0 rg 0 0 60 60 re f') },
+    ],
+  },
+  {
+    name: 'a black image downsampled at alpha 0',
+    page: { content: 'q /A gs 50 0 0 50 10 10 cm /Im Do Q', resources: '/ExtGState<</A<</ca 0>>>>/XObject<</Im 30 0 R>>' },
+    objects: [
+      { number: 30, body: streamBody('/Type/XObject/Subtype/Image/Width 100/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8', '\u0000'.repeat(10_000)) },
+    ],
+  },
 ];
 
 type Renderer = 'gs' | 'mupdf' | 'poppler';
@@ -213,6 +274,24 @@ const EXPECTED: ReadonlyArray<readonly [string, boolean, boolean, boolean, boole
   ['red at alpha -1', true, false, false, false],
   ['white text in an embedded font', true, false, false, false],
   ['black text in an embedded font', false, true, true, true],
+  // 8.6.5.6 takes the Default space from the current resource dictionary; Ghostscript takes the page's, and the walk reports the colour as unknown.
+  ['white in a form with its own Resources, under a DefaultGray separation of the page', false, true, false, false],
+  ['white in a printable appearance with its own Resources, under a DefaultGray separation of the page', false, true, false, false],
+  // Ghostscript computes reals in single precision, and Poppler wraps 32-bit integers; the walk leaves both colours unresolved.
+  ['a spot at tint 0 whose calculator transform single precision makes black', false, true, false, false],
+  ['a spot at tint 0 whose calculator transform a 32-bit integer sum makes black', false, false, false, true],
+  // Ghostscript and Poppler keep Difference for a name they do not know, MuPDF sets Normal; the walk is incomplete.
+  ['white over white after an unknown blend mode follows Difference', false, true, false, true],
+  // MuPDF resets the state at a Q with nothing to restore; the walk is incomplete.
+  ['red at alpha 0 after a Q with no state to restore', false, false, true, false],
+  // Poppler takes the resource for the family name; the walk is incomplete.
+  ['white in a ColorSpace resource named DeviceGray', false, false, false, true],
+  // Ghostscript and MuPDF ignore VE, MuPDF reads AllOn otherwise, and Ghostscript ignores an annotation's OC when printing; the walk reports what they hide as unknown.
+  ['red hidden by a visibility expression', false, true, true, false],
+  ['red hidden by AllOn over a group on and a group off', false, false, true, false],
+  ['a red appearance of a printable annotation its OC entry hides', false, true, false, false],
+  // Ghostscript draws an image it downsamples whatever its alpha.
+  ['a black image downsampled at alpha 0', false, true, false, false],
 ];
 
 describe('the paint check against Ghostscript, MuPDF and Poppler', () => {
