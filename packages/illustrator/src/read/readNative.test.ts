@@ -1066,6 +1066,31 @@ describe('grammar of files saved by Illustrator', () => {
       ]);
     });
 
+    // The stroke set inside the path left out stays in effect for the path after it, which sets no state.
+    it('keeps the stroke set by a path left out for its paint in effect after it', () => {
+      const body = [
+        ...blackFill,
+        '0 R',
+        defaultStyle,
+        '0 0 0 1 K',
+        '3 As',
+        '0 0.5 0 0 K',
+        rgbSpotLine,
+        ...savedPath(first, ['b']),
+        ...savedPath(second, ['s']),
+      ];
+      const { bytes, items, skipped } = readBody(body);
+      expect(items).toStrictEqual([
+        {
+          kind: 'path',
+          locked: false,
+          geometry: { subpaths: [subpathOf(second)], fillRule: 'nonzero' },
+          stroke: { paint: { kind: 'process', cmyk: [0, 0.5, 0, 0] }, width: 1, overprint: false },
+        },
+      ]);
+      expect(skipped).toStrictEqual([{ kind: 'paint', count: 1, firstOffset: startOf(bytes, '3 As') }]);
+    });
+
     it.each(['0x1 g', '0.2.5 g', '0.1 0.2 0.3 0.4 (placeholder) 0 O Xk', '0.1 0.2 0.3 0.4 1 0 0.5 (placeholder) O 1 XX'])('refuses %s as malformed', line => {
       const bytes = savedNative([[...blackFill, line]], date);
       const error = thrown(() => readNative(bytes, date));
@@ -1676,6 +1701,31 @@ describe('skipped content', () => {
         expect(error).toMatchObject({ reason: 'native-raster-overprint' });
         expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_File:'))));
       }
+    });
+
+    // The overprint set before the raster left out stays in effect for the group's path, which sets none.
+    it('keeps the fill overprint set before a spot raster left out in effect after it', () => {
+      const bytes = edited(
+        edited(nativeBytes, '0 O\r0.2 0 0 0 (White) 0 x\r', '1 O\r0.2 0 0 0 (White) 0 x\r'),
+        'u\r4 As\r0 O\r0 0.5 0 0 k\r',
+        'u\r4 As\r0 0.5 0 0 k\r',
+      );
+      const overprintedGroup = {
+        kind: 'group',
+        opacity: 0.5,
+        items: [{ kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0, 0.5, 0, 0] }, overprint: true } }],
+      } as const;
+      const expected = normalizeModel({
+        ...document,
+        layers: document.layers.map(layer =>
+          layer.name === 'Design'
+            ? { ...layer, items: layer.items.flatMap((item, at): Array<Item> => (at === 2 ? [] : at === 3 ? [overprintedGroup] : [item])) }
+            : layer,
+        ),
+      });
+      const read = readNative(bytes, date);
+      expect(read.document).toStrictEqual(expected);
+      expect(read.skipped).toStrictEqual([{ kind: 'raster-overprint', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
     });
 
     // This package writes no overprint line before a CMYK raster, so the fill overprint a path sets before it must not reach it.
