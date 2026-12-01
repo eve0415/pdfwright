@@ -142,6 +142,15 @@ describe('optional content configuration', () => {
     expect(memberships(catalog, objects, [10, 13])).toStrictEqual(['visible', 'visible content-unreadable incomplete']);
   });
 
+  it('warns of a group whose own PrintState differs from its state, though no usage application names it', () => {
+    // 8.11.4.5 applies usage only through AS, but some renderers apply a group's PrintState whenever they print.
+    const objects = [
+      { number: 13, body: '<</Type/OCG/Usage<</Print<</PrintState/OFF>>>>>>' },
+      { number: 14, body: '<</Type/OCG/Usage<</Print<</PrintState/ON>>>>>>' },
+    ];
+    expect(memberships(properties('', `${A} 13 0 R 14 0 R`), objects, [13, 14, 10])).toStrictEqual(['visible optional-content', 'visible', 'visible']);
+  });
+
   it('does not warn of printing that can only give a group the state it has', () => {
     // Table 103: a group is ON only when every category recommends ON, so a PrintState of OFF decides an off group's printed state whatever Zoom gives.
     const objects = [{ number: 13, body: '<</Type/OCG/Usage<</Zoom<</min 2>>/Print<</PrintState/OFF>>>>>>' }];

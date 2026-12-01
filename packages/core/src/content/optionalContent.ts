@@ -93,6 +93,8 @@ const CATEGORY_KEYS: ReadonlyMap<string, Uint8Array> = new Map(
   ['Print', 'View', 'Export', 'Zoom', 'User', 'Language'].map(name => [name, pdfName(name).bytes]),
 );
 
+const PRINT_CATEGORY: ReadonlySet<string> = new Set(['Print']);
+
 const STATE_ENTRIES: ReadonlyMap<string, string> = new Map([
   ['Print', 'PrintState'],
   ['View', 'ViewState'],
@@ -435,7 +437,7 @@ export class OptionalContent {
       ['unlisted', `${label} reads an optional content group that OCProperties OCGs does not list, which has no effect`],
       [
         'print-changed',
-        `${label} reads an optional content group whose state a usage application dictionary with Event Print could change; the default configuration's state is used`,
+        `${label} reads an optional content group whose state printing could change, through its own PrintState or a usage application dictionary with Event Print; the default configuration's state is used`,
       ],
       ['not-group', `${label} lists an OCGs entry that is not an optional content group, which is ignored`],
       ['malformed-expression', `${label} has a malformed visibility expression VE, so OCGs and P are used`],
@@ -475,14 +477,13 @@ export class OptionalContent {
       const used = configuration.intents;
       if (used === 'all' || intents.some(intent => used.has(intent))) {
         state = listed;
-        const categories = key === undefined ? undefined : configuration.printCategories.get(key);
+        // 8.11.4.5 has a printing application use D alone, but some renderers apply a group's own PrintState whenever they print, so the Print category is always considered beside those the AS dictionaries name.
+        const named = key === undefined ? undefined : configuration.printCategories.get(key);
+        const categories = named === undefined ? PRINT_CATEGORY : new Set([...named, 'Print']);
         const failed = (): void => {
           own.add('unreadable');
         };
-        if (
-          categories !== undefined &&
-          printChanges(this.reads, { usage: this.reads.dictionary(entries.get(USAGE), failed), categories, state: listed }, failed)
-        ) {
+        if (printChanges(this.reads, { usage: this.reads.dictionary(entries.get(USAGE), failed), categories, state: listed }, failed)) {
           own.add('print-changed');
         }
       }
