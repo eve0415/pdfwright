@@ -2456,21 +2456,29 @@ describe('skipped content', () => {
     expect(error).toMatchObject({ reason: 'native-appearance' });
   });
 
-  it('reads a sole clipping group with opacity and reports a translucent clipping group with no readable art', () => {
-    const absent = ['0 Ae', 'q', ...savedPath(second, ['n']), ...savedPath(fourth, ['h', 'W', 'n']), 'Q'];
-    const bytes = savedNative(
-      [
-        [...blackFill, ...clipBody, ...clipOpacityTrailer],
-        [...blackFill, ...absent, ...clipOpacityTrailer],
-      ],
-      date,
-    );
-    const { document: read, skipped } = readNative(bytes, date);
-    expect(read.layers.map(({ opacity, items }) => ({ opacity, items }))).toStrictEqual([
-      { opacity: 1, items: [clipWithOpacity(0.42)] },
-      { opacity: 1, items: [] },
-    ]);
-    expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: lastLine(bytes, '0 Ae\rq\r') }]);
+  it('keeps the inner skip counts when skips empty an opaque or translucent clipping group', () => {
+    const emptyAfterSkips = ['0 Ae', 'q', ...savedPath(second, ['n']), ...savedText, ...savedPath(fourth, ['h', 'W', 'n']), 'Q'];
+    for (const trailer of [['9 () XW'], clipOpacityTrailer]) {
+      const { bytes, items, skipped } = readBody([...blackFill, ...emptyAfterSkips, ...trailer]);
+      expect(items).toStrictEqual([]);
+      expect(skipped).toStrictEqual([
+        { kind: 'emptied-group', count: 1, firstOffset: startOf(bytes, '0 Ae\rq') },
+        { kind: 'unpainted-path', count: 1, firstOffset: startOf(bytes, '2 10 m') },
+        { kind: 'text', count: 1, firstOffset: startOf(bytes, '/AI11Text :') },
+      ]);
+      const error = refusal(bytes);
+      expect(error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(error).toMatchObject({ reason: 'native-unpainted-path' });
+    }
+  });
+
+  it('leaves out a translucent clipping group containing only its clipping path', () => {
+    const { bytes, items, skipped } = readBody([...blackFill, '0 Ae', 'q', ...savedPath(fourth, ['h', 'W', 'n']), 'Q', ...clipOpacityTrailer]);
+    expect(items).toStrictEqual([]);
+    expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: startOf(bytes, '0 Ae\rq') }]);
+    const error = refusal(bytes);
+    expect(error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(error).toMatchObject({ reason: 'native-object-transparency' });
   });
 
   it.each([

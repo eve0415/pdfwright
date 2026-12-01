@@ -1270,6 +1270,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       throw unsupported(`unsupported native object flag 1 Ae before ${opening.text}`, offset);
     }
     if (opening.text === 'q') {
+      const mark = log.mark();
       state.saved.push({ graphic: { ...state.graphic }, ambiguous: new Set(state.ambiguous) });
       const clipped = parseItems(cursor, { ending: 'clip', depth: depth + 1 }, state, log);
       expectLine(cursor, 'Q');
@@ -1285,11 +1286,12 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
         return end;
       }
       const clip = { kind: 'clipGroup', locked, clip: clipped.clip.geometry, items: clipped.items } as const;
-      if (end.opacity === 1) {
+      // Return an emptied clip without an opacity group so the caller keeps its inner skip counts.
+      if (end.opacity === 1 || (clip.items.length === 0 && log.mark() > mark)) {
         return { item: clip };
       }
       if (clip.items.length === 0) {
-        return { skip: 'object-transparency', description: 'native clipping group with opacity and no readable items' };
+        return { skip: 'object-transparency', description: 'native clipping group with opacity and only a clipping path' };
       }
       state.wrapsClip = true;
       return { item: { kind: 'group', locked, ...end, items: [clip] } };
