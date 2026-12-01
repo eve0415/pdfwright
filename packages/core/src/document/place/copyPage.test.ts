@@ -1068,8 +1068,8 @@ describe('subset tags', () => {
       copyPage(target, source, 0);
       return currentMeter().used - before;
     });
-    // The walk visits the reference to 5, its Font dictionary, thirty references and three values in each font, and reaches 31 objects; the first moved tag steps over the thirty taken tags, and each later one over the tag moved before it.
-    const walk = 1 + 1 + count + 3 * count + (count + 1);
+    // The call reads the trailer's Root and Size and the catalog's Type and Pages; the walk visits the reference to 5, its Font dictionary, thirty references and three values in each font, and reaches 31 objects; the first moved tag steps over the thirty taken tags, and each later one over the tag moved before it.
+    const walk = 4 + 1 + 1 + count + 3 * count + (count + 1);
     expect([charged, tagsOf(target).slice(count).toSorted()]).toStrictEqual([
       (walk + count + (count - 1)) * VALUE_WEIGHT,
       Array.from({ length: count }, (_, index) => `${tagAt(count + index)}+F`),
@@ -1102,19 +1102,66 @@ describe('subset tags', () => {
   });
 });
 
+// A document of `count` pages under one page tree node, each with only a MediaBox.
+const pagesDocument = (count: number): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          {
+            number: 2,
+            body: `<</Type/Pages/Kids[${Array.from({ length: count }, (_, index) => `${String(10 + index)} 0 R`).join(' ')}]/Count ${String(count)}>>`,
+          },
+          ...Array.from({ length: count }, (_, index) => ({ number: 10 + index, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 1 1]>>' })),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
+// What copying each of `indexes` in turn charges, each call in an operation of its own.
+const chargesOf = (source: LoadedDocument, indexes: ReadonlyArray<number>): ReadonlyArray<number> => {
+  const target = createDocument();
+  return indexes.map(index =>
+    withOperation([source], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+      copyPage(target, source, index);
+      return currentMeter().used;
+    }),
+  );
+};
+
+// What copying every page of a `count`-page document in turn charges, in all.
+const totalOfEveryPage = (count: number): number =>
+  chargesOf(
+    pagesDocument(count),
+    Array.from({ length: count }, (_, index) => index),
+  ).reduce((sum, charge) => sum + charge, 0);
+
 describe('the work of a copy', () => {
+  it('charges reading the page tree once per source, so that copying every page is linear in the pages', () => {
+    // Each page costs the same, and the page tree node, read once, is counted once.
+    expect(totalOfEveryPage(80)).toBe(2 * totalOfEveryPage(40) - VALUE_WEIGHT);
+  });
+
+  it('charges VALUE_WEIGHT for each page and page tree node on the first copy from a source only', () => {
+    const [first = 0, second = 0] = chargesOf(pagesDocument(40), [0, 0]);
+    expect(first - second).toBe((40 + 1) * VALUE_WEIGHT);
+  });
+
   it('charges VALUE_WEIGHT for each value the walk visits and each object it reaches', () => {
     // No Contents: a stream is read without its data and not cached, so a content stream is parsed again on every call.
     const source = load('/Resources<</Font<</F1 5 0 R>>>>', [{ number: 5, body: FONT }]);
     const target = createDocument();
-    // The second call parses nothing, so what it charges is the walk alone: the Resources dictionary, its Font dictionary, the reference to 5, the font's three values, and object 5.
+    // The second call parses nothing, so what it charges is reading the trailer's Root and Size and the catalog's Type and Pages, and the walk: the Resources dictionary, its Font dictionary, the reference to 5, the font's three values, and object 5.
     const charged = withOperation([source], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
       copyPage(target, source, 0);
       const before = currentMeter().used;
       copyPage(target, source, 0);
       return currentMeter().used - before;
     });
-    expect(charged).toBe(7 * VALUE_WEIGHT);
+    expect(charged).toBe((4 + 7) * VALUE_WEIGHT);
   });
 
   it('walks an edited value nested 100,000 arrays deep and an array of 200,000 references without exhausting the stack', () => {
@@ -1147,13 +1194,13 @@ describe('the work of a copy', () => {
     }
     const [wide] = copies;
     const items = wide?.kind === 'value' && wide.value.kind === 'array' ? wide.value.items : [];
-    // The walk reaches 6, then 7 through it, then 5. Values visited: the Resources and Properties dictionaries, the references to 5 and 6, the 100,000 values nested in 5, the 200,000 references in 6 and the font's three values; objects reached: 5, 6 and 7, each with its own value.
+    // The call reads the trailer's Root and Size and the catalog's Type and Pages. The walk reaches 6, then 7 through it, then 5. Values visited: the Resources and Properties dictionaries, the references to 5 and 6, the 100,000 values nested in 5, the 200,000 references in 6 and the font's three values; objects reached: 5, 6 and 7, each with its own value.
     expect([copies.length, depth, items.length, items.every(item => item.kind === 'reference' && item.objectNumber === 1), charged]).toStrictEqual([
       3,
       100_000,
       200_000,
       true,
-      (2 + 2 + 100_000 + 200_000 + 3 + 3) * VALUE_WEIGHT,
+      (4 + 2 + 2 + 100_000 + 200_000 + 3 + 3) * VALUE_WEIGHT,
     ]);
   });
 });

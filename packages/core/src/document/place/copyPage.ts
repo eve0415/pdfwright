@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../../error/workBudget.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
@@ -154,7 +155,7 @@ const nameThrough = (edited: EditedObjects, value: PdfDirectObject | undefined):
  * - it has an S naming an action type of Table 194 and no P, as an action has (12.6.2, Table 193), with or without Type;
  * - it has FT, or T with Kids or Parent, as an interactive form field has (12.7.3.1, Table 220).
  */
-const isStructure = (edited: EditedObjects, entries: PdfDictionaryEntries, structure: ReadonlySet<number>): boolean => {
+const isStructure = (edited: EditedObjects, entries: PdfDictionaryEntries, structure: NumberSet): boolean => {
   const type = nameThrough(edited, entries.get(TYPE));
   if (type !== undefined && STRUCTURE_TYPES.has(type)) {
     return true;
@@ -180,13 +181,20 @@ const isStructure = (edited: EditedObjects, entries: PdfDictionaryEntries, struc
   return entries.has(FT) || (entries.has(T) && (entries.has(KIDS) || entries.has(PARENT)));
 };
 
-// Adds the object each entry references, directly or as an item of an array the entry holds.
-const addReferences = (numbers: Set<number>, entries: PdfDictionaryEntries): void => {
+/** A set of object numbers as the walk reads it. */
+interface NumberSet {
+  readonly has: (objectNumber: number) => boolean;
+}
+
+// Adds the object each entry references, directly or as an item of an array the entry holds, charging a value for each entry and item read.
+const addReferences = (numbers: Set<number>, entries: PdfDictionaryEntries, meter: WorkBudget): void => {
   for (const [, value] of entries.entries()) {
+    meter.charge(VALUE_WEIGHT);
     if (value.kind === 'reference') {
       numbers.add(value.objectNumber);
     } else if (value.kind === 'array') {
       for (const item of value.items) {
+        meter.charge(VALUE_WEIGHT);
         if (item.kind === 'reference') {
           numbers.add(item.objectNumber);
         }
@@ -195,29 +203,46 @@ const addReferences = (numbers: Set<number>, entries: PdfDictionaryEntries): voi
   }
 };
 
-/**
- * The object numbers of the source's document structure: every page and page tree node, and every object the trailer or the catalog references through one of its entries, directly or in an array the entry holds.
- * Those are the document's own: the catalog and the document information and encryption dictionaries (ISO 32000-1:2008, Table 15), and the page tree, name dictionary and destinations, outlines, structure tree, interactive form, optional content properties, output intents, metadata, page labels and actions the catalog names (Table 28).
- * Each node is added once, so the work is linear in the pages and nodes.
- */
-const structureNumbers = (edited: EditedObjects, pages: ReadonlyArray<PageEntry>, trailer: PdfDictionaryEntries): Set<number> => {
+// The object numbers of every page and page tree node of a source, by its page list, which a loaded document never changes.
+const pageTrees = new WeakMap<ReadonlyArray<PageEntry>, ReadonlySet<number>>();
+
+// The object numbers of every page and page tree node, read once per source and charged a value for each number it adds; each node is added once, so the work is linear in the pages and nodes.
+const pageTreeNumbers = (pages: ReadonlyArray<PageEntry>, meter: WorkBudget): ReadonlySet<number> => {
+  const known = pageTrees.get(pages);
+  if (known !== undefined) {
+    return known;
+  }
   const numbers = new Set<number>();
   for (const page of pages) {
+    meter.charge(VALUE_WEIGHT);
     numbers.add(page.reference.objectNumber);
     for (let node = page.parent; node !== undefined && !numbers.has(node.reference.objectNumber); node = node.parent) {
+      meter.charge(VALUE_WEIGHT);
       numbers.add(node.reference.objectNumber);
     }
   }
-  addReferences(numbers, trailer);
-  const root = trailer.get(ROOT);
-  if (root?.kind !== 'reference' || !current(edited, root)) {
-    return numbers;
-  }
-  const catalog = edited.resolve(root.objectNumber, root.generation);
-  if (catalog.kind === 'dictionary') {
-    addReferences(numbers, catalog.entries);
-  }
+  pageTrees.set(pages, numbers);
   return numbers;
+};
+
+/**
+ * The object numbers of the source's document structure: every page and page tree node, and every object the trailer or the catalog references through one of its entries, directly or in an array the entry holds.
+ * Those are the document's own: the catalog and the document information and encryption dictionaries (ISO 32000-1:2008, Table 15), and the page tree, name dictionary and destinations, outlines, structure tree, interactive form, optional content properties, output intents, metadata, page labels and actions the catalog names (Table 28).
+ * The page tree part is read once per source; the trailer and the catalog, which edits change, are read on every call, at a value for each entry and array item.
+ */
+const structureNumbers = (edited: EditedObjects, pages: ReadonlyArray<PageEntry>, trailer: PdfDictionaryEntries): NumberSet => {
+  const meter = currentMeter();
+  const tree = pageTreeNumbers(pages, meter);
+  const numbers = new Set<number>();
+  addReferences(numbers, trailer, meter);
+  const root = trailer.get(ROOT);
+  if (root?.kind === 'reference' && current(edited, root)) {
+    const catalog = edited.resolve(root.objectNumber, root.generation);
+    if (catalog.kind === 'dictionary') {
+      addReferences(numbers, catalog.entries, meter);
+    }
+  }
+  return { has: objectNumber => tree.has(objectNumber) || numbers.has(objectNumber) };
 };
 
 // The length of a value written as PDF syntax, without a stream's data, counted with a work list so that no nesting can exhaust the stack. Names, strings and invalid tokens count their bytes as stored, without escapes.
@@ -355,7 +380,7 @@ interface Walk {
 
 interface WalkContext {
   readonly edited: EditedObjects;
-  readonly structure: ReadonlySet<number>;
+  readonly structure: NumberSet;
   readonly earlier: ReadonlyMap<string, SourceCopy> | undefined;
   // Whether the copy with this id keeps stream data as views of the source's bytes or of an edit's data, which a call that copies stream data does not reuse.
   readonly views: (id: number) => boolean;
@@ -821,7 +846,7 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
       ids.push(isAnew ? next++ : (closure.prior[index]?.id ?? NO_COPY));
     }
 
-    const tags = subsetTags({ target, edited, closure, direct: walk.fonts, existing, taken: new Set(fontHost.existingTags) });
+    const tags = subsetTags({ target, edited, closure, direct: walk.fonts, existing, taken: takenTags(fontHost.existingTags) });
 
     const copier = new ValueCopier(
       reference => {
@@ -960,6 +985,22 @@ const copyObject = (input: {
 
 // ISO 32000-1:2008, Table 110: the font types, whose dictionaries name the font in BaseFont (Tables 111, 112, 117 and 121).
 const FONT_SUBTYPES = new Set(['Type0', 'Type1', 'MMType1', 'Type3', 'TrueType', 'CIDFontType0', 'CIDFontType2']);
+
+/** The subset tags a font copied in one call must not take: those the target's FontHost holds, read in place, and those this call adds. */
+interface TakenTags {
+  readonly has: (tag: string) => boolean;
+  readonly add: (tag: string) => void;
+}
+
+const takenTags = (held: ReadonlySet<string>): TakenTags => {
+  const added = new Set<string>();
+  return {
+    has: tag => held.has(tag) || added.has(tag),
+    add: tag => {
+      added.add(tag);
+    },
+  };
+};
 
 // A font dictionary or font descriptor the page reaches, held as an object of its own or as a direct value inside a copied value.
 interface FontNode {
@@ -1133,7 +1174,7 @@ const subsetTags = (input: {
   readonly closure: Closure;
   readonly direct: ReadonlyArray<FontNode>;
   readonly existing: PlacementHost | undefined;
-  readonly taken: Set<string>;
+  readonly taken: TakenTags;
 }): Tags => {
   const { target, edited, closure, direct, existing, taken } = input;
   const decided: Array<{ readonly holders: ReadonlyArray<TagHolder>; readonly tag: string }> = [];
