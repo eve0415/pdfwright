@@ -63,6 +63,9 @@ const storeOfEntries = (bytes: Uint8Array, entries: ReadonlyArray<XrefEntry>, op
   return { store: new ObjectStore(new ByteSource(bytes), ObjectIndex.fromEntries(entries), contextOf(warnings, options)), warnings };
 };
 
+// The cross-reference entry of member `index` of object stream `location`.
+const compressed = (objectNumber: number, location: number, index: number): XrefEntry => ({ objectNumber, type: 'compressed', location, generation: index });
+
 const storeOf = (objects: ReadonlyArray<TestObject>, options: StoreOptions = {}): Store => {
   const pdf = buildPdf([{ xref: 'classic', objects }]);
   return storeFrom(pdf.bytes, pdf.sections.at(-1) ?? 0, options);
@@ -502,17 +505,20 @@ describe('object store', () => {
       text += `${String(number)} 0 obj\n${body}\nendobj\n`;
     }
     const file = (objectNumber: number): XrefEntry => ({ objectNumber, type: 'file', location: offsets.get(objectNumber) ?? 0, generation: 0 });
-    const compressed = (objectNumber: number, location: number, index: number): XrefEntry => ({ objectNumber, type: 'compressed', location, generation: index });
-    const { store } = storeOfEntries(latin1Bytes(text), [
-      compressed(1, 10, 1),
-      compressed(2, 11, 1),
-      file(3),
-      compressed(4, 10, 0),
-      compressed(5, 11, 0),
-      file(10),
-      file(11),
-      ...[20, 21, 22, 23].flatMap(number => [file(number), compressed(number + 10, number, 0)]),
-    ], { parsedObjectCacheBytes: 8000 });
+    const { store } = storeOfEntries(
+      latin1Bytes(text),
+      [
+        compressed(1, 10, 1),
+        compressed(2, 11, 1),
+        file(3),
+        compressed(4, 10, 0),
+        compressed(5, 11, 0),
+        file(10),
+        file(11),
+        ...[20, 21, 22, 23].flatMap(number => [file(number), compressed(number + 10, number, 0)]),
+      ],
+      { parsedObjectCacheBytes: 8000 },
+    );
     store.resolve(2, 0);
     // Object 4 decodes the short stream 10, and streams 20 to 23 move it to the spare pool. Stream 10's object is parsed again when object 1 is read, now with its Length.
     store.resolve(4, 0);
