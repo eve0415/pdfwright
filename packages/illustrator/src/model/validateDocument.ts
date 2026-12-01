@@ -252,7 +252,7 @@ export const validateDocument = (document: IllustratorDocument): void => {
     }
     checkAlternate(spot.alternate);
     const earlier = spots.get(key);
-    // ISO 32000-1:2008, 8.6.6.4 gives each Separation a colorant name and one tint transform; the native palette likewise defines each name once.
+    // The writer uses one native palette swatch and one page Separation per colorant name.
     if (earlier !== undefined && !sameAlternate(earlier.alternate, spot.alternate)) {
       throw new ValidationError('spot colorant bytes have conflicting definitions', 'illustrator-spot-identity');
     }
