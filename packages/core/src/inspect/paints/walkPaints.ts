@@ -86,11 +86,39 @@ export interface PaintColour {
 /** A content stream a paint is in, outermost first: the page, a form, a tiling pattern's cell, a Type 3 glyph procedure with the name of its glyph and its first operator, d0 or d1 (Table 113), an annotation's appearance, or the group of a soft mask; a stream is named by its object number where it is an indirect object. */
 export type PaintSource =
   | { readonly kind: 'page' }
-  | { readonly kind: 'form'; readonly objectNumber: number | undefined }
-  | { readonly kind: 'tiling-pattern'; readonly objectNumber: number | undefined; readonly coloured: boolean }
-  | { readonly kind: 'type3-glyph'; readonly objectNumber: number | undefined; readonly glyphName: string; readonly described: 'd0' | 'd1' | undefined }
-  | { readonly kind: 'annotation'; readonly index: number; readonly printable: boolean }
-  | { readonly kind: 'soft-mask'; readonly objectNumber: number | undefined };
+  | {
+      readonly kind: 'form';
+      /** The object number of the form XObject, undefined where it is not an indirect object. */
+      readonly objectNumber: number | undefined;
+    }
+  | {
+      readonly kind: 'tiling-pattern';
+      /** The object number of the pattern's stream, undefined where it is not an indirect object. */
+      readonly objectNumber: number | undefined;
+      /** Whether the pattern is coloured (PaintType 1), not uncoloured (PaintType 2; 8.7.3.3). */
+      readonly coloured: boolean;
+    }
+  | {
+      readonly kind: 'type3-glyph';
+      /** The object number of the glyph procedure's stream, undefined where it is not an indirect object. */
+      readonly objectNumber: number | undefined;
+      /** The glyph's name in the font's CharProcs. */
+      readonly glyphName: string;
+      /** The procedure's first operator, d0 or d1 (Table 113), undefined where it begins with another. */
+      readonly described: 'd0' | 'd1' | undefined;
+    }
+  | {
+      readonly kind: 'annotation';
+      /** The annotation's index in the page's Annots array. */
+      readonly index: number;
+      /** Whether its flags make it print (12.5.3, Table 165). */
+      readonly printable: boolean;
+    }
+  | {
+      readonly kind: 'soft-mask';
+      /** The object number of the soft mask's group XObject, undefined where it is not an indirect object. */
+      readonly objectNumber: number | undefined;
+    };
 
 /** A marked-content sequence open at a paint (ISO 32000-1:2008, 14.6): its tag, its MCID, and the visibility optional content gives it. */
 export interface PaintMarkedContent {
