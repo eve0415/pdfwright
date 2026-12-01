@@ -62,7 +62,7 @@ export default defineConfig({
     expect: { requireAssertions: true },
     sequence: { shuffle: true },
     setupFiles: ['tests/setupFastCheck.ts'],
-    coverage: { include: ['packages/*/src/**/*.ts'], exclude: ['packages/*/src/**/testing/**'], reportOnFailure: true },
+    coverage: { include: ['packages/*/src/**/*.ts'], exclude: ['packages/*/src/**/testing/**/!(pdfBuilder.ts)'], reportOnFailure: true },
     projects: projects(),
   },
 });

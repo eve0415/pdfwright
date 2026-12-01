@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { BuildOptions, TestObject } from '../testing/pdfBuilder.ts';
+import type { BuildPdfOptions, TestObject } from '../testing/pdfBuilder.ts';
 import type { PacketRoles, ScannedPackets } from './packetScan.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -54,7 +54,7 @@ const source = (): Uint8Array =>
     { xref: 'classic', objects: [{ number: 3, body: streamBody('/Type/Metadata/Subtype/XML', PACKET) }], trailer: '/Root 1 0 R' },
   ]).bytes;
 
-const scanOne = (objects: ReadonlyArray<TestObject>, packetRoles: PacketRoles, options: BuildOptions = {}): ScannedPackets =>
+const scanOne = (objects: ReadonlyArray<TestObject>, packetRoles: PacketRoles, options: BuildPdfOptions = {}): ScannedPackets =>
   scanPackets(
     internals(
       loadDocument(

@@ -1,42 +1,47 @@
 import {
+  InvalidArgumentError,
   MissingGlyphError,
   PdfwrightError,
   ParseError,
   ValidationError,
   cmyk,
   createDocument,
+  deflateZlib,
   embedFont,
   extractText,
   listColorants,
   loadDocument,
   parseTrueTypeFont,
   pdfDate,
+  pdfReference,
   pt,
   splitByFont,
   rect,
   walkPaints,
 } from '@pdfwright/core';
+import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { syntheticTrueType } from '../packages/core/src/testing/syntheticTrueType.ts';
+import { readManifest } from '../scripts/packageManifest.ts';
 
-// Each package is imported by its name, so its exports map is resolved as a dependent workspace package resolves it.
-const entries = { '@pdfwright/core': await import('@pdfwright/core'), '@pdfwright/illustrator': await import('@pdfwright/illustrator') };
-
-const manifests = import.meta.glob('../packages/*/package.json', { eager: true });
-
-const packageName = (manifest: ModuleNamespace): string => {
-  if (!('name' in manifest) || typeof manifest.name !== 'string') {
-    throw new TypeError('a package manifest has no name');
-  }
-  return manifest.name;
+// Each entry is imported by its specifier, so its exports map is resolved as a dependent workspace package resolves it.
+const entries = {
+  '@pdfwright/core': await import('@pdfwright/core'),
+  '@pdfwright/core/testing': await import('@pdfwright/core/testing'),
+  '@pdfwright/illustrator': await import('@pdfwright/illustrator'),
 };
 
+// Reading a manifest throws when its exports and publishConfig.exports name different subpaths.
+const manifests = Object.entries(import.meta.glob('../packages/*/package.json', { eager: true })).map(([file, module]) =>
+  readManifest(file, 'default' in module ? module.default : undefined),
+);
+
 describe('public API', () => {
-  it('imports every workspace package by name', () => {
-    expect(Object.values(manifests).map(packageName).toSorted()).toStrictEqual(Object.keys(entries));
+  it('imports every entry of every workspace package by its specifier', () => {
+    expect(manifests.flatMap(({ entries: list }) => list.map(({ specifier }) => specifier)).toSorted()).toStrictEqual(Object.keys(entries));
   });
 
   it('exports exactly these values from each package entry', () => {
@@ -125,6 +130,7 @@ describe('public API', () => {
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
       ],
+      '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
       '@pdfwright/illustrator': ['readIllustratorPdf', 'writeIllustratorPdf'],
     });
   });
@@ -225,6 +231,61 @@ describe('@pdfwright/core', () => {
     const notPdf = new TextEncoder().encode('not a pdf');
     expect(() => loadDocument(notPdf)).toThrow(ParseError);
     expect(() => loadDocument(notPdf)).toThrow(PdfwrightError);
+  });
+});
+
+describe('@pdfwright/core/testing', () => {
+  it('builds a file whose update stores its page in a compressed object stream, which loadDocument reads back', () => {
+    const content = latin1Text(deflateZlib(latin1Bytes('BT /F1 12 Tf 10 20 Td (Hi) Tj ET')));
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+      {
+        xref: 'stream',
+        objects: [
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 4, body: streamBody('/Filter/FlateDecode', content) },
+        ],
+        objectStreams: [
+          {
+            number: 5,
+            members: [
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 120 80]/Contents 4 0 R/Resources<</Font<</F1 6 0 R>>>>>>' },
+              { number: 6, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+            ],
+            encoding: 'flate',
+          },
+        ],
+        xrefStreamEncoding: 'flate-up',
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+
+    const loaded = loadDocument(pdf.bytes);
+    expect([loaded.structure.status, loaded.warnings, loaded.pageCount, loaded.page(0).boxes().MediaBox.rect]).toStrictEqual([
+      'intact',
+      [],
+      1,
+      [0, 0, 120, 80],
+    ]);
+    expect(extractText(loaded, 0).glyphs.map(glyph => [glyph.text, glyph.origin])).toStrictEqual([
+      ['H', [10, 20]],
+      ['i', [18.664, 20]],
+    ]);
+    expect(loaded.get(pdfReference(6, 0)).kind).toBe('dictionary');
+  });
+
+  it('refuses a section it cannot write with its own subclass of InvalidArgumentError from the main entry', () => {
+    const section = { xref: 'classic', objects: [], objectStreams: [{ number: 1, members: [] }] } as const;
+    expect(() => buildPdf([section])).toThrow(BuildPdfError);
+    expect(() => buildPdf([section])).toThrow(InvalidArgumentError);
+    expect(() => buildPdf([section])).toThrow(expect.objectContaining({ reason: undefined, buildReason: 'classic-object-streams' }));
   });
 });
 

@@ -1,5 +1,6 @@
-// Checks what a consumer installs: packs every published package from a fresh build, installs the tarballs together into a project outside the repository, and imports each package there under Node, Bun and Deno.
-// Each runtime must see the same export names as the package's source entry, and must run one call into each package.
+// Checks what a consumer installs: packs every published package from a fresh build, installs the tarballs together into a project outside the repository, and imports every entry of each package there under Node, Bun and Deno.
+// The entries are the subpaths the manifests' exports maps name, which must be the same in `exports` and `publishConfig.exports`; each runtime must see the same export names as each entry's source module, and must run one call into each package.
+// Every name each source module exports must also type-check through the published declarations, each value in a value position, under Deno and under TypeScript's node16 and bundler resolutions, and a tarball may hold only the files its exports maps, the modules they load and its files list name.
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -8,21 +9,58 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { reExports, workspacePackages } from './packageEntries.ts';
+import { typeCheckFailures, typeConsumer } from './typeConsumer.ts';
+
 const REPO = path.dirname(import.meta.dirname);
 const BIN = path.join(REPO, 'node_modules', '.bin');
 
 const run = promisify(execFile);
 
-interface PublishedPackage {
-  readonly directory: string;
-  readonly name: string;
-}
+// Every file under `directory`, relative to it with forward slashes.
+const filesUnder = async (directory: string): Promise<Array<string>> =>
+  (await readdir(directory, { recursive: true, withFileTypes: true }))
+    .filter(entry => entry.isFile())
+    .map(entry => path.relative(directory, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
 
-const readManifest = async (file: string): Promise<{ name: string; private: boolean; exportTargets: Array<string> }> => {
-  const manifest: unknown = JSON.parse(await readFile(file, 'utf8'));
-  if (typeof manifest !== 'object' || manifest === null || !('name' in manifest) || typeof manifest.name !== 'string') {
-    throw new Error(`${file} has no package name`);
+// The files a built module or declaration file loads through relative imports, and the files those load in turn, relative to the package; a declaration file's `./x.js` is `./x.d.ts`.
+const importClosure = async (installed: string, targets: ReadonlyArray<string>): Promise<Set<string>> => {
+  const reached = new Set<string>();
+  const pending = [...targets];
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    if (reached.has(current) || !existsSync(path.join(installed, current))) {
+      continue;
+    }
+    reached.add(current);
+    const text = await readFile(path.join(installed, current), 'utf8');
+    for (const match of text.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/gu)) {
+      const imported = path.posix.join(path.posix.dirname(current), match[1] ?? '');
+      pending.push(current.endsWith('.d.ts') ? imported.replace(/\.js$/u, '.d.ts') : imported);
+    }
   }
+  return reached;
+};
+
+// The files of an installed package that neither its exports maps, the modules those load, nor the non-directory entries of its `files` list name; a file a build leaves that nothing names would ship unseen.
+const unnamedFiles = async (installed: string, targets: ReadonlyArray<string>): Promise<Array<string>> => {
+  const manifest: unknown = JSON.parse(await readFile(path.join(installed, 'package.json'), 'utf8'));
+  const listed = typeof manifest === 'object' && manifest !== null && 'files' in manifest && Array.isArray(manifest.files) ? manifest.files : [];
+  const named = await importClosure(
+    installed,
+    targets.map(target => path.posix.normalize(target)),
+  );
+  named.add('package.json');
+  for (const file of listed) {
+    if (typeof file === 'string') {
+      named.add(path.posix.normalize(file));
+    }
+  }
+  return (await filesUnder(installed)).filter(file => !named.has(file)).toSorted();
+};
+
+// The targets of an installed manifest's exports map, in whatever form npm left it.
+const exportTargets = async (file: string): Promise<Array<string>> => {
+  const manifest: unknown = JSON.parse(await readFile(file, 'utf8'));
   const targets: Array<string> = [];
   const collect = (value: unknown): void => {
     if (typeof value === 'string') {
@@ -33,42 +71,46 @@ const readManifest = async (file: string): Promise<{ name: string; private: bool
       }
     }
   };
-  collect('exports' in manifest ? manifest.exports : undefined);
-  return { name: manifest.name, private: 'private' in manifest && manifest.private === true, exportTargets: targets };
+  collect(typeof manifest === 'object' && manifest !== null && 'exports' in manifest ? manifest.exports : undefined);
+  return targets;
 };
 
-const publishedPackages = async (): Promise<Array<PublishedPackage>> => {
-  const entries = await readdir(path.join(REPO, 'packages'), { withFileTypes: true });
-  const found: Array<PublishedPackage> = [];
-  for (const entry of entries.filter(candidate => candidate.isDirectory()).toSorted((a, b) => a.name.localeCompare(b.name))) {
-    const directory = path.join(REPO, 'packages', entry.name);
-    const file = path.join(directory, 'package.json');
-    if (existsSync(file)) {
-      const manifest = await readManifest(file);
-      if (!manifest.private) {
-        found.push({ directory, name: manifest.name });
-      }
-    }
-  }
-  return found;
-};
-
-// Runs in the consumer project with no type stripping, so it is plain JavaScript; it prints the runtime it ran in, each entry's export names, and the page count of an Illustrator PDF read back with the core package.
-const consumerScript = (names: ReadonlyArray<string>): string => `
+// Runs in the consumer project with no type stripping, so it is plain JavaScript; it prints the runtime it ran in, each entry's export names, the page count of an Illustrator PDF and of a fixture PDF read back with the core package, and whether a fixture builder refusal is the main entry's error class.
+const consumerScript = (specifiers: ReadonlyArray<string>): string => `
 const runtime = 'Bun' in globalThis ? 'bun' : 'Deno' in globalThis ? 'deno' : 'node';
 const exports = {};
-for (const name of ${JSON.stringify(names)}) {
-  exports[name] = Object.keys(await import(name)).sort();
+for (const specifier of ${JSON.stringify(specifiers)}) {
+  exports[specifier] = Object.keys(await import(specifier)).sort();
 }
 const { loadDocument, pdfDate } = await import('@pdfwright/core');
 const { writeIllustratorPdf } = await import('@pdfwright/illustrator');
 const lastModified = pdfDate({ year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5, offset: 'Z' });
 const pageCount = loadDocument(writeIllustratorPdf({ artboards: [{ width: 100, height: 70 }], layers: [{ name: 'Layer', items: [] }], lastModified })).pageCount;
-console.log(JSON.stringify({ runtime, exports, pageCount }));
+const { InvalidArgumentError } = await import('@pdfwright/core');
+const { buildPdf } = await import('@pdfwright/core/testing');
+const fixture = buildPdf([{
+  xref: 'stream',
+  objects: [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+    { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+    { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+  ],
+  trailer: '/Root 1 0 R',
+  xrefStreamEncoding: 'flate-up',
+}]);
+const fixturePageCount = loadDocument(fixture.bytes).pageCount;
+let sharedErrorClass = false;
+try {
+  buildPdf([{ xref: 'classic', objects: [], objectStreams: [{ number: 1, members: [] }] }]);
+} catch (error) {
+  sharedErrorClass = error instanceof InvalidArgumentError && error.buildReason === 'classic-object-streams';
+}
+console.log(JSON.stringify({ runtime, exports, pageCount, fixturePageCount, sharedErrorClass }));
 `;
 
 const main = async (): Promise<void> => {
-  const packages = await publishedPackages();
+  // Read before the build, so that exports maps naming different subpaths fail in seconds.
+  const packages = (await workspacePackages(REPO)).filter(candidate => !candidate.private);
   if (packages.length === 0) {
     throw new Error('no published package found under packages/');
   }
@@ -104,28 +146,40 @@ const main = async (): Promise<void> => {
 
   const failures: Array<string> = [];
   const expected: Record<string, Array<string>> = {};
-  for (const { directory, name } of packages) {
+  const typeFiles: Array<string> = [];
+  for (const { directory, name, entries } of packages) {
     const installed = path.join(consumer, 'node_modules', ...name.split('/'));
-    for (const target of (await readManifest(path.join(installed, 'package.json'))).exportTargets) {
+    const targets = await exportTargets(path.join(installed, 'package.json'));
+    for (const target of targets) {
       if (!existsSync(path.join(installed, target))) {
         failures.push(`${name}: the exports map names ${target}, which the tarball does not contain`);
       }
     }
-    const source: unknown = await import(path.join(directory, 'src', 'index.ts'));
-    if (typeof source !== 'object' || source === null) {
-      throw new Error(`${name}'s source entry did not load as a module`);
+    for (const file of await unnamedFiles(installed, targets)) {
+      failures.push(`${name}: the tarball holds ${file}, which neither the exports map, the modules it loads, nor the files list names`);
     }
-    expected[name] = Object.keys(source).toSorted();
+    for (const { specifier, source } of entries) {
+      const module: unknown = await import(path.join(directory, source));
+      if (typeof module !== 'object' || module === null) {
+        throw new Error(`${specifier}'s source entry did not load as a module`);
+      }
+      expected[specifier] = Object.keys(module).toSorted();
+      const file = `types${String(typeFiles.length)}.ts`;
+      await writeFile(path.join(consumer, file), typeConsumer(specifier, reExports(await readFile(path.join(directory, source), 'utf8'))));
+      typeFiles.push(file);
+    }
   }
 
-  await writeFile(path.join(consumer, 'consumer.mjs'), consumerScript(packages.map(({ name }) => name)));
+  failures.push(...(await typeCheckFailures(consumer, typeFiles)));
+
+  await writeFile(path.join(consumer, 'consumer.mjs'), consumerScript(Object.keys(expected)));
   const runtimes = [
     ['node', process.execPath, []],
     ['bun', path.join(BIN, 'bun'), []],
     ['deno', path.join(BIN, 'deno'), ['run', '--allow-read']],
   ] as const;
   for (const [runtime, command, args] of runtimes) {
-    const want = JSON.stringify({ runtime, exports: expected, pageCount: 1 });
+    const want = JSON.stringify({ runtime, exports: expected, pageCount: 1, fixturePageCount: 1, sharedErrorClass: true });
     try {
       const { stdout } = await run(command, [...args, 'consumer.mjs'], { cwd: consumer });
       if (stdout.trim() !== want) {
@@ -145,7 +199,7 @@ const main = async (): Promise<void> => {
     return;
   }
   console.log(
-    `${packages.map(({ name }) => name).join(' and ')} install from their tarballs and load under Node, Bun and Deno with the source entries' exports.`,
+    `${packages.map(({ name }) => name).join(' and ')} install from their tarballs, type-check, and load under Node, Bun and Deno with the source entries' exports.`,
   );
 };
 
