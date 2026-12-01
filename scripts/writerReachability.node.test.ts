@@ -1,0 +1,67 @@
+import { mkdtempDisposable, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { rolldown } from 'rolldown';
+import { describe, expect, it } from 'vitest';
+
+const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
+const EMBED = `${path.join(SOURCE, 'font', 'embed')}${path.sep}`;
+
+// The calls a caller makes without embedding a font: loading, creating, reading text and fonts, and reading a font file.
+const ROOTS = {
+  loadDocument: 'document/loadDocument.ts',
+  createDocument: 'document/pdfDocument.ts',
+  extractText: 'inspect/text/extractText.ts',
+  listFonts: 'inspect/fonts/listFonts.ts',
+  parseTrueTypeFont: 'font/fontFile/parseTrueTypeFont.ts',
+} as const;
+
+// The CMap name only the font writer emits, as a marker of its code in a bundle.
+const MARKER = 'Adobe-Identity-UCS';
+
+interface Bundled {
+  /** Every module the bundler loaded for the export, by absolute path: what its static and dynamic imports reach, whether or not tree shaking keeps their code. */
+  readonly modules: ReadonlyArray<string>;
+  readonly code: string;
+}
+
+// A consumer's bundle of one export, and the module graph the bundler built for it.
+const bundled = async (name: string, module: string): Promise<Bundled> => {
+  await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-reachability-'));
+  const entry = path.join(directory.path, 'entry.ts');
+  await writeFile(entry, `export { ${name} } from ${JSON.stringify(path.join(SOURCE, module))};\n`);
+  const modules: Array<string> = [];
+  const bundle = await rolldown({
+    input: entry,
+    logLevel: 'silent',
+    plugins: [
+      {
+        name: 'record-modules',
+        load: id => {
+          modules.push(path.normalize(id.replace(/\?.*$/u, '')));
+          return null;
+        },
+      },
+    ],
+  });
+  const { output } = await bundle.generate({ format: 'esm' });
+  await bundle.close();
+  return { modules, code: output.map(chunk => (chunk.type === 'chunk' ? chunk.code : '')).join('\n') };
+};
+
+describe('font writer reachability', () => {
+  it.each(Object.entries(ROOTS))('keeps font/embed out of the module graph and the bundle of %s', async (name, module) => {
+    const { modules, code } = await bundled(name, module);
+    // The graph is the one the bundler walked: every root reaches the error classes.
+    expect(modules).toContain(path.join(SOURCE, 'error', 'pdfwrightError.ts'));
+    expect(modules.filter(file => file.startsWith(EMBED))).toStrictEqual([]);
+    expect(code.includes(MARKER)).toBe(false);
+  });
+
+  it('finds font/embed in the module graph and the bundle of embedFont', async () => {
+    const { modules, code } = await bundled('embedFont', 'font/embed/embedFont.ts');
+    expect(modules).toContain(path.join(EMBED, 'toUnicodeCMap.ts'));
+    expect(code.includes(MARKER)).toBe(true);
+  });
+});

@@ -3,6 +3,7 @@ import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
+import type { ContentContext } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
@@ -31,9 +32,11 @@ import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts'
 import { measureStreams } from '../save/producedStream.ts';
 import { locateHeader } from '../xref/locate.ts';
 
+import { materializeFonts } from './appendContent.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
+import { registerFontHost } from './fontRecord.ts';
 import { createInheritedCache, createLoadedPage, inherited } from './loadedPage.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
@@ -186,8 +189,9 @@ class LoadedPdf implements LoadedDocument {
   private readonly objects: EditedObjects;
   private readonly pages: ReadonlyArray<PageEntry>;
   private readonly handles: ReturnType<typeof createDocumentHandles>;
-  private readonly placed: ResourceNumbers = { imageNumbers: new Map(), groupNumbers: new Map() };
+  private readonly placed: ResourceNumbers = { imageNumbers: new Map(), groupNumbers: new Map(), fontNumbers: new Map() };
   private readonly features = { transparency: false };
+  private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
   private readonly base: SaveBase | undefined;
   private readonly maxDecodedBytes: number;
   private readonly limits: OperationLimits;
@@ -203,6 +207,7 @@ class LoadedPdf implements LoadedDocument {
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.warnings;
     this.pages = parts.pages;
+    registerFontHost(this, this.handles.fontHost);
     registerInternals(this, {
       objects: this.objects,
       pages: this.pages,
@@ -219,6 +224,9 @@ class LoadedPdf implements LoadedDocument {
       pdfX4VersionState: () => [this.pdfx4Version, this.pdfx4CatalogLowered],
       restorePdfX4VersionState: state => {
         [this.pdfx4Version, this.pdfx4CatalogLowered] = state;
+      },
+      materializeFonts: () => {
+        this.materializeFonts();
       },
     });
   }
@@ -252,9 +260,24 @@ class LoadedPdf implements LoadedDocument {
     return this.pages.length;
   }
 
-  // Each public call that can read the source is one operation under the document's processed-bytes budget.
-  private operation<T>(run: () => T): T {
-    return withOperation([this], this.limits, run);
+  // Each public call that can read the source is one operation under the document's processed-bytes budget. Every one but appending content may read the objects of the fonts appended content shows, so it builds those that changed first, as part of the same operation.
+  private operation<T>(run: () => T, fonts: 'materialize' | 'defer' = 'materialize'): T {
+    return withOperation([this], this.limits, () => {
+      if (fonts === 'materialize') {
+        this.materializeFonts();
+      }
+      return run();
+    });
+  }
+
+  private materializeFonts(): void {
+    materializeFonts({
+      objects: this.objects,
+      placed: this.placed,
+      fontBuilds: this.fontBuilds,
+      fractionDigits: DEFAULT_FRACTION_DIGITS,
+      existingTags: this.handles.fontHost.existingTags,
+    });
   }
 
   // Appending writes objects before it reads the page and its Contents for the last time, so a failure there, such as the budget running out, undoes every edit and every placement it made.
@@ -262,6 +285,10 @@ class LoadedPdf implements LoadedDocument {
     const previous = this.objects.fork();
     const images = new Map(this.placed.imageNumbers);
     const groups = new Map(this.placed.groupNumbers);
+    const fonts = new Map(this.placed.fontNumbers);
+    const fontBuilds = new Map(this.fontBuilds);
+    const units = this.handles.fontHost.fonts.map(font => font.unitCount());
+    const groupCount = this.handles.groups.length;
     const { transparency } = this.features;
     try {
       run();
@@ -274,6 +301,17 @@ class LoadedPdf implements LoadedDocument {
       }
       this.placed.imageNumbers = images;
       this.placed.groupNumbers = groups;
+      // The fonts' objects go with the objects undone, and so do the units the failed content recorded, unless a group made during the append, which outlives it, may show them.
+      this.placed.fontNumbers = fonts;
+      if (this.handles.groups.length === groupCount) {
+        for (const [index, font] of this.handles.fontHost.fonts.entries()) {
+          font.restore(units[index] ?? 0);
+        }
+      }
+      this.fontBuilds.clear();
+      for (const [font, build] of fontBuilds) {
+        this.fontBuilds.set(font, build);
+      }
       this.features.transparency = transparency;
       throw error;
     }
@@ -292,6 +330,7 @@ class LoadedPdf implements LoadedDocument {
         placed: this.placed,
         fractionDigits: DEFAULT_FRACTION_DIGITS,
         features: this.features,
+        fontBuilds: this.fontBuilds,
       },
       entry,
       index,
@@ -312,7 +351,7 @@ class LoadedPdf implements LoadedDocument {
           this.undoneOnFailure(() => {
             page.appendContent(content, options);
           });
-        });
+        }, 'defer');
       },
       lastModified: () => this.operation(() => page.lastModified()),
       setLastModified: date => {
@@ -369,12 +408,13 @@ class LoadedPdf implements LoadedDocument {
     return this.operation(() => this.objects.add(value));
   }
 
-  // ISO 32000-1:2008, 7.5.2: the catalog Version, "if present, shall be used instead of the version specified in the Header"; a transparency group or soft mask needs PDF 1.4 (11.1).
+  // ISO 32000-1:2008, 7.5.2: the catalog Version, "if present, shall be used instead of the version specified in the Header"; a transparency group or soft mask needs PDF 1.4 (11.1), and a TrueType program for a CIDFontType2 font needs PDF 1.3 (9.9, Table 126, FontFile2).
   private versionChange(changes: Map<number, ObjectChange>, warnings: Array<SaveWarning>): void {
     const needsTransparency =
       this.features.transparency || this.placed.groupNumbers.size > 0 || [...this.placed.imageNumbers.values()].some(numbers => numbers.mask !== undefined);
+    const needed = needsTransparency ? 14 : this.placed.fontNumbers.size > 0 ? 13 : 0;
     const root = this.read.trailer.get(ROOT);
-    if (!needsTransparency || root?.kind !== 'reference') {
+    if (needed === 0 || root?.kind !== 'reference') {
       return;
     }
     const catalog = this.get(root);
@@ -383,12 +423,19 @@ class LoadedPdf implements LoadedDocument {
     }
     const declared = catalog.entries.get(VERSION);
     const effective = Math.max(versionNumber(this.read.headerVersion), declared?.kind === 'name' ? versionNumber(new TextDecoder().decode(declared.bytes)) : 0);
-    if (effective >= 14) {
+    if (effective >= needed) {
       return;
     }
+    // Table 28 makes the catalog Version itself "(Optional; PDF 1.4)", so a reader of PDF 1.3 or earlier would not see a 1.3 there: the entry raises a file to 1.4 whatever it needs.
     catalog.entries.set(VERSION, pdfName('1.4'));
     changes.set(root.objectNumber, { generation: root.generation, value: catalog });
-    warnings.push({ code: 'version-raised', detail: 'the catalog Version is set to 1.4 for the transparency the new content uses' });
+    warnings.push({
+      code: 'version-raised',
+      detail:
+        needed === 14
+          ? 'the catalog Version is set to 1.4 for the transparency the new content uses'
+          : 'the catalog Version is set to 1.4, the first version that reads it, for the embedded TrueType fonts the new content uses, which need PDF 1.3',
+    });
   }
 
   save(options: SaveOptions = {}): SavedPdf {

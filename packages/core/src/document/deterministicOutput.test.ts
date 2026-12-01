@@ -4,9 +4,13 @@ import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
 import { pdfDate } from '../date/pdfDate.ts';
+import { embedFont } from '../font/embed/embedFont.ts';
+import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { setMetadata } from '../metadata/setMetadata.ts';
+import { showText } from '../testing/showText.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { rgb } from './color.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -46,7 +50,45 @@ const conversionBytes = (): Uint8Array => {
   return document.save().toBytes();
 };
 
+// Two fonts that share a PostScript name and glyphs, so the second one's subset tag moves, and a composite glyph whose components join the subset.
+const fontPdfs = (): readonly [Uint8Array, Uint8Array] => {
+  const bytes = syntheticTrueType({
+    name: 'Deterministic',
+    unitsPerEm: 2048,
+    glyphs: [
+      { advance: 1024, box: [100, 0, 900, 1400] },
+      { advance: 1229, box: [20, 0, 1200, 1434] },
+      { advance: 1024, box: [100, 0, 950, 1434] },
+      { advance: 1229, box: [20, 0, 1200, 1700], components: [{ glyph: 1 }, { glyph: 2, offset: [10, 20] }] },
+    ],
+    characters: [
+      [0x41, 1],
+      [0x42, 2],
+      [0xc4, 3],
+    ],
+  });
+  const created = createDocument();
+  const fonts = [embedFont(created, parseTrueTypeFont(bytes)), embedFont(created, parseTrueTypeFont(bytes))];
+  created.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+    for (const font of fonts) {
+      showText(content, font, 12, [10, 10], 'A\u{C4}B');
+    }
+  });
+  const loaded = loadDocument(created.save().toBytes());
+  const font = embedFont(loaded, parseTrueTypeFont(bytes));
+  loaded.page(0).appendContent(content => {
+    showText(content, font, 9, [10, 50], 'BA');
+  });
+  return [created.save().toBytes(), loaded.save().toBytes()];
+};
+
 describe('deterministic output across runtimes', () => {
+  it('pins documents with embedded fonts, created and appended', () => {
+    const [created, appended] = fontPdfs();
+    expect(fontPdfs()).toStrictEqual([created, appended]);
+    expect([digest(created), digest(appended)]).toStrictEqual(['6d723c17ccc3e8149f458aae85c3d801', '4d88cabeb89e18c3b8a10487aa6a6b4b']);
+  });
+
   it('pins a production page, fresh XMP, metadata edit and CMYK conversion', () => {
     const fresh = metadataBytes();
     const edited = loadDocument(fresh);

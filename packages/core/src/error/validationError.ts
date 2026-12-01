@@ -21,6 +21,7 @@ export type ValidationReason =
   | 'reserved-colorant'
   | 'invisible-overprint'
   | 'raw-content-unchecked'
+  | 'font-embedding-restricted'
   | 'illustrator-spot-identity'
   | 'illustrator-model';
 

@@ -8,6 +8,7 @@ import { readCmapTable } from '../trueType/cmapTable.ts';
 
 import { checkGlyphLocations, readAdvances, readGlyphCount, readHead, readHhea, readName, readOs2, readPost, requiredTable } from './fontMetrics.ts';
 import { readFontTables } from './fontTables.ts';
+import { isVariationSelector, registerTrueTypeInternals } from './trueTypeInternals.ts';
 
 /** Limits and input handling for `parseTrueTypeFont`. */
 export interface ParseTrueTypeFontOptions {
@@ -110,13 +111,6 @@ const positiveInteger = (value: number, name: string): number => {
   return value;
 };
 
-// Unicode's variation selectors VS1 to VS256 and the Mongolian free variation selectors FVS1 to FVS4, the selectors StandardizedVariants.txt pairs with base characters.
-const isVariationSelector = (codePoint: number): boolean =>
-  (codePoint >= 0xfe_00 && codePoint <= 0xfe_0f) ||
-  (codePoint >= 0xe_01_00 && codePoint <= 0xe_01_ef) ||
-  (codePoint >= 0x18_0b && codePoint <= 0x18_0d) ||
-  codePoint === 0x18_0f;
-
 // OpenType 1.9.1, OS/2, fsType: bits 0 to 3 hold one usage permission, bit 8 forbids subsetting and bit 9 allows only bitmaps to be embedded.
 const embeddingOf = (os2: Os2Table): TrueTypeEmbedding => {
   const { fsType } = os2;
@@ -206,7 +200,7 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
     const glyph = cmap.glyph(codePoint) ?? 0;
     return glyph < glyphCount ? glyph : 0;
   };
-  return Object.freeze({
+  const font: TrueTypeFont = Object.freeze({
     format,
     unitsPerEm: headValues.unitsPerEm,
     glyphCount,
@@ -264,4 +258,6 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
       return (units / headValues.unitsPerEm) * fontSize;
     },
   });
+  registerTrueTypeInternals(font, { tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics });
+  return font;
 };

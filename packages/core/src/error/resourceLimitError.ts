@@ -20,9 +20,11 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `content-operands` — Pending operands for a content operation.
  * - `content-stream-depth` — The fixed ceiling on nested content streams during interpretation.
  * - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
+ * - `font-character-codes` — Distinct characters an embedded font shows, at most 65,535, the two-byte codes after CID 0.
  * - `function-cycle` — A PDF function refers to itself, directly or through other functions.
  * - `function-nesting` — Nesting depth of PDF function objects.
  * - `function-objects` — Function objects built by one PDF function reader.
+ * - `glyph-component-depth` — Levels of composite glyphs nested in a font being subset, at most 32.
  * - `graphics-state-depth` — Graphics-state saves within one content stream.
  * - `icc-clut-entries` — Entries in an ICC lookup table’s CLUT.
  * - `icc-tags` — Tags in an ICC profile.
@@ -82,9 +84,11 @@ export type ResourceLimitReason =
   | 'content-operands'
   | 'content-stream-depth'
   | 'cover-comparisons'
+  | 'font-character-codes'
   | 'function-cycle'
   | 'function-nesting'
   | 'function-objects'
+  | 'glyph-component-depth'
   | 'graphics-state-depth'
   | 'icc-clut-entries'
   | 'icc-tags'

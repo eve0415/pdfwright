@@ -299,7 +299,11 @@ export const compareDocuments = (a: LoadedDocument, b: LoadedDocument, options: 
     maxProcessedBytes: Math.min(sides.a.maxProcessedBytes, sides.b.maxProcessedBytes),
     maxImageBytes: Math.min(sides.a.maxImageBytes, sides.b.maxImageBytes),
   };
-  return withOperation([a, b], limits, () => compareSides(sides, options));
+  return withOperation([a, b], limits, () => {
+    sides.a.materializeFonts();
+    sides.b.materializeFonts();
+    return compareSides(sides, options);
+  });
 };
 
 const compareSides = (sides: Sides, options: CompareOptions): DocumentComparison => {

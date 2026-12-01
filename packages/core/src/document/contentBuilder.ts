@@ -1,5 +1,6 @@
 import type { Length } from '../length/length.ts';
 import type { DeviceColor } from './color.ts';
+import type { PdfFont } from './fontRecord.ts';
 import type { PdfGroup } from './group.ts';
 import type { PdfImage } from './image.ts';
 import type { Separation } from './separation.ts';
@@ -72,6 +73,8 @@ export interface ContentHooks {
   imageMask?: (image: PdfImage) => boolean;
   groupSummary?: (group: PdfGroup) => ContentSummary;
   registerGroup?: (group: PdfGroup) => string;
+  registerFont?: (font: PdfFont) => string;
+  encodeText?: (font: PdfFont, text: string) => Uint8Array;
   // The blending colour space paint is composited in; DeviceCMYK when omitted.
   blendingSpace?: BlendingSpace;
   // True for a form, which starts from the graphics state of whatever content invokes it (ISO 32000-1:2008, 8.10.1).
@@ -122,6 +125,25 @@ export interface ContentSession {
   readonly content: ContentBuilder;
   readonly finish: () => FinishedContent;
 }
+
+/** Shows a string with an embedded font at a position as one text object (ISO 32000-1:2008, 9.4): BT, Tf, Tm, then Tj with the string's two-byte codes, ET. */
+export type TextAccess = (font: PdfFont, size: ContentNumber, position: readonly [ContentNumber, ContentNumber], text: string) => void;
+
+// ISO 32000-1:2008, Annex C, Table C.1 limits a string to 32,767 bytes, which holds 16,383 two-byte codes.
+const MAX_STRING_CODES = 16_383;
+
+const hexBytes = (bytes: Uint8Array): string => {
+  let text = '';
+  for (const byte of bytes) {
+    text += byte.toString(16).toUpperCase().padStart(2, '0');
+  }
+  return text;
+};
+
+const textAccess = new WeakMap<ContentBuilder, TextAccess>();
+
+/** The text access of a builder createContentBuilder made, or undefined for any other value. */
+export const textAccessOf = (content: ContentBuilder): TextAccess | undefined => textAccess.get(content);
 
 const EMPTY_SUMMARY: ContentSummary = { whiteRequirements: [], depth: 0 };
 
@@ -233,6 +255,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   const localSeparations = new Map<Separation, string>();
   const localImages = new Map<PdfImage, string>();
   const localGroups = new Map<PdfGroup, string>();
+  const localFonts = new Map<PdfFont, string>();
   const number = (value: ContentNumber): string => (typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
   const emit = (operator: string, operands: Array<ContentNumber> = []): void => {
     push(`${operands.map(value => number(value)).join(' ')}${operands.length === 0 ? '' : ' '}${operator}\n`);
@@ -493,6 +516,23 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
   };
   Object.freeze(content);
+  textAccess.set(content, (font, size, position, text): void => {
+    ensureOpen();
+    if (hooks.encodeText === undefined) {
+      throw new ValidationError('this content has no document to encode text with');
+    }
+    const codes = hooks.encodeText(font, text);
+    let name = localFonts.get(font);
+    if (name === undefined) {
+      name = hooks.registerFont?.(font) ?? `F${String(localFonts.size + 1)}`;
+      localFonts.set(font, name);
+    }
+    const shows: Array<string> = [];
+    for (let start = 0; start < codes.length; start += 2 * MAX_STRING_CODES) {
+      shows.push(`<${hexBytes(codes.subarray(start, start + 2 * MAX_STRING_CODES))}> Tj\n`);
+    }
+    push(`BT\n/${name} ${number(size)} Tf\n1 0 0 1 ${number(position[0])} ${number(position[1])} Tm\n${shows.join('')}ET\n`);
+  });
   return {
     content,
     finish: (): FinishedContent => {

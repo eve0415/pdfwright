@@ -4,6 +4,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { IndirectObject } from '../write/writeDocument.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
+import type { FontRecord } from './fontRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, ImageRecord, PdfImage } from './image.ts';
 import type { DocumentPieceInfoInput, PieceInfoInput, PieceInfoRecord } from './pieceInfo.ts';
@@ -25,6 +26,7 @@ import { writeDocument } from '../write/writeDocument.ts';
 
 import { createContentBuilder } from './contentBuilder.ts';
 import { createDocumentHandles } from './documentHandles.ts';
+import { registerFontHost } from './fontRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
@@ -187,6 +189,29 @@ const allocateGroupNumbers = (groups: ReadonlyArray<GroupRecord>, firstNumber: n
   return numbers;
 };
 
+// Fonts some page or group draws, in the order embedFont added them; a font no content draws is not written.
+const allocateFontNumbers = (
+  fonts: ReadonlyArray<FontRecord>,
+  users: ReadonlyArray<ResourceRecord>,
+  firstNumber: number,
+): Map<FontRecord, readonly [number, number, number, number, number, number]> => {
+  const drawn = new Set<FontRecord>();
+  for (const user of users) {
+    for (const font of user.fonts.keys()) {
+      drawn.add(font);
+    }
+  }
+  const numbers = new Map<FontRecord, readonly [number, number, number, number, number, number]>();
+  let next = firstNumber;
+  for (const font of fonts) {
+    if (drawn.has(font)) {
+      numbers.set(font, [next, next + 1, next + 2, next + 3, next + 4, next + 5]);
+      next += 6;
+    }
+  }
+  return numbers;
+};
+
 const pageObject = (record: PageRecord, context: PageBuildContext): PdfDirectObject => {
   const page = record.options;
   // ISO 32000-1:2008, 7.7.3.3, Table 30 makes MediaBox required and Contents optional; an absent Contents means an empty page.
@@ -247,7 +272,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   const handles = createDocumentHandles({ fractionDigits, asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true });
   const { records, images, groups } = handles;
 
-  return {
+  const document: PdfDocument = {
     object: (value): PdfReference => {
       const reference = pdfReference(callerObjects.length + 3, 0);
       callerObjects.push(value);
@@ -332,7 +357,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       const imageAllocation = allocateImageNumbers(images, imageStart);
       const imageNumbers = imageAllocation.numbers;
       const groupNumbers = allocateGroupNumbers(groups, imageAllocation.nextNumber);
-      const resourceNumbers: ResourceNumbers = { imageNumbers, groupNumbers };
+      const fontNumbers = allocateFontNumbers(handles.fontHost.fonts, [...pages, ...groups], imageAllocation.nextNumber + groups.length);
+      const resourceNumbers: ResourceNumbers = { imageNumbers, groupNumbers, fontNumbers };
       let nextContentNumber = contentStart;
       for (let index = 0; index < pages.length; index++) {
         const record = pages[index];
@@ -359,6 +385,17 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         const resources = resourceDictionary(record, resourceNumbers) ?? pdfDictionary();
         objects.push({ objectNumber: number, generation: 0, value: groupObject(record.attributes, record.content, resources, record.pieceInfo) });
       }
+      // Each font's subset tag is chosen apart from the tags of the fonts written before it, so the order fonts were embedded in decides any collision.
+      const taken = new Set<string>();
+      for (const [font, numbers] of fontNumbers) {
+        const built = font.build(numbers, taken, fractionDigits);
+        if (built.tag !== undefined) {
+          taken.add(built.tag);
+        }
+        for (const [index, value] of built.objects.entries()) {
+          objects.push({ objectNumber: numbers[index] ?? 0, generation: 0, value });
+        }
+      }
       const trailer = new PdfDictionaryEntries([[pdfName('Root').bytes, pdfReference(1, 0)]]);
       if (options.info !== undefined) {
         const info = documentInfoDictionary(options.info);
@@ -380,4 +417,6 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       return writeDocument(objects, trailer, { fractionDigits, fileIdentifier: created.fileIdentifier });
     },
   };
+  registerFontHost(document, handles.fontHost);
+  return document;
 };

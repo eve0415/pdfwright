@@ -16,12 +16,14 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
+import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { loadDocument } from './loadDocument.ts';
@@ -305,9 +307,15 @@ type Row<Target> =
   | { readonly exempt: string; readonly rereads?: { readonly read: (target: Target) => PdfObject | PdfDictionaryEntries | undefined; readonly gives: string } };
 
 type Core = typeof core;
-// The exports whose first parameter is a loaded document.
+// The exports whose first parameter accepts a loaded document; a function without parameters infers unknown, which accepts anything and takes no document.
 type TakesDocument = {
-  [Name in keyof Core]: Core[Name] extends (document: infer First, ...rest: never) => void ? ([First] extends [LoadedDocument] ? Name : never) : never;
+  [Name in keyof Core]: Core[Name] extends (document: infer First, ...rest: never) => void
+    ? [LoadedDocument] extends [First]
+      ? unknown extends First
+        ? never
+        : Name
+      : never
+    : never;
 }[keyof Core];
 
 const exhaustible = <Target>(rows: Readonly<Record<string, Row<Target>>>): Array<readonly [string, (target: Target) => void]> =>
@@ -375,6 +383,7 @@ describe('every public entry point that takes a document', () => {
   const pdf = fixture('n');
   const variant = fixture('W n');
   const date = pdfDate({ year: 2025, month: 6, day: 30, hour: 12, minute: 0, second: 0, offset: 'Z' });
+  const font = parseTrueTypeFont(syntheticTrueType({ name: 'Budget', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]] }));
 
   const documentRows = {
     structure: { exempt: 'a copy of the structure loading read' },
@@ -447,6 +456,8 @@ describe('every public entry point that takes a document', () => {
     preparePdfX4Pages: document => core.preparePdfX4Pages(document),
     checkPdfX4: document => core.checkPdfX4(document),
     listFonts: document => core.listFonts(document),
+    // The first embedding in a loaded document lists the file's fonts.
+    embedFont: document => core.embedFont(document, font),
     listColorants: document => core.listColorants(document),
     extractText: document => core.extractText(document, 0),
     readMetadata: document => core.readMetadata(document),

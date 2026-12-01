@@ -1,0 +1,52 @@
+import { describe, expect, it } from 'vitest';
+
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+
+import { textUnits } from './textUnits.ts';
+
+// U+845B maps to glyph 1 and, with VS17, to glyph 2 of its own; U+8FBB keeps its glyph with VS17; U+20BB7 is astral; U+0020 and U+00A0 share glyph 4.
+const FONT = parseTrueTypeFont(
+  syntheticTrueType({
+    name: 'UnitTest',
+    glyphs: [{ advance: 500 }, { advance: 1000 }, { advance: 900 }, { advance: 800 }, { advance: 250 }, { advance: 700 }],
+    characters: [
+      [0x84_5b, 1],
+      [0x8f_bb, 3],
+      [0x20, 4],
+      [0xa0, 4],
+      [0x2_0b_b7, 5],
+    ],
+    variations: [{ selector: 0xe_01_00, defaults: [0x8f_bb], glyphs: [[0x84_5b, 2]] }],
+  }),
+);
+
+describe('textUnits', () => {
+  it('splits text into code points, each with its glyph and UTF-16 offset', () => {
+    expect(textUnits('\u{845B} \u{20BB7}\u{A0}', FONT)).toStrictEqual([
+      { text: '\u{845B}', codePoint: 0x84_5b, glyph: 1, index: 0 },
+      { text: ' ', codePoint: 0x20, glyph: 4, index: 1 },
+      { text: '\u{20BB7}', codePoint: 0x2_0b_b7, glyph: 5, index: 2 },
+      { text: '\u{A0}', codePoint: 0xa0, glyph: 4, index: 4 },
+    ]);
+  });
+
+  it('joins a variation selector to the code point before it, taking the format 14 variant when the font has one', () => {
+    expect(textUnits('\u{845B}\u{E0100}\u{8FBB}\u{E0100}\u{8FBB}\u{FE00}', FONT)).toStrictEqual([
+      { text: '\u{845B}\u{E0100}', codePoint: 0x84_5b, glyph: 2, index: 0 },
+      { text: '\u{8FBB}\u{E0100}', codePoint: 0x8f_bb, glyph: 3, index: 3 },
+      { text: '\u{8FBB}\u{FE00}', codePoint: 0x8f_bb, glyph: 3, index: 6 },
+    ]);
+  });
+
+  it('drops a variation selector with no code point before it, or after another selector', () => {
+    expect(textUnits('\u{E0100}\u{845B}\u{E0100}\u{FE00}', FONT)).toStrictEqual([{ text: '\u{845B}\u{E0100}', codePoint: 0x84_5b, glyph: 2, index: 2 }]);
+  });
+
+  it('gives glyph 0 to an unmapped code point and to an unpaired surrogate', () => {
+    expect(textUnits('A\u{D800}', FONT)).toStrictEqual([
+      { text: 'A', codePoint: 0x41, glyph: 0, index: 0 },
+      { text: '\u{D800}', codePoint: 0xd8_00, glyph: 0, index: 1 },
+    ]);
+  });
+});
