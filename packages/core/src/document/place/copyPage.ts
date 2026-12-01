@@ -62,8 +62,6 @@ const TYPE = pdfName('Type').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const EXTERNAL_FILE = pdfName('F').bytes;
-const STRUCT_TREE_ROOT = pdfName('StructTreeRoot').bytes;
-const OUTLINES = pdfName('Outlines').bytes;
 const S = pdfName('S').bytes;
 const P = pdfName('P').bytes;
 const TITLE = pdfName('Title').bytes;
@@ -148,7 +146,26 @@ const isStructure = (entries: PdfDictionaryEntries): boolean => {
   return entries.has(RECT) && subtype !== undefined && ANNOTATION_TYPES.has(subtype);
 };
 
-// The object numbers of the source's document structure: every page and page tree node, the catalog, and the catalog's structure tree root and outline dictionary. Each node is added once, so the work is linear in the pages and nodes.
+// Adds the object each entry references, directly or as an item of an array the entry holds.
+const addReferences = (numbers: Set<number>, entries: PdfDictionaryEntries): void => {
+  for (const [, value] of entries.entries()) {
+    if (value.kind === 'reference') {
+      numbers.add(value.objectNumber);
+    } else if (value.kind === 'array') {
+      for (const item of value.items) {
+        if (item.kind === 'reference') {
+          numbers.add(item.objectNumber);
+        }
+      }
+    }
+  }
+};
+
+/**
+ * The object numbers of the source's document structure: every page and page tree node, and every object the trailer or the catalog references through one of its entries, directly or in an array the entry holds.
+ * Those are the document's own: the catalog and the document information and encryption dictionaries (ISO 32000-1:2008, Table 15), and the page tree, name dictionary and destinations, outlines, structure tree, interactive form, optional content properties, output intents, metadata, page labels and actions the catalog names (Table 28).
+ * Each node is added once, so the work is linear in the pages and nodes.
+ */
 const structureNumbers = (edited: EditedObjects, pages: ReadonlyArray<PageEntry>, trailer: PdfDictionaryEntries): Set<number> => {
   const numbers = new Set<number>();
   for (const page of pages) {
@@ -157,19 +174,14 @@ const structureNumbers = (edited: EditedObjects, pages: ReadonlyArray<PageEntry>
       numbers.add(node.reference.objectNumber);
     }
   }
+  addReferences(numbers, trailer);
   const root = trailer.get(ROOT);
   if (root?.kind !== 'reference' || !current(edited, root)) {
     return numbers;
   }
-  numbers.add(root.objectNumber);
   const catalog = edited.resolve(root.objectNumber, root.generation);
   if (catalog.kind === 'dictionary') {
-    for (const key of [STRUCT_TREE_ROOT, OUTLINES]) {
-      const value = catalog.entries.get(key);
-      if (value?.kind === 'reference') {
-        numbers.add(value.objectNumber);
-      }
-    }
+    addReferences(numbers, catalog.entries);
   }
   return numbers;
 };

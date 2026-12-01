@@ -39,7 +39,7 @@ import { copyPage } from './copyPage.ts';
 import { placementHostOf } from './placementHost.ts';
 
 const sourceOf = (
-  structure: { readonly catalog: string; readonly pages: string; readonly mediaBox: string },
+  structure: { readonly catalog: string; readonly pages: string; readonly mediaBox: string; readonly trailer: string },
   page: string,
   objects: ReadonlyArray<TestObject>,
 ): Uint8Array =>
@@ -52,14 +52,27 @@ const sourceOf = (
         { number: 3, body: `<</Type/Page/Parent 2 0 R${structure.mediaBox}${page}>>` },
         ...objects,
       ],
-      trailer: '/Root 1 0 R',
+      trailer: `/Root 1 0 R${structure.trailer}`,
     },
   ]).bytes;
 
-// A one-page source whose page dictionary adds `page` to its Parent and, unless `mediaBox` replaces it, a MediaBox of its own.
-const load = (page: string, objects: ReadonlyArray<TestObject>, structure: { catalog?: string; pages?: string; mediaBox?: string } = {}): LoadedDocument =>
+// A one-page source whose page dictionary adds `page` to its Parent and, unless `mediaBox` replaces it, a MediaBox of its own; `trailer` adds trailer entries after Root.
+const load = (
+  page: string,
+  objects: ReadonlyArray<TestObject>,
+  structure: { catalog?: string; pages?: string; mediaBox?: string; trailer?: string } = {},
+): LoadedDocument =>
   loadDocument(
-    sourceOf({ catalog: structure.catalog ?? '', pages: structure.pages ?? '', mediaBox: structure.mediaBox ?? '/MediaBox[0 0 100 100]' }, page, objects),
+    sourceOf(
+      {
+        catalog: structure.catalog ?? '',
+        pages: structure.pages ?? '',
+        mediaBox: structure.mediaBox ?? '/MediaBox[0 0 100 100]',
+        trailer: structure.trailer ?? '',
+      },
+      page,
+      objects,
+    ),
   );
 
 const editedOf = (document: LoadedDocument): NonNullable<ReturnType<typeof internalsOf>>['objects'] => {
@@ -311,6 +324,27 @@ describe('what a copy leaves behind', () => {
       ['<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Self 0 0 R/Destination[null /Fit]/Again[null]>> stream ', '<<>> stream BT /F1 9 Tf ET'],
       13,
     ]);
+  });
+
+  it('copies as null references to the objects the catalog and the trailer name', () => {
+    const source = load(
+      '/Resources<</Properties<</A 6 0 R/B 9 0 R/C 12 0 R/D 14 0 R/E 15 0 R/F 16 0 R/G 17 0 R>>>>',
+      [
+        { number: 6, body: '<</Dests 7 0 R>>' },
+        { number: 7, body: '<</Names[(one)[3 0 R/Fit]]>>' },
+        { number: 9, body: '<</Fields[10 0 R]>>' },
+        { number: 10, body: '<</FT/Tx/T(name)/V(value)>>' },
+        { number: 12, body: '<</S/GTS_PDFX/OutputConditionIdentifier(FOGRA39)>>' },
+        { number: 14, body: streamBody('/Subtype/XML', 'packet') },
+        { number: 15, body: '<</Producer(writer)>>' },
+        { number: 16, body: '<</Own true>>' },
+        { number: 17, body: '<</Labels true>>' },
+      ],
+      { catalog: '/Names 6 0 R/AcroForm 9 0 R/OutputIntents[12 0 R]/Metadata 14 0 R/PageLabels 17 0 R', trailer: '/Info 15 0 R' },
+    );
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([copiedNumbers(target, source), page.leftBehind.severedReferences]).toStrictEqual([[16], 6]);
   });
 
   it('follows no page entry other than Resources, Group and Contents', () => {
