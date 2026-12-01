@@ -794,3 +794,24 @@ it('keeps the source order within reached usage and radio groups', () => {
     },
   ]);
 });
+
+it('preserves every default and alternate layer state through a packed rewrite of a loaded target', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]/Locked[21 0 R]'));
+  const target = pdf(
+    [{ content: marked('T', word('T', 65)), resources: font + '/Properties<</T 20 0 R>>' }],
+    [group(20, 'Target')],
+    config('/OFF[20 0 R]', '20 0 R', '/Configs[<</BaseState/OFF/ON[20 0 R]>>]'),
+  );
+  append(target, placePage(target, source, 0));
+  const saved = target.save({ objectStreams: 'generate' });
+  const packed = loadDocument(saved.chunks);
+  expect([packed.structure.sections.map(section => section.kind), visible(packed), properties(packed)]).toStrictEqual([
+    ['stream'],
+    'A',
+    {
+      OCGs: ['Target', 'A', 'B'],
+      D: { ON: ['A'], OFF: ['B', 'Target'], Locked: ['B'], Order: ['A', 'B'] },
+      Configs: [{ BaseState: 'OFF', ON: ['A', 'Target'], OFF: ['B'] }],
+    },
+  ]);
+});

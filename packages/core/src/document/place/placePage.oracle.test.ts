@@ -576,3 +576,23 @@ it('renders the layers from successive draws after refusing a changed registrati
     { addedGroups: [], hidden: 1, alternateConfigurations: 0 },
   ]);
 });
+
+it('renders the same layer states after a loaded target is rewritten with object streams', async () => {
+  const source = twoLayerSource('/OFF[21 0 R]');
+  const originalTarget = layeredPage(
+    marks(64, 'T'),
+    '/Properties<</T 20 0 R>>',
+    layerCatalog('20 0 R', '/OFF[20 0 R]', '/Configs[<</BaseState/OFF/ON[20 0 R]>>]'),
+    [layer(20, 'Target')],
+  );
+  const target = loadDocument(originalTarget);
+  const form = placePage(target, loadDocument(source), 0);
+  target.page(0).appendContent(content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+  });
+  const bytes = target.save({ objectStreams: 'generate' }).toBytes();
+  await using dir = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-place-packed-layers-'));
+  const expected = combineLayerRasters(await renderLayerPage(dir.path, 'source', source), await renderLayerPage(dir.path, 'target', originalTarget));
+  expect(await renderLayerPage(dir.path, 'packed', bytes)).toStrictEqual(expected);
+  await runQpdf(['--check', path.join(dir.path, 'packed.pdf')]);
+});
