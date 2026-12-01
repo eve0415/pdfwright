@@ -1344,6 +1344,78 @@ describe('text extraction', () => {
   });
 });
 
+// Whether each glyph is visible, why not, and whether it is covered.
+const flags = (page: PageText): Array<unknown> => page.glyphs.map(glyph => [glyph.visible, glyph.invisibleBecause, glyph.covered]);
+
+describe('optional content', () => {
+  // Group On (object 120) is on and group Off (object 121) off in the default configuration.
+  const CATALOG = '/OCProperties<</OCGs[120 0 R 121 0 R]/D<</OFF[121 0 R]>>>>';
+  const GROUPS: ReadonlyArray<TestObject> = [
+    { number: 120, body: '<</Type/OCG/Name(On)>>' },
+    { number: 121, body: '<</Type/OCG/Name(Off)>>' },
+  ];
+  const RESOURCES = `${FONT_RESOURCES}/Properties<</On 120 0 R/Off 121 0 R>>`;
+
+  const read = (content: string, objects: ReadonlyArray<TestObject> = [], options: ExtractTextOptions = {}, resources = RESOURCES): PageText =>
+    extractText(loadDocument(textPdfBytes({ pages: [{ content, resources }], objects: [...FONTS, ...GROUPS, ...objects], catalog: CATALOG })), 0, options);
+
+  it('reads text that optional content hides as invisible for that reason first, and as drawn when optional content is ignored', () => {
+    // ISO 32000-1:2008, 8.11.3.1: hidden content "shall not be drawn"; the reason comes before the render mode, so hidden text in mode 3 says optional content.
+    const content = 'BT /F1 10 Tf (A) Tj /OC /Off BDC (B) Tj 3 Tr (A) Tj 0 Tr EMC /OC /On BDC (B) Tj EMC ET';
+    expect([flags(read(content)), flags(read(content, [], { optionalContent: 'ignore' }))]).toStrictEqual([
+      [
+        [true, undefined, false],
+        [false, 'optional-content', false],
+        [false, 'optional-content', false],
+        [true, undefined, false],
+      ],
+      [
+        [true, undefined, false],
+        [true, undefined, false],
+        [false, 'render-mode', false],
+        [true, undefined, false],
+      ],
+    ]);
+  });
+
+  it('lets a fill that optional content hides cover nothing', () => {
+    const content = 'BT /F1 10 Tf 100 100 Td (A) Tj (B) Tj ET /OC /Off BDC 0 0 600 800 re f EMC';
+    expect([flags(read(content)), flags(read(content, [], { optionalContent: 'ignore' }))]).toStrictEqual([
+      [
+        [true, undefined, false],
+        [true, undefined, false],
+      ],
+      [
+        [true, undefined, true],
+        [true, undefined, true],
+      ],
+    ]);
+  });
+
+  it.each([
+    ['paints only where optional content hides it', '1000 0 d0 /OC /Off BDC 0 0 1000 1000 re f EMC', [false, 'optional-content']],
+    ['paints where optional content shows it too', '1000 0 d0 /OC /Off BDC 0 0 1000 1000 re f EMC 0 0 500 500 re f', [true, undefined]],
+    ['paints visibly only at alpha 0', '1000 0 d0 /OC /Off BDC 0 0 1000 1000 re f EMC /Clear gs 0 0 500 500 re f', [false, 'alpha']],
+  ])('reads a d0 Type 3 glyph whose procedure %s', (_name, procedure, expected) => {
+    // Table 113: a d0 glyph's procedure "specifies both its shape and its colour", so what it paints decides whether the glyph is seen.
+    const font: ReadonlyArray<TestObject> = [
+      {
+        number: 105,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 106 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Properties<</Off 121 0 R>>/ExtGState<</Clear<</ca 0/CA 0>>>>>>>>',
+      },
+      { number: 106, body: streamBody('', procedure) },
+    ];
+    const page = read('BT /T 10 Tf (a) Tj ET', font, {}, `${RESOURCES}/Font<</T 105 0 R>>`);
+    expect(page.glyphs.map(glyph => [glyph.visible, glyph.invisibleBecause])).toStrictEqual([expected]);
+  });
+
+  it('refuses an optionalContent mode outside its type', () => {
+    const options: ExtractTextOptions = {};
+    Reflect.set(options, 'optionalContent', 'on');
+    expect(() => read('', [], options)).toThrow(InvalidArgumentError);
+  });
+});
+
 describe('properties', () => {
   // F1's codes 32, 65 and 66 are 250, 600 and 500 thousandths wide; Tc and Tw in quarters and Tz in whole percentages, so that positions stay exact enough to compare.
   const line = fc.record({
