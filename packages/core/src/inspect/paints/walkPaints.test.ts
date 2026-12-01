@@ -147,6 +147,33 @@ describe('the paints of a page', () => {
   });
 });
 
+// A Separation whose tint transform stitches object 100 alone over the Domain and with the Encode given.
+const stitchedSpot = (domain: string, encode: string): string =>
+  `/ColorSpace<</S[/Separation/Spot/DeviceGray<</FunctionType 3/Domain${domain}/Bounds[]/Encode${encode}/Functions[100 0 R]>>]>>`;
+
+describe('tint transforms outside the regular class', () => {
+  // Ghostscript 10.05.1 and Poppler 25.03 paint each of these spots at tint 0 black, where clipping, integer and real comparison, number syntax, stitching scale or range reduction would give white.
+  it.each([
+    ['an input below the Domain', '<</FunctionType 4/Domain[0.5 1]/Range[0 1]', '{ 0.5 lt { 0 } { 1 } ifelse }'],
+    ['an integer compared with a real', '<</FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop 16777217 16777216.0 gt { 1 } { 0 } ifelse }'],
+    ['a number with an exponent', '<</FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop 1e0 }'],
+    ['the sine of 2^70', '<</FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop 1073741824.0 dup mul 1024.0 mul sin 0 lt { 1 } { 0 } ifelse }'],
+  ])('leaves the colour of a spot through %s unresolved', (_name, dictionary, program) => {
+    const objects: ReadonlyArray<TestObject> = [{ number: 100, body: streamBody(dictionary.slice(2), program) }];
+    expect(described({ content: `/S cs 0 sc ${FILL}`, resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 100 0 R]>>' }, objects)).toStrictEqual([
+      'fill unknown colour-unresolved [Separation(Spot) 0]',
+    ]);
+  });
+
+  it('leaves the colour of a spot through a stitching function that scales its Domain unresolved, and gives it through one that does not', () => {
+    const objects: ReadonlyArray<TestObject> = [{ number: 100, body: streamBody('/FunctionType 4/Domain[-49 1]/Range[0 1]', '{ pop 1 }') }];
+    expect([
+      described({ content: `/S cs 0 sc ${FILL}`, resources: stitchedSpot('[-49 0]', '[0 1]') }, objects),
+      described({ content: `/S cs 0 sc ${FILL}`, resources: stitchedSpot('[-49 0]', '[-49 0]') }, objects),
+    ]).toStrictEqual([['fill unknown colour-unresolved [Separation(Spot) 0]'], ['fill Separation(Spot) 0 -> DeviceGray 1']]);
+  });
+});
+
 describe('Default colour spaces', () => {
   // ISO 32000-1:2008, 8.6.5.6 reads the Default space from "the current resource dictionary"; Ghostscript 10.05.1 takes the nearest of the streams drawing the content, Poppler 25.03 that of the stream that selected the colour, and MuPDF 1.25.1 ignores one that is not CIE-based.
   const SPOT = '[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>]';
@@ -448,10 +475,10 @@ describe('content renderers draw differently', () => {
     ['a ColorSpace resource named DeviceRGB', `/DeviceRGB cs 1 1 1 sc ${FILL}`, false],
     ['a ColorSpace resource named DeviceCMYK that is DeviceCMYK', `/DeviceCMYK cs 0 0 0 0 sc ${FILL}`, true],
     // Table C.1 bounds integers at 2^31 - 1; Ghostscript and MuPDF paint a gray of 2147483648.5 black.
-    ['an operand past the 32-bit integers of Table C.1', `2147483648.5 g ${FILL}`, false],
-    ['an operand at the largest 32-bit integer', `2147483647 g ${FILL}`, true],
-    ['an operand one above the smallest 32-bit integer', `-2147483647 g ${FILL}`, true],
-    ['an operand of -2^31, which Ghostscript and MuPDF paint black as a real', `0 0 0 -2147483648.0 k ${FILL}`, false],
+    ['an operand past the 32-bit integers of Table C.1', `2147483648.5 Tc ${FILL}`, false],
+    ['an operand at the largest 32-bit integer', `2147483647 Tc ${FILL}`, true],
+    ['an operand one above the smallest 32-bit integer', `-2147483647 Tc ${FILL}`, true],
+    ['an operand of -2^31, which Ghostscript and MuPDF read otherwise as a real', `-2147483648.0 Tc ${FILL}`, false],
   ])('reads %s', (_name, content, complete) => {
     const { walk: result } = walk({ content, resources }, objects);
     expect([result.complete, result.warnings.filter(warning => warning.code === 'renderers-differ').length]).toStrictEqual([complete, complete ? 0 : 1]);
@@ -537,6 +564,11 @@ describe('content renderers draw differently', () => {
     ['a colour operator in a d1 glyph procedure', { content: 'BT /T3 10 Tf 1 g (b) Tj ET' }, false],
     ['a d1 glyph procedure without colour operators', { content: 'BT /T3 10 Tf 1 g (a) Tj ET' }, true],
     ['a page dictionary that repeats a key', { content: FILL, entries: '/Rotate 0/Rotate 90' }, false],
+    ['an Indexed index written as a real', { content: `/I cs 0.49999999 sc ${FILL}` }, false],
+    ['an Indexed index written as an integer', { content: `/I cs 1 sc ${FILL}` }, true],
+    ['a glued fill and restore', { content: `q 0 g ${FILL}Q` }, false],
+    ['an operator Annex A does not define between BX and EX', { content: `BX 0 g ${FILL} foo EX` }, false],
+    ['a gray outside 0 to 1', { content: `1.5 g ${FILL}` }, false],
   ])('reads %s', (_name, page, complete) => {
     const objects: ReadonlyArray<TestObject> = [
       { number: 101, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', FILL) },
@@ -547,7 +579,8 @@ describe('content renderers draw differently', () => {
       { number: 105, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) },
       { number: 106, body: streamBody('', `1000 0 0 0 750 750 d1 0 g ${FILL}`) },
     ];
-    const resources = '/ColorSpace<</UP[/Pattern/DeviceGray]>>/Pattern<</P 101 0 R/U 101 0 R/T 104 0 R>>/XObject<</R 102 0 R/C 103 0 R>>/Font<</T3 107 0 R>>';
+    const resources =
+      '/ColorSpace<</UP[/Pattern/DeviceGray]/I[/Indexed/DeviceGray 1<FF00>]>>/Pattern<</P 101 0 R/U 101 0 R/T 104 0 R>>/XObject<</R 102 0 R/C 103 0 R>>/Font<</T3 107 0 R>>';
     const { walk: result } = walk({ ...page, resources }, objects);
     expect([result.complete, result.warnings.some(warning => warning.code === 'renderers-differ')]).toStrictEqual([complete, !complete]);
   });

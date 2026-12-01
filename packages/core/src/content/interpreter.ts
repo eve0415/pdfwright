@@ -24,6 +24,7 @@ import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { readContent } from './contentOperations.ts';
+import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
@@ -669,6 +670,60 @@ const INLINE_KEYS: ReadonlyMap<string, string> = new Map([
   ['W', 'Width'],
 ]);
 
+// 7.8.3, Table 33: what each resource category holds.
+const RESOURCE_KINDS: ReadonlyMap<string, ReadonlyArray<PdfObject['kind']>> = new Map<string, ReadonlyArray<PdfObject['kind']>>([
+  ['ExtGState', ['dictionary']],
+  ['ColorSpace', ['name', 'array']],
+  ['Pattern', ['dictionary', 'stream']],
+  ['Shading', ['dictionary', 'stream']],
+  ['XObject', ['stream']],
+  ['Font', ['dictionary']],
+  ['Properties', ['dictionary']],
+]);
+
+const unit = (value: PdfDirectObject): boolean => {
+  const number = numberOf(value);
+  return number !== undefined && number >= 0 && number <= 1;
+};
+const integerIn =
+  (low: number, high: number) =>
+  ([value]: ReadonlyArray<PdfDirectObject>): boolean =>
+    value?.kind === 'integer' && value.value >= low && value.value <= high;
+
+// The values each operator's clause allows, beyond the types of its signature: colour components of the device operators within 0 to 1 (8.6.8, Table 74), a render mode one of Table 106, line cap and join styles of Table 54, a line width not negative and a miter limit and flatness positive (Table 52), and a dash array of lengths not negative and not all 0 (8.4.3.6).
+const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) => boolean> = new Map<
+  string,
+  (values: ReadonlyArray<PdfDirectObject>) => boolean
+>([
+  ['g', values => values.every(value => unit(value))],
+  ['G', values => values.every(value => unit(value))],
+  ['rg', values => values.every(value => unit(value))],
+  ['RG', values => values.every(value => unit(value))],
+  ['k', values => values.every(value => unit(value))],
+  ['K', values => values.every(value => unit(value))],
+  ['Tr', integerIn(0, 7)],
+  ['J', integerIn(0, 2)],
+  ['j', integerIn(0, 2)],
+  ['w', ([value]) => (numberOf(value) ?? -1) >= 0],
+  ['M', ([value]) => (numberOf(value) ?? 0) > 0],
+  [
+    'i',
+    ([value]) => {
+      const number = numberOf(value);
+      return number !== undefined && number >= 0 && number <= 100;
+    },
+  ],
+  [
+    'd',
+    ([array]) => {
+      const lengths = array?.kind === 'array' ? array.items.map(item => numberOf(item)) : undefined;
+      return (
+        lengths !== undefined && lengths.every(length => length !== undefined && length >= 0) && (lengths.length === 0 || lengths.some(length => length !== 0))
+      );
+    },
+  ],
+]);
+
 const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
 
 const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
@@ -886,6 +941,11 @@ class Interpreter {
     const value = entries?.get(name);
     const resolved = this.deref(value);
     if (this.handlers.ambiguous !== undefined) {
+      // 7.8.3, Table 33: the type of the value each category holds; renderers read a value of another type differently.
+      const kinds = RESOURCE_KINDS.get(latin1(category));
+      if (kinds !== undefined && resolved !== undefined && resolved.kind !== 'null' && !kinds.includes(resolved.kind)) {
+        this.ambiguity(`${where}: the ${latin1(category)} resource ${latin1(name)} is a ${resolved.kind}, which Table 33 does not allow`);
+      }
       // 7.8.3 reads a form or Type 3 font without Resources in the page's; renderers read it in the stream that draws it.
       if (scope.inherited !== scope.resources && this.quietly(dictionaryOf(this.quietly(scope.inherited?.get(category)))?.get(name)) !== resolved) {
         this.ambiguity(`${where}: the ${latin1(category)} resource ${latin1(name)} differs in the stream drawing this one, whose resources renderers use`);
@@ -941,6 +1001,12 @@ class Interpreter {
     const { operator } = operation;
     const where = `${operator} at offset ${String(operation.offset)} of ${scope.label(operation.stream)}`;
     const checked = checkOperands(operator, operation.operands);
+    if (this.handlers.ambiguous !== undefined) {
+      const reason = this.irregularity(operator, checked, scope);
+      if (reason !== undefined) {
+        this.ambiguity(`${where}: ${reason}`);
+      }
+    }
     // 7.8.2: inside BX and EX "unrecognized operators shall be ignored without error"; elsewhere they are ignored with a warning, as readers do.
     if (checked.kind === 'unknown') {
       if (this.compatibility === 0) {
@@ -953,13 +1019,6 @@ class Interpreter {
       return;
     }
     const { values } = checked;
-    if (checked.surplus > 0) {
-      this.ambiguity(`${where}: ${String(checked.surplus)} operands past those the operator takes`);
-    }
-    // Annex C, Table C.1 bounds integers at 2^31 − 1 in magnitude; Ghostscript 10.05.1 and MuPDF 1.25.1 read a real past them otherwise than its value.
-    if (values.some(value => (value.kind === 'integer' || value.kind === 'real') && outside32Bits(numberOf(value)))) {
-      this.ambiguity(`${where}: an operand past the 32-bit integers of Table C.1`);
-    }
     const step: Step = { scope, where };
     if (this.graphics(operator, values, step)) {
       return;
@@ -980,6 +1039,66 @@ class Interpreter {
       return;
     }
     this.painting(operation, values, step);
+  }
+
+  /**
+   * Why an operation is outside the regular class of content, which the walk reads colours from, or undefined for one inside it. Regular is what this accepts, and nothing else: an operator ISO 32000-1:2008, Annex A, Table A.1 defines, inside or outside BX and EX, with exactly the operands of the types its signature takes; every number below 2^31 in magnitude (Annex C, Table C.1); and each value within what the operator's clause allows (`VALUE_RULES`): colour components within their space's ranges, an Indexed index an integer within 0 to hival, names only as the pattern of SCN and scn in a Pattern space (Table 74), and no colour operator in a d1 glyph procedure (8.6.8). Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read content outside it differently: they split glued operators, clamp or wrap values, and apply what 8.6.8 ignores.
+   */
+  private irregularity(operator: string, checked: ReturnType<typeof checkOperands>, scope: Scope): string | undefined {
+    if (checked.kind === 'unknown') {
+      return 'an operator Annex A does not define';
+    }
+    if (checked.kind === 'bad') {
+      return undefined;
+    }
+    const { values, surplus } = checked;
+    if (surplus > 0) {
+      return `${String(surplus)} operands past those the operator takes`;
+    }
+    if (values.some(value => (value.kind === 'integer' || value.kind === 'real') && outside32Bits(numberOf(value)))) {
+      return 'a number of 2^31 or more in magnitude';
+    }
+    if (COLOUR_OPERATORS.has(operator) && scope.context.colour === 'd1-glyph') {
+      return 'a colour operator in a d1 glyph procedure';
+    }
+    const rule = VALUE_RULES.get(operator);
+    if (rule !== undefined && !rule(values)) {
+      return 'an operand outside the values its operator allows';
+    }
+    if (operator === 'sc' || operator === 'scn' || operator === 'SC' || operator === 'SCN') {
+      return this.colourComponents(operator, values);
+    }
+    return undefined;
+  }
+
+  // The operands of SC, sc, SCN and scn against the current space (Table 74): numbers within the space's ranges, as many as it has components, an Indexed index an integer, and in a Pattern space only scn and SCN with a pattern name, after the components of an uncoloured pattern's underlying space.
+  private colourComponents(operator: string, values: ReadonlyArray<PdfDirectObject>): string | undefined {
+    const current = operator === 'sc' || operator === 'scn' ? this.state.fill : this.state.stroke;
+    const named = values.at(-1)?.kind === 'name';
+    const numbers = named ? values.slice(0, -1) : values;
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : this.quietly(value));
+    let space = current.space;
+    if (isPatternSpace(current)) {
+      if (!named || operator === 'sc' || operator === 'SC') {
+        return 'a Pattern space set by SC or sc, or without a pattern name';
+      }
+      if (numbers.length === 0) {
+        return undefined;
+      }
+      space = current.space?.kind === 'array' ? read(current.space.items[1]) : undefined;
+    } else if (named || numbers.some(value => value.kind === 'name')) {
+      return 'a name operand outside a Pattern space';
+    }
+    const ranges = componentRanges(read, space);
+    const indexed = colorSpaceFamily(read, space) === 'Indexed';
+    const accepted =
+      ranges !== undefined &&
+      ranges.length === numbers.length * 2 &&
+      numbers.every((value, index) => {
+        const number = numberOf(value);
+        return number !== undefined && number >= (ranges[index * 2] ?? 0) && number <= (ranges[index * 2 + 1] ?? 0) && (!indexed || value.kind === 'integer');
+      });
+    return accepted ? undefined : 'colour components outside their space';
   }
 
   // Content renderers draw differently, reported to a handler that asks for it.
@@ -1506,10 +1625,6 @@ class Interpreter {
     } else if (operator === 'TL') {
       this.state = { ...this.state, leading: value };
     } else if (operator === 'Tr') {
-      // Table 105: Tr's operand "shall be an integer", one of the modes of Table 106.
-      if (values[0]?.kind !== 'integer' || value < 0 || value > 7) {
-        this.ambiguity(`${step.where}: render mode ${String(value)} is not an integer from 0 to 7`);
-      }
       this.state = { ...this.state, renderMode: value };
     } else if (operator === 'Ts') {
       this.state = { ...this.state, rise: value };
@@ -1581,7 +1696,6 @@ class Interpreter {
     const value = this.resource(step, EXT_G_STATE, name);
     const object = this.deref(value);
     const parameters = dictionaryOf(object);
-    this.dictionaryExpected(object, where, `the ExtGState resource ${latin1(name)}`);
     if (parameters !== undefined) {
       this.checkParameters(parameters, where);
     }
@@ -2003,30 +2117,7 @@ class Interpreter {
     }
   }
 
-  // Table 74: SC and sc take numbers in a space other than Pattern, and SCN and scn a pattern name only in a Pattern space; renderers read other operands differently. 8.6.8 ignores colour operators in a d1 glyph procedure, which Poppler 25.03 applies where it does not cache the glyph.
-  private colourOperands(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): void {
-    if (!COLOUR_OPERATORS.has(operator)) {
-      return;
-    }
-    if (step.scope.context.colour === 'd1-glyph') {
-      this.ambiguity(`${step.where}: a colour operator in a d1 glyph procedure`);
-      return;
-    }
-    const setting = operator === 'sc' || operator === 'scn' || operator === 'SC' || operator === 'SCN';
-    if (!setting) {
-      return;
-    }
-    const current = operator === 'sc' || operator === 'scn' ? this.state.fill : this.state.stroke;
-    const pattern = isPatternSpace(current);
-    const names = values.filter(value => value.kind === 'name').length;
-    const exact = operator === 'scn' || operator === 'SCN';
-    if ((!exact && (names > 0 || pattern)) || (exact && names > 0 && (!pattern || values.at(-1)?.kind !== 'name' || names > 1))) {
-      this.ambiguity(`${step.where}: ${operator} operands that Table 74 does not allow in the current colour space`);
-    }
-  }
-
   private color(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
-    this.colourOperands(operator, values, step);
     if (operator === 'CS' || operator === 'cs') {
       this.select(operator === 'cs' ? 'fill' : 'stroke', this.colorSpace(step, nameBytes(values[0])), step);
     } else if (operator === 'SC' || operator === 'SCN') {
@@ -2054,7 +2145,6 @@ class Interpreter {
       const [tag, list] = values;
       const named = list?.kind === 'name' ? this.resource(step, PROPERTIES, list.bytes) : undefined;
       const listed = list?.kind === 'name' ? this.deref(named) : list;
-      this.dictionaryExpected(listed, step.where, 'the property list');
       const properties = dictionaryOf(listed);
       // 8.11.3.2: the sequence is optional content "only if the tag is OC and the dictionary operand is a valid optional content group or optional content membership dictionary", which "shall be a named resource listed in the Properties subdictionary".
       const optional = operator === 'BDC' && named !== undefined && this.optionalContent !== undefined && latin1(nameBytes(tag)) === 'OC';
