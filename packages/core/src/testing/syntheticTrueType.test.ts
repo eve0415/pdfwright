@@ -94,6 +94,23 @@ describe('synthetic TrueType programs', () => {
     expect([...found].filter(([, table]) => table.checksum !== checksum(table.data))).toStrictEqual([]);
   });
 
+  it('writes the maxp limits of composite glyphs: points, contours, instructions, component records and nesting', () => {
+    // Glyph 2 places glyph 1 twice (8 points, 2 contours) with 3 bytes of instructions; glyph 3 places glyph 2 and glyph 1 (12 points, 3 contours) two levels deep.
+    const composite = syntheticTrueType({
+      name: 'Composite',
+      glyphs: [
+        { advance: 500 },
+        { advance: 500, box: [0, 0, 400, 400] },
+        { advance: 500, components: [{ glyph: 1 }, { glyph: 1, offset: [10, 0] }], instructions: [0xb0, 0x01, 0x2c] },
+        { advance: 500, components: [{ glyph: 2 }, { glyph: 1 }] },
+      ],
+      characters: [[0x41, 3]],
+    });
+    const maxp = tableData(tables(composite), 'maxp');
+    expect([10, 12, 26, 28, 30].map(offset => u16(maxp, offset))).toStrictEqual([12, 3, 3, 2, 2]);
+    expect([10, 12, 26, 28, 30].map(offset => u16(tableData(tables(FONT), 'maxp'), offset))).toStrictEqual([0, 0, 0, 0, 0]);
+  });
+
   it('sets checkSumAdjustment so that the whole program sums to 0xB1B0AFBA', () => {
     expect(checksum(FONT)).toBe(0xb1_b0_af_ba);
   });

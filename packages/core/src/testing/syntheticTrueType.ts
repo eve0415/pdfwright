@@ -149,6 +149,56 @@ const compositeData = (glyph: SyntheticGlyph, components: ReadonlyArray<Syntheti
   return padded([...i16(-1, xMin, yMin, xMax, yMax), ...records, ...instructions]);
 };
 
+interface CompositeLimits {
+  readonly points: number;
+  readonly contours: number;
+  readonly components: number;
+  readonly depth: number;
+  readonly instructions: number;
+}
+
+interface Measure {
+  readonly points: number;
+  readonly contours: number;
+  readonly depth: number;
+}
+
+// The OpenType maxp limits for composite glyphs: the points and contours a composite places in all, its component records, its nesting and the instructions after its records. A component that is not a glyph of the font, or that closes a cycle, counts as nothing, so that fixtures can describe damaged fonts; nesting is followed at most 64 levels.
+const compositeLimits = (glyphs: ReadonlyArray<SyntheticGlyph>): CompositeLimits => {
+  const measures = new Map<number, Measure>();
+  const measure = (index: number, level: number): Measure => {
+    const glyph = glyphs[index];
+    const known = measures.get(index);
+    if (known !== undefined) {
+      return known;
+    }
+    if (glyph === undefined || level > 64) {
+      return { points: 0, contours: 0, depth: 0 };
+    }
+    if (glyph.components === undefined) {
+      return glyph.box === undefined || glyph.data !== undefined ? { points: 0, contours: 0, depth: 0 } : { points: 4, contours: 1, depth: 0 };
+    }
+    // A placeholder while the glyph's components are measured makes a cycle count as nothing.
+    measures.set(index, { points: 0, contours: 0, depth: 0 });
+    const parts = glyph.components.map(component => measure(component.glyph, level + 1));
+    const result = {
+      points: parts.reduce((sum, part) => sum + part.points, 0),
+      contours: parts.reduce((sum, part) => sum + part.contours, 0),
+      depth: 1 + Math.max(0, ...parts.map(part => part.depth)),
+    };
+    measures.set(index, result);
+    return result;
+  };
+  const composites = glyphs.flatMap((glyph, index) => (glyph.components === undefined ? [] : [{ glyph, measured: measure(index, 0) }]));
+  return {
+    points: Math.max(0, ...composites.map(({ measured }) => measured.points)),
+    contours: Math.max(0, ...composites.map(({ measured }) => measured.contours)),
+    components: Math.max(0, ...composites.map(({ glyph }) => glyph.components?.length ?? 0)),
+    depth: Math.max(0, ...composites.map(({ measured }) => measured.depth)),
+    instructions: Math.max(0, ...composites.map(({ glyph }) => glyph.instructions?.length ?? 0)),
+  };
+};
+
 const outlineOf = (glyph: SyntheticGlyph, shortLoca: boolean): Array<number> => {
   if (glyph.data !== undefined) {
     return shortLoca && glyph.data.length % 2 !== 0 ? [...glyph.data, 0] : [...glyph.data];
@@ -343,6 +393,7 @@ export const syntheticTrueType = (options: SyntheticFontOptions): Uint8Array => 
   const descender = options.descender ?? -200;
   const [xMin, yMin, xMax, yMax] = [extent(glyphs, 0, Math.min), extent(glyphs, 1, Math.min), extent(glyphs, 2, Math.max), extent(glyphs, 3, Math.max)];
   const maxAdvance = Math.max(...glyphs.map(glyph => glyph.advance));
+  const limits = compositeLimits(glyphs);
   const shortLoca = options.shortLoca === true;
   const outlines = glyphs.map(glyph => outlineOf(glyph, shortLoca));
   const offsets = [0];
@@ -368,8 +419,14 @@ export const syntheticTrueType = (options: SyntheticFontOptions): Uint8Array => 
     ],
     // hhea: version, ascender, descender, lineGap, advanceWidthMax, minLeftSideBearing, minRightSideBearing, xMaxExtent, caret slope and offset, four reserved fields, metricDataFormat, numberOfHMetrics.
     ['hhea', [...u32(0x00_01_00_00), ...u16(ascender, descender, options.lineGap ?? 0, maxAdvance, xMin, 0, xMax, 1, 0, 0, 0, 0, 0, 0, 0, longMetrics)]],
-    // maxp version 1.0: numGlyphs, then the limits of a font whose glyphs are four-point contours without instructions.
-    ['maxp', [...u32(0x00_01_00_00), ...u16(glyphs.length, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)]],
+    // maxp version 1.0: numGlyphs, maxPoints and maxContours of the four-point rectangles, maxCompositePoints and maxCompositeContours, maxZones 2, no twilight points, storage, definitions or stack, maxSizeOfInstructions, maxComponentElements and maxComponentDepth.
+    [
+      'maxp',
+      [
+        ...u32(0x00_01_00_00),
+        ...u16(glyphs.length, 4, 1, limits.points, limits.contours, 2, 0, 0, 0, 0, 0, limits.instructions, limits.components, limits.depth),
+      ],
+    ],
     ['loca', shortLoca ? u16(...offsets.map(offset => offset / 2)) : u32(...offsets)],
     ['glyf', outlines.flat()],
     // hmtx: a longHorMetric (advance and left side bearing) for each of the first numberOfHMetrics glyphs, then a left side bearing for each glyph after them.
