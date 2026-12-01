@@ -10,6 +10,7 @@ import type { FillRule } from './clip.ts';
 import type { ContentOperand, ContentOperation, InlineImage } from './contentOperations.ts';
 import type { InspectWarning, InspectWarningCode } from './inspectWarning.ts';
 import type { Matrix } from './matrix.ts';
+import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
 
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
@@ -23,7 +24,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
-import { readContent } from './contentOperations.ts';
+import { readContent, readTransientContent } from './contentOperations.ts';
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
@@ -514,7 +515,9 @@ export const STROKING_MODES: ReadonlySet<number> = new Set([1, 2, 5, 6]);
  * The alpha a paint event's space at an index is painted at: the stroke alpha for a stroke, the second space of a fill-stroke and the stroke space of text, the fill alpha otherwise, times the alpha of the enclosing transparency groups (ISO 32000-1:2008, 11.6.4.4).
  * Text fills before it strokes, and text in a Type 3 font is painted in its fill space only.
  */
-export const paintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => {
+export const paintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => alphaOf(kind, state, index);
+
+const alphaOf = (kind: PaintKind, state: GraphicsState, index: number): number => {
   let strokes = kind === 'stroke';
   if (kind === 'fill-stroke') {
     strokes = index === 1;
@@ -557,8 +560,6 @@ const enterGroup = (state: GraphicsState): GraphicsState => ({
 const isNone = (value: PdfObject | undefined): boolean => value?.kind === 'name' && latin1(value.bytes) === 'None';
 
 const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)}.${String(reference.generation)}`;
-
-const translation = (x: number, y: number): Matrix => [1, 0, 0, 1, x, y];
 
 const number = (values: ReadonlyArray<PdfDirectObject>, index: number): number => numberOf(values[index]) ?? 0;
 
@@ -728,7 +729,7 @@ const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 
 
 const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
   const family = space?.kind === 'array' ? space.items[0] : space;
-  return family?.kind === 'name' && latin1(family.bytes) === 'Pattern';
+  return family?.kind === 'name' && family.bytes.length === PATTERN.length && latin1(family.bytes) === 'Pattern';
 };
 
 /** Whether optional content hides content: `true` in a reading every renderer shares, `contested` only in readings renderers differ on, `false` not at all. */
@@ -796,10 +797,19 @@ interface PaintCount {
   seen: number;
 }
 
-/** The operation being executed: the content it is in, and how warnings name it. */
-interface Step {
+/** The operation being executed in one stream, with its location formatted when needed. */
+class Step {
   readonly scope: Scope;
-  readonly where: string;
+  operation: ContentOperation = { operator: '', operands: [], stream: 0, offset: 0 };
+
+  constructor(scope: Scope) {
+    this.scope = scope;
+  }
+
+  get where(): string {
+    const { operator, offset, stream } = this.operation;
+    return `${operator} at offset ${String(offset)} of ${this.scope.label(stream)}`;
+  }
 }
 
 class Interpreter {
@@ -823,6 +833,7 @@ class Interpreter {
   private state: GraphicsState = INITIAL_STATE;
   private textMatrix: Matrix = IDENTITY;
   private lineMatrix: Matrix = IDENTITY;
+  private readonly translation: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
   private positionKnown = true;
   // Whether the text object shows text in a render mode that adds to the clip (4 to 7), which ET applies.
   private textClip = false;
@@ -982,12 +993,14 @@ class Interpreter {
       throw new ResourceLimitError('max-content-bytes', `the page interprets more than maxContentBytes (${String(this.maxContentBytes)} bytes) of content`);
     }
     try {
-      const operations = readContent(streams, this.document.maxNesting);
-      for (let step = operations.next(); step.done !== true; step = operations.next()) {
+      const step = new Step(scope);
+      const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
+      for (const operation of readTransientContent(streams, this.document.maxNesting)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }
-        this.execute(step.value, scope);
+        step.operation = operation;
+        this.execute(step, storage);
       }
     } catch (error: unknown) {
       if (!unreadable(error)) {
@@ -997,29 +1010,28 @@ class Interpreter {
     }
   }
 
-  private execute(operation: ContentOperation, scope: Scope): void {
+  private execute(step: Step, storage: OperandStorage): void {
+    const { scope, operation } = step;
     const { operator } = operation;
-    const where = `${operator} at offset ${String(operation.offset)} of ${scope.label(operation.stream)}`;
-    const checked = checkOperands(operator, operation.operands);
+    const checked = checkOperands(operator, operation.operands, storage);
     if (this.handlers.ambiguous !== undefined) {
       const reason = this.irregularity(operator, checked, scope);
       if (reason !== undefined) {
-        this.ambiguity(`${where}: ${reason}`);
+        this.ambiguity(`${step.where}: ${reason}`);
       }
     }
     // 7.8.2: inside BX and EX "unrecognized operators shall be ignored without error"; elsewhere they are ignored with a warning, as readers do.
     if (checked.kind === 'unknown') {
       if (this.compatibility === 0) {
-        this.warn('unknown-operator', where, false);
+        this.warn('unknown-operator', step.where, false);
       }
       return;
     }
     if (checked.kind === 'bad') {
-      this.warn('bad-operands', where, true);
+      this.warn('bad-operands', step.where, true);
       return;
     }
     const { values } = checked;
-    const step: Step = { scope, where };
     if (this.graphics(operator, values, step)) {
       return;
     }
@@ -1055,8 +1067,10 @@ class Interpreter {
     if (surplus > 0) {
       return `${String(surplus)} operands past those the operator takes`;
     }
-    if (values.some(value => (value.kind === 'integer' || value.kind === 'real') && outside32Bits(numberOf(value)))) {
-      return 'a number of 2^31 or more in magnitude';
+    for (const value of values) {
+      if ((value.kind === 'integer' || value.kind === 'real') && outside32Bits(numberOf(value))) {
+        return 'a number of 2^31 or more in magnitude';
+      }
     }
     if (COLOUR_OPERATORS.has(operator) && scope.context.colour === 'd1-glyph') {
       return 'a colour operator in a d1 glyph procedure';
@@ -1210,23 +1224,27 @@ class Interpreter {
   }
 
   private emitPaint(kind: PaintKind, colorSpaces: ReadonlyArray<ColorSpaceUse>, scope: Scope, hidden: Hiding = this.hiddenIn(scope)): void {
-    this.emitSpaces(kind, { colorSpaces, spaceOf: colorSpaces.map((_, index) => index), hidden }, scope);
+    this.emitSpaces(
+      kind,
+      colorSpaces,
+      colorSpaces.map((_, index) => index),
+      scope,
+      hidden,
+    );
   }
 
   // `marking` lists the operation's own spaces that mark the page directly; a space that paints a tiling pattern's cell marks it only through the cell's paints, which count for themselves.
   private emitSpaces(
     kind: PaintKind,
-    {
-      colorSpaces,
-      spaceOf,
-      hidden,
-      marking = spaceOf,
-    }: Pick<PaintEvent, 'colorSpaces' | 'spaceOf'> & { readonly hidden: Hiding; readonly marking?: ReadonlyArray<number> },
+    colorSpaces: ReadonlyArray<ColorSpaceUse>,
+    spaceOf: ReadonlyArray<number>,
     scope: Scope,
+    hidden: Hiding,
     state: GraphicsState = this.state,
+    marking: ReadonlyArray<number> = spaceOf,
   ): void {
     if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
-      const seen = hidden === false && marking.some(owner => paintAlpha({ kind, state }, owner) > 0);
+      const seen = hidden === false && marking.some(owner => alphaOf(kind, state, owner) > 0);
       for (const counter of this.counters) {
         counter.paints++;
         if (hidden === false) {
@@ -1254,8 +1272,33 @@ class Interpreter {
     );
   }
 
+  private paintWith(
+    kind: PaintKind,
+    first: ColorSpaceUse | undefined,
+    second: ColorSpaceUse | undefined,
+    step: Step,
+    hidden: Hiding = this.hiddenIn(step.scope),
+  ): void {
+    if (first !== undefined && (isPatternSpace(first) || (second !== undefined && isPatternSpace(second)))) {
+      this.paintWithPatterns(kind, second === undefined ? [first] : [first, second], step, hidden);
+      return;
+    }
+    const transfer = this.takeShadingTransfer();
+    if (this.handlers.paint === undefined && this.counters.length === 0) {
+      return;
+    }
+    const state = transfer === undefined ? this.state : { ...this.state, transfer };
+    if (first === undefined) {
+      this.emitSpaces(kind, [], [], step.scope, hidden, state);
+    } else if (second === undefined) {
+      this.emitSpaces(kind, [first], [0], step.scope, hidden, state);
+    } else {
+      this.emitSpaces(kind, [first, second], [0, 1], step.scope, hidden, state);
+    }
+  }
+
   // A paint in colours that may be patterns: the event lists the spaces patterns paint in, and each tiling pattern's cell is drawn after it, hidden with the paint.
-  private paintWith(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden: Hiding = this.hiddenIn(step.scope)): void {
+  private paintWithPatterns(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden: Hiding): void {
     const spaces: Array<ColorSpaceUse> = [...uses];
     const spaceOf = uses.map((_, index) => index);
     const cells: Array<(paint: number) => void> = [];
@@ -1275,7 +1318,7 @@ class Interpreter {
     const paint = this.sequence;
     const transfer = this.takeShadingTransfer();
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
-    this.emitSpaces(kind, { colorSpaces: spaces, spaceOf, hidden, marking }, step.scope, state);
+    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking);
     for (const cell of cells) {
       cell(paint);
     }
@@ -1291,7 +1334,7 @@ class Interpreter {
   private cellGroup(kind: PaintKind, index: number): GroupCompositing {
     const { blendMode, softMask, group, transfer } = this.state;
     return {
-      alpha: paintAlpha({ kind, state: this.state }, index),
+      alpha: alphaOf(kind, this.state, index),
       blendMode: group.blendMode === 'Normal' ? blendMode : group.blendMode,
       softMasked: group.softMasked || softMask !== undefined,
       transfer: transfer ?? group.transfer,
@@ -1595,9 +1638,11 @@ class Interpreter {
     // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored, as renderers ignore it in a form or an annotation appearance, where MuPDF 1.25.1 resets the state elsewhere.
     else if (operator === 'Q') {
       const saved = this.stack.pop();
-      const kind = step.scope.context.sources.at(-1)?.kind;
-      if (saved === undefined && kind !== 'form' && kind !== 'annotation') {
-        this.ambiguity(`${step.where}: Q has no saved state to restore`);
+      if (saved === undefined && this.handlers.ambiguous !== undefined) {
+        const kind = step.scope.context.sources.at(-1)?.kind;
+        if (kind !== 'form' && kind !== 'annotation') {
+          this.ambiguity(`${step.where}: Q has no saved state to restore`);
+        }
       }
       this.state = saved ?? this.state;
     } else if (operator === 'cm') {
@@ -1674,9 +1719,15 @@ class Interpreter {
     this.positionKnown = true;
   }
 
+  private translate(matrix: Matrix, x: number, y: number): Matrix {
+    this.translation[4] = x;
+    this.translation[5] = y;
+    return multiply(this.translation, matrix);
+  }
+
   // Table 108, Td: "Move to the start of the next line, offset from the start of the current line by" the operands.
   private nextLine(x: number, y: number): void {
-    this.setLine(multiply(translation(x, y), this.lineMatrix));
+    this.setLine(this.translate(this.lineMatrix, x, y));
   }
 
   private namedFont(step: Step, name: Uint8Array): FontModel | undefined {
@@ -1848,7 +1899,7 @@ class Interpreter {
         adjustment = (adjustment ?? 0) + value;
         const font = this.state.font?.writingMode ?? 0;
         const [x, y] = adjustmentDisplacement(value, font, this.state);
-        this.textMatrix = multiply(translation(x, y), this.textMatrix);
+        this.textMatrix = this.translate(this.textMatrix, x, y);
       }
     }
   }
@@ -1874,42 +1925,46 @@ class Interpreter {
   }
 
   private show(step: Step, value: PdfDirectObject | undefined, adjustment?: number): void {
-    const { scope, where } = step;
+    const { scope } = step;
     const string = value?.kind === 'string' ? value.bytes : new Uint8Array();
     const { font } = this.state;
     if (font === undefined) {
-      this.warn('resource-missing', `${where}: no font is set`, true);
+      this.warn('resource-missing', `${step.where}: no font is set`, true);
       this.positionKnown = false;
       return;
     }
     this.reportFont(font);
-    const start = { textMatrix: this.textMatrix, positionKnown: this.positionKnown };
+    const { textMatrix, positionKnown } = this;
+    const { renderMode } = this.state;
+    const drawGlyphs = font.type3 !== undefined && renderMode !== 3;
+    const glyphs: Array<ShownGlyph> | undefined = drawGlyphs || (scope.pageText && this.handlers.text !== undefined) ? [] : undefined;
     const remaining = this.glyphBudget(scope.pageText);
     const split: FontString = this.font(font.key, () => font.glyphs(string, remaining, this.codespace)) ?? {
       kind: 'undecodable',
       reason: 'the font cannot be read',
     };
-    const glyphs: Array<ShownGlyph> = [];
     if (split.kind === 'glyphs') {
       this.claimGlyphs(split.glyphs.length, scope.pageText);
       for (const glyph of split.glyphs) {
-        glyphs.push({ glyph, textMatrix: this.textMatrix, positionKnown: this.positionKnown });
+        glyphs?.push({ glyph, textMatrix: this.textMatrix, positionKnown: this.positionKnown });
         const displacement = glyphDisplacement(glyph, font.writingMode, this.state);
         if (displacement === undefined) {
           this.positionKnown = false;
         } else {
-          this.textMatrix = multiply(translation(displacement[0], displacement[1]), this.textMatrix);
+          this.textMatrix = this.translate(this.textMatrix, displacement[0], displacement[1]);
         }
       }
     } else {
       this.positionKnown = false;
     }
-    const { renderMode } = this.state;
     this.textClip ||= CLIPPING_MODES.has(renderMode) && string.length > 0;
-    const spaces = [...(FILLING_MODES.has(renderMode) ? [this.state.fill] : []), ...(STROKING_MODES.has(renderMode) ? [this.state.stroke] : [])];
     const hidden = this.hiddenIn(scope);
-    if (font.type3 === undefined && string.length > 0 && spaces.length > 0) {
-      this.paintWith('text', spaces, step, hidden);
+    if (font.type3 === undefined && string.length > 0) {
+      const fill = FILLING_MODES.has(renderMode) ? this.state.fill : undefined;
+      const stroke = STROKING_MODES.has(renderMode) ? this.state.stroke : undefined;
+      if (fill !== undefined || stroke !== undefined) {
+        this.paintWith('text', fill ?? stroke, fill === undefined ? undefined : stroke, step, hidden);
+      }
     }
     const text = this.sequence;
     if (scope.pageText) {
@@ -1918,8 +1973,9 @@ class Interpreter {
           font,
           string,
           adjustment,
-          ...start,
-          glyphs,
+          textMatrix,
+          positionKnown,
+          glyphs: glyphs ?? [],
           unsplit: split.kind === 'glyphs' ? undefined : split,
           state: this.state,
           context: scope.context,
@@ -1930,9 +1986,9 @@ class Interpreter {
       );
     }
     // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so in every other mode each glyph is drawn.
-    if (font.type3 !== undefined && renderMode !== 3) {
+    if (drawGlyphs && glyphs !== undefined) {
       for (const [index, shown] of glyphs.entries()) {
-        this.glyphProcedure(step, { font, shown, hidden }, scope.pageText ? { text, glyph: index } : undefined);
+        this.glyphProcedure(step, { font, shown, hidden }, scope.pageText && this.handlers.glyph !== undefined ? { text, glyph: index } : undefined);
       }
     }
   }
@@ -1950,7 +2006,7 @@ class Interpreter {
     const described = data === undefined ? undefined : this.described(data);
     // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
     const paint = this.sequence;
-    this.paintWith('text', described === 'd1' || data === undefined ? [this.state.fill] : [], step, hidden);
+    this.paintWith('text', described === 'd1' || data === undefined ? this.state.fill : undefined, undefined, step, hidden);
     if (name === undefined || stream?.kind !== 'stream' || data === undefined) {
       return;
     }
@@ -2012,19 +2068,21 @@ class Interpreter {
     }
   }
 
+  private shadowsColorSpace(resources: PdfDictionaryEntries | undefined, name: Uint8Array, family: string): boolean {
+    const value = this.quietly(dictionaryOf(this.quietly(resources?.get(COLOR_SPACE)))?.get(name));
+    return value !== undefined && value.kind !== 'null' && !(value.kind === 'name' && latin1(value.bytes) === family);
+  }
+
   // A colour space operand: a family name, or a ColorSpace resource (8.6.3).
   private colorSpace(step: Step, name: Uint8Array): ColorSpaceUse {
     const family = latin1(name);
     if (FAMILIES.has(family)) {
       // Table 74: a family name is the space itself; Poppler 25.03 looks it up in the ColorSpace resources of the content and of every stream drawing it first.
-      const shadowed =
-        this.handlers.ambiguous !== undefined &&
-        [...step.scope.resourceChain, step.scope.inherited].some(resources => {
-          const value = this.quietly(dictionaryOf(this.quietly(resources?.get(COLOR_SPACE)))?.get(name));
-          return value !== undefined && value.kind !== 'null' && !(value.kind === 'name' && latin1(value.bytes) === family);
-        });
-      if (shadowed) {
-        this.ambiguity(`${step.where}: a ColorSpace resource is named ${family}`);
+      if (this.handlers.ambiguous !== undefined) {
+        const { resourceChain, inherited } = step.scope;
+        if (resourceChain.some(resources => this.shadowsColorSpace(resources, name, family)) || this.shadowsColorSpace(inherited, name, family)) {
+          this.ambiguity(`${step.where}: a ColorSpace resource is named ${family}`);
+        }
       }
       const space = pdfName(family);
       return { space, resourceName: undefined, components: this.initialComponents(space), pattern: undefined };
@@ -2072,8 +2130,7 @@ class Interpreter {
     stopAt(this.handlers.select?.({ target, use, context: scope.context, sequence: this.sequence++, skippable: scope.skippable }));
   }
 
-  private device(target: 'fill' | 'stroke', family: string, step: Step & { readonly values: ReadonlyArray<PdfDirectObject> }): void {
-    const { values } = step;
+  private device(target: 'fill' | 'stroke', family: string, values: ReadonlyArray<PdfDirectObject>, step: Step): void {
     this.select(
       target,
       { space: pdfName(family), resourceName: undefined, components: values.map((_, index) => number(values, index)), pattern: undefined },
@@ -2125,11 +2182,11 @@ class Interpreter {
     } else if (operator === 'sc' || operator === 'scn') {
       this.setColor('fill', operator === 'sc' ? values.filter(value => value.kind !== 'name') : values, step);
     } else if (operator === 'G' || operator === 'g') {
-      this.device(operator === 'g' ? 'fill' : 'stroke', 'DeviceGray', { ...step, values });
+      this.device(operator === 'g' ? 'fill' : 'stroke', 'DeviceGray', values, step);
     } else if (operator === 'RG' || operator === 'rg') {
-      this.device(operator === 'rg' ? 'fill' : 'stroke', 'DeviceRGB', { ...step, values });
+      this.device(operator === 'rg' ? 'fill' : 'stroke', 'DeviceRGB', values, step);
     } else if (operator === 'K' || operator === 'k') {
-      this.device(operator === 'k' ? 'fill' : 'stroke', 'DeviceCMYK', { ...step, values });
+      this.device(operator === 'k' ? 'fill' : 'stroke', 'DeviceCMYK', values, step);
     } else {
       return false;
     }
@@ -2328,7 +2385,7 @@ class Interpreter {
   // A colour that paints over what is below: not a pattern, whose cells may leave gaps, and not only None colorants, since 8.6.6.4 says "The special colorant name None shall not produce any visible output" and 8.6.6.5 that a None component "shall never be painted"; an Indexed space paints in its base (8.6.6.3).
   private opaque(space: PdfObject | undefined, depth = 0): boolean {
     if (space?.kind === 'name') {
-      return latin1(space.bytes) !== 'Pattern';
+      return space.bytes.length !== PATTERN.length || latin1(space.bytes) !== 'Pattern';
     }
     if (space?.kind !== 'array' || depth > 2) {
       return false;
@@ -2354,7 +2411,8 @@ class Interpreter {
     if (fillAlpha !== 1 || blendMode !== 'Normal' || softMask !== undefined || !this.opaque(fill.space)) {
       return;
     }
-    if (group.alpha !== 1 || group.blendMode !== 'Normal' || group.softMasked) {
+    // Reading a colour space can report warnings and charge work even when no cover is collected.
+    if (this.handlers.cover === undefined || group.alpha !== 1 || group.blendMode !== 'Normal' || group.softMasked) {
       return;
     }
     if (scope.context.sources.some(source => source.kind === 'tiling-pattern' || source.kind === 'type3-glyph' || source.kind === 'soft-mask')) {
@@ -2364,7 +2422,7 @@ class Interpreter {
       const [left, bottom, right, top] = rectangle;
       const placed = clip.classifyQuad([left, bottom, right, bottom, right, top, left, top]);
       if (placed !== 'outside' && placed !== 'unknown') {
-        stopAt(this.handlers.cover?.({ rectangle, clip, context: scope.context, sequence: this.sequence++ }));
+        stopAt(this.handlers.cover({ rectangle, clip, context: scope.context, sequence: this.sequence++ }));
       }
     }
   }
@@ -2375,12 +2433,7 @@ class Interpreter {
     const paint = PATH_PAINTS.get(operator);
     if (paint !== undefined) {
       const hidden = this.hiddenIn(scope);
-      this.paintWith(
-        paint,
-        paint === 'fill-stroke' ? [this.state.fill, this.state.stroke] : [paint === 'fill' ? this.state.fill : this.state.stroke],
-        step,
-        hidden,
-      );
+      this.paintWith(paint, paint === 'stroke' ? this.state.stroke : this.state.fill, paint === 'fill-stroke' ? this.state.stroke : undefined, step, hidden);
       // A hidden fill is not drawn, so it covers nothing.
       if (paint !== 'stroke' && hidden === false) {
         this.cover(scope);
@@ -2449,7 +2502,7 @@ class Interpreter {
       if (object.dictionary.get(IMAGE_MASK)?.kind === 'reference' || object.dictionary.get(COLOR_SPACE) !== undefined) {
         this.ambiguity(`${where}: an image mask with a ColorSpace or an indirect ImageMask`);
       }
-      this.paintWith('image-mask', [this.state.fill], step, hidden);
+      this.paintWith('image-mask', this.state.fill, undefined, step, hidden);
     } else {
       this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], scope, hidden);
     }
@@ -2481,14 +2534,17 @@ class Interpreter {
       const name = key?.kind === 'name' ? (INLINE_KEYS.get(latin1(key.bytes)) ?? latin1(key.bytes)) : '';
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
-    if ([...counts.values()].some(count => count > 1)) {
-      this.ambiguity(`${step.where}: an inline image writes a key more than once`);
+    for (const count of counts.values()) {
+      if (count > 1) {
+        this.ambiguity(`${step.where}: an inline image writes a key more than once`);
+        break;
+      }
     }
     const mask = parameter(['IM', 'ImageMask']);
     if (mask?.kind === 'boolean' && mask.value) {
       const bits = parameter(['BPC', 'BitsPerComponent']);
       this.maskBits(step.where, bits?.kind === 'stray-delimiter' ? undefined : bits);
-      this.paintWith('inline-image-mask', [this.state.fill], step);
+      this.paintWith('inline-image-mask', this.state.fill, undefined, step);
       return;
     }
     const space = parameter(['CS', 'ColorSpace']);

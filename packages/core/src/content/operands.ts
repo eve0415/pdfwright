@@ -80,10 +80,7 @@ const SIGNATURES: ReadonlyMap<string, ReadonlyArray<OperandKind>> = new Map<stri
 
 const VARIABLE = new Set(['SC', 'SCN', 'sc', 'scn', 'BI']);
 
-const matches = (operand: ContentOperand, kind: OperandKind): boolean => {
-  if (operand.kind === 'stray-delimiter') {
-    return false;
-  }
+const matches = (operand: PdfDirectObject, kind: OperandKind): boolean => {
   if (kind === 'number') {
     return numberOf(operand) !== undefined;
   }
@@ -99,30 +96,53 @@ export type Operands =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'bad' };
 
+/** Storage for callers that use the checked operands only until their next check. */
+export interface OperandStorage {
+  readonly kind: 'known';
+  values: ReadonlyArray<PdfDirectObject>;
+  surplus: number;
+}
+
+const UNKNOWN: Operands = { kind: 'unknown' };
+const BAD: Operands = { kind: 'bad' };
+
+const matchesSignature = (
+  operands: ReadonlyArray<ContentOperand>,
+  signature: ReadonlyArray<OperandKind> | undefined,
+): operands is ReadonlyArray<PdfDirectObject> => {
+  for (let index = 0; index < operands.length; index++) {
+    const operand = operands[index];
+    const kind = signature?.[index];
+    if (operand === undefined || operand.kind === 'stray-delimiter' || (kind !== undefined && !matches(operand, kind))) {
+      return false;
+    }
+  }
+  return true;
+};
+
 /**
  * Checks an operation's operands against the operator's signature: the last operands before the operator are the ones it takes, as the Type 3 procedure reader also reads them, and too few or a value of the wrong type is bad.
  * Operators with a variable number of operands come back with all of them.
  */
-export const checkOperands = (operator: string, operands: ReadonlyArray<ContentOperand>): Operands => {
-  if (VARIABLE.has(operator)) {
-    const values = operands.filter(operand => operand.kind !== 'stray-delimiter');
-    return values.length === operands.length ? { kind: 'known', values, surplus: 0 } : { kind: 'bad' };
-  }
+export const checkOperands = (operator: string, operands: ReadonlyArray<ContentOperand>, storage?: OperandStorage): Operands => {
   const signature = SIGNATURES.get(operator);
   if (signature === undefined) {
-    return { kind: 'unknown' };
-  }
-  if (operands.length < signature.length) {
-    return { kind: 'bad' };
-  }
-  const taken = operands.slice(operands.length - signature.length);
-  const values: Array<PdfDirectObject> = [];
-  for (const [index, operand] of taken.entries()) {
-    const kind = signature[index];
-    if (kind === undefined || operand.kind === 'stray-delimiter' || !matches(operand, kind)) {
-      return { kind: 'bad' };
+    if (!VARIABLE.has(operator)) {
+      return UNKNOWN;
     }
-    values.push(operand);
+  } else if (operands.length < signature.length) {
+    return BAD;
   }
-  return { kind: 'known', values, surplus: operands.length - signature.length };
+  const surplus = signature === undefined ? 0 : operands.length - signature.length;
+  const values = surplus === 0 ? operands : operands.slice(surplus);
+  if (!matchesSignature(values, signature)) {
+    return BAD;
+  }
+  if (storage === undefined) {
+    return { kind: 'known', values: surplus === 0 ? values.slice() : values, surplus };
+  }
+  const result = storage;
+  result.values = values;
+  result.surplus = surplus;
+  return result;
 };

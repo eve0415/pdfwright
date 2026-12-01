@@ -21,28 +21,20 @@ export const MAX_RECTANGLES = 64;
 
 // The corners of a polygon that is a rectangle with sides parallel to the page axes and positive area, closed implicitly or by a last point equal to the first.
 const rectangleOf = (polygon: ReadonlyArray<Point>): Rectangle | undefined => {
-  const [first] = polygon;
-  const last = polygon.at(-1);
-  const corners =
-    polygon.length === 5 && first !== undefined && last !== undefined && first[0] === last[0] && first[1] === last[1] ? polygon.slice(0, 4) : polygon;
-  if (corners.length !== 4) {
+  const [a, b, c, d, last] = polygon;
+  if (a === undefined || b === undefined || c === undefined || d === undefined || polygon.length > 5) {
     return undefined;
   }
-  const xs = new Set(corners.map(([x]) => x));
-  const ys = new Set(corners.map(([, y]) => y));
-  // Each side is horizontal or vertical, and they alternate.
-  const sides = corners.map((corner, index) => {
-    const next = corners[(index + 1) % 4] ?? corner;
-    if (corner[1] === next[1] && corner[0] !== next[0]) {
-      return 'horizontal';
-    }
-    return corner[0] === next[0] && corner[1] !== next[1] ? 'vertical' : 'other';
-  });
-  const alternate = sides.every((side, index) => side !== 'other' && side !== sides[(index + 1) % 4]);
-  if (xs.size !== 2 || ys.size !== 2 || !alternate) {
+  if (last !== undefined && (a[0] !== last[0] || a[1] !== last[1])) {
     return undefined;
   }
-  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  // Each side is horizontal or vertical, and they alternate. Opposite corners span the rectangle.
+  const aligned = (a[1] === b[1] && b[0] === c[0] && c[1] === d[1] && d[0] === a[0]) || (a[0] === b[0] && b[1] === c[1] && c[0] === d[0] && d[1] === a[1]);
+  if (!aligned || a[0] === c[0] || a[1] === c[1]) {
+    return undefined;
+  }
+  // Zero coordinates in rectangle bounds are positive zero.
+  return [Math.min(a[0], c[0]) + 0, Math.min(a[1], c[1]) + 0, Math.max(a[0], c[0]) + 0, Math.max(a[1], c[1]) + 0];
 };
 
 // Whether the interiors of two rectangles meet; rectangles that only touch do not.
@@ -80,22 +72,23 @@ export class PathBuilder {
   }
 
   moveTo(x: number, y: number): void {
-    this.current = [];
-    this.keep(this.current, this.point(x, y));
+    this.beginSubpath(x, y);
+  }
+
+  private beginSubpath(x: number, y: number): Array<Point> {
+    const points: Array<Point> = [];
+    this.keep(points, this.point(x, y));
     if (this.count <= MAX_CLIP_VERTICES + 1) {
-      this.subpaths.push(this.current);
+      this.subpaths.push(points);
     }
-    this.user = [x, y];
-    this.start = [x, y];
+    this.current = points;
+    this.user = this.start = [x, y];
+    return points;
   }
 
   // The subpath a segment extends: after h, Table 59 says "Appending another segment to the current path shall begin a new subpath", at the closed subpath's start; with no current point at all, the segment's own first point starts one.
   private extended(x: number, y: number): Array<Point> {
-    if (this.current === undefined) {
-      const [startX, startY] = this.user ?? [x, y];
-      this.moveTo(startX, startY);
-    }
-    return this.current ?? [];
+    return this.current ?? this.beginSubpath(this.user?.[0] ?? x, this.user?.[1] ?? y);
   }
 
   lineTo(x: number, y: number): void {
@@ -106,7 +99,9 @@ export class PathBuilder {
   /** The c operator's operands x1 y1 x2 y2 x3 y3; v and y pass the current point or the end point as the control point they omit. */
   curveTo([x1, y1, x2, y2, x3, y3]: readonly [number, number, number, number, number, number]): void {
     const points = this.extended(x1, y1);
-    const [c1, c2, end] = [this.point(x1, y1), this.point(x2, y2), this.point(x3, y3)];
+    const c1 = this.point(x1, y1);
+    const c2 = this.point(x2, y2);
+    const end = this.point(x3, y3);
     const start = points.at(-1) ?? c1;
     // Wang's bound: n chords of a cubic Bézier curve stay within tolerance t of it when n ≥ √(3/4 × M / t), where M is the largest second difference of the control points.
     const first = Math.hypot(start[0] - 2 * c1[0] + c2[0], start[1] - 2 * c1[1] + c2[1]);
@@ -119,7 +114,10 @@ export class PathBuilder {
     for (let step = 1; step <= computed; step++) {
       const t = step / chords;
       const u = 1 - t;
-      const [a, b, c, d] = [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t];
+      const a = u * u * u;
+      const b = 3 * u * u * t;
+      const c = 3 * u * t * t;
+      const d = t * t * t;
       this.keep(points, [a * start[0] + b * c1[0] + c * c2[0] + d * end[0], a * start[1] + b * c1[1] + c * c2[1] + d * end[1]]);
     }
     this.user = [x3, y3];
@@ -141,10 +139,10 @@ export class PathBuilder {
 
   /** re appends "a rectangle to the current path as a complete subpath" (Table 59). */
   rectangle([x, y, width, height]: readonly [number, number, number, number]): void {
-    this.moveTo(x, y);
-    this.lineTo(x + width, y);
-    this.lineTo(x + width, y + height);
-    this.lineTo(x, y + height);
+    const points = this.beginSubpath(x, y);
+    this.keep(points, this.point(x + width, y));
+    this.keep(points, this.point(x + width, y + height));
+    this.keep(points, this.point(x, y + height));
     this.close();
   }
 
@@ -163,12 +161,11 @@ export class PathBuilder {
     const rectangles: Array<Rectangle> = [];
     for (const polygon of this.subpaths) {
       const rectangle = rectangleOf(polygon);
-      if (rectangle === undefined) {
+      if (rectangle === undefined || rectangles.some(other => overlap(rectangle, other))) {
         return undefined;
       }
       rectangles.push(rectangle);
     }
-    const overlapping = rectangles.some((rectangle, index) => rectangles.slice(index + 1).some(other => overlap(rectangle, other)));
-    return overlapping ? undefined : rectangles;
+    return rectangles;
   }
 }

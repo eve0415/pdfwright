@@ -1,4 +1,5 @@
 import type { ContentOperand } from './contentOperations.ts';
+import type { OperandStorage } from './operands.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -16,6 +17,18 @@ const TRUE: ContentOperand = { kind: 'boolean', value: true };
 const EMPTY_DICTIONARY: ContentOperand = { kind: 'dictionary', entries: new PdfDictionaryEntries() };
 
 describe('operand checking', () => {
+  it('reuses the result and borrows the operands when the operator takes all of them', () => {
+    const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
+    const first = checkOperands('rg', [integer(3), real(0.25), integer(0), integer(1)], storage);
+    expect(first).toBe(storage);
+    expect(first).toStrictEqual({ kind: 'known', values: [real(0.25), integer(0), integer(1)], surplus: 1 });
+    const operands = [integer(4)];
+    const second = checkOperands('w', operands, storage);
+    expect(second).toBe(storage);
+    expect(storage.values).toBe(operands);
+    expect(second).toStrictEqual({ kind: 'known', values: [integer(4)], surplus: 0 });
+  });
+
   it('takes the last operands an operator needs and counts the ones before them', () => {
     // ISO 32000-1:2008, Annex A, Table A.1: cm takes six numbers; the 5 and 4 before them are not its operands.
     expect(checkOperands('cm', [integer(4), integer(5), ...[1, 0, 0, 1, 10, 20].map(value => integer(value))])).toStrictEqual({
