@@ -15,7 +15,7 @@ import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
-import { decodeObjectStream, parseMember } from './objectStream.ts';
+import { decodeObjectStream, parseMember, spanEnds } from './objectStream.ts';
 
 const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
@@ -179,15 +179,15 @@ describe('object streams', () => {
     ).toStrictEqual([]);
   });
 
-  it('walks back over the white space before each distinct member offset once, and charges the bytes walked', () => {
+  it('ends each member span before the white space that precedes the next distinct offset, charging only the decode and the header', () => {
     // Members 11 and 13 share offset 0, whose `1` ends 3 spaces before offset 4; 12 and 15 share offset 4, whose `(ab)` ends 2 spaces before offset 10; the span of 14 at offset 10 is 3 spaces.
     const stream = objectStream('11 0 13 0 12 4 15 4 14 10 ', '1   (ab)     ');
     const decodeUnder = (limit: number) => {
       const meter = processedBytesBudget(limit);
       return { members: decodeObjectStream(12, stream, context([]), meter).members, used: meter.used };
     };
-    // 39 bytes of raw data, 25 bytes of header scanned, and 3 + 2 + 3 bytes of white space each walked once.
-    expect(decodeUnder(72)).toStrictEqual({
+    // 39 bytes of raw data and 25 bytes of header scanned; the 3 + 2 + 3 bytes of white space walked lie within the decoded data, which is charged.
+    expect(decodeUnder(64)).toStrictEqual({
       members: [
         { objectNumber: 11, start: 26, end: 27 },
         { objectNumber: 13, start: 26, end: 27 },
@@ -195,10 +195,10 @@ describe('object streams', () => {
         { objectNumber: 15, start: 30, end: 34 },
         { objectNumber: 14, start: 36, end: 36 },
       ],
-      used: 72,
+      used: 64,
     });
-    expect(() => decodeUnder(71)).toThrow(ResourceLimitError);
-    expect(() => decodeUnder(71)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(() => decodeUnder(63)).toThrow(ResourceLimitError);
+    expect(() => decodeUnder(63)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('reads as many members as maxObjectStreamMembers and refuses one more', () => {
@@ -210,7 +210,35 @@ describe('object streams', () => {
   });
 });
 
+// The end a member at `start` has when each member walks back on its own from the next greater offset.
+const memberEnd = (data: Uint8Array, starts: ReadonlyArray<number>, start: number): number => {
+  let end = Math.min(...starts.filter(other => other > start), data.length);
+  while (end > start && [0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20].includes(data[end - 1] ?? 0)) {
+    end--;
+  }
+  return end;
+};
+
 describe('properties', () => {
+  it('walks at most the decoded data once, however many members share an offset, and ends each span as a walk of its own would', () => {
+    fc.assert(
+      fc.property(
+        fc
+          .array(fc.constantFrom(0x20, 0x0a, 0x78), { maxLength: 40 })
+          .chain(data => fc.tuple(fc.constant(Uint8Array.from(data)), fc.array(fc.integer({ min: 0, max: data.length }), { minLength: 1, maxLength: 12 }))),
+        ([data, starts]) => {
+          const sorted = starts.toSorted((left, right) => left - right);
+          const distinct = [...new Set(sorted)];
+          const { ends, walked } = spanEnds(data, sorted);
+          // Each distinct offset walks back from the next one, so the walks cover disjoint gaps: the bytes from each span's end to the next offset or the end of the data.
+          const gaps = distinct.reduce((sum, start, index) => sum + (distinct[index + 1] ?? data.length) - memberEnd(data, starts, start), 0);
+          expect([distinct.map(start => ends.get(start)), walked]).toStrictEqual([distinct.map(start => memberEnd(data, starts, start)), gaps]);
+          expect(walked).toBeLessThanOrEqual(data.length - (sorted[0] ?? 0));
+        },
+      ),
+    );
+  });
+
   // Values whose serialization is the text they are written as.
   const body = fc.constantFrom('5', '-3', 'null', 'true', '(abc)', '/Name', '[1 2]', '<</A 1>>', '<</A[1 (x)]>>', '2 0 R');
 

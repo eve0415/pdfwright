@@ -66,9 +66,18 @@ const readHeader = (data: Uint8Array, count: number, context: LexContext, meter:
   return pairs;
 };
 
-// The end of the span at each distinct start in `sorted`: the next greater start, or the end of the data, with the white space before it trimmed.
-// One backward pass walks each gap between distinct starts once, however many members share a start, and charges the bytes it walks to `meter`.
-const spanEnds = (data: Uint8Array, sorted: ReadonlyArray<number>, meter: WorkBudget): Map<number, number> => {
+/** The ends of member spans by start offset, and the bytes walked back over to find them. */
+export interface SpanEnds {
+  readonly ends: ReadonlyMap<number, number>;
+  readonly walked: number;
+}
+
+/**
+ * The end of the span at each distinct start in `sorted`, which lists member offsets in increasing order: the next greater start, or the end of the data, with the white space before it trimmed.
+ * One backward pass walks back from each distinct start's successor once, however many members share the start, so the walks cover disjoint gaps and `walked`, the bytes stepped over, is at most the length of `data`.
+ * The walk is therefore not charged: decoding `data` already charged its length.
+ */
+export const spanEnds = (data: Uint8Array, sorted: ReadonlyArray<number>): SpanEnds => {
   const ends = new Map<number, number>();
   let next = data.length;
   let walked = 0;
@@ -85,11 +94,10 @@ const spanEnds = (data: Uint8Array, sorted: ReadonlyArray<number>, meter: WorkBu
     ends.set(start, end);
     next = start;
   }
-  meter.charge(walked);
-  return ends;
+  return { ends, walked };
 };
 
-/** Decodes an object stream and locates its members (ISO 32000-1:2008, 7.5.7, Table 16), charging the decode, the header's parse and the search for each distinct span's end to `meter`. */
+/** Decodes an object stream and locates its members (ISO 32000-1:2008, 7.5.7, Table 16), charging the decode and the header's parse to `meter`. */
 export const decodeObjectStream = (objectNumber: number, stream: PdfObject, context: ObjectStreamContext, meter: WorkBudget): DecodedObjectStream => {
   if (stream.kind !== 'stream') {
     throw new ParseError(`object ${String(objectNumber)} is not an object stream`, 0);
@@ -133,7 +141,7 @@ export const decodeObjectStream = (objectNumber: number, stream: PdfObject, cont
   if ((sorted.at(-1) ?? 0) > data.length) {
     throw new ParseError(`object stream ${String(objectNumber)} places a member beyond its data`, 0);
   }
-  const ends = spanEnds(data, sorted, meter);
+  const { ends } = spanEnds(data, sorted);
   const members = starts.map((start, index) => ({ objectNumber: pairs[index * 2] ?? 0, start, end: ends.get(start) ?? start }));
   const extended = dictionary.get(EXTENDS);
   const decoded = { objectNumber, data, members };
