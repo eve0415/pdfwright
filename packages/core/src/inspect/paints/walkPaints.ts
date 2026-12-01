@@ -747,7 +747,7 @@ class PaintWalker {
     if (irregular.length > 0) {
       const listed = irregular.slice(0, 8).join(', ');
       this.ambiguous(
-        `${irregular.length === 1 ? 'object' : 'objects'} ${listed}${irregular.length > 8 ? ' and others' : ''} ${irregular.length === 1 ? 'is' : 'are'} not regularly written:a number of more than ${String(REGULAR_NUMBER_LENGTH)} characters, a name renderers read differently, a stream that does not end where its Length says, or an object stream whose header or Length renderers read differently`,
+        `${irregular.length === 1 ? 'object' : 'objects'} ${listed}${irregular.length > 8 ? ' and others' : ''} ${irregular.length === 1 ? 'is' : 'are'} not regularly written: a number of more than ${String(REGULAR_NUMBER_LENGTH)} characters, a name renderers read differently, an integer without endobj, an object the cross-reference data has no entry for, a stream that does not end where its Length says, an object stream whose header or Length renderers read differently, or an object that cannot be read again`,
       );
     }
     // 7.3.4.2 reads a carriage return in a literal string as a line feed, alone or with one; MuPDF 1.25.1 and Poppler 25.03 keep both bytes, and Ghostscript reads a line feed before it otherwise, which changes the colours of an Indexed lookup written as a string.
