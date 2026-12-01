@@ -439,6 +439,20 @@ describe('loading documents', () => {
     ]);
   });
 
+  it('reconstructs a file with as many readable copies as maxRecoveredObjects and refuses one with more', () => {
+    // Objects 1 and 2 and two copies of object 3: four readable copies, of three objects.
+    const updated = buildPdf([
+      { xref: 'classic', objects: [catalog, pages, { number: 3, body: '(old)' }], trailer: '/Root 1 0 R' },
+      { xref: 'classic', objects: [{ number: 3, body: '(new)' }], trailer: '/Root 1 0 R' },
+    ]);
+    const broken = edited(updated.text, /startxref\n\d+\n%%EOF\n$/u, 'startxref\n1\n%%EOF\n');
+    expect(load(broken, { recovery: 'latest', maxRecoveredObjects: 4 }).structure.status).toBe('reconstructed');
+    expect(() => load(broken, { recovery: 'latest', maxRecoveredObjects: 3 })).toThrow(ResourceLimitError);
+    expect(() => load(broken, { recovery: 'latest', maxRecoveredObjects: 3 })).toThrow(expect.objectContaining({ reason: 'max-recovered-objects' }));
+    // A file read through its cross-reference data records no copies.
+    expect(load(updated.text, { maxRecoveredObjects: 0 }).structure.status).toBe('intact');
+  });
+
   it.each([
     ['/N 1/First 4/Filter/UnknownDecode', '9 0 null'],
     ['/N 1/First 4/Filter/FlateDecode', 'invalid'],
@@ -601,7 +615,7 @@ const loadOutcome = (bytes: Uint8Array): string => {
 };
 
 describe('options and arguments', () => {
-  it.each(['maxDecodedBytes', 'maxNesting', 'maxObjectStreamMembers', 'parsedObjectCacheBytes', 'maxPageTreeDepth'] as const)(
+  it.each(['maxDecodedBytes', 'maxNesting', 'maxObjectStreamMembers', 'maxRecoveredObjects', 'parsedObjectCacheBytes', 'maxPageTreeDepth'] as const)(
     'refuses a %s that is not a non-negative safe integer',
     option => {
       expect(

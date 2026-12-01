@@ -52,6 +52,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-output-bytes` — Bytes emitted by the flate inflater, bounded by maxOutputBytes.
  * - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
  * - `max-processed-bytes` — Stream bytes decoded and file syntax parsed by one operation, bounded by maxProcessedBytes.
+ * - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.
  * - `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
  * - `max-scans` — Scans read from a JPEG, bounded by maxScans.
  * - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
@@ -121,6 +122,7 @@ export type ResourceLimitReason =
   | 'max-output-bytes'
   | 'max-page-tree-depth'
   | 'max-processed-bytes'
+  | 'max-recovered-objects'
   | 'max-row-bytes'
   | 'max-scans'
   | 'max-table-gap-entries'

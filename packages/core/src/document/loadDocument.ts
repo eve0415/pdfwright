@@ -31,6 +31,7 @@ import { fullRewrite } from '../save/fullRewrite.ts';
 import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts';
 import { measureStreams } from '../save/producedStream.ts';
 import { locateHeader } from '../xref/locate.ts';
+import { DEFAULT_MAX_RECOVERED_OBJECTS } from '../xref/recover.ts';
 
 import { materializeFonts } from './appendContent.ts';
 import { createDocumentHandles } from './documentHandles.ts';
@@ -78,6 +79,8 @@ export interface LoadOptions {
   generationMismatch?: 'error' | 'null';
   /** A reconstruction that finds differing copies of one object: throw ('refuse-ambiguous', the default) or use the latest copy. */
   recovery?: 'refuse-ambiguous' | 'latest';
+  /** Most readable copies of objects, top-level objects and object-stream members alike, that a reconstruction of a damaged file may find; default 1,000,000. Past it, ResourceLimitError with reason `max-recovered-objects`. */
+  maxRecoveredObjects?: number;
   /** Whether newly added colorant names must use printable ASCII bytes. */
   colorantPolicy?: { asciiOnly?: boolean };
 }
@@ -154,6 +157,7 @@ const sessionOptions = (options: LoadOptions): LoadSession['options'] => ({
   parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
   generationMismatch: options.generationMismatch ?? 'error',
   recovery: options.recovery ?? 'refuse-ambiguous',
+  maxRecoveredObjects: count(options.maxRecoveredObjects, DEFAULT_MAX_RECOVERED_OBJECTS, 'maxRecoveredObjects'),
 });
 
 const recoverySaveWarnings = (warnings: ReadonlyArray<LoadWarning>): Array<SaveWarning> => {
