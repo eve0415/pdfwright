@@ -3,6 +3,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ByteSource } from './byteSource.ts';
+import type { EndstreamSearch } from './endstreamIndex.ts';
 import type { LexContext, LexWindow, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 import type { FileParseLimits } from './parseObject.ts';
@@ -35,10 +36,8 @@ export interface ParsedIndirectObject {
 export interface IndirectObjectContext extends LexContext, FileParseLimits {
   /** Resolves an indirect stream Length (ISO 32000-1:2008, 7.3.10, EXAMPLE 3); undefined when it cannot be resolved. */
   readonly resolveLength?: (objectNumber: number, generation: number) => number | undefined;
-  /** Offset of the last endstream keyword in the source, when known, so that a stream starting after it fails at once. */
-  readonly lastEndstream?: number | (() => number);
-  /** Finds a recovered endstream's absolute offset from an index of the source, without scanning its bytes again. */
-  readonly findEndstream?: (dataStart: number) => number | undefined;
+  /** Finds where a stream whose Length does not hold ends, from an index of the whole source, so that the searches of many streams do not read the same bytes again; without it, the parse searches its window. */
+  readonly findEndstream?: EndstreamSearch;
   /**
    * The source the window was taken from. Stream data is then taken from it rather than from the window, as a view of the segment that holds it or as one copy when it spans segments.
    * With a Length that holds, the bytes after the data are read from the source at their own offset, each once however the segments split them, so that no window has to hold the data or the white space after it.
@@ -104,7 +103,13 @@ const dataStartAfter = (lexer: Lexer, keywordEnd: number): number => {
 };
 
 // ISO 32000-1:2008, 7.3.8.2, Table 5, Length: "The number of bytes from the beginning of the line following the keyword stream to the last byte just before the keyword endstream. (There may be an additional EOL marker, preceding endstream, that is not included in the count".
-const endstreamAfterData = (lexer: Lexer, dataEnd: number): number | undefined => {
+// Where the white space after the data ends, and whether endstream starts there.
+interface DataEnding {
+  readonly position: number;
+  readonly found: boolean;
+}
+
+const endstreamAfterData = (lexer: Lexer, dataEnd: number): DataEnding => {
   let position = dataEnd;
   if (!lexer.atEnd(position) && lexer.bytes[position] === 0x0d) {
     position++;
@@ -115,7 +120,7 @@ const endstreamAfterData = (lexer: Lexer, dataEnd: number): number | undefined =
   while (!lexer.atEnd(position) && isWhitespace(lexer.bytes[position] ?? 0)) {
     position++;
   }
-  return matchesAt(lexer, position, ENDSTREAM) ? position : undefined;
+  return { position, found: matchesAt(lexer, position, ENDSTREAM) };
 };
 
 const declaredLength = (dictionary: PdfDictionaryEntries, context: IndirectObjectContext): number | undefined => {
@@ -142,60 +147,78 @@ const followedByEndobj = (lexer: Lexer, endstream: number): boolean => {
   return matchesAt(lexer, position, ENDOBJ);
 };
 
+const noEndstream = (dataStart: number): ParseError => new ParseError('stream data has no endstream keyword', dataStart);
+
 // Readers recover a stream whose Length is missing or wrong by searching for endstream. Data can contain the bytes "endstream", so of the first two occurrences the one followed by endobj is preferred, else the first.
-const searchEndstream = (lexer: Lexer, dataStart: number, context: IndirectObjectContext): number => {
+// Without an index of the source, the window is searched forward from the data, and each byte the search reads is charged.
+const searchEndstream = (lexer: Lexer, dataStart: number, context: IndirectObjectContext, meter: WorkBudget): number => {
   if (context.findEndstream !== undefined) {
-    const found = context.findEndstream(lexer.base + dataStart);
+    const found = context.findEndstream(lexer.base + dataStart, meter);
     if (found === undefined || lexer.atEnd(found - lexer.base + ENDSTREAM.length - 1)) {
-      throw new ParseError('stream data has no endstream keyword', lexer.base + dataStart);
+      throw noEndstream(lexer.base + dataStart);
     }
     return found - lexer.base;
   }
   const { bytes } = lexer;
-  const lastEndstream = typeof context.lastEndstream === 'function' ? context.lastEndstream() : context.lastEndstream;
-  if (lastEndstream !== undefined && lexer.base + dataStart > lastEndstream) {
-    throw new ParseError('stream data has no endstream keyword', lexer.base + dataStart);
-  }
   const found: Array<number> = [];
+  let searched = dataStart;
   for (let position = bytes.indexOf(ENDSTREAM[0] ?? 0, dataStart); found.length < 2; position = bytes.indexOf(ENDSTREAM[0] ?? 0, position + 1)) {
     if (position < 0) {
       lexer.atEnd(bytes.length);
+      searched = bytes.length;
       break;
     }
     if (matchesAt(lexer, position, ENDSTREAM)) {
+      searched = position + ENDSTREAM.length;
       if (followedByEndobj(lexer, position)) {
+        meter.charge(searched - dataStart);
         return position;
       }
       found.push(position);
     }
   }
+  meter.charge(searched - dataStart);
   const [first] = found;
   if (first === undefined) {
-    throw new ParseError('stream data has no endstream keyword', lexer.base + dataStart);
+    throw noEndstream(lexer.base + dataStart);
   }
   return first;
+};
+
+// The end of the data before the endstream keyword at `keyword`: one end-of-line marker before endstream is not part of the data (Table 5, Length).
+const dataEndBefore = (byteAt: (offset: number) => number | undefined, dataStart: number, keyword: number): number => {
+  let dataEnd = keyword;
+  if (dataEnd > dataStart && byteAt(dataEnd - 1) === 0x0a) {
+    dataEnd--;
+  }
+  if (dataEnd > dataStart && byteAt(dataEnd - 1) === 0x0d) {
+    dataEnd--;
+  }
+  return dataEnd;
+};
+
+const warnRecovered = (lexer: Lexer, length: number | undefined, dataStart: number, found: number): void => {
+  const declared = length === undefined ? 'missing or unresolvable' : String(length);
+  lexer.warn({ code: 'stream-length-recovered', detail: `stream Length ${declared}, found ${String(found)} bytes before endstream` }, dataStart);
 };
 
 const streamExtent = (
   lexer: Lexer,
   { dataStart, length }: { readonly dataStart: number; readonly length: number | undefined },
   context: IndirectObjectContext,
+  meter: WorkBudget,
 ): StreamExtent => {
-  const endstream = length === undefined ? undefined : endstreamAfterData(lexer, dataStart + length);
-  if (length !== undefined && endstream !== undefined) {
-    return { dataStart, dataEnd: dataStart + length, endstreamEnd: endstream + ENDSTREAM.length };
+  if (length !== undefined) {
+    const endstream = endstreamAfterData(lexer, dataStart + length);
+    if (endstream.found) {
+      return { dataStart, dataEnd: dataStart + length, endstreamEnd: endstream.position + ENDSTREAM.length };
+    }
+    // The white space read where the Length points, which does not end the data there, is charged, so that many Lengths pointing into one run of it cost what they read.
+    meter.charge(Math.max(endstream.position - dataStart - length, 0));
   }
-  const found = searchEndstream(lexer, dataStart, context);
-  let dataEnd = found;
-  // One end-of-line marker before endstream is not part of the data (Table 5, Length).
-  if (dataEnd > dataStart && lexer.bytes[dataEnd - 1] === 0x0a) {
-    dataEnd--;
-  }
-  if (dataEnd > dataStart && lexer.bytes[dataEnd - 1] === 0x0d) {
-    dataEnd--;
-  }
-  const declared = length === undefined ? 'missing or unresolvable' : String(length);
-  lexer.warn({ code: 'stream-length-recovered', detail: `stream Length ${declared}, found ${String(dataEnd - dataStart)} bytes before endstream` }, dataStart);
+  const found = searchEndstream(lexer, dataStart, context, meter);
+  const dataEnd = dataEndBefore(offset => lexer.bytes[offset], dataStart, found);
+  warnRecovered(lexer, length, dataStart, dataEnd - dataStart);
   return { dataStart, dataEnd, endstreamEnd: found + ENDSTREAM.length };
 };
 
@@ -281,7 +304,7 @@ const blankEnd = (source: ByteSource, offset: number, meter: WorkBudget): number
 
 /**
  * Reads the ending of stream data that ends at `dataEnd` in `window` from the source, scanning each byte once across segments, so that no window has to hold the ending; undefined when endstream does not follow the data there.
- * It reads what a parse of one window reads and charges what that parse charges, and charges as well the white space after the end-of-line marker before endstream.
+ * It reads what a parse of one window reads and charges what that parse charges, and charges as well the white space after the end-of-line marker before endstream, also when endstream does not follow it.
  */
 const endingInSource = (source: ByteSource, window: LexWindow, dataEnd: number, context: LexContext, meter: WorkBudget): Ending | undefined => {
   // ISO 32000-1:2008, 7.3.8.1: an end-of-line marker may follow the data before endstream, and Table 5 leaves it out of Length.
@@ -293,12 +316,15 @@ const endingInSource = (source: ByteSource, window: LexWindow, dataEnd: number, 
     position++;
   }
   const keyword = source.blankEnd(position, false);
-  // Without endstream there, the parse reads the object from windows instead, as a parse without the source does, and that read is charged as it is there.
+  meter.charge(keyword - position);
   if (!ENDSTREAM.every((byte, index) => source.byteAt(keyword + index) === byte)) {
     return undefined;
   }
-  meter.charge(keyword - position);
-  const endstreamEnd = keyword + ENDSTREAM.length;
+  return endingAfter(source, window, keyword + ENDSTREAM.length, context, meter);
+};
+
+// Reads from the source what follows the endstream keyword that ends at `endstreamEnd`.
+const endingAfter = (source: ByteSource, window: LexWindow, endstreamEnd: number, context: LexContext, meter: WorkBudget): Ending => {
   // ISO 32000-1:2008, 7.3.10: endobj closes the object, and a missing one is repaired where the next structure starts.
   const closing = tokenAt(source, window, blankEnd(source, endstreamEnd, meter), context, meter);
   if (closing.kind === 'keyword' && closing.keyword === 'endobj') {
@@ -323,7 +349,10 @@ interface ParseState {
   clean: boolean;
 }
 
-/** Parses the indirect object whose header starts at `local` in `window`, charging the parse to `meter` also when it fails; the search for an endstream keyword is not charged, nor, without `source`, the white space before endstream. */
+/**
+ * Parses the indirect object whose header starts at `local` in `window`, charging the parse to `meter` also when it fails, with the bytes read searching for the endstream keyword of a stream whose Length does not hold.
+ * Without `source`, the white space before an endstream keyword that the Length finds is not charged.
+ */
 export const parseIndirectObject = (window: LexWindow, local: number, context: IndirectObjectContext, meter: WorkBudget): ParsedIndirectObject => {
   const state: ParseState = { objectNumber: undefined, clean: true };
   const lexer = new Lexer(window, local, {
@@ -362,10 +391,9 @@ const parseFrom = (
     }
     const dataStart = dataStartAfter(lexer, afterValue.end);
     const length = declaredLength(direct.entries, context);
-    const { source: whole } = context;
-    const ending = whole === undefined || length === undefined ? undefined : endingInSource(whole, window, dataStart + length, lexer.context, meter);
-    if (whole !== undefined && length !== undefined && ending !== undefined) {
-      const dataEnd = base + dataStart + length;
+    const { source: whole, findEndstream } = context;
+    // The object read from the source, its data ending at the absolute offset `dataEnd`.
+    const fromSource = (source: ByteSource, dataEnd: number, ending: Ending): ParsedIndirectObject => {
       const read: FileSource['stream'] = { dictionaryEnd: base + valueEnd, dataStart: base + dataStart, dataEnd };
       const span = {
         kind: 'file',
@@ -379,12 +407,26 @@ const parseFrom = (
         value: {
           kind: 'stream',
           dictionary: direct.entries,
-          data: context.data === 'skip' ? new Uint8Array() : whole.streamBytes(read.dataStart, dataEnd, meter),
+          data: context.data === 'skip' ? new Uint8Array() : source.streamBytes(read.dataStart, dataEnd, meter),
         },
         source: { ...span, stream: read, clean: state.clean },
       };
+    };
+    const ending = whole === undefined || length === undefined ? undefined : endingInSource(whole, window, dataStart + length, lexer.context, meter);
+    if (whole !== undefined && length !== undefined && ending !== undefined) {
+      return fromSource(whole, base + dataStart + length, ending);
     }
-    const extent = streamExtent(lexer, { dataStart, length }, context);
+    // With an index, a stream whose Length does not hold is read from the source too, so that no window has to grow to its endstream.
+    if (whole !== undefined && findEndstream !== undefined) {
+      const keyword = findEndstream(base + dataStart, meter);
+      if (keyword === undefined) {
+        throw noEndstream(base + dataStart);
+      }
+      const dataEnd = dataEndBefore(offset => whole.byteAt(offset), base + dataStart, keyword);
+      warnRecovered(lexer, length, dataStart, dataEnd - base - dataStart);
+      return fromSource(whole, dataEnd, endingAfter(whole, window, keyword + ENDSTREAM.length, lexer.context, meter));
+    }
+    const extent = streamExtent(lexer, { dataStart, length }, context, meter);
     let data: StreamBytes;
     if (context.data === 'skip') {
       data = new Uint8Array();

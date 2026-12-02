@@ -144,7 +144,18 @@ const readEntries = (reader: EntryReader, { index, total }: Layout): Array<XrefE
 export const readXrefStream = (source: ByteSource, offset: number, context: XrefContext): StreamSection => {
   const meter = currentMeter();
   const object = source.parseAt(offset, context, (window, local, lexContext) =>
-    parseIndirectObject(window, local, { ...lexContext, maxNesting: context.maxNesting, maxObjectValues: context.maxObjectValues, source }, meter),
+    parseIndirectObject(
+      window,
+      local,
+      {
+        ...lexContext,
+        maxNesting: context.maxNesting,
+        maxObjectValues: context.maxObjectValues,
+        source,
+        ...(context.findEndstream === undefined ? undefined : { findEndstream: context.findEndstream }),
+      },
+      meter,
+    ),
   );
   const { value, source: extent } = object;
   const at = extent.objectStart;

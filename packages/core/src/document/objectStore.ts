@@ -1,6 +1,7 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
+import type { EndstreamSearch } from '../parse/endstreamIndex.ts';
 import type { FileSource } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -16,6 +17,7 @@ import { isExhausted } from '../error/workBudget.ts';
 import { readDecodeInputs } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { contiguousStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
@@ -137,8 +139,6 @@ const quietly = (): void => {
   // Reported when the object was first read.
 };
 
-const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
-
 /** The objects of a source file: resolved lazily from their byte spans and kept in a bounded cache. */
 export class ObjectStore {
   readonly source: ByteSource;
@@ -166,12 +166,14 @@ export class ObjectStore {
   private readonly lengthHolders = new Map<number, LengthHolder>();
   private watcher: ((objectNumber: number) => void) | undefined = undefined;
   private readonly dangling = new Set<string>();
-  private lastEndstream: number | undefined;
+  // Where each stream whose Length does not hold ends: the load's index of the source when it has one, else one of the store's own.
+  private readonly findEndstream: EndstreamSearch;
 
   constructor(source: ByteSource, index: ObjectIndex, context: StoreContext) {
     this.source = source;
     this.index = index;
     this.context = context;
+    this.findEndstream = context.findEndstream ?? new EndstreamIndex(source).search;
   }
 
   /** Parsing limits retained from the load and reused when source syntax is parsed again. */
@@ -420,11 +422,6 @@ export class ObjectStore {
     }
   }
 
-  private endstreamHint(): number {
-    this.lastEndstream ??= this.source.lastIndexOf(ENDSTREAM);
-    return this.lastEndstream;
-  }
-
   /** Whether a dictionary in the object, as parsed from the source, holds a key more than once (ISO 32000-1:2008, 7.3.7: "Multiple entries in the same dictionary shall not have the same key"). */
   hasDuplicateKeys(objectNumber: number): boolean {
     return this.duplicateKeys.has(objectNumber);
@@ -459,7 +456,7 @@ export class ObjectStore {
             maxNesting: this.context.maxNesting,
             maxObjectValues: this.context.maxObjectValues,
             resolveLength: (number, generation) => this.resolveLength(number, generation),
-            lastEndstream: () => this.endstreamHint(),
+            findEndstream: this.findEndstream,
             source: this.source,
             data,
           },
@@ -478,7 +475,7 @@ export class ObjectStore {
 
   /**
    * The parsed object from the cache when present, and otherwise parsed without a stream's data, a stream then not cached: its data is then empty, and its source says where the data is, without allocating views of that data.
-   * A stream whose Length does not hold is read as load reads it, its end found through windows that may copy data, with the same span.
+   * A stream whose Length does not hold is read as load reads it, its end found from the index of the source's endstream keywords, with the same span.
    */
   loadWithoutData(objectNumber: number): StoredObject | undefined {
     this.watcher?.(objectNumber);
@@ -578,7 +575,7 @@ export class ObjectStore {
             lengths.push(number);
             return lengthOf(number);
           },
-          lastEndstream: () => this.endstreamHint(),
+          findEndstream: this.findEndstream,
           source: this.source,
           data,
         },

@@ -17,6 +17,7 @@ import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { searchedBytes } from '../testing/searchedBytes.ts';
 
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -541,6 +542,36 @@ describe('loading documents', () => {
     const first = buildPdf([{ xref: 'classic', objects: [linearization, catalog, pages], trailer: '/Root 1 0 R' }]);
     const later = buildPdf([{ xref: 'classic', objects: [catalog, linearization, pages], trailer: '/Root 1 0 R' }]);
     expect([loadDocument(first.bytes).structure.linearized, loadDocument(later.bytes).structure.linearized]).toStrictEqual([true, false]);
+  });
+});
+
+// `sections` cross-reference streams, each after a string of 20,000 letters e, with Length 0 and every endstream keyword but the last overwritten at the same length, so that the data of each runs to the end of the file.
+const chain = (sections: number): Uint8Array => {
+  const pdf = buildPdf(
+    Array.from({ length: sections }, (_, index) => ({
+      xref: 'stream' as const,
+      objects: [...(index === 0 ? [catalog, pages] : []), { number: 10 + index, body: `(${'e'.repeat(20_000)})` }],
+      trailer: '/Root 1 0 R',
+    })),
+  );
+  const last = pdf.text.lastIndexOf('endstream');
+  const text = pdf.text
+    .replaceAll(/\/Length \d+>>/gu, length => `/Length 0${' '.repeat(length.length - '/Length 0>>'.length)}>>`)
+    .replaceAll('endstream', (keyword, offset: number) => (offset === last ? keyword : 'xndstream'));
+  return latin1Bytes(text);
+};
+
+describe('cross-reference streams whose Length does not hold', () => {
+  it('reads the chain with each byte searched for endstream at most once, however many sections it has', () => {
+    const bytes = chain(4);
+    let document: LoadedDocument | undefined;
+    const searched = searchedBytes(0x65, () => {
+      document = loadDocument(bytes);
+    });
+    expect([document?.structure.sections.length, document?.warnings.filter(warning => warning.code === 'stream-length-recovered').length]).toStrictEqual([
+      4, 4,
+    ]);
+    expect(searched).toBeLessThanOrEqual(bytes.length);
   });
 });
 

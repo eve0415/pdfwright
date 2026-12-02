@@ -16,6 +16,7 @@ import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { comparison } from '../testing/byteComparison.ts';
 
 import { ByteSource } from './byteSource.ts';
+import { EndstreamIndex } from './endstreamIndex.ts';
 import { parseIndirectObject } from './indirectObject.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from './lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from './parseObject.ts';
@@ -33,7 +34,7 @@ interface Result {
   warnings: Array<LoadWarning>;
 }
 
-type Hooks = Pick<IndirectObjectContext, 'findEndstream' | 'lastEndstream'>;
+type Hooks = Pick<IndirectObjectContext, 'findEndstream'>;
 
 it('counts the stream dictionary as the object and leaves the raw stream data outside the count', () => {
   const bytes = encode('7 0 obj\n<</Length 3>>\nstream\nabc\nendstream\nendobj');
@@ -82,19 +83,25 @@ const parse = (text: string, offset = 0, base = 0, hooks: Hooks = {}, warnings: 
 const data = (result: Result): string =>
   result.object.value.kind === 'stream' ? new TextDecoder('latin1').decode(contiguousStreamBytes(result.object.value.data)) : '';
 
-// The context a parse gets: with the source when it reads from the source, and with the window alone otherwise.
-const objectContext = (context: LexContext, source: ByteSource, reading: 'window' | 'source'): IndirectObjectContext => {
+// How a parse reads: from its window alone, from the source, or from the source with an index of its endstream keywords, as a loaded document reads.
+type Reading = 'window' | 'source' | 'indexed';
+
+// The context a parse gets for each way of reading.
+const objectContext = (context: LexContext, source: ByteSource, reading: Reading): IndirectObjectContext => {
   const limits = { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES };
-  return reading === 'source' ? { ...limits, source } : limits;
+  if (reading === 'window') {
+    return limits;
+  }
+  return reading === 'source' ? { ...limits, source } : { ...limits, source, findEndstream: new EndstreamIndex(source).search };
 };
 
-const parseInSource = (source: ByteSource, offset: number, reading: 'window' | 'source' = 'window'): ParsedIndirectObject =>
+const parseInSource = (source: ByteSource, offset: number, reading: Reading = 'window'): ParsedIndirectObject =>
   source.parseAt(offset, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, context) =>
     parseIndirectObject(window, local, objectContext(context, source, reading), unlimited()),
   );
 
 // Parses the object after the comment that starts the file, collecting its warnings.
-const parseCollecting = (source: ByteSource, reading: 'window' | 'source' = 'window'): Result => {
+const parseCollecting = (source: ByteSource, reading: Reading = 'window'): Result => {
   const warnings: Array<LoadWarning> = [];
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
@@ -257,23 +264,12 @@ describe('indirect object parser', () => {
     ]);
   });
 
-  // The data holds an endstream that a scan would find, so each failure shows that the hook decided it.
-  it.each([
-    ['the index finds no endstream', { findEndstream: () => undefined }],
-    ['the last endstream lies before the data', { lastEndstream: 5 }],
-    ['a function places the last endstream before the data', { lastEndstream: () => 5 }],
-  ] as const satisfies Array<[string, Hooks]>)('rejects recovery when %s', (_, hooks) => {
+  // The data holds an endstream that a scan would find, so the failure shows that the index decided it.
+  it('rejects recovery when the index finds no endstream', () => {
     const text = '1 0 obj <<>> stream\nabc\nendstream endobj';
+    const hooks: Hooks = { findEndstream: () => undefined };
     expect(() => parse(text, 0, 0, hooks)).toThrow(ParseError);
     expect(() => parse(text, 0, 0, hooks)).toThrow(expect.objectContaining({ offset: 20 }));
-  });
-
-  // Only a stream starting after the last endstream fails at once, so data starting at that endstream is still searched.
-  it('rejects recovery one byte past the last endstream and recovers data that starts at it', () => {
-    const text = '1 0 obj <<>> stream\nendstream endobj';
-    expect(() => parse(text, 0, 0, { lastEndstream: 19 })).toThrow(ParseError);
-    expect(() => parse(text, 0, 0, { lastEndstream: 19 })).toThrow(expect.objectContaining({ offset: 20 }));
-    expect(data(parse(text, 0, 0, { lastEndstream: 20 }))).toBe('');
   });
 
   it('parses an object whose stream crosses segment boundaries', () => {
@@ -467,12 +463,12 @@ describe('properties', () => {
     );
   });
 
-  it('parses an object the same way reading from the source as from windows, however the file is split', () => {
+  it.each(['source', 'indexed'] as const)('parses an object the same way reading from the %s as from windows, however the file is split', reading => {
     fc.assert(
       fc.property(object, fc.array(fc.nat(), { maxLength: 6 }), (whole, cuts) => {
         const points = [...new Set(cuts.map(cut => cut % (whole.length + 1)))].toSorted((left, right) => left - right);
         const segments = [0, ...points].map((start, index) => whole.subarray(start, points[index] ?? whole.length));
-        const actual = splitStreamData(parseCollecting(new ByteSource(segments), 'source'));
+        const actual = splitStreamData(parseCollecting(new ByteSource(segments), reading));
         const expected = splitStreamData(parseCollecting(new ByteSource(whole)));
         expect(actual.rest).toStrictEqual(expected.rest);
         expect(comparison(actual.data, expected.data)).toStrictEqual([expected.data.byteLength, -1]);
@@ -505,6 +501,18 @@ describe('processed bytes', () => {
     const meter = unlimited();
     parseIndirectObject({ bytes: encode(text), base: 0, final: true }, 0, context, meter);
     expect(meter.used).toBe(128 + text.length);
+  });
+
+  it.each(['window', 'source', 'indexed'] as const)('reading from the %s, charges the bytes searched for endstream when the Length is missing', reading => {
+    const charged = (data: string): number => {
+      const source = new ByteSource(encode(`1 0 obj <<>> stream\n${data}\nendstream\nendobj\n`));
+      const meter = unlimited();
+      source.parseAt(0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, (window, local, lexContext) =>
+        parseIndirectObject(window, local, objectContext(lexContext, source, reading), meter),
+      );
+      return meter.used;
+    };
+    expect(charged('abcdfghi') - charged('abc')).toBe(5);
   });
 
   it('charges each value and key, and the bytes lexed, but not the stream data the Length skips', () => {

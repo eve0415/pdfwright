@@ -1,6 +1,7 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { EndstreamSearch } from '../parse/endstreamIndex.ts';
 import type { ParsedIndirectObject } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -16,6 +17,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { VALUE_WEIGHT, chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
@@ -210,30 +212,6 @@ const indexOfPattern = (bytes: Uint8Array, pattern: ReadonlyArray<number>, from:
     }
   }
   return -1;
-};
-
-const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
-const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
-
-interface IndexedEndstream {
-  readonly position: number;
-  readonly recovered: number;
-}
-
-const indexEndstreams = (source: ByteSource, bytes: Uint8Array): Array<IndexedEndstream> => {
-  const positions = source.indexesOf(ENDSTREAM);
-  // Check following white space once too: many damaged streams can share the same candidate.
-  const preferred = positions.map(position => {
-    let after = position + ENDSTREAM.length;
-    while (isWhitespace(bytes[after] ?? -1)) {
-      after++;
-    }
-    return matchesAt(bytes, after, ENDOBJ);
-  });
-  return positions.map((position, index) => ({
-    position,
-    recovered: preferred[index] === false && preferred[index + 1] === true ? (positions[index + 1] ?? position) : position,
-  }));
 };
 
 const isBoundary = (byte: number | undefined): boolean => byte === undefined || !isRegular(byte);
@@ -445,28 +423,15 @@ class Scanner {
   // Readable copies found so far.
   private recovered = 0;
 
-  private readonly endstreams: ReadonlyArray<IndexedEndstream>;
+  // Where each stream whose Length does not hold ends: the load's index of the source when it has one, which shares the offsets of the joined buffer, else one of the reconstruction's own.
+  private readonly findEndstream: EndstreamSearch;
 
   constructor(source: ByteSource, context: RecoveryContext) {
     // A reconstruction scans one contiguous buffer; a source held as several segments is joined for it.
     this.bytes = source.segments.length === 1 ? (source.segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes;
     this.source = new ByteSource(this.bytes);
-    this.endstreams = indexEndstreams(this.source, this.bytes);
+    this.findEndstream = context.findEndstream ?? new EndstreamIndex(this.source).search;
     this.context = context;
-  }
-
-  private findEndstream(dataStart: number): number | undefined {
-    let low = 0;
-    let high = this.endstreams.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if ((this.endstreams[middle]?.position ?? 0) < dataStart) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    return this.endstreams[low]?.recovered;
   }
 
   // Counts one more readable copy, before anything is kept for it.
@@ -491,7 +456,7 @@ class Scanner {
             ...context,
             maxNesting: this.context.maxNesting,
             maxObjectValues: this.context.maxObjectValues,
-            findEndstream: start => this.findEndstream(start),
+            findEndstream: this.findEndstream,
           },
           currentMeter(),
         ),

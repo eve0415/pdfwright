@@ -30,6 +30,7 @@ import { cloneDirect } from '../object/cloneObject.ts';
 import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName, validateReferenceNumbers } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { fullRewrite } from '../save/fullRewrite.ts';
@@ -76,7 +77,7 @@ export interface LoadOptions {
   /** Most members one object stream may declare; default 100,000. */
   maxObjectStreamMembers?: number;
   /**
-   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), plus 128 per value or dictionary key and 1 per byte of file syntax parsed, and the clip tests of `extractText` by the paths and edges they visit. Stream copies count by byte length, and segmented data costs 128 bytes per wrapper plus 256 per span. The default is 1 GiB or 64 times the file's length, whichever is larger.
+   * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), plus 128 per value or dictionary key, 1 per byte of file syntax parsed and 1 per byte read finding the endstream keyword of a stream whose Length does not hold, which the document reads once however many streams need it, and the clip tests of `extractText` by the paths and edges they visit. Stream copies count by byte length, and segmented data costs 128 bytes per wrapper plus 256 per span. The default is 1 GiB or 64 times the file's length, whichever is larger.
    * Loading is one operation, and so is each later call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`; each read of a streamed save is its own operation. `withBudget` runs several calls under one budget no larger than this. Past it, ResourceLimitError with reason `max-processed-bytes`.
    */
   maxProcessedBytes?: number;
@@ -676,7 +677,14 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, opti
 };
 
 const load = (source: ByteSource, { options, limits }: { options: LoadOptions; limits: OperationLimits }): LoadedDocument => {
-  const session: LoadSession = { source, log: new LoadLog(), options: sessionOptions(options, source.length), names: new Map() };
+  // One index of the source's endstream keywords serves the cross-reference streams, a reconstruction and the document's later reads.
+  const endstreams = new EndstreamIndex(source);
+  const session: LoadSession = {
+    source,
+    log: new LoadLog(),
+    options: { ...sessionOptions(options, source.length), findEndstream: endstreams.search },
+    names: new Map(),
+  };
   const { log } = session;
   const header = locateHeader(session.source);
   if (header !== undefined && header.offset > 0) {
