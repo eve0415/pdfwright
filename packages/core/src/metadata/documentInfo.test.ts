@@ -98,6 +98,17 @@ const units = (value: string): Array<number> => Array.from({ length: value.lengt
 const tag = (value: string): string => (value.length === 2 ? value : `${value.slice(0, 2)}-${value.slice(2)}`);
 
 describe('reading text strings', () => {
+  it('pairs surrogates at both ends of the low-surrogate range and replaces their neighbours', () => {
+    // ISO 32000-1:2008, 7.9.2.2: UTF-16BE pairs a high surrogate with a low surrogate from DC00 through DFFF.
+    const inputs = [utf16(0xd8_00, 0xdb_ff), utf16(0xd8_00, 0xdc_00), utf16(0xdb_ff, 0xdf_ff), utf16(0xdb_ff, 0xe0_00)];
+    expect(inputs.map(bytes => readTextString(bytes, PDF_17))).toStrictEqual([
+      { text: '\uFFFD\uFFFD', encoding: 'utf-16be', languages: [], replaced: 2 },
+      { text: '\u{10000}', encoding: 'utf-16be', languages: [], replaced: 0 },
+      { text: '\u{10FFFF}', encoding: 'utf-16be', languages: [], replaced: 0 },
+      { text: '\uFFFD\uE000', encoding: 'utf-16be', languages: [], replaced: 1 },
+    ]);
+  });
+
   it('decodes PDFDocEncoding through Table D.2, replacing undefined codes', () => {
     expect(readTextString(Uint8Array.of(0x41, 0x80, 0x93, 0xa0, 0xe9, 0x7f, 0x09), PDF_17)).toStrictEqual({
       text: 'A•ﬁ€é�\t',
