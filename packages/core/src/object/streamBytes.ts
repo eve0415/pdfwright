@@ -48,40 +48,34 @@ export const streamBytesFromSpans = (spans: ReadonlyArray<Uint8Array>, byteLengt
 const invalidStreamData = (): InvalidArgumentError =>
   new InvalidArgumentError('stream data must contain two or more nonempty Uint8Array spans whose lengths sum to byteLength', 'invalid-stream-data');
 
-/** Checks the representation of a caller's encoded data before it is written. */
-function validateStreamBytes(bytes: SegmentedStreamBytes): void;
-function validateStreamBytes(bytes: unknown): void {
-  if (typeof bytes !== 'object' || bytes === null || !('spans' in bytes) || !Array.isArray(bytes.spans) || bytes.spans.length < 2) {
-    throw invalidStreamData();
-  }
-  let length = 0;
-  for (const span of bytes.spans) {
-    if (!isUint8Array(span) || span.byteLength === 0) {
-      throw invalidStreamData();
-    }
-    length += span.byteLength;
-  }
-  if (!('byteLength' in bytes) || !Number.isSafeInteger(length) || bytes.byteLength !== length) {
-    throw invalidStreamData();
-  }
-}
-
 /** Keeps fixed-length spans, taking a snapshot of the descriptors and copying any span in shared or resizable memory. */
 export const retainStreamBytes = (bytes: StreamBytes, meter?: CopyMeter): StreamBytes => {
   if (isUint8Array(bytes)) {
     return fixedBytes(bytes, meter);
   }
-  validateStreamBytes(bytes);
-  meter?.charge(streamDescriptorBytes(bytes.spans.length));
+  const supplied: unknown = bytes;
+  if (typeof supplied !== 'object' || supplied === null || !('spans' in supplied) || !('byteLength' in supplied)) {
+    throw invalidStreamData();
+  }
+  const { spans: suppliedSpans, byteLength } = supplied;
+  if (!Array.isArray(suppliedSpans) || suppliedSpans.length < 2 || !Number.isSafeInteger(byteLength)) {
+    throw invalidStreamData();
+  }
+  const candidates: ReadonlyArray<unknown> = suppliedSpans;
+  const count = candidates.length;
+  meter?.charge(streamDescriptorBytes(count));
   let length = 0;
   const spans: Array<Uint8Array> = [];
-  for (const span of bytes.spans) {
+  for (let index = 0; index < count; index++) {
+    const span = candidates[index];
+    if (!isUint8Array(span) || span.byteLength === 0) {
+      throw invalidStreamData();
+    }
     const fixed = fixedBytes(span, meter);
     length += fixed.byteLength;
     spans.push(fixed);
   }
-  // A shared buffer can grow while its view is being read.
-  if (length !== bytes.byteLength) {
+  if (length !== byteLength) {
     throw invalidStreamData();
   }
   return streamBytesFromSpans(spans, length);

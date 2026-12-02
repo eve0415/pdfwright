@@ -315,6 +315,48 @@ const readAll = async (stream: ReadableStream<Uint8Array>): Promise<Array<Uint8A
 };
 
 describe('segmented edits', () => {
+  it.each([
+    { name: 'an empty span', later: [new Uint8Array(), Uint8Array.of(47)] },
+    { name: 'a non-byte span', later: [new DataView(new ArrayBuffer(1))] },
+  ])('saves the first span list supplied by a getter that later returns $name', ({ later }) => {
+    const document = createDocument();
+    const first = Uint8Array.of(11, 23);
+    const second = Uint8Array.of(47);
+    let reads = 0;
+    const data: SegmentedStreamBytes = {
+      byteLength: 3,
+      spans: [first, second],
+    };
+    Object.defineProperty(data, 'spans', {
+      get: () => {
+        reads++;
+        return reads <= 3 ? [first, second] : [first, ...later];
+      },
+    });
+    const reference = document.object({ ...plain(first, 19), data });
+    const saved = loadDocument(document.save().toBytes());
+    expect(saved.decodeStream(reference).data).toStrictEqual(Uint8Array.of(11, 23, 47));
+    expect(reads).toBe(1);
+  });
+
+  it.each([new Uint8Array(), new DataView(new ArrayBuffer(1))])('rejects an invalid first span list supplied by a getter', invalidSpan => {
+    const document = createDocument();
+    const first = Uint8Array.of(11, 23);
+    const second = Uint8Array.of(47);
+    const data: SegmentedStreamBytes = { byteLength: 3, spans: [first, second] };
+    let reads = 0;
+    Object.defineProperty(data, 'spans', {
+      get: () => (++reads === 1 ? [first, invalidSpan] : [first, second]),
+    });
+    const write = (): void => {
+      reads = 0;
+      document.object({ ...plain(first, 19), data });
+    };
+    expect(write).toThrow(InvalidArgumentError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+    expect(reads).toBe(1);
+  });
+
   it('emits short edge spans directly and isolates copies returned by get', () => {
     const spans = [Uint8Array.of(3, 11), seededBytes(20_000, 76), Uint8Array.of(209)];
     const data: SegmentedStreamBytes = { byteLength: 20_003, spans };
