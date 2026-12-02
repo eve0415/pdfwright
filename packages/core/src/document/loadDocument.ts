@@ -37,6 +37,7 @@ import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts'
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
 import { measureStreams } from '../save/producedStream.ts';
 import { locateHeader } from '../xref/locate.ts';
+import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
 
 import { materializeFonts } from './appendContent.ts';
@@ -122,6 +123,13 @@ const readSaveMode = (options: unknown): NonNullable<SaveOptions['mode']> => {
   return mode;
 };
 
+/** An object's location in the loaded cross-reference index, including any recovery, without accounting for later edits or cache contents. */
+export type ObjectLocation =
+  | { readonly kind: 'file'; readonly offset: number }
+  | { readonly kind: 'object-stream'; readonly stream: number; readonly index: number }
+  | { readonly kind: 'free' }
+  | { readonly kind: 'absent' };
+
 /** Reads and edits pages and indirect objects, then saves incrementally or in full; `page` is zero-based, decoded streams default to a 16 MiB cap, invalid calls raise InvalidArgumentError, and ISO 32000-1:2008, 7.3, 7.5, and 7.7 define its PDF objects. */
 export interface LoadedDocument {
   /** A copy of the structure, so that changing it cannot change what a save writes. */
@@ -133,6 +141,14 @@ export interface LoadedDocument {
   page: (index: number) => LoadedPage;
   /** Returns a fresh copy of the object, including each span of stream data. Free and absent objects read as null. */
   get: (reference: PdfReference) => PdfObject;
+  /**
+   * Queries the loaded cross-reference index, including any recovery, without reading objects, decoding streams or spending an operation's budget; works inside or outside an operation.
+   * A file offset counts bytes from the start of the input; an object-stream location gives the containing stream's object number and the member's zero-based index.
+   * A mismatched in-use generation returns `absent`, regardless of generationMismatch; object-stream members have generation 0, and a free entry returns `free` regardless of generation.
+   * Edited and deleted objects keep their source locations; newly added objects return `absent`, even after saving, until the saved bytes are loaded again.
+   * Locations describe the index, not whether an object is readable or already cached; querying leaves warnings and caches unchanged.
+   */
+  objectLocation: (reference: PdfReference) => ObjectLocation;
   /**
    * Decodes a stream through its filters in order.
    * Returns the bytes produced across the filters and predictors that ran, optionally limited by maxFilterOutputBytes.
@@ -416,6 +432,22 @@ class LoadedPdf implements LoadedDocument {
 
   get(reference: PdfReference): PdfObject {
     return this.operation(() => this.objects.get(reference));
+  }
+
+  objectLocation(reference: PdfReference): ObjectLocation {
+    const entry = this.objects.store.index.get(reference.objectNumber);
+    if (entry.type === FREE) {
+      return { kind: 'free' };
+    }
+    // ISO 32000-1:2008, 7.5.8.3, Table 18: type 1 stores the file offset and generation; type 2 stores the containing stream number and member index.
+    if (entry.type === IN_FILE && entry.generation === reference.generation) {
+      return { kind: 'file', offset: entry.location };
+    }
+    // ISO 32000-1:2008, 7.5.7: compressed objects have generation 0.
+    if (entry.type === COMPRESSED && reference.generation === 0) {
+      return { kind: 'object-stream', stream: entry.location, index: entry.generation };
+    }
+    return { kind: 'absent' };
   }
 
   decodeStream(reference: PdfReference, options?: DecodeStreamOptions): DecodedStream {

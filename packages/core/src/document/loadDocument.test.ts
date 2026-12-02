@@ -19,6 +19,7 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
+import { currentMeter, withOperation } from './operation.ts';
 import { rect } from './rect.ts';
 
 const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
@@ -799,5 +800,176 @@ describe('properties', () => {
         },
       ),
     );
+  });
+});
+
+describe('object locations', () => {
+  const section: TestSection = {
+    xref: 'stream',
+    objects: [catalog, pages, { number: 6, generation: 3, body: '(file)' }],
+    objectStreams: [
+      {
+        number: 8,
+        members: [
+          { number: 4, body: '42' },
+          { number: 3, body: '(member)' },
+        ],
+        encoding: 'flate',
+      },
+      { number: 9, members: [{ number: 5, body: '/Other' }], encoding: 'flate' },
+    ],
+    free: [{ number: 7, generation: 2 }],
+    trailer: '/Root 1 0 R',
+  };
+
+  it.each(['classic', 'stream'] as const)('reports file offsets, free entries and absent numbers in a %s cross-reference section', xref => {
+    const pdf = buildPdf([
+      { xref, objects: [catalog, pages, { number: 4, generation: 3, body: '(file)' }], free: [{ number: 3, generation: 2 }], trailer: '/Root 1 0 R' },
+    ]);
+    const document = loadDocument(pdf.bytes);
+    expect([
+      document.objectLocation(pdfReference(1, 0)),
+      document.objectLocation(pdfReference(4, 3)),
+      document.objectLocation(pdfReference(3, 2)),
+      document.objectLocation(pdfReference(3, 0)),
+      document.objectLocation(pdfReference(xref === 'classic' ? 5 : 6, 0)),
+    ]).toStrictEqual([
+      { kind: 'file', offset: pdf.offsets.get(1) },
+      { kind: 'file', offset: pdf.offsets.get(4) },
+      { kind: 'free' },
+      { kind: 'free' },
+      { kind: 'absent' },
+    ]);
+  });
+
+  it('reports the containing stream and zero-based index in member order', () => {
+    const pdf = buildPdf([section]);
+    const document = loadDocument(pdf.bytes);
+    expect([3, 4, 5, 8, 9, 10, 11].map(number => document.objectLocation(pdfReference(number, 0)))).toStrictEqual([
+      { kind: 'object-stream', stream: 8, index: 1 },
+      { kind: 'object-stream', stream: 8, index: 0 },
+      { kind: 'object-stream', stream: 9, index: 0 },
+      { kind: 'file', offset: pdf.offsets.get(8) },
+      { kind: 'file', offset: pdf.offsets.get(9) },
+      { kind: 'file', offset: pdf.sections[0] },
+      { kind: 'absent' },
+    ]);
+  });
+
+  it.each(['error', 'null'] as const)('returns absent for mismatched in-use generations under the %s policy', generationMismatch => {
+    const pdf = buildPdf([section]);
+    const document = loadDocument(pdf.bytes, { generationMismatch });
+    expect([
+      document.objectLocation(pdfReference(6, 0)),
+      document.objectLocation(pdfReference(6, 2)),
+      document.objectLocation(pdfReference(6, 3)),
+      document.objectLocation(pdfReference(6, 4)),
+      document.objectLocation(pdfReference(3, 0)),
+      document.objectLocation(pdfReference(3, 1)),
+    ]).toStrictEqual([
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'file', offset: pdf.offsets.get(6) },
+      { kind: 'absent' },
+      { kind: 'object-stream', stream: 8, index: 1 },
+      { kind: 'absent' },
+    ]);
+    expect(document.warnings).toStrictEqual([]);
+  });
+
+  it('reads no objects and spends no budget inside or outside an operation', () => {
+    const document = loadDocument(buildPdf([section]).bytes, { parsedObjectCacheBytes: 0 });
+    const parts = internalsOf(document);
+    if (parts === undefined) {
+      throw new Error('a loaded document must have internals');
+    }
+    const reads: Array<number> = [];
+    const expected = [{ kind: 'object-stream', stream: 8, index: 1 }, { kind: 'absent' }, { kind: 'free' }];
+    const locations = () => [3, 11, 7].map(number => document.objectLocation(pdfReference(number, 0)));
+    parts.objects.store.watch(
+      number => reads.push(number),
+      () => {
+        expect(locations()).toStrictEqual(expected);
+        withOperation([document], { maxProcessedBytes: 0, maxImageBytes: 0 }, () => {
+          const meter = currentMeter();
+          expect([locations(), meter.used, currentMeter() === meter]).toStrictEqual([expected, 0, true]);
+        });
+      },
+    );
+    expect([reads, document.warnings]).toStrictEqual([[], []]);
+  });
+
+  it.each(['classic', 'stream'] as const)('reports recovered locations after losing the %s cross-reference section', xref => {
+    const pdf = buildPdf([
+      xref === 'stream' ? section : { xref, objects: [catalog, pages, { number: 6, generation: 3, body: '(file)' }], trailer: '/Root 1 0 R' },
+    ]);
+    const document = loadDocument(pdf.bytes.subarray(0, pdf.sections[0]));
+    expect(document.structure.status).toBe('reconstructed');
+    withOperation([document], { maxProcessedBytes: 0, maxImageBytes: 0 }, () => {
+      expect([
+        document.objectLocation(pdfReference(6, 3)),
+        document.objectLocation(pdfReference(3, 0)),
+        document.objectLocation(pdfReference(7, 2)),
+        currentMeter().used,
+      ]).toStrictEqual([
+        { kind: 'file', offset: pdf.offsets.get(6) },
+        xref === 'stream' ? { kind: 'object-stream', stream: 8, index: 1 } : { kind: 'absent' },
+        { kind: 'absent' },
+        0,
+      ]);
+    });
+  });
+
+  it('keeps source locations after edits and deletion, and reports new objects absent until reloaded', () => {
+    const pdf = buildPdf([section]);
+    const document = loadDocument(pdf.bytes);
+    document.set(pdfReference(3, 0), pdfInteger(17));
+    document.set(pdfReference(6, 3), pdfInteger(29));
+    document.delete(pdfReference(4, 0));
+    const added = document.object(pdfInteger(31));
+    const saved = document.save().toBytes();
+    expect([
+      document.objectLocation(pdfReference(3, 0)),
+      document.objectLocation(pdfReference(6, 3)),
+      document.objectLocation(pdfReference(4, 0)),
+      document.objectLocation(added),
+      loadDocument(saved).objectLocation(added),
+    ]).toStrictEqual([
+      { kind: 'object-stream', stream: 8, index: 1 },
+      { kind: 'file', offset: pdf.offsets.get(6) },
+      { kind: 'object-stream', stream: 8, index: 0 },
+      { kind: 'absent' },
+      { kind: 'file', offset: latin1Text(saved).indexOf(`${String(added.objectNumber)} 0 obj`) },
+    ]);
+  });
+
+  it('uses the latest cross-reference entries across incremental revisions', () => {
+    const pdf = buildPdf([
+      section,
+      { xref: 'classic', objects: [{ number: 3, body: '(updated)' }], free: [{ number: 4, generation: 1 }], trailer: '/Root 1 0 R' },
+    ]);
+    const document = loadDocument(pdf.bytes);
+    expect([3, 4, 5].map(number => document.objectLocation(pdfReference(number, 0)))).toStrictEqual([
+      { kind: 'file', offset: pdf.offsets.get(3) },
+      { kind: 'free' },
+      { kind: 'object-stream', stream: 9, index: 0 },
+    ]);
+  });
+
+  it('reports absent holes and exact locations in a sparse cross-reference index', () => {
+    const pdf = buildPdf([{ xref: 'stream', objects: [catalog, pages, { number: 50_000_000, body: '42' }], trailer: '/Root 1 0 R' }]);
+    const document = loadDocument(pdf.bytes);
+    expect([3, 49_999_999, 50_000_000, 50_000_001, 50_000_002].map(number => document.objectLocation(pdfReference(number, 0)))).toStrictEqual([
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'file', offset: pdf.offsets.get(50_000_000) },
+      { kind: 'file', offset: pdf.sections[0] },
+      { kind: 'absent' },
+    ]);
+  });
+
+  it.each([4_294_967_295, 4_294_967_296])('reports member index %i without reading an invalid member', index => {
+    const document = loadDocument(compressedMemberFile(index, 'none'));
+    expect(document.objectLocation(pdfReference(3, 0))).toStrictEqual({ kind: 'object-stream', stream: 4, index });
   });
 });
