@@ -424,6 +424,41 @@ describe('illustrator document validation', () => {
   describe('spot colours', () => {
     const glaze: SpotColor = { name: 'Amber Glaze', alternate: { space: 'rgb', components: [0, 1, 0.67], nativeCmyk: [1, 0, 0.24, 0.81] } };
 
+    it.each([
+      { definition: 'CMYK components', color: spot, vary: (delta: number) => ({ space: 'cmyk', components: [delta, 0, 0, 0] }) as const },
+      {
+        definition: 'RGB components',
+        color: glaze,
+        vary: (delta: number) => ({ space: 'rgb', components: [0, 1, 0.67 + delta], nativeCmyk: [1, 0, 0.24, 0.81] }) as const,
+      },
+      {
+        definition: 'native CMYK components',
+        color: glaze,
+        vary: (delta: number) => ({ space: 'rgb', components: [0, 1, 0.67], nativeCmyk: [1, 0, 0.24, 0.81 + delta] }) as const,
+      },
+    ])('compares spot $definition at written precision', ({ color, vary }) => {
+      const write = (delta: number): Uint8Array =>
+        writeIllustratorPdf(withItems([spotPath(color, 0.375), spotPath({ ...color, alternate: vary(delta) }, 0.625)]), { fractionDigits: 10 });
+      expect(write(0.000000000049)).toStrictEqual(write(0));
+      const conflicting = () => write(0.000000000051);
+      expect(conflicting).toThrow(ValidationError);
+      expect(conflicting).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
+    });
+
+    it.each([
+      { space: 'CMYK', alternate: (value: number) => ({ space: 'cmyk', components: [0.38, 0.57, 0.16, value] }) as const },
+      { space: 'RGB', alternate: (value: number) => ({ space: 'rgb', components: [0.26, 0.74, value], nativeCmyk: [0.38, 0.57, 0.16, 0.4] }) as const },
+    ])('writes identical page bytes for equal native $space definitions in either order', ({ alternate }) => {
+      const ink = (value: number): SpotColor => ({ name: 'Harbor Ink', alternate: alternate(value) });
+      const write = (first: number, second: number): Uint8Array => writeIllustratorPdf(withItems([spotPath(ink(first), 0.375), spotPath(ink(second), 0.625)]));
+      // The lower value shares the ten-digit native value, but rounds down at five digits on its own.
+      const boundary = 0.276135;
+      const below = 0.27613499999998;
+      const expected = write(boundary, boundary);
+      expect(write(boundary, below)).toStrictEqual(expected);
+      expect(write(below, boundary)).toStrictEqual(expected);
+    });
+
     it('accepts RGB spot components at both endpoints with consistent definitions', () => {
       expect(validates(withItems([spotPath(glaze, 0), spotPath({ ...glaze }, 1)]))).not.toThrow();
     });
@@ -615,7 +650,7 @@ describe('illustrator document validation', () => {
   describe('groups and items', () => {
     it.each([
       { case: 'an empty group', candidate: withItems([{ kind: 'group', items: [] }]), outcome: 'model' },
-      { case: 'an empty clip group', candidate: withItems([{ kind: 'clipGroup', clip: path.geometry, items: [] }]), outcome: 'model' },
+      { case: 'a clip group with only its clipping path', candidate: withItems([{ kind: 'clipGroup', clip: path.geometry, items: [] }]), outcome: 'accepted' },
       { case: 'a group opacity of 1', candidate: withItems([{ kind: 'group', opacity: 1, items: [path] }]), outcome: 'accepted' },
       { case: 'a group opacity of 1.1', candidate: withItems([{ kind: 'group', opacity: 1.1, items: [path] }]), outcome: 'model' },
       { case: 'a text item', candidate: withUntypedItems([{ kind: 'text', text: 'Hello' }]), outcome: 'unsupported' },

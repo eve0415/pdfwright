@@ -551,6 +551,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `font-missing-hmtx` — A font lacks its required hmtx table.
 - `font-missing-loca` — A font lacks its required loca table.
 - `font-missing-maxp` — A font lacks its required maxp table.
+- `native-spot-identity` — Native spot definitions for one colorant have conflicting alternates.
 - `native-spot-operands` — An Illustrator RGB spot paint has malformed operands.
 - `native-spot-range` — An Illustrator RGB spot component or tint is out of range.
 - `stream-filter` — A stream's filter chain or its decoder parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), including a Crypt filter after the first filter.

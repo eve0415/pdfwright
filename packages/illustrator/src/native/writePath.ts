@@ -9,7 +9,7 @@ import { writeSpotPaint } from './writeSpotPaint.ts';
 
 /** The fill rule selected by the last `XR` operator written in one layer, which later path objects inherit until another `XR` changes it. */
 export interface FillRuleState {
-  value: FillRule;
+  value: FillRule | undefined;
 }
 
 export interface NativePathOptions {
