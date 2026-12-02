@@ -10,8 +10,9 @@ import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { createPdfFunction } from '../function/pdfFunction.ts';
 import { pt } from '../length/length.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { loadDocument } from './loadDocument.ts';
@@ -318,6 +319,31 @@ describe('withBudget', () => {
     const bare: BudgetOptions = { maxProcessedBytes: 0 };
     Object.setPrototypeOf(bare, null);
     expect(refusal(() => withBudget([document], bare, () => document.decodeStream(checksum)))).toBe('ResourceLimitError max-processed-bytes');
+  });
+
+  it('charges the scope for work a function taking no document does inside it, such as joining segmented function samples', () => {
+    const entries = new PdfDictionaryEntries();
+    for (const [name, value] of [
+      ['FunctionType', pdfInteger(0)],
+      ['Domain', pdfArray([pdfReal(0), pdfReal(1)])],
+      ['Range', pdfArray([pdfReal(0), pdfReal(1)])],
+      ['Size', pdfArray([pdfInteger(2)])],
+      ['BitsPerSample', pdfInteger(8)],
+    ] as const) {
+      entries.set(pdfName(name).bytes, value);
+    }
+    const sampled = { kind: 'stream', dictionary: entries, data: { byteLength: 2, spans: [Uint8Array.of(0), Uint8Array.of(255)] } } as const;
+    const evaluated = (maxProcessedBytes: number): string => {
+      const document = load();
+      return refusal(() => {
+        expect(withBudget([document], { maxProcessedBytes }, () => createPdfFunction(sampled)([0.25]))).toStrictEqual([0.25]);
+      });
+    };
+    expect([evaluated(2), evaluated(1), refusal(() => createPdfFunction(sampled)([0.25]))]).toStrictEqual([
+      'done',
+      'ResourceLimitError max-processed-bytes',
+      'done',
+    ]);
   });
 
   it('refuses a callback that returns a promise, after charging the work it did before', async () => {
