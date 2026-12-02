@@ -37,6 +37,17 @@ export interface DecodedJpeg {
   readonly frameWidth: number;
   /** Encoded frame height in pixels at every scale. */
   readonly frameHeight: number;
+  /** Original SOF component descriptors in frame order (ITU-T T.81 (1992), B.2.2), including unnormalized sampling factors for grey frames; these do not select the colour transform. */
+  readonly frameComponents: ReadonlyArray<{
+    /** Component identifier Ci. */
+    readonly id: number;
+    /** Horizontal sampling factor Hi, from 1 to 4. */
+    readonly horizontal: number;
+    /** Vertical sampling factor Vi, from 1 to 4. */
+    readonly vertical: number;
+    /** Quantization table destination selector Tqi, from 0 to 3. */
+    readonly quantizationTable: number;
+  }>;
   /** The effective output scale. */
   readonly scale: JpegScale;
   /** Samples per pixel in each row `rows` yields: 1 for grey, 3 for RGB, 4 for CMYK. */
@@ -141,13 +152,17 @@ interface HuffmanDefinition {
   table: HuffmanTable | undefined;
 }
 
+interface JpegFrame extends Frame {
+  readonly frameComponents: DecodedJpeg['frameComponents'];
+}
+
 interface ParserState {
   readonly quantization: Array<Uint16Array | undefined>;
   /** How many times each quantization table destination has been given values other than those it held. */
   readonly quantizationChanges: Array<number>;
   readonly dc: Array<HuffmanDefinition | undefined>;
   readonly ac: Array<HuffmanDefinition | undefined>;
-  frame: Frame | undefined;
+  frame: JpegFrame | undefined;
   /** Whether the frame header is SOF2. */
   progressive: boolean;
   /** Each frame component's quantization table, taken when its first scan starts. */
@@ -239,7 +254,7 @@ const frameComponent = (data: ByteView, position: number): Component => {
 };
 
 // ITU-T T.81 (1992), B.2.2 and Table B.2 define SOF component identifiers, precision and sampling factors.
-const frameHeader = (data: ByteView, bounds: SegmentBounds): Frame => {
+const frameHeader = (data: ByteView, bounds: SegmentBounds): JpegFrame => {
   const { start, end } = bounds;
   if (end - start < 6) {
     return invalid(start, 'frame header is short');
@@ -270,14 +285,15 @@ const frameHeader = (data: ByteView, bounds: SegmentBounds): Frame => {
     }
     components.push(component);
   }
+  const frameComponents = components.map(({ id, horizontal, vertical, quantization }) => ({ id, horizontal, vertical, quantizationTable: quantization }));
   const [only] = components;
   if (count === 1 && only !== undefined) {
     // ITU-T T.81 (1992), A.2.2: a scan of one component is non-interleaved, one data unit per MCU in raster order, and A.1.1 makes a lone component the frame's own size whatever its factors.
-    return { width, height, components: [{ ...only, horizontal: 1, vertical: 1 }], maxHorizontal: 1, maxVertical: 1 };
+    return { width, height, frameComponents, components: [{ ...only, horizontal: 1, vertical: 1 }], maxHorizontal: 1, maxVertical: 1 };
   }
   const maxHorizontal = Math.max(...components.map(component => component.horizontal));
   const maxVertical = Math.max(...components.map(component => component.vertical));
-  return { width, height, components, maxHorizontal, maxVertical };
+  return { width, height, frameComponents, components, maxHorizontal, maxVertical };
 };
 
 // ITU-T T.81 (1992), B.2.4.1 and Figure B.6 specify DQT element precision and zigzag ordering.
@@ -1060,6 +1076,7 @@ const finishImage = (input: {
     ...outputDimensions(frame, blockSize),
     frameWidth: frame.width,
     frameHeight: frame.height,
+    frameComponents: frame.frameComponents,
     scale,
     ...color,
     adobeColorTransform,

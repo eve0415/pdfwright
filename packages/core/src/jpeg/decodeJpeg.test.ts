@@ -2601,3 +2601,54 @@ describe('properties', () => {
     );
   });
 });
+
+describe('jpeg frame components', () => {
+  it.each([
+    {
+      name: 'YCbCr',
+      entries: [
+        [1, 0x22, 2],
+        [2, 0x11, 0],
+        [3, 0x12, 1],
+      ],
+    },
+    {
+      name: 'RGB labels',
+      entries: [
+        [82, 0x21, 3],
+        [71, 0x11, 1],
+        [66, 0x12, 2],
+      ],
+    },
+    {
+      name: 'CMYK labels',
+      entries: [
+        [67, 0x11, 1],
+        [77, 0x21, 2],
+        [89, 0x12, 3],
+        [75, 0x11, 0],
+      ],
+    },
+    { name: 'grey with non-unit sampling', entries: [[0, 0x34, 3]] },
+  ])('reports the original SOF descriptors in frame order for $name', ({ entries }) => {
+    const bytes = jpeg(
+      [
+        ...[0, 1, 2, 3].map(table => dqt(table, ones(64))),
+        DC_ZERO,
+        AC_EOB,
+        sof({ height: 8, width: 8, components: entries }),
+        sos(entries.map(([id = 0]) => [id, 0])),
+      ],
+      entropyBytes('00'.repeat(entries.length === 1 ? 1 : entries.reduce((sum, [, factors = 0]) => sum + (factors >> 4) * (factors & 15), 0))),
+    );
+    const expected = entries.map(([id = 0, factors = 0, quantizationTable = 0]) => ({
+      id,
+      horizontal: factors >> 4,
+      vertical: factors & 15,
+      quantizationTable,
+    }));
+    for (const scale of ['full', 'eighth'] as const) {
+      expect(decodeJpeg(bytes, { scale })).toHaveProperty('frameComponents', expected);
+    }
+  });
+});
