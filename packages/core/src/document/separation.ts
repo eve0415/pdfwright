@@ -47,7 +47,7 @@ export const createSeparationRecord = (options: SeparationOptions, asciiOnly: bo
     throw new ValidationError('colorant policy requires printable ASCII name bytes', 'colorant-ascii-only');
   }
   // ISO 32000-1:2008, 8.6.6.4 reserves the exact names All and None, so retain any leading byte order mark.
-  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(name);
+  const text = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(name);
   if ((text === 'All' || text === 'None') && options.allow !== text) {
     throw new ValidationError(`${text} requires an explicit allow option`, 'reserved-colorant');
   }

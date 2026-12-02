@@ -2,9 +2,15 @@
 
 The core package of pdfwright, a TypeScript PDF library for print production.
 
+Core sources type-check against both `lib.dom` and `@cloudflare/workers-types`, checked separately by `pnpm run check:runtime-types` in the repository gate and CI.
+
 Install with `pnpm add @pdfwright/core`.
 
 See the [repository README](https://github.com/eve0415/pdfwright#readme) for usage and API details.
+
+## Text reading order
+
+Pass glyphs from `extractText` to `groupGlyphs(glyphs, layout)` to get one group per row or right-to-left column, or one group in content order. Empty input returns no groups. `orderGlyphs(glyphs, layout)` flattens those groups. See [Text](https://github.com/eve0415/pdfwright#text) for the layout rules.
 
 ## Page boxes
 
@@ -173,6 +179,19 @@ An unknown ancillary chunk and bytes after `IEND` are ignored.
 | PNG inflated image data and returned sample bytes, each; an inflated ICC profile                     |                                                  16 MiB | `maxDecodedBytes`     |
 
 Both decoders check their size limits against the headers before decoding any sample. JPEG memory limits use the output scale, and both scales charge the same scan count and work steps. A JPEG's scan count is checked at each SOS marker. Its work steps are counted while `decodeJpeg` reads the headers (1 per marker segment, 1 per fill byte before a marker, 64 per quantization table, 16 plus the value count per Huffman table, and every entropy-coded byte, refused as soon as the count passes the limit) and, separately, in each `rows()` iteration before it allocates or decodes anything (the coefficient positions of each scan's band in every block it codes, 64 for a sequential scan, plus the scan's entropy-coded bytes and restart markers, and for a frame decoded through coefficients 64 per block of the padded grids it dequantizes). The default allows 16 steps per coefficient of the padded frame for a sequential frame and 96 for a progressive one, plus 65,536; until the frame header is read the limit is 65,536. Under the default, the header steps other than entropy-coded bytes also count on their own against the sequential default, so a progressive frame's larger default goes only to its entropy-coded data. A sequential frame needs about 2 steps per coefficient plus its entropy-coded bytes. A progressive frame visits each coefficient in at most 14 scans, a first scan at Al 13 and 13 refinements, so its coefficients need at most 15 steps each, and its entropy-coded bytes and restart markers grow with its scans times their blocks: 500 scans of one coefficient each, restarted after every block, with a 16-bit code in stuffed bytes in every block, take about 66 steps per coefficient in all, and the longest data such scans can hold without fill bytes about 74. T.81 places no limit on the number of segments or fill bytes, and the entropy-coded data of each scan can be longer still, so a file with more of them than the default allows, which libjpeg reads, needs a larger `maxDecodeSteps`. The colour converters iterate an image several times, each iteration finishing before the next starts, and each holds its own coefficient buffer.
+
+## Locating loaded objects
+
+`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged.
+
+| Result                                     | Meaning                                                                                                              |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `{ kind: 'file', offset }`                 | Byte offset from the start of the input.                                                                             |
+| `{ kind: 'object-stream', stream, index }` | Object number of the containing stream and the member's zero-based index within it.                                  |
+| `{ kind: 'free' }`                         | The index marks the object number free, regardless of the reference's generation.                                    |
+| `{ kind: 'absent' }`                       | No entry, or an in-use entry whose generation does not match the reference. Object-stream members have generation 0. |
+
+Generation mismatches return `absent` under either `generationMismatch` policy. The query reports the newest cross-reference entries, or the reconstructed index after recovery of a damaged file, even if reading an indexed object would fail. It describes source storage rather than cache contents or pending edits: edited and deleted objects keep their original locations, and newly added objects return `absent`. Saving does not change these results; load the saved bytes to query their locations.
 
 ## Reading loaded streams
 

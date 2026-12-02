@@ -33,6 +33,16 @@ const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const MAX_GLYPHS = 1_000_000;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const MCID = pdfName('MCID').bytes;
+const COLORANT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+const colorantText = (bytes: Uint8Array): string => {
+  // ISO 32000-2:2020, 7.3.5 recommends UTF-8 when interpreting a colorant name as text.
+  try {
+    return COLORANT_DECODER.decode(bytes);
+  } catch {
+    return latin1(bytes);
+  }
+};
 
 /** Selects which annotations are walked, how optional content is read, and the interpreter limits of the page; an option outside its type throws InvalidArgumentError. */
 export interface WalkPaintsOptions {
@@ -67,12 +77,24 @@ export interface PaintWalk {
 /** The painting operation a paint is: a path's fill or stroke, a glyph's fill or stroke, an image, an image mask, a shading, or an annotation whose appearance is missing. */
 export type PaintOperation = 'fill' | 'stroke' | 'text-fill' | 'text-stroke' | 'image' | 'image-mask' | 'shading' | 'annotation';
 
-/** The colour space a colour is given in: a device or CIE-based family, an ICCBased space with its number of components, or a Separation or DeviceN space with its colorant names, each byte of a name one character. */
+/** The colour space a colour is given in, with the component count for ICCBased and colorant names for Separation and DeviceN. */
 export type PaintColorSpace =
   | { readonly family: 'DeviceGray' | 'DeviceRGB' | 'DeviceCMYK' | 'CalGray' | 'CalRGB' | 'Lab' }
   | { readonly family: 'ICCBased'; readonly components: number }
-  | { readonly family: 'Separation'; readonly colorant: string }
-  | { readonly family: 'DeviceN'; readonly colorants: ReadonlyArray<string> };
+  | {
+      readonly family: 'Separation';
+      /** The name decoded as UTF-8, retaining a leading U+FEFF, or as Latin-1 if any byte sequence is invalid UTF-8. */
+      readonly colorant: string;
+      /** A fresh copy of the original PDF name bytes. */
+      readonly colorantBytes: Uint8Array;
+    }
+  | {
+      readonly family: 'DeviceN';
+      /** Names in component order, decoded individually as UTF-8, retaining a leading U+FEFF, or as Latin-1 if the name is invalid UTF-8. */
+      readonly colorants: ReadonlyArray<string>;
+      /** Fresh copies of the original PDF name bytes in the same order as `colorants`. */
+      readonly colorantBytes: ReadonlyArray<Uint8Array>;
+    };
 
 /**
  * A colour a paint deposits, resolved: its components clamped to the space's ranges, after Default colour space substitution (ISO 32000-1:2008, 8.6.5.6) and an Indexed space's lookup (8.6.6.3).
@@ -381,12 +403,30 @@ class PaintWalker {
       return ranges === undefined ? undefined : Object.freeze({ family, components: ranges.length / 2 });
     }
     if (family === 'Separation') {
-      return parameter?.kind === 'name' ? Object.freeze({ family, colorant: latin1(parameter.bytes) }) : undefined;
+      if (parameter?.kind !== 'name') {
+        return undefined;
+      }
+      const { bytes } = parameter;
+      return Object.freeze({
+        family,
+        colorant: colorantText(bytes),
+        get colorantBytes(): Uint8Array {
+          return Uint8Array.from(bytes);
+        },
+      });
     }
     if (family === 'DeviceN' && parameter?.kind === 'array') {
       const names = parameter.items.map(item => this.read(item));
-      const colorants = names.flatMap(name => (name?.kind === 'name' ? [latin1(name.bytes)] : []));
-      return colorants.length === names.length && colorants.length > 0 ? Object.freeze({ family, colorants: Object.freeze(colorants) }) : undefined;
+      if (names.length === 0 || !names.every(name => name?.kind === 'name')) {
+        return undefined;
+      }
+      return Object.freeze({
+        family,
+        colorants: Object.freeze(names.map(({ bytes }) => colorantText(bytes))),
+        get colorantBytes(): ReadonlyArray<Uint8Array> {
+          return names.map(({ bytes }) => Uint8Array.from(bytes));
+        },
+      });
     }
     return undefined;
   }
