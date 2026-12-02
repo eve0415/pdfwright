@@ -174,10 +174,6 @@ const fontBBoxOf = (context: LoadContext, dictionary: PdfDictionaryEntries): Rec
   return complete && [x1, y1, x2, y2].some(value => value !== 0) ? normalised([x1, y1, x2, y2]) : undefined;
 };
 
-// The shape of the Type 3 fonts Chromium prints, whose glyph `g0` is taken to be the source font's .notdef glyph as a house rule, since the file does not say so: a FontDescriptor, and every Differences name `g` followed by uppercase hexadecimal digits, the source font's glyph index.
-const chromiumType3 = (differences: ReadonlyArray<string>, hasDescriptor: boolean): boolean =>
-  hasDescriptor && differences.length > 0 && differences.every(name => /^g[0-9A-F]+$/u.test(name));
-
 const standardWidths = (metrics: Standard14Metrics | undefined, names: EncodingTable): SimpleWidths => {
   if (metrics === undefined) {
     return undefined;
@@ -249,7 +245,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyo
   const { dictionary, subtype } = loaded;
   const descriptor = readDescriptor(source, dictionary);
   const input = { source, font: dictionary, subtype, descriptor };
-  const { names, differences, problems } = simpleGlyphNames(input);
+  const { names, differences, glyphIndexNames, problems } = simpleGlyphNames(input);
   for (const detail of problems) {
     context.warnings.push({ code: 'font-unreadable', detail });
   }
@@ -266,7 +262,8 @@ const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyo
       ? {
           charProcs,
           resources: dictionary.get(RESOURCES),
-          chromium: chromiumType3(differences, descriptor.dictionary !== undefined),
+          // The shape of the Type 3 fonts Chromium prints, whose glyph `g0` is taken to be the source font's .notdef glyph as a house rule, since the file does not say so: a FontDescriptor, and every Differences name `g` followed by uppercase hexadecimal digits, the source font's glyph index.
+          chromium: glyphIndexNames && descriptor.dictionary !== undefined,
           fontBBox: fontBBoxOf(context, dictionary),
         }
       : undefined;
@@ -307,7 +304,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyo
   const glyphs: Array<FontGlyph | undefined> = [];
   return {
     descendant: undefined,
-    encoding: simpleEncoding(source, dictionary.get(ENCODING), differences.length),
+    encoding: simpleEncoding(source, dictionary.get(ENCODING), differences),
     writingMode: 0,
     glyphMatrix,
     verticalExtent: extentWithMetrics(verticalExtent(source, descriptor.dictionary, subtype === 'Type3' ? dictionary.get(FONT_BBOX) : undefined), standard),

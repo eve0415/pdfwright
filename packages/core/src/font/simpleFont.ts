@@ -4,6 +4,7 @@ import type { Descriptor } from './fontDescriptor.ts';
 import type { FontSubtype } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { STANDARD_ENCODING, SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING, namedEncoding } from './encoding/simpleEncodings.ts';
@@ -26,10 +27,13 @@ export interface SimpleFontInput {
   readonly descriptor: Descriptor;
 }
 
-/** A simple font's glyph names by code, the Differences names in the order given, and the damage found reading its Encoding. */
+/** A simple font's glyph names by code, what its Differences array gives, and the damage found reading its Encoding. */
 export interface SimpleGlyphNames {
   readonly names: EncodingTable;
-  readonly differences: ReadonlyArray<string>;
+  /** The names the Differences array gives, counting those at codes outside 0 to 255, which name no code. */
+  readonly differences: number;
+  /** Whether the Differences array gives at least one name and every name it gives is `g` followed by uppercase hexadecimal digits, the names of glyph indices. */
+  readonly glyphIndexNames: boolean;
   readonly problems: ReadonlyArray<string>;
 }
 
@@ -52,39 +56,52 @@ const builtInEncoding = (subtype: FontSubtype, baseFont: string | undefined, des
   return descriptor.nonsymbolic || standard14 ? STANDARD_ENCODING : undefined;
 };
 
+const GLYPH_INDEX_NAME = /^g[0-9A-F]+$/u;
+
 // ISO 32000-1:2008, 9.6.6.1: "Each code shall be the first index in a sequence of character codes to be changed. The first character name after the code becomes the name corresponding to that code. Subsequent names replace consecutive code indices until the next code appears in the array or the array ends."
 interface AppliedDifferences {
-  readonly listed: Array<string>;
-  readonly problems: Array<string>;
+  readonly listed: number;
+  readonly glyphIndexNames: boolean;
+  readonly problem: string | undefined;
 }
 
+// Reading the array charges the operation 1 for each entry and 1 for each byte of the names it gives, and keeps a count of names and of damaged entries, not the entries themselves.
 const applyDifferences = (source: FontSource, value: PdfDictionaryEntries, names: Array<string | undefined>): AppliedDifferences => {
   const differences = source.objects.deref(value.get(DIFFERENCES));
-  const problems: Array<string> = [];
-  const listed: Array<string> = [];
   if (differences === undefined) {
-    return { listed, problems };
+    return { listed: 0, glyphIndexNames: false, problem: undefined };
   }
   if (differences.kind !== 'array') {
-    return { listed, problems: ['the Differences entry is not an array'] };
+    return { listed: 0, glyphIndexNames: false, problem: 'the Differences entry is not an array' };
   }
+  const meter = currentMeter();
+  meter.charge(differences.items.length);
+  let listed = 0;
+  let glyphIndexNames = true;
+  let damaged = 0;
   let code: number | undefined;
   for (const item of differences.items) {
     const resolved = source.objects.deref(item);
     if (resolved?.kind === 'integer') {
       code = resolved.value;
     } else if (resolved?.kind === 'name' && code !== undefined) {
+      meter.charge(resolved.bytes.length);
       const name = latin1(resolved.bytes);
-      listed.push(name);
+      listed++;
+      glyphIndexNames &&= GLYPH_INDEX_NAME.test(name);
       if (code >= 0 && code <= 255) {
         names[code] = name;
       }
       code++;
     } else {
-      problems.push('the Differences array holds a value that is not a code or a name after a code');
+      damaged++;
     }
   }
-  return { listed, problems };
+  const problem =
+    damaged === 0
+      ? undefined
+      : `the Differences array holds ${String(damaged)} ${damaged === 1 ? 'value that is' : 'values that are'} not a code or a name after a code`;
+  return { listed, glyphIndexNames: glyphIndexNames && listed > 0, problem };
 };
 
 /**
@@ -97,7 +114,8 @@ export const simpleGlyphNames = ({ source, font, subtype, descriptor }: SimpleFo
   const builtIn = builtInEncoding(subtype, baseFont, descriptor);
   const encoding = source.objects.deref(font.get(ENCODING));
   let base: EncodingTable | undefined = builtIn;
-  let differences: Array<string> = [];
+  let differences = 0;
+  let glyphIndexNames = false;
   const names: Array<string | undefined> = Array.from<string | undefined>({ length: 256 });
   if (encoding?.kind === 'name') {
     const name = latin1(encoding.bytes);
@@ -117,7 +135,10 @@ export const simpleGlyphNames = ({ source, font, subtype, descriptor }: SimpleFo
     }
     const applied = applyDifferences(source, encoding.entries, names);
     differences = applied.listed;
-    problems.push(...applied.problems);
+    glyphIndexNames = applied.glyphIndexNames;
+    if (applied.problem !== undefined) {
+      problems.push(applied.problem);
+    }
     base = undefined;
   } else if (encoding !== undefined) {
     problems.push('the Encoding entry is not a name or a dictionary');
@@ -133,7 +154,7 @@ export const simpleGlyphNames = ({ source, font, subtype, descriptor }: SimpleFo
       names[code] ??= name;
     }
   }
-  return { names, differences, problems };
+  return { names, differences, glyphIndexNames, problems };
 };
 
 /** A simple font's width for each code in glyph space, undefined for a code whose width is unknown; the whole is undefined when the font gives no widths. */
