@@ -3,6 +3,7 @@ import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } f
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { createCalculatorFunction } from './calculatorFunction.ts';
 import { deterministicExp } from './deterministicMath.ts';
@@ -233,7 +234,8 @@ const buildFunction = (object: PdfObject, resolve: FunctionResolver, recurse: (i
     if (range === undefined) {
       throw new ParseError(`PDF function type ${String(type)} needs a Range`, 0);
     }
-    return type === 0 ? evaluateSampled(entries, object.data, { domain, range }) : createCalculatorFunction(object.data, domain.length / 2, range.length / 2);
+    const data = contiguousStreamBytes(object.data);
+    return type === 0 ? evaluateSampled(entries, data, { domain, range }) : createCalculatorFunction(data, domain.length / 2, range.length / 2);
   })();
   const evaluateClipped: Evaluate = input => {
     if (input.length !== domain.length / 2) {

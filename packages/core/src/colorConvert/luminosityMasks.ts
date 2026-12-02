@@ -4,6 +4,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { GrayFunctionPlan } from './luminosityShading.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
@@ -64,7 +65,7 @@ interface GrayShadingPlan {
   readonly name: Uint8Array;
   readonly dictionary: PdfDictionaryEntries;
   readonly functionPlan: GrayFunctionPlan | undefined;
-  readonly data: Uint8Array | undefined;
+  readonly data: StreamBytes | undefined;
 }
 
 interface MaskResource {
@@ -178,7 +179,7 @@ const checkCompressedRgbImages = (scan: MaskScan, bytes: Uint8Array, resources: 
       const color = image.dictionary.get(COLOR_SPACE_ENTRY);
       const rgb =
         color === undefined
-          ? filter === 'JPXDecode' && jpxHasRgbColor(image.data, scan.internals.maxDecodedBytes)
+          ? filter === 'JPXDecode' && jpxHasRgbColor(scan.internals.objects.store.joinStream(image.data), scan.internals.maxDecodedBytes)
           : resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile }).kind === 'rgb';
       if (rgb) {
         throw new UnsupportedFeatureError('compressed RGB image in a luminosity mask', 'luminosity-compressed-rgb-image');

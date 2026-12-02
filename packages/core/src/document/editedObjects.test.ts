@@ -6,7 +6,9 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
@@ -19,6 +21,7 @@ import { EditedObjects } from './editedObjects.ts';
 import { keys } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { ObjectStore } from './objectStore.ts';
+import { currentMeter, withOperation } from './operation.ts';
 
 const load = (): LoadedDocument =>
   loadDocument(
@@ -36,7 +39,7 @@ const load = (): LoadedDocument =>
     ]).bytes,
   );
 
-const dataOf = (value: PdfObject): Uint8Array => (value.kind === 'stream' ? value.data : new Uint8Array());
+const dataOf = (value: PdfObject): Uint8Array => (value.kind === 'stream' ? contiguousStreamBytes(value.data) : new Uint8Array());
 
 const entriesOf = (value: PdfObject): PdfDictionaryEntries => {
   if (value.kind !== 'dictionary') {
@@ -77,6 +80,29 @@ const name = (text: string): Uint8Array => pdfName(text).bytes;
 const ref = (number: number, generation = 0): PdfReference => pdfReference(number, generation);
 
 describe('object changes', () => {
+  it('charges the nonempty chunks of a generated stream as one descriptor', () => {
+    const document = load();
+    const dictionary = new PdfDictionaryEntries();
+    const spans = [Uint8Array.of(2, 3), Uint8Array.of(5), Uint8Array.of(7, 11, 13)];
+    const reference = inOperation(() =>
+      editsOf(document).addProduced(dictionary, function* () {
+        yield spans[0] ?? new Uint8Array();
+        yield new Uint8Array();
+        yield* spans.slice(1);
+      }),
+    );
+    const read = (maxProcessedBytes: number) =>
+      withOperation([document], { maxProcessedBytes, maxImageBytes: 0 }, () => ({
+        value: document.get(reference),
+        charge: currentMeter().used,
+      }));
+    const cost = 128 + 256 * 3;
+    expect(read(cost)).toStrictEqual({ value: { kind: 'stream', dictionary, data: { byteLength: 6, spans } }, charge: cost });
+    const over = () => read(cost - 1);
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('keeps a replaced object apart from the caller value, and shows it to page views and to every read as a separate copy', () => {
     const document = load();
     const reference = pdfReference(3, 0);
@@ -309,12 +335,12 @@ describe('produced streams', () => {
     const objects = editsOf(load());
     const dictionary = new PdfDictionaryEntries([[name('Type'), pdfName('XObject')]]);
     objects.setProduced(ref(5, 2), dictionary, produce);
-    const reads = [objects.get(ref(5, 2)), objects.get(ref(5, 2))];
+    const reads = inOperation(() => [objects.get(ref(5, 2)), objects.get(ref(5, 2))]);
     const producers = [objects.producerFor(objects.resolve(5, 2)), objects.producerFor(reads[0] ?? { kind: 'null' })];
     expect([reads, calls, producers]).toStrictEqual([
       [
-        { kind: 'stream', dictionary, data: Uint8Array.of(1, 2, 3) },
-        { kind: 'stream', dictionary, data: Uint8Array.of(1, 2, 3) },
+        { kind: 'stream', dictionary, data: { byteLength: 3, spans: [Uint8Array.of(1, 2), Uint8Array.of(3)] } },
+        { kind: 'stream', dictionary, data: { byteLength: 3, spans: [Uint8Array.of(1, 2), Uint8Array.of(3)] } },
       ],
       2,
       [produce, undefined],

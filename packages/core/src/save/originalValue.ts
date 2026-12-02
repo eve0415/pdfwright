@@ -43,7 +43,7 @@ export const originalValue = (store: ObjectStore, objectNumber: number): Origina
   if (entry.type !== IN_FILE) {
     return undefined;
   }
-  const source = store.load(objectNumber)?.source;
+  const source = store.loadWithoutData(objectNumber)?.source;
   if (source?.kind !== 'file') {
     return undefined;
   }

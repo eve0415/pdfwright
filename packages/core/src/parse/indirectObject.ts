@@ -1,6 +1,7 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ByteSource } from './byteSource.ts';
 import type { LexContext, LexWindow, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
@@ -375,18 +376,25 @@ const parseFrom = (
       } as const;
       return {
         ...header,
-        value: { kind: 'stream', dictionary: direct.entries, data: context.data === 'skip' ? new Uint8Array() : whole.range(read.dataStart, dataEnd) },
+        value: {
+          kind: 'stream',
+          dictionary: direct.entries,
+          data: context.data === 'skip' ? new Uint8Array() : whole.streamBytes(read.dataStart, dataEnd, meter),
+        },
         source: { ...span, stream: read, clean: state.clean },
       };
     }
     const extent = streamExtent(lexer, { dataStart, length }, context);
-    let data: Uint8Array;
+    let data: StreamBytes;
     if (context.data === 'skip') {
       data = new Uint8Array();
     } else if (whole !== undefined) {
-      data = whole.range(base + extent.dataStart, base + extent.dataEnd);
+      data = whole.streamBytes(base + extent.dataStart, base + extent.dataEnd, meter);
     } else {
       // Data from a copied window is copied out, so that keeping the object does not keep the whole window alive.
+      if (lexer.copied) {
+        meter.charge(extent.dataEnd - extent.dataStart);
+      }
       data = lexer.copied ? lexer.bytes.slice(extent.dataStart, extent.dataEnd) : lexer.bytes.subarray(extent.dataStart, extent.dataEnd);
     }
     value = { kind: 'stream', dictionary: direct.entries, data };

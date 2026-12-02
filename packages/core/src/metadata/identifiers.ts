@@ -52,7 +52,7 @@ const ENCODER = new TextEncoder();
 export const changesDigest = (
   changes: ReadonlyMap<number, ObjectChange>,
   excluded: ReadonlySet<number>,
-  serialize: (change: { readonly objectNumber: number; readonly value: PdfObject }) => Uint8Array,
+  serialize: (change: { readonly objectNumber: number; readonly value: PdfObject }) => ReadonlyArray<Uint8Array>,
 ): Uint8Array => {
   const hash = createMd5();
   for (const objectNumber of [...changes.keys()].toSorted((left, right) => left - right)) {
@@ -65,7 +65,9 @@ export const changesDigest = (
       continue;
     }
     hash.update(ENCODER.encode(`${String(objectNumber)} ${String(change.generation)} obj\n`));
-    hash.update(serialize({ objectNumber, value: change.value }));
+    for (const bytes of serialize({ objectNumber, value: change.value })) {
+      hash.update(bytes);
+    }
     hash.update(ENCODER.encode('\nendobj\n'));
   }
   return hash.digest();

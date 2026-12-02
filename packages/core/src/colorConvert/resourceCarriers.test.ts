@@ -19,6 +19,7 @@ import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -152,7 +153,7 @@ const streamText = (document: LoadedDocument, number: number): string => {
   if (stream.kind !== 'stream') {
     throw new Error('stream is missing');
   }
-  return latin1Text(stream.data);
+  return latin1Text(contiguousStreamBytes(stream.data));
 };
 
 /** The carriers each pass reaches; `own` is the resource dictionary text the carrier holds and `paint` the operators that use it. */

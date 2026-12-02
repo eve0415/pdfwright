@@ -7,6 +7,7 @@ import type { Descriptor } from '../font/fontDescriptor.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
@@ -27,6 +28,7 @@ import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { sameStreamBytes, streamMd5 } from '../object/streamBytes.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
@@ -457,6 +459,7 @@ const decoded = (
   try {
     return decodeStream(stream, {
       maxDecodedBytes: internals.maxDecodedBytes,
+      join: internals.objects.store.joinStream,
       meter: currentMeter(),
       warn: (): void => {
         // Flate trailer warnings leave the decoded data usable; reading the data reports what it lacks.
@@ -754,9 +757,9 @@ class PaintScan {
   /** The small integer of the canonical text of each direct array or dictionary that `canonical` walked, by content and without it, by the array or by the dictionary's entries. */
   private readonly directValues = { content: new WeakMap<object, number>(), identity: new WeakMap<object, number>() };
   /** Stream data by digest and length, each with the small integer that equal data shares. */
-  private readonly data = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
+  private readonly data = new Map<string, Array<{ readonly bytes: StreamBytes; readonly id: number }>>();
   /** The small integer of each stream's data that `dataId` found, by the data. */
-  private readonly dataIds = new WeakMap<Uint8Array, number>();
+  private readonly dataIds = new WeakMap<StreamBytes, number>();
   /** The reads whose value has been resolved in some resource dictionary. */
   private readonly resolvedSlots = new Set<number>();
   /** The lookups whose image or shading has taken its colour space in some resource dictionary. */
@@ -1142,15 +1145,15 @@ class PaintScan {
   }
 
   /** The small integer that equal stream data shares, found once for the data of each stream, which the scan reads once as an object of its own however many values name it (ISO 32000-1:2008, 7.3.8.1). */
-  private dataId(bytes: Uint8Array): number {
+  private dataId(bytes: StreamBytes): number {
     const known = this.dataIds.get(bytes);
     if (known !== undefined) {
       return known;
     }
-    const key = `${hex(md5(bytes))}|${String(bytes.length)}`;
+    const key = `${hex(streamMd5(bytes))}|${String(bytes.byteLength)}`;
     const group = this.data.get(key) ?? [];
     // Equal digests group data, and the bytes decide, so that a collision cannot make different data equal.
-    let id = group.find(item => sameBytes(item.bytes, bytes))?.id;
+    let id = group.find(item => sameStreamBytes(item.bytes, bytes))?.id;
     if (id === undefined) {
       id = this.outputCount++;
       group.push({ bytes, id });
@@ -1349,7 +1352,7 @@ class PaintScan {
     }
     const facts: Facts = {
       id: this.intern(`facts ${key}`),
-      encoded: invocation.stream?.data.length ?? data.length,
+      encoded: invocation.stream?.data.byteLength ?? data.length,
       decoded: data.length,
       first: first?.operator,
       ...(invocation.kind === 'page'

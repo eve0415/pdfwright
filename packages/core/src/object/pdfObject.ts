@@ -1,4 +1,5 @@
 import type { Length } from '../length/length.ts';
+import type { StreamBytes } from './streamBytes.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { formatInteger } from '../number/formatNumber.ts';
@@ -27,7 +28,7 @@ export type PdfDirectObject =
   | { kind: 'invalid'; bytes: Uint8Array; reason: InvalidObjectReason };
 
 /** A direct PDF value or an indirect stream with its dictionary and encoded bytes, as described in ISO 32000-1:2008, 7.3.8. */
-export type PdfObject = PdfDirectObject | { kind: 'stream'; dictionary: PdfDictionaryEntries; data: Uint8Array };
+export type PdfObject = PdfDirectObject | { kind: 'stream'; dictionary: PdfDictionaryEntries; data: StreamBytes };
 
 /** An object number and generation pair resolved under ISO 32000-1:2008, 7.3.10; `pdfReference` checks their numeric bounds. */
 export type PdfReference = Extract<PdfObject, { kind: 'reference' }>;

@@ -21,6 +21,7 @@ import { inflateZlib } from '../flate/inflate.ts';
 import { pdfTextString, readTextString } from '../metadata/documentInfo.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { iccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -347,7 +348,7 @@ describe('gts pdfx output intent', () => {
     writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
     const stream = profileStream(document);
     expect(stream.dictionary.get(pdfName('N').bytes)).toStrictEqual({ kind: 'integer', value: 4 });
-    expect(comparison(inflateZlib(stream.data).data, profile)).toStrictEqual([profile.byteLength, -1]);
+    expect(comparison(inflateZlib(contiguousStreamBytes(stream.data)).data, profile)).toStrictEqual([profile.byteLength, -1]);
     const saved = document.save();
     expect(saved.mode).toBe('full');
     expect(saved.warnings).toStrictEqual(expect.arrayContaining([expect.objectContaining({ code: 'version-lowered' })]));

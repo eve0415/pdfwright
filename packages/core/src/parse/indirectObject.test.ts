@@ -7,10 +7,12 @@ import type { LoadWarning } from './loadWarning.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { comparison } from '../testing/byteComparison.ts';
 
 import { ByteSource } from './byteSource.ts';
@@ -77,7 +79,8 @@ const parse = (text: string, offset = 0, base = 0, hooks: Hooks = {}, warnings: 
   return { object, warnings };
 };
 
-const data = (result: Result): string => (result.object.value.kind === 'stream' ? new TextDecoder('latin1').decode(result.object.value.data) : '');
+const data = (result: Result): string =>
+  result.object.value.kind === 'stream' ? new TextDecoder('latin1').decode(contiguousStreamBytes(result.object.value.data)) : '';
 
 // The context a parse gets: with the source when it reads from the source, and with the window alone otherwise.
 const objectContext = (context: LexContext, source: ByteSource, reading: 'window' | 'source'): IndirectObjectContext => {
@@ -113,7 +116,7 @@ class CopyCountingSource extends ByteSource {
   }
 }
 
-const dataOf = (object: ParsedIndirectObject): Uint8Array => (object.value.kind === 'stream' ? object.value.data : new Uint8Array());
+const dataOf = (object: ParsedIndirectObject): Uint8Array => (object.value.kind === 'stream' ? contiguousStreamBytes(object.value.data) : new Uint8Array());
 
 const splitStreamData = (result: Result) => {
   const { object } = result;
@@ -121,7 +124,7 @@ const splitStreamData = (result: Result) => {
     throw new Error('missing stream');
   }
   const { data, ...stream } = object.value;
-  return { data, rest: { ...result, object: { ...object, value: stream } } };
+  return { data: contiguousStreamBytes(data), rest: { ...result, object: { ...object, value: stream } } };
 };
 
 const lengthEntry = (result: Result): PdfDirectObject | undefined =>
@@ -392,13 +395,46 @@ describe('indirect object parser', () => {
     });
   });
 
-  it('reading from the source, copies data that spans segments once, into an array of its own length', () => {
-    const data = Uint8Array.from({ length: 20_000 }, (_, index) => index % 251);
-    const head = encode(`1 0 obj <</Length ${String(data.length)}>> stream\n`);
+  it('keeps the backing buffers of split stream data even when Length needs repair', () => {
+    const first = Uint8Array.of(91, 5, 10, 170);
+    const second = Uint8Array.of(231, 1, 92);
+    const third = Uint8Array.of(4, 71, 22);
+    for (const length of [8, 7]) {
+      const head = encode(`1 0 obj <</Length ${String(length)}>> stream\n`);
+      const tail = encode('\nendstream\nendobj\n');
+      const source = new ByteSource([head, first.subarray(1), second, third.subarray(0, 2), tail]);
+      const { value, source: extent } = parseInSource(source, 0, 'source');
+      const data = value.kind === 'stream' ? value.data : undefined;
+      expect(data).toStrictEqual({ byteLength: 8, spans: [Uint8Array.of(5, 10, 170), second, Uint8Array.of(4, 71)] });
+      if (data === undefined || isUint8Array(data)) {
+        throw new Error('missing stream spans');
+      }
+      const buffers = [first.buffer, second.buffer, third.buffer];
+      for (const [index, span] of data.spans.entries()) {
+        expect(span.buffer === buffers[index]).toBe(true);
+      }
+      expect(extent.clean).toBe(length === 8);
+    }
+  });
+
+  it('charges 128 bytes and 256 per view for split payload descriptors at the work limit', () => {
+    const head = encode('1 0 obj <</Length 6>> stream\n');
+    const first = encode('1234');
+    const second = encode('56');
     const tail = encode('\nendstream\nendobj\n');
-    const source = new CopyCountingSource([head, data.subarray(0, 7000), data.subarray(7000), tail]);
-    const read = dataOf(parseInSource(source, 0, 'source'));
-    expect([read, read.buffer.byteLength, source.copied]).toStrictEqual([data, data.length, []]);
+    const read = (segments: ReadonlyArray<Uint8Array>, budget: number): number => {
+      const source = new ByteSource([head, ...segments, tail]);
+      const meter = processedBytesBudget(budget);
+      const window = source.window(0);
+      parseIndirectObject(window, 0, objectContext({ warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }, source, 'source'), meter);
+      return meter.used;
+    };
+    const contiguous = read([encode('123456')], Number.MAX_SAFE_INTEGER);
+    const limit = contiguous + 128 + 2 * 256;
+    const segments = [first, second];
+    expect(read(segments, limit)).toBe(limit);
+    expect(() => read(segments, limit - 1)).toThrow(ResourceLimitError);
+    expect(() => read(segments, limit - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 });
 

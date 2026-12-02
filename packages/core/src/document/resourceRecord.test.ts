@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { inflateZlib } from '../flate/inflate.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
@@ -39,7 +40,7 @@ const drawPage = (document: PdfDocument, draws: ReadonlyArray<Draw>): DrawnPage 
   const contents = pageObject.kind === 'dictionary' ? pageObject.entries.get(pdfName('Contents').bytes) : undefined;
   const content = (contents?.kind === 'array' ? contents.items : [contents]).map(reference => {
     const stream = reference?.kind === 'reference' ? loaded.get(reference) : undefined;
-    return stream?.kind === 'stream' ? latin1Text(inflateZlib(stream.data).data) : '';
+    return stream?.kind === 'stream' ? latin1Text(inflateZlib(contiguousStreamBytes(stream.data)).data) : '';
   });
   return { names, content };
 };

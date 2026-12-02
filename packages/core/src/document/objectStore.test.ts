@@ -11,6 +11,8 @@ import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { decodeStream } from '../filter/decodeStream.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
@@ -20,7 +22,7 @@ import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
-import { ObjectStore as ObjectStoreOutsideOperation } from './objectStore.ts';
+import { heapEstimate, ObjectStore as ObjectStoreOutsideOperation, syntaxLength } from './objectStore.ts';
 import { currentMeter, withOperation } from './operation.ts';
 
 const readSectionChain = inOperationOf(readSectionChainRaw);
@@ -74,7 +76,7 @@ const storeOf = (objects: ReadonlyArray<TestObject>, options: StoreOptions = {})
 
 const lastSection = (sections: ReadonlyArray<number>): number => sections.at(-1) ?? 0;
 
-const data = (value: PdfObject): string => (value.kind === 'stream' ? new TextDecoder().decode(value.data) : '');
+const data = (value: PdfObject): string => (value.kind === 'stream' ? new TextDecoder().decode(contiguousStreamBytes(value.data)) : '');
 
 class SearchGuard extends Uint8Array {
   override indexOf(searchElement: number, fromIndex?: number): number {
@@ -231,7 +233,7 @@ describe('object store', () => {
     const dictionary = store.loadWithoutData(2);
     const loaded = store.load(1);
     expect([
-      without?.value.kind === 'stream' && without.value.data.length,
+      without?.value.kind === 'stream' && without.value.data.byteLength,
       without?.source,
       data(loaded?.value ?? { kind: 'null' }),
       store.loadWithoutData(2) === dictionary,
@@ -600,6 +602,54 @@ describe('object store', () => {
     expect([decodes, readInRotation(used).used]).toStrictEqual([10, used]);
     expect(() => readInRotation(used - 1)).toThrow(ResourceLimitError);
     expect(() => readInRotation(used - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('keeps a split stream, its joined array and another object at their combined cache cost', () => {
+    const payload = 'z'.repeat(1000);
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: streamBody('', payload) },
+          { number: 2, body: '(next)' },
+        ],
+      },
+    ]);
+    const cut = pdf.bytes.indexOf(0x7a) + 401;
+    const source = new ByteSource([pdf.bytes.slice(0, cut), pdf.bytes.slice(cut)]);
+    const context = contextOf([]);
+    const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
+    const index = ObjectIndex.fromSections(searchOrder(chain));
+    const store = new ObjectStoreOutsideOperation(source, index, context);
+    const cost = (number: number): number => {
+      const object = inOperation(() => store.loadWithoutData(number));
+      if (object === undefined) {
+        throw new Error('missing fixture object');
+      }
+      return heapEstimate(syntaxLength(object.source));
+    };
+    const threshold = cost(1) + cost(2) + 128 + 2 * 256;
+    const cached = (parsedObjectCacheBytes: number, join: boolean) =>
+      inOperation(() => {
+        const cache = new ObjectStoreOutsideOperation(source, index, { ...context, parsedObjectCacheBytes });
+        const read = (): PdfObject | Uint8Array => {
+          const stream = cache.resolve(1, 0);
+          if (stream.kind !== 'stream') {
+            throw new Error('expected a fixture stream');
+          }
+          return join ? decodeStream(stream, { ...context, meter: currentMeter(), join: cache.joinStream }) : stream;
+        };
+        const first = read();
+        cache.resolve(2, 0);
+        const second = read();
+        return { reused: second === first, value: second };
+      });
+    expect([cached(threshold, false).reused, cached(threshold - 1, false).reused]).toStrictEqual([true, false]);
+    const joinedThreshold = threshold + payload.length;
+    expect([cached(joinedThreshold, true), cached(joinedThreshold - 1, true)]).toStrictEqual([
+      { reused: true, value: latin1Bytes(payload) },
+      { reused: false, value: latin1Bytes(payload) },
+    ]);
   });
 
   it('tells data that is a view of a segmented source from copied data without walking the segments on each read', () => {

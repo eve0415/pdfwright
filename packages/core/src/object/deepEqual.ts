@@ -2,8 +2,10 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { Length } from '../length/length.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfObject } from './pdfObject.ts';
+import type { StreamBytes } from './streamBytes.ts';
 
 import { nullEntriesOf } from './pdfDictionaryEntries.ts';
+import { sameStreamBytes } from './streamBytes.ts';
 
 /**
  * `strict`: kinds must match (integer 1 differs from real 1) and strings must share their literal or hexadecimal form.
@@ -54,7 +56,7 @@ const scalarEqual = (left: PdfObject, right: PdfObject, mode: EqualityMode): boo
 };
 
 // The bytes a value holds for comparison: a string's, a name's, an invalid token's or a stream's data.
-const heldBytes = (value: PdfObject): Uint8Array | undefined => {
+const heldBytes = (value: PdfObject): StreamBytes | undefined => {
   if (value.kind === 'string' || value.kind === 'name' || value.kind === 'invalid') {
     return value.bytes;
   }
@@ -64,7 +66,7 @@ const heldBytes = (value: PdfObject): Uint8Array | undefined => {
 // The bytes comparing two values walks: those of the left value when both hold bytes of the same length.
 const walkedBytes = (left: PdfObject, right: PdfObject): number => {
   const bytes = heldBytes(left);
-  return bytes !== undefined && bytes.length === heldBytes(right)?.length ? bytes.length : 0;
+  return bytes !== undefined && bytes.byteLength === heldBytes(right)?.byteLength ? bytes.byteLength : 0;
 };
 
 class Equality {
@@ -92,7 +94,7 @@ class Equality {
       return right.kind === 'dictionary' && this.entries(left.entries, right.entries);
     }
     if (left.kind === 'stream') {
-      return right.kind === 'stream' && this.entries(left.dictionary, right.dictionary) && sameBytes(left.data, right.data);
+      return right.kind === 'stream' && this.entries(left.dictionary, right.dictionary) && sameStreamBytes(left.data, right.data);
     }
     return scalarEqual(left, right, this.mode);
   }

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -15,6 +16,7 @@ import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -75,7 +77,7 @@ const members = (document: LoadedDocument, number: number): string => {
   if (stream.kind !== 'stream') {
     throw new Error(`object ${String(number)} is not an object stream`);
   }
-  return latin1Text(inflateZlib(stream.data).data);
+  return latin1Text(inflateZlib(contiguousStreamBytes(stream.data)).data);
 };
 
 const expectSamePages = (actual: LoadedDocument, expected: LoadedDocument): void => {
@@ -415,8 +417,8 @@ describe('object streams in loaded saves', () => {
       ordinary.bytes,
     ]);
     const data = loaded.encodedStream(pdfReference(7, 0)).data;
-    expect(data.buffer).toBe(source.buffer);
-    expect(latin1Text(data)).toBe('x'.repeat(16_384));
+    expect(isUint8Array(data) && data.buffer).toBe(source.buffer);
+    expect(latin1Text(contiguousStreamBytes(data))).toBe('x'.repeat(16_384));
   });
 
   it('refuses an unsupported object stream mode', () => {

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
@@ -17,6 +18,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -102,7 +104,7 @@ describe('loaded stream decoding', () => {
     ]);
     expect(stored.dictionary.get(filter)).toStrictEqual(pdfReference(6, 0));
     expect(stored.data).toStrictEqual(encoded);
-    expect(stored.data.buffer).toBe(file.bytes.buffer);
+    expect(isUint8Array(stored.data) && stored.data.buffer).toBe(file.bytes.buffer);
     expect(document.decodeStream(reference)).toStrictEqual({
       data: predicted,
       filterOutputBytes: lzw(deflateZlib(predictorRows)).length + deflateZlib(predictorRows).length + predictorRows.length + predicted.length,
@@ -430,16 +432,19 @@ describe('encoded stream ownership', () => {
     expect(stored.data).toStrictEqual(raw);
   });
 
-  it('returns the parse’s copy of a stream across segments and decodes it independently', () => {
+  it('returns views of a stream across segments and decodes it independently', () => {
     const data = deflateZlib(predictorRows);
     const file = fixture(streamBody('/Filter/FlateDecode', latin1Text(data)));
     const split = file.text.indexOf('\nstream\n') + '\nstream\n'.length + 3;
     const document = loadDocument([file.bytes.subarray(0, split), file.bytes.subarray(split)]);
     const stored = document.encodedStream(reference);
-    expect(stored.data).toStrictEqual(data);
-    expect(stored.data.buffer).not.toBe(file.bytes.buffer);
+    expect(stored.data).toStrictEqual({ byteLength: data.byteLength, spans: [data.subarray(0, 3), data.subarray(3)] });
+    if (isUint8Array(stored.data)) {
+      throw new Error('expected two stream spans');
+    }
+    expect(stored.data.spans.map(span => span.buffer === file.bytes.buffer)).toStrictEqual([true, true]);
     expect(document.encodedStream(reference).data).toBe(stored.data);
-    expect(document.decodeStream(reference).data).toStrictEqual(unzlibSync(stored.data));
+    expect(document.decodeStream(reference).data).toStrictEqual(unzlibSync(contiguousStreamBytes(stored.data)));
   });
 
   it('reads replaced data and dictionaries, without copying a stream’s supplied bytes', () => {
@@ -500,6 +505,6 @@ describe('encoded stream ownership', () => {
     expect(stored.dictionary.get(pdfName('ColorSpace').bytes)).toStrictEqual(pdfName('DeviceCMYK'));
     expect(stored.data).toStrictEqual(generated.data);
     expect(document.encodedStream(image).data).not.toBe(stored.data);
-    expect(document.decodeStream(image).data).toStrictEqual(unzlibSync(generated.data));
+    expect(document.decodeStream(image).data).toStrictEqual(unzlibSync(contiguousStreamBytes(generated.data)));
   });
 });

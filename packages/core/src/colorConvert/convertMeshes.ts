@@ -3,6 +3,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { MeshSampleOptions } from './meshSamples.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -44,7 +45,7 @@ interface MeshScan {
 interface MeshPlan {
   readonly reference: PdfReference;
   readonly shading: PdfStream;
-  readonly data: Uint8Array;
+  readonly data: StreamBytes;
   readonly decode: PdfDirectObject;
   readonly background: PdfDirectObject | undefined;
   readonly discarded: ReadonlyArray<PdfReference>;

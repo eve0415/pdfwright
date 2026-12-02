@@ -6,6 +6,7 @@ import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5, md5 } from '../hash/md5.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { streamMd5 } from '../object/streamBytes.ts';
 
 const hex = (bytes: Uint8Array): string => {
   let text = '';
@@ -808,7 +809,7 @@ export class ResolvedTexts {
         open.push({ segments: [], links: [], run: '<<', whole: '<<', unlinked: [] });
         steps.push({
           kind: 'close',
-          text: item.kind === 'stream' ? `>>stream${hex(step.producer === undefined ? md5(item.data) : producedDigest(step.producer))}` : '>>',
+          text: item.kind === 'stream' ? `>>stream${hex(step.producer === undefined ? streamMd5(item.data) : producedDigest(step.producer))}` : '>>',
         });
         const entries = this.entrySteps(item.kind === 'stream' ? item.dictionary : item.entries, item.kind === 'stream');
         for (let index = entries.length - 1; index >= 0; index -= 1) {
@@ -892,7 +893,7 @@ export class ResolvedTexts {
       const keys = entries.map(([key]) => key);
       tasks.push(
         value.kind === 'stream'
-          ? { kind: 'dictionary', keys, dataDigest: producer === undefined ? md5(value.data) : producedDigest(producer) }
+          ? { kind: 'dictionary', keys, dataDigest: producer === undefined ? streamMd5(value.data) : producedDigest(producer) }
           : { kind: 'dictionary', keys },
       );
       for (let index = entries.length - 1; index >= 0; index -= 1) {

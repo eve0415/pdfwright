@@ -1,4 +1,4 @@
-import type { CreatedSaveOptions, ObjectStreamMode, PdfObject, SaveOptions } from '@pdfwright/core';
+import type { CreatedSaveOptions, EncodedStream, ObjectStreamMode, PdfObject, SaveOptions, SegmentedStreamBytes, StreamBytes } from '@pdfwright/core';
 import type { SpotColor } from '@pdfwright/illustrator';
 
 import {
@@ -9,6 +9,7 @@ import {
   PdfDictionaryEntries,
   ValidationError,
   cmyk,
+  contiguousStreamBytes,
   createDocument,
   deflateZlib,
   embedFont,
@@ -73,6 +74,7 @@ describe('public API', () => {
         'cmyk',
         'compare',
         'compareDocuments',
+        'contiguousStreamBytes',
         'convertToCmyk',
         'createColorTransform',
         'createDeflateStream',
@@ -155,12 +157,15 @@ describe('@pdfwright/core', () => {
     const created = createDocument();
     created.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
     const document = loadDocument(created.save().toBytes());
-    const reference = document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data: new Uint8Array() });
+    const spans: SegmentedStreamBytes = { byteLength: 3, spans: [Uint8Array.of(3), Uint8Array.of(11, 29)] };
+    const streamData: StreamBytes = spans;
+    const reference = document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data: streamData });
+    expect(document.encodedStream(reference).data).toStrictEqual(spans);
     const data = Uint8Array.of(3, 11, 29);
     document.replaceStreamData(reference, data, { filter: 'FlateDecode' });
-    const encoded = document.encodedStream(reference);
+    const encoded: EncodedStream = document.encodedStream(reference);
     expect(encoded.filters).toStrictEqual([{ name: 'FlateDecode', parameters: undefined }]);
-    expect(inflateZlib(encoded.data).data).toStrictEqual(data);
+    expect(inflateZlib(contiguousStreamBytes(encoded.data)).data).toStrictEqual(data);
     expect(document.decodeStream(reference)).toStrictEqual({ data, filterOutputBytes: data.length, remainingFilters: [], warnings: [] });
     expect(['encodedStream' in created, 'decodeStream' in created]).toStrictEqual([false, false]);
   });
@@ -291,7 +296,9 @@ describe('@pdfwright/core', () => {
     if (contents?.kind !== 'stream') {
       throw new Error('the saved page has no content stream');
     }
-    const data = contents.dictionary.has(pdfName('Filter').bytes) ? inflateZlib(contents.data).data : contents.data;
+    const data = contents.dictionary.has(pdfName('Filter').bytes)
+      ? inflateZlib(contiguousStreamBytes(contents.data)).data
+      : contiguousStreamBytes(contents.data);
     const text = new TextDecoder('latin1').decode(data);
     // Where the operator is, as the first token that is written as it.
     const at = (operator: string): number => [...text.matchAll(/\S+/gu)].find(([token]) => token === operator)?.index ?? -1;

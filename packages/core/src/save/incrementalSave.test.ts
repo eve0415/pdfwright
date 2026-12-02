@@ -15,6 +15,7 @@ import { setMetadata } from '../metadata/setMetadata.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { buildPdf, latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -255,7 +256,7 @@ describe('incremental save', () => {
     const value = producedObject(updated.get(pdfReference(5, 0)));
     // A wrong Length would be recovered from endstream with a warning, so a clean reload is what shows the Length object is right.
     expect([updated.warnings, updated.structure.status]).toStrictEqual([[], 'intact']);
-    expect(latin1Text(value.data)).toBe('firstsecond');
+    expect(latin1Text(contiguousStreamBytes(value.data))).toBe('firstsecond');
     expect(value.dictionary.get(pdfName('Length').bytes)?.kind).toBe('reference');
     expect(updated.structure.sections.map(section => section.kind)).toStrictEqual([xref, xref]);
     expect(updated.structure.trailer.get(pdfName('Prev').bytes)?.kind).toBe('integer');
@@ -335,7 +336,7 @@ describe('incremental save', () => {
     const reloaded = loadDocument(parts);
     const value = producedObject(reloaded.get(pdfReference(5, 0)));
     const length = value.dictionary.get(pdfName('Length').bytes);
-    expect([length?.kind === 'reference' ? reloaded.get(length) : length, latin1Text(value.data), reloaded.warnings]).toStrictEqual([
+    expect([length?.kind === 'reference' ? reloaded.get(length) : length, latin1Text(contiguousStreamBytes(value.data)), reloaded.warnings]).toStrictEqual([
       pdfInteger(11),
       'firstsecond',
       document.warnings,
@@ -499,12 +500,12 @@ describe('incremental save', () => {
     const value = reloaded.get(pdfReference(highest, 0));
     const added = value.kind === 'dictionary' ? value.entries.get(pdfName('X').bytes) : undefined;
     const object = added?.kind === 'reference' ? reloaded.get(added) : undefined;
-    expect([reloaded.structure.status, reloaded.warnings, added, object?.kind === 'stream' ? latin1Text(object.data) : object]).toStrictEqual([
-      'intact',
-      [],
-      pdfReference(highest + 1, 0),
-      edit === 'set' ? edited : 'produced',
-    ]);
+    expect([
+      reloaded.structure.status,
+      reloaded.warnings,
+      added,
+      object?.kind === 'stream' ? latin1Text(contiguousStreamBytes(object.data)) : object,
+    ]).toStrictEqual(['intact', [], pdfReference(highest + 1, 0), edit === 'set' ? edited : 'produced']);
   });
 
   it('writes integers beyond the range pdfInteger accepts that an edit copies from the file', () => {

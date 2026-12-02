@@ -1,3 +1,5 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
+
 import { chargeImage, currentMeter } from '../document/operation.ts';
 
 /** Decodes every row of a row iterator without keeping any, so a malformed row throws while only one row is held at a time. */
@@ -11,7 +13,7 @@ export const drainRows = (rows: Iterator<unknown>): void => {
 export interface ImageRead {
   readonly image: WeakKey;
   readonly declared: number;
-  readonly encoded: Uint8Array;
+  readonly encoded: StreamBytes;
 }
 
 /**
@@ -20,7 +22,7 @@ export interface ImageRead {
  */
 export const chargeImageRead = ({ image, declared, encoded }: ImageRead): void => {
   chargeImage(image, declared);
-  currentMeter().charge(encoded.length);
+  currentMeter().charge(encoded.byteLength);
 };
 
 /** The rows of one reading of an image, charged by chargeImageRead when the reading starts. */

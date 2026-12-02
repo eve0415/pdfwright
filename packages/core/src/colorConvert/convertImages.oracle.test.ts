@@ -23,6 +23,7 @@ import { decodedData as decodedDataRaw } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -308,7 +309,7 @@ const embeddedProfile = (document: ReturnType<typeof loadDocument>, imageNumber:
   if (reference?.kind !== 'reference') {
     throw new Error('ICC profile is missing');
   }
-  return imageStream(document.get(reference)).data;
+  return contiguousStreamBytes(imageStream(document.get(reference)).data);
 };
 
 const imageData = (document: ReturnType<typeof loadDocument>): Uint8Array => {

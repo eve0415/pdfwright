@@ -1,4 +1,5 @@
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { SegmentedStreamBytes } from '../object/streamBytes.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
@@ -6,12 +7,17 @@ import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { serializeObject } from '../serialize/serializeObject.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -20,6 +26,7 @@ import { seededBytes } from '../testing/seededBytes.ts';
 import { cmyk } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
+import { currentMeter, withOperation } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
@@ -267,7 +274,7 @@ describe('saved stream data', () => {
 // The data the document holds for a stream, as a save reads it.
 const storedData = (document: LoadedDocument, objectNumber: number): Uint8Array | undefined => {
   const value = inOperation(() => internalsOf(document)?.objects.resolve(objectNumber, 0));
-  return value?.kind === 'stream' ? value.data : undefined;
+  return value?.kind === 'stream' && isUint8Array(value.data) ? value.data : undefined;
 };
 
 // The identifiers are fixed, because a derived identifier hashes the data as it was when the save was made.
@@ -307,6 +314,145 @@ const readAll = async (stream: ReadableStream<Uint8Array>): Promise<Array<Uint8A
   }
   return chunks;
 };
+
+describe('segmented edits', () => {
+  it('charges get for the bytes and descriptor of a segmented copy', () => {
+    const document = loadDocument(source({ xref: 'classic' }));
+    const spans = [Uint8Array.of(1, 2), Uint8Array.of(5), Uint8Array.of(8, 13, 21)];
+    const value = { ...plain(Uint8Array.of(), 19), data: { byteLength: 6, spans } };
+    const reference = document.object(value);
+    const read = (maxProcessedBytes: number) =>
+      withOperation([document], { maxProcessedBytes, maxImageBytes: 0 }, () => ({
+        value: document.get(reference),
+        charge: currentMeter().used,
+      }));
+    const cost = 6 + 128 + 256 * 3;
+    expect(read(cost)).toStrictEqual({ value, charge: cost });
+    const over = () => read(cost - 1);
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it.each([
+    { name: 'an empty span', later: [new Uint8Array(), Uint8Array.of(47)] },
+    { name: 'a non-byte span', later: [new DataView(new ArrayBuffer(1))] },
+  ])('saves the first span list supplied by a getter that later returns $name', ({ later }) => {
+    const document = createDocument();
+    const first = Uint8Array.of(11, 23);
+    const second = Uint8Array.of(47);
+    let reads = 0;
+    const data: SegmentedStreamBytes = {
+      byteLength: 3,
+      spans: [first, second],
+    };
+    Object.defineProperty(data, 'spans', {
+      get: () => {
+        reads++;
+        return reads <= 3 ? [first, second] : [first, ...later];
+      },
+    });
+    const reference = document.object({ ...plain(first, 19), data });
+    const saved = loadDocument(document.save().toBytes());
+    expect(saved.decodeStream(reference).data).toStrictEqual(Uint8Array.of(11, 23, 47));
+    expect(reads).toBe(1);
+  });
+
+  it.each([new Uint8Array(), new DataView(new ArrayBuffer(1))])('rejects an invalid first span list supplied by a getter', invalidSpan => {
+    const document = createDocument();
+    const first = Uint8Array.of(11, 23);
+    const second = Uint8Array.of(47);
+    const data: SegmentedStreamBytes = { byteLength: 3, spans: [first, second] };
+    let reads = 0;
+    Object.defineProperty(data, 'spans', {
+      get: () => (++reads === 1 ? [first, invalidSpan] : [first, second]),
+    });
+    const write = (): void => {
+      reads = 0;
+      document.object({ ...plain(first, 19), data });
+    };
+    expect(write).toThrow(InvalidArgumentError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+    expect(reads).toBe(1);
+  });
+
+  it('emits short edge spans directly and isolates copies returned by get', () => {
+    const spans = [Uint8Array.of(3, 11), seededBytes(20_000, 76), Uint8Array.of(209)];
+    const data: SegmentedStreamBytes = { byteLength: 20_003, spans };
+    const value = { ...plain(new Uint8Array(), 19), data };
+    const bytes = new Uint8Array(data.byteLength);
+    bytes.set(Uint8Array.of(3, 11));
+    bytes.set(seededBytes(20_000, 76), 2);
+    bytes.set(Uint8Array.of(209), 20_002);
+    for (const mode of MODES) {
+      const document = loadDocument(source({ xref: 'classic' }));
+      const expected = loadDocument(source({ xref: 'classic' }));
+      const reference = pdfReference(FIRST_STREAM, 0);
+      const supplied = [...spans];
+      document.set(reference, { ...value, data: { byteLength: data.byteLength, spans: supplied } });
+      supplied[0] = Uint8Array.of(18, 34);
+      expected.set(reference, plain(bytes, 19));
+      const copy = document.get(reference);
+      expect(copy).toStrictEqual({ ...value, data });
+      if (copy.kind === 'stream' && !isUint8Array(copy.data)) {
+        for (const span of copy.data.spans) {
+          span.fill(0x91);
+        }
+      }
+      const saved = document.save({ mode, fileIdentifier: IDENTIFIER });
+      const contiguous = expected.save({ mode, fileIdentifier: IDENTIFIER }).toBytes();
+      expect(comparison(saved.toBytes(), contiguous)).toStrictEqual([contiguous.byteLength, -1]);
+      expect(spans.map(span => saved.chunks.includes(span))).toStrictEqual([true, true, true]);
+      const reloaded = loadDocument(saved.chunks);
+      const reloadedContiguous = loadDocument(contiguous);
+      expect(reloaded.structure).toStrictEqual(reloadedContiguous.structure);
+      expect(reloaded.decodeStream(reference, { maxDecodedBytes: bytes.byteLength }).data).toStrictEqual(bytes);
+      const tooShort = () => reloaded.decodeStream(reference, { maxDecodedBytes: bytes.byteLength - 1 });
+      expect(tooShort).toThrow(ResourceLimitError);
+      expect(tooShort).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    }
+
+    const created = createDocument({ fileIdentifier: IDENTIFIER });
+    const contiguous = createDocument({ fileIdentifier: IDENTIFIER });
+    created.object(value);
+    contiguous.object(plain(bytes, 19));
+    const saved = created.save();
+    const expected = contiguous.save().toBytes();
+    expect(comparison(saved.toBytes(), expected)).toStrictEqual([expected.byteLength, -1]);
+    expect(spans.map(span => saved.chunks.includes(span))).toStrictEqual([true, true, true]);
+    expect(serializeObject(value, { fractionDigits: 5 })).toStrictEqual(serializeObject(plain(bytes, 19), { fractionDigits: 5 }));
+  });
+
+  it('refuses invalid span counts, empty spans and mismatched byte lengths at write ingress', () => {
+    const document = loadDocument(source({ xref: 'classic' }));
+    const created = createDocument();
+    const reference = pdfReference(FIRST_STREAM, 0);
+    const ingresses = [
+      (value: PdfObject) => document.object(value),
+      (value: PdfObject) => {
+        document.set(reference, value);
+      },
+      (value: PdfObject) => document.page(0).addResource('XObject', value),
+      (value: PdfObject) => created.object(value),
+      (value: PdfObject) => serializeObject(value, { fractionDigits: 5 }),
+    ];
+    const first = Uint8Array.of(1, 2);
+    const second = Uint8Array.of(3);
+    for (const data of [
+      { byteLength: 2, spans: [first] },
+      { byteLength: 2, spans: [first, new Uint8Array()] },
+      { byteLength: 4, spans: [first, second] },
+    ]) {
+      const value = { ...plain(first, 19), data };
+      for (const write of ingresses) {
+        const attempt = (): void => {
+          write(value);
+        };
+        expect(attempt).toThrow(InvalidArgumentError);
+        expect(attempt).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+      }
+    }
+  });
+});
 
 describe('a save already returned', () => {
   it('keeps its bytes through every edit made afterwards, including edits of the streams its chunks view', () => {
@@ -383,7 +529,7 @@ describe('a save already returned', () => {
     const reference = pdfReference(FIRST_STREAM + 5, 0);
     document.replaceStreamData(reference, seededBytes(30_000, 130), { filter: 'FlateDecode' });
     const stored = document.get(reference);
-    const data = stored.kind === 'stream' ? stored.data : new Uint8Array();
+    const data = stored.kind === 'stream' ? contiguousStreamBytes(stored.data) : new Uint8Array();
     const chunks = await readAll(document.save({ mode: 'full' }).toStream());
     for (const chunk of chunks.filter(chunk => chunk.length === data.length && chunk.every((byte, index) => byte === data[index]))) {
       chunk.fill(0x41);

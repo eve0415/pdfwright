@@ -14,7 +14,6 @@ import type { PdfRect } from './rect.ts';
 import type { GroupRecord, ImageObjectNumbers, ResourceNumbers, ResourceRecord } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
 
-import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { pdfDateObject } from '../date/pdfDate.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
@@ -25,6 +24,7 @@ import { documentInfoDictionary } from '../metadata/documentInfo.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { retainStreamBytes } from '../object/streamBytes.ts';
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
 import { writeDocument } from '../write/writeDocument.ts';
 
@@ -34,7 +34,7 @@ import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
-import { defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
+import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from './operation.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { rect } from './rect.ts';
 import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
@@ -81,7 +81,11 @@ export interface PdfDocument {
   separation: (options: SeparationOptions) => Separation;
   image: (options: ImageOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
-  /** Adds an indirect object, kept as given except a stream's data whose memory is shared or resizable, which is copied: it must not change afterwards, since `save` writes it then and returns stream data of 16,384 bytes or more as a view of it. */
+  /**
+   * Adds an indirect object, keeping the value and snapshotting a stream's span list.
+   * Stream arrays in shared or resizable memory are copied. The fixed arrays are borrowed and must stay unchanged.
+   * Invalid segmented data throws InvalidArgumentError with reason `invalid-stream-data`.
+   */
   object: (value: PdfObject) => PdfReference;
   pieceInfo: (input: DocumentPieceInfoInput) => void;
   /** Returns buffered chunks and reads only recognised option keys. Throws InvalidArgumentError with reason 'invalid-save-options' for a non-object argument other than undefined, or 'invalid-object-stream-mode' for an unsupported objectStreams value. */
@@ -273,15 +277,19 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
   const pages: Array<PageRecord> = [];
   const callerObjects: Array<PdfObject> = [];
   let documentPieceInfo: PieceInfoRecord | undefined;
+  const limits = { maxProcessedBytes: defaultMaxProcessedBytes(0), maxImageBytes: defaultMaxImageBytes(0) };
   const fractionDigits = options.fractionDigits ?? DEFAULT_FRACTION_DIGITS;
   const handles = createDocumentHandles({ fractionDigits, asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true });
   const { records, images, groups } = handles;
 
   const document: PdfDocument = {
     object: (value): PdfReference => {
-      const reference = pdfReference(callerObjects.length + 3, 0);
-      callerObjects.push(value.kind === 'stream' ? { ...value, data: fixedBytes(value.data) } : value);
-      return reference;
+      return withOperation([document], limits, () => {
+        const meter = currentMeter();
+        const reference = pdfReference(callerObjects.length + 3, 0);
+        callerObjects.push(value.kind === 'stream' ? { ...value, data: retainStreamBytes(value.data, meter) } : value);
+        return reference;
+      });
     },
     pieceInfo: (input): void => {
       const modificationDate = options.info?.modificationDate;
@@ -406,12 +414,14 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       for (const record of [...pages, ...groups]) {
         for (const [form, use] of record.forms) {
           if (use.drawn && !resourceNumbers.formNumbers.has(form)) {
-            resourceNumbers.formNumbers.set(form, form.build(formWriter));
+            resourceNumbers.formNumbers.set(
+              form,
+              withOperation([document], limits, () => form.build(formWriter)),
+            );
           }
         }
       }
       if (formWriter.catalogEdits.size > 0) {
-        const limits = { maxProcessedBytes: defaultMaxProcessedBytes(0), maxImageBytes: defaultMaxImageBytes(0) };
         withOperation([document], limits, () => {
           for (const update of formWriter.catalogEdits) {
             update(catalog, {

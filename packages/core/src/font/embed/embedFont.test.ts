@@ -21,6 +21,7 @@ import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { extractText } from '../../inspect/text/extractText.ts';
 import { pt } from '../../length/length.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -80,7 +81,7 @@ const streamData = (object: PdfObject): Uint8Array => {
   if (object.kind !== 'stream') {
     throw new Error('the object is not a stream');
   }
-  return inflateZlib(object.data).data;
+  return inflateZlib(contiguousStreamBytes(object.data)).data;
 };
 
 const entry = (object: PdfObject, key: string): PdfObject | undefined => (object.kind === 'dictionary' ? object.entries.get(pdfName(key).bytes) : undefined);

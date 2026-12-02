@@ -1,4 +1,4 @@
-import type { PdfDirectObject, PdfReference } from '../../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { FormObjects, FormRecord, PdfForm, PlacementReport } from '../formRecord.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { BoxName, EffectiveBoxes, ObjectResolver } from '../loadedPage.ts';
@@ -18,7 +18,7 @@ import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts
 import { readTextString } from '../../metadata/documentInfo.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
-import { streamFromViews } from '../../object/streamViews.ts';
+import { streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { formRecordsOf } from '../formRecord.ts';
 import { createInheritedCache, inherited } from '../loadedPage.ts';
@@ -263,6 +263,15 @@ interface FormContents {
   readonly entries: ReadonlyArray<readonly [Uint8Array, PdfDirectObject]>;
 }
 
+const streamFromViews = (dictionary: PdfDictionaryEntries, chunks: ReadonlyArray<Uint8Array>): Extract<PdfObject, { kind: 'stream' }> => {
+  currentMeter().charge(streamDescriptorBytes(chunks.length));
+  const data = streamBytesFromSpans(
+    chunks,
+    chunks.reduce((length, chunk) => length + chunk.byteLength, 0),
+  );
+  return { kind: 'stream', dictionary, data };
+};
+
 const formContents = (page: PageCopy): FormContents => {
   if (page.hasNonStreamContents()) {
     throw new ParseError('a member of the page Contents is not a stream', 0);
@@ -283,7 +292,7 @@ const formContents = (page: PageCopy): FormContents => {
         entries.push([name, value]);
       }
     }
-    return { chunks: stream.chunks, entries };
+    return { chunks: streamSpans(stream.data), entries };
   }
   const streams: Array<Uint8Array> = [];
   const { maxDecodedBytes } = page.source;
@@ -293,20 +302,17 @@ const formContents = (page: PageCopy): FormContents => {
     if (stream?.kind !== 'stream') {
       throw new ParseError(`content stream ${String(index)} does not resolve to a stream`, 0);
     }
-    const data = streamFromViews(stream.dictionary, stream.chunks).data;
     let decoded: Uint8Array;
     try {
-      decoded = decodeStream(
-        { kind: 'stream', dictionary: stream.dictionary, data },
-        {
-          maxDecodedBytes,
-          meter: currentMeter(),
-          deref: value => deref(page, value),
-          warn: () => {
-            // Recovered decoder warnings leave the content usable.
-          },
+      decoded = decodeStream(stream, {
+        maxDecodedBytes,
+        meter: currentMeter(),
+        join: page.source.objects.store.joinStream,
+        deref: value => deref(page, value),
+        warn: () => {
+          // Recovered decoder warnings leave the content usable.
         },
-      );
+      });
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
@@ -473,7 +479,7 @@ const materialize = (
     reference(group.id);
   }
   for (const { number, copy } of pending) {
-    objects.write(number, copy.kind === 'value' ? map(copy.value) : streamFromViews(dictionary(copy.dictionary), copy.chunks));
+    objects.write(number, copy.kind === 'value' ? map(copy.value) : streamFromViews(dictionary(copy.dictionary), streamSpans(copy.data)));
   }
   registerOptionalContent(layers, objects, reference);
   return root;

@@ -5,12 +5,13 @@ import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { ObjectResolver } from './loadedPage.ts';
 import type { ObjectStore, Spelling } from './objectStore.ts';
 
-import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { cloneDictionary, cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
-import { streamFromViews, streamViews } from '../object/streamViews.ts';
+import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
+import { retainStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { withTrailerChanges } from '../save/trailerCopy.ts';
 import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
+
+import { currentMeter } from './operation.ts';
 
 /** A trailer entry a save sets, or removes when the value is undefined. */
 export interface TrailerChange {
@@ -40,18 +41,18 @@ export type StreamProducer = () => Generator<Uint8Array>;
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
+const streamMeter = {
+  charge: (bytes: number): void => {
+    currentMeter().charge(bytes);
+  },
+};
+
 const WRITER_KEYS = new Set(['Size', 'Prev', 'XRefStm', 'ID']);
 
 // A copy of a value an edit gives, keeping a stream's data unless its memory is shared or resizable.
 const keptObject = (value: PdfObject): PdfObject => {
-  if (value.kind === 'stream') {
-    const views = streamViews(value);
-    if (views !== undefined) {
-      return streamFromViews(cloneDictionary(value.dictionary), views.chunks);
-    }
-  }
   const copy = cloneObject(value);
-  return copy.kind === 'stream' ? { ...copy, data: fixedBytes(copy.data) } : copy;
+  return copy.kind === 'stream' ? { ...copy, data: retainStreamBytes(copy.data, streamMeter) } : copy;
 };
 
 const label = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
@@ -177,22 +178,27 @@ export class EditedObjects implements ObjectResolver {
         return cloneObject(stream);
       }
     }
-    return copyObject(value);
+    return copyObject(value, streamMeter);
   }
 
-  /** Runs the producer of a resolved stream, when it has one, and joins its chunks into one array. */
+  /** Runs the producer of a resolved stream, when it has one, keeping its fresh arrays in stream order. */
   materializeStream(objectNumber: number, stream: PdfStream): PdfStream {
     const producer = this.producedStreams.get(objectNumber);
     if (producer === undefined) {
       return stream;
     }
-    const chunks = [...producer()];
-    const data = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
-    let offset = 0;
-    for (const chunk of chunks) {
-      data.set(chunk, offset);
-      offset += chunk.length;
+    const chunks: Array<Uint8Array> = [];
+    const meter = currentMeter();
+    let length = 0;
+    for (const chunk of producer()) {
+      if (chunk.byteLength > 0) {
+        const count = chunks.length;
+        meter.charge(streamDescriptorBytes(count + 1) - streamDescriptorBytes(count));
+        chunks.push(chunk);
+        length += chunk.byteLength;
+      }
     }
+    const data = streamBytesFromSpans(chunks, length);
     return { ...stream, data };
   }
 
@@ -342,8 +348,9 @@ export class EditedObjects implements ObjectResolver {
   }
 
   add(value: PdfObject): PdfReference {
+    const copy = keptObject(value);
     const objectNumber = this.next++;
-    this.changes.set(objectNumber, { generation: 0, value: keptObject(value) });
+    this.changes.set(objectNumber, { generation: 0, value: copy });
     this.objectChanged(objectNumber);
     return { kind: 'reference', objectNumber, generation: 0 };
   }

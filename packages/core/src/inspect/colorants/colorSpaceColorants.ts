@@ -8,6 +8,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { md5 } from '../../hash/md5.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { streamMd5 } from '../../object/streamBytes.ts';
 
 const SUBTYPE = pdfName('Subtype').bytes;
 const PROCESS = pdfName('Process').bytes;
@@ -104,7 +105,7 @@ const canonical = (resolver: ObjectResolver, value: PdfObject | undefined, depth
     return entriesText(object.entries, item);
   }
   if (object.kind === 'stream') {
-    return `${entriesText(object.dictionary, item)}stream:${hex(md5(object.data))}`;
+    return `${entriesText(object.dictionary, item)}stream:${hex(streamMd5(object.data))}`;
   }
   return object.kind;
 };

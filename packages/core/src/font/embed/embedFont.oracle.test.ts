@@ -15,6 +15,7 @@ import { inflateZlib } from '../../flate/inflate.ts';
 import { md5 } from '../../hash/md5.ts';
 import { pt } from '../../length/length.ts';
 import { pdfInteger, pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 
 import { embedFont } from './embedFont.ts';
@@ -85,7 +86,7 @@ const subsetProgram = (bytes: Uint8Array): Uint8Array => {
   if (stream.kind !== 'stream') {
     throw new Error('FontFile2 is not a stream');
   }
-  return inflateZlib(stream.data).data;
+  return inflateZlib(contiguousStreamBytes(stream.data)).data;
 };
 
 const withFile = async <T>(bytes: Uint8Array, name: string, use: (file: string) => Promise<T>): Promise<T> => {

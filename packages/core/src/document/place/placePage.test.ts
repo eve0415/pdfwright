@@ -24,10 +24,11 @@ import {
   rect,
   rgb,
 } from '../../index.ts';
+import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
-import { currentMeter } from '../operation.ts';
+import { currentMeter, withOperation } from '../operation.ts';
 
 const makePdf = (page = '', objects: ReadonlyArray<TestObject> = [], catalog = '', tree = ''): Uint8Array =>
   buildPdf([
@@ -70,8 +71,13 @@ const formBody = (document: LoadedDocument): string | undefined => {
   if (form?.kind !== 'stream') {
     return undefined;
   }
-  return latin1Text(nameOf(form.dictionary.get(key('Filter'))) === 'FlateDecode' ? inflateZlib(form.data).data : form.data);
+  return latin1Text(
+    nameOf(form.dictionary.get(key('Filter'))) === 'FlateDecode' ? inflateZlib(contiguousStreamBytes(form.data)).data : contiguousStreamBytes(form.data),
+  );
 };
+
+const meteredPlacement = (document: LoadedDocument): { body: string | undefined; charge: number } =>
+  withDocumentOperation(document, () => ({ body: formBody(drawn(document)), charge: currentMeter().used }));
 
 const chargeForPlacingPages = (count: number): number => {
   const kids = Array.from({ length: count }, (_, index) => pdfReference(100 + index, 0));
@@ -166,11 +172,22 @@ describe('placePage', () => {
       [start, split - start],
       [split, data.length - (split - start)],
     ]);
-    expect([nameOf(formEntry(parsed, 'Filter')), formEntry(parsed, 'DecodeParms'), stream?.kind === 'stream' && latin1Text(stream.data)]).toStrictEqual([
-      'ASCIIHexDecode',
-      pdfDictionary(),
-      data,
-    ]);
+    expect([
+      nameOf(formEntry(parsed, 'Filter')),
+      formEntry(parsed, 'DecodeParms'),
+      stream?.kind === 'stream' && latin1Text(contiguousStreamBytes(stream.data)),
+    ]).toStrictEqual(['ASCIIHexDecode', pdfDictionary(), data]);
+  });
+
+  it('joins a split content stream once when Contents names it repeatedly', () => {
+    const data = `${contents}\n`.repeat(64);
+    const input = makePdf('/Contents[4 0 R 4 0 R 4 0 R]', [{ number: 4, body: streamBody('', data) }]);
+    const start = latin1Text(input).indexOf('stream\n') + 'stream\n'.length;
+    const split = [input.subarray(0, start + 2), input.subarray(start + 2, start + 17), input.subarray(start + 17)];
+    const contiguous = meteredPlacement(loadDocument(input));
+    const body = [data, data, data].join('\n');
+    expect(contiguous.body).toBe(body);
+    expect(meteredPlacement(loadDocument(split))).toStrictEqual({ body, charge: contiguous.charge + data.length + 128 + 256 * 3 });
   });
 
   it('saves a placed form with generated object streams without joining its stream views', () => {
@@ -191,6 +208,31 @@ describe('placePage', () => {
       [start, split - start],
       [split, data.length - (split - start)],
     ]);
+  });
+
+  it('charges the descriptor when a placed form is materialized', () => {
+    const data = `${contents}\n`.repeat(64);
+    const input = makePdf('/Contents 4 0 R', [{ number: 4, body: streamBody('', data) }]);
+    const start = latin1Text(input).indexOf('stream\n') + 'stream\n'.length;
+    const split = [input.subarray(0, start + 2), input.subarray(start + 2, start + 7), input.subarray(start + 7)];
+    const save = (maxProcessedBytes: number) => {
+      const target = createDocument();
+      const form = placePage(target, loadDocument(split), 0);
+      target.addPage({ mediaBox: pageBox }).draw(content => {
+        content.form(form, [...identity]);
+      });
+      return withOperation([target], { maxProcessedBytes, maxImageBytes: 0 }, () => ({
+        pdf: target.save(),
+        charge: currentMeter().used,
+      }));
+    };
+    const cost = 128 + 256 * 3;
+    const { pdf, charge } = save(cost);
+    expect(formBody(loadDocument(pdf.chunks))).toBe(data);
+    expect(charge).toBe(cost);
+    const over = () => save(cost - 1);
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('charges linear work for indirect resources and refreshes sharing after page edits', () => {
@@ -368,7 +410,7 @@ describe('placePage', () => {
     expect([forms(saved).length, resource?.kind, dictionaryOf(b)?.get(key('Resources'))]).toStrictEqual([2, 'reference', resource]);
     const image = get(saved, dictionaryOf(get(saved, dictionaryOf(get(saved, resource))?.get(key('XObject'))))?.get(key('Im')));
     expect([
-      image?.kind === 'stream' && latin1Text(image.data),
+      image?.kind === 'stream' && latin1Text(contiguousStreamBytes(image.data)),
       dictionaryOf(image)?.has(key('Metadata')),
       dictionaryOf(image)?.has(key('PieceInfo')),
     ]).toStrictEqual(['A', false, false]);
@@ -398,7 +440,7 @@ describe('placePage', () => {
     const document = loadDocument(target.save().chunks);
     const stream = get(document, dictionaryOf(document.get(document.page(0).reference))?.get(key('Contents')));
     expect(formBody(document)).toBe(`${contents} ${pending}`);
-    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(stream.data).data)).toBe(
+    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(contiguousStreamBytes(stream.data)).data)).toBe(
       'q\nq\n1 0 0 1 0 0 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\n80 40 30 30 re\nf\nQ\n',
     );
   });
@@ -473,7 +515,7 @@ describe('placePage', () => {
     const page = dictionaryOf(document.get(document.page(0).reference));
     const stream = get(document, page?.get(key('Contents')));
     const state = dictionaryOf(get(document, document.page(0).resources().get(key('ExtGState'))));
-    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(stream.data).data)).toBe(
+    expect(stream?.kind === 'stream' && latin1Text(inflateZlib(contiguousStreamBytes(stream.data)).data)).toBe(
       'q\n3 6 130 82 re\nW\nn\n1 0 0 1 12 7 cm\n9 w\n0 1 0 rg\nBT\n4 Tc\nET\nq\n2 0 0 0.5 17 21 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\nq\n1 0 0 1 0 0 cm\n/GS1 gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/Fm1 Do\nn\nQ\n2 4 m\n7 11 l\nS\nQ\n',
     );
     const reset = state?.get(key('GS1'));

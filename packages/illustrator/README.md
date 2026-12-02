@@ -99,6 +99,8 @@ W and H are the artboard width and height in points. The structure comparison ag
 
 `readIllustratorPdf` reads the Illustrator-native layer copy of a PDF's first page back into an `IllustratorDocument`, for tests that check what a writer of Illustrator-layered production PDFs put in the native data.
 
+The reader takes one `Uint8Array`. It checks each private-data block against the native-data allowance before joining any unfiltered spans from the PDF stream. The private-data wrapper is decoded from the blocks in order.
+
 ```ts
 readIllustratorPdf(pdf: Uint8Array, options: ReadIllustratorPdfOptions): IllustratorPdfContents
 

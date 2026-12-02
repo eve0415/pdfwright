@@ -1,16 +1,17 @@
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 
 /**
  * An object copied from a source document into a target, kept apart from the target's own objects.
- * Its references name other copies by copy id: `{ kind: 'reference', objectNumber: <copy id>, generation: 0 }`, where the copy id is the copy's index in `PlacementHost.copies`. A stream's dictionary holds no Length; its data is `chunks` in order, which are views of the source's bytes or of an edit's data when `views` is true, and arrays of the copy's own otherwise.
+ * Its references name other copies by copy id: `{ kind: 'reference', objectNumber: <copy id>, generation: 0 }`, where the copy id is the copy's index in `PlacementHost.copies`. A stream's dictionary holds no Length. When `views` is true, its data is a view of the source's bytes or of an edit's data. Otherwise it holds its own array.
  */
 export type CopiedObject =
   | { readonly kind: 'value'; readonly value: PdfDirectObject }
-  | { readonly kind: 'stream'; readonly dictionary: PdfDictionaryEntries; readonly chunks: ReadonlyArray<Uint8Array>; readonly views: boolean };
+  | { readonly kind: 'stream'; readonly dictionary: PdfDictionaryEntries; readonly data: StreamBytes; readonly views: boolean };
 
 /** The copy of one source object. */
 export interface SourceCopy {

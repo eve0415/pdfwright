@@ -1,8 +1,11 @@
+import type { WorkMeter } from '../error/workBudget.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LexContext, LexWindow } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
 import { fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 
 import { isWhitespace } from './characterClass.ts';
 import { WindowEndError } from './windowEndError.ts';
@@ -170,20 +173,14 @@ export class ByteSource {
     return this.buffers.has(bytes.buffer);
   }
 
-  /** The bytes from `start` to `end`: a view of the segment that holds them all, or else one copy of exactly that length. */
-  range(start: number, end: number): Uint8Array {
-    const views = this.views(start, end);
-    const [first] = views;
-    if (views.length === 1 && first !== undefined) {
-      return first;
+  /** The stream bytes in this range, as views of the segments that hold them. */
+  streamBytes(start: number, end: number, meter: WorkMeter): StreamBytes {
+    const { bytes, base } = this.window(start);
+    if (end <= base + bytes.length || start >= end) {
+      return bytes.subarray(Math.max(0, start - base), Math.max(0, end - base));
     }
-    const bytes = new Uint8Array(views.reduce((length, view) => length + view.length, 0));
-    let offset = 0;
-    for (const view of views) {
-      bytes.set(view, offset);
-      offset += view.length;
-    }
-    return bytes;
+    meter.charge(streamDescriptorBytes(this.segmentsSpanned(start, end)));
+    return streamBytesFromSpans(this.views(start, end), Math.min(end, this.length) - Math.max(start, 0));
   }
 
   /**

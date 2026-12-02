@@ -2,6 +2,7 @@ import type { Artboard, Bleed, Fill, IllustratorDocument, Item, PathGeometry, Pa
 import type { LoadedDocument, PdfObject } from '@pdfwright/core';
 
 import {
+  contiguousStreamBytes,
   PdfDictionaryEntries,
   ValidationError,
   createDocument,
@@ -50,7 +51,7 @@ const dictionaryOf = (loaded: LoadedDocument, value: PdfObject | undefined): Pdf
 
 const streamText = (loaded: LoadedDocument, value: PdfObject | undefined): string => {
   const object = resolved(loaded, value);
-  return object?.kind === 'stream' ? latin1.decode(inflateZlib(object.data).data) : '';
+  return object?.kind === 'stream' ? latin1.decode(inflateZlib(contiguousStreamBytes(object.data)).data) : '';
 };
 
 const nameText = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? latin1.decode(value.bytes) : undefined);
@@ -266,7 +267,7 @@ describe('visible Illustrator page', () => {
       }
       const space = resolved(loaded, image.dictionary.get(key('ColorSpace')));
       const colorant = space?.kind === 'array' ? nameText(space.items[1]) : undefined;
-      return [{ colorant, samples: [...inflateZlib(image.data).data] }];
+      return [{ colorant, samples: [...inflateZlib(contiguousStreamBytes(image.data)).data] }];
     });
     expect(images.toSorted((left, right) => String(left.colorant).localeCompare(String(right.colorant)))).toStrictEqual([
       { colorant: 'Primer', samples: [10, 20, 30] },

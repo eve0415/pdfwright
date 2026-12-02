@@ -18,8 +18,8 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { FontCache, fontKey, pageResourcesOwner } from '../../font/loadFont.ts';
 import { STANDARD_14 } from '../../font/standard14.ts';
-import { md5 } from '../../hash/md5.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { streamMd5 } from '../../object/streamBytes.ts';
 import { walkAcroFormResources, walkResources } from '../../resourceGraph/walkResources.ts';
 
 import { readType3Glyphs } from './type3Glyphs.ts';
@@ -216,7 +216,7 @@ const programOf = (reader: EntryReader, font: FontModel, descriptor: PdfDictiona
     const type = font.subtype === 'Type0' ? font.descendant?.subtype : font.subtype;
     const form = fileSubtype === undefined ? file : `${file}/${latin1(fileSubtype)}`;
     const matchesFontType = ACCEPTED.get(type ?? '')?.includes(form) ?? false;
-    return { embedding: { state: 'embedded', file, fileSubtype, matchesFontType }, identity: hex(md5(stream.data)) };
+    return { embedding: { state: 'embedded', file, fileSubtype, matchesFontType }, identity: hex(streamMd5(stream.data)) };
   }
   return { embedding: { state: 'not-embedded', standard14 }, identity: undefined };
 };

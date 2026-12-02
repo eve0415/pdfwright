@@ -3,6 +3,8 @@ import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { processedBytesBudget } from '../error/workBudget.ts';
+
 import { cloneDirect, cloneObject, copyObject } from './cloneObject.ts';
 import { deepEqual } from './deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from './pdfObject.ts';
@@ -100,7 +102,7 @@ describe('object copies', () => {
     const data = Uint8Array.of(1, 2, 3);
     const original = streamOf(data);
     const clone = cloneObject(original);
-    const copy = copyObject(original);
+    const copy = copyObject(original, processedBytesBudget(Number.MAX_SAFE_INTEGER));
     expect([deepEqual(clone, original, 'strict'), deepEqual(copy, original, 'strict'), shared(original, clone), shared(original, copy)]).toStrictEqual([
       true,
       true,
@@ -114,7 +116,7 @@ describe('object copies', () => {
 
   it('copies a value that is not a stream as cloneObject does', () => {
     const original = nested();
-    const copy = copyObject(original);
+    const copy = copyObject(original, processedBytesBudget(Number.MAX_SAFE_INTEGER));
     expect([copy, shared(original, copy)]).toStrictEqual([cloneObject(original), []]);
   });
 });

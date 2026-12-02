@@ -2,6 +2,7 @@ import type { StoredObject } from '../document/objectStore.ts';
 import type { OperationBudgets } from '../document/operation.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
+import type { FileSource } from '../parse/indirectObject.ts';
 import type { SavedPdf } from '../write/savedPdf.ts';
 import type { SaveInput } from './incrementalSave.ts';
 import type { MergeContext } from './mergeSerialize.ts';
@@ -10,7 +11,7 @@ import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { operationBudgets, withBudgets } from '../document/operation.ts';
+import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
 import { versionNumber } from '../document/readStructure.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -47,6 +48,12 @@ interface CleanObject {
   readonly generation: number;
   readonly start: number;
   readonly end: number;
+}
+
+interface RewrittenObject {
+  readonly generation: number;
+  readonly value: PdfObject | undefined;
+  readonly stream?: NonNullable<FileSource['stream']>;
 }
 
 interface RewriteCandidate {
@@ -93,7 +100,7 @@ export class FullRewriter {
   private emitter = new PdfEmitter();
   private entries = new Map<number, Entry>();
   private readonly clean: Array<CleanObject> = [];
-  private readonly rewritten = new Map<number, { generation: number; value: PdfObject | undefined }>();
+  private readonly rewritten = new Map<number, RewrittenObject>();
   private readonly dropped = new Set<number>();
   private readonly candidates: Array<RewriteCandidate> | undefined;
   private readonly packingWarnings = new Map<number, Array<SaveWarning>>();
@@ -112,7 +119,7 @@ export class FullRewriter {
   }
 
   private isHintStream(number: number): boolean {
-    const value = this.input.store.load(number)?.value;
+    const value = this.input.store.loadWithoutData(number)?.value;
     return value?.kind === 'stream' && value.dictionary.has(S);
   }
 
@@ -128,7 +135,7 @@ export class FullRewriter {
         first = number;
       }
     }
-    const value = first === undefined ? undefined : store.load(first)?.value;
+    const value = first === undefined ? undefined : store.loadWithoutData(first)?.value;
     if (first === undefined || value?.kind !== 'dictionary' || !value.entries.has(LINEARIZED)) {
       return;
     }
@@ -186,7 +193,7 @@ export class FullRewriter {
       }
     }
     for (const [stream, count] of members) {
-      const value = store.load(stream)?.value;
+      const value = store.loadWithoutData(stream)?.value;
       const declared = value?.kind === 'stream' ? value.dictionary.get(N) : undefined;
       if (declared?.kind !== 'integer' || declared.value !== count) {
         touched.add(stream);
@@ -213,7 +220,12 @@ export class FullRewriter {
         });
       }
     } else {
-      this.rewritten.set(number, { generation, value: this.candidates === undefined ? value : undefined });
+      const stream = source.kind === 'file' ? source.stream : undefined;
+      this.rewritten.set(number, {
+        generation,
+        value: this.candidates === undefined ? value : undefined,
+        ...(stream === undefined ? undefined : { stream }),
+      });
       this.rewriteCandidate(number, generation, value, source.kind === 'compressed' && source.clean);
     }
   }
@@ -244,7 +256,7 @@ export class FullRewriter {
         continue;
       }
       // Every object is read, so that one that cannot be read stops the save instead of being skipped.
-      const object = store.parse(number);
+      const object = store.parse(number, 'skip');
       if (object !== undefined) {
         this.place(number, object, touched);
       }
@@ -335,10 +347,13 @@ export class FullRewriter {
     };
   }
 
-  private rewrittenValue(number: number, value: PdfObject | undefined): PdfObject {
-    const parsed = value ?? this.input.store.load(number)?.value;
+  private rewrittenValue(number: number, { value, stream }: RewrittenObject): PdfObject {
+    const parsed = value ?? this.input.store.loadWithoutData(number)?.value;
     if (parsed === undefined) {
       throw new ParseError(`object ${String(number)} is missing from the source`, 0);
+    }
+    if (parsed.kind === 'stream' && stream !== undefined && parsed.data.byteLength !== stream.dataEnd - stream.dataStart) {
+      return { ...parsed, data: this.input.store.source.streamBytes(stream.dataStart, stream.dataEnd, currentMeter()) };
     }
     return parsed;
   }
@@ -417,7 +432,7 @@ export class FullRewriter {
       }
       this.entries.set(number, { objectNumber: number, type: 1, field: emitter.offset, generation: object.generation });
       emitter.writer.writeAscii(`${String(number)} ${String(object.generation)} obj\n`);
-      const read = () => [this.rewrittenValue(number, object.value), this.mergeContext(number, warn)] as const;
+      const read = () => [this.rewrittenValue(number, object), this.mergeContext(number, warn)] as const;
       const [value, context] = reread === undefined ? read() : withBudgets(reread, read);
       const produced = input.produced.get(number);
       if (produced === undefined) {

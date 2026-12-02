@@ -2,17 +2,17 @@ import type { ObjectStore } from '../document/objectStore.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SourceEntry, SourceNode } from '../parse/parseObject.ts';
-import type { PdfEmitter } from './emitter.ts';
 import type { SaveWarning } from './saveWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { streamViews } from '../object/streamViews.ts';
+import { streamSpans } from '../object/streamBytes.ts';
 import { isRegular } from '../parse/characterClass.ts';
 import { STREAM_END, needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
 
+import { PdfEmitter } from './emitter.ts';
 import { originalValue } from './originalValue.ts';
 
 export interface MergeContext {
@@ -134,7 +134,7 @@ class MergeWriter {
 const mergeStreamHead = (writer: ByteWriter, value: Extract<PdfObject, { kind: 'stream' }>, context: MergeContext): void => {
   const entries = parsedDictionaryEntries([...value.dictionary.entries()]);
   // Table 5, Length: "The number of bytes from the beginning of the line following the keyword stream to the last byte just before the keyword endstream".
-  entries.set(LENGTH, pdfInteger(streamViews(value)?.length ?? value.data.length));
+  entries.set(LENGTH, pdfInteger(value.data.byteLength));
   if (context.original !== undefined && deepEqual({ kind: 'dictionary', entries }, context.original.value, 'strict')) {
     writer.writeBytes(context.bytes.subarray(context.original.start, context.original.end));
   } else {
@@ -150,7 +150,7 @@ export const mergeSerialize = (writer: ByteWriter, value: PdfObject, context: Me
     return;
   }
   mergeStreamHead(writer, value, context);
-  for (const chunk of streamViews(value)?.chunks ?? [value.data]) {
+  for (const chunk of streamSpans(value.data)) {
     writer.writeBytes(chunk);
   }
   writer.writeAscii(STREAM_END);
@@ -163,14 +163,7 @@ export const emitMerged = (emitter: PdfEmitter, value: PdfObject, context: Merge
     return;
   }
   mergeStreamHead(emitter.writer, value, context);
-  const views = streamViews(value);
-  if (views === undefined) {
-    emitter.data(value.data);
-  } else {
-    for (const chunk of views.chunks) {
-      emitter.view(chunk);
-    }
-  }
+  emitter.data(value.data);
   emitter.writer.writeAscii(STREAM_END);
 };
 
@@ -179,17 +172,28 @@ export interface ChangedObjectOptions {
   readonly fractionDigits: number;
 }
 
-/** The bytes a save writes for the value of a changed or new object, serialized against the source object of the same number as both writers do, so that a value copied from the source is never refused. */
-export const changedObjectBytes = (objectNumber: number, value: PdfObject, options: ChangedObjectOptions): Uint8Array => {
+const changedObjectContext = (objectNumber: number, options: ChangedObjectOptions): MergeContext => {
   const original = originalValue(options.store, objectNumber);
-  const writer = new ByteWriter();
-  mergeSerialize(writer, value, {
+  return {
     original: original?.node,
     bytes: original?.bytes ?? new Uint8Array(),
     fractionDigits: options.fractionDigits,
     warn: (): void => {
       // The writers report duplicate keys when they write the object.
     },
-  });
+  };
+};
+
+/** The bytes a save writes for a changed or new direct value, preserving syntax carried forward from the source. */
+export const changedObjectBytes = (objectNumber: number, value: PdfDirectObject, options: ChangedObjectOptions): Uint8Array => {
+  const writer = new ByteWriter();
+  mergeSerialize(writer, value, changedObjectContext(objectNumber, options));
   return writer.toUint8Array();
+};
+
+/** The bytes a save writes for a changed or new value, keeping views of stream spans for hashing. */
+export const changedObjectChunks = (objectNumber: number, value: PdfObject, options: ChangedObjectOptions): ReadonlyArray<Uint8Array> => {
+  const emitter = new PdfEmitter();
+  emitMerged(emitter, value, changedObjectContext(objectNumber, options));
+  return emitter.finish();
 };

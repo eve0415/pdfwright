@@ -1,3 +1,4 @@
+import type { PdfObject } from '../object/pdfObject.ts';
 import type { TestObject, TestSection } from '../testing/pdfBuilder.ts';
 import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 
@@ -12,6 +13,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -265,10 +267,12 @@ const refusedIndex = (document: LoadedDocument): { readonly index: string | unde
   return 'no error';
 };
 
+const contiguousValue = (value: PdfObject): PdfObject => (value.kind === 'stream' ? { ...value, data: contiguousStreamBytes(value.data) } : value);
+
 // Object 3 and the warnings, as a document loaded from the input reads them.
 const streamAndWarnings = (input: Uint8Array | ReadonlyArray<Uint8Array>): Array<unknown> => {
   const document = loadDocument(input);
-  return [document.get(pdfReference(3, 0)), document.warnings];
+  return [contiguousValue(document.get(pdfReference(3, 0))), document.warnings];
 };
 
 describe('loading documents', () => {
@@ -752,7 +756,7 @@ const observed = (document: LoadedDocument): Array<unknown> => [
   document.structure,
   document.warnings,
   document.pageCount,
-  Array.from({ length: 24 }, (_, index) => document.get(pdfReference(index + 1, 0))),
+  Array.from({ length: 24 }, (_, index) => contiguousValue(document.get(pdfReference(index + 1, 0)))),
 ];
 
 const revision = fc.record({
