@@ -1,5 +1,8 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { spanEntries } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
 
 const CLEAR = 256;
@@ -15,7 +18,7 @@ export interface DecodedLzw {
  * ISO 32000-1:2008, 7.4.4.2: codes of 9 to 12 bits, 256 clears the table and 257 marks EOD.
  * With EarlyChange 1 (the default, Table 8) the code length grows one code early.
  */
-export const decodeLzwWithEnd = (data: Uint8Array, options: { readonly earlyChange: number; readonly output: BoundedOutput }): DecodedLzw => {
+export const decodeLzwWithEnd = (data: StreamBytes, options: { readonly earlyChange: number; readonly output: BoundedOutput }): DecodedLzw => {
   const { output } = options;
   const early = options.earlyChange === 0 ? 0 : 1;
   const table: Array<Uint8Array> = [];
@@ -27,7 +30,7 @@ export const decodeLzwWithEnd = (data: Uint8Array, options: { readonly earlyChan
   let buffer = 0;
   let bits = 0;
   let previous: Uint8Array | undefined;
-  for (const [offset, byte] of data.entries()) {
+  for (const [offset, byte] of isUint8Array(data) ? data.entries() : spanEntries(data)) {
     buffer = buffer * 256 + byte;
     bits += 8;
     while (bits >= width) {
@@ -66,5 +69,5 @@ export const decodeLzwWithEnd = (data: Uint8Array, options: { readonly earlyChan
 };
 
 /** Decodes LZWDecode data into `options.output` (`decodeLzwWithEnd`). */
-export const decodeLzw = (data: Uint8Array, options: { readonly earlyChange: number; readonly output: BoundedOutput }): Uint8Array =>
+export const decodeLzw = (data: StreamBytes, options: { readonly earlyChange: number; readonly output: BoundedOutput }): Uint8Array =>
   decodeLzwWithEnd(data, options).data;

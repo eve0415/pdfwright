@@ -578,3 +578,45 @@ describe('segmented RunLength', () => {
     });
   });
 });
+
+describe('segmented Lzw', () => {
+  const read = (data: StreamBytes, earlyChange: number, limit = LIMIT, budget?: number) =>
+    readSpans('LZWDecode', output => decodeLzwWithEnd(data, { earlyChange, output }), limit, budget);
+
+  it.each([0, 1] as const)('preserves split codes and EOD with EarlyChange %i at every cut', earlyChange => {
+    const payload = Uint8Array.of(67, 91, 67, 91, 67, 207);
+    const data = packCodes(lzwEncode(payload, earlyChange, false));
+    for (const split of atEveryCut(data)) {
+      expectSpanLimits((limit, budget) => read(split, earlyChange, limit, budget), payload.length, {
+        result: { value: { data: payload, end: data.length } },
+        written: payload.length,
+      });
+    }
+  });
+
+  it('preserves undefined-code offsets and truncated codes at every cut', () => {
+    const corrupt = packCodes([
+      [256, 9],
+      [83, 9],
+      [291, 9],
+      [257, 9],
+    ]);
+    const incomplete = corrupt.subarray(0, 3);
+    for (const bytes of [corrupt, incomplete]) {
+      for (const split of atEveryCut(bytes)) {
+        expect(read(split, 1)).toStrictEqual(read(bytes, 1));
+      }
+    }
+  });
+
+  describe('properties', () => {
+    it('decodes generated codes equivalently across cuts, including width changes and table clears', () => {
+      fc.assert(
+        fc.property(seeded(12_000, 255), fc.constantFrom(0, 1), fc.boolean(), cutPositions, (bytes, earlyChange, clear, cuts) => {
+          const data = packCodes(lzwEncode(bytes, earlyChange, clear));
+          expect(read(atCuts(data, cuts), earlyChange)).toStrictEqual(read(data, earlyChange));
+        }),
+      );
+    });
+  });
+});
