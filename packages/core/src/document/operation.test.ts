@@ -266,7 +266,7 @@ const segments64KiB = (bytes: Uint8Array): Array<Uint8Array> =>
 describe('repeated draws of a split form', () => {
   const form = `%${'x'.repeat(1_048_536)}\n0 0 1 rg 0 0 1 1 re f\n`;
   const pageNumbers = [10, 11, 12, 13, 14];
-  const formCost = form.length + 128 + 256 * 17;
+  const formDescriptors = 128 + 256 * 17;
   const fixture = (draws: number): Uint8Array =>
     buildPdf([
       {
@@ -294,10 +294,10 @@ describe('repeated draws of a split form', () => {
     [10, 52_430_715],
     [100, 524_287_666],
     [150, 786_430_416],
-  ])('charges one descriptor and one join for %i draws per page', (draws, contiguousCharge) => {
+  ])('charges only the span descriptors in addition to contiguous work for %i draws per page', (draws, contiguousCharge) => {
     const bytes = fixture(draws);
     expect(charge(loadDocument(bytes))).toBe(contiguousCharge);
-    expect(charge(loadDocument(segments64KiB(bytes)))).toBe(contiguousCharge + formCost);
+    expect(charge(loadDocument(segments64KiB(bytes)))).toBe(contiguousCharge + formDescriptors);
   });
 
   it('spends the default budgets on colorants, text and paints across five pages', { timeout: 20_000 }, () => {
@@ -311,13 +311,13 @@ describe('repeated draws of a split form', () => {
     }
   });
 
-  it('charges every rejoin when the cache budget is zero', () => {
+  it('charges the descriptors of every reparse when the cache budget is zero', () => {
     const bytes = fixture(10);
     const input = segments64KiB(bytes);
-    expect(charge(loadDocument(input))).toBe(52_430_715 + formCost);
+    expect(charge(loadDocument(input))).toBe(52_430_715 + formDescriptors);
     const contiguousCharge = 52_497_840;
     expect(charge(loadDocument(bytes, { parsedObjectCacheBytes: 0 }))).toBe(contiguousCharge);
-    expect(charge(loadDocument(input, { parsedObjectCacheBytes: 0 }))).toBe(contiguousCharge + 50 * form.length + 10 * (128 + 256 * 17));
+    expect(charge(loadDocument(input, { parsedObjectCacheBytes: 0 }))).toBe(contiguousCharge + 10 * formDescriptors);
   });
 });
 

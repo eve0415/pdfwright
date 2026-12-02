@@ -179,7 +179,7 @@ describe('placePage', () => {
     ]).toStrictEqual(['ASCIIHexDecode', pdfDictionary(), data]);
   });
 
-  it('joins a split content stream once when Contents names it repeatedly', () => {
+  it('reads the same content spans when Contents names the stream repeatedly', () => {
     const data = `${contents}\n`.repeat(64);
     const input = makePdf('/Contents[4 0 R 4 0 R 4 0 R]', [{ number: 4, body: streamBody('', data) }]);
     const start = latin1Text(input).indexOf('stream\n') + 'stream\n'.length;
@@ -187,7 +187,7 @@ describe('placePage', () => {
     const contiguous = meteredPlacement(loadDocument(input));
     const body = [data, data, data].join('\n');
     expect(contiguous.body).toBe(body);
-    expect(meteredPlacement(loadDocument(split))).toStrictEqual({ body, charge: contiguous.charge + data.length + 128 + 256 * 3 });
+    expect(meteredPlacement(loadDocument(split))).toStrictEqual({ body, charge: contiguous.charge + 128 + 256 * 3 });
   });
 
   it('saves a placed form with generated object streams without joining its stream views', () => {
