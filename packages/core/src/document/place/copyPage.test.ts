@@ -716,6 +716,26 @@ describe('what a copy leaves behind', () => {
     },
   );
 
+  it('keeps a direct category map and its artwork when the resources also appear as a property value', () => {
+    const source = load('/Resources<</XObject<</Fm 5 0 R>>/Properties<</Alias 6 0 R>>>>', [
+      { number: 5, body: streamBody('/Subtype/Form/BBox[0 0 10 10]/Resources 6 0 R', '/Next Do') },
+      { number: 6, body: '<</XObject<</Title 7 0 R/Next 7 0 R>>>>' },
+      { number: 7, body: streamBody('/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0 0 10 10 re f') },
+    ]);
+    const target = createDocument();
+    const { resources, leftBehind } = copyPage(target, source, 0);
+    expect([resources === undefined ? undefined : syntax(resources), copiesOf(target), leftBehind.severedReferences]).toStrictEqual([
+      '<</XObject<</Fm 1 0 R>>/Properties<</Alias 0 0 R>>>>',
+      [
+        '<<>>',
+        '<</Subtype/Form/BBox[0 0 10 10]/Resources 2 0 R>> stream /Next Do',
+        '<</XObject<</Title 3 0 R/Next 3 0 R>>>>',
+        '<</Subtype/Form/BBox[0 0 10 10]/Resources<<>>>> stream 0 0 10 10 re f',
+      ],
+      1,
+    ]);
+  });
+
   it.each([
     { entry: 'AcroForm', page: '', catalog: '/AcroForm<</Fields[6 0 R]>>', objects: [{ number: 6, body: '<</T(unreadable' }] },
     {
