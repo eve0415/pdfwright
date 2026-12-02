@@ -15,7 +15,7 @@ export interface SegmentedStreamBytes<Backing extends ArrayBufferLike = ArrayBuf
 /** The bytes of one stream, in a single array or in ordered spans. */
 export type StreamBytes<Backing extends ArrayBufferLike = ArrayBufferLike> = Uint8Array<Backing> | SegmentedStreamBytes<Backing>;
 
-type ContiguousBytes<Data extends StreamBytes> = Data extends Uint8Array<infer Backing> ? Uint8Array<Backing> : Uint8Array<ArrayBuffer>;
+type ContiguousBytes<Data extends StreamBytes> = Data extends Uint8Array<infer Backing> ? Uint8Array<Backing> : ReturnType<typeof joinStreamSpans>;
 
 /** Returns the original array for contiguous data or copies the spans in order into one new array, charging the copy to the supplied meter when present. */
 export function contiguousStreamBytes<Data extends StreamBytes>(bytes: Data, meter?: CopyMeter): ContiguousBytes<Data>;
@@ -23,7 +23,7 @@ export function contiguousStreamBytes(bytes: StreamBytes, meter?: CopyMeter): Ui
   if (isUint8Array(bytes)) {
     return checkByteLength(bytes);
   }
-  return joinStreamSpans(bytes, meter);
+  return joinStreamSpans(bytes, meter) satisfies ReturnType<typeof joinStreamSpans>;
 }
 
 const joinStreamSpans = (bytes: SegmentedStreamBytes, meter?: CopyMeter): Uint8Array<ArrayBuffer> => {
