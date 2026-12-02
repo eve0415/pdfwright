@@ -11,6 +11,18 @@ import { contiguousStreamBytes, retainStreamBytes, sameStreamBytes, streamSpans 
 
 const split = (data: Uint8Array) => ({ byteLength: data.length, spans: [data.subarray(0, 2), data.subarray(2)] });
 
+it.each([
+  ['contiguous reader', contiguousStreamBytes],
+  ['message digest', streamMd5],
+] as const)('refuses detached contiguous stream data in the %s', (_name, inspect) => {
+  const input = Uint8Array.of(3, 8, 21);
+  const held = retainStreamBytes(input);
+  input.buffer.transfer();
+  const read = () => inspect(held);
+  expect(read).toThrow(InvalidArgumentError);
+  expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+});
+
 describe('segmented stream bytes', () => {
   it('charges a retained descriptor at and past the budget', () => {
     const data = { byteLength: 6, spans: [Uint8Array.of(1, 2), Uint8Array.of(5), Uint8Array.of(8, 13, 21)] };

@@ -3,7 +3,7 @@ import type { ByteWriter } from './byteWriter.ts';
 
 import { streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 
-import { borrowRange, checkByteLength } from './fixedBytes.ts';
+import { checkByteLength } from './fixedBytes.ts';
 import { isUint8Array } from './isUint8Array.ts';
 
 export interface LocatedSpan {
@@ -159,14 +159,14 @@ export class SpanView {
       return new Uint8Array();
     }
     const { bytes, start: base } = this.containing(start);
-    const first = borrowRange(bytes, start - base, end - base);
+    const first = bytes.subarray(start - base, end - base);
     if (first.length === end - start) {
       return first;
     }
     const spans = [first];
     for (let position = start + first.length; position < end;) {
       const piece = this.containing(position).bytes;
-      const span = position + piece.length <= end ? piece : borrowRange(piece, 0, end - position);
+      const span = position + piece.length <= end ? piece : piece.subarray(0, end - position);
       spans.push(span);
       position += span.length;
     }
@@ -217,8 +217,7 @@ export const checkCurrentBytes = (data: ByteView): void => {
 export const byteAt = (data: ByteView, position: number): number | undefined => (SpanView.is(data) ? data.at(position) : data[position]);
 
 /** Borrows one range of a byte view. */
-export const byteRange = (data: ByteView, start: number, end: number): StreamBytes =>
-  SpanView.is(data) ? data.range(start, end) : borrowRange(data, start, end);
+export const byteRange = (data: ByteView, start: number, end: number): StreamBytes => (SpanView.is(data) ? data.range(start, end) : data.subarray(start, end));
 
 /** Appends a bounded range from one or several spans. */
 export const writeByteRange = (writer: ByteWriter, bytes: ByteView, start: number, end: number): void => {

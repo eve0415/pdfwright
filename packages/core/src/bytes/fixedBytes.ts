@@ -6,7 +6,6 @@ const prototype = Reflect.getPrototypeOf(Uint8Array.prototype);
 const bufferOf = prototype && Reflect.getOwnPropertyDescriptor(prototype, 'buffer')?.get;
 const offsetOf = prototype && Reflect.getOwnPropertyDescriptor(prototype, 'byteOffset')?.get;
 const lengthOf = prototype && Reflect.getOwnPropertyDescriptor(prototype, 'byteLength')?.get;
-const lengths = new WeakMap<Uint8Array, number>();
 
 const detachedInput = (): InvalidArgumentError =>
   new InvalidArgumentError('an input buffer was detached or resized below the retained byte range', 'detached-input');
@@ -14,6 +13,18 @@ const detachedInput = (): InvalidArgumentError =>
 const isBuffer = (value: unknown): value is ArrayBufferLike => {
   const tag = Object.prototype.toString.call(value);
   return tag === '[object ArrayBuffer]' || tag === '[object SharedArrayBuffer]';
+};
+
+const checkEmptyView = (bytes: Uint8Array): void => {
+  // ECMA-262, 23.2.3.1: at validates the receiver before checking the index, distinguishing an empty array from a detached or out-of-bounds view.
+  try {
+    Uint8Array.prototype.at.call(bytes, 0);
+  } catch (error: unknown) {
+    if (error instanceof TypeError) {
+      throw detachedInput();
+    }
+    throw error;
+  }
 };
 
 /** Makes a plain, fixed-length view of input bytes without consulting properties of the supplied view. */
@@ -24,36 +35,20 @@ export const borrowBytes = (bytes: Uint8Array): Uint8Array => {
   if (!isBuffer(buffer) || typeof offset !== 'number' || typeof length !== 'number') {
     throw new InvalidArgumentError('input must be a Uint8Array', 'invalid-stream-data');
   }
-  const expected = lengths.get(bytes);
-  if (expected !== undefined && expected !== length) {
-    throw detachedInput();
+  if (length === 0) {
+    checkEmptyView(bytes);
   }
-  let view: Uint8Array;
-  try {
-    view = new Uint8Array(buffer, offset, length);
-  } catch (error: unknown) {
-    if (error instanceof TypeError) {
-      throw detachedInput();
-    }
-    throw error;
-  }
-  lengths.set(view, length);
-  return view;
+  return new Uint8Array(buffer, offset, length);
 };
 
-/** Records a range borrowed from a plain view. */
-export const borrowRange = (bytes: Uint8Array, start: number, end: number): Uint8Array => {
-  const range = bytes.subarray(start, end);
-  if (lengths.has(bytes)) {
-    lengths.set(range, range.length);
-  }
-  return range;
-};
-
-/** Checks a retained view before reading it, including views whose length became zero after ingress. */
-export const checkByteLength = (bytes: Uint8Array, length: number | undefined = lengths.get(bytes)): Uint8Array => {
-  if (length !== undefined && (bytes.length !== length || (length === 0 && 'detached' in bytes.buffer && bytes.buffer.detached))) {
+/** Checks a retained view before reading it. A fixed-length view that falls out of bounds reports length zero. */
+export const checkByteLength = (bytes: Uint8Array, length?: number): Uint8Array => {
+  const actual = bytes.length;
+  if (length !== undefined && actual !== length) {
     throw detachedInput();
+  }
+  if (actual === 0) {
+    checkEmptyView(bytes);
   }
   return bytes;
 };
@@ -64,7 +59,6 @@ export const fixedBytes = (bytes: Uint8Array, meter?: Pick<WorkMeter, 'charge'>)
   const { buffer } = view;
   if (Object.prototype.toString.call(buffer) === '[object ArrayBuffer]' && !('resizable' in buffer && buffer.resizable)) {
     if (Reflect.getPrototypeOf(bytes) === Uint8Array.prototype) {
-      lengths.set(bytes, view.length);
       return bytes;
     }
     return view;
