@@ -78,6 +78,49 @@ const where = (comparison: DocumentComparison): ReadonlyArray<unknown> =>
   );
 
 describe('page content comparison', () => {
+  it('compares a stream with non-stream content without resolving unrelated stream entries', () => {
+    const source = page(
+      '/Contents 4 0 R',
+      [
+        { number: 4, body: streamBody('/Unused 9 0 R', 'q') },
+        { number: 9, body: `[${'1 '.repeat(32)}]` },
+      ],
+      { maxObjectValues: 32 },
+    );
+    const empty = document('4 0 R', [{ number: 4, body: '7' }]);
+    expect(compareDocuments(source, empty, { include: ['content'] })).toStrictEqual({
+      equal: false,
+      differences: [{ kind: 'undecodable', where: ['page', 0, 'Contents'], document: 'b', reason: 'not a stream' }],
+    });
+  });
+
+  it('walks equal-length operation tails once when their prefixes differ', () => {
+    const a = stream(`${'q '.repeat(1024)}Q`);
+    const b = stream(`${'Q '.repeat(1024)}Q`);
+    const limits = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER };
+    const [result, used] = withOperation([a, b], limits, () => [compareDocuments(a, b, { include: ['content'] }), currentMeter().used] as const);
+    expect(result).toStrictEqual({
+      equal: false,
+      differences: [{ kind: 'page-content', page: 0, operationsA: 1025, operationsB: 1025, commonPrefix: 0, commonSuffix: 1 }],
+    });
+    // Decoding and lexing each stream once cost twice its bytes, plus the page and stream dictionaries.
+    expect(used).toBeLessThanOrEqual(4 * 2049 + 2048);
+  });
+
+  it.each(['left', 'right'] as const)('checks the last byte before a stream division on the %s', side => {
+    const split = document('[4 0 R 5 0 R]', [
+      { number: 4, body: streamBody('', ' q') },
+      { number: 5, body: streamBody('', 'Q') },
+    ]);
+    const joined = stream(' qQ');
+    expect(side === 'left' ? compareDocuments(split, joined) : compareDocuments(joined, split)).toStrictEqual({
+      equal: false,
+      differences: [
+        { kind: 'page-content', page: 0, operationsA: side === 'left' ? 2 : 1, operationsB: side === 'left' ? 1 : 2, commonPrefix: 0, commonSuffix: 0 },
+      ],
+    });
+  });
+
   const strokeThenSave = document('[4 0 R 5 0 R]', [
     { number: 4, body: streamBody('', '0 0 m 1 1 l S') },
     { number: 5, body: streamBody('', 'q Q') },
