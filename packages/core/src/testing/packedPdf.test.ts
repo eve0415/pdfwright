@@ -2,6 +2,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { objectText } from '../document/inspectSaved.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 
@@ -40,6 +41,16 @@ const OBJECTS = new Map<number, PdfObject>([
 const ROOT = [['Root', pdfReference(1, 0)]] as const;
 
 describe('packedPdf', () => {
+  // ISO 32000-1:2008, 7.5.8.2: Size includes the cross-reference stream itself.
+  it('writes a cross-reference dictionary whose size includes every generated object', () => {
+    const { bytes, highest } = packedPdf(OBJECTS, ROOT, { length: 906 });
+    const xref = loadDocument(bytes).get(pdfReference(highest, 0));
+    expect([highest, objectText(xref)]).toStrictEqual([
+      302,
+      '<</Type/XRef/Size 303/Root 1 0 R/W[1 2 2]/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 5>>/Length 62>>',
+    ]);
+  });
+
   it.each(['Type', 'Size', 'Index', 'W', 'Filter', 'DecodeParms', 'Length', 'Prev'])('refuses a trailer entry %s that would replace its own', key => {
     expect(() => packedPdf(OBJECTS, [...ROOT, [key, pdfInteger(4)]], { length: 1000 })).toThrow(RangeError);
   });
