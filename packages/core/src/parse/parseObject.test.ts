@@ -15,6 +15,7 @@ import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
 import { chargeLexer, parseAnnotated, parseObject } from './parseObject.ts';
+import { WindowEndError } from './windowEndError.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
@@ -249,12 +250,12 @@ interface Read {
   readonly warnings: Array<LoadWarning>;
 }
 
-const readerOf = (source: string): Read => {
+const readerOf = (source: string, final = true): Read => {
   const warnings: Array<LoadWarning> = [];
   const warn = (warning: LoadWarning): void => {
     warnings.push(warning);
   };
-  return { lexer: new Lexer({ bytes: encode(source), base: 0, final: true }, 0, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }), warnings };
+  return { lexer: new Lexer({ bytes: encode(source), base: 0, final }, 0, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }), warnings };
 };
 
 // What a parse leaves behind: the value written back, or the error's class, reason and offset; then the warnings and the lexer's counts.
@@ -359,6 +360,20 @@ describe('nesting past the recursion depth', () => {
       ['duplicate-key', outer.length + 6],
       ['duplicate-key', outer.length + 14],
     ]);
+  });
+
+  it.each(['direct', 'annotated'] as const)('gives no duplicate-key warning for a repeated key with no value 50,000 levels deep (%s)', mode => {
+    // The key is refused for its missing value before it is compared with the keys before it.
+    expect(record(`${'<</A'.repeat(50_000)} 1/A>>`, mode, 100_000)).toStrictEqual([['ParseError', undefined, 200_004], [], 100_002, 200_006]);
+  });
+
+  it('records the span of a reference and the value after it 50,000 levels deep', () => {
+    const source = `${'['.repeat(50_000)}1 0 R 2${']'.repeat(50_000)}`;
+    let node: SourceNode | undefined = parseAnnotated(readerOf(source).lexer, 50_000);
+    for (let level = 1; level < 50_000; level++) {
+      node = node?.items?.[0];
+    }
+    expect(spans(node, source)).toStrictEqual([`[1 0 R 2]`, '1 0 R', '2']);
   });
 
   describe.each([
@@ -534,8 +549,8 @@ describe('properties', () => {
   });
 
   // Everything a parse leaves: the value and its spans, or the error's class, reason, offset and message; the warnings in order; and the lexer's counts and position.
-  const observed = (input: string, maxNesting: number, values: ValueLimit | undefined, mode: Mode, recursionDepth?: number): Array<unknown> => {
-    const { lexer, warnings } = readerOf(input);
+  const observed = (input: string, final: boolean, maxNesting: number, values: ValueLimit | undefined, mode: Mode, recursionDepth?: number): Array<unknown> => {
+    const { lexer, warnings } = readerOf(input, final);
     let outcome: Array<unknown>;
     try {
       if (mode === 'annotated') {
@@ -545,15 +560,18 @@ describe('properties', () => {
         outcome = ['value', text(parseObject(lexer, maxNesting, values, recursionDepth))];
       }
     } catch (error: unknown) {
-      if (!(error instanceof ResourceLimitError || error instanceof ParseError)) {
+      if (error instanceof WindowEndError) {
+        outcome = [error.name];
+      } else if (error instanceof ResourceLimitError || error instanceof ParseError) {
+        outcome = [error.name, error.reason, error.offset, error.message];
+      } else {
         throw error;
       }
-      outcome = [error.name, error.reason, error.offset, error.message];
     }
     return [outcome, warnings.map(warning => [warning.code, warning.detail, warning.key, warning.offset]), lexer.values, lexer.scanned, lexer.position];
   };
 
-  it('parses any input past a lowered recursion depth as it parses it recursively, cut anywhere', () => {
+  it('parses any input past a lowered recursion depth as it parses it recursively, cut anywhere, at the end of the data or of a window', () => {
     fc.assert(
       fc.property(
         source.chain(input => fc.tuple(fc.constant(input), fc.integer({ min: 0, max: input.length }))),
@@ -564,9 +582,10 @@ describe('properties', () => {
         }),
         fc.constantFrom('direct' as const, 'annotated' as const),
         fc.boolean(),
-        ([input, cut], recursionDepth, maxNesting, values, mode, whole) => {
+        fc.boolean(),
+        ([input, cut], recursionDepth, maxNesting, values, mode, whole, final) => {
           const bytes = whole ? input : input.slice(0, cut);
-          expect(observed(bytes, maxNesting, values, mode, recursionDepth)).toStrictEqual(observed(bytes, maxNesting, values, mode));
+          expect(observed(bytes, final, maxNesting, values, mode, recursionDepth)).toStrictEqual(observed(bytes, final, maxNesting, values, mode));
         },
       ),
     );
