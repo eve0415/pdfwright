@@ -100,6 +100,11 @@ const thrown = (action: () => void): Error | undefined => {
   return undefined;
 };
 
+// Throwing into an unstarted generator propagates the supplied value unchanged.
+function* decoderResult(): Generator<Uint8Array, Uint8Array, Uint8Array> {
+  return yield new Uint8Array();
+}
+
 // Builds the page-piece container around a wrapped native payload, as attachPrivateData does for the Zstandard wrapper.
 const wrappedPdf = (wrapper: string, payload: Uint8Array): Uint8Array => {
   const document = createDocument();
@@ -397,6 +402,42 @@ describe('refusals', () => {
     Object.defineProperty(wrong, 'zstandard', { value: () => [1, 2, 3] });
     const pdf = writeIllustratorPdf(pathOnly);
     expect(() => readIllustratorPdf(pdf, wrong)).toThrow(InvalidArgumentError);
+    expect(() => readIllustratorPdf(pdf, wrong)).toThrow(expect.objectContaining({ code: 'invalid-argument' }));
+  });
+
+  it.each([
+    { kind: 'an Error', cause: new Error('invalid zstd data') },
+    { kind: 'a non-Error value', cause: 'invalid zstd data' },
+  ])('reports a decoder throwing $kind as a native payload parse error', ({ cause }) => {
+    const pdf = writeIllustratorPdf(pathOnly);
+    let failure: unknown;
+    try {
+      readIllustratorPdf(pdf, { zstandard: () => decoderResult().throw(cause).value });
+    } catch (error: unknown) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(ParseError);
+    expect(failure).toMatchObject({ reason: 'native-zstandard', offset: 20 });
+    expect(failure instanceof ParseError && failure.cause).toBe(cause);
+  });
+
+  it.each([0x40, 0xa0, 0xe0])('refuses a decoder result of the wrong length for descriptor %i', descriptor => {
+    const native = writeNative(pathOnly).bytes;
+    const framed = Uint8Array.of(...native, 13);
+    const pdf = wrappedPdf('%AI24_ZStandard_Data', rawZstandardFrame(framed, descriptor));
+    expect(readIllustratorPdf(pdf, options).native).toStrictEqual(framed);
+    const read = () => readIllustratorPdf(pdf, { zstandard: () => native });
+    expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'native-zstandard', offset: 20 }));
+  });
+
+  it('reports a truncated Zstandard content size at the end of the frame', () => {
+    const native = writeNative(pathOnly).bytes;
+    const frame = rawZstandardFrame(native, 0xa0).subarray(0, 8);
+    const pdf = wrappedPdf('%AI24_ZStandard_Data', frame);
+    const read = () => readIllustratorPdf(pdf, { zstandard: () => native });
+    expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ offset: 20 + frame.length }));
   });
 
   it('refuses a PDF without Illustrator page-piece data', () => {

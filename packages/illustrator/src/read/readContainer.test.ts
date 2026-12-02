@@ -212,17 +212,19 @@ describe('Illustrator container reader', () => {
     expect(error).toMatchObject({ offset: 24 });
   });
 
-  // RFC 8878, 3.1.1.1.1: descriptor 0x20 sets the Single_Segment_flag, so the five bytes hold a whole frame header with no Window_Descriptor.
-  it('passes a single-segment Zstandard frame of five bytes to the decoder', () => {
+  it('passes a single-segment Zstandard frame to the decoder without a window descriptor', () => {
+    // RFC 8878, 3.1.1.1.1: descriptor 0x20 sets the Single_Segment_flag, so the header has a one-byte content size and no Window_Descriptor.
+    const payload = Uint8Array.of(1);
+    const frame = rawZstandardFrame(payload, 0x20);
     const frames: Array<Uint8Array> = [];
-    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd, 0x20)) }] });
-    const facts = readIllustratorContainer(pdf, frame => {
-      frames.push(frame);
-      return Uint8Array.of(1);
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(frame) }] });
+    const facts = readIllustratorContainer(pdf, bytes => {
+      frames.push(bytes);
+      return decompress(bytes);
     });
     expect([frames, facts.native, facts.compression]).toStrictEqual([
-      [Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd, 0x20)],
-      Uint8Array.of(1),
+      [frame],
+      payload,
       { kind: 'zstandard', frameHeaderDescriptor: 0x20, windowDescriptor: undefined },
     ]);
   });

@@ -1,6 +1,7 @@
 import { InvalidArgumentError, UnsupportedFeatureError } from '@pdfwright/core';
 
 import { encodeCompressedBlock } from './compressBlock.ts';
+import { contentSizeFieldSize, readFrameContentSize } from './frameContentSize.ts';
 import { createMatchFinder } from './matchFinder.ts';
 
 const BLOCK_SIZE = 128 * 1024;
@@ -18,14 +19,6 @@ const readByte = (bytes: Uint8Array, position: number): number => {
   return byte;
 };
 
-const readUnsigned = (bytes: Uint8Array, position: number, size: number): bigint => {
-  let value = 0n;
-  for (let index = 0; index < size; index++) {
-    value += BigInt(readByte(bytes, position + index)) << BigInt(index * 8);
-  }
-  return value;
-};
-
 const windowSize = (descriptor: number): bigint => {
   // RFC 8878, 3.1.1.1.2: exponent and mantissa encode a window as base plus eighths of that base.
   const base = 1n << BigInt(10 + (descriptor >> 3));
@@ -39,13 +32,6 @@ const descriptorFor = (size: bigint): number => {
     }
   }
   throw new InvalidArgumentError('Zstandard frame requires a window beyond the RFC descriptor range');
-};
-
-const contentSizeFieldSize = (flag: number, singleSegment: boolean): number => {
-  if (flag > 0) {
-    return 2 ** flag;
-  }
-  return singleSegment ? 1 : 0;
 };
 
 const walkBlocks = (frame: Uint8Array, start: number): number => {
@@ -84,8 +70,7 @@ export const normalizeZstandardFrame = (frame: Uint8Array): Uint8Array => {
     throw new InvalidArgumentError('Zstandard frame has reserved header bits');
   }
   const singleSegment = (flags & 0x20) !== 0;
-  const contentSizeFlag = flags >> 6;
-  const contentSizeBytes = contentSizeFieldSize(contentSizeFlag, singleSegment);
+  const contentSizeBytes = contentSizeFieldSize(flags);
   let position = 5;
   let descriptor = 0x58;
   if (!singleSegment) {
@@ -93,8 +78,10 @@ export const normalizeZstandardFrame = (frame: Uint8Array): Uint8Array => {
     position++;
   }
   if (contentSizeBytes > 0) {
-    // RFC 8878, 3.1.1.1.4: the two-byte content-size form adds 256 to the stored value.
-    const contentSize = readUnsigned(frame, position, contentSizeBytes) + (contentSizeBytes === 2 ? 256n : 0n);
+    const contentSize = readFrameContentSize(frame, position, contentSizeBytes);
+    if (contentSize === undefined) {
+      throw new InvalidArgumentError('truncated Zstandard frame');
+    }
     if (singleSegment) {
       descriptor = descriptorFor(contentSize);
     }

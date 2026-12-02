@@ -17,6 +17,7 @@ import {
 } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
+import { contentSizeFieldSize, readFrameContentSize } from '../zstd/frameContentSize.ts';
 
 import { IllustratorContainerError } from './illustratorContainerError.ts';
 
@@ -171,25 +172,45 @@ interface Decoded {
 }
 
 const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard: ZstandardDecompressor, maxNativeBytes: number): Decoded => {
+  const frameOffset = wrapperOffset + WRAPPER_LENGTH;
   // RFC 8878, 3.1.1: a four-byte magic number precedes the Frame_Header_Descriptor, which the Window_Descriptor follows.
   const frameHeaderDescriptor = frame.at(4);
   const windowDescriptor = frame.at(5);
   if (frameHeaderDescriptor === undefined) {
-    throw new ParseError('Zstandard frame header is truncated', wrapperOffset + WRAPPER_LENGTH + frame.length);
+    throw new ParseError('Zstandard frame header is truncated', frameOffset + frame.length);
   }
   // RFC 8878, 3.1.1.1.1: bit 5 of the Frame_Header_Descriptor is the Single_Segment_flag, and a single-segment frame has no Window_Descriptor.
   const singleSegment = Math.floor(frameHeaderDescriptor / 32) % 2 === 1;
   // RFC 8878, 3.1.1.1.2: without the Single_Segment_flag, a Window_Descriptor byte follows the Frame_Header_Descriptor.
   if (!singleSegment && windowDescriptor === undefined) {
-    throw new ParseError('Zstandard frame header is truncated', wrapperOffset + WRAPPER_LENGTH + frame.length);
+    throw new ParseError('Zstandard frame header is truncated', frameOffset + frame.length);
   }
-  const native: unknown = zstandard(frame);
+  const sizeBytes = contentSizeFieldSize(frameHeaderDescriptor);
+  let contentSize: bigint | undefined;
+  if (sizeBytes > 0) {
+    // RFC 8878, 3.1.1.1.3: the dictionary ID occupies 0, 1, 2 or 4 bytes before the content size.
+    const dictionaryFlag = frameHeaderDescriptor & 3;
+    const dictionaryBytes = dictionaryFlag === 0 ? 0 : 2 ** (dictionaryFlag - 1);
+    contentSize = readFrameContentSize(frame, (singleSegment ? 5 : 6) + dictionaryBytes, sizeBytes);
+    if (contentSize === undefined) {
+      throw new ParseError('Zstandard frame header is truncated', frameOffset + frame.length);
+    }
+  }
+  let native: unknown;
+  try {
+    native = zstandard(frame);
+  } catch (error: unknown) {
+    throw new ParseError('could not decode Illustrator native Zstandard data', frameOffset, 'native-zstandard', { cause: error });
+  }
   if (!isUint8Array(native)) {
     throw new InvalidArgumentError('zstandard must return a Uint8Array');
   }
   // The caller's decoder cannot be bounded from here, so its output is measured after it returns.
   if (native.length > maxNativeBytes) {
     throw new ResourceLimitError('max-native-bytes', `Illustrator native data exceeds maxNativeBytes (${String(maxNativeBytes)} bytes)`);
+  }
+  if (contentSize !== undefined && BigInt(native.length) !== contentSize) {
+    throw new ParseError('Zstandard decoder output length differs from the frame content size', frameOffset, 'native-zstandard');
   }
   return { native, compression: { kind: 'zstandard', frameHeaderDescriptor, windowDescriptor: singleSegment ? undefined : windowDescriptor } };
 };
