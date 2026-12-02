@@ -15,7 +15,7 @@ import type { SourceSpace } from './sourceSpace.ts';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { chargeImage, currentMeter } from '../document/operation.ts';
+import { chargeImage } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -27,7 +27,6 @@ import { decodedData } from '../font/fontValues.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { deleteDiscarded } from './discardedObjects.ts';
@@ -466,7 +465,7 @@ const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageG
     return;
   }
   chargeImageRead({ image: geometry, declared: geometry.inputRow * geometry.height, encoded: image.data });
-  const bytes = contiguousStreamBytes(image.data, currentMeter());
+  const bytes = scan.internals.objects.store.joinStream(image.data);
   const cursor = new ImageChunkCursor(flate ? flateImageChunks(bytes, expected) : [bytes]);
   let previous: Uint8Array = new Uint8Array(geometry.inputRow);
   for (let row = 0; row < geometry.height; row++) {
@@ -598,7 +597,7 @@ const transcodeJpegImage = (
   // Charged before the JPEG is parsed, so that a declared size past the budget is refused before any of it is decoded.
   chargeImage(read.image, read.declared);
   const jpeg = decodeJpeg(
-    contiguousStreamBytes(image.data, currentMeter()),
+    scan.internals.objects.store.joinStream(image.data),
     colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform },
   );
   if (jpeg.components !== 3 || jpeg.width !== geometry.width || jpeg.height !== geometry.height) {
@@ -637,7 +636,7 @@ const transcodeJpegImage = (
 
 const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; image: PdfStream }): void => {
   const { reference, image } = target;
-  if (!jpxHasRgbColor(contiguousStreamBytes(image.data, currentMeter()), Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES))) {
+  if (!jpxHasRgbColor(scan.internals.objects.store.joinStream(image.data), Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES))) {
     throw new UnsupportedFeatureError('JPX image has no classifiable RGB colour space', 'jpx-color-space');
   }
   if (scan.options.compressedRgbImages === 'refuse' || scan.options.compressedRgbImages === 'transcode') {

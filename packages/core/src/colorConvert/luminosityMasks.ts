@@ -15,7 +15,6 @@ import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { readContent } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { currentMeter } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -24,7 +23,6 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { stencilRow } from './convertImages.ts';
@@ -181,7 +179,7 @@ const checkCompressedRgbImages = (scan: MaskScan, bytes: Uint8Array, resources: 
       const color = image.dictionary.get(COLOR_SPACE_ENTRY);
       const rgb =
         color === undefined
-          ? filter === 'JPXDecode' && jpxHasRgbColor(contiguousStreamBytes(image.data, currentMeter()), scan.internals.maxDecodedBytes)
+          ? filter === 'JPXDecode' && jpxHasRgbColor(scan.internals.objects.store.joinStream(image.data), scan.internals.maxDecodedBytes)
           : resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile }).kind === 'rgb';
       if (rgb) {
         throw new UnsupportedFeatureError('compressed RGB image in a luminosity mask', 'luminosity-compressed-rgb-image');

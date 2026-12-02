@@ -5,6 +5,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { PredictorParameters } from './predictor.ts';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -25,6 +26,8 @@ export interface DecodeContext {
   readonly maxDecodedBytes: number;
   /** Whether a contiguous identity result needs its own array. */
   readonly copyIdentity?: boolean;
+  /** Supplies read-only contiguous data, charging a join when it needs to copy the spans. */
+  readonly join?: ((data: StreamBytes) => Uint8Array) | undefined;
   /** The operation's processed-bytes budget: the stream's raw length and every filter's output are charged to it, failed decodes included. */
   readonly meter: WorkMeter;
   /** Optional meter for filter and predictor output, which also charges the operation's meter. */
@@ -330,6 +333,8 @@ const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: D
   }
 };
 
+const decoderInput = (data: StreamBytes, context: DecodeContext): Uint8Array => context.join?.(data) ?? contiguousStreamBytes(data, context.meter);
+
 const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): Uint8Array => {
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   let data = input;
@@ -344,16 +349,18 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
       if (!DECODER_KEYS.has(step.name)) {
         throw unsupportedFilter(step.name);
       }
-      data = applyFilter(step, contiguousStreamBytes(data, context.meter), outputContext).data;
+      data = applyFilter(step, decoderInput(data, context), outputContext).data;
     }
   }
   checkDecodedLength(data.byteLength, context.maxDecodedBytes);
-  const result = contiguousStreamBytes(data, context.meter);
-  if (context.copyIdentity === true && result === input) {
-    context.meter.charge(result.byteLength);
-    return Uint8Array.from(result);
+  if (context.copyIdentity === true && data === input) {
+    if (isUint8Array(input)) {
+      context.meter.charge(input.byteLength);
+      return Uint8Array.from(input);
+    }
+    return contiguousStreamBytes(input, context.meter);
   }
-  return result;
+  return decoderInput(data, context);
 };
 
 /**
@@ -436,7 +443,7 @@ export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalL
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   const steps: Array<FilterOutput & { readonly input: Uint8Array }> = [];
-  let data = contiguousStreamBytes(stream.data, context.meter);
+  let data = decoderInput(stream.data, context);
   for (const [index, step] of prefix.entries()) {
     const checksSamples = index === prefix.length - 1 && remainingFilters.length === 0 && finalLimit !== undefined && finalLimit <= context.maxDecodedBytes;
     const decode = checksSamples ? { ...outputContext, maxDecodedBytes: finalLimit } : outputContext;

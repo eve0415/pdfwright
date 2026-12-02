@@ -139,9 +139,11 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
   const warnings: Array<LoadWarning> = [];
   const meter = currentMeter();
   const outputMeter = new FilterOutputMeter(filterLimit ?? Number.POSITIVE_INFINITY, meter);
+  const produced = objects.producedStreams.has(reference.objectNumber);
   const context: DecodeContext = {
     maxDecodedBytes,
-    copyIdentity: !objects.producedStreams.has(reference.objectNumber),
+    copyIdentity: !produced,
+    join: produced ? undefined : objects.store.joinStream,
     meter,
     outputMeter,
     deref: value => objects.deref(value),

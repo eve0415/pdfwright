@@ -24,6 +24,7 @@ import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { pt } from '../../length/length.ts';
 import { setMetadata } from '../../metadata/setMetadata.ts';
 import { PdfDictionaryEntries, pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { streamSpans } from '../../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
@@ -98,7 +99,9 @@ const syntax = (value: PdfDirectObject): string => latin1Text(serializeObject(va
 
 // A copy as PDF syntax: a value as written, a stream as its dictionary, the word stream and its data.
 const text = (copy: CopiedObject): string =>
-  copy.kind === 'value' ? syntax(copy.value) : `${syntax({ kind: 'dictionary', entries: copy.dictionary })} stream ${latin1Text(joined(copy.chunks))}`;
+  copy.kind === 'value'
+    ? syntax(copy.value)
+    : `${syntax({ kind: 'dictionary', entries: copy.dictionary })} stream ${latin1Text(joined(streamSpans(copy.data)))}`;
 
 const copiesOf = (target: PdfDocument | LoadedDocument): ReadonlyArray<string> => (placementHostOf(target)?.copies ?? []).map(copy => text(copy));
 
@@ -189,7 +192,7 @@ const copiedInTwoSegments = (length: number): readonly [number, boolean, number]
   const target = createDocument();
   const { copied } = copyPage(target, loadDocument([pdf.bytes.slice(0, start + 100), pdf.bytes.slice(start + 100)]), 0);
   const [copy] = placementHostOf(target)?.copies ?? [];
-  return copy?.kind === 'stream' ? [copy.chunks.length, copy.views, copied.bytes - heap(`<</Length ${String(length)}>>`, 0)] : [0, false, 0];
+  return copy?.kind === 'stream' ? [streamSpans(copy.data).length, copy.views, copied.bytes - heap(`<</Length ${String(length)}>>`, 0)] : [0, false, 0];
 };
 
 // A stream of `length` bytes, whose Length is written with seven digits so that both files parse alike, copied into an array of the copy's own.
@@ -213,7 +216,7 @@ const FONT_FILE = parseTrueTypeFont(
 // The data chunks of a target's first copy, a stream.
 const chunksOf = (target: PdfDocument): ReadonlyArray<Uint8Array> => {
   const copy = placementHostOf(target)?.copies[0];
-  return copy?.kind === 'stream' ? copy.chunks : [];
+  return copy?.kind === 'stream' ? streamSpans(copy.data) : [];
 };
 
 // The subset tag a created document's embedded font gets when the document shows a character with it and is saved.
@@ -804,7 +807,7 @@ describe('stream data', () => {
       return [copied.objects, copied.reused];
     });
     const chunks = placementHostOf(target)?.copies.map(copy =>
-      copy.kind === 'stream' ? copy.chunks.map(chunk => internalsOf(source)?.objects.store.source.holds(chunk)) : [],
+      copy.kind === 'stream' ? streamSpans(copy.data).map(chunk => internalsOf(source)?.objects.store.source.holds(chunk)) : [],
     );
     expect([counts, chunks]).toStrictEqual([
       [
@@ -828,7 +831,9 @@ describe('stream data', () => {
       const { copied } = copyPage(target, source, 0, { streamData });
       return [copied.objects, copied.reused];
     });
-    const chunks = placementHostOf(target)?.copies.map(copy => (copy.kind === 'stream' ? copy.chunks.map(chunk => chunk === editData || chunk === data) : []));
+    const chunks = placementHostOf(target)?.copies.map(copy =>
+      copy.kind === 'stream' ? streamSpans(copy.data).map(chunk => chunk === editData || chunk === data) : [],
+    );
     expect([counts, chunks]).toStrictEqual([
       [
         [1, 0],

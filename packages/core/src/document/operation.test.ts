@@ -17,6 +17,8 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { listColorants } from '../inspect/colorants/listColorants.ts';
+import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -255,6 +257,67 @@ describe('maxProcessedBytes', () => {
     const scanned = starts.reduce((sum, start) => sum + bytes.length - start, 0);
     expect(() => loadDocument(bytes, { maxProcessedBytes: scanned - 1 })).toThrow(exhausted);
     expect(() => loadDocument(bytes, { maxProcessedBytes: 2 * scanned })).toThrow(ParseError);
+  });
+});
+
+const segments64KiB = (bytes: Uint8Array): Array<Uint8Array> =>
+  Array.from({ length: Math.ceil(bytes.length / 65_536) }, (_, index) => bytes.subarray(index * 65_536, (index + 1) * 65_536));
+
+describe('repeated draws of a split form', () => {
+  const form = `%${'x'.repeat(1_048_536)}\n0 0 1 rg 0 0 1 1 re f\n`;
+  const pageNumbers = [10, 11, 12, 13, 14];
+  const formCost = form.length + 128 + 256 * 17;
+  const fixture = (draws: number): Uint8Array =>
+    buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          catalog,
+          { number: 2, body: '<</Type/Pages/Kids[10 0 R 11 0 R 12 0 R 13 0 R 14 0 R]/Count 5>>' },
+          { number: 4, body: streamBody('', Array.from({ length: draws }, () => 'q /Fa Do Q').join('\n')) },
+          { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', form) },
+          ...pageNumbers.map(number => ({
+            number,
+            body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</XObject<</Fa 5 0 R>>>>>>',
+          })),
+        ],
+      },
+    ]).bytes;
+  const charge = (document: LoadedDocument): number =>
+    withOperation([document], budget(Number.MAX_SAFE_INTEGER), () => {
+      expect(listColorants(document)).toStrictEqual(pageNumbers.map((_, page) => ({ page, colorants: [], complete: true, warnings: [] })));
+      return currentMeter().used;
+    });
+
+  it.each([
+    [10, 52_430_715],
+    [100, 524_287_666],
+    [150, 786_430_416],
+  ])('charges one descriptor and one join for %i draws per page', (draws, contiguousCharge) => {
+    const bytes = fixture(draws);
+    expect(charge(loadDocument(bytes))).toBe(contiguousCharge);
+    expect(charge(loadDocument(segments64KiB(bytes)))).toBe(contiguousCharge + formCost);
+  });
+
+  it('spends the default budgets on colorants, text and paints across five pages', { timeout: 20_000 }, () => {
+    const bytes = fixture(150);
+    const document = loadDocument(segments64KiB(bytes));
+    const contiguous = loadDocument(bytes);
+    expect(listColorants(document)).toStrictEqual(listColorants(contiguous));
+    for (const [page] of pageNumbers.entries()) {
+      expect(extractText(document, page)).toStrictEqual(extractText(contiguous, page));
+      expect(walkPaints(document, page, () => undefined)).toStrictEqual(walkPaints(contiguous, page, () => undefined));
+    }
+  });
+
+  it('charges every rejoin when the cache budget is zero', () => {
+    const bytes = fixture(10);
+    const input = segments64KiB(bytes);
+    expect(charge(loadDocument(input))).toBe(52_430_715 + formCost);
+    const contiguousCharge = 52_497_840;
+    expect(charge(loadDocument(bytes, { parsedObjectCacheBytes: 0 }))).toBe(contiguousCharge);
+    expect(charge(loadDocument(input, { parsedObjectCacheBytes: 0 }))).toBe(contiguousCharge + 50 * form.length + 10 * (128 + 256 * 17));
   });
 });
 

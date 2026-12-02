@@ -1,4 +1,5 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { FileSource } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
@@ -14,7 +15,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { isExhausted } from '../error/workBudget.ts';
 import { readDecodeInputs } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { streamDescriptorBytes } from '../object/streamBytes.ts';
+import { contiguousStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
@@ -75,15 +76,24 @@ const BYTES_PER_MEMBER = 64;
 // Heap bytes per spare decoded object stream, for the stream and its entry in the pool whatever its data and members; 292 were measured.
 const BYTES_PER_STREAM = 320;
 
+// Overhead of a joined array kept without a parsed object, including its cache entry.
+const BYTES_PER_JOIN = 256;
+
 // Decoded object streams always kept, the most recently used, whatever their size and outside parsedObjectCacheBytes.
 const PINNED_STREAMS = 4;
 
 // House limit, not a PDF rule: parses of in-file objects and decodes of object streams nested in one another, as resolving a stream's Length, Filter or DecodeParms nests them, at most this many deep, so that a chain of such references cannot exhaust the call stack.
 const MAX_RESOLUTION_DEPTH = 32;
 
-// A parsed object or a spare decoded object stream, with the cost it was counted at.
+// A parsed object, including any contiguous copy of its stream data.
 interface CachedObject {
   readonly object: StoredObject;
+  cost: number;
+  joined?: Uint8Array;
+}
+
+interface CachedJoin {
+  readonly joined: Uint8Array;
   readonly cost: number;
 }
 
@@ -134,8 +144,9 @@ export class ObjectStore {
   readonly source: ByteSource;
   readonly index: ObjectIndex;
   private readonly context: StoreContext;
-  // Parsed objects, least recently used first, costing at most parsedObjectCacheBytes apart from the one added last, and, after an object is added again by a parse nested in its own parse, apart from those added after its earlier place until the next add.
-  private readonly cache = new Map<number, CachedObject>();
+  // Parsed objects and joined stream data, least recently used first, costing at most parsedObjectCacheBytes apart from the object added last, and, after an object is added again by a parse nested in its own parse, apart from those added after its earlier place until the next add.
+  private readonly cache = new Map<number | symbol, CachedObject | CachedJoin>();
+  private readonly streamKeys = new WeakMap<SegmentedStreamBytes, number | symbol>();
   private cached = 0;
   // Decoded object streams that left the pinned ones, least recently used first, in a pool of their own that costs at most parsedObjectCacheBytes; parsed objects and spare streams never evict each other.
   private readonly spare = new Map<number, CachedStream>();
@@ -171,18 +182,21 @@ export class ObjectStore {
   // Adds a parsed object as the most recently used, then trims the cache to its budget without evicting that object.
   private remember(object: StoredObject): void {
     // A parse nested in a parse of the same object adds it twice; the later copy takes the earlier one's place in the order and replaces its cost.
-    const earlier = this.cache.get(object.objectNumber);
+    const earlier = this.cachedObject(object.objectNumber);
     if (earlier !== undefined) {
       this.cached -= earlier.cost;
     }
     const cost = objectCost(object, this.source);
     this.cache.set(object.objectNumber, { object, cost });
+    if (object.value.kind === 'stream' && !isUint8Array(object.value.data)) {
+      this.streamKeys.set(object.value.data, object.objectNumber);
+    }
     this.cached += cost;
     this.trim(object.objectNumber);
   }
 
-  // Evicts parsed objects other than `kept`, least recently used first, until the cache is within its budget; each eviction removes one entry, so the work is constant per entry added.
-  private trim(kept: number): void {
+  // Evicts entries other than `kept`, least recently used first, until the cache is within its budget; each eviction removes one entry, so the work is constant per entry added.
+  private trim(kept: number | symbol): void {
     for (const [number, oldest] of this.cache) {
       if (this.cached <= this.context.parsedObjectCacheBytes || number === kept) {
         return;
@@ -191,6 +205,48 @@ export class ObjectStore {
       this.cached -= oldest.cost;
     }
   }
+
+  private cachedObject(objectNumber: number): CachedObject | undefined {
+    const entry = this.cache.get(objectNumber);
+    return entry !== undefined && 'object' in entry ? entry : undefined;
+  }
+
+  /**
+   * Read-only contiguous bytes for consumers that need an array. Consumers that read spans directly have no need to keep a joined copy.
+   * A join counts against the parsed-object cache and is charged again after eviction.
+   */
+  readonly joinStream: (data: StreamBytes) => Uint8Array = data => {
+    if (isUint8Array(data)) {
+      return data;
+    }
+    const key = this.streamKeys.get(data) ?? Symbol();
+    const entry = this.cache.get(key);
+    // Resolving a filter parameter can evict the object or replace it with a fresh parse before its data is needed.
+    const parsed = entry !== undefined && 'object' in entry ? entry : undefined;
+    if (typeof key === 'number' && (parsed?.object.value.kind !== 'stream' || parsed.object.value.data !== data)) {
+      return contiguousStreamBytes(data, currentMeter());
+    }
+    if (entry?.joined !== undefined) {
+      this.cache.delete(key);
+      this.cache.set(key, entry);
+      return entry.joined;
+    }
+    const joined = contiguousStreamBytes(data, currentMeter());
+    const cost = joined.byteLength + (parsed === undefined ? BYTES_PER_JOIN : 0);
+    if ((entry?.cost ?? 0) + cost <= this.context.parsedObjectCacheBytes) {
+      if (parsed === undefined) {
+        this.streamKeys.set(data, key);
+      } else {
+        parsed.cost += cost;
+        parsed.joined = joined;
+      }
+      this.cached += cost;
+      this.cache.delete(key);
+      this.cache.set(key, parsed ?? { joined, cost });
+      this.trim(key);
+    }
+    return joined;
+  };
 
   // Decoded data is free while it is a view of the source, as stream data is; each member costs its entry in the member table, and the stream its own entry, so that no stream is free.
   private decodedCost(stream: DecodedObjectStream): number {
@@ -297,7 +353,7 @@ export class ObjectStore {
         readDecodeInputs(object.value, deref);
         return spare;
       }
-      const stream = decodeObjectStream(objectNumber, object?.value ?? { kind: 'null' }, { ...this.context, deref }, currentMeter());
+      const stream = decodeObjectStream(objectNumber, object?.value ?? { kind: 'null' }, { ...this.context, deref, join: this.joinStream }, currentMeter());
       return { stream, dataStart: span?.dataStart ?? -1, dataEnd: span?.dataEnd ?? -1 };
     } finally {
       this.decoding.delete(objectNumber);
@@ -394,7 +450,7 @@ export class ObjectStore {
    */
   loadWithoutData(objectNumber: number): StoredObject | undefined {
     this.watcher?.(objectNumber);
-    const hit = this.cache.get(objectNumber);
+    const hit = this.cachedObject(objectNumber);
     if (hit !== undefined) {
       this.cache.delete(objectNumber);
       this.cache.set(objectNumber, hit);
@@ -509,7 +565,7 @@ export class ObjectStore {
 
   // An object of the file that the store keeps parsed, with the tokens of its value read again and nothing built from them: the same answer as reading it again whole, for the bytes of the value alone. Undefined for an object the store does not keep.
   private scanned(objectNumber: number, lengthOf: (objectNumber: number) => number | undefined): Reread | undefined {
-    const kept = this.cache.get(objectNumber)?.object;
+    const kept = this.cachedObject(objectNumber)?.object;
     if (kept?.source.kind !== 'file') {
       return undefined;
     }
@@ -633,7 +689,7 @@ export class ObjectStore {
     if (kept !== undefined) {
       return kept;
     }
-    const value = this.cache.get(streamNumber)?.object.value ?? this.reread(streamNumber, 'read', length => this.lengthInFile(length)).value;
+    const value = this.cachedObject(streamNumber)?.object.value ?? this.reread(streamNumber, 'read', length => this.lengthInFile(length)).value;
     // What a decode reads besides the stream is read as a Length is: from an object of the file, which the store's caches are not asked for.
     const deref = (item: PdfDirectObject | undefined): PdfObject | undefined => {
       if (item?.kind !== 'reference') {
@@ -642,7 +698,7 @@ export class ObjectStore {
       if (this.index.get(item.objectNumber).type !== IN_FILE) {
         throw new ParseError(`object stream ${String(streamNumber)} is decoded with an object that is no object of the file`, 0);
       }
-      return this.cache.get(item.objectNumber)?.object.value ?? this.leaf(item.objectNumber).value;
+      return this.cachedObject(item.objectNumber)?.object.value ?? this.leaf(item.objectNumber).value;
     };
     const stream = decodeObjectStream(streamNumber, value, { ...this.context, warn: quietly, deref }, currentMeter());
     decoded.set(streamNumber, stream);
@@ -706,7 +762,7 @@ export class ObjectStore {
   /** The parsed object, from the cache when present. */
   load(objectNumber: number): StoredObject | undefined {
     this.watcher?.(objectNumber);
-    const hit = this.cache.get(objectNumber);
+    const hit = this.cachedObject(objectNumber);
     if (hit !== undefined) {
       this.cache.delete(objectNumber);
       this.cache.set(objectNumber, hit);

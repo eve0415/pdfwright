@@ -18,7 +18,7 @@ import { formatLength } from '../../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../../number/formatNumber.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
-import { contiguousStreamBytes, streamSpans } from '../../object/streamBytes.ts';
+import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
@@ -1064,13 +1064,13 @@ const copyObject = (input: {
   const meter = currentMeter();
   const bytes = span === undefined ? value.data : source.store.source.streamBytes(span.start, span.end, meter);
   if (data?.join !== true) {
-    return { kind: 'stream', dictionary, chunks: streamSpans(bytes), views: true };
+    return { kind: 'stream', dictionary, data: bytes, views: true };
   }
   if (isUint8Array(bytes)) {
     meter.charge(bytes.byteLength);
-    return { kind: 'stream', dictionary, chunks: [Uint8Array.from(bytes)], views: false };
+    return { kind: 'stream', dictionary, data: Uint8Array.from(bytes), views: false };
   }
-  return { kind: 'stream', dictionary, chunks: [contiguousStreamBytes(bytes, meter)], views: false };
+  return { kind: 'stream', dictionary, data: contiguousStreamBytes(bytes, meter), views: false };
 };
 
 // ISO 32000-1:2008, Table 110: the font types, whose dictionaries name the font in BaseFont (Tables 111, 112, 117 and 121).

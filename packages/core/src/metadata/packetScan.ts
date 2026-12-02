@@ -73,7 +73,13 @@ const decodedCount = (document: DocumentInternals, objectNumber: number): number
       return undefined;
     }
     return count(
-      decodeStream(value, { maxDecodedBytes: document.maxDecodedBytes, meter: currentMeter(), warn: ignore, deref: item => document.objects.deref(item) }),
+      decodeStream(value, {
+        maxDecodedBytes: document.maxDecodedBytes,
+        meter: currentMeter(),
+        join: document.objects.store.joinStream,
+        warn: ignore,
+        deref: item => document.objects.deref(item),
+      }),
     );
   } catch (error: unknown) {
     // A stream that cannot be decoded within its own limits holds no packet that can be counted; the operation's budget running out ends the operation.

@@ -76,6 +76,9 @@ const formBody = (document: LoadedDocument): string | undefined => {
   );
 };
 
+const meteredPlacement = (document: LoadedDocument): { body: string | undefined; charge: number } =>
+  withDocumentOperation(document, () => ({ body: formBody(drawn(document)), charge: currentMeter().used }));
+
 const chargeForPlacingPages = (count: number): number => {
   const kids = Array.from({ length: count }, (_, index) => pdfReference(100 + index, 0));
   const input = loadDocument(
@@ -174,6 +177,17 @@ describe('placePage', () => {
       formEntry(parsed, 'DecodeParms'),
       stream?.kind === 'stream' && latin1Text(contiguousStreamBytes(stream.data)),
     ]).toStrictEqual(['ASCIIHexDecode', pdfDictionary(), data]);
+  });
+
+  it('joins a split content stream once when Contents names it repeatedly', () => {
+    const data = `${contents}\n`.repeat(64);
+    const input = makePdf('/Contents[4 0 R 4 0 R 4 0 R]', [{ number: 4, body: streamBody('', data) }]);
+    const start = latin1Text(input).indexOf('stream\n') + 'stream\n'.length;
+    const split = [input.subarray(0, start + 2), input.subarray(start + 2, start + 17), input.subarray(start + 17)];
+    const contiguous = meteredPlacement(loadDocument(input));
+    const body = [data, data, data].join('\n');
+    expect(contiguous.body).toBe(body);
+    expect(meteredPlacement(loadDocument(split))).toStrictEqual({ body, charge: contiguous.charge + data.length + 128 + 256 * 3 });
   });
 
   it('saves a placed form with generated object streams without joining its stream views', () => {

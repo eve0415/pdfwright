@@ -1,4 +1,5 @@
 import type { WorkBudget } from '../error/workBudget.ts';
+import type { DecodeContext } from '../filter/decodeStream.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { XrefContext } from './xrefStream.ts';
@@ -33,6 +34,7 @@ export interface ObjectStreamContext extends XrefContext {
   readonly maxObjectStreamMembers: number;
   /** Follows an indirect Filter or DecodeParms of the object stream. */
   readonly deref?: (value: PdfDirectObject | undefined) => PdfObject | undefined;
+  readonly join?: DecodeContext['join'];
 }
 
 const TYPE = pdfName('Type').bytes;
@@ -121,12 +123,9 @@ export const decodeObjectStream = (objectNumber: number, stream: PdfObject, cont
       `object stream ${String(objectNumber)} declares ${String(count)} members, more than maxObjectStreamMembers (${String(context.maxObjectStreamMembers)})`,
     );
   }
-  const data = decodeStream(
-    stream,
-    context.deref === undefined
-      ? { maxDecodedBytes: context.maxDecodedBytes, meter, warn: context.warn }
-      : { maxDecodedBytes: context.maxDecodedBytes, meter, warn: context.warn, deref: context.deref },
-  );
+  const { maxDecodedBytes, warn, deref, join } = context;
+  const decode: DecodeContext = { maxDecodedBytes, meter, warn, join };
+  const data = decodeStream(stream, deref === undefined ? decode : { ...decode, deref });
   if (first > data.length) {
     throw new ParseError(`object stream ${String(objectNumber)} has First beyond its data`, 0);
   }
