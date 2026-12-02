@@ -70,52 +70,72 @@ Supplying raw or encoded image fields alongside a prepared source throws `Invali
 The returned `PdfImage` belongs to the attaching document; the prepared source can be shared by created and loaded documents, including different documents' Separations.
 Attaching the same source with the same colour space in one document returns the same `PdfImage` and uses one image XObject.
 
-Both `document.image` and `prepareImage` also accept encoded data instead of `samples`, with `bytes` below holding the complete zlib stream:
+`prepareImage` also accepts encoded data instead of `samples`, with `bytes` below holding the complete zlib stream:
 
 ```ts
-import { createDocument } from '@pdfwright/core';
+import { createDocument, prepareImage } from '@pdfwright/core';
 
+const source = prepareImage(
+  {
+    width: 2480,
+    height: 3508,
+    components: 4,
+    bitsPerComponent: 8,
+    data: bytes,
+    filter: 'FlateDecode',
+  },
+  { maxDecodedBytes: 64 * 1024 * 1024 },
+);
 const document = createDocument();
-const image = document.image({
-  width: 2000,
-  height: 2000,
-  colorSpace: 'DeviceRGB',
-  bitsPerComponent: 8,
-  data: bytes,
-  filter: 'FlateDecode',
-});
+const image = document.image({ source, colorSpace: 'DeviceCMYK' });
 ```
 
-`ImageData` accepts `{ samples }`, `{ data, filter: 'FlateDecode', decodeParms? }` or `{ data, filter: 'DCTDecode' }` for the image and for its optional soft mask.
+`ImageInput` accepts `{ samples }`, `{ data, filter: 'FlateDecode', decodeParms? }` or `{ data, filter: 'DCTDecode' }` for the image and for its optional soft mask.
 Encoded `data` must be a `Uint8Array`; raw samples also accept `Uint8ClampedArray`.
 Raw and encoded fields cannot be combined, even when a field is `undefined` (`InvalidArgumentError`, `invalid-image-options`).
+`document.image` accepts raw samples or a prepared source; encoded input must go through `prepareImage`.
+A consumer that only imports `createDocument` or `loadDocument` does not bundle JPEG decoding or encoded image validation.
 
-Flate data is inflated once during registration, checked for a complete zlib wrapper and checksum, and required to fill exactly the declared byte-aligned rows, including packed 1-bit stencils.
+Flate data is inflated once during preparation, checked for a complete zlib wrapper and checksum, and required to fill exactly the declared byte-aligned rows, including packed 1-bit stencils.
 `ImageDecodeParms` uses `predictor`, `colors`, `bitsPerComponent` and `columns`, with PDF defaults 1, 1, 8 and 1.
-Predictor 1 leaves the samples unchanged; 2 reverses TIFF horizontal differences; values 10 or greater use PNG row tags 0–4, including the per-row selection of predictor 15 (ISO 32000-1:2008, 7.4.4.4).
+Predictor 1 leaves the samples unchanged; 2 reverses TIFF horizontal differences; 10 to 15 use PNG row tags 0–4, including the per-row selection of predictor 15 (ISO 32000-1:2008, 7.4.4.4, Table 10).
+All other predictor values are refused with `invalid-image-data`.
 For prediction, the components, bit depth and columns must equal the image's layout, and every row must be complete, including its PNG tag.
 The same rules apply to a mask's own dimensions and one 8-bit component.
 
-JPEG registration reads the headers with `decodeJpeg` without decoding sample rows.
+JPEG preparation reads the headers and decodes the scans once to check entropy data, at eighth scale for sequential frames and full scale for progressive frames, whose AC codes are not checked at eighth scale.
 It accepts 8-bit sequential and progressive frames and checks the frame dimensions and component count: 1 for gray or Separation, 3 for RGB and 4 for CMYK (ISO 32000-1:2008, 7.4.8 and 8.9.5.1).
 A JPEG cannot be a 1-bit stencil.
 Four-component JPEGs with Adobe APP14 get `/Decode [1 0 1 0 1 0 1 0]`, following the reader's `invertedCmyk` hint; other JPEGs keep their normal decode range.
-The JPEG reader's row, coefficient, scan and work limits still apply during header reading; malformed entropy codes that only sample decoding can detect are not checked by registration.
+DNL segments are refused with `image-jpeg-dnl`, including a DNL that replaces a nonzero SOF height, because PDF readers do not consistently support them.
+Three-component JPEGs labelled R, G, B without Adobe APP14 are refused with `image-jpeg-color-transform`: PDF readers disagree on their colour transform even with an explicit `/ColorTransform`.
+Re-encode these JPEGs, or supply decoded samples with the intended colour transform instead.
+Bytes after the first EOI marker, including a second JPEG, are refused with `image-jpeg-trailing-data`.
+EXIF orientation and embedded ICC profiles are ignored when writing a JPEG image: apply orientation and colour conversion before preparation if needed.
+APP segments are retained and count against the processed-bytes budget.
 
-Encoded input validation has a decoded-size limit of 16 MiB per image or mask by default and a processed-bytes budget of 1 GiB across both.
-A loaded document uses its configured `maxDecodedBytes` and `maxProcessedBytes` instead.
-For a reusable source, `prepareImage(options, { maxDecodedBytes, maxProcessedBytes })` sets these limits independently; each must be a non-negative safe integer.
-The budget counts encoded bytes once before copying and reading them, inflated bytes including PNG row tags, and predictor output bytes.
-Past a limit, validation throws `ResourceLimitError` with reason `max-decoded-bytes` or `max-processed-bytes`; the JPEG reader's other limits keep their existing reasons.
-Raw sample compression and attachment of an already validated source do not spend this validation budget.
+For JPEGs from a trusted source, `prepareImage(options, { validateJpeg: false })` skips the scan decode; the default is `true`.
+Headers, layout, DNL, component labels and trailing bytes are still checked.
+With validation disabled, damaged entropy data can produce a PDF that readers cannot decode correctly.
+
+`prepareImage(options, limits)` sets validation limits independently of the document that later attaches the source.
+`maxDecodedBytes` defaults to 16 MiB per encoded image or mask, measured at the declared full size; raise it for larger images, as in the A4 300 dpi CMYK example above (34,799,360 decoded bytes).
+`maxProcessedBytes` defaults to 1 GiB across image and mask and counts encoded bytes once before copying, inflated bytes including PNG row tags, predictor output bytes and rows produced by JPEG validation.
+Both must be non-negative safe integers; exceeding them throws `ResourceLimitError` with reason `max-decoded-bytes` or `max-processed-bytes`.
+JPEG validation also accepts `maxRowBytes` (4 MiB), `maxCoefficientBytes` (32 MiB), `maxScans` (500) and `maxDecodeSteps` (16 steps per coefficient plus 65,536 for sequential frames, 96 per coefficient for progressive frames), as documented under image decoding limits below.
+These JPEG limits must be positive safe integers and keep their existing `ResourceLimitError` reasons.
+`maxCoefficientBytes` applies to the buffer the validation decode actually allocates; header-only reading allocates no coefficient buffer and does not enforce that limit.
+For an A4 300 dpi progressive CMYK JPEG without subsampling, both `maxDecodedBytes: 64 * 1024 * 1024` and `maxCoefficientBytes: 128 * 1024 * 1024` allow validation.
+Raw sample compression and attachment of an already validated source do not spend the validation budget.
 
 Encoded length mismatches throw `InvalidArgumentError` with reason `image-data-length`, predictor layout mismatches use `image-predictor-layout`, and JPEG frame mismatches use `image-jpeg-layout`.
 Malformed or unsupported encoded data uses `invalid-image-data`.
 
 Encoded arrays are copied before validation, and decode parameters are snapshotted.
 The copied stream bytes are written unchanged, without recompression; validation never runs again on attachment or save.
-The caller can change or release the input after registration, just as with raw samples.
+The caller can change or release the input after preparation, just as with raw samples.
 During Flate validation the encoded copy, inflater scratch and decoded output coexist; predictor reversal may also allocate an output array, all released when validation finishes.
+JPEG validation holds one MCU row at a time, plus coefficients for progressive frames or sequential frames coded in several scans; these buffers are released before preparation returns.
 
 Encoding reads the caller's arrays synchronously without retaining or copying the raw samples.
 During encoding, the input, compression scratch and encoded output coexist; after the call returns, the library keeps only the encoded image and soft-mask arrays plus their dimensions and component layout.
@@ -221,6 +241,8 @@ A successful eighth-scale decode does not show that the JPEG is valid. A file th
 | Field                       | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `width`, `height`           | The output size in pixels at the requested scale.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `byteLength`                | Encoded bytes through the first EOI marker, excluding trailing bytes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `hasDnl`                    | Whether DNL supplied or replaced the SOF height.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `frameWidth`, `frameHeight` | The frame size in pixels at every scale, with height resolved from DNL when present.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `frameComponents`           | Original SOF descriptors in frame order: `id` (Ci), `horizontal` (Hi), `vertical` (Vi) and `quantizationTable` (Tqi). Sampling factors remain as encoded, including for grey frames, at either output scale. Component labels do not override the PDF colour transform rules.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `scale`                     | The output scale, `'full'` or `'eighth'`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -696,6 +718,9 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `image-data-length` — Flate image data does not fill the declared row layout.
 - `image-predictor-layout` — Flate predictor parameters disagree with the image layout.
 - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
+- `image-jpeg-dnl` — A JPEG uses DNL, which PDF pass-through does not support.
+- `image-jpeg-color-transform` — RGB component labels without Adobe APP14 leave the JPEG colour transform ambiguous.
+- `image-jpeg-trailing-data` — Bytes follow the first JPEG end-of-image marker.
 - `invalid-image-data` — Encoded image data is malformed or uses an unsupported encoding.
 - `invalid-form-matrix` — A placed form has a non-finite or singular matrix.
 - `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
