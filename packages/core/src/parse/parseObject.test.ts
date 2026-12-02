@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
-import type { SourceNode, ValueLimit } from './parseObject.ts';
+import type { SourceEntry, SourceNode, ValueLimit } from './parseObject.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -15,6 +15,7 @@ import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
 import { chargeLexer, parseAnnotated, parseObject } from './parseObject.ts';
+import { WindowEndError } from './windowEndError.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
@@ -235,6 +236,204 @@ describe('annotated parser', () => {
   });
 });
 
+type Mode = 'direct' | 'annotated';
+
+const readers = {
+  direct: (lexer: Lexer, maxNesting: number, values?: ValueLimit): PdfDirectObject => parseObject(lexer, maxNesting, values),
+  annotated: (lexer: Lexer, maxNesting: number, values?: ValueLimit): PdfDirectObject => parseAnnotated(lexer, maxNesting, values).value,
+} as const;
+
+const fileLimit = (max: number): ValueLimit => ({ max, reason: 'max-object-values' });
+
+interface Read {
+  readonly lexer: Lexer;
+  readonly warnings: Array<LoadWarning>;
+}
+
+const readerOf = (source: string, final = true): Read => {
+  const warnings: Array<LoadWarning> = [];
+  const warn = (warning: LoadWarning): void => {
+    warnings.push(warning);
+  };
+  return { lexer: new Lexer({ bytes: encode(source), base: 0, final }, 0, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() }), warnings };
+};
+
+// What a parse leaves behind: the value written back, or the error's class, reason and offset; then the warnings and the lexer's counts.
+const record = (source: string, mode: Mode, maxNesting: number, values?: ValueLimit): Array<unknown> => {
+  const { lexer, warnings } = readerOf(source);
+  let outcome: Array<unknown>;
+  try {
+    outcome = ['value', text(readers[mode](lexer, maxNesting, values))];
+  } catch (error: unknown) {
+    outcome = error instanceof ResourceLimitError || error instanceof ParseError ? [error.name, error.reason, error.offset] : [error];
+  }
+  return [outcome, warnings.map(warning => [warning.code, warning.offset]), lexer.values, lexer.position];
+};
+
+// Arrays or dictionaries nested `depth` deep around the integer 7, written as serializeObject writes them.
+const deepSource = (kind: 'array' | 'dictionary', depth: number): string =>
+  kind === 'array' ? `${'['.repeat(depth)}7${']'.repeat(depth)}` : `${'<</A'.repeat(depth)} 7${'>>'.repeat(depth)}`;
+
+// The first level, counted from the outside without recursion, whose node spans differ from those deepSource gives, or -1.
+const firstWrongSpan = (kind: 'array' | 'dictionary', node: SourceNode, depth: number): number => {
+  const length = deepSource(kind, depth).length;
+  let current: SourceNode | undefined = node;
+  for (let level = 0; level < depth; level++) {
+    if (current === undefined) {
+      return level;
+    }
+    const opener = kind === 'array' ? level : 4 * level;
+    const end = kind === 'array' ? length - level : length - 2 * level;
+    const first: SourceEntry | undefined = current.entries?.[0];
+    const keyed = kind === 'array' || (first?.keyStart === opener + 2 && first.keyEnd === opener + 4);
+    if (current.start !== opener || current.end !== end || !keyed) {
+      return level;
+    }
+    current = kind === 'array' ? current.items?.[0] : first?.node;
+  }
+  return current?.start === (kind === 'array' ? depth : 4 * depth + 1) ? -1 : depth;
+};
+
+// An outer array holding 1, arrays down to a dictionary with a repeated key /A, whose /B array holds the deepest container, a dictionary with a repeated key /K; and 2 after them all.
+const around = (depth: number): string => `[1 ${'['.repeat(depth - 4)}<</A 1/B[/x<</K 1/K 2>>3 0 R]/A 5>>${']'.repeat(depth - 4)} 2]`;
+const written = (depth: number): string => `[1 ${'['.repeat(depth - 4)}<</A 5/B[/x <</K 2>> 3 0 R]>>${']'.repeat(depth - 4)} 2]`;
+
+describe('nesting past the recursion depth', () => {
+  // Each array is one value; each dictionary is one value and its key one more, and the integer inside them is the last.
+  describe.each([
+    { kind: 'array', count: 100_001, valuesAtRefusal: 100_000, positionAtRefusal: 100_000, positionAtLastValue: 100_001 },
+    { kind: 'dictionary', count: 200_001, valuesAtRefusal: 199_999, positionAtRefusal: 399_998, positionAtLastValue: 400_002 },
+  ] as const)('$kind', ({ kind, count, valuesAtRefusal, positionAtRefusal, positionAtLastValue }) => {
+    const source = deepSource(kind, 100_000);
+
+    it.each(['direct', 'annotated'] as const)('parses 100,000 levels %s when maxNesting allows them, without using the call stack per level', mode => {
+      const { lexer } = readerOf(source);
+      expect(text(readers[mode](lexer, 100_000, fileLimit(count)))).toBe(source);
+      expect([lexer.values, lexer.position]).toStrictEqual([count, source.length]);
+    });
+
+    it('records the span of every level of an annotated parse 100,000 levels deep', () => {
+      const { lexer } = readerOf(source);
+      expect(firstWrongSpan(kind, parseAnnotated(lexer, 100_000), 100_000)).toBe(-1);
+    });
+
+    it.each(['direct', 'annotated'] as const)('refuses the level past a maxNesting of 99,999 after counting it (%s)', mode => {
+      expect(record(source, mode, 99_999, fileLimit(count))).toStrictEqual([
+        ['ResourceLimitError', 'max-nesting', undefined],
+        [],
+        valuesAtRefusal,
+        positionAtRefusal,
+      ]);
+    });
+
+    it.each(['direct', 'annotated'] as const)('refuses one value past maxObjectValues at the innermost value (%s)', mode => {
+      expect(record(source, mode, 100_000, fileLimit(count - 1))).toStrictEqual([
+        ['ResourceLimitError', 'max-object-values', undefined],
+        [],
+        count,
+        positionAtLastValue,
+      ]);
+    });
+  });
+
+  // ParseError carries no reason for PDF syntax, so the words that name the failing construct stand in for one.
+  it.each([
+    ['a closing dictionary bracket in an array', `${'['.repeat(50_000)}>>`, 50_000, /end of dictionary/],
+    ['a closing square bracket in a dictionary value', `${'<</A'.repeat(50_000)} ]`, 200_001, /end of array/],
+    ['a dictionary key that is not a name', `${'<</A'.repeat(50_000)} 1 2 3>>`, 200_003, /name/],
+    ['a dictionary key with no value', `${'<</A'.repeat(50_000)} 1/B>>`, 200_004, /no value/],
+    ['an array at the end of data', `${'['.repeat(50_000)}1`, 50_001, /end of data/],
+    ['a dictionary key at the end of data', `${'<</A'.repeat(50_000)} 1`, 200_002, /end of data/],
+    ['a stray delimiter', `${'['.repeat(50_000)})`, 50_000, /delimiter/],
+    ['the keyword obj', `${'['.repeat(50_000)}1 obj`, 50_002, /keyword obj/],
+  ] as const)('rejects %s 50,000 levels deep at the offset of the offending token', (_, source, offset, words) => {
+    for (const mode of ['direct', 'annotated'] as const) {
+      expect(() => readers[mode](readerOf(source).lexer, 100_000)).toThrow(ParseError);
+      expect(() => readers[mode](readerOf(source).lexer, 100_000)).toThrow(expect.objectContaining({ offset }));
+      expect(() => readers[mode](readerOf(source).lexer, 100_000)).toThrow(words);
+    }
+  });
+
+  it.each(['direct', 'annotated'] as const)('counts the end of data while reading an open array in a dictionary value (%s)', mode => {
+    const source = `${'['.repeat(255)}<</A ${'['.repeat(50)}1`;
+    expect(record(source, mode, 400)).toStrictEqual([['ParseError', undefined, 311], [], 309, 311]);
+  });
+
+  it('warns at each repeated key and keeps the last value 50,000 levels deep', () => {
+    const outer = '<</A'.repeat(50_000);
+    const source = `${outer}<</K 1/K 2/J 3/K 4>>${'>>'.repeat(50_000)}`;
+    const { lexer, warnings } = readerOf(source);
+    const value = parseAnnotated(lexer, 100_001);
+    expect(text(value.value)).toBe(`${outer}<</K 4/J 3>>${'>>'.repeat(50_000)}`);
+    expect(warnings.map(warning => [warning.code, warning.offset])).toStrictEqual([
+      ['duplicate-key', outer.length + 6],
+      ['duplicate-key', outer.length + 14],
+    ]);
+  });
+
+  it.each(['direct', 'annotated'] as const)('gives no duplicate-key warning for a repeated key with no value 50,000 levels deep (%s)', mode => {
+    // The key is refused for its missing value before it is compared with the keys before it.
+    expect(record(`${'<</A'.repeat(50_000)} 1/A>>`, mode, 100_000)).toStrictEqual([['ParseError', undefined, 200_004], [], 100_002, 200_006]);
+  });
+
+  it('records the span of a reference and the value after it 50,000 levels deep', () => {
+    const source = `${'['.repeat(50_000)}1 0 R 2${']'.repeat(50_000)}`;
+    let node: SourceNode | undefined = parseAnnotated(readerOf(source).lexer, 50_000);
+    for (let level = 1; level < 50_000; level++) {
+      node = node?.items?.[0];
+    }
+    expect(spans(node, source)).toStrictEqual([`[1 0 R 2]`, '1 0 R', '2']);
+  });
+
+  describe.each([
+    { depth: 256, values: 269 },
+    { depth: 257, values: 270 },
+  ])('the deepest container at depth $depth', ({ depth, values }) => {
+    const source = around(depth);
+    const inner = source.indexOf('<</K');
+    const outer = source.indexOf('<</A');
+
+    it.each(['direct', 'annotated'] as const)('parses with maxNesting at its depth and the content around it (%s)', mode => {
+      expect(record(source, mode, depth, fileLimit(values))).toStrictEqual([
+        ['value', written(depth)],
+        [
+          ['duplicate-key', inner + 6],
+          ['duplicate-key', source.indexOf('/A 5')],
+        ],
+        values,
+        source.length,
+      ]);
+    });
+
+    it.each(['direct', 'annotated'] as const)('refuses it one level past maxNesting after counting it (%s)', mode => {
+      // The values before the deepest dictionary: the containers above it, 1, /A, 1, /B and /x, and the deepest dictionary itself.
+      expect(record(source, mode, depth - 1, fileLimit(values))).toStrictEqual([['ResourceLimitError', 'max-nesting', undefined], [], depth + 5, inner + 2]);
+    });
+
+    it.each(['direct', 'annotated'] as const)('refuses one value past maxObjectValues at the last value (%s)', mode => {
+      expect(record(source, mode, depth, fileLimit(values - 1))).toStrictEqual([
+        ['ResourceLimitError', 'max-object-values', undefined],
+        [
+          ['duplicate-key', inner + 6],
+          ['duplicate-key', source.indexOf('/A 5')],
+        ],
+        values,
+        source.length - 1,
+      ]);
+    });
+
+    it('records the spans of the deepest dictionary and its entries', () => {
+      let node: SourceNode | undefined = parseAnnotated(readerOf(source).lexer, depth).items?.[1];
+      for (let level = 0; level < depth - 4; level++) {
+        node = node?.items?.[0];
+      }
+      const deepest = node?.entries?.[1]?.node.items?.[1];
+      expect(spans(node, source)).toStrictEqual([source.slice(outer, source.indexOf('>>]') + 2), '/A=1', '/B=[/x<</K 1/K 2>>3 0 R]', '/A=5']);
+      expect(spans(deepest, source)).toStrictEqual(['<</K 1/K 2>>', '/K=1', '/K=2']);
+    });
+  });
+});
+
 // Uniform bytes rarely hit an escape, so half of the draws use only the bytes that the writer escapes and a few around them.
 const special = (bytes: ReadonlyArray<number>, constraints: { minLength: number; maxLength: number }): fc.Arbitrary<Uint8Array> =>
   fc.array(fc.constantFrom(...bytes), constraints).map(items => Uint8Array.from(items));
@@ -281,6 +480,123 @@ describe('properties', () => {
         const lexer = new Lexer({ bytes: written, base: 0, final: true }, 0, { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
         expect(deepEqual(parseObject(lexer, 256), original, 'strict')).toBe(true);
       }),
+    );
+  });
+
+  // Source text with the tokens that end a parse inside a container: stray delimiters, file keywords, a closer of the other kind, keys that are not names or have no value, and repeated keys. Each container is closed, so the closers after it never become part of it.
+  const { source } = fc.letrec<{ source: string; arrayItem: string; entryValue: string }>(tie => ({
+    source: fc.oneof(
+      { depthSize: 'small', maxDepth: 4 },
+      fc.array(tie('arrayItem'), { maxLength: 4 }).map(items => `[${items.join(' ')}]`),
+      fc
+        .array(fc.tuple(fc.constantFrom('/A', '/B', '/A', '/C', '1', '(k)'), tie('entryValue')), { maxLength: 4 })
+        .map(entries => `<<${entries.map(([key, item]) => `${key} ${item}`).join(' ')}>>`),
+    ),
+    arrayItem: fc.oneof(
+      { depthSize: 'small', maxDepth: 4 },
+      fc.constantFrom('1', '-2', '3.5', '/N', '(s)', '<41>', 'true', 'null', 'foo', '1 0 R', '2 0', '1.2.3', ')', '}', 'obj', 'R', '>>'),
+      tie('source'),
+    ),
+    entryValue: fc.oneof({ depthSize: 'small', maxDepth: 4 }, fc.constantFrom('7', '/V', '', ']', 'endobj'), tie('source')),
+  }));
+
+  // Spans relative to `shift`, written as text; the values under test are a few levels deep.
+  const spanText = (node: SourceNode, shift: number): string =>
+    `${String(node.start - shift)}-${String(node.end - shift)}(${(node.items ?? []).map(item => spanText(item, shift)).join(',')}${(node.entries ?? [])
+      .map(child => `${String(child.keyStart - shift)}:${String(child.keyEnd - shift)}=${spanText(child.node, shift)}`)
+      .join(',')})`;
+
+  // Parses `inner` inside `padding` arrays and describes what it leaves with the padding taken away: offsets from the start of `inner`, values and keys not counting the padding arrays, and limits that count from the padding.
+  const relative = (
+    inner: string,
+    padding: number,
+    extraNesting: number,
+    values: { max: number; reason: ValueLimit['reason'] } | null,
+    mode: Mode,
+  ): Array<unknown> => {
+    const { lexer, warnings } = readerOf(`${'['.repeat(padding)}${inner}${']'.repeat(padding)}`);
+    const limit = values === null ? undefined : { max: values.max + padding, reason: values.reason };
+    let outcome: Array<unknown>;
+    let consumed = padding;
+    try {
+      const node = mode === 'annotated' ? parseAnnotated(lexer, padding + extraNesting, limit) : undefined;
+      let value = node === undefined ? parseObject(lexer, padding + extraNesting, limit) : node.value;
+      let annotatedNode = node;
+      for (let level = 0; level < padding; level++) {
+        value = value.kind === 'array' ? (value.items[0] ?? { kind: 'null' }) : { kind: 'null' };
+        annotatedNode = annotatedNode?.items?.[0];
+      }
+      outcome = ['value', text(value), annotatedNode === undefined ? null : spanText(annotatedNode, padding)];
+      consumed = 2 * padding;
+    } catch (error: unknown) {
+      if (!(error instanceof ResourceLimitError || error instanceof ParseError)) {
+        throw error;
+      }
+      outcome = [error.name, error.reason, error.offset === undefined ? undefined : error.offset - padding, error instanceof ParseError ? error.message : null];
+    }
+    return [
+      outcome,
+      warnings.map(warning => [warning.code, warning.detail, warning.offset === undefined ? undefined : warning.offset - padding]),
+      lexer.values - padding,
+      lexer.position - consumed,
+    ];
+  };
+
+  it('parses a value nested past the recursion depth as it parses the same value a level deep', () => {
+    fc.assert(
+      fc.property(
+        source,
+        fc.integer({ min: 250, max: 300 }),
+        fc.integer({ min: 0, max: 6 }),
+        fc.option(fc.record({ max: fc.integer({ min: 0, max: 30 }), reason: fc.constantFrom('object-values' as const, 'max-object-values' as const) })),
+        fc.constantFrom('direct' as const, 'annotated' as const),
+        (inner, padding, extraNesting, values, mode) => {
+          expect(relative(inner, padding, extraNesting, values, mode)).toStrictEqual(relative(inner, 1, extraNesting, values, mode));
+        },
+      ),
+    );
+  });
+
+  // Everything a parse leaves: the value and its spans, or the error's class, reason, offset and message; the warnings in order; and the lexer's counts and position.
+  const observed = (input: string, final: boolean, maxNesting: number, values: ValueLimit | undefined, mode: Mode, recursionDepth?: number): Array<unknown> => {
+    const { lexer, warnings } = readerOf(input, final);
+    let outcome: Array<unknown>;
+    try {
+      if (mode === 'annotated') {
+        const node = parseAnnotated(lexer, maxNesting, values, recursionDepth);
+        outcome = ['value', text(node.value), spanText(node, 0)];
+      } else {
+        outcome = ['value', text(parseObject(lexer, maxNesting, values, recursionDepth))];
+      }
+    } catch (error: unknown) {
+      if (error instanceof WindowEndError) {
+        outcome = [error.name];
+      } else if (error instanceof ResourceLimitError || error instanceof ParseError) {
+        outcome = [error.name, error.reason, error.offset, error.message];
+      } else {
+        throw error;
+      }
+    }
+    return [outcome, warnings.map(warning => [warning.code, warning.detail, warning.key, warning.offset]), lexer.values, lexer.scanned, lexer.position];
+  };
+
+  it('parses any input past a lowered recursion depth as it parses it recursively, cut anywhere, at the end of the data or of a window', () => {
+    fc.assert(
+      fc.property(
+        source.chain(input => fc.tuple(fc.constant(input), fc.integer({ min: 0, max: input.length }))),
+        fc.integer({ min: 0, max: 3 }),
+        fc.integer({ min: 0, max: 6 }),
+        fc.option(fc.record({ max: fc.integer({ min: 1, max: 12 }), reason: fc.constantFrom('object-values' as const, 'max-object-values' as const) }), {
+          nil: undefined,
+        }),
+        fc.constantFrom('direct' as const, 'annotated' as const),
+        fc.boolean(),
+        fc.boolean(),
+        ([input, cut], recursionDepth, maxNesting, values, mode, whole, final) => {
+          const bytes = whole ? input : input.slice(0, cut);
+          expect(observed(bytes, final, maxNesting, values, mode, recursionDepth)).toStrictEqual(observed(bytes, final, maxNesting, values, mode));
+        },
+      ),
     );
   });
 });
