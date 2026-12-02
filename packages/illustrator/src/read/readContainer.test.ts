@@ -798,6 +798,18 @@ describe('private-data block bytes', () => {
     expect(read(atLimit, charged)).toStrictEqual({ data, charged });
   });
 
+  it('checks a split block passed through Identity Crypt before joining it for the next filter', () => {
+    const stored = encoder.encode('1234>');
+    const file = illustratorShapedPdf({ streams: [{ ...block, stored, dictionary: '/Filter[/Crypt/ASCIIHexDecode]' }] });
+    const start = new TextDecoder().decode(file).indexOf('1234>');
+    const document = loadDocument([file.subarray(0, start + 2), file.subarray(start + 2, start + 3), file.subarray(start + 3)]);
+    const reference = pdfReference(10, 0);
+    expect(readPrivateStream(document, reference, block.key, stored.length)).toStrictEqual({ data: Uint8Array.of(0x12, 0x34), charged: 2 });
+    const over = () => readPrivateStream(document, reference, block.key, stored.length - 1);
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+  });
+
   it('refuses a Flate block that inflates past the limit on its own', () => {
     const pdf = illustratorShapedPdf({ streams: filtered([new Uint8Array(limit + 1).fill(0x41)], ['flate']) });
     expect(() => readIllustratorContainer(pdf, decompress, maxNativeBytes)).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));

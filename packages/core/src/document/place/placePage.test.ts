@@ -28,7 +28,7 @@ import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
-import { currentMeter } from '../operation.ts';
+import { currentMeter, withOperation } from '../operation.ts';
 
 const makePdf = (page = '', objects: ReadonlyArray<TestObject> = [], catalog = '', tree = ''): Uint8Array =>
   buildPdf([
@@ -208,6 +208,31 @@ describe('placePage', () => {
       [start, split - start],
       [split, data.length - (split - start)],
     ]);
+  });
+
+  it('charges the descriptor when a placed form is materialized', () => {
+    const data = `${contents}\n`.repeat(64);
+    const input = makePdf('/Contents 4 0 R', [{ number: 4, body: streamBody('', data) }]);
+    const start = latin1Text(input).indexOf('stream\n') + 'stream\n'.length;
+    const split = [input.subarray(0, start + 2), input.subarray(start + 2, start + 7), input.subarray(start + 7)];
+    const save = (maxProcessedBytes: number) => {
+      const target = createDocument();
+      const form = placePage(target, loadDocument(split), 0);
+      target.addPage({ mediaBox: pageBox }).draw(content => {
+        content.form(form, [...identity]);
+      });
+      return withOperation([target], { maxProcessedBytes, maxImageBytes: 0 }, () => ({
+        pdf: target.save(),
+        charge: currentMeter().used,
+      }));
+    };
+    const cost = 128 + 256 * 3;
+    const { pdf, charge } = save(cost);
+    expect(formBody(loadDocument(pdf.chunks))).toBe(data);
+    expect(charge).toBe(cost);
+    const over = () => save(cost - 1);
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('charges linear work for indirect resources and refreshes sharing after page edits', () => {

@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
+import { md5 } from '../hash/md5.ts';
+import { seededBytes } from '../testing/seededBytes.ts';
+
+import { retainStreamBytes, sameStreamBytes, streamMd5 } from './streamBytes.ts';
+
+const split = (data: Uint8Array) => ({ byteLength: data.length, spans: [data.subarray(0, 2), data.subarray(2)] });
+
+describe('segmented stream bytes', () => {
+  it('charges a retained descriptor at and past the budget', () => {
+    const data = { byteLength: 6, spans: [Uint8Array.of(1, 2), Uint8Array.of(5), Uint8Array.of(8, 13, 21)] };
+    const cost = 128 + 256 * 3;
+    const meter = processedBytesBudget(cost);
+    expect(retainStreamBytes(data, meter)).toStrictEqual(data);
+    expect(meter.used).toBe(cost);
+    const over = (): void => {
+      retainStreamBytes(data, processedBytesBudget(cost - 1));
+    };
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('retains a copy of a span in resizable memory', () => {
+    const memory = new ArrayBuffer(3, { maxByteLength: 6 });
+    const span = new Uint8Array(memory);
+    span.set([3, 5, 7]);
+    const first = Uint8Array.of(1, 2);
+    const meter = processedBytesBudget(128 + 256 * 2 + 3);
+    const retained = retainStreamBytes({ byteLength: 5, spans: [first, span] }, meter);
+    span.fill(23);
+    memory.resize(2);
+    expect(retained).toStrictEqual({ byteLength: 5, spans: [first, Uint8Array.of(3, 5, 7)] });
+    expect(meter.used).toBe(128 + 256 * 2 + 3);
+  });
+
+  it('hashes all spans in their byte order', () => {
+    const bytes = seededBytes(137, 17);
+    const spans = [bytes.subarray(0, 3), bytes.subarray(3, 80), bytes.subarray(80)];
+    expect(streamMd5({ byteLength: bytes.length, spans })).toStrictEqual(md5(bytes));
+  });
+
+  const bytes = Uint8Array.of(2, 3, 5, 7, 11, 13, 17, 19, 23);
+  const left = { byteLength: bytes.length, spans: [bytes.subarray(0, 5), bytes.subarray(5)] };
+
+  it('compares equal bytes across different boundaries in the same number of spans', () => {
+    const right = split(bytes.slice());
+    expect(sameStreamBytes(left, right)).toBe(true);
+    expect(sameStreamBytes(right, left)).toBe(true);
+  });
+
+  it.each([2, 4])('detects a changed byte at offset %i on the edge of a compared chunk', index => {
+    const changed = bytes.slice();
+    changed[index] = 29;
+    const right = split(changed);
+    expect(sameStreamBytes(left, right)).toBe(false);
+    expect(sameStreamBytes(right, left)).toBe(false);
+  });
+});

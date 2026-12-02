@@ -1,5 +1,6 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -18,7 +19,7 @@ const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
-const stream = (data: Uint8Array, entries: Array<[string, PdfDirectObject]>): PdfStream => ({
+const stream = (data: StreamBytes, entries: Array<[string, PdfDirectObject]>): PdfStream => ({
   kind: 'stream',
   dictionary: new PdfDictionaryEntries(entries.map(([key, value]) => [pdfName(key).bytes, value])),
   data,
@@ -614,6 +615,17 @@ describe('decoded byte limits', () => {
     const tooSmall = () => decodeWithin(input, unlimited(), data.length - 1);
     expect(tooSmall).toThrow(ResourceLimitError);
     expect(tooSmall).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it('checks the size of a segmented Identity Crypt input before joining it for the next filter', () => {
+    const spans = ['12', '3', '4>'].map(latin1Bytes);
+    const input = stream({ byteLength: 5, spans }, [['Filter', pdfArray([pdfName('Crypt'), pdfName('ASCIIHexDecode')])]]);
+    const meter = processedBytesBudget(12);
+    expect(decodeStream(input, { maxDecodedBytes: 5, meter, warn: ignore })).toStrictEqual(Uint8Array.of(0x12, 0x34));
+    expect(meter.used).toBe(12);
+    const over = (): Uint8Array => decodeStream(input, { maxDecodedBytes: 4, meter: processedBytesBudget(5), warn: ignore });
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 });
 

@@ -26,6 +26,7 @@ import { seededBytes } from '../testing/seededBytes.ts';
 import { cmyk } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
+import { currentMeter, withOperation } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
@@ -315,6 +316,23 @@ const readAll = async (stream: ReadableStream<Uint8Array>): Promise<Array<Uint8A
 };
 
 describe('segmented edits', () => {
+  it('charges get for the bytes and descriptor of a segmented copy', () => {
+    const document = loadDocument(source({ xref: 'classic' }));
+    const spans = [Uint8Array.of(1, 2), Uint8Array.of(5), Uint8Array.of(8, 13, 21)];
+    const value = { ...plain(Uint8Array.of(), 19), data: { byteLength: 6, spans } };
+    const reference = document.object(value);
+    const read = (maxProcessedBytes: number) =>
+      withOperation([document], { maxProcessedBytes, maxImageBytes: 0 }, () => ({
+        value: document.get(reference),
+        charge: currentMeter().used,
+      }));
+    const cost = 6 + 128 + 256 * 3;
+    expect(read(cost)).toStrictEqual({ value, charge: cost });
+    const over = () => read(cost - 1);
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it.each([
     { name: 'an empty span', later: [new Uint8Array(), Uint8Array.of(47)] },
     { name: 'a non-byte span', later: [new DataView(new ArrayBuffer(1))] },
