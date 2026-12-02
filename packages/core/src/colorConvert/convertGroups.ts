@@ -3,13 +3,14 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
-import { readContent } from '../content/contentOperations.ts';
+import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedBytes } from '../font/fontValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
@@ -98,11 +99,11 @@ const stateFlags = (scan: Scan, entries: PdfDictionaryEntries): Compositing => {
   };
 };
 
-const compositing = (scan: Scan, bytes: Uint8Array | ReadonlyArray<Uint8Array>, resources: PdfDictionaryEntries): Compositing => {
+const compositing = (scan: Scan, bytes: StreamBytes | ReadonlyArray<StreamBytes>, resources: PdfDictionaryEntries): Compositing => {
   let blendMode = false;
   let alpha = false;
   let softMask = false;
-  for (const operation of readContent(bytes, scan.internals.maxNesting)) {
+  for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
     if (operation.operator !== 'gs') {
       continue;
     }
@@ -174,7 +175,7 @@ const scanForms = (scan: Scan, resources: PdfDictionaryEntries): void => {
     scan.seenForms.add(value.objectNumber);
     const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
     const formResources = own?.kind === 'dictionary' ? own.entries : resources;
-    const bytes = decodedData(scan.internals, form);
+    const bytes = decodedBytes(scan.internals, form);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be read: ${bytes}`, 'color-operator');
     }
@@ -193,7 +194,7 @@ const scanCarrier = (scan: Scan, reference: PdfReference, fallback: PdfDictionar
   }
   const own = scan.internals.objects.deref(stream.dictionary.get(RESOURCES));
   const resources = own?.kind === 'dictionary' ? own.entries : fallback;
-  const bytes = decodedData(scan.internals, stream);
+  const bytes = decodedBytes(scan.internals, stream);
   if (typeof bytes === 'string') {
     throw new ValidationError(`carrier content cannot be read: ${bytes}`, 'color-operator');
   }
@@ -245,11 +246,11 @@ const scanGlyphs = (scan: Scan, resources: PdfDictionaryEntries): void => {
       if (stream?.kind !== 'stream') {
         continue;
       }
-      const bytes = decodedData(scan.internals, stream);
+      const bytes = decodedBytes(scan.internals, stream);
       if (typeof bytes === 'string') {
         throw new ValidationError(`glyph content cannot be read: ${bytes}`, 'color-operator');
       }
-      const [first] = readContent(bytes, scan.internals.maxNesting);
+      const [first] = readContentByteSpans(bytes, scan.internals.maxNesting);
       if (first?.operator === 'd0') {
         scanCarrier(scan, glyph, effective);
       }

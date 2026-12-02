@@ -2,6 +2,7 @@ import type { WorkMeter } from '../error/workBudget.ts';
 import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { borrowBytes, checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { SpanCursor } from '../bytes/spanCursor.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -414,6 +415,14 @@ const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Arr
     checkZlibHeader(input.length, input[0] ?? 0, input[1] ?? 0);
     reader = new BitReader(input.subarray(2));
   }
+  const checkInput = (): void => {
+    if (isUint8Array(input)) {
+      checkByteLength(input);
+    } else {
+      input.checkCurrentSpan();
+    }
+  };
+  checkInput();
   const output = new ChunkedInflateOutput(limit);
   let checksum = 1;
   let last = 0;
@@ -436,6 +445,7 @@ const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Arr
       while (chunk !== undefined) {
         checksum = updateAdler32(checksum, chunk);
         yield chunk;
+        checkInput();
         chunk = output.take();
       }
     } else if (blockType === 1 || blockType === 2) {
@@ -443,6 +453,7 @@ const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Arr
       for (const chunk of decodeCompressedChunks(reader, output, trees)) {
         checksum = updateAdler32(checksum, chunk);
         yield chunk;
+        checkInput();
       }
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8));
@@ -452,6 +463,7 @@ const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Arr
   checksum = updateAdler32(checksum, rest);
   if (rest.length > 0) {
     yield rest;
+    checkInput();
   }
   reader.alignByte();
   checkChunkTrailer(data, reader, checksum, warnings);
@@ -473,7 +485,7 @@ const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, option
 /** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated and the input copied when called, before iteration starts. */
 export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions): Generator<Uint8Array> => {
   const limit = maxOutputBytes(options);
-  return scanThenDecodeChunks(options?.copyInput === false ? data : Uint8Array.from(data), limit, options);
+  return scanThenDecodeChunks(options?.copyInput === false ? borrowBytes(data) : Uint8Array.from(data), limit, options);
 };
 
 /** Inflates borrowed encoded stream data under the chunked output limit. */

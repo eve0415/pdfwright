@@ -1,6 +1,8 @@
+import type { ByteView } from '../bytes/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
+import { SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
@@ -19,8 +21,8 @@ const hexValue = (byte: number): number => {
 };
 
 /** Where ASCIIHexDecode data ends: the offset after its EOD marker `>`, or undefined where none comes (ISO 32000-1:2008, 7.4.2). */
-export const asciiHexEnd = (data: Uint8Array): number | undefined => {
-  const marker = data.indexOf(0x3e);
+export const asciiHexEnd = (data: ByteView): number | undefined => {
+  const marker = SpanView.is(data) ? data.indexOf(0x3e, 0, data.length) : data.indexOf(0x3e);
   return marker >= 0 ? marker + 1 : undefined;
 };
 

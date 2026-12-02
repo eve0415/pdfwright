@@ -1,4 +1,5 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ContentOperand, ContentOperation, ReadContentOptions, SpannedContentOperation } from './contentOperations.ts';
 
 import fc from 'fast-check';
@@ -13,6 +14,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
+import { atCuts, atEveryCut, cutPositions, outcome as streamOutcome } from '../testing/streamCuts.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
 import { readContent, readContentOperations, readContentSpans } from './contentOperations.ts';
@@ -683,26 +685,19 @@ describe('readContentOperations', () => {
 });
 
 // A view of `bytes` that counts the bytes read through it by index.
-interface Counted {
-  readonly view: Uint8Array;
-  readonly reads: () => number;
-}
-
-const counted = (bytes: Uint8Array): Counted => {
-  let reads = 0;
-  const view = new Proxy(bytes, {
+const counted = (bytes: Uint8Array, count: { reads: number }): Uint8Array => {
+  return new Proxy(bytes, {
     get: (target, key) => {
       if (typeof key === 'string' && /^\d+$/u.test(key)) {
-        reads++;
+        count.reads++;
         return target[Number(key)];
       }
       if (key === 'subarray' || key === 'slice') {
         return key === 'subarray' ? target.subarray.bind(target) : target.slice.bind(target);
       }
-      return key === 'length' ? target.length : undefined;
+      return key === 'length' || key === 'byteLength' ? target.length : undefined;
     },
   });
-  return { view, reads: () => reads };
 };
 
 const padded = (value: number): string => String(value).padStart(7, '0');
@@ -743,10 +738,12 @@ describe('work on hostile inline images', () => {
   ])('reads each byte a bounded number of times for %s, at 250 images and at 1,000', (_, make, after) => {
     const perByte = [250, 1000].map(images => {
       const bytes = latin1Bytes(make(images));
-      const { view, reads } = counted(bytes);
-      const read = [...readContent(view, 256)].map(({ operator }) => operator);
+      const count = { reads: 0 };
+      const middle = Math.floor(bytes.length / 2);
+      const spans = [counted(bytes.subarray(0, middle), count), counted(bytes.subarray(middle), count)];
+      const read = [...readContent({ byteLength: bytes.length, spans }, 256)].map(({ operator }) => operator);
       expect(read).toStrictEqual([...Array.from({ length: images }, () => 'BI'), ...after]);
-      return reads() / bytes.length;
+      return count.reads / bytes.length;
     });
     expect(perByte.map(value => value <= 4)).toStrictEqual([true, true]);
   });
@@ -1047,4 +1044,151 @@ describe('properties', () => {
       }),
     );
   });
+});
+
+const contentResult = (data: StreamBytes | ReadonlyArray<StreamBytes>, options?: ReadContentOptions) =>
+  streamOutcome(() => {
+    const reader = readContentOperations(data, options);
+    const operations: Array<ContentOperation> = [];
+    for (let step = reader.next(); ; step = reader.next()) {
+      if (step.done === true) {
+        return { operations, rest: step.value };
+      }
+      operations.push(step.value);
+    }
+  });
+
+const everyByte = (data: Uint8Array) => ({ byteLength: data.length, spans: Array.from(data, (_, i) => data.subarray(i, i + 1)) });
+
+describe('content stream spans', () => {
+  const tokens = String.raw`q /ABC#20def 5.25 /RelativeColorimetric ri /P << /N [true null -.2 [123 (nested (parentheses)\053) <af 2>] /bad#x /nul#00] >> BDC
+BT /F1 12 Tf 0 3 Td (A\
+B) Tj [(C) -15 <4445>] TJ ET 0 0 m 2 3 l 0 0 1 1 re W* n 1 0 0 rg 1 0 0 0 K S f* /X Do /S sh EMC BX ) { + 7 undocumented EX Q (rest)`;
+  const source = latin1Bytes(`% q ignored\r\n${tokens}`);
+  const filters = [
+    ['no filter', 'BI /W 6 /H 1 /BPC 8 /CS /G ID a EI b\nEI'],
+    ['ASCIIHexDecode', 'BI /F /AHx ID 41 42> EI'],
+    ['ASCII85Decode', 'BI /F /A85 ID 5sb~> EI'],
+    ['FlateDecode', 'BI /F /Fl ID \u0078\u0001\u0073\u0004\u0000\u0000\u0042\u0000\u0042 EI'],
+    ['LZWDecode', 'BI /F /LZW ID \u0080\u0010\u0060\u0020 EI'],
+    ['RunLengthDecode', 'BI /F /RL ID \u0000a\u0080 EI'],
+    ['CCITTFaxDecode', 'BI /F /CCF ID \u0000\u0010\u0001 EI'],
+    ['DCTDecode', dctImage(jpeg('fake EI inside'))],
+  ] as const;
+
+  it('keeps all tokens, operands and offsets the same at every cut', () => {
+    const expected = contentResult(source);
+    for (const split of [...atEveryCut(source), everyByte(source)]) {
+      expect(contentResult(split)).toStrictEqual(expected);
+    }
+  });
+
+  it.each(filters)('ends a %s inline image identically at every cut', (_, image) => {
+    const data = latin1Bytes(`q ${image}\r\n0 0 m Q`);
+    const expected = contentResult(data);
+    for (const split of [...atEveryCut(data), everyByte(data)]) {
+      expect(contentResult(split)).toStrictEqual(expected);
+    }
+  });
+
+  it('keeps lexical boundaries between streams while continuing operands', () => {
+    const data = [latin1Bytes('[12 (a) % keep this as a comment'), latin1Bytes('34 /Key#20Name] TJ')];
+    expect(contentResult(data.map(everyByte))).toStrictEqual(contentResult(data));
+  });
+
+  it.each(['(broken', '<9za> Tj', '[/A 22 >>', '<< /K 12 /X >> Tj'])('preserves the parse error and offset in %s', content => {
+    const data = latin1Bytes(content);
+    const expected = contentResult(data);
+    expect(expected).toHaveProperty('type', ParseError);
+    for (const split of [...atEveryCut(data), everyByte(data)]) {
+      expect(contentResult(split)).toStrictEqual(expected);
+    }
+  });
+
+  it('enforces the operations, nesting and token limits at their boundaries', () => {
+    for (const [allowed, excess, options, reason] of [
+      ['q Q', 'q Q q', { maxOperations: 2 }, 'max-operations'],
+      [nested(2), nested(3), { maxNesting: 2 }, 'max-nesting'],
+      [`/${'A'.repeat(65_535)} Do`, `/${'A'.repeat(65_536)} Do`, {}, 'max-token-bytes'],
+    ] as const) {
+      const valid = latin1Bytes(allowed);
+      const optionsAtLimit = contentResult(valid, options);
+      expect(optionsAtLimit).toHaveProperty('value');
+      expect(contentResult(everyByte(valid), options)).toStrictEqual(optionsAtLimit);
+      expect(contentResult(everyByte(latin1Bytes(excess)), options)).toStrictEqual({ type: ResourceLimitError, reason });
+    }
+  });
+
+  describe('properties', () => {
+    it('keeps a long literal string and the operators around it at arbitrary cuts', () => {
+      fc.assert(
+        fc.property(fc.integer({ min: 500, max: 1600 }), cutPositions, (size, cuts) => {
+          const data = latin1Bytes(`[(${'(a)\\053\r\n'.repeat(size)}) 12 <ff01>] TJ Q`);
+          expect(contentResult(atCuts(data, cuts))).toStrictEqual(contentResult(data));
+        }),
+      );
+    });
+  });
+});
+
+it('reads the bytes of a Uint8Array subclass with a spans getter', () => {
+  class Content extends Uint8Array {
+    override get byteLength(): number {
+      return super.byteLength;
+    }
+
+    get spans(): ReadonlyArray<Uint8Array> {
+      return [latin1Bytes('Q'), latin1Bytes(' ')];
+    }
+  }
+  expect([...readContentOperations(new Content(latin1Bytes('q ')))]).toStrictEqual([{ operator: 'q', operands: [], stream: 0, offset: 0 }]);
+});
+
+it('continues an array operand from a byte array with a spans property into the next stream', () => {
+  const first = Object.assign(latin1Bytes('[1 '), { spans: [latin1Bytes('[8 ')] });
+  expect([...readContentOperations([first, latin1Bytes('2] TJ')])]).toStrictEqual([
+    {
+      operator: 'TJ',
+      operands: [
+        {
+          kind: 'array',
+          items: [
+            { kind: 'integer', value: 1 },
+            { kind: 'integer', value: 2 },
+          ],
+        },
+      ],
+      stream: 1,
+      offset: 3,
+    },
+  ]);
+});
+
+const trailingHole: Array<StreamBytes> = [latin1Bytes('q ')];
+trailingHole.length = 2;
+const leadingHole: Array<StreamBytes> = [];
+leadingHole[1] = latin1Bytes('q ');
+
+it.each([
+  ['a trailing hole', trailingHole],
+  ['a leading hole', leadingHole],
+  ['a non-stream item', [latin1Bytes('q '), 17]],
+  ['an invalid segmented item', [latin1Bytes('q '), { byteLength: 3, spans: [Uint8Array.of(0x71), Uint8Array.of(0x20)] }]],
+])('rejects %s when called, before yielding any operation', (_, input) => {
+  const args: [Parameters<typeof readContentOperations>[0]] = [[]];
+  Reflect.set(args, 0, input);
+  const read = () => readContentOperations(...args);
+  expect(read).toThrow(InvalidArgumentError);
+  expect(read).toThrow(expect.objectContaining({ reason: undefined }));
+});
+
+it('keeps an EI preceded by a non-space byte inside inline image data across cuts', () => {
+  const bytes = latin1Bytes('q BI /F /Fl ID abEI cd EI Q');
+  for (const input of [bytes, ...atEveryCut(bytes)]) {
+    expect([...readContentOperations(input)]).toStrictEqual([
+      { operator: 'q', operands: [], stream: 0, offset: 0 },
+      { operator: 'BI', operands: [], stream: 0, offset: 2, inlineImage: { parameters: [pdfName('F'), pdfName('Fl')], data: latin1Bytes('abEI cd') } },
+      { operator: 'Q', operands: [], stream: 0, offset: 26 },
+    ]);
+  }
 });

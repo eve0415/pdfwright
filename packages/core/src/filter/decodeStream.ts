@@ -6,13 +6,14 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { PredictorParameters } from './predictor.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { contiguousStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { ascii85End, decodeAscii85 } from './ascii85.ts';
 import { asciiHexEnd, decodeAsciiHex } from './asciiHex.ts';
@@ -313,13 +314,13 @@ const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: 
       return { data: undoPredictor(decoded, parameters, context.meter), end };
     }
     case 'ASCIIHexDecode': {
-      return { data: bounded(name, context, output => decodeAsciiHex(data, output)), end: readEnd && isUint8Array(data) ? asciiHexEnd(data) : undefined };
+      return { data: bounded(name, context, output => decodeAsciiHex(data, output)), end: readEnd ? asciiHexEnd(byteView(data)) : undefined };
     }
     case 'ASCII85Decode': {
-      return { data: bounded(name, context, output => decodeAscii85(data, output)), end: readEnd && isUint8Array(data) ? ascii85End(data) : undefined };
+      return { data: bounded(name, context, output => decodeAscii85(data, output)), end: readEnd ? ascii85End(byteView(data)) : undefined };
     }
     case 'RunLengthDecode': {
-      return { data: bounded(name, context, output => decodeRunLength(data, output)), end: readEnd && isUint8Array(data) ? runLengthEnd(data) : undefined };
+      return { data: bounded(name, context, output => decodeRunLength(data, output)), end: readEnd ? runLengthEnd(byteView(data)) : undefined };
     }
     default: {
       throw unsupportedFilter(name);
@@ -327,7 +328,7 @@ const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: 
   }
 };
 
-const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): Uint8Array => {
+const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): StreamBytes => {
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   let data = input;
   for (const step of filters) {
@@ -342,6 +343,10 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
     }
   }
   checkDecodedLength(data.byteLength, context.maxDecodedBytes);
+  return data;
+};
+
+const contiguousOutput = (input: StreamBytes, data: StreamBytes, context: DecodeContext): Uint8Array => {
   if (context.copyIdentity === true && data === input) {
     context.meter.charge(input.byteLength);
     return isUint8Array(input) ? Uint8Array.from(input) : contiguousStreamBytes(input);
@@ -358,11 +363,17 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
  * Filters that are not implemented throw UnsupportedFeatureError; decoded output above maxDecodedBytes throws ResourceLimitError.
  * The raw data and each filter's output, including output produced before a failure, are charged to the context's meter, whose exhaustion throws ResourceLimitError `max-processed-bytes`.
  */
-export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Array => {
-  context.meter.charge(stream.data.byteLength);
+export const decodeStreamBytes = (stream: PdfStream, context: DecodeContext): StreamBytes => {
+  const input = readStreamBytes(stream.data);
+  streamSpans(input);
+  context.meter.charge(input.byteLength);
   const deref = context.deref ?? direct;
-  return applyFilters(stream.data, resolveDecoderValues(resolveFilterChain(stream, deref), deref), context);
+  return applyFilters(input, resolveDecoderValues(resolveFilterChain(stream, deref), deref), context);
 };
+
+/** Decodes a stream for a reader that needs one array. */
+export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Array =>
+  contiguousOutput(stream.data, decodeStreamBytes(stream, context), context);
 
 interface FilteredData {
   readonly data: Uint8Array;
@@ -412,14 +423,22 @@ const imageChain = (stream: PdfStream, deref: Deref): ImageChain => {
 
 /** Validates the chain before applying the filters up to the first image filter. */
 export const decodeToImage = (stream: PdfStream, context: DecodeContext): FilteredData => {
-  context.meter.charge(stream.data.byteLength);
+  const input = readStreamBytes(stream.data);
+  streamSpans(input);
+  context.meter.charge(input.byteLength);
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
-  return { data: applyFilters(stream.data, prefix, context), remainingFilters };
+  return { data: contiguousOutput(input, applyFilters(input, prefix, context), context), remainingFilters };
 };
 
 /** The filters before the first image filter applied in turn, each with its input, and the filters from the first image filter on. */
+export interface FilterStep {
+  readonly data: StreamBytes;
+  readonly input: StreamBytes;
+  readonly end: number | undefined;
+}
+
 export interface FilterSteps {
-  readonly steps: ReadonlyArray<FilterOutput & { readonly input: Uint8Array }>;
+  readonly steps: ReadonlyArray<FilterStep>;
   readonly remainingFilters: ReadonlyArray<StreamFilter>;
 }
 
@@ -427,12 +446,14 @@ export interface FilterSteps {
  * Applies the filters up to the first image filter as decodeToImage does, and tells for each where in its input it ended: what is needed to find where data that is not delimited by a length, such as an inline image's (ISO 32000-1:2008, 8.9.7), ends.
  * When no image filter follows the last filter, returns undefined if its output exceeds `finalLimit` and that limit is at most `maxDecodedBytes`.
  */
-export const decodeWithEnds = (stream: PdfStream & { readonly data: Uint8Array }, context: DecodeContext, finalLimit?: number): FilterSteps | undefined => {
-  context.meter.charge(stream.data.byteLength);
+export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalLimit?: number): FilterSteps | undefined => {
+  const input = readStreamBytes(stream.data);
+  streamSpans(input);
+  context.meter.charge(input.byteLength);
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
-  const steps: Array<FilterOutput & { readonly input: Uint8Array }> = [];
-  let data = stream.data;
+  const steps: Array<FilterStep> = [];
+  let data = input;
   for (const [index, step] of prefix.entries()) {
     const checksSamples = index === prefix.length - 1 && remainingFilters.length === 0 && finalLimit !== undefined && finalLimit <= context.maxDecodedBytes;
     const decode = checksSamples ? { ...outputContext, maxDecodedBytes: finalLimit } : outputContext;

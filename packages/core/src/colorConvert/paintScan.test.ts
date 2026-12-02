@@ -21,6 +21,7 @@ import { createPdfFunction } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -156,7 +157,7 @@ const pageText = (document: LoadedDocument, index: number): string => {
   if (entry === undefined) {
     throw new Error('page is missing');
   }
-  return latin1Text(combineContentStreams(pageContent(internals, entry).streams));
+  return latin1Text(contiguousStreamBytes(combineContentStreams(pageContent(internals, entry).streams)));
 };
 
 const afterMark = (text: string): string => {
@@ -4064,4 +4065,18 @@ describe('conversions the carrier scan keeps', () => {
       separation?.kind === 'array' ? separation.items[2] : undefined,
     ]).toStrictEqual([`/CS1 cs 3 sc 0 0 1 1 re f /CS2 cs 0.5 sc 0 0 1 1 re f ${onPage('', '', RED)}`, pdfName('DeviceCMYK'), pdfName('DeviceCMYK')]);
   });
+});
+
+it.each([8, 257])('uses the document nesting limit of %i when discovering inline images on a page', maxNesting => {
+  const scan = (depth: number) =>
+    scanPaint(pdf([{ content: `q BI /W 1 /H 1 /BPC 8 /CS /G /Private ${'['.repeat(depth)}0${']'.repeat(depth)} ID x EI Q` }], [], { maxNesting }), PASS);
+  const { pages, forms, carriers } = scan(maxNesting);
+  expect({ pages: pages.map(page => ({ index: page.index, dos: page.dos })), forms: [...forms], carriers }).toStrictEqual({
+    pages: [{ index: 0, dos: [] }],
+    forms: [],
+    carriers: [],
+  });
+  const read = () => scan(maxNesting + 1);
+  expect(read).toThrow(ResourceLimitError);
+  expect(read).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
 });

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import { InvalidArgumentError, ParseError, ResourceLimitError, decodeJpeg, parseIccProfile } from '../index.ts';
 import { comparison } from '../testing/byteComparison.ts';
+import { atEveryCut } from '../testing/streamCuts.ts';
 
 // The JPEGs below are written by hand: one 8×8 grey data unit whose DC difference and AC end-of-block are one-bit Huffman codes, so every sample is 128.
 const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
@@ -131,6 +132,30 @@ describe('decodeJpeg public surface', () => {
     const profile = profileOf(grayJpeg(segments.toReversed().flat()));
     expect(comparison(profile, fograBytes)).toStrictEqual([fograBytes.byteLength, -1]);
     expect(parseIccProfile(profile).header.colorSpace).toBe('CMYK');
+  });
+
+  it('reassembles ICC chunks in sequence order across every cut in their headers and payloads', () => {
+    const first = iccSegment(1, 3, Uint8Array.of(5, 11, 19));
+    const second = iccSegment(2, 3, Uint8Array.of(23));
+    const third = iccSegment(3, 3, Uint8Array.of(31, 47));
+    for (const segments of [
+      [first, second, third],
+      [third, first, second],
+    ]) {
+      const data = grayJpeg(segments.flat());
+      for (const input of [data, ...atEveryCut(data)]) {
+        expect(decodeJpeg(input).iccProfile).toStrictEqual(Uint8Array.of(5, 11, 19, 23, 31, 47));
+      }
+    }
+  });
+
+  it('refuses a missing middle ICC chunk across every cut', () => {
+    const data = grayJpeg([...iccSegment(3, 3, Uint8Array.of(29)), ...iccSegment(1, 3, Uint8Array.of(5, 13))]);
+    for (const input of [data, ...atEveryCut(data)]) {
+      const read = () => decodeJpeg(input);
+      expect(read).toThrow(ParseError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    }
   });
 
   it('refuses an ICC profile longer than maxDecodedBytes before reassembling it', () => {

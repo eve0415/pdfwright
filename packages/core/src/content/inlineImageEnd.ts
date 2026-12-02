@@ -1,6 +1,9 @@
-import type { DecodeContext, FilterOutput } from '../filter/decodeStream.ts';
+import type { ByteView } from '../bytes/spanView.ts';
+import type { DecodeContext, FilterStep } from '../filter/decodeStream.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 
+import { byteAt, byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeWithEnds } from '../filter/decodeStream.ts';
@@ -11,18 +14,18 @@ import { isWhitespace } from '../parse/characterClass.ts';
 
 import { endsAtFirstEi, inlineParameter, isRestart, MARKER, scanContinues } from './inlineImageData.ts';
 
-const hasEi = (bytes: Uint8Array): boolean => {
+const hasEi = (bytes: ByteView): boolean => {
   for (let index = 0; index + 1 < bytes.length; index++) {
-    if (bytes[index] === 0x45 && bytes[index + 1] === 0x49) {
+    if (byteAt(bytes, index) === 0x45 && byteAt(bytes, index + 1) === 0x49) {
       return true;
     }
   }
   return false;
 };
 
-const onlyWhitespace = (bytes: Uint8Array, from: number): boolean => {
+const onlyWhitespace = (bytes: ByteView, from: number): boolean => {
   for (let index = from; index < bytes.length; index++) {
-    if (!isWhitespace(bytes[index] ?? 0)) {
+    if (!isWhitespace(byteAt(bytes, index) ?? 0)) {
       return false;
     }
   }
@@ -124,13 +127,13 @@ const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(b
  * The offset after the EOI marker of the JPEG at the start of `bytes`, or undefined when the bytes are not a JPEG whose markers lead to one.
  * Marker segments are skipped by their length (ITU-T T.81 (1992), B.1.1.4) and entropy-coded data up to the next marker that is not a stuffed 0xFF00 or an RSTm (B.1.1.5), each byte read once.
  */
-export const jpegEnd = (bytes: Uint8Array): number | undefined => {
-  if (bytes[0] !== MARKER || bytes[1] !== 0xd8) {
+export const jpegEnd = (bytes: ByteView): number | undefined => {
+  if (byteAt(bytes, 0) !== MARKER || byteAt(bytes, 1) !== 0xd8) {
     return undefined;
   }
   let position = 2;
-  while (position + 1 < bytes.length && bytes[position] === MARKER) {
-    const code = bytes[position + 1] ?? 0;
+  while (position + 1 < bytes.length && byteAt(bytes, position) === MARKER) {
+    const code = byteAt(bytes, position + 1) ?? 0;
     if (code === 0xd9) {
       return position + 2;
     }
@@ -143,7 +146,7 @@ export const jpegEnd = (bytes: Uint8Array): number | undefined => {
       position += 2;
       continue;
     }
-    const length = (bytes[position + 2] ?? 0) * 256 + (bytes[position + 3] ?? 0);
+    const length = (byteAt(bytes, position + 2) ?? 0) * 256 + (byteAt(bytes, position + 3) ?? 0);
     if (position + 3 >= bytes.length || length < 2) {
       return undefined;
     }
@@ -162,7 +165,7 @@ export const jpegEnd = (bytes: Uint8Array): number | undefined => {
  * An EOL is eleven 0 bits and a 1, which fill bits may lengthen; no other code has more than seven 0 bits in a row, so the codes of the marker are the first EOLs that follow one another.
  * Each bit is read once.
  */
-export const ccittEnd = (bytes: Uint8Array, k: number): number | undefined => {
+export const ccittEnd = (bytes: ByteView, k: number): number | undefined => {
   const count = k < 0 ? 2 : 6;
   const tag = k > 0 ? 1 : 0;
   const total = bytes.length * 8;
@@ -171,7 +174,7 @@ export const ccittEnd = (bytes: Uint8Array, k: number): number | undefined => {
   let lastEnd = -1;
   let streak = 0;
   for (let index = 0; index < total; index++) {
-    if ((((bytes[index >> 3] ?? 0) >> (7 - (index & 7))) & 1) === 0) {
+    if ((((byteAt(bytes, index >> 3) ?? 0) >> (7 - (index & 7))) & 1) === 0) {
       zeros++;
       continue;
     }
@@ -190,7 +193,7 @@ export const ccittEnd = (bytes: Uint8Array, k: number): number | undefined => {
 };
 
 // Whether one filter's input ends at its end-of-data marker, with only white space after it.
-const endsAtMarker = (step: FilterOutput & { readonly input: Uint8Array }): boolean => step.end !== undefined && onlyWhitespace(step.input, step.end);
+const endsAtMarker = (step: FilterStep): boolean => step.end !== undefined && onlyWhitespace(byteView(step.input), step.end);
 
 /**
  * Whether Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 all end the data of an inline image where this does: `length` bytes from `start` in its stream, which white space and EI follow.
@@ -201,16 +204,16 @@ const endsAtMarker = (step: FilterOutput & { readonly input: Uint8Array }): bool
  * The data's length and what decoding it costs are charged to `context`. A decode that runs out of the operation's budget or exceeds maxDecodedBytes throws ResourceLimitError, except when the sample-count check already finds that renderers disagree.
  */
 export const endsWhereRenderersEnd = (
-  stream: Uint8Array,
+  stream: ByteView,
   start: number,
-  length: number,
+  data: StreamBytes,
   parameters: ReadonlyArray<PdfDirectObject>,
   space: InlineImageSpace,
   context: DecodeContext,
 ): boolean => {
   // The data is read a bounded number of times below, besides what decoding it charges.
+  const length = data.byteLength;
   context.meter.charge(length);
-  const data = stream.subarray(start, start + length);
   const found = reading(parameters, space);
   if (found.kind === 'differs') {
     return false;
@@ -242,10 +245,11 @@ export const endsWhereRenderersEnd = (
   // ISO 32000-1:2008, 7.4.2 and 7.4.3: the text of an outermost ASCIIHexDecode or ASCII85Decode layer ends at its own EOD marker, and so does what the filters inside it read.
   const outerName = names[0] === undefined ? '' : latin1(names[0].bytes);
   const inText = outerName === 'ASCIIHexDecode' || outerName === 'ASCII85Decode';
+  const encoded = byteView(data);
   let steps: ReturnType<typeof decodeWithEnds>;
   try {
     // MuPDF and Poppler stop decoding once they have the samples the image needs and skip to the next E followed by I, which ends the data elsewhere than Ghostscript only where such a pair lies in it; so more samples than the image needs are refused only there.
-    steps = decodeWithEnds({ kind: 'stream', dictionary, data }, context, hasEi(data) ? found.length : undefined);
+    steps = decodeWithEnds({ kind: 'stream', dictionary, data }, context, hasEi(encoded) ? found.length : undefined);
   } catch (error: unknown) {
     if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
       return false;
@@ -260,7 +264,7 @@ export const endsWhereRenderersEnd = (
   if (image === undefined) {
     return true;
   }
-  const input = steps.steps.at(-1)?.data ?? data;
+  const input = byteView(steps.steps.at(-1)?.data ?? data);
   if (after.length > 0) {
     return false;
   }
@@ -269,7 +273,7 @@ export const endsWhereRenderersEnd = (
     return end !== undefined && onlyWhitespace(input, end);
   }
   // An E followed by I in CCITTFaxDecode data written in the content stream as it is can end it early; in the text of an ASCII layer the layer's EOD marker ends it.
-  if (image.name !== 'CCITTFaxDecode' || (!inText && hasEi(data))) {
+  if (image.name !== 'CCITTFaxDecode' || (!inText && hasEi(encoded))) {
     return false;
   }
   // ISO 32000-1:2008, 7.4.6, Table 11: K defaults to 0 and EndOfBlock to true. Without EndOfBlock the data ends after Rows rows, which this does not decode, and Ghostscript runs what follows them as operators.

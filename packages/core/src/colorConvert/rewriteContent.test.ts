@@ -8,6 +8,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { readInlineImage } from '../testing/readInlineImage.ts';
@@ -81,7 +82,7 @@ describe('inline image conversion', () => {
     const result = rewrite(`BI /W 32 /H 32 /BPC 8 /CS /RGB ID\n${latin1Text(pixels)}\nEI`);
     expect(latin1Text(result.bytes)).toBe('/PWIM0 Do');
     expect(result.newInlineImages.map(image => [image.name, image.width, image.height, image.bits])).toStrictEqual([['PWIM0', 32, 32, 8]]);
-    const data = result.newInlineImages[0]?.data ?? new Uint8Array();
+    const data = contiguousStreamBytes(result.newInlineImages[0]?.data ?? new Uint8Array());
     expect(encodeAscii85(data)).toHaveLength(4097);
     expect(inflateZlib(data).data).toStrictEqual(rgbRow(pixels));
   });

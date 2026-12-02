@@ -1,11 +1,13 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { DecodeContext } from '../filter/decodeStream.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeStream } from '../filter/decodeStream.ts';
+import { decodeStream, decodeStreamBytes } from '../filter/decodeStream.ts';
 
 export type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
@@ -60,10 +62,13 @@ export const numbersOf = (source: FontSource, value: PdfDirectObject | undefined
 // ISO 32000-1:2008, 9.6.4: the name of a font subset "shall begin with a tag followed by a plus sign (+). The tag shall consist of exactly six uppercase letters".
 export const withoutSubsetTag = (name: string): string => (/^[A-Z]{6}\+/u.test(name) ? name.slice(7) : name);
 
-/** A stream's decoded data, or the reason it cannot be decoded; decoded data past `maxDecodedBytes` throws ResourceLimitError. */
-export const decodedData = (source: FontSource, stream: PdfStream): Uint8Array | string => {
+const decode = <Data extends StreamBytes>(
+  source: FontSource,
+  stream: PdfStream,
+  decoder: (value: PdfStream, context: DecodeContext) => Data,
+): Data | string => {
   try {
-    return decodeStream(stream, {
+    return decoder(stream, {
       maxDecodedBytes: source.maxDecodedBytes,
       joinIdentity: source.objects.store.joinStream,
       meter: currentMeter(),
@@ -79,3 +84,9 @@ export const decodedData = (source: FontSource, stream: PdfStream): Uint8Array |
     throw error;
   }
 };
+
+/** A stream's decoded data, or the reason it cannot be decoded; decoded data past `maxDecodedBytes` throws ResourceLimitError. */
+export const decodedData = (source: FontSource, stream: PdfStream): Uint8Array | string => decode(source, stream, decodeStream);
+
+/** Decoded bytes for readers that can read an unfiltered stream directly from its spans. */
+export const decodedBytes = (source: FontSource, stream: PdfStream): StreamBytes | string => decode(source, stream, decodeStreamBytes);

@@ -41,7 +41,12 @@ export interface ParseIccProfileOptions {
 }
 
 /** Parses an ICC profile, copying at most maxIccProfileBytes of input, 24 MiB by default. */
-export const parseIccProfile = (source: Uint8Array, options: ParseIccProfileOptions = {}): IccProfile => {
+export const parseIccProfile = (source: Uint8Array, options: ParseIccProfileOptions = {}): IccProfile => parseProfile(source, options, true);
+
+/** Parses a profile for an immediate probe, borrowing the source bytes for the lifetime of the result. */
+export const parseBorrowedIccProfile = (source: Uint8Array): IccProfile => parseProfile(source, {}, false);
+
+const parseProfile = (source: Uint8Array, options: ParseIccProfileOptions, copySource: boolean): IccProfile => {
   const maxIccProfileBytes = options.maxIccProfileBytes ?? 24 * 1024 * 1024;
   if (!Number.isSafeInteger(maxIccProfileBytes) || maxIccProfileBytes < 132) {
     throw new InvalidArgumentError('maxIccProfileBytes must be an integer of at least 132');
@@ -49,7 +54,7 @@ export const parseIccProfile = (source: Uint8Array, options: ParseIccProfileOpti
   if (source.length > maxIccProfileBytes) {
     throw new ResourceLimitError('max-icc-profile-bytes', 'ICC profile exceeds maxIccProfileBytes');
   }
-  const structure = parseIccStructure(source);
+  const structure = parseIccStructure(source, copySource);
   if (
     structure.tags.some(tag => (tag.signature.startsWith('D2B') || tag.signature.startsWith('B2D')) && ['0', '1', '2', '3'].includes(tag.signature.charAt(3)))
   ) {

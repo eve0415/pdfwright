@@ -1,3 +1,4 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { DecodeJpegOptions } from './decodeJpeg.ts';
 
 import fc from 'fast-check';
@@ -9,6 +10,8 @@ import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { md5 } from '../hash/md5.ts';
+import { hostileSpan, spanCuts, spanKinds } from '../testing/hostileSpans.ts';
+import { atCuts, atEveryCut, cutPositions, outcome as jpegOutcome } from '../testing/streamCuts.ts';
 
 import { createInverseDctScratch, decodeJpeg, inverseDct, inverseDctInto } from './decodeJpeg.ts';
 
@@ -2350,6 +2353,236 @@ describe('properties', () => {
           }),
         );
         expect(decodedRows(bytes, { colorTransform: 1 })).toStrictEqual(expected);
+      }),
+    );
+  });
+});
+
+const jpegResult = (data: StreamBytes, options?: DecodeJpegOptions) =>
+  jpegOutcome(() => {
+    const { rows, ...headers } = decodeJpeg(data, options);
+    return { headers, rows: [...rows()] };
+  });
+
+describe('JPEG stream spans', () => {
+  const rgb = dcJpeg({ ...ROBUSTNESS_BASE, before: [[0xff], adobe(0), segment(0xfe, [0xff, 0xd9])] });
+  const extended = rgb.map((byte, index) => (byte === 0xc0 && rgb[index - 1] === 0xff ? 0xc1 : byte));
+  const gray = dcJpeg({ width: 9, height: 8, differences: [1, -2] });
+  const cmyk = dcJpeg({ width: 9, height: 8, sampling: [0x11, 0x11, 0x11, 0x11], differences: [1, -2, 3, -4, 5, -6, 7, -8], before: [adobe(2)] });
+  const progressive = jpeg(
+    [
+      Q_ONE,
+      DC_ZERO,
+      dht(0x10, [1], [0]),
+      sof({ height: 8, width: 8, components: [[1, 0x11, 0]], marker: 0xc2 }),
+      sos([[1, 0]], [0, 0, 0]),
+      [0x7f],
+      sos([[1, 0]], [1, 63, 0]),
+    ],
+    [0x7f],
+  );
+  const stuffed = dcJpeg({ width: 16, height: 8, differences: [64, 1023] });
+  const restartScan = [0x7f, 0xff, 0xff, 0xd0, 0x7f];
+  const restartedProgressive = jpeg(
+    [
+      Q_ONE,
+      DC_ZERO,
+      dht(0x10, [1], [0]),
+      dri(1),
+      sof({ height: 8, width: 16, components: [[1, 0x11, 0]], marker: 0xc2 }),
+      sos([[1, 0]], [0, 0, 0]),
+      restartScan,
+      segment(0xfe, [1, 5]),
+      sos([[1, 0]], [1, 63, 0]),
+    ],
+    restartScan,
+  );
+  const icc = (sequence: number, count: number, samples: ReadonlyArray<number>) =>
+    segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, sequence, count, ...samples]);
+  const exif = segment(0xe1, [0x45, 0x78, 0x69, 0x66, 0, 0, 0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0]);
+  const metadata = dcJpeg({ width: 8, height: 8, differences: [1], before: [icc(2, 2, [3, 5]), exif, icc(1, 2, [7, 11])] });
+  const singleIcc = dcJpeg({ width: 8, height: 8, differences: [1], before: [icc(1, 1, [7, 11, 3, 5])] });
+  const invalidStuffed = grayJpeg([0x7f, 0xff, 0x00, 0xff, 0x00]);
+  const cases = [
+    ['gray', gray],
+    ['baseline with restarts and fill', rgb],
+    ['extended', extended],
+    ['CMYK', cmyk],
+    ['progressive', progressive],
+    ['progressive with fill and restarts in each scan', restartedProgressive],
+    ['a valid stuffed byte in DC magnitude bits', stuffed],
+    ['metadata', metadata],
+    ['one ICC chunk', singleIcc],
+    ['truncated', rgb.subarray(0, -1)],
+    ['corrupt stuffed entropy', invalidStuffed],
+  ] as const;
+
+  it.each(cases)('preserves %s decoding at every byte boundary at both scales', (_, data) => {
+    const singles = { byteLength: data.length, spans: Array.from(data, (_, index) => data.subarray(index, index + 1)) };
+    for (const scale of ['full', 'eighth'] as const) {
+      const expected = jpegResult(data, { scale });
+      for (const split of [...atEveryCut(data), singles]) {
+        expect(jpegResult(split, { scale })).toStrictEqual(expected);
+      }
+    }
+  });
+
+  it('matches the contiguous step budget at every cut, including the last byte a search may read', () => {
+    for (const data of [grayJpeg([0x3f]), dcJpeg({ width: 8, height: 8, differences: [1] })]) {
+      const cuts = [...atEveryCut(data)];
+      for (let maxDecodeSteps = 1; maxDecodeSteps <= data.length + 8; maxDecodeSteps++) {
+        const options = { maxDecodeSteps };
+        const expected = jpegResult(data, options);
+        for (const split of cuts) {
+          expect(jpegResult(split, options)).toStrictEqual(expected);
+        }
+      }
+    }
+  });
+
+  const limits = [
+    ['maxDecodedBytes', gray, 72, 71],
+    ['maxRowBytes', gray, 137, 136],
+    ['maxScans', progressive, 2, 1],
+    ['maxCoefficientBytes', progressive, 128, 127],
+    ['maxDecodedBytes', metadata, 4, 3],
+    ['maxDecodeSteps', gray, 130, 129],
+  ] as const;
+
+  it.each(limits)('keeps the %s limit and refusal identical with one-byte spans', (name, data, atLimit, pastLimit) => {
+    const split = { byteLength: data.length, spans: Array.from(data, (_, index) => data.subarray(index, index + 1)) };
+    const scale = data === metadata ? 'eighth' : 'full';
+    const allowed = { scale, [name]: atLimit } as const;
+    const refused = { scale, [name]: pastLimit } as const;
+    const expected = jpegResult(data, allowed);
+    expect(expected).toHaveProperty('value');
+    expect(jpegResult(split, allowed)).toStrictEqual(expected);
+    const reason = {
+      maxDecodedBytes: 'max-decoded-bytes',
+      maxRowBytes: 'max-row-bytes',
+      maxScans: 'max-scans',
+      maxCoefficientBytes: 'max-coefficient-bytes',
+      maxDecodeSteps: 'max-decode-steps',
+    }[name];
+    expect(jpegResult(split, refused)).toStrictEqual({ type: ResourceLimitError, reason });
+  });
+
+  describe('properties', () => {
+    it('decodes sampled JPEGs with the same result across arbitrary cuts', () => {
+      const factors = fc.tuple(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 }));
+      const sampling = fc
+        .array(factors, { minLength: 3, maxLength: 4 })
+        .filter(items => items.reduce((sum, [horizontal, vertical]) => sum + horizontal * vertical, 0) <= 10)
+        .map(items => items.map(([horizontal, vertical]) => horizontal * 16 + vertical));
+      fc.assert(
+        fc.property(fc.integer({ min: 9, max: 37 }), fc.integer({ min: 9, max: 43 }), sampling, cutPositions, (width, height, sampling, cuts) => {
+          const data = dcJpeg(sampled(width, height, sampling));
+          const one = jpegResult(data);
+          expect(one).toHaveProperty('value');
+          expect(jpegResult(atCuts(data, cuts))).toStrictEqual(one);
+        }),
+      );
+    });
+  });
+});
+
+it('decodes a Uint8Array subclass with a containing getter', () => {
+  class Jpeg extends Uint8Array {
+    get containing(): string {
+      return 'metadata';
+    }
+  }
+  expect(decodedRows(new Jpeg(grayJpeg([0x3f])))).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(8).fill(128)));
+});
+
+it.each([
+  ['null', null],
+  ['a number array', [...grayJpeg([0x3f])]],
+  ['a Uint8ClampedArray', new Uint8ClampedArray(grayJpeg([0x3f]))],
+])('refuses %s as JPEG input', (_, input) => {
+  const args: [StreamBytes] = [new Uint8Array()];
+  Reflect.set(args, 0, input);
+  const read = () => decodeJpeg(...args);
+  const message: unknown = expect.stringMatching(/Uint8Array or segmented stream bytes/u);
+  expect(read).toThrow(InvalidArgumentError);
+  expect(read).toThrow(expect.objectContaining({ reason: 'invalid-stream-data', message }));
+});
+
+it.each(['one array', 'spans'] as const)('walks a restart-dense scan in %s without making views of its entropy data', layout => {
+  const image = { width: 128, height: 8, differences: Array.from({ length: 16 }, () => 1), interval: 1 };
+  const bytes = dcJpeg(image);
+  const entropy = bytes.indexOf(0xda) + GRAY_SCAN.length - 1;
+  let views = 0;
+  class CountedBytes extends Uint8Array {
+    override subarray(begin?: number, end?: number): Uint8Array<ArrayBuffer> {
+      views++;
+      return super.subarray(begin, end);
+    }
+  }
+  const counted = new CountedBytes(bytes.subarray(entropy));
+  const input = layout === 'one array' ? new CountedBytes(bytes) : { byteLength: bytes.length, spans: [bytes.subarray(0, entropy), counted] };
+  const jpeg = decodeJpeg(input);
+  expect(views).toBe(0);
+  expect([...jpeg.rows()]).toStrictEqual(grayDcRows(image));
+});
+
+it('decodes a progressive scan ending in a stuffed FF before EOI', () => {
+  const bytes = jpeg(
+    [Q_EIGHT, DC_CATEGORIES, sof({ height: 8, width: 8, components: [[1, 0x11, 0]], marker: 0xc2 }), sos([[1, 0]], [0, 0, 0])],
+    entropyBytes(dcBits(17)),
+  );
+  expect(bytes.subarray(-4)).toStrictEqual(Uint8Array.of(0xff, 0, 0xff, 0xd9));
+  const rows = Array.from({ length: 8 }, () => new Uint8Array(8).fill(145));
+  for (const input of [bytes, ...atEveryCut(bytes)]) {
+    expect([...decodeJpeg(input).rows()]).toStrictEqual(rows);
+  }
+});
+
+it('refuses a stray marker inside an entropy code even when its prefix and code are split', () => {
+  const base = dcJpeg({ width: 16, height: 8, differences: [1, 1] });
+  const bytes = Uint8Array.of(...base.subarray(0, -4), 0xff, 0xd0, 0xff, 0xd9);
+  for (const input of [bytes, ...atEveryCut(bytes)]) {
+    expect(jpegResult(input)).toStrictEqual({ type: ParseError, reason: 'image-invalid', offset: 149 });
+  }
+});
+
+describe('properties', () => {
+  const data = dcJpeg({ width: 9, height: 8, differences: [1, -2] });
+
+  it.each(spanKinds)('reads a %s span at every position in a JPEG', { timeout: 3000 }, kind => {
+    const expected = jpegResult(data);
+    fc.assert(
+      fc.property(spanCuts, cuts => {
+        const layout = atCuts(data, cuts);
+        if (!('spans' in layout)) {
+          throw new Error('expected several spans');
+        }
+        for (const [position, bytes] of layout.spans.entries()) {
+          const span = hostileSpan(bytes, kind);
+          const split = { byteLength: data.length, spans: layout.spans.map((piece, index) => (index === position ? span : piece)) };
+          expect(jpegResult(split)).toStrictEqual(expected);
+        }
+      }),
+    );
+  });
+
+  it('refuses a detached span at every position in a JPEG', { timeout: 3000 }, () => {
+    fc.assert(
+      fc.property(spanCuts, cuts => {
+        const layout = atCuts(data, cuts);
+        if (!('spans' in layout)) {
+          throw new Error('expected several spans');
+        }
+        for (const [position, bytes] of layout.spans.entries()) {
+          const span = hostileSpan(bytes, 'detached');
+          const split = { byteLength: data.length, spans: layout.spans.map((piece, index) => (index === position ? span : piece)) };
+          const image = decodeJpeg(split);
+          span.buffer.transfer();
+          for (const read of [() => decodeJpeg(split), () => image.rows().next()]) {
+            expect(read).toThrow(InvalidArgumentError);
+            expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+          }
+        }
       }),
     );
   });

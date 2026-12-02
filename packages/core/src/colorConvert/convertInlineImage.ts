@@ -3,6 +3,7 @@ import type { StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -14,15 +15,16 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { createDeflateStream, deflateZlib } from '../flate/deflate.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedBytes } from '../font/fontValues.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
+import { streamSpans } from '../object/streamBytes.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { convertIndexedColorSpace } from './convertIndexed.ts';
 import { chargedRows, drainRows } from './drainRows.ts';
-import { convertImageRow } from './imageRows.ts';
+import { convertImageRow, imageByteRows } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 
@@ -31,7 +33,7 @@ export interface ConvertedInlineImage {
   readonly width: number;
   readonly height: number;
   readonly bits: number;
-  readonly data: Uint8Array;
+  readonly data: StreamBytes;
   readonly asXObject: boolean;
   /** The bytes of samples that converting the image decoded, when it decoded them. */
   readonly decodedBytes?: number;
@@ -45,7 +47,7 @@ export interface ConvertedInlineImage {
 
 interface InlineConfig {
   readonly document: LoadedDocument;
-  readonly image: InlineImage;
+  readonly image: InlineImage<StreamBytes>;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly intent: RenderingIntent;
@@ -64,7 +66,7 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const parameters = (image: InlineImage): Map<string, PdfDirectObject> => {
+const parameters = (image: InlineImage<StreamBytes>): Map<string, PdfDirectObject> => {
   // ISO 32000-1:2008, 8.9.7, Table 93: inline image keys have the meanings of image dictionary keys and may use the listed abbreviations.
   const values = new Map<string, PdfDirectObject>();
   if (image.parameters.length % 2 !== 0) {
@@ -161,7 +163,16 @@ const indexedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDirec
     const entry = name === 'CS' || name === 'ColorSpace' ? converted : value;
     tokens.push(latin1(serializeObject(key, { fractionDigits: 5 })), latin1(serializeObject(entry, { fractionDigits: 5 })));
   }
-  return { replacement: `BI ${tokens.join(' ')} ID\n${latin1(config.image.data)}\nEI`, width, height, bits, data: config.image.data, asXObject: false };
+  return {
+    replacement: `BI ${tokens.join(' ')} ID\n${streamSpans(config.image.data)
+      .map(span => latin1(span))
+      .join('')}\nEI`,
+    width,
+    height,
+    bits,
+    data: config.image.data,
+    asXObject: false,
+  };
 };
 
 const inlineColorTransform = (values: ReadonlyMap<string, PdfDirectObject>): 0 | 1 | undefined => {
@@ -330,11 +341,11 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   const { width, height, bits, inputRow, outputBits } = geometry(values, ceiling);
   // An inline image is converted once, here, and charged at its declared size before it is decoded.
   chargeImage({}, inputRow * height);
-  const data = decodedData(internals, { kind: 'stream', dictionary: filterDictionary(values), data: image.data });
+  const data = decodedBytes(internals, { kind: 'stream', dictionary: filterDictionary(values), data: image.data });
   if (typeof data === 'string') {
     return invalid(`inline image cannot be decoded: ${data}`);
   }
-  if (data.length !== inputRow * height) {
+  if (data.byteLength !== inputRow * height) {
     return invalid('inline image data length does not match its dimensions');
   }
   const space = resolveSourceSpace(document, pdfName('DeviceRGB'), { resources, sourceRgbProfile: options.sourceRgbProfile });
@@ -349,16 +360,16 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   });
   const decode = decodeValues(values.get('D') ?? values.get('Decode'));
   const writer = new ByteWriter();
-  for (let row = 0; row < height; row++) {
-    writer.writeBytes(convertImageRow(data.subarray(row * inputRow, (row + 1) * inputRow), { width, channels: 3, bits, transform, decode }));
+  for (const row of imageByteRows(data, inputRow)) {
+    writer.writeBytes(convertImageRow(row, { width, channels: 3, bits, transform, decode }));
   }
   const output = writer.toUint8Array();
   const compressed = deflateZlib(output);
   // An image stays inline only while both its samples and the ASCII85 text written between ID and EI fit in 4 KB; a larger one becomes an image XObject.
   const encoded = output.length > 4096 ? undefined : encodeAscii85(compressed);
   if (encoded === undefined || encoded.length > 4096) {
-    return { replacement: `/${config.xObjectName} Do`, width, height, bits: outputBits, data: compressed, asXObject: true, decodedBytes: data.length };
+    return { replacement: `/${config.xObjectName} Do`, width, height, bits: outputBits, data: compressed, asXObject: true, decodedBytes: data.byteLength };
   }
   const replacement = `BI /W ${String(width)} /H ${String(height)} /BPC ${String(outputBits)} /CS /CMYK ${INLINE_FLATE_FILTER} ID\n${latin1(encoded)}\nEI`;
-  return { replacement, width, height, bits: outputBits, data: compressed, asXObject: false, decodedBytes: data.length };
+  return { replacement, width, height, bits: outputBits, data: compressed, asXObject: false, decodedBytes: data.byteLength };
 };

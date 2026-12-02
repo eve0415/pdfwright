@@ -8,7 +8,7 @@ import type { ResourceAddition, ResourceCategory, ResourceContext } from './page
 import type { PageEntry } from './pageTree.ts';
 import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecord } from './resourceRecord.ts';
 
-import { readContent } from '../content/contentOperations.ts';
+import { readContentByteSpans } from '../content/contentOperations.ts';
 import { checkOperands } from '../content/operands.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -62,7 +62,7 @@ const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh
 const checkRawContent = (data: Uint8Array, isolate: boolean): void => {
   let depth = 0;
   try {
-    for (const operation of readContent(data, 256)) {
+    for (const operation of readContentByteSpans(data, 256)) {
       const { operator, operands } = operation;
       if (checkOperands(operator, operands).kind !== 'known' || operator === 'gs' || operator === 'Do' || operator === 'sh') {
         throw new ValidationError(`raw content operator ${operator} cannot be checked for invisible overprint`, 'raw-content-unchecked');

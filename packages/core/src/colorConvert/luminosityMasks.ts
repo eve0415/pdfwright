@@ -12,7 +12,7 @@ import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 import { calibratedProfile } from '../color/calibratedSource.ts';
 import { labToXyz } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
-import { readContent } from '../content/contentOperations.ts';
+import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -20,14 +20,15 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
+import { decodedBytes } from '../font/fontValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { stencilRow } from './convertImages.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
-import { readImageSample } from './imageRows.ts';
+import { imageByteRows, readImageSample } from './imageRows.ts';
 import { addInlineXObjects } from './inlineResources.ts';
 import { jpxHasRgbColor } from './jpxColor.ts';
 import { deviceRgbLuminosity, rewriteDeviceRgbLuminosity } from './luminosityContent.ts';
@@ -160,9 +161,9 @@ const inlineParameter = (parameters: ReadonlyArray<PdfDirectObject>, names: Read
   return undefined;
 };
 
-const checkCompressedRgbImages = (scan: MaskScan, bytes: Uint8Array, resources: PdfDictionaryEntries): void => {
+const checkCompressedRgbImages = (scan: MaskScan, bytes: StreamBytes, resources: PdfDictionaryEntries): void => {
   const category = scan.internals.objects.deref(resources.get(XOBJECT));
-  for (const operation of readContent(bytes, scan.internals.maxNesting)) {
+  for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
     if (operation.operator === 'Do') {
       const [operand] = operation.operands;
       if (operand?.kind !== 'name' || category?.kind !== 'dictionary') {
@@ -179,7 +180,7 @@ const checkCompressedRgbImages = (scan: MaskScan, bytes: Uint8Array, resources: 
       const color = image.dictionary.get(COLOR_SPACE_ENTRY);
       const rgb =
         color === undefined
-          ? filter === 'JPXDecode' && jpxHasRgbColor(scan.internals.objects.store.joinStream(image.data), scan.internals.maxDecodedBytes)
+          ? filter === 'JPXDecode' && jpxHasRgbColor(image.data, scan.internals.maxDecodedBytes)
           : resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile }).kind === 'rgb';
       if (rgb) {
         throw new UnsupportedFeatureError('compressed RGB image in a luminosity mask', 'luminosity-compressed-rgb-image');
@@ -282,8 +283,8 @@ const preblendedSoftMask = (scan: MaskScan, image: PdfStream, size: { width: num
       }
     }
   }
-  const data = decodedData(scan.internals, softMask);
-  if (typeof data === 'string' || data.length !== Math.ceil((size.width * bits) / 8) * size.height) {
+  const data = decodedBytes(scan.internals, softMask);
+  if (typeof data === 'string' || data.byteLength !== Math.ceil((size.width * bits) / 8) * size.height) {
     throw new ValidationError('luminosity image soft-mask sample count is invalid', 'color-space');
   }
   return true;
@@ -314,11 +315,11 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
   if (!Number.isSafeInteger(heldRowBytes * height) || heldRowBytes * height > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'luminosity image exceeds maxDecodedBytes');
   }
-  const data = decodedData(scan.internals, image);
+  const data = decodedBytes(scan.internals, image);
   if (typeof data === 'string') {
     throw new ValidationError(`luminosity image cannot be decoded: ${data}`, 'color-space');
   }
-  if (data.length !== inputRowBytes * height) {
+  if (data.byteLength !== inputRowBytes * height) {
     throw new ValidationError('luminosity image sample count is invalid', 'color-space');
   }
   const output = new Uint8Array(outputRowBytes * height);
@@ -331,8 +332,8 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
   }
   const maximum = 2 ** bits - 1;
   const outputMaximum = 2 ** outputBits - 1;
-  for (let row = 0; row < height; row++) {
-    const input = data.subarray(row * inputRowBytes, (row + 1) * inputRowBytes);
+  let row = 0;
+  for (const input of imageByteRows(data, inputRowBytes)) {
     if (stencil !== undefined && ranges !== undefined) {
       stencil.set(stencilRow(input, { width, channels: 3, bits, ranges }), row * stencilRowBytes);
     }
@@ -353,6 +354,7 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
         output[offset + 1] = gray % 256;
       }
     }
+    row++;
   }
   const dictionary = new Entries(image.dictionary.entries());
   dictionary.set(COLOR_SPACE_ENTRY, pdfName('DeviceGray'));
@@ -397,13 +399,13 @@ const cieLuminosity = (source: ColorSource, encoding: 'icc' | 'adobe'): ((values
 
 const planGrayShadings = (
   scan: MaskScan,
-  config: { bytes: Uint8Array; resources: PdfDictionaryEntries; paintGray: (values: ReadonlyArray<number>) => number },
+  config: { bytes: StreamBytes; resources: PdfDictionaryEntries; paintGray: (values: ReadonlyArray<number>) => number },
 ): ReadonlyArray<GrayShadingPlan> => {
   const { bytes, resources, paintGray } = config;
   const category = scan.internals.objects.deref(resources.get(SHADING));
   const plans: Array<GrayShadingPlan> = [];
   const seen = new Set<string>();
-  for (const operation of readContent(bytes, scan.internals.maxNesting)) {
+  for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
     if (operation.operator !== 'sh') {
       continue;
     }
@@ -448,7 +450,7 @@ const planGrayShadings = (
 };
 
 interface GrayWalk {
-  readonly bytes: Uint8Array;
+  readonly bytes: StreamBytes;
   readonly resources: PdfDictionaryEntries;
   readonly paintGray: (values: ReadonlyArray<number>) => number;
   readonly active: ReadonlySet<number>;
@@ -467,7 +469,7 @@ const planGrayForm = (
   }
   const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
   const resources = own?.kind === 'dictionary' ? own.entries : walk.resources;
-  const bytes = decodedData(scan.internals, form);
+  const bytes = decodedBytes(scan.internals, form);
   if (typeof bytes === 'string') {
     throw new ValidationError(`luminosity form cannot be read: ${bytes}`, 'color-operator');
   }
@@ -475,7 +477,7 @@ const planGrayForm = (
   const children = recurse({ bytes, resources, paintGray: walk.paintGray, active: new Set([...walk.active, reference.objectNumber]) });
   const shadings = planGrayShadings(scan, { bytes, resources, paintGray: walk.paintGray });
   const rewritten = rewriteDeviceRgbLuminosity(bytes, walk.paintGray, image => grayInlineImage(image, walk.paintGray, scan.internals.maxDecodedBytes));
-  if (rewritten.length > scan.internals.maxDecodedBytes) {
+  if (rewritten.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity form exceeds maxDecodedBytes');
   }
   const dictionary = new Entries(form.dictionary.entries());
@@ -487,7 +489,7 @@ const planGrayForm = (
   }
   dictionary.set(FILTER, pdfName('FlateDecode'));
   dictionary.delete(DECODE_PARMS);
-  return { name, stream: { kind: 'stream', dictionary, data: deflateZlib(rewritten) }, resources, children, shadings };
+  return { name, stream: { kind: 'stream', dictionary, data: deflateStreamBytes(rewritten) }, resources, children, shadings };
 };
 
 const planGrayImage = (
@@ -518,7 +520,7 @@ const planGrayXObjects = (scan: MaskScan, walk: GrayWalk): ReadonlyArray<GrayXOb
   const category = scan.internals.objects.deref(resources.get(XOBJECT));
   const plans: Array<GrayXObjectPlan> = [];
   const seen = new Set<string>();
-  for (const operation of readContent(bytes, scan.internals.maxNesting)) {
+  for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
     if (operation.operator !== 'Do') {
       continue;
     }
@@ -612,7 +614,7 @@ const planAlphaMask = (
   if (scan.options.blendingSpace === 'refuse') {
     throw new ValidationError('RGB alpha mask group would change blending space', 'blend-space-change');
   }
-  const bytes = decodedData(scan.internals, form);
+  const bytes = decodedBytes(scan.internals, form);
   if (typeof bytes === 'string') {
     throw new ValidationError(`alpha mask content cannot be read: ${bytes}`, 'color-operator');
   }
@@ -621,14 +623,14 @@ const planAlphaMask = (
   if (rewritten.formUses.length > 0) {
     throw new UnsupportedFeatureError('alpha mask contains a nested form');
   }
-  if (rewritten.bytes.length > scan.internals.maxDecodedBytes) {
+  if (rewritten.bytes.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'converted alpha mask exceeds maxDecodedBytes');
   }
   scan.groups.set(reference.objectNumber, {
     reference,
     form,
     group,
-    data: deflateZlib(rewritten.bytes),
+    data: deflateStreamBytes(rewritten.bytes),
     outputSpace: 'DeviceCMYK',
     resources,
     overprintNames: names,
@@ -662,7 +664,7 @@ const planRgbLuminosityMask = (
   const colorValue = scan.internals.objects.deref(color);
   const explicit = nameOf(colorValue);
   const cie = explicit !== 'DeviceRGB' && explicit !== 'RGB';
-  const bytes = decodedData(scan.internals, form);
+  const bytes = decodedBytes(scan.internals, form);
   if (typeof bytes === 'string') {
     throw new ValidationError(`luminosity mask content cannot be read: ${bytes}`, 'color-operator');
   }
@@ -683,14 +685,14 @@ const planRgbLuminosityMask = (
     const grayXObjects = planGrayXObjects(scan, { bytes, resources: groupResources, paintGray, active: new Set([groupReference.objectNumber]) });
     const grayShadings = planGrayShadings(scan, { bytes, resources: groupResources, paintGray });
     const rewritten = rewriteDeviceRgbLuminosity(bytes, paintGray, image => grayInlineImage(image, paintGray, scan.internals.maxDecodedBytes));
-    if (rewritten.length > scan.internals.maxDecodedBytes) {
+    if (rewritten.byteLength > scan.internals.maxDecodedBytes) {
       throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity mask exceeds maxDecodedBytes');
     }
     scan.groups.set(groupReference.objectNumber, {
       reference: groupReference,
       form,
       group,
-      data: deflateZlib(rewritten),
+      data: deflateStreamBytes(rewritten),
       outputSpace: 'DeviceGray',
       resources: grayXObjects.length === 0 && grayShadings.length === 0 ? undefined : groupResources,
       grayXObjects,
@@ -746,7 +748,7 @@ const planMask = (scan: MaskScan, input: { owner: PdfReference; resources: PdfDi
 
 const scanContent = (
   scan: MaskScan,
-  scope: { owner: PdfReference; resources: PdfDictionaryEntries; content: Uint8Array | ReadonlyArray<Uint8Array> },
+  scope: { owner: PdfReference; resources: PdfDictionaryEntries; content: StreamBytes | ReadonlyArray<StreamBytes> },
 ): void => {
   const { owner, resources, content } = scope;
   const category = scan.internals.objects.deref(resources.get(EXT_G_STATE));
@@ -756,7 +758,7 @@ const scanContent = (
   }
   const draws = scan.draws.get(owner.objectNumber) ?? [];
   scan.draws.set(owner.objectNumber, draws);
-  for (const operation of readContent(content, scan.internals.maxNesting)) {
+  for (const operation of readContentByteSpans(content, scan.internals.maxNesting)) {
     const [operand] = operation.operands;
     if (operand?.kind !== 'name') {
       continue;
@@ -810,7 +812,7 @@ const scanForms = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
     scan.seenForms.add(value.objectNumber);
     const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
     const formResources = own?.kind === 'dictionary' ? own.entries : resources;
-    const bytes = decodedData(scan.internals, form);
+    const bytes = decodedBytes(scan.internals, form);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be read: ${bytes}`, 'color-operator');
     }
@@ -830,7 +832,7 @@ const scanCarrier = (scan: MaskScan, reference: PdfReference, fallback: PdfDicti
   }
   const own = scan.internals.objects.deref(stream.dictionary.get(RESOURCES));
   const resources = own?.kind === 'dictionary' ? own.entries : fallback;
-  const bytes = decodedData(scan.internals, stream);
+  const bytes = decodedBytes(scan.internals, stream);
   if (typeof bytes === 'string') {
     throw new ValidationError(`carrier content cannot be read: ${bytes}`, 'color-operator');
   }
@@ -882,11 +884,11 @@ const scanGlyphs = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
       if (stream?.kind !== 'stream') {
         continue;
       }
-      const bytes = decodedData(scan.internals, stream);
+      const bytes = decodedBytes(scan.internals, stream);
       if (typeof bytes === 'string') {
         throw new ValidationError(`glyph content cannot be read: ${bytes}`, 'color-operator');
       }
-      const [first] = readContent(bytes, scan.internals.maxNesting);
+      const [first] = readContentByteSpans(bytes, scan.internals.maxNesting);
       if (first?.operator === 'd0') {
         scanCarrier(scan, glyph, effective);
       }

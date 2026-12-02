@@ -1,4 +1,5 @@
 import type { ContentOperation } from '../content/contentOperations.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { IccProfile } from './iccProfile.ts';
 
 import { createHash } from 'node:crypto';
@@ -129,7 +130,7 @@ const colorChange = (operation: ContentOperation): Paint | undefined => {
   return { space, values };
 };
 
-const readPagePaints = (config: { streams: ReadonlyArray<Uint8Array>; maxNesting: number; page: number; paints: Map<string, Paint> }): void => {
+const readPagePaints = (config: { streams: ReadonlyArray<StreamBytes>; maxNesting: number; page: number; paints: Map<string, Paint> }): void => {
   let fill: Paint = { space: 'Gray', values: [0] };
   let stroke: Paint = { space: 'Gray', values: [0] };
   const stack: Array<{ readonly fill: Paint; readonly stroke: Paint }> = [];

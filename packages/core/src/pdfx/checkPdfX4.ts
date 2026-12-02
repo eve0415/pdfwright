@@ -3,9 +3,10 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { DocumentMetadata } from '../metadata/readMetadata.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PdfX4RuleId, RuleAuthority } from './pdfX4Rules.ts';
 
-import { readContent } from '../content/contentOperations.ts';
+import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
@@ -13,7 +14,7 @@ import { mustPropagate } from '../document/operation.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedBytes, decodedData } from '../font/fontValues.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { readTextString } from '../metadata/documentInfo.ts';
 import { PDFX_ID_NAMESPACE, PDF_NAMESPACE, XMP_MM_NAMESPACE } from '../metadata/mapping.ts';
@@ -275,8 +276,8 @@ const hasName = (context: Context, value: PdfDirectObject | undefined, expected:
   return nameOf(resolved) === expected;
 };
 
-const inlineLzw = (context: Context, bytes: Uint8Array | ReadonlyArray<Uint8Array>): boolean => {
-  for (const operation of readContent(bytes, context.internals.maxNesting)) {
+const inlineLzw = (context: Context, bytes: StreamBytes | ReadonlyArray<StreamBytes>): boolean => {
+  for (const operation of readContentByteSpans(bytes, context.internals.maxNesting)) {
     if (operation.inlineImage === undefined) {
       continue;
     }
@@ -368,7 +369,7 @@ const lzw: Check = context => {
       }
     }
     for (const object of contentStreams(context)) {
-      const bytes = decodedData(context.internals, object);
+      const bytes = decodedBytes(context.internals, object);
       if (typeof bytes === 'string') {
         return unchecked(
           'PDF/X-4 prohibits LZW, and this rule cannot check inline images because form, pattern, glyph or appearance content could not be read',

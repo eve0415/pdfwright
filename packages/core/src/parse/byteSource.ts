@@ -3,8 +3,9 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LexContext, LexWindow } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
-import { fixedBytes } from '../bytes/fixedBytes.ts';
+import { borrowBytes, borrowRange, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 
 import { isWhitespace } from './characterClass.ts';
@@ -23,7 +24,26 @@ export class ByteSource {
   private buffers: Set<ArrayBufferLike> | undefined;
 
   constructor(input: Uint8Array | ReadonlyArray<Uint8Array>) {
-    const segments = (isUint8Array(input) ? [input] : input.filter(segment => segment.length > 0)).map(segment => fixedBytes(segment));
+    const segments: Array<Uint8Array> = [];
+    if (isUint8Array(input)) {
+      segments.push(fixedBytes(input));
+    } else if (Array.isArray(input)) {
+      const supplied: ReadonlyArray<unknown> = input;
+      const count = supplied.length;
+      for (let index = 0; index < count; index++) {
+        if (!(index in supplied)) {
+          continue;
+        }
+        const bytes = supplied[index];
+        if (!isUint8Array(bytes)) {
+          throw new InvalidArgumentError('input segments must be Uint8Arrays', 'invalid-stream-data');
+        }
+        const segment = borrowBytes(bytes);
+        if (segment.length > 0) {
+          segments.push(segment);
+        }
+      }
+    }
     this.segments = segments;
     this.starts = [];
     let length = 0;
@@ -48,12 +68,17 @@ export class ByteSource {
     return low;
   }
 
+  private segment(index: number): Uint8Array {
+    const segment = this.segments[index];
+    return segment === undefined ? new Uint8Array() : checkByteLength(segment);
+  }
+
   byteAt(offset: number): number | undefined {
     if (offset < 0 || offset >= this.length) {
       return undefined;
     }
     const index = this.segmentIndex(offset);
-    return this.segments[index]?.[offset - (this.starts[index] ?? 0)];
+    return this.segment(index)[offset - (this.starts[index] ?? 0)];
   }
 
   /** Every occurrence of a byte pattern in order, including those crossing segment boundaries. */
@@ -63,7 +88,8 @@ export class ByteSource {
     if (first === undefined) {
       return found;
     }
-    for (const [index, segment] of this.segments.entries()) {
+    for (const [index, bytes] of this.segments.entries()) {
+      const segment = checkByteLength(bytes);
       const start = this.starts[index] ?? 0;
       for (let local = segment.indexOf(first); local !== -1; local = segment.indexOf(first, local + 1)) {
         const inside = local + pattern.length <= segment.length;
@@ -82,7 +108,7 @@ export class ByteSource {
     }
     let base = this.length;
     for (let index = this.segments.length - 1; index >= 0; index--) {
-      const segment = this.segments[index] ?? new Uint8Array();
+      const segment = this.segment(index);
       base -= segment.length;
       for (let local = segment.lastIndexOf(pattern[0] ?? 0); local >= 0; local = local === 0 ? -1 : segment.lastIndexOf(pattern[0] ?? 0, local - 1)) {
         const candidate = base + local;
@@ -97,7 +123,7 @@ export class ByteSource {
   /** The segment that holds `offset`, without copying. */
   window(offset: number): LexWindow {
     const index = this.segmentIndex(Math.min(Math.max(offset, 0), this.length - 1));
-    const bytes = this.segments[index] ?? new Uint8Array();
+    const bytes = this.segment(index);
     const base = this.starts[index] ?? 0;
     return { bytes, base, final: base + bytes.length >= this.length, sourceLength: this.length };
   }
@@ -132,12 +158,12 @@ export class ByteSource {
       return views;
     }
     for (let index = this.segmentIndex(start); index < this.segments.length; index++) {
-      const segment = this.segments[index] ?? new Uint8Array();
+      const segment = this.segment(index);
       const base = this.starts[index] ?? 0;
       if (base >= end) {
         break;
       }
-      views.push(segment.subarray(Math.max(start - base, 0), Math.min(end - base, segment.length)));
+      views.push(borrowRange(segment, Math.max(start - base, 0), Math.min(end - base, segment.length)));
     }
     return views;
   }
@@ -149,7 +175,7 @@ export class ByteSource {
   blankEnd(offset: number, comments: boolean): number {
     let comment = false;
     for (let index = this.segmentIndex(Math.max(offset, 0)); index < this.segments.length; index++) {
-      const segment = this.segments[index] ?? new Uint8Array();
+      const segment = this.segment(index);
       const base = this.starts[index] ?? 0;
       for (let local = Math.max(offset - base, 0); local < segment.length; local++) {
         const byte = segment[local] ?? 0;
@@ -177,7 +203,7 @@ export class ByteSource {
   streamBytes(start: number, end: number, meter: WorkMeter): StreamBytes {
     const { bytes, base } = this.window(start);
     if (end <= base + bytes.length || start >= end) {
-      return bytes.subarray(Math.max(0, start - base), Math.max(0, end - base));
+      return borrowRange(bytes, Math.max(0, start - base), Math.max(0, end - base));
     }
     meter.charge(streamDescriptorBytes(this.segmentsSpanned(start, end)));
     return streamBytesFromSpans(this.views(start, end), Math.min(end, this.length) - Math.max(start, 0));

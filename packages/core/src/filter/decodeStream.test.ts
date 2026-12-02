@@ -700,7 +700,7 @@ const ends = (input: PdfStream & { readonly data: Uint8Array }, finalLimit?: num
   const found = decodeWithEnds(input, { maxDecodedBytes: 1_000_000, meter: unlimited(), warn: ignore }, finalLimit);
   return found === undefined
     ? undefined
-    : [found.steps.map(step => [step.input.length, step.end, step.data.length]), found.remainingFilters.map(filter => filter.name)];
+    : [found.steps.map(step => [step.input.byteLength, step.end, step.data.byteLength]), found.remainingFilters.map(filter => filter.name)];
 };
 
 describe('decoding with the end of each filter', () => {

@@ -1,6 +1,7 @@
-import type { Component, Frame, HuffmanTable, ScanComponent } from './jpegSyntax.ts';
+import type { ByteView } from '../bytes/spanView.ts';
+import type { Component, EntropyReader, Frame, HuffmanTable, ScanComponent } from './jpegSyntax.ts';
 
-import { EntropyReader, invalid, ZIGZAG } from './jpegSyntax.ts';
+import { entropyReader, invalid, ZIGZAG } from './jpegSyntax.ts';
 
 /** A grid of 8 × 8 blocks. */
 export interface BlockGrid {
@@ -10,7 +11,7 @@ export interface BlockGrid {
 
 /** One scan's entropy-coded data and the parameters its SOS marker latched. */
 export interface CoefficientScan {
-  readonly data: Uint8Array;
+  readonly data: ByteView;
   readonly start: number;
   readonly end: number;
   readonly components: ReadonlyArray<ScanComponent>;
@@ -113,7 +114,7 @@ export const readSequentialAc = (
  */
 export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffers: ReadonlyArray<Int16Array>, coefficientsPerBlock: 1 | 64 = 64): void => {
   const grids = paddedGrids(frame);
-  const reader = new EntropyReader(scan.data, scan.start, scan.end);
+  const reader = entropyReader(scan.data, scan.start, scan.end);
   const predictors = scan.components.map(() => 0);
   const [only] = scan.components;
   const interleaved = scan.components.length > 1 || only === undefined;

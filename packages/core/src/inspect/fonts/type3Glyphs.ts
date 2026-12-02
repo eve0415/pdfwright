@@ -3,11 +3,12 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { Type3Parts } from '../../font/fontModel.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { StreamBytes } from '../../object/streamBytes.ts';
 
 import { readMeteredContent } from '../../content/contentOperations.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
-import { decodedData, dictionaryOf, latin1 } from '../../font/fontValues.ts';
+import { decodedBytes, dictionaryOf, latin1 } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 const XOBJECT = pdfName('XObject').bytes;
@@ -38,7 +39,7 @@ const SPACE_FAMILIES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Patter
 // 7.8.3: the operators whose name operands are looked up in a resource dictionary: Tf (Font), Do (XObject), gs (ExtGState), sh (Shading), CS and cs (ColorSpace), SCN and scn (Pattern), BDC and DP (Properties), and an inline image's ColorSpace.
 const isName = (operand: ContentOperand | undefined): boolean => operand?.kind === 'name';
 
-const namesResource = ({ operator, operands, inlineImage }: ContentOperation): boolean => {
+const namesResource = ({ operator, operands, inlineImage }: ContentOperation<StreamBytes>): boolean => {
   const [first, second] = operands;
   if (operator === 'Tf' || operator === 'Do' || operator === 'gs' || operator === 'sh') {
     return true;
@@ -68,7 +69,7 @@ interface Procedure {
 const UNREADABLE: Procedure = { kind: 'unreadable', coloured: false, namesResources: false };
 
 // 8.9.5 and 8.9.7: an image XObject drawn by Do, or an inline image, paints an image.
-const paintsImage = (document: DocumentInternals, operation: ContentOperation, resources: PdfDictionaryEntries | undefined): boolean => {
+const paintsImage = (document: DocumentInternals, operation: ContentOperation<StreamBytes>, resources: PdfDictionaryEntries | undefined): boolean => {
   if (operation.operator === 'BI') {
     return true;
   }
@@ -87,7 +88,7 @@ const readProcedure = (document: DocumentInternals, value: PdfDirectObject, reso
   if (stream?.kind !== 'stream') {
     return UNREADABLE;
   }
-  const data = decodedData(document, stream);
+  const data = decodedBytes(document, stream);
   if (typeof data === 'string') {
     return UNREADABLE;
   }

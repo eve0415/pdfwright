@@ -190,3 +190,12 @@ export const deflateZlib = (data: Uint8Array, options?: DeflateOptions): Uint8Ar
   deflater.write(data);
   return deflater.finish();
 };
+
+/** Compresses ordered byte arrays into one zlib stream. */
+export const deflateSpans = (spans: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const deflater = new ZlibDeflater();
+  for (const span of spans) {
+    deflater.write(span);
+  }
+  return deflater.finish();
+};

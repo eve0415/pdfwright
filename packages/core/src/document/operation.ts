@@ -61,6 +61,9 @@ const running = (): Operation => {
 /** The meter of the running operation; throws OperationScopeError outside one, so a path without a scope fails rather than going uncharged. */
 export const currentMeter = (): WorkBudget => running().budgets.meter;
 
+/** The running operation's meter, when a helper can also be called independently of a document. */
+export const optionalCurrentMeter = (): WorkBudget | undefined => active?.budgets.meter;
+
 /**
  * Charges `bytes`, the decoded size an image's dictionary declares, to the running operation's image budget the first time the conversion of `image` reads it in this operation.
  * Every later reading of the same conversion in the operation is free, since a conversion reads an image's rows a fixed number of times.

@@ -8,9 +8,10 @@ import type { ValuePath, ValueSummary } from './pdfDifference.ts';
 import { currentMeter } from '../document/operation.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { createMd5 } from '../hash/md5.ts';
+import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { sameStreamBytes, streamMd5 } from '../object/streamBytes.ts';
+import { sameStreamBytes } from '../object/streamBytes.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { readOperations } from './contentTokens.ts';
@@ -479,7 +480,7 @@ export class ValueGraph {
     if (!decodedB.ok) {
       this.report.undecodable(pathOf(path), 'b', decodedB.reason);
     }
-    if (!decodedA.ok || !decodedB.ok || sameBytes(decodedA.bytes, decodedB.bytes)) {
+    if (!decodedA.ok || !decodedB.ok || sameStreamBytes(decodedA.bytes, decodedB.bytes)) {
       return;
     }
     const subtype = left.dictionary.get(SUBTYPE);
@@ -502,8 +503,8 @@ export class ValueGraph {
     }
     this.report.mismatch({
       path: pathOf(path),
-      a: { kind: 'stream', text: `${String(decodedA.bytes.length)} decoded bytes` },
-      b: { kind: 'stream', text: `${String(decodedB.bytes.length)} decoded bytes` },
+      a: { kind: 'stream', text: `${String(decodedA.bytes.byteLength)} decoded bytes` },
+      b: { kind: 'stream', text: `${String(decodedB.bytes.byteLength)} decoded bytes` },
     });
   }
 }

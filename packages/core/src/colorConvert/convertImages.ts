@@ -24,15 +24,16 @@ import { ValidationError } from '../error/validationError.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
 import { inflateStreamChunks } from '../flate/inflate.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedBytes } from '../font/fontValues.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { streamSpans } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
-import { convertImageRow, readImageSample } from './imageRows.ts';
+import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
 import { jpxHasRgbColor } from './jpxColor.ts';
 import { scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
@@ -453,20 +454,18 @@ const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageG
   const flate = filters.length === 1 && filters[0] === 'FlateDecode';
   if (filters.length > 0 && !flate) {
     chargeImage(geometry, geometry.inputRow * geometry.height);
-    const data = decodedData(scan.internals, image);
+    const data = decodedBytes(scan.internals, image);
     if (typeof data === 'string') {
       throw new ValidationError(`image data cannot be decoded: ${data}`, 'color-space');
     }
-    if (data.length !== geometry.inputRow * geometry.height) {
+    if (data.byteLength !== geometry.inputRow * geometry.height) {
       invalid('decoded image length does not match its dimensions');
     }
-    for (let row = 0; row < geometry.height; row++) {
-      yield data.subarray(row * geometry.inputRow, (row + 1) * geometry.inputRow);
-    }
+    yield* imageByteRows(data, geometry.inputRow);
     return;
   }
   chargeImageRead({ image: geometry, declared: geometry.inputRow * geometry.height, encoded: image.data });
-  const chunks = flate ? flateImageChunks(image.data, expected) : [scan.internals.objects.store.joinStream(image.data)];
+  const chunks = flate ? flateImageChunks(image.data, expected) : streamSpans(image.data);
   const cursor = new ImageChunkCursor(chunks);
   let previous: Uint8Array = new Uint8Array(geometry.inputRow);
   for (let row = 0; row < geometry.height; row++) {
@@ -597,10 +596,7 @@ const transcodeJpegImage = (
   const read = { image: geometry, declared: 3 * geometry.width * geometry.height, encoded: image.data };
   // Charged before the JPEG is parsed, so that a declared size past the budget is refused before any of it is decoded.
   chargeImage(read.image, read.declared);
-  const jpeg = decodeJpeg(
-    scan.internals.objects.store.joinStream(image.data),
-    colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform },
-  );
+  const jpeg = decodeJpeg(image.data, colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform });
   if (jpeg.components !== 3 || jpeg.width !== geometry.width || jpeg.height !== geometry.height) {
     return invalid('JPEG frame geometry differs from the image dictionary');
   }
@@ -637,7 +633,7 @@ const transcodeJpegImage = (
 
 const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; image: PdfStream }): void => {
   const { reference, image } = target;
-  if (!jpxHasRgbColor(scan.internals.objects.store.joinStream(image.data), Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES))) {
+  if (!jpxHasRgbColor(image.data, Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES))) {
     throw new UnsupportedFeatureError('JPX image has no classifiable RGB colour space', 'jpx-color-space');
   }
   if (scan.options.compressedRgbImages === 'refuse' || scan.options.compressedRgbImages === 'transcode') {

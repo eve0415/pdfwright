@@ -1,20 +1,21 @@
 import type { InlineImage } from '../content/contentOperations.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodeStream } from '../filter/decodeStream.ts';
+import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
-import { readImageSample } from './imageRows.ts';
+import { imageByteRows, readImageSample } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 
-const parameters = (image: InlineImage): Map<string, PdfDirectObject> => {
+const parameters = (image: InlineImage<StreamBytes>): Map<string, PdfDirectObject> => {
   const values = new Map<string, PdfDirectObject>();
   if (image.parameters.length % 2 !== 0) {
     throw new ValidationError('luminosity inline image parameters are unpaired', 'color-space');
@@ -68,7 +69,7 @@ const decodeValues = (value: PdfDirectObject | undefined): ReadonlyArray<number>
 };
 
 const graySamples = (config: {
-  data: Uint8Array;
+  data: StreamBytes;
   width: number;
   height: number;
   bits: number;
@@ -82,8 +83,8 @@ const graySamples = (config: {
   const output = new Uint8Array(outputRowBytes * height);
   const inputMaximum = 2 ** bits - 1;
   const outputMaximum = 2 ** outputBits - 1;
-  for (let row = 0; row < height; row++) {
-    const input = data.subarray(row * inputRowBytes, (row + 1) * inputRowBytes);
+  let row = 0;
+  for (const input of imageByteRows(data, inputRowBytes)) {
     for (let pixel = 0; pixel < width; pixel++) {
       const rgb = Array.from({ length: 3 }, (_, channel) => {
         const raw = readImageSample(input, pixel * 3 + channel, bits) / inputMaximum;
@@ -101,12 +102,17 @@ const graySamples = (config: {
         output[offset + 1] = sample % 256;
       }
     }
+    row++;
   }
   return output;
 };
 
 /** ISO 32000-1:2008, 8.9.7 Table 93 gives inline image entries the same meanings as image dictionary entries. */
-export const grayInlineImage = (image: InlineImage, gray: (values: ReadonlyArray<number>) => number, maxDecodedBytes: number): Uint8Array | null => {
+export const grayInlineImage = (
+  image: InlineImage<StreamBytes>,
+  gray: (values: ReadonlyArray<number>) => number,
+  maxDecodedBytes: number,
+): Uint8Array | null => {
   const entries = parameters(image);
   if (!isRgb(entries)) {
     return null;
@@ -132,7 +138,7 @@ export const grayInlineImage = (image: InlineImage, gray: (values: ReadonlyArray
   if (parms !== undefined) {
     dictionary.set(pdfName('DecodeParms').bytes, parms);
   }
-  const data = decodeStream(
+  const data = decodeStreamBytes(
     { kind: 'stream', dictionary, data: image.data },
     {
       maxDecodedBytes,
@@ -142,7 +148,7 @@ export const grayInlineImage = (image: InlineImage, gray: (values: ReadonlyArray
       },
     },
   );
-  if (data.length !== inputRowBytes * height) {
+  if (data.byteLength !== inputRowBytes * height) {
     throw new ValidationError('luminosity inline image sample count is invalid', 'color-space');
   }
   const decode = decodeValues(entries.get('D') ?? entries.get('Decode'));

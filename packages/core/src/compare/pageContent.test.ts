@@ -4,12 +4,16 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { DocumentComparison, PdfDifference } from './pdfDifference.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { MAX_CONTENT_OPERANDS } from '../content/contentOperations.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { compareDocuments } from './compareDocuments.ts';
@@ -74,13 +78,20 @@ const where = (comparison: DocumentComparison): ReadonlyArray<unknown> =>
   );
 
 describe('page content comparison', () => {
-  it('compares content bytes across stream boundaries without inserting whitespace', () => {
-    const split = document('[4 0 R 5 0 R]', [
-      { number: 4, body: streamBody('', '1') },
-      { number: 5, body: streamBody('', '0 0 m') },
+  const strokeThenSave = document('[4 0 R 5 0 R]', [
+    { number: 4, body: streamBody('', '0 0 m 1 1 l S') },
+    { number: 5, body: streamBody('', 'q Q') },
+  ]);
+
+  it('distinguishes an operator ending a stream from merged operator bytes', () => {
+    const merged = stream('0 0 m 1 1 l Sq Q');
+    expect(content(compareDocuments(strokeThenSave, merged))).toStrictEqual([
+      { kind: 'page-content', page: 0, operationsA: 5, operationsB: 4, commonPrefix: 2, commonSuffix: 1 },
     ]);
-    const changed = document('4 0 R', [{ number: 4, body: streamBody('', '1 0 0 m') }]);
-    expect(content(compareDocuments(split, changed))).toMatchObject([{ kind: 'page-content', page: 0 }]);
+  });
+
+  it('treats a stream boundary like white space between operators', () => {
+    expect(content(compareDocuments(strokeThenSave, stream('0 0 m 1 1 l S q Q')))).toStrictEqual([]);
   });
 
   it('treats content split, compressed or spelled differently as equal', () => {
@@ -472,6 +483,99 @@ describe('properties', () => {
       }),
     );
   });
+});
+
+it('limits the operands buffered for one page operation', () => {
+  const supported = stream(`${'1 '.repeat(MAX_CONTENT_OPERANDS)}TJ`);
+  const over = stream(`${'1 '.repeat(MAX_CONTENT_OPERANDS + 1)}TJ`);
+  const other = stream('2 TJ');
+  expect(content(compareDocuments(supported, other))).toStrictEqual([
+    { kind: 'page-content', page: 0, operationsA: 1, operationsB: 1, commonPrefix: 0, commonSuffix: 0 },
+  ]);
+  const compare = () => compareDocuments(over, other);
+  expect(compare).toThrow(ResourceLimitError);
+  expect(compare).toThrow(expect.objectContaining({ reason: 'content-operands' }));
+});
+
+it('limits the values buffered for one page operand', () => {
+  const operand = (count: number): LoadedDocument => stream(`[${'1 '.repeat(count)}] TJ`);
+  const other = stream('[2] TJ');
+  expect(content(compareDocuments(operand(MAX_CONTENT_OPERANDS - 1), other))).toStrictEqual([
+    { kind: 'page-content', page: 0, operationsA: 1, operationsB: 1, commonPrefix: 0, commonSuffix: 0 },
+  ]);
+  const compare = () => compareDocuments(operand(MAX_CONTENT_OPERANDS), other);
+  expect(compare).toThrow(ResourceLimitError);
+  expect(compare).toThrow(expect.objectContaining({ reason: 'object-values' }));
+});
+
+it.each([16, 64, 1024])('compares %i references to one split stream with bounded work and no content join', count => {
+  const piece = 'q Q '.repeat(2048);
+  const a = document(`[${'4 0 R '.repeat(count)}]`, [{ number: 4, body: streamBody('', piece) }]);
+  const b = stream(piece.repeat(count));
+  const bytes = latin1Bytes(piece);
+  a.set(pdfReference(4, 0), {
+    kind: 'stream',
+    dictionary: new PdfDictionaryEntries(),
+    data: { byteLength: bytes.length, spans: [bytes.subarray(0, 4095), bytes.subarray(4095)] },
+  });
+  let allocated = 0;
+  const NativeUint8Array = Uint8Array;
+  vi.stubGlobal(
+    'Uint8Array',
+    new Proxy(NativeUint8Array, {
+      construct(target, args: ReadonlyArray<unknown>, newTarget) {
+        const [length] = args;
+        if (typeof length === 'number' && length >= bytes.length) {
+          allocated += length;
+        }
+        const result: unknown = Reflect.construct(target, args, newTarget);
+        if (typeof result !== 'object' || result === null) {
+          throw new TypeError('expected a typed array');
+        }
+        return result;
+      },
+    }),
+  );
+  try {
+    const limits = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER };
+    const [result, used] = withOperation([a, b], limits, () => [compareDocuments(a, b, { include: ['content'] }), currentMeter().used] as const);
+    expect(result).toStrictEqual({ equal: true, differences: [] });
+    expect([allocated, used - count * bytes.length <= 4 * bytes.length + 2048 * count]).toStrictEqual([0, true]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('shares inline image end tables between references to the same stream', () => {
+  const samples = `BI /W 1 /H 1 /BPC 8 /CS /G ID\na${' '.repeat(80)}EI Q\n`;
+  const left = `1 g ${samples}`;
+  const right = `1.0 g ${samples}`;
+  const refs = `[${'4 0 R '.repeat(64)}]`;
+  const a = document(refs, [{ number: 4, body: streamBody('', left) }]);
+  const b = document(refs, [{ number: 4, body: streamBody('', right) }]);
+  const tables: Array<number> = [];
+  vi.stubGlobal(
+    'Int32Array',
+    new Proxy(Int32Array, {
+      construct(target, args: ReadonlyArray<unknown>, newTarget) {
+        const [length] = args;
+        if (typeof length === 'number') {
+          tables.push(length);
+        }
+        const result: unknown = Reflect.construct(target, args, newTarget);
+        if (typeof result !== 'object' || result === null) {
+          throw new TypeError('expected a typed array');
+        }
+        return result;
+      },
+    }),
+  );
+  try {
+    expect(compareDocuments(a, b, { include: ['content'] })).toStrictEqual({ equal: true, differences: [] });
+    expect(tables).toStrictEqual([2, 2]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 describe('processed bytes of content tokens', () => {

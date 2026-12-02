@@ -3,13 +3,14 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { EffectiveBoxes } from '../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 
-import { readContent } from '../content/contentOperations.ts';
+import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedBytes } from '../font/fontValues.ts';
 import { pt } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries as Entries, pdfDictionary, pdfName } from '../object/pdfObject.ts';
@@ -129,8 +130,8 @@ interface Lookup {
   readonly fonts: () => PdfDictionaryEntries | undefined;
 }
 
-function* usesOf(bytes: Uint8Array | ReadonlyArray<Uint8Array>, maxNesting: number): Generator<Use> {
-  for (const operation of readContent(bytes, maxNesting)) {
+function* usesOf(bytes: StreamBytes | ReadonlyArray<StreamBytes>, maxNesting: number): Generator<Use> {
+  for (const operation of readContentByteSpans(bytes, maxNesting)) {
     if (operation.operator === 'scn' || operation.operator === 'SCN') {
       const patternName = operation.operands.at(-1);
       if (patternName?.kind === 'name') {
@@ -242,7 +243,7 @@ class TransparencyScan {
   }
 
   private content(
-    bytes: Uint8Array | ReadonlyArray<Uint8Array>,
+    bytes: StreamBytes | ReadonlyArray<StreamBytes>,
     resources: PdfDictionaryEntries,
     nests: boolean,
     record?: Map<string, Use>,
@@ -364,7 +365,7 @@ class TransparencyScan {
     }
     // ISO 32000-1:2008, 7.8.3: a form written without Resources takes its resources from "the resource dictionary of the page on which they are used".
     const resources = entriesOf(this.internals, object.dictionary.get(key('Resources'))) ?? this.page;
-    const bytes = decodedData(this.internals, object);
+    const bytes = decodedBytes(this.internals, object);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be read: ${bytes}`, 'unreadable-resource');
     }
@@ -394,7 +395,7 @@ class TransparencyScan {
     }
     // A tiling pattern written without Resources is read with the page's, as a form is, so that what it finds does not depend on which content stream paints it first.
     const resources = entriesOf(this.internals, entries.get(key('Resources'))) ?? this.page;
-    const bytes = decodedData(this.internals, pattern);
+    const bytes = decodedBytes(this.internals, pattern);
     if (typeof bytes === 'string') {
       throw new ValidationError(`pattern content cannot be read: ${bytes}`, 'unreadable-resource');
     }
@@ -493,13 +494,13 @@ class TransparencyScan {
     if (stream?.kind !== 'stream') {
       return;
     }
-    const bytes = decodedData(this.internals, stream);
+    const bytes = decodedBytes(this.internals, stream);
     if (typeof bytes === 'string') {
       throw new ValidationError(`glyph procedure cannot be read: ${bytes}`, 'unreadable-resource');
     }
     // A glyph that selects another font sharing it is reached again before its first read ends, while the names it selects are not all known.
     if (this.reading.has(glyphKey)) {
-      this.step(bytes.length);
+      this.step(bytes.byteLength);
       this.content(bytes, walk.resources, true, undefined, () => {
         walk.complete = false;
       });
@@ -584,7 +585,7 @@ class TransparencyScan {
   }
 
   /** Reads the page's content streams and everything they use. */
-  operations(bytes: ReadonlyArray<Uint8Array>, resources: PdfDictionaryEntries): boolean {
+  operations(bytes: ReadonlyArray<StreamBytes>, resources: PdfDictionaryEntries): boolean {
     this.content(bytes, resources, false);
     return this.run();
   }

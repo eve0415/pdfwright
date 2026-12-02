@@ -1,11 +1,14 @@
-import type { Token } from './lexer.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
+import type { IrregularToken, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { comparison } from '../testing/byteComparison.ts';
+import { atEveryCut } from '../testing/streamCuts.ts';
 
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from './lexer.ts';
 import { WindowEndError } from './windowEndError.ts';
@@ -370,4 +373,41 @@ describe('pdf lexer', () => {
   ])('asks for more bytes when %s reaches the end of a window', (_, source) => {
     expect(() => lexer(source, false).next()).toThrow(WindowEndError);
   });
+});
+
+const readSpanTokens = (data: StreamBytes) => {
+  const warnings: Array<LoadWarning> = [];
+  const irregular: Array<readonly [number, IrregularToken]> = [];
+  const view = byteView(data);
+  const spans = 'containing' in view ? view : undefined;
+  const bytes = 'containing' in view ? new Uint8Array() : view;
+  const lexer = new Lexer(
+    { bytes, base: 27, final: true },
+    0,
+    {
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      warn: warning => {
+        warnings.push(warning);
+      },
+      irregularToken: (offset, kind) => {
+        irregular.push([offset, kind]);
+      },
+    },
+    spans,
+  );
+  const tokens: Array<Token> = [];
+  for (let token = lexer.next(); token.kind !== 'eof'; token = lexer.next()) {
+    tokens.push(token);
+  }
+  return { tokens, warnings, irregular, scanned: lexer.scanned };
+};
+
+it('preserves warnings, irregular token offsets and scanned work across each cut', () => {
+  const bytes = encode('/a#q /b#00 % /not#valid\r\n(escape\\\r\nquiet) << /K 012345678901234567890123456789012345 >> <01a>');
+  const one = readSpanTokens(bytes);
+  expect(one.warnings.map(warning => warning.code)).toStrictEqual(['malformed-name-escape', 'name-contains-null']);
+  expect(one.irregular.map(([, kind]) => kind)).toStrictEqual(['name', 'name', 'string', 'number']);
+  for (const split of atEveryCut(bytes)) {
+    expect(readSpanTokens(split)).toStrictEqual(one);
+  }
 });

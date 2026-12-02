@@ -1,7 +1,9 @@
+import type { ByteView } from '../bytes/spanView.ts';
 import type { InvalidObjectReason } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -20,7 +22,7 @@ export type Token =
   | { kind: 'name'; bytes: Uint8Array; start: number; end: number }
   | { kind: 'string'; bytes: Uint8Array; encoding: 'literal' | 'hex'; start: number; end: number }
   | { kind: 'arrayOpen' | 'arrayClose' | 'dictionaryOpen' | 'dictionaryClose'; start: number; end: number }
-  | { kind: 'keyword'; keyword: Keyword; start: number; end: number }
+  | { kind: 'keyword'; keyword: Keyword; start: number; end: number; spelling?: string }
   | { kind: 'eof'; start: number; end: number };
 
 /** Bytes a lexer reads: `base` is the offset of `bytes[0]` in the source, and `final` says whether the source ends where `bytes` ends. */
@@ -43,6 +45,8 @@ export const isTokenLimit = (error: unknown): boolean => error instanceof Resour
 export interface LexContext {
   readonly maxTokenBytes: number;
   readonly warn: (warning: LoadWarning) => void;
+  /** Keeps the original spelling of keywords that a content reader can treat as operators. */
+  readonly keywordSpelling?: boolean;
   /** Decoded name bytes by their latin1 spelling, so that equal names share one array; absent, every name is an array of its own. */
   readonly names?: Map<string, Uint8Array> | undefined;
   /**
@@ -114,32 +118,34 @@ const startsNumber = (byte: number): boolean => isDigit(byte) || byte === 0x2b |
 type NumberToken = Extract<Token, { kind: 'integer' | 'real' | 'invalid' }>;
 
 // ISO 32000-1:2008, 7.3.3: "An integer shall be written as one or more decimal digits optionally preceded by a sign." and "A real value shall be written as one or more decimal digits with an optional sign and a leading, trailing, or embedded PERIOD (2Eh) (decimal point)."
-const numberToken = (bytes: Uint8Array, start: number, end: number): NumberToken => {
-  let index = start;
+const numberToken = (bytes: Uint8Array, from: number, to: number, base = 0): NumberToken => {
+  const start = from + base;
+  const end = to + base;
+  let index = from;
   if (bytes[index] === 0x2b || bytes[index] === 0x2d) {
     index++;
   }
   let digits = 0;
   let integer = 0;
-  while (index < end && isDigit(bytes[index])) {
+  while (index < to && isDigit(bytes[index])) {
     integer = integer * 10 + ((bytes[index] ?? 0) - 0x30);
     digits++;
     index++;
   }
   let period = false;
-  if (index < end && bytes[index] === 0x2e) {
+  if (index < to && bytes[index] === 0x2e) {
     period = true;
     index++;
-    while (index < end && isDigit(bytes[index])) {
+    while (index < to && isDigit(bytes[index])) {
       digits++;
       index++;
     }
   }
-  if (index !== end || digits === 0) {
+  if (index !== to || digits === 0) {
     return { kind: 'invalid', reason: 'malformed-number', start, end };
   }
   if (period) {
-    const value = Number(latin1(bytes, start, end));
+    const value = Number(latin1(bytes, from, to));
     if (!Number.isFinite(value)) {
       return { kind: 'invalid', reason: 'real-out-of-range', start, end };
     }
@@ -148,16 +154,29 @@ const numberToken = (bytes: Uint8Array, start: number, end: number): NumberToken
   if (integer > Number.MAX_SAFE_INTEGER) {
     return { kind: 'invalid', reason: 'integer-out-of-range', start, end };
   }
-  const value = bytes[start] === 0x2d ? -integer : integer;
+  const value = bytes[from] === 0x2d ? -integer : integer;
   return { kind: 'integer', value: value === 0 ? 0 : value, start, end };
+};
+
+interface TokenRange {
+  readonly bytes: Uint8Array;
+  readonly base: number;
+}
+
+// Regular tokens have a fixed source-length cap. Borrow their spelling when it lies in one span.
+const tokenRange = (spans: SpanView, start: number, end: number): TokenRange => {
+  const { bytes, start: base } = spans.containing(start);
+  return end <= base + bytes.length ? { bytes, base } : { bytes: spans.slice(start, end), base: start };
 };
 
 export class Lexer {
   readonly bytes: Uint8Array;
+  readonly source: ByteView;
   readonly base: number;
   readonly final: boolean;
   readonly copied: boolean;
   private readonly sourceLength: number;
+  private readonly spans: SpanView | undefined;
   readonly context: LexContext;
   position: number;
   /** Bytes read by the tokens read so far, counting a byte again each time it is read, and up to where a token failed; parsers charge it as work. */
@@ -169,8 +188,10 @@ export class Lexer {
   private peeked: Token | undefined = undefined;
   private second: Token | undefined = undefined;
 
-  constructor(window: LexWindow, start: number, context: LexContext) {
+  constructor(window: LexWindow, start: number, context: LexContext, spans?: SpanView) {
     this.bytes = window.bytes;
+    this.source = spans ?? window.bytes;
+    this.spans = spans;
     this.base = window.base;
     this.final = window.final;
     this.copied = window.copied === true;
@@ -181,7 +202,7 @@ export class Lexer {
 
   /** Returns true at the end of the source and throws WindowEndError at the end of a window that is not. */
   atEnd(position: number): boolean {
-    if (position < this.bytes.length) {
+    if (position < this.source.length) {
       return false;
     }
     if (!this.final && this.base + position < this.sourceLength) {
@@ -197,6 +218,11 @@ export class Lexer {
       this.scanned += Math.max(0, position - this.scanFrom);
       this.scanFrom = -1;
     }
+  }
+
+  /** Copies the spelling of a token. */
+  slice(start: number, end: number): Uint8Array {
+    return this.source.slice(start, end);
   }
 
   warn(warning: Omit<LoadWarning, 'offset'>, position: number): void {
@@ -250,6 +276,10 @@ export class Lexer {
 
   // Skips white space and comments before a token; the token's read counts them.
   private skipBlank(): void {
+    if (this.spans !== undefined) {
+      this.skipSpanBlank(this.spans);
+      return;
+    }
     const { bytes } = this;
     for (;;) {
       const byte = bytes[this.position];
@@ -272,15 +302,61 @@ export class Lexer {
     }
   }
 
+  private skipSpanBlank(bytes: SpanView): void {
+    let position = this.position;
+    let comment = false;
+    while (position < bytes.length) {
+      const { bytes: span, start } = bytes.containing(position);
+      let offset = position - start;
+      while (offset < span.length) {
+        if (comment) {
+          // ISO 32000-1:2008, 7.2.3: a comment ends at the end-of-line marker.
+          while (offset < span.length && span[offset] !== 0x0a && span[offset] !== 0x0d) {
+            offset++;
+          }
+          if (offset === span.length) {
+            break;
+          }
+          comment = false;
+        }
+        const byte = span[offset] ?? 0;
+        if (byte === 0x25) {
+          comment = true;
+        } else if (!isWhitespace(byte)) {
+          this.position = start + offset;
+          return;
+        }
+        offset++;
+      }
+      position = start + offset;
+    }
+    this.position = position;
+    this.atEnd(position);
+  }
+
   // The first byte has already been identified as a regular character or the slash of a name.
   private regularEnd(start: number): number {
-    const { bytes, context } = this;
-    const end = Math.min(bytes.length, start + context.maxTokenBytes);
+    const { bytes, context, spans } = this;
+    const length = this.source.length;
+    const end = Math.min(length, start + context.maxTokenBytes);
     let index = start + 1;
-    while (index < end && isRegular(bytes[index] ?? 0)) {
-      index++;
+    if (spans === undefined) {
+      while (index < end && isRegular(bytes[index] ?? 0)) {
+        index++;
+      }
+    } else {
+      const { bytes: span, start: base } = spans.containing(start);
+      const localEnd = Math.min(end, base + span.length);
+      while (index < localEnd && isRegular(span[index - base] ?? 0)) {
+        index++;
+      }
+      if (index === localEnd) {
+        while (index < end && isRegular(spans.at(index) ?? 0)) {
+          index++;
+        }
+      }
     }
-    if (index > end || (index === end && index < bytes.length && isRegular(bytes[index] ?? 0))) {
+    if (index > end || (index === end && index < length && isRegular(byteAt(this.source, index) ?? 0))) {
       this.stopAt(index);
       throw new ResourceLimitError('max-token-bytes', `a token occupies more than maxTokenBytes (${String(context.maxTokenBytes)}) source bytes`);
     }
@@ -300,7 +376,7 @@ export class Lexer {
   private readToken(): Token {
     this.skipBlank();
     const start = this.position;
-    const byte = this.bytes[start];
+    const byte = this.spans === undefined ? this.bytes[start] : this.spans.at(start);
     if (byte === undefined) {
       return { kind: 'eof', start, end: start };
     }
@@ -310,9 +386,21 @@ export class Lexer {
         if (end - start > REGULAR_NUMBER_LENGTH) {
           this.context.irregularToken?.(this.base + start, 'number');
         }
-        return numberToken(this.bytes, start, end);
+        if (this.spans === undefined) {
+          return numberToken(this.bytes, start, end);
+        }
+        const token = tokenRange(this.spans, start, end);
+        return numberToken(token.bytes, start - token.base, end - token.base, token.base);
       }
-      return { kind: 'keyword', keyword: KEYWORDS.get(latin1(this.bytes, start, end)) ?? 'other', start, end };
+      let text: string;
+      if (this.spans === undefined) {
+        text = latin1(this.bytes, start, end);
+      } else {
+        const token = tokenRange(this.spans, start, end);
+        text = latin1(token.bytes, start - token.base, end - token.base);
+      }
+      const keyword = KEYWORDS.get(text) ?? 'other';
+      return this.context.keywordSpelling === true ? { kind: 'keyword', keyword, start, end, spelling: text } : { kind: 'keyword', keyword, start, end };
     }
     switch (byte) {
       case 0x2f: {
@@ -328,13 +416,13 @@ export class Lexer {
         return this.readLiteralString(start);
       }
       case 0x3c: {
-        if (!this.atEnd(start + 1) && this.bytes[start + 1] === 0x3c) {
+        if (!this.atEnd(start + 1) && byteAt(this.source, start + 1) === 0x3c) {
           return { kind: 'dictionaryOpen', start, end: start + 2 };
         }
         return this.readHexString(start);
       }
       case 0x3e: {
-        if (!this.atEnd(start + 1) && this.bytes[start + 1] === 0x3e) {
+        if (!this.atEnd(start + 1) && byteAt(this.source, start + 1) === 0x3e) {
           return { kind: 'dictionaryClose', start, end: start + 2 };
         }
         break;
@@ -349,12 +437,12 @@ export class Lexer {
   // ISO 32000-1:2008, 7.3.5, rule a): "A NUMBER SIGN (23h) (#) in a name shall be written by using its 2-digit hexadecimal code (23), preceded by the NUMBER SIGN."
   private readName(start: number): Token {
     const end = this.regularEnd(start);
-    const { bytes } = this;
+    const { bytes, base } = this.spans === undefined ? { bytes: this.bytes, base: 0 } : tokenRange(this.spans, start, end);
     const decoded: Array<number> = [];
     for (let index = start + 1; index < end; index++) {
-      const byte = bytes[index] ?? 0;
-      const high = byte === 0x23 && index + 1 < end ? hexValue(bytes[index + 1]) : -1;
-      const low = high >= 0 && index + 2 < end ? hexValue(bytes[index + 2]) : -1;
+      const byte = bytes[index - base] ?? 0;
+      const high = byte === 0x23 && index + 1 < end ? hexValue(bytes[index + 1 - base]) : -1;
+      const low = high >= 0 && index + 2 < end ? hexValue(bytes[index + 2 - base]) : -1;
       if (byte !== 0x23) {
         decoded.push(byte);
       } else if (low >= 0) {
@@ -373,7 +461,7 @@ export class Lexer {
       this.warn({ code: 'name-too-long', detail: `a name has ${String(decoded.length)} bytes` }, start);
     }
     const { names, irregularToken } = this.context;
-    if (irregularToken !== undefined && (decoded.includes(0) || decoded.length > 127 || malformed(bytes, start + 1, end))) {
+    if (irregularToken !== undefined && (decoded.includes(0) || decoded.length > 127 || malformed(bytes, start + 1 - base, end - base))) {
       irregularToken(this.base + start, 'name');
     }
     const candidate = Uint8Array.from(decoded);
@@ -398,13 +486,13 @@ export class Lexer {
 
   // ISO 32000-1:2008, 7.3.4.2 defines literal strings: balanced parentheses, the escapes of Table 3, line continuation and end-of-line normalisation.
   private readLiteralString(start: number): Token {
-    const { bytes } = this;
+    const { bytes, spans } = this;
     const output = new ByteWriter();
     let depth = 1;
     let index = start + 1;
     for (;;) {
       this.unterminated(index, start, 'literal string');
-      const byte = bytes[index] ?? 0;
+      const byte = (spans === undefined ? bytes[index] : spans.at(index)) ?? 0;
       index++;
       if (byte === 0x5c) {
         this.unterminated(index, start, 'literal string');
@@ -412,7 +500,7 @@ export class Lexer {
       } else if (byte === 0x0d) {
         // "An end-of-line marker appearing within a literal string without a preceding REVERSE SOLIDUS shall be treated as a byte value of (0Ah), irrespective of whether the end-of-line marker was a CARRIAGE RETURN (0Dh), a LINE FEED (0Ah), or both."
         this.unterminated(index, start, 'literal string');
-        if (bytes[index] === 0x0a) {
+        if ((spans === undefined ? bytes[index] : spans.at(index)) === 0x0a) {
           index++;
         }
         output.writeByte(0x0a);
@@ -429,15 +517,19 @@ export class Lexer {
         output.writeByte(byte);
       }
     }
-    if (this.context.irregularToken !== undefined && bytes.subarray(start, index).includes(0x0d)) {
-      this.context.irregularToken(this.base + start, 'string');
+    const callback = this.context.irregularToken;
+    if (callback !== undefined) {
+      const cr = spans === undefined ? bytes.subarray(start, index).includes(0x0d) : spans.indexOf(0x0d, start, index) >= 0;
+      if (cr) {
+        callback(this.base + start, 'string');
+      }
     }
     return { kind: 'string', bytes: output.toUint8Array(), encoding: 'literal', start, end: index };
   }
 
   private readEscape(position: number, output: ByteWriter, start: number): number {
-    const { bytes } = this;
-    const letter = bytes[position] ?? 0;
+    const { bytes, spans } = this;
+    const letter = (spans === undefined ? bytes[position] : spans.at(position)) ?? 0;
     const simple = ESCAPES.get(letter);
     if (simple !== undefined) {
       output.writeByte(simple);
@@ -449,7 +541,7 @@ export class Lexer {
       let index = position;
       while (index < position + 3) {
         this.unterminated(index, start, 'literal string');
-        const digit = bytes[index] ?? 0;
+        const digit = (spans === undefined ? bytes[index] : spans.at(index)) ?? 0;
         if (digit < 0x30 || digit > 0x37) {
           break;
         }
@@ -462,7 +554,7 @@ export class Lexer {
     // "The REVERSE SOLIDUS (5Ch) (backslash character) at the end of a line shall be used to indicate that the string continues on the following line. A conforming reader shall disregard the REVERSE SOLIDUS and the end-of-line marker following it"
     if (letter === 0x0d) {
       this.unterminated(position + 1, start, 'literal string');
-      return bytes[position + 1] === 0x0a ? position + 2 : position + 1;
+      return (spans === undefined ? bytes[position + 1] : spans.at(position + 1)) === 0x0a ? position + 2 : position + 1;
     }
     if (letter === 0x0a) {
       return position + 1;
@@ -473,13 +565,13 @@ export class Lexer {
 
   // ISO 32000-1:2008, 7.3.4.3: white space is ignored, and "if there is an odd number of digits—the final digit shall be assumed to be 0."
   private readHexString(start: number): Token {
-    const { bytes } = this;
+    const { bytes, spans } = this;
     const output = new ByteWriter();
     let high = -1;
     let index = start + 1;
     for (;;) {
       this.unterminated(index, start, 'hexadecimal string');
-      const byte = bytes[index] ?? 0;
+      const byte = (spans === undefined ? bytes[index] : spans.at(index)) ?? 0;
       index++;
       if (byte === 0x3e) {
         break;
@@ -505,3 +597,9 @@ export class Lexer {
     return { kind: 'string', bytes: output.toUint8Array(), encoding: 'hex', start, end: index };
   }
 }
+
+const EMPTY = new Uint8Array();
+
+/** Creates a lexer over one contiguous or segmented window. */
+export const lexerForView = (bytes: ByteView, base: number, start: number, final: boolean, context: LexContext): Lexer =>
+  SpanView.is(bytes) ? new Lexer({ bytes: EMPTY, base, final }, start, context, bytes) : new Lexer({ bytes, base, final }, start, context);

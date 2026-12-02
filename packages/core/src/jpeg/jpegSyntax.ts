@@ -1,5 +1,8 @@
+import type { ByteView } from '../bytes/spanView.ts';
 import type { ParseReason } from '../error/parseError.ts';
 
+import { checkByteLength } from '../bytes/fixedBytes.ts';
+import { byteAt as at, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 
 /** One component of a frame header: its identifier, sampling factors and quantization table selector (ITU-T T.81 (1992), B.2.2). */
@@ -31,14 +34,14 @@ export interface HuffmanTable {
 }
 
 /** Builds a checked DHT definition when a scan selects it, using the work already charged for its 16 counts and symbols. */
-export const buildHuffmanTable = (data: Uint8Array, start: number, symbolCount: number): HuffmanTable => {
+export const buildHuffmanTable = (data: ByteView, start: number, symbolCount: number): HuffmanTable => {
   const symbols = data.slice(start + 16, start + 16 + symbolCount);
   const codes = new Uint16Array(LOOKUP_SIZE + 2 * (MAX_CODE_LENGTH - HUFFMAN_LOOKAHEAD));
   let code = 0;
   let offset = 0;
   // ITU-T T.81 (1992), F.2.2.3 and Figure F.15: assign consecutive codes within each length, then shift left before the next length.
   for (let length = 1; length <= MAX_CODE_LENGTH; length++) {
-    const count = data[start + length - 1] ?? 0;
+    const count = at(data, start + length - 1) ?? 0;
     if (length <= HUFFMAN_LOOKAHEAD) {
       const suffix = HUFFMAN_LOOKAHEAD - length;
       for (let index = 0; index < count; index++) {
@@ -90,13 +93,13 @@ const byteAt = (data: Uint8Array, offset: number): number => data[offset] ?? fai
 export const invalid: typeof fail = fail;
 
 /** The byte at `offset`, or a truncation error past the end. */
-export const byte: typeof byteAt = byteAt;
+export const byte = (data: ByteView, offset: number): number => at(data, offset) ?? fail(offset, 'truncated marker segment', 'image-truncated');
 
 /** The big-endian 16-bit value at `offset`. */
-export const word = (data: Uint8Array, offset: number): number => byte(data, offset) * 256 + byte(data, offset + 1);
+export const word = (data: ByteView, offset: number): number => byte(data, offset) * 256 + byte(data, offset + 1);
 
 /** The bounds of the marker segment whose length field is at `position` (ITU-T T.81 (1992), B.1.1.4). */
-export const segment = (data: Uint8Array, position: number): SegmentBounds => {
+export const segment = (data: ByteView, position: number): SegmentBounds => {
   const length = word(data, position);
   if (length < 2) {
     return invalid(position, 'marker segment length is invalid');
@@ -110,11 +113,15 @@ export const segment = (data: Uint8Array, position: number): SegmentBounds => {
 /** Reads the bits of one scan's entropy-coded data. */
 export class EntropyReader {
   private readonly data: Uint8Array;
-  private readonly end: number;
-  private position: number;
+  protected readonly end: number;
+  protected position: number;
   /** The unread bits occupy the low `count` bits, with the next bit at their high end. */
-  private bits = 0;
-  private count = 0;
+  protected bits = 0;
+  protected count = 0;
+
+  checkInput(): void {
+    // The contiguous reader reports truncated entropy data itself.
+  }
 
   constructor(data: Uint8Array, start: number, end: number) {
     this.data = data;
@@ -123,7 +130,7 @@ export class EntropyReader {
   }
 
   // ITU-T T.81 (1992), F.2.2.5: only FF 00 contributes an FF byte. Leave FF at the cursor until a read needs its bits.
-  private refill(): boolean {
+  protected refill(): boolean {
     const { data, position, count } = this;
     if (position >= this.end) {
       return false;
@@ -150,7 +157,7 @@ export class EntropyReader {
 
   // The buffer is empty and refill stopped at FF or the end of the scan.
   // The scan walk includes both bytes of each stuffed byte and restart marker in the scan.
-  private requireByte(): void {
+  protected requireByte(): void {
     const { position } = this;
     if (position >= this.end) {
       return fail(position, 'truncated entropy data', 'image-truncated');
@@ -273,12 +280,102 @@ export class EntropyReader {
   }
 
   // Every whole unread byte advanced the input cursor by one. A stuffed byte enters the buffer only when a read consumes part of it.
-  private consumedPosition(): number {
+  protected consumedPosition(): number {
     return this.position - (this.count >>> 3);
   }
 
-  private hasPadBits(): boolean {
+  protected hasPadBits(): boolean {
     const mask = (1 << (this.count & 7)) - 1;
     return ((this.bits >>> (this.count & ~7)) & mask) === mask;
   }
 }
+
+const EMPTY = new Uint8Array();
+
+class SpanEntropyReader extends EntropyReader {
+  private readonly source: SpanView;
+  private span: Uint8Array = EMPTY;
+  private spanStart = 0;
+  private spanEnd = 0;
+
+  constructor(data: SpanView, start: number, end: number) {
+    super(EMPTY, start, end);
+    this.source = data;
+  }
+
+  override checkInput(): void {
+    checkByteLength(this.span);
+  }
+
+  protected override refill(): boolean {
+    const { position, count } = this;
+    if (position >= this.end) {
+      return false;
+    }
+    if (position >= this.spanEnd || position < this.spanStart) {
+      const { bytes, start } = this.source.containing(position);
+      this.span = bytes;
+      this.spanStart = start;
+      this.spanEnd = Math.min(start + bytes.length, this.end);
+    }
+    const offset = position - this.spanStart;
+    const first = this.span[offset] ?? 0;
+    if (first === 0xff) {
+      return false;
+    }
+    if (count <= 8 && position + 2 < this.spanEnd) {
+      const second = this.span[offset + 1] ?? 0;
+      const third = this.span[offset + 2] ?? 0;
+      if (second !== 0xff && third !== 0xff) {
+        this.bits = (this.bits << 24) | (first << 16) | (second << 8) | third;
+        this.count = count + 24;
+        this.position = position + 3;
+        return true;
+      }
+    }
+    this.bits = (this.bits << 8) | first;
+    this.count = count + 8;
+    this.position = position + 1;
+    return true;
+  }
+
+  protected override requireByte(): void {
+    const { position } = this;
+    if (position >= this.end) {
+      return fail(position, 'truncated entropy data', 'image-truncated');
+    }
+    if (byte(this.source, position + 1) !== 0) {
+      return fail(position, 'marker inside entropy code');
+    }
+    this.position = position + 2;
+    this.bits = 0xff;
+    this.count = 8;
+  }
+
+  override restart(number: number): void {
+    const position = this.consumedPosition();
+    this.position = position;
+    if (!this.hasPadBits()) {
+      return fail(position, 'invalid pad bits before restart marker');
+    }
+    this.count = 0;
+    const offset = position - this.spanStart;
+    if (offset >= 0 && position + 1 < this.spanEnd && this.span[offset] === 0xff && this.span[offset + 1] === 0xd0 + number) {
+      this.position = position + 2;
+      return;
+    }
+    if (this.position >= this.end || byte(this.source, this.position++) !== 0xff) {
+      return fail(this.position, 'restart marker is missing');
+    }
+    while (this.position < this.end && this.source.at(this.position) === 0xff) {
+      this.position++;
+    }
+    if (byte(this.source, this.position++) !== 0xd0 + number) {
+      return fail(this.position, 'restart marker sequence is invalid');
+    }
+  }
+}
+
+/** Selects an entropy reader once per scan. */
+export const entropyReader = (data: ByteView, start: number, end: number): EntropyReader =>
+  SpanView.is(data) ? new SpanEntropyReader(data, start, end) : new EntropyReader(data, start, end);

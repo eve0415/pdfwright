@@ -7,8 +7,8 @@ import { unreadable } from '../../content/unreadable.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { md5 } from '../../hash/md5.ts';
+import { streamMd5 } from '../../hash/streamMd5.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { streamMd5 } from '../../object/streamBytes.ts';
 
 const SUBTYPE = pdfName('Subtype').bytes;
 const PROCESS = pdfName('Process').bytes;

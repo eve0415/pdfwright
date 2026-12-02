@@ -1,6 +1,7 @@
 import type { OperationLimits } from '../document/operation.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 
+import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { operationBudgets, withBudgets } from '../document/operation.ts';
 
 /** A saved PDF held as ordered chunks with views of the source file, segmented stream spans, contiguous stream data of 16,384 bytes or more, and new buffers. Views may share memory with the document. Leave each chunk unchanged. */
@@ -43,7 +44,7 @@ const WRITTEN: SaveDetails = { mode: 'full', warnings: [] };
 
 export const savedPdf = (input: ReadonlyArray<Uint8Array>, details: SaveDetails = WRITTEN): BufferedSavedPdf => {
   const chunks = Object.freeze([...input]);
-  const byteLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const byteLength = chunks.reduce((sum, chunk) => sum + checkByteLength(chunk).length, 0);
   return {
     kind: 'buffered',
     chunks,
@@ -54,7 +55,7 @@ export const savedPdf = (input: ReadonlyArray<Uint8Array>, details: SaveDetails 
       const bytes = new Uint8Array(byteLength);
       let offset = 0;
       for (const chunk of chunks) {
-        bytes.set(chunk, offset);
+        bytes.set(checkByteLength(chunk), offset);
         offset += chunk.length;
       }
       return bytes;
@@ -67,7 +68,7 @@ export const savedPdf = (input: ReadonlyArray<Uint8Array>, details: SaveDetails 
           if (chunk === undefined) {
             controller.close();
           } else {
-            controller.enqueue(chunk);
+            controller.enqueue(checkByteLength(chunk));
           }
         },
       });
@@ -110,7 +111,7 @@ export const streamedPdf = (generate: () => Generator<Uint8Array>, details: Save
       const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
       let offset = 0;
       for (const chunk of chunks) {
-        bytes.set(chunk, offset);
+        bytes.set(checkByteLength(chunk), offset);
         offset += chunk.length;
       }
       return bytes;

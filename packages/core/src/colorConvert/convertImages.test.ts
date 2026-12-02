@@ -4,10 +4,14 @@ import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { pdfReference } from '../object/pdfObject.ts';
+import { streamDescriptorBytes } from '../object/streamBytes.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertToCmyk } from './convertToCmyk.ts';
@@ -166,4 +170,61 @@ describe('maxImageBytes', () => {
     const enormous = drawing('/Width 100000/Height 100000/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode', deflateZlib(new Uint8Array(1024)));
     expect(reasonOf(() => convertToCmyk(loadDocument(enormous), CONVERSION))).toBe('ResourceLimitError max-image-bytes');
   });
+});
+
+const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [0xff, marker, 0, payload.length + 2, ...payload];
+
+it('reads, transcodes and retains segmented JPEG data without caching a join', () => {
+  // ITU-T T.81 (1992), B.2: one 8 × 8 MCU with three components and one bit each for DC category zero and AC end-of-block.
+  const table = (selector: number): Array<number> => segment(0xc4, [selector, 1, ...new Uint8Array(15), 0]);
+  const jpeg = Uint8Array.of(
+    0xff,
+    0xd8,
+    ...segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, 1, 1, 19, 41, 57]),
+    ...segment(0xdb, [0, ...new Uint8Array(64).fill(1)]),
+    ...table(0),
+    ...table(0x10),
+    ...segment(0xc0, [8, 0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]),
+    ...segment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 63, 0]),
+    0x03,
+    0xff,
+    0xd9,
+  );
+  const bytes = drawing('/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode', jpeg);
+  const offset = latin1Text(bytes).indexOf(latin1Text(jpeg));
+  const spans = [
+    bytes.subarray(0, offset + 1),
+    bytes.subarray(offset + 1, offset + 14),
+    bytes.subarray(offset + 14, offset + jpeg.length - 2),
+    bytes.subarray(offset + jpeg.length - 2),
+  ];
+  const reference = pdfReference(5, 0);
+  for (const mode of ['transcode', 'keep-icc-tagged'] as const) {
+    const contiguous = loadDocument(bytes);
+    const split = loadDocument(spans);
+    const stored = split.encodedStream(reference).data;
+    contiguous.encodedStream(reference);
+    const store = internalsOf(split)?.objects.store;
+    if (store === undefined) {
+      throw new Error('expected an object store');
+    }
+    const check = charged(split, () => {
+      const image = decodeJpeg(stored);
+      expect([image.width, image.height, image.components, image.iccProfile]).toStrictEqual([8, 8, 3, Uint8Array.of(19, 41, 57)]);
+      expect([...image.rows()]).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(24).fill(128)));
+    });
+    expect(check).toBe(0);
+    const options = { ...CONVERSION, compressedRgbImages: mode };
+    const baseCost = charged(contiguous, () => convertToCmyk(contiguous, options));
+    const spanCost = charged(split, () => convertToCmyk(split, options));
+    expect(spanCost - baseCost).toBe(mode === 'transcode' ? 0 : streamDescriptorBytes(spans.length));
+    const kept = mode === 'keep-icc-tagged';
+    expect(kept ? split.encodedStream(reference).data : undefined).toStrictEqual(kept ? stored : undefined);
+    expect(
+      charged(split, () => {
+        expect(store.joinStream(stored)).toStrictEqual(jpeg);
+      }),
+    ).toBe(jpeg.length);
+    expect(split.save().toBytes()).toStrictEqual(contiguous.save().toBytes());
+  }
 });

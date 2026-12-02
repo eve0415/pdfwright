@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { md5 } from '../hash/md5.ts';
+import { streamMd5 } from '../hash/streamMd5.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
-import { retainStreamBytes, sameStreamBytes, streamMd5 } from './streamBytes.ts';
+import { contiguousStreamBytes, retainStreamBytes, sameStreamBytes, streamSpans } from './streamBytes.ts';
 
 const split = (data: Uint8Array) => ({ byteLength: data.length, spans: [data.subarray(0, 2), data.subarray(2)] });
 
@@ -23,17 +25,26 @@ describe('segmented stream bytes', () => {
     expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
-  it('retains a copy of a span in resizable memory', () => {
+  it('borrows a resizable span at its original length and refuses it after shrinking', () => {
     const memory = new ArrayBuffer(3, { maxByteLength: 6 });
     const span = new Uint8Array(memory);
     span.set([3, 5, 7]);
     const first = Uint8Array.of(1, 2);
-    const meter = processedBytesBudget(128 + 256 * 2 + 3);
+    const meter = processedBytesBudget(128 + 256 * 2);
     const retained = retainStreamBytes({ byteLength: 5, spans: [first, span] }, meter);
-    span.fill(23);
+    memory.resize(6);
+    span.set([11, 13, 17, 19], 2);
+    expect(contiguousStreamBytes(retained)).toStrictEqual(Uint8Array.of(1, 2, 3, 5, 11));
+    expect(meter.used).toBe(128 + 256 * 2);
     memory.resize(2);
-    expect(retained).toStrictEqual({ byteLength: 5, spans: [first, Uint8Array.of(3, 5, 7)] });
-    expect(meter.used).toBe(128 + 256 * 2 + 3);
+    const read = () => contiguousStreamBytes(retained);
+    expect(read).toThrow(InvalidArgumentError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+  });
+
+  it('reads a byte array with a spans property as one span', () => {
+    const bytes = Object.assign(Uint8Array.of(5, 11), { spans: [Uint8Array.of(19), Uint8Array.of(29)] });
+    expect(streamSpans(bytes)).toStrictEqual([bytes]);
   });
 
   it('hashes all spans in their byte order', () => {
