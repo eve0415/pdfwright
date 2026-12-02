@@ -78,7 +78,7 @@ export { placePage } from './document/place/placePage.ts';
 export type { PlacePageOptions } from './document/place/placePage.ts';
 export type { PdfForm, PlacementReport } from './document/formRecord.ts';
 export { loadDocument } from './document/loadDocument.ts';
-export type { LoadOptions, LoadedDocument, SaveOptions } from './document/loadDocument.ts';
+export type { LoadOptions, LoadedDocument, ObjectLocation, SaveOptions } from './document/loadDocument.ts';
 export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './document/loadedStreams.ts';
 export type { StreamFilter } from './filter/decodeStream.ts';
 export type { DocumentStructure, StructureStatus } from './document/readStructure.ts';
