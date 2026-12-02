@@ -247,6 +247,8 @@ The inspection functions bound content interpretation as follows. A form, tiling
 
 Identical codespace ranges and opaque fills under the same clip are indexed once. Inherited codespace ranges are shared between CMaps instead of copied into each child.
 
+`extractText` tests each glyph's boxes and each opaque rectangle fill against the clipping path in force, and charges the tests to the call's `maxProcessedBytes` in steps of 4 bytes: one step for each path of the clip a test visits and for each edge a point test walks, and for a box, 16 steps for each path whose bounds it meets and 4 for each edge of that path. Past the budget, the call throws `ResourceLimitError` with reason `max-processed-bytes`. A clip of more than 10,000 vertices is not tested, and the glyphs under it are classified `unknown`.
+
 ### Fonts
 
 `listFonts(document)` returns one entry per font dictionary the pages reach through their resources, with its subtype, name, descendant CIDFont, embedding, subset tag, encoding, ToUnicode state and problems, the pages whose resources reach it (`pages`) and the pages whose content shows text with it (`shownOn`).

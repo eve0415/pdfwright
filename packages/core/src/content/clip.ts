@@ -1,6 +1,8 @@
 import type { Matrix } from './matrix.ts';
 import type { Point } from './path.ts';
 
+import { currentMeter } from '../document/operation.ts';
+
 import { MAX_CLIP_VERTICES, PathBuilder } from './path.ts';
 
 /** Four corners in page space, as x y pairs, in order around the quadrilateral. */
@@ -32,7 +34,23 @@ interface ClipPath {
   readonly polygons: ReadonlyArray<ReadonlyArray<Point>>;
   readonly rule: FillRule;
   readonly bounds: Bounds;
+  /** The edges a test against the path walks: one for each point of every polygon of two or more points. */
+  readonly edges: number;
 }
+
+// Bytes charged to the operation's processed-bytes budget for each step of classifying against a clip. A step is one path visited or one edge a point test walks, which costs about as much as inflating four bytes.
+const STEP_BYTES = 4;
+// Steps charged for each edge that classifying a quad against a path walks, which tests the edge against every side of the quad.
+const QUAD_EDGE_STEPS = 4;
+// Steps charged for sampling a quad and setting up its sides against a path whose bounds it overlaps, which costs about as much as walking that many edges.
+const QUAD_SETUP_STEPS = 16;
+
+const charge = (steps: number): void => {
+  currentMeter().charge(STEP_BYTES * steps);
+};
+
+const edgeCount = (polygons: ReadonlyArray<ReadonlyArray<Point>>): number =>
+  polygons.reduce((total, polygon) => total + (polygon.length > 1 ? polygon.length : 0), 0);
 
 const boundsOf = (points: Iterable<Point>): Bounds => {
   let [left, bottom, right, top] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -73,8 +91,10 @@ const edgesOf = function* (polygons: ReadonlyArray<ReadonlyArray<Point>>): Gener
 const insidePath = (path: ClipPath, p: Point): boolean => {
   const { bounds } = path;
   if (p[0] < bounds.left - ON_EDGE || p[0] > bounds.right + ON_EDGE || p[1] < bounds.bottom - ON_EDGE || p[1] > bounds.top + ON_EDGE) {
+    charge(1);
     return false;
   }
+  charge(1 + path.edges);
   let winding = 0;
   for (const [a, b] of edgesOf(path.polygons)) {
     if (onSegment(a, b, p)) {
@@ -104,9 +124,11 @@ const strictlyInsideQuad = (corners: ReadonlyArray<Point>, p: Point): boolean =>
 };
 
 const classifyAgainst = (path: ClipPath, corners: ReadonlyArray<Point>, quadBounds: Bounds): 'inside' | 'outside' | 'partial' => {
+  charge(1);
   if (!overlaps(path.bounds, quadBounds)) {
     return 'outside';
   }
+  charge(QUAD_SETUP_STEPS);
   const [x0, y0] = corners[0] ?? [0, 0];
   const [x2, y2] = corners[2] ?? [0, 0];
   const samples = [...corners, [(x0 + x2) / 2, (y0 + y2) / 2] as const];
@@ -116,6 +138,7 @@ const classifyAgainst = (path: ClipPath, corners: ReadonlyArray<Point>, quadBoun
   }
   // All samples agree, but the boundary may still pass through the quad: an edge crossing one of its sides, a vertex within it, or an edge between two points of its boundary, whose midpoint is then within it.
   const sides = corners.map((corner, index) => [corner, corners[(index + 1) % corners.length] ?? corner] as const);
+  charge(QUAD_EDGE_STEPS * path.edges);
   for (const edge of edgesOf(path.polygons)) {
     const [[ax, ay], [bx, by]] = edge;
     const midpoint = [(ax + bx) / 2, (ay + by) / 2] as const;
@@ -171,7 +194,7 @@ export class Clip {
       return new Clip(undefined, undefined, vertices);
     }
     const polygons = path.polygons();
-    return new Clip(this, { polygons, rule, bounds: boundsOf(polygons.flat()) }, vertices);
+    return new Clip(this, { polygons, rule, bounds: boundsOf(polygons.flat()), edges: edgeCount(polygons) }, vertices);
   }
 
   /** This clip intersected with a path whose shape is not known, such as glyph outlines, which makes every later classification `unknown`. */
@@ -190,7 +213,7 @@ export class Clip {
     }
   }
 
-  /** Whether a point in page space is inside the clip; `unknown` past MAX_CLIP_VERTICES. */
+  /** Whether a point in page space is inside the clip; `unknown` past MAX_CLIP_VERTICES. Charges the running operation for the paths and edges it visits. */
   classifyPoint(x: number, y: number): 'inside' | 'outside' | 'unknown' {
     if (this === Clip.NONE) {
       return 'inside';
@@ -209,6 +232,7 @@ export class Clip {
   /**
    * Whether a quad in page space lies inside the clip, outside it, or across its boundary; `unknown` past MAX_CLIP_VERTICES.
    * A quad that crosses two or more of the clip's paths is classified against their intersection by a grid of points over it: when none lies inside every path, it is outside, so a sliver of the intersection narrower than the grid's spacing reads as outside.
+   * Charges the running operation for the paths and edges it visits.
    */
   classifyQuad(quad: Quad): ClipClass {
     if (this === Clip.NONE) {
