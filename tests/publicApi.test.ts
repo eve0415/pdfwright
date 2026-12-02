@@ -125,6 +125,7 @@ describe('public API', () => {
         'pdfX4Rules',
         'placePage',
         'pngToRgba8',
+        'prepareImage',
         'preparePdfX4Pages',
         'pt',
         'readContentOperations',

@@ -4,7 +4,8 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 const prototype = Reflect.getPrototypeOf(Uint8Array.prototype);
 // ECMA-262, 23.2.3.2: the typed array's buffer getter returns its backing buffer from an internal slot.
-const bufferOf: ((this: Uint8Array) => ArrayBufferLike) | null | undefined = prototype && Reflect.getOwnPropertyDescriptor(prototype, 'buffer')?.get;
+const bufferOf: ((this: Uint8Array | Uint8ClampedArray) => ArrayBufferLike) | null | undefined =
+  prototype && Reflect.getOwnPropertyDescriptor(prototype, 'buffer')?.get;
 const offsetOf = prototype && Reflect.getOwnPropertyDescriptor(prototype, 'byteOffset')?.get;
 const lengthOf = prototype && Reflect.getOwnPropertyDescriptor(prototype, 'byteLength')?.get;
 const resizableOf = Reflect.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'resizable')?.get;
@@ -25,7 +26,7 @@ const isFixedArrayBuffer = (buffer: ArrayBufferLike): boolean => {
   }
 };
 
-const checkEmptyView = (bytes: Uint8Array): void => {
+const checkEmptyView = (bytes: Uint8Array | Uint8ClampedArray): void => {
   // ECMA-262, 23.2.3.1: at validates the receiver before checking the index, distinguishing an empty array from a detached or out-of-bounds view.
   try {
     Uint8Array.prototype.at.call(bytes, 0);
@@ -38,12 +39,12 @@ const checkEmptyView = (bytes: Uint8Array): void => {
 };
 
 /** Makes a plain, fixed-length view of input bytes without consulting properties of the supplied view. */
-export const borrowBytes = (bytes: Uint8Array): Uint8Array => {
+export const borrowBytes = (bytes: Uint8Array | Uint8ClampedArray): Uint8Array => {
   const buffer = bufferOf?.call(bytes);
   const offset: unknown = offsetOf?.call(bytes);
   const length: unknown = lengthOf?.call(bytes);
   if (buffer === undefined || typeof offset !== 'number' || typeof length !== 'number') {
-    throw new InvalidArgumentError('input must be a Uint8Array', 'invalid-stream-data');
+    throw new InvalidArgumentError('input must be a Uint8Array or Uint8ClampedArray', 'invalid-stream-data');
   }
   if (length === 0) {
     checkEmptyView(bytes);

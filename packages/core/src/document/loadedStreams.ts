@@ -51,7 +51,11 @@ export interface DecodedStream {
 export interface EncodedStream {
   /** A copy of the stream dictionary as written, including any edits. Its Length entry can differ from data.byteLength. */
   readonly dictionary: PdfDictionaryEntries;
-  /** The encoded bytes, as one array or as ordered views of the input segments. Edited data may share its arrays with the document. Generated streams return fresh bytes. Do not change the arrays or transfer their buffers. */
+  /**
+   * The encoded bytes, as one array or as ordered views of the input segments. Edited data may share its arrays with the document. Generated streams return fresh bytes.
+   * An appended prepared image shares its arrays with later saves and every document that attaches the same source.
+   * Do not change the arrays or transfer their buffers. A later save that reaches a detached span throws InvalidArgumentError with reason `detached-input`.
+   */
   readonly data: StreamBytes;
   /** The full filter names in decoding order, paired with copies of their decode parameter dictionaries. */
   readonly filters: ReadonlyArray<StreamFilter>;

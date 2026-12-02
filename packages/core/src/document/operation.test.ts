@@ -608,6 +608,7 @@ describe('every public entry point that takes a document', () => {
     'pdfReference',
     'pdfString',
     'pngToRgba8',
+    'prepareImage',
     'pt',
     'readContentOperations',
     'readXmp',

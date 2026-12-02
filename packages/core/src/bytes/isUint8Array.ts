@@ -7,3 +7,9 @@ export const isUint8Array = (value: unknown): value is Uint8Array => {
   const name: unknown = typedArrayName?.call(value);
   return name === 'Uint8Array';
 };
+
+/** Whether the value's intrinsic typed array name is Uint8ClampedArray. */
+export const isUint8ClampedArray = (value: unknown): value is Uint8ClampedArray => {
+  const name: unknown = typedArrayName?.call(value);
+  return name === 'Uint8ClampedArray';
+};

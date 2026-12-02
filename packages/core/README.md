@@ -32,6 +32,53 @@ Calling `save()` or `save(undefined)` defaults to `objectStreams: 'preserve'`, w
 
 Both modes use the same trailer `ID` when `fileIdentifier` is supplied or an XMP packet is written. The XMP identifier is derived from the objects before packing so it can be used in the packet and the trailer. In other cases the identifier hashes the serialized body and trailer fields, so it depends on the layout written. Repeated saves with the same options produce the same bytes. `toStream()` reads the saved chunks. Each span of segmented stream data is emitted as its own chunk, and a contiguous stream of 16,384 bytes or more remains a view of its stored array.
 
+## Writing images
+
+`document.image(options)` accepts raw `ImageOptions`: positive integer `width` and `height`, `samples`, and either an 8-bit `colorSpace` (`'DeviceGray'`, `'DeviceRGB'`, `'DeviceCMYK'` or a Separation from this document) or `'ImageMask'` with `bitsPerComponent: 1`.
+Eight-bit samples have one byte per component, in pixel order; a stencil packs each row into `Math.ceil(width / 8)` bytes.
+An optional `softMask: { width, height, samples }` has one gray byte per pixel and its own dimensions.
+Image and soft-mask samples accept `Uint8Array` and `Uint8ClampedArray`; other array types throw `InvalidArgumentError` with reason `invalid-stream-data`.
+Invalid dimensions, sample lengths or bit depths throw `ValidationError` without a reason.
+
+Raw images and their soft masks are Flate-compressed during `document.image`, once, and every save reuses those encoded bytes.
+Registration does this work in created and loaded documents even when the image is never drawn or the document is never saved.
+To share the same encoding across documents, call `prepareImage` once and attach its `PreparedImage` with `document.image({ source, colorSpace })`:
+
+```ts
+import { createDocument, prepareImage, pt, rect } from '@pdfwright/core';
+
+const source = prepareImage({
+  width: 2,
+  height: 1,
+  components: 3,
+  bitsPerComponent: 8,
+  samples: Uint8Array.of(255, 0, 0, 0, 128, 255),
+});
+const documents = [createDocument(), createDocument()];
+for (const document of documents) {
+  const image = document.image({ source, colorSpace: 'DeviceRGB' });
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+    content.image(image, [100, 0, 0, 50, 0, 0]);
+  });
+}
+const saved = documents.map(document => document.save());
+```
+
+`PrepareImageOptions` takes the same dimensions, samples and optional soft mask, with `components` instead of `colorSpace`: 1 for gray or Separation, 3 for RGB, 4 for CMYK, and 1 for a 1-bit stencil.
+Attaching requires a matching colour space and bit depth; a mismatch, a forged source handle or a Separation from another document throws `ValidationError` without a reason.
+Supplying raw image fields alongside a prepared source throws `InvalidArgumentError` with reason `invalid-image-options`.
+The returned `PdfImage` belongs to the attaching document; the prepared source can be shared by created and loaded documents, including different documents' Separations.
+Attaching the same source with the same colour space in one document returns the same `PdfImage` and uses one image XObject.
+
+Encoding reads the caller's arrays synchronously without retaining or copying the raw samples.
+During encoding, the input, compression scratch and encoded output coexist; after the call returns, the library keeps only the encoded image and soft-mask arrays plus their dimensions and component layout.
+The caller can then change or release the input arrays.
+Every save and every document that attaches a prepared source uses the same encoded arrays.
+Save chunks containing contiguous stream data of at least 16,384 bytes borrow those arrays, as do stream spans returned by `encodedStream` for an appended image.
+Keep returned chunks and spans unchanged and their buffers attached.
+Transferring a shared image buffer makes subsequent saves that write it throw `InvalidArgumentError` with reason `detached-input`, including saves from other documents that attached the source.
+Use `toBytes()` for an independent copy.
+
 ## Placing a PDF page
 
 Use `placePage` to copy a loaded page's artwork and resources into a form, then draw it with `content.form`. The form occupies `[0, 0, width, height]` in PDF points after the source page's rotation and UserUnit. The placement matrix applies in the target's user space under the current transform and clip. The draw starts the form with page-initial colours, line, text and transparency settings and restores the surrounding graphics state afterwards.
@@ -206,8 +253,9 @@ Generation mismatches return `absent` under either `generationMismatch` policy. 
 `decodeStream(reference).data` is a `Uint8Array<ArrayBuffer>` owned by the caller. `encodedStream(reference).data` can share the document’s backing buffers. `contiguousStreamBytes` preserves the backing type of a contiguous input and allocates an `ArrayBuffer` when joining spans.
 
 `LoadedDocument.encodedStream(reference)` returns the stream dictionary, stored bytes and filter chain. It follows references to the filter names and parameter dictionaries one step per entry. The returned dictionary and filter parameter dictionaries are copies. The dictionary holds the entries as written, including edits, so `Length` may differ from `data.byteLength`. Each read checks the retained spans before returning them, including when the stream is cached.
+For an appended image made from a prepared source, `data` shares the encoded bytes with later saves and with other documents that attach that source.
 
-`PdfObject` stream data and `EncodedStream.data` use `StreamBytes`. Data held by one span is a `Uint8Array`. `SegmentedStreamBytes` has a `byteLength` and at least two nonempty `spans` in stream order, which may share a backing buffer. A loaded stream can point directly into the input segments. Edited data may share its arrays with the document, and generated streams return fresh bytes. Leave these arrays intact and keep their buffers attached. An operation that reaches a borrowed buffer that was detached or resized below its retained byte range throws `InvalidArgumentError` with reason `detached-input`. `get(reference)` returns a fresh copy of the object, including a fresh array for each span. Use `contiguousStreamBytes(data)` when an API needs one array. It borrows a contiguous array and joins segmented data into a new one.
+`PdfObject` stream data and `EncodedStream.data` use `StreamBytes`. Data held by one span is a `Uint8Array`. `SegmentedStreamBytes` has a `byteLength` and at least two nonempty `spans` in stream order, which may share a backing buffer. A loaded stream can point directly into the input segments. Edited data may share its arrays with the document, and generated streams return fresh bytes. Leave these arrays intact and keep their buffers attached by avoiding transfers. An operation that reaches a borrowed buffer that was detached or resized below its retained byte range throws `InvalidArgumentError` with reason `detached-input`. `get(reference)` returns a fresh copy of the object, including a fresh array for each span. Use `contiguousStreamBytes(data)` when an API needs one array. It borrows a contiguous array and joins segmented data into a new one.
 
 `createDocument().object(value)`, loaded-document object additions and replacements, and page resource additions take a snapshot of the span list and create a fixed-length view of each span over the same buffer, including shared or resizable buffers. Growing a buffer does not extend a retained span. A stream supplied as a single array in shared or resizable memory is copied. Segmented data without at least two nonempty `Uint8Array` spans or whose lengths do not add up to `byteLength` throws `InvalidArgumentError` with reason `invalid-stream-data`. `serializeObject` checks the same rules and returns contiguous PDF syntax and stream bytes.
 
@@ -539,6 +587,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
 - `color-conversion` — An incremental save cannot carry the colour conversion.
 - `invalid-save-options` — The save options are not an object or name an invalid save mode.
+- `invalid-image-options` — An image attachment supplies raw fields alongside a prepared source.
 - `invalid-form-matrix` — A placed form has a non-finite or singular matrix.
 - `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
 - `object-streams-incremental` — An incremental save requests generation of object streams.
@@ -547,7 +596,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `object-number-in-use` — A candidate object number reaches or exceeds the first generated object stream number.
 - `duplicate-object-number` — An object number is offered more than once for object-stream generation.
 - `not-a-stream` — A stream read names a different kind of object or an absent object.
-- `invalid-stream-data` — A stream's spans or byte length are invalid.
+- `invalid-stream-data` — A byte input has an unsupported type, invalid spans or an invalid length.
 - `detached-input` — An input buffer was detached or resized below a retained byte range.
 - `invalid-rational` — A rational value has a denominator that is not positive.
 - `cyclic-object` — An array or dictionary to copy or write contains itself.
