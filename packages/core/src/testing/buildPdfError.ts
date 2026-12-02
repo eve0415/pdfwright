@@ -1,8 +1,16 @@
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 /**
- * Why a fixture builder refused its input: `not-latin1` for text with a character above U+00FF, `classic-object-streams` for object streams in a section with a classic cross-reference table, `cross-reference-entry` for an object number, generation or object-stream member index no cross-reference entry can hold, `free-entry` for a free entry that cannot be listed, `xref-stream-number` for a cross-reference stream number on a classic section or one that no cross-reference entry can hold or that its section already uses, `classic-xref-stream-encoding` for a cross-reference stream encoding on a classic section, `table-rows` for an original classic table of more than 65,536 rows, and `original-hybrid` for a hybrid original section that `BuildPdfOptions.nonConforming` does not ask for.
- * Each is a refusal of what the caller asked the builder to write, so it is an argument error rather than a `ResourceLimitError`, which pdfwright keeps for work on input it reads.
+ * `BuildPdfError.buildReason` reports why the fixture builder refused input.
+ *
+ * - `not-latin1` — Text contains a character above U+00FF.
+ * - `classic-object-streams` — A section with a classic cross-reference table asks for object streams.
+ * - `cross-reference-entry` — An object number, generation or object-stream member index cannot fit in its cross-reference entry.
+ * - `free-entry` — The requested free entry cannot be listed.
+ * - `xref-stream-number` — A classic section names a cross-reference stream number, or the requested number cannot fit in an entry or is already used in the section.
+ * - `classic-xref-stream-encoding` — A classic section requests a cross-reference stream encoding.
+ * - `table-rows` — An original classic table would hold more than 65,536 rows.
+ * - `original-hybrid` — The original section is hybrid and `BuildPdfOptions.nonConforming` does not allow it.
  */
 export type BuildPdfReason =
   | 'not-latin1'

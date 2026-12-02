@@ -1,11 +1,22 @@
 import { PdfwrightError } from './pdfwrightError.ts';
 
 /**
- * Why an argument was refused, for the refusals callers are expected to handle by reason.
- * `not-a-stream` is a stream read whose reference resolves to a different kind of object or is absent.
- * `invalid-stream-data` is stream data whose spans or byte length are invalid.
- * `stream-options` is a decoded stream read with invalid options.
- * `invalid-form-matrix` is a placed form's non-finite or singular matrix.
+ * Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
+ *
+ * - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
+ * - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
+ * - `color-conversion` — An incremental save cannot carry the colour conversion.
+ * - `invalid-save-options` — The save options are not an object or name an invalid save mode.
+ * - `invalid-form-matrix` — A placed form has a non-finite or singular matrix.
+ * - `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
+ * - `object-streams-incremental` — An incremental save requests generation of object streams.
+ * - `object-number-limit` — A save would exceed the largest supported object number.
+ * - `invalid-object-number` — A candidate object number or the first generated object stream number is not a positive safe integer.
+ * - `object-number-in-use` — A candidate object number reaches or exceeds the first generated object stream number.
+ * - `duplicate-object-number` — An object number is offered more than once for object-stream generation.
+ * - `not-a-stream` — A stream read names a different kind of object or an absent object.
+ * - `invalid-stream-data` — A stream's spans or byte length are invalid.
+ * - `stream-options` — A decoded stream read has invalid options.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'

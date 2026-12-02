@@ -470,7 +470,10 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `max-scans` — Scans read from a JPEG, bounded by maxScans.
 - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
 - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
+- `max-xmp-bytes` — Bytes of an XMP packet `readXmp` reads, bounded by maxXmpBytes.
+- `max-xmp-tokens` — XML tokens in an XMP packet `readXmp` reads, bounded by maxXmpTokens.
 - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.
+- `native-artboard-count` — Artboards in Illustrator native data.
 - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
 - `object-values` — Values in one content operand, including its root value.
 - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
@@ -481,5 +484,240 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
 - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
 - `visibility-expression-depth` — Nested arrays of one optional content visibility expression.
+- `xmp-attributes` — Attributes on one element of an XMP packet `readXmp` reads, at most 256.
+- `xmp-depth` — Nested elements with start and end tags in an XMP packet `readXmp` reads, at most 64.
+
+## Other error reasons
+
+### `InvalidArgumentReason`
+
+Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
+
+- `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
+- `signed-document` — The requested edit or save mode would invalidate signatures without permission.
+- `color-conversion` — An incremental save cannot carry the colour conversion.
+- `invalid-save-options` — The save options are not an object or name an invalid save mode.
+- `invalid-form-matrix` — A placed form has a non-finite or singular matrix.
+- `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
+- `object-streams-incremental` — An incremental save requests generation of object streams.
+- `object-number-limit` — A save would exceed the largest supported object number.
+- `invalid-object-number` — A candidate object number or the first generated object stream number is not a positive safe integer.
+- `object-number-in-use` — A candidate object number reaches or exceeds the first generated object stream number.
+- `duplicate-object-number` — An object number is offered more than once for object-stream generation.
+- `not-a-stream` — A stream read names a different kind of object or an absent object.
+- `invalid-stream-data` — A stream's spans or byte length are invalid.
+- `stream-options` — A decoded stream read has invalid options.
+
+### `InvalidProfileReason`
+
+`InvalidProfileError.reason` reports an ICC profile refusal. The error also carries a byte offset and, where applicable, the tag (ICC.1:2022, 7.2–7.3).
+
+- `truncated` — The supplied bytes end before the profile header or tag count.
+- `bad-signature` — The ICC header has no acsp signature.
+- `size-mismatch` — The declared profile size is below 132 or exceeds the supplied bytes.
+- `unsupported-version` — The ICC profile version is unsupported.
+- `unknown-class` — The profile class is unknown.
+- `unknown-color-space` — The data colour space or profile connection space is unknown or invalid.
+- `tag-table-out-of-bounds` — The tag table extends past the declared profile size.
+- `tag-out-of-bounds` — A tag's data lies outside the permitted profile data area.
+- `tag-overlap` — The data of two tags overlaps without sharing the same extent.
+- `duplicate-tag` — More than one tag record has the same signature.
+- `tag-type-mismatch` — A tag's data type differs from the type required there.
+- `bad-tag-data` — A tag's contents or a profile field are malformed.
+- `channel-mismatch` — The lookup table channel counts disagree with the header.
+- `missing-required-tag` — The profile lacks a tag required for the requested operation.
+- `singular-matrix` — The profile's colour matrix cannot be inverted.
+
+### `ParseReason`
+
+`ParseError.reason` reports typed refusals while reading input or running a type 4 function. Calculator reasons follow ISO 32000-1:2008, 7.10.5.1–7.10.5.2 and the PostScript Language Reference, third edition. The calculator stack limit throws `ResourceLimitError`.
+
+- `image-truncated` — An image ends before the decoder has all of its data.
+- `image-invalid` — An image structure, value or chunk order is malformed.
+- `image-crc-mismatch` — A PNG chunk CRC does not match its data.
+- `image-checksum-mismatch` — A PNG zlib Adler-32 check value does not match its data.
+- `calculator-syntax` — The source contains code outside the type 4 calculator language.
+- `calculator-stack-underflow` — An operator has too few operands.
+- `calculator-type` — An operand or output has the wrong type.
+- `calculator-range` — An operand lies outside the operator's range.
+- `calculator-undefined-result` — A calculation does not produce a finite number.
+- `calculator-dimension` — The number of outputs differs from the function's Range.
+- `font-truncated` — A font structure or table extends past the end of the file.
+- `font-invalid` — A font structure or value is otherwise malformed.
+- `font-missing-cmap` — A font lacks its required cmap table.
+- `font-missing-glyf` — A font lacks its required glyf table.
+- `font-missing-head` — A font lacks its required head table.
+- `font-missing-hhea` — A font lacks its required hhea table.
+- `font-missing-hmtx` — A font lacks its required hmtx table.
+- `font-missing-loca` — A font lacks its required loca table.
+- `font-missing-maxp` — A font lacks its required maxp table.
+- `native-spot-operands` — An Illustrator RGB spot paint has malformed operands.
+- `native-spot-range` — An Illustrator RGB spot component or tint is out of range.
+- `stream-filter` — A stream's filter chain or its decoder parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), including a Crypt filter after the first filter.
+
+### `UnsupportedFeatureReason`
+
+`UnsupportedFeatureError.reason` describes an input feature the requested operation cannot process. JPEG reasons follow ITU-T T.81:1992, Annex B. Illustrator native content that would otherwise be skipped is refused when the caller requests it.
+
+- `compressed-rgb-image` — Colour conversion cannot process the image's compression or filter chain.
+- `crypt-filter` — A Crypt filter other than Identity requires decryption (ISO 32000-1:2008, 7.4.10).
+- `device-n-components` — A DeviceN space has more than four colourants.
+- `device-n-stitching` — Colour conversion cannot process a DeviceN stitching function.
+- `external-stream` — The stream's data is in an external file (ISO 32000-1:2008, 7.3.8.2, Table 5, F).
+- `font-cff` — The font has CFF outlines.
+- `font-cmap` — The font has no supported Unicode cmap subtable.
+- `font-collection` — The font file is a collection.
+- `font-flavor` — A WOFF flavor is not a supported sfnt version.
+- `font-woff2` — The font uses WOFF2 compression.
+- `icc-mpet` — The ICC profile uses multi-process element tags.
+- `icc-version-5` — The ICC profile uses version 5.
+- `illustrator-artboards` — The Illustrator artwork has more than one artboard.
+- `illustrator-open-path` — The Illustrator artwork has an open subpath.
+- `illustrator-raster-spot-alternate` — The Illustrator artwork has a spot raster with an RGB alternate.
+- `illustrator-stroke-style` — The Illustrator artwork uses a stroke style other than butt caps, miter joins, a miter limit of 10 and a solid line.
+- `jpeg-12-bit` — The JPEG uses 12-bit samples.
+- `jpeg-arithmetic` — The JPEG uses arithmetic coding.
+- `jpeg-color-transform` — An Adobe APP14 transform flag is above 2, or is 2 on an image with fewer than four components.
+- `jpeg-components` — The JPEG frame has a component count other than 1, 3 or 4 (B.2.2).
+- `jpeg-lossless` — The JPEG uses a lossless process.
+- `jpeg-process` — The JPEG uses another unsupported process or specifies its line count in a DNL segment (B.2.5).
+- `jpx-color-space` — A JPEG 2000 image has no classifiable RGB colour space.
+- `luminosity-compressed-rgb-image` — An RGB image in a luminosity mask uses unsupported compression.
+- `native-appearance` — The Illustrator native art has an unsupported appearance.
+- `native-filled-clip` — The Illustrator native clipping path also has a fill.
+- `native-guide` — The Illustrator native object is a guide.
+- `native-hidden-object` — The Illustrator native object is hidden.
+- `native-object-transparency` — The Illustrator native object has unsupported transparency.
+- `native-plugin-art` — The Illustrator native object is plugin art.
+- `native-point-path` — The Illustrator native path has no segments.
+- `native-raster-colour` — The Illustrator native raster has unsupported colour.
+- `native-raster-format` — The Illustrator native raster format cannot be sized, for example because it does not use eight bits per component.
+- `native-raster-overprint` — The Illustrator native raster overprints.
+- `native-raster-transform` — The Illustrator native raster has an unsupported transform.
+- `native-text` — The Illustrator native object is text.
+- `native-unpainted-path` — The Illustrator native path has neither fill nor stroke.
+- `nchannel-process` — An NChannel Process uses an RGB colour space.
+- `optional-content` — Placement refuses to copy page artwork or resources with optional content.
+- `optional-content-conflict` — An unreadable or conflicting source or target layer configuration prevents placement from preserving optional content.
+- `png-critical-chunk` — The PNG has an unknown critical chunk (PNG Third Edition, 5.4).
+- `produced-stream` — The stream's data is generated when the document is saved.
+- `shared-carrier` — A shared pattern, annotation appearance, Type 3 glyph or form that cannot take a copy needs different colour conversions at different uses.
+- `stream-filter` — The stream uses a filter pdfwright does not decode (ISO 32000-1:2008, 7.4.1, Table 6).
+
+### `ValidationReason`
+
+`ValidationError.reason` describes a requirement the input or document state violates.
+
+- `document-id-required` — The requested metadata needs a document identifier.
+- `metadata-date-required` — The requested metadata needs an explicit date.
+- `xmp-unreadable` — The existing or edited XMP packet cannot be read.
+- `xmp-unrepresentable` — A value to write to XMP contains a character XML cannot represent.
+- `signed-document` — The document has signatures the requested operation would invalidate.
+- `output-intent-conflict` — An output intent is malformed, conflicts with the requested printing condition or lacks required identifying information.
+- `application-data` — The edit would invalidate PieceInfo application data.
+- `default-gray` — A DefaultGray space would remap DeviceGray colours and the conversion policy preserves it.
+- `default-cmyk-conflict` — An existing DefaultCMYK space conflicts with the requested CMYK conversion.
+- `unreadable-resource` — An object or resource needed by the operation cannot be read.
+- `color-space` — A colour space, colour resource or colour-bearing value cannot be used by the operation.
+- `color-operator` — A content operation cannot be interpreted or rewritten for colour conversion.
+- `overprint-mode-change` — The converted content cannot preserve its overprint behaviour.
+- `blend-space-change` — The conversion would change the blend space and its compositing behaviour.
+- `pdf-extensions` — The document uses PDF extensions that prevent PDF/X-4 version lowering.
+- `colorant-ascii-only` — The colorant policy requires printable ASCII name bytes.
+- `reserved-colorant` — The special colorant All or None is disallowed by the colorant policy.
+- `invisible-overprint` — The selected overprint settings make a mark invisible.
+- `raw-content-unchecked` — The raw content cannot be checked for invisible overprint.
+- `font-embedding-restricted` — The font's embedding permissions do not allow the requested embedding.
+- `glyph-missing` — Text includes a character the font does not map to a glyph, or an unpaired surrogate.
+- `text-object` — A text or graphics operation violates the current text or path scope.
+- `foreign-form` — A placed form is drawn outside the document that owns it.
+- `page-box-empty` — A page box selected for placement has no area inside the MediaBox.
+- `illustrator-spot-identity` — Illustrator spot colorants with the same name bytes have conflicting definitions.
+- `illustrator-model` — The Illustrator artwork model or an Illustrator write option is invalid.
+- `illustrator-page-count` — The number of PDF pages differs from the number of Illustrator artboards.
+- `illustrator-page-size` — A PDF page's size differs from the size of its Illustrator artboard.
+
+## Other typed reasons
+
+### `InvalidObjectReason`
+
+Why a parser kept a token as raw bytes.
+
+- `malformed-number` — The token is not a well-formed PDF number.
+- `integer-out-of-range` — The integer falls outside the supported range.
+- `real-out-of-range` — The real falls outside the supported range.
+- `unknown-keyword` — The token is not a recognised PDF object keyword.
+
+### `DeclaredOnlyReason`
+
+Why a colorant is named without being painted there.
+
+- `resources` — Named in a reachable resource dictionary and never painted on the page.
+- `soft-mask` — Painted or selected only inside a soft mask's group: ISO 32000-1:2008, 11.7.3 substitutes the alternate space there.
+- `d1-glyph` — Set inside a d1 glyph procedure, where ISO 32000-1:2008, 8.6.8 says colour operators are ignored.
+- `uncoloured-pattern` — Set inside an uncoloured tiling pattern's cell, where colour operators are likewise ignored.
+- `annotation-not-printed` — In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165).
+- `hidden-optional-content` — Painted only where optional content hides it under the document's default configuration (ISO 32000-1:2008, 8.11), or selected only in a form, image, annotation, tiling cell or Type 3 glyph procedure a reader may skip because optional content hides it whole.
+- `nchannel-colorants` — Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and in an NChannel space not named by that space's own Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5).
+- `separation-info` — Named by the page's SeparationInfo (ISO 32000-1:2008, 14.11.4).
+
+### `NoMarkReason`
+
+Why a paint leaves no mark.
+
+- `optional-content` — Optional content hides it (ISO 32000-1:2008, 8.11.3.1).
+- `alpha` — Its alpha constant multiplied by that of its groups is 0. In a Type 3 glyph procedure both alpha constants must be 0 because a renderer may paint the glyph with either. For an image or image mask, only the groups' alpha counts because a renderer may draw a downsampled image at any value of its own alpha.
+- `soft-mask-group` — It is in the group of a soft mask, whose paints make the mask (11.6.5.2).
+- `empty-pattern` — It paints in a Pattern space with no pattern chosen, whose initial colour "causes nothing to be painted" (8.6.8, Table 74).
+
+### `UnknownReason`
+
+Why the colour a paint deposits is not known.
+
+- `image-samples` — An image, whose samples are not read.
+- `shading` — A shading, or a shading pattern.
+- `colour-unresolved` — A colour space or colour that cannot be read or resolved, a tint transform that cannot be evaluated, an Indexed index past hival, which renderers paint differently, or a Type 3 glyph whose procedure cannot be read.
+- `none-colorant` — A Separation space whose colorant is None, or a DeviceN space whose colorants are all None. ISO 32000-1:2008, 8.6.6.4 requires no visible output, but some renderers paint in the alternate space.
+- `no-appearance` — An annotation without a normal appearance to draw, or a widget whose appearance a reader constructs (12.7.2, NeedAppearances), which renderers draw differently.
+- `default-colour-space` — A device colour whose Default space is not ICCBased or whose replacement differs between resource dictionaries. ISO 32000-1:2008, 8.6.5.6 uses the current resource dictionary. Renderers may use the nearest stream drawing the content that has a Default space or the stream that selected the colour.
+- `optional-content` — A paint that some renderers hide and others draw because of a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array of groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3).
+- `blend-mode` — A blend mode other than Normal, which composites the colour with what is below.
+- `transfer-function` — A transfer function, which changes the colour a device receives (10.4).
+
+### `GlyphTextReason`
+
+Why a glyph has no text, or why the glyph's code selects .notdef regardless of its text.
+
+- `notdef` — The code selects the font's .notdef glyph.
+- `no-mapping` — Nothing maps the glyph to text.
+- `predefined-cmap-unavailable` — The CMap provider did not supply the predefined CMap or registry–ordering–UCS2 map the text depends on.
+- `undecodable` — The font cannot decode the shown string.
+
+### `XmpRefusalReason`
+
+Why `readXmp` cannot read a packet (XMP Part 1, 7.4).
+
+- `doctype` — The XML contains a DOCTYPE declaration.
+- `undefined-entity` — The XML uses an entity other than the five XML predefines.
+- `invalid-character` — The packet contains a character XML does not allow.
+- `not-well-formed` — The XML is not well-formed.
+- `undecodable` — The packet bytes cannot be decoded as XML.
+- `unbound-prefix` — A name has a prefix bound to no namespace.
+- `no-rdf` — The packet has no rdf:RDF element.
+- `multiple-rdf` — The packet has more than one rdf:RDF element.
+- `not-xmp` — The RDF does not follow the XMP subset.
+
+### `BuildPdfReason`
+
+`BuildPdfError.buildReason` reports why the fixture builder refused input.
+
+- `not-latin1` — Text contains a character above U+00FF.
+- `classic-object-streams` — A section with a classic cross-reference table asks for object streams.
+- `cross-reference-entry` — An object number, generation or object-stream member index cannot fit in its cross-reference entry.
+- `free-entry` — The requested free entry cannot be listed.
+- `xref-stream-number` — A classic section names a cross-reference stream number, or the requested number cannot fit in an entry or is already used in the section.
+- `classic-xref-stream-encoding` — A classic section requests a cross-reference stream encoding.
+- `table-rows` — An original classic table would hold more than 65,536 rows.
+- `original-hybrid` — The original section is hybrid and `BuildPdfOptions.nonConforming` does not allow it.
 
 Licensed under MIT OR Apache-2.0.

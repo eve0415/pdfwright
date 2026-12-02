@@ -36,23 +36,26 @@ export type PaintedBy = 'fill' | 'stroke' | 'text' | 'image' | 'image-mask' | 'i
 /** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, or only painting that optional content hides, text in render mode 3 or at alpha 0, text in render mode 7 in a font other than Type 3, or a path that only clips. */
 export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
 
-/** Why a colorant is named without being painted there. */
+/**
+ * Why a colorant is named without being painted there.
+ *
+ * - `resources` — Named in a reachable resource dictionary and never painted on the page.
+ * - `soft-mask` — Painted or selected only inside a soft mask's group: ISO 32000-1:2008, 11.7.3 substitutes the alternate space there.
+ * - `d1-glyph` — Set inside a d1 glyph procedure, where ISO 32000-1:2008, 8.6.8 says colour operators are ignored.
+ * - `uncoloured-pattern` — Set inside an uncoloured tiling pattern's cell, where colour operators are likewise ignored.
+ * - `annotation-not-printed` — In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165).
+ * - `hidden-optional-content` — Painted only where optional content hides it under the document's default configuration (ISO 32000-1:2008, 8.11), or selected only in a form, image, annotation, tiling cell or Type 3 glyph procedure a reader may skip because optional content hides it whole.
+ * - `nchannel-colorants` — Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and in an NChannel space not named by that space's own Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5).
+ * - `separation-info` — Named by the page's SeparationInfo (ISO 32000-1:2008, 14.11.4).
+ */
 export type DeclaredOnlyReason =
-  /** Named in a reachable resource dictionary and never painted on the page. */
   | 'resources'
-  /** Painted or selected only inside a soft mask's group: ISO 32000-1:2008, 11.7.3 substitutes the alternate space there. */
   | 'soft-mask'
-  /** Set inside a d1 glyph procedure, where ISO 32000-1:2008, 8.6.8 says colour operators are ignored. */
   | 'd1-glyph'
-  /** Set inside an uncoloured tiling pattern's cell, where colour operators are likewise ignored. */
   | 'uncoloured-pattern'
-  /** In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165). */
   | 'annotation-not-printed'
-  /** Painted only where optional content hides it under the document's default configuration (ISO 32000-1:2008, 8.11), or selected only in a form, image, annotation, tiling cell or Type 3 glyph procedure a reader may skip because optional content hides it whole. */
   | 'hidden-optional-content'
-  /** Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and in an NChannel space not named by that space's own Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5). */
   | 'nchannel-colorants'
-  /** Named by the page's SeparationInfo (ISO 32000-1:2008, 14.11.4). */
   | 'separation-info';
 
 /** A colorant name kept as bytes, its kind, painted and selected uses, declarations, and alternate definitions under ISO 32000-1:2008, 8.6.6.4 and 14.11.4. */
