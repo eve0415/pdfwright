@@ -1,5 +1,3 @@
-import type { StreamBytes } from '../object/streamBytes.ts';
-
 // RFC 1321, 3 processes padded input in 512-bit blocks with four rounds of 32-bit operations.
 const SHIFTS = [
   7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16,
@@ -113,15 +111,3 @@ export const createMd5 = (): Md5 => {
 
 /** Returns the 16-byte MD5 digest of the input bytes. */
 export const md5 = (data: Uint8Array): Uint8Array => createMd5().update(data).digest();
-
-/** Hashes the encoded bytes in stream order without joining the spans. */
-export const streamMd5 = (data: StreamBytes): Uint8Array => {
-  if (!('spans' in data)) {
-    return md5(data);
-  }
-  const hash = createMd5();
-  for (const span of data.spans) {
-    hash.update(span);
-  }
-  return hash.digest();
-};

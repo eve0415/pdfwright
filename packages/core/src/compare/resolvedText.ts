@@ -4,8 +4,8 @@ import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object
 
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { streamMd5 } from '../hash/md5.ts';
 import { createMd5, md5 } from '../hash/md5.ts';
+import { streamMd5 } from '../hash/streamMd5.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 const hex = (bytes: Uint8Array): string => {

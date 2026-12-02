@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
-import { md5, streamMd5 } from '../hash/md5.ts';
+import { md5 } from '../hash/md5.ts';
+import { streamMd5 } from '../hash/streamMd5.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
 import { retainStreamBytes, sameStreamBytes } from './streamBytes.ts';
