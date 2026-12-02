@@ -17,7 +17,7 @@ import {
 } from '@pdfwright/core';
 
 import { isUint8Array } from '../isUint8Array.ts';
-import { contentSizeFieldSize, readFrameContentSize } from '../zstd/frameContentSize.ts';
+import { contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../zstd/frameLayout.ts';
 
 import { IllustratorContainerError } from './illustratorContainerError.ts';
 
@@ -171,6 +171,29 @@ interface Decoded {
   readonly compression: NativePayloadCompression;
 }
 
+const singleFrameContentSize = (frame: Uint8Array, descriptor: number, headerEnd: number, frameOffset: number): bigint | undefined => {
+  // RFC 8878, 3.1.1 and 3.1.2: only the ordinary frame magic is followed by this header layout.
+  if (frame[0] !== 0x28 || frame[1] !== 0xb5 || frame[2] !== 0x2f || frame[3] !== 0xfd) {
+    return undefined;
+  }
+  const sizeBytes = contentSizeFieldSize(descriptor);
+  if (sizeBytes === 0) {
+    return undefined;
+  }
+  // RFC 8878, 3.1.1.1.3: the dictionary ID occupies 0, 1, 2 or 4 bytes before the content size.
+  const dictionaryFlag = descriptor & 3;
+  const dictionaryBytes = dictionaryFlag === 0 ? 0 : 2 ** (dictionaryFlag - 1);
+  const sizeStart = headerEnd + dictionaryBytes;
+  const contentSize = readFrameContentSize(frame, sizeStart, sizeBytes);
+  if (contentSize === undefined) {
+    throw new ParseError('Zstandard frame header is truncated', frameOffset + frame.length);
+  }
+  // RFC 8878, 3.1.1: the last block and optional four-byte checksum must end the payload for this size to describe the whole output.
+  const blockEnd = walkFrameBlocks(frame, sizeStart + sizeBytes);
+  const checksumBytes = (descriptor & 4) === 0 ? 0 : 4;
+  return typeof blockEnd === 'number' && blockEnd + checksumBytes === frame.length ? contentSize : undefined;
+};
+
 const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard: ZstandardDecompressor, maxNativeBytes: number): Decoded => {
   const frameOffset = wrapperOffset + WRAPPER_LENGTH;
   // RFC 8878, 3.1.1: a four-byte magic number precedes the Frame_Header_Descriptor, which the Window_Descriptor follows.
@@ -185,17 +208,7 @@ const decompressZstandard = (frame: Uint8Array, wrapperOffset: number, zstandard
   if (!singleSegment && windowDescriptor === undefined) {
     throw new ParseError('Zstandard frame header is truncated', frameOffset + frame.length);
   }
-  const sizeBytes = contentSizeFieldSize(frameHeaderDescriptor);
-  let contentSize: bigint | undefined;
-  if (sizeBytes > 0) {
-    // RFC 8878, 3.1.1.1.3: the dictionary ID occupies 0, 1, 2 or 4 bytes before the content size.
-    const dictionaryFlag = frameHeaderDescriptor & 3;
-    const dictionaryBytes = dictionaryFlag === 0 ? 0 : 2 ** (dictionaryFlag - 1);
-    contentSize = readFrameContentSize(frame, (singleSegment ? 5 : 6) + dictionaryBytes, sizeBytes);
-    if (contentSize === undefined) {
-      throw new ParseError('Zstandard frame header is truncated', frameOffset + frame.length);
-    }
-  }
+  const contentSize = singleFrameContentSize(frame, frameHeaderDescriptor, singleSegment ? 5 : 6, frameOffset);
   let native: unknown;
   try {
     native = zstandard(frame);

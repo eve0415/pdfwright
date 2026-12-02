@@ -228,6 +228,23 @@ describe('Illustrator container reader', () => {
       { kind: 'zstandard', frameHeaderDescriptor: 0x20, windowDescriptor: undefined },
     ]);
   });
+
+  it('reads concatenated Zstandard frames when the first declares a content size', () => {
+    const first = Uint8Array.of(5, 13);
+    const second = Uint8Array.of(21, 34, 55);
+    const frames = Uint8Array.of(...rawZstandardFrame(first, 0x20), ...rawZstandardFrame(second, 0x00));
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(frames) }] });
+    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(Uint8Array.of(...first, ...second));
+  });
+
+  it('reads an ordinary Zstandard frame after a skippable frame', () => {
+    const content = Uint8Array.of(5, 13, 21);
+    // RFC 8878, 3.1.2: the skippable magic is followed by a four-byte little-endian size and that many bytes.
+    const skipped = new Uint8Array(0xc0).fill(7);
+    const frames = Uint8Array.of(0x50, 0x2a, 0x4d, 0x18, 0xc0, 0, 0, 0, ...skipped, ...rawZstandardFrame(content, 0x20));
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(frames) }] });
+    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
+  });
 });
 
 // Each row changes one object of the container the first test reads. ISO 32000-1:2008, 14.5: page-piece data lives in the page's PieceInfo dictionary, keyed by the conforming product's name, and each data dictionary carries a LastModified date.
