@@ -218,6 +218,8 @@ it('reads, transcodes and retains segmented JPEG data without caching a join', (
     const baseCost = charged(contiguous, () => convertToCmyk(contiguous, options));
     const spanCost = charged(split, () => convertToCmyk(split, options));
     expect(spanCost - baseCost).toBe(mode === 'transcode' ? 0 : streamDescriptorBytes(spans.length));
+    const kept = mode === 'keep-icc-tagged';
+    expect(kept ? split.encodedStream(reference).data : undefined).toStrictEqual(kept ? stored : undefined);
     expect(
       charged(split, () => {
         expect(store.joinStream(stored)).toStrictEqual(jpeg);
