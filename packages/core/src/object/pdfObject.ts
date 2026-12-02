@@ -109,11 +109,14 @@ export const pdfInteger = (value: number): Extract<PdfObject, { kind: 'integer' 
 /**
  * Builds a finite PDF real or exact rational length under ISO 32000-1:2008, 7.3.3.
  * @param value A finite number or a `Length` with a positive denominator.
- * @throws InvalidArgumentError with no reason for a nonfinite number or nonpositive denominator.
+ * @throws InvalidArgumentError with no reason for a nonfinite number, and with reason `invalid-rational` for a nonpositive denominator.
  */
 export const pdfReal = (value: number | Length): Extract<PdfObject, { kind: 'real' }> => {
-  if (typeof value === 'number' ? !Number.isFinite(value) : value.denominator <= 0n) {
+  if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new InvalidArgumentError('real must be finite');
+  }
+  if (typeof value !== 'number' && value.denominator <= 0n) {
+    throw new InvalidArgumentError('rational denominator must be positive', 'invalid-rational');
   }
   return { kind: 'real', value };
 };

@@ -508,6 +508,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `not-a-stream` — A stream read names a different kind of object or an absent object.
 - `invalid-stream-data` — A stream's spans or byte length are invalid.
 - `detached-input` — An input buffer was detached or resized below a retained byte range.
+- `invalid-rational` — A rational value has a denominator that is not positive.
 - `stream-options` — A decoded stream read has invalid options.
 
 ### `InvalidProfileReason`
