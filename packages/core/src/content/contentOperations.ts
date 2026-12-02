@@ -2,7 +2,7 @@ import type { ByteView } from '../bytes/spanView.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { LexContext, Token } from '../parse/lexer.ts';
+import type { Keyword, LexContext, Token } from '../parse/lexer.ts';
 import type { ValueLimit } from '../parse/parseObject.ts';
 
 import { byteRange, byteView } from '../bytes/spanView.ts';
@@ -92,7 +92,7 @@ const quiet = (names: NameSharing, irregularToken: LexContext['irregularToken'])
   irregularToken,
 });
 
-const isOperator = (token: Token): token is Extract<Token, { kind: 'keyword' }> =>
+const isOperator = (token: Token): token is Extract<Token, { kind: 'keyword' }> & { keyword: Exclude<Keyword, 'true' | 'false' | 'null'> } =>
   token.kind === 'keyword' && token.keyword !== 'true' && token.keyword !== 'false' && token.keyword !== 'null';
 
 const isStray = (token: Token): boolean =>
@@ -241,15 +241,16 @@ class OperationReader<Data extends StreamBytes> {
     return end;
   }
 
-  *read(data: StreamBytes, stream: number, last: boolean): Generator<SpannedContentOperation<Data>> {
+  *read(data: StreamBytes, stream: number, last: boolean): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
     const bytes = byteView(data);
+    const { buffer } = this;
     const context = quiet(this.names, this.irregularToken);
     const imageEnds = new InlineImageEnds(bytes);
     let start = 0;
     if (this.open !== undefined) {
       const resumed = this.resume(this.open, data, bytes, last, context);
       if (resumed === undefined) {
-        return;
+        return [];
       }
       start = resumed;
     }
@@ -279,7 +280,7 @@ class OperationReader<Data extends StreamBytes> {
               // Lexing the piece alone throws ParseError for a token that the end of the stream cuts, such as a string.
               const { depth } = closingEnd(bytes, token.start, 0, context);
               this.open = { pieces: [byteRange(bytes, token.start, bytes.length)], stream, offset: token.start, depth };
-              return;
+              return [];
             }
             lexer.seek(unfinished.position);
             this.append(operand, stream, token.start);
@@ -308,7 +309,7 @@ class OperationReader<Data extends StreamBytes> {
               endStream: stream,
               end: lexer.position,
             };
-            if (this.buffer !== undefined) {
+            if (buffer !== undefined) {
               imageOperation.imagePosition = { source: bytes, start: extent.start };
             }
             yield imageOperation;
@@ -328,8 +329,7 @@ class OperationReader<Data extends StreamBytes> {
         const start = this.firstStream === stream ? this.firstOffset : token.start;
         if (operator === 'BI') {
           this.image = { operands: this.take(), stream, offset: token.start, start };
-        } else if (this.buffer !== undefined) {
-          const buffer = this.buffer;
+        } else if (buffer !== undefined) {
           buffer.operator = operator;
           buffer.operands = this.operands;
           buffer.stream = stream;
@@ -352,10 +352,11 @@ class OperationReader<Data extends StreamBytes> {
         }
       }
     }
+    return last ? yield* this.finish() : [];
   }
 
   // A BI still waiting for its ID when the content ends is reported without an image; the operands left over are returned.
-  *finish(): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
+  private *finish(): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
     const { image } = this;
     this.image = undefined;
     if (image !== undefined) {
@@ -409,10 +410,11 @@ const spannedOperations = function* <Data extends StreamBytes>(
 ): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
   const reader = new OperationReader(maxNesting, meter, names, storage, outputImage, irregularToken);
   const streams = streamList(content);
+  let rest: ReadonlyArray<ContentOperand> = [];
   for (const [index, bytes] of streams.entries()) {
-    yield* reader.read(bytes, index, index === streams.length - 1);
+    rest = yield* reader.read(bytes, index, index === streams.length - 1);
   }
-  return yield* reader.finish();
+  return rest;
 };
 
 /**
@@ -423,8 +425,13 @@ export const readTransientContent = (
   content: ReadonlyArray<StreamBytes>,
   maxNesting: number,
   irregularToken?: LexContext['irregularToken'],
-): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> =>
-  spannedOperations(content, maxNesting, undefined, 'per-stream', 'reused', borrowedImage, irregularToken);
+): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> => {
+  const first = content[0];
+  if (content.length === 1 && first !== undefined) {
+    return new OperationReader(maxNesting, undefined, 'per-stream', 'reused', borrowedImage, irregularToken).read(first, 0, true);
+  }
+  return spannedOperations(content, maxNesting, undefined, 'per-stream', 'reused', borrowedImage, irregularToken);
+};
 
 // Each operation past maxOperations is refused before it is yielded.
 const withoutSpans = function* <Data extends StreamBytes>(

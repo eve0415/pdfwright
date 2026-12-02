@@ -808,7 +808,6 @@ interface PaintCount {
 class Step {
   readonly scope: Scope;
   operation: SpannedContentOperation<StreamBytes> = { operator: '', operands: [], stream: 0, offset: 0, start: 0, endStream: 0, end: 0 };
-  /** The streams the operation is read from. */
 
   constructor(scope: Scope) {
     this.scope = scope;
