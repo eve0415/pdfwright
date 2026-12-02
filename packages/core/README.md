@@ -443,7 +443,6 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `icc-tags` — Tags in an ICC profile.
 - `image-working-bytes` — Bytes in an RGB image’s ICC profile under the conversion working limit.
 - `inline-image-working-bytes` — Combined input and output bytes for inline RGB image conversion.
-- `luminosity-function-samples` — Samples generated for a luminosity shading function.
 - `marked-content-depth` — Nested marked-content sequences during content interpretation.
 - `max-carrier-scan-steps` — Repeated work during colour conversion, bounded by maxCarrierScanSteps.
 - `max-coefficient-bytes` — Quantized coefficients a JPEG decode stores for a frame coded in several scans, bounded by maxCoefficientBytes.

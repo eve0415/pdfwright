@@ -63,7 +63,7 @@ const decodeArray = (dictionary: PdfDictionaryEntries, count: number): Array<num
   return value.items.map(item => numeric(item));
 };
 
-const domain = (dictionary: PdfDictionaryEntries, dimensions: number): Array<number> => {
+const domain = (dictionary: PdfDictionaryEntries, dimensions: 1 | 2): Array<number> => {
   const value = dictionary.get(DOMAIN);
   if (value === undefined) {
     return Array.from({ length: dimensions }, () => [0, 1]).flat();
@@ -115,15 +115,12 @@ const sampleGray = (config: {
   internals: DocumentInternals;
   functionValue: PdfDirectObject;
   domain: ReadonlyArray<number>;
-  dimensions: number;
+  dimensions: 1 | 2;
   gray: (values: ReadonlyArray<number>) => number;
 }): PdfStream => {
   const { internals, functionValue, dimensions, gray } = config;
   const grid = dimensions === 1 ? 256 : 65;
   const count = grid ** dimensions;
-  if (count > 100_000) {
-    throw new ResourceLimitError('luminosity-function-samples', 'luminosity shading sampling exceeds the function limit');
-  }
   const evaluate = evaluator(internals, functionValue);
   const writer = new ByteWriter();
   for (let index = 0; index < count; index++) {
@@ -153,7 +150,7 @@ const sampleGray = (config: {
 
 const grayFunction = (
   internals: DocumentInternals,
-  config: { value: PdfDirectObject; domain: ReadonlyArray<number>; dimensions: number; gray: (values: ReadonlyArray<number>) => number; depth: number },
+  config: { value: PdfDirectObject; domain: ReadonlyArray<number>; dimensions: 1 | 2; gray: (values: ReadonlyArray<number>) => number; depth: number },
 ): GrayFunctionPlan => {
   if (config.depth > internals.maxNesting) {
     throw new ResourceLimitError('max-nesting', 'luminosity function nesting exceeds maxNesting');
