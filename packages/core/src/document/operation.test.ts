@@ -781,7 +781,7 @@ describe('budget scopes', () => {
       });
     // Outside a scope the innermost call decides: the call on first inside second's call has budgets of its own.
     expect(nested()).toStrictEqual([7, 6]);
-    expect(() => withScope([first], budget(12), nested)).toThrow(exhausted);
+    expect(outcomeOf(() => withScope([first], budget(12), nested))).toBe('max-processed-bytes');
     expect(withScope([first], budget(13), () => [...nested(), currentMeter().used])).toStrictEqual([13, 13, 13]);
   });
 
@@ -810,9 +810,11 @@ describe('budget scopes', () => {
 
   it('counts a charge the inner limit refuses only one step past it against the outer', () => {
     const used = withScope([first], budget(100), () => {
-      expect(() => {
-        withScope([first], budget(4), charging(50));
-      }).toThrow(exhausted);
+      expect(
+        outcomeOf(() => {
+          withScope([first], budget(4), charging(50));
+        }),
+      ).toBe('max-processed-bytes');
       return currentMeter().used;
     });
     expect(used).toBe(5);
@@ -913,9 +915,11 @@ describe('budget scopes', () => {
 
   it('restores the running operation after a scope that threw', () => {
     const used = withOperation([first], budget(100), () => {
-      expect(() => {
-        withScope([second], budget(1), charging(2));
-      }).toThrow(exhausted);
+      expect(
+        outcomeOf(() => {
+          withScope([second], budget(1), charging(2));
+        }),
+      ).toBe('max-processed-bytes');
       currentMeter().charge(3);
       return currentMeter().used;
     });

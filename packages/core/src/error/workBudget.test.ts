@@ -68,9 +68,14 @@ describe('NestedBudget', () => {
     outer.charge(6);
     const inner = new NestedBudget(4, 'max-decode-steps', 'inner budget exhausted', [outer]);
     expect(inner.remaining).toBe(4);
-    expect(() => {
+    let refused: unknown;
+    try {
       inner.charge(5);
-    }).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-decode-steps' }));
+    } catch (error: unknown) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    expect(refused).toMatchObject({ reason: 'max-decode-steps' });
     expect([inner.used, outer.used]).toStrictEqual([5, 11]);
   });
 

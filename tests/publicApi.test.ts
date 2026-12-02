@@ -26,6 +26,7 @@ import {
   readContentOperations,
   splitByFont,
   rect,
+  ResourceLimitError,
   walkPaints,
   withBudget,
 } from '@pdfwright/core';
@@ -340,9 +341,11 @@ describe('@pdfwright/core', () => {
     const reference = pdfReference(4, 0);
     // One read of the stream fits in 3,000 processed bytes and two do not.
     expect(withBudget([document], { maxProcessedBytes: 3000 }, () => document.decodeStream(reference).data)).toStrictEqual(data);
-    expect(() => withBudget([document], { maxProcessedBytes: 3000 }, () => [document.decodeStream(reference), document.decodeStream(reference)])).toThrow(
-      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
-    );
+    const twoReads = (): void => {
+      withBudget([document], { maxProcessedBytes: 3000 }, () => [document.decodeStream(reference), document.decodeStream(reference)]);
+    };
+    expect(twoReads).toThrow(ResourceLimitError);
+    expect(twoReads).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 });
 
