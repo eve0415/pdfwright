@@ -20,11 +20,18 @@ export interface AlternateColour {
   readonly components: ReadonlyArray<number>;
 }
 
-/** A built tint transform, the same on bounds, and the bytes each evaluation charges to the operation: the length of every Type 4 program in it and 2^m × n for every sampled function of m inputs and n outputs, the work an evaluation can do beyond its outputs. */
+/** What a tint transform gives for one set of tints: its outputs and the same on bounds, or undefined for a transform that cannot be evaluated at them. */
+interface Evaluation {
+  readonly outputs: ReadonlyArray<number>;
+  readonly bounded: ReadonlyArray<Bounded> | undefined;
+}
+
+/** A built tint transform, the same on bounds, the bytes each evaluation charges to the operation (the length of every Type 4 program in it and 2^m × n for every sampled function of m inputs and n outputs, the work an evaluation can do beyond its outputs), and its evaluations so far by their tints. */
 interface Built {
   readonly evaluate: PdfFunction;
   readonly bounded: BoundedFunction;
   readonly cost: number;
+  readonly evaluations: Map<string, Evaluation | undefined>;
 }
 
 const FUNCTION_TYPE = pdfName('FunctionType').bytes;
@@ -32,6 +39,12 @@ const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const NEAR = 2 ** -12;
 const SIZE = pdfName('Size').bytes;
 const RANGE = pdfName('Range').bytes;
+// The evaluations one instance keeps, and the numbers they hold in all: their tints, outputs and the two bounds of each output.
+const MAX_EVALUATIONS = 4096;
+const MAX_EVALUATION_NUMBERS = 65_536;
+
+// The tints exactly, -0 apart from 0, since String gives each other number its own shortest round-trip spelling.
+const tintsKey = (tints: ReadonlyArray<number>): string => tints.map(tint => (Object.is(tint, -0) ? '-0' : String(tint))).join(' ');
 
 /**
  * Whether a component of an alternate colour is the one every renderer computes, within what the walk reports: its bounds lie within the component's range, so that no renderer clamps it, and either every arithmetic gives the same value, or every one gives a value strictly inside the range within NEAR × the range of the others, which differ by rounding only.
@@ -44,11 +57,16 @@ export const agrees = (value: number, bounds: Bounded | undefined, minimum: numb
   value <= bounds.high &&
   (bounds.low === bounds.high || (bounds.low > minimum && bounds.high < maximum && bounds.high - bounds.low <= (maximum - minimum) * NEAR));
 
-/** Evaluates the tint transforms of Separation and DeviceN colour spaces, building each space's function once and charging each evaluation to the operation's processed bytes. */
+/**
+ * Evaluates the tint transforms of Separation and DeviceN colour spaces, building each space's function once and charging each evaluation to the operation's processed bytes.
+ * Each space's function is evaluated once for each set of tints: the instance keeps up to 4,096 evaluations, holding up to 65,536 numbers in all, and evaluates and charges the others each time.
+ */
 export class TintTransforms {
   private readonly document: DocumentInternals;
   private readonly read: ObjectReader;
   private readonly built = new WeakMap<PdfObject, Built | undefined>();
+  private evaluations = 0;
+  private numbers = 0;
 
   constructor(document: DocumentInternals, read: ObjectReader) {
     this.document = document;
@@ -104,7 +122,10 @@ export class TintTransforms {
     let built: Built | undefined;
     try {
       const evaluate = value === undefined ? undefined : createPdfFunctionReader(resolve)(value);
-      built = evaluate === undefined || value === undefined ? undefined : { evaluate, bounded: createBoundedFunctionReader(resolve)(value), cost };
+      built =
+        evaluate === undefined || value === undefined
+          ? undefined
+          : { evaluate, bounded: createBoundedFunctionReader(resolve)(value), cost, evaluations: new Map() };
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
@@ -131,23 +152,46 @@ export class TintTransforms {
     if (tints.length !== inputs || ranges === undefined || transform === undefined) {
       return undefined;
     }
-    currentMeter().charge(transform.cost);
-    let outputs: ReadonlyArray<number>;
-    try {
-      outputs = transform.evaluate(tints);
-    } catch (error: unknown) {
-      if (!unreadable(error)) {
-        throw error;
-      }
+    const evaluation = this.evaluation(transform, tints);
+    if (evaluation === undefined) {
       return undefined;
     }
-    const bounds = tints.map(tint => boundedReal(tint));
-    const bounded = bounds.every(value => value !== undefined) ? transform.bounded(bounds) : undefined;
+    const { outputs, bounded } = evaluation;
     if (outputs.length * 2 !== ranges.length || bounded?.length !== outputs.length) {
       return undefined;
     }
     const components = [...outputs];
     const agreed = components.every((value, index) => agrees(value, bounded[index], ranges[index * 2] ?? 0, ranges[index * 2 + 1] ?? 1));
     return agreed ? { space: alternate, components } : undefined;
+  }
+
+  // The transform's evaluation at the tints: the one kept, or a new one, charged to the operation and kept while the instance holds fewer than its limits; a function is the same for the same tints, so a kept evaluation is the one evaluating again gives.
+  private evaluation(transform: Built, tints: ReadonlyArray<number>): Evaluation | undefined {
+    const key = tintsKey(tints);
+    const known = transform.evaluations.get(key);
+    if (known !== undefined || transform.evaluations.has(key)) {
+      return known;
+    }
+    currentMeter().charge(transform.cost);
+    let outputs: ReadonlyArray<number> | undefined;
+    try {
+      outputs = transform.evaluate(tints);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+    }
+    let evaluation: Evaluation | undefined;
+    if (outputs !== undefined) {
+      const bounds = tints.map(tint => boundedReal(tint));
+      evaluation = { outputs, bounded: bounds.every(value => value !== undefined) ? transform.bounded(bounds) : undefined };
+    }
+    const numbers = tints.length + (evaluation === undefined ? 0 : evaluation.outputs.length + 2 * (evaluation.bounded?.length ?? 0));
+    if (this.evaluations < MAX_EVALUATIONS && this.numbers + numbers <= MAX_EVALUATION_NUMBERS) {
+      this.evaluations++;
+      this.numbers += numbers;
+      transform.evaluations.set(key, evaluation);
+    }
+    return evaluation;
   }
 }

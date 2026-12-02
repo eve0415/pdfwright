@@ -1230,6 +1230,21 @@ describe('options and limits', () => {
     );
   });
 
+  it('evaluates a tint transform once for each tint however often a colour operator sets it', () => {
+    // Ten tints, each set by sc 100 times before a fill: ten evaluations of a program of about 40,000 bytes fit a budget of 40 programs, and 1,000 would not.
+    const program = `{ ${'dup pop '.repeat(4999)}}`;
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          { content: `/S cs ${Array.from({ length: 1000 }, (_, index) => `0.${String(index % 10)} sc ${FILL}`).join(' ')}`, resources: spotSpaces('S', 'T') },
+        ],
+        objects: [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) }],
+      }),
+      { maxProcessedBytes: program.length * 40 },
+    );
+    expect(walkPaints(document, 0, none).paints).toBe(1000);
+  });
+
   it('runs inside the document operation, sharing its budget with no other call', () => {
     const loaded = twoFills();
     // listColorants on the same document before and after gives the same result: the walk leaves the document as it found it.
