@@ -58,7 +58,12 @@ import { validateSavedPageBoxes } from './savedPageBoxes.ts';
 export interface LoadOptions {
   /** Largest decoded size of one stream, in bytes; default 16 MiB. */
   maxDecodedBytes?: number;
-  /** Deepest nesting of arrays and dictionaries; default 256. */
+  /**
+   * Deepest nesting of arrays and dictionaries; default 256. Reading an object honours a larger value, keeping the arrays and dictionaries past 256 levels on an explicit stack. `maxObjectValues` also bounds how deep one object can nest.
+   * `convertToCmyk` caps operand nesting at 256 levels when it rewrites content. It uses the document's `maxNesting` when it reads a Type 3 `d1` glyph procedure for its shape.
+   * The cross-reference stream probe accepts up to 64 levels, including the stream dictionary itself. A full save writes trailer values into that dictionary, so reloading a full save with a trailer value nested 64 levels or more requires reconstruction. A successful reconstruction reports `xref-reconstructed`.
+   * Some operations still walk a value one call per level and can exhaust the runtime's call stack with a `RangeError` on values nested thousands of levels deep. These include `compareDocuments` on content operands, `save` when an object holding such a value has changed or a page box nests that deep, and computing value digests during reconstruction.
+   */
   maxNesting?: number;
   /** Most steps of repeated work that `convertToCmyk` may spend on content that forms, patterns, annotation appearances and Type 3 glyphs paint; default 16,777,216. */
   maxCarrierScanSteps?: number;

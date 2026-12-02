@@ -57,7 +57,7 @@ const invalid = (lexer: Lexer, token: Token, reason: Extract<PdfDirectObject, { 
 };
 
 const checkDepth = (depth: number, maxNesting: number): void => {
-  // House limit, not a PDF rule: nesting deeper than maxNesting is refused so that hostile input cannot exhaust the stack.
+  // House limit, not a PDF rule: nesting deeper than maxNesting is refused. The parser keeps containers past its recursion limit on a stack of its own, so the limit bounds the depth that code reading a parsed value meets, not the parser's call stack.
   if (depth > maxNesting) {
     throw new ResourceLimitError('max-nesting', `arrays and dictionaries are nested deeper than maxNesting (${String(maxNesting)})`);
   }
@@ -83,16 +83,56 @@ export const fileValueLimit = (limits: Pick<FileParseLimits, 'maxObjectValues'>)
   reason: 'max-object-values',
 });
 
+/** Nesting depth up to which the parser recurses by default; a container deeper than this is parsed on an explicit stack, so a raised maxNesting does not exhaust the call stack. */
+const RECURSION_DEPTH = 256;
+
+type NameToken = Extract<Token, { kind: 'name' }>;
+
+/** A container left open by the explicit-stack parse, with the key it will be stored under in its parent dictionary. */
+type OpenContainer =
+  | { readonly kind: 'array'; readonly start: number; readonly key: NameToken | undefined; readonly items: Array<SourceNode> }
+  | {
+      readonly kind: 'dictionary';
+      readonly start: number;
+      readonly key: NameToken | undefined;
+      readonly entries: Array<SourceEntry>;
+      readonly seen: Set<Uint8Array>;
+    };
+
+const openContainer = (kind: 'array' | 'dictionary', start: number, key: NameToken | undefined): OpenContainer =>
+  kind === 'array' ? { kind, start, key, items: [] } : { kind, start, key, entries: [], seen: new Set() };
+
+const closedNode = (open: OpenContainer, end: number): SourceNode =>
+  open.kind === 'array'
+    ? { value: { kind: 'array', items: open.items.map(item => item.value) }, start: open.start, end, items: open.items }
+    : {
+        value: { kind: 'dictionary', entries: parsedDictionaryEntries(open.entries.map(({ key, node }) => [key, node.value] as const)) },
+        start: open.start,
+        end,
+        entries: open.entries,
+      };
+
+const addChild = (open: OpenContainer, key: NameToken | undefined, node: SourceNode): void => {
+  if (open.kind === 'array') {
+    open.items.push(node);
+  } else if (key !== undefined) {
+    open.entries.push({ key: key.bytes, keyStart: key.start, keyEnd: key.end, node });
+  }
+};
+
 class DirectObjectParser {
   private readonly lexer: Lexer;
   private readonly maxNesting: number;
   private readonly limit: ValueLimit | undefined;
   private nodes = 0;
+  private readonly recursionLimit: number;
 
-  constructor(lexer: Lexer, maxNesting: number, limit: ValueLimit | undefined) {
+  constructor(lexer: Lexer, maxNesting: number, limit: ValueLimit | undefined, recursionDepth: number) {
     this.lexer = lexer;
     this.maxNesting = maxNesting;
     this.limit = limit;
+    // At or below this depth checkDepth cannot throw, so the recursive methods skip it; past it, deep() checks every level.
+    this.recursionLimit = Math.min(maxNesting, recursionDepth);
   }
 
   private countValue(): void {
@@ -152,10 +192,10 @@ class DirectObjectParser {
         return fail(lexer, `unexpected keyword ${token.keyword}`, token);
       }
       case 'arrayOpen': {
-        return this.array(depth + 1);
+        return this.array(token.start, depth + 1);
       }
       case 'dictionaryOpen': {
-        return this.dictionary(depth + 1);
+        return this.dictionary(token.start, depth + 1);
       }
       case 'arrayClose': {
         return fail(lexer, 'unexpected end of array', token);
@@ -173,7 +213,9 @@ class DirectObjectParser {
   }
 
   private annotatedArray(start: number, depth: number): SourceNode {
-    checkDepth(depth, this.maxNesting);
+    if (depth > this.recursionLimit) {
+      return this.deep('array', start, depth);
+    }
     const items: Array<SourceNode> = [];
     for (let token = this.lexer.next(); token.kind !== 'arrayClose'; token = this.lexer.next()) {
       items.push(this.node(token, depth));
@@ -182,7 +224,9 @@ class DirectObjectParser {
   }
 
   private annotatedDictionary(start: number, depth: number): SourceNode {
-    checkDepth(depth, this.maxNesting);
+    if (depth > this.recursionLimit) {
+      return this.deep('dictionary', start, depth);
+    }
     const entries: Array<SourceEntry> = [];
     this.entries((key, token) => {
       entries.push({ key: key.bytes, keyStart: key.start, keyEnd: key.end, node: this.node(token, depth) });
@@ -219,8 +263,10 @@ class DirectObjectParser {
   }
 
   // ISO 32000-1:2008, 7.3.6: "An array shall be written as a sequence of objects enclosed in SQUARE BRACKETS (using LEFT SQUARE BRACKET (5Bh) and RIGHT SQUARE BRACKET (5Dh))."
-  private array(depth: number): PdfDirectObject {
-    checkDepth(depth, this.maxNesting);
+  private array(start: number, depth: number): PdfDirectObject {
+    if (depth > this.recursionLimit) {
+      return this.deep('array', start, depth).value;
+    }
     const items: Array<PdfDirectObject> = [];
     for (let token = this.lexer.next(); token.kind !== 'arrayClose'; token = this.lexer.next()) {
       items.push(this.value(token, depth));
@@ -230,13 +276,68 @@ class DirectObjectParser {
 
   // ISO 32000-1:2008, 7.3.7: "The first element of each entry is the key and the second element is the value. The key shall be a name".
   // "Multiple entries in the same dictionary shall not have the same key." When they do, the last one is used and a warning names it.
-  private dictionary(depth: number): PdfDirectObject {
-    checkDepth(depth, this.maxNesting);
+  private dictionary(start: number, depth: number): PdfDirectObject {
+    if (depth > this.recursionLimit) {
+      return this.deep('dictionary', start, depth).value;
+    }
     const entries: Array<[Uint8Array, PdfDirectObject]> = [];
     this.entries((key, token) => {
       entries.push([key.bytes, this.value(token, depth)]);
     });
     return { kind: 'dictionary', entries: parsedDictionaryEntries(entries) };
+  }
+
+  // ISO 32000-1:2008, 7.3.6 and 7.3.7, as array() and dictionary(). Parses a container deeper than the recursion limit and everything inside it without recursing, with the reads, counts, depth checks, warnings and errors of the recursive methods in the same order: `node`, `value` and `entries` above are the reference for each step.
+  private deep(kind: 'array' | 'dictionary', start: number, depth: number): SourceNode {
+    checkDepth(depth, this.maxNesting);
+    const { lexer } = this;
+    const parents: Array<OpenContainer> = [];
+    let open = openContainer(kind, start, undefined);
+    for (;;) {
+      let token = lexer.next();
+      if (token.kind === (open.kind === 'array' ? 'arrayClose' : 'dictionaryClose')) {
+        const node = closedNode(open, lexer.position);
+        const parent = parents.pop();
+        if (parent === undefined) {
+          return node;
+        }
+        addChild(parent, open.key, node);
+        open = parent;
+        continue;
+      }
+      let key: NameToken | undefined;
+      if (open.kind === 'dictionary') {
+        if (token.kind === 'eof') {
+          fail(lexer, 'unexpected end of data', token);
+        }
+        if (token.kind !== 'name') {
+          return fail(lexer, 'a dictionary key must be a name', token);
+        }
+        key = token;
+        if (this.limit?.reason === 'max-object-values') {
+          this.countValue();
+        } else {
+          lexer.values++;
+        }
+        token = lexer.next();
+        if (token.kind === 'dictionaryClose') {
+          fail(lexer, 'a dictionary key has no value', token);
+        }
+        if (open.seen.has(key.bytes)) {
+          lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${latin1(key.bytes)}`, key: key.bytes.slice() }, key.start);
+        }
+        open.seen.add(key.bytes);
+      }
+      const childDepth = depth + parents.length + 1;
+      if (token.kind === 'arrayOpen' || token.kind === 'dictionaryOpen') {
+        this.countValue();
+        checkDepth(childDepth, this.maxNesting);
+        parents.push(open);
+        open = openContainer(token.kind === 'arrayOpen' ? 'array' : 'dictionary', token.start, key);
+        continue;
+      }
+      addChild(open, key, { value: this.value(token, depth + parents.length), start: token.start, end: lexer.position });
+    }
   }
 }
 
@@ -248,10 +349,10 @@ export const chargeLexer = (meter: WorkBudget, lexer: Lexer): void => {
   meter.charge(VALUE_WEIGHT * lexer.values + lexer.scanned);
 };
 
-/** Parses one direct object at the lexer's position; names are interned by the lexer, so equal keys share one array. */
-export const parseObject = (lexer: Lexer, maxNesting: number, values?: ValueLimit): PdfDirectObject =>
-  new DirectObjectParser(lexer, maxNesting, values).value(lexer.next(), 0);
+/** Parses one direct object at the lexer's position; names are interned by the lexer, so equal keys share one array. Containers deeper than `recursionDepth` are parsed without recursion, with the same result; tests lower it to reach that path with small inputs. */
+export const parseObject = (lexer: Lexer, maxNesting: number, values?: ValueLimit, recursionDepth: number = RECURSION_DEPTH): PdfDirectObject =>
+  new DirectObjectParser(lexer, maxNesting, values, recursionDepth).value(lexer.next(), 0);
 
 /** Parses one direct object like parseObject and records the byte span of every value, for copying unchanged parts verbatim. */
-export const parseAnnotated = (lexer: Lexer, maxNesting: number, values?: ValueLimit): SourceNode =>
-  new DirectObjectParser(lexer, maxNesting, values).node(lexer.next(), 0);
+export const parseAnnotated = (lexer: Lexer, maxNesting: number, values?: ValueLimit, recursionDepth: number = RECURSION_DEPTH): SourceNode =>
+  new DirectObjectParser(lexer, maxNesting, values, recursionDepth).node(lexer.next(), 0);

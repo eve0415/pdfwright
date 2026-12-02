@@ -477,7 +477,7 @@ export const readMeteredContent = (
 
 /** Options for `readContentOperations`; a value outside its type throws InvalidArgumentError when it is called. */
 export interface ReadContentOptions {
-  /** Deepest nesting of array and dictionary operands; default 256, as `LoadOptions.maxNesting`. Past it, ResourceLimitError `max-nesting`. */
+  /** Deepest nesting of array and dictionary operands; default 256, as `LoadOptions.maxNesting`. Past it, ResourceLimitError `max-nesting`. A larger value is honoured up to the `object-values` limit, which lets an operand nest at most 16,384 levels. */
   readonly maxNesting?: number;
   /** Most operations read; default 10,000,000, as the content interpreter's. The operation past it throws ResourceLimitError `max-operations` instead of being yielded. */
   readonly maxOperations?: number;
@@ -503,7 +503,7 @@ const limit = (value: unknown, fallback: number, name: string): number => {
  * Content that cannot be read throws ParseError, with no `reason`: an unterminated literal or hexadecimal string, a hexadecimal string holding a character that is not a hexadecimal digit, an array or dictionary that the end of the content interrupts or that holds a delimiter that does not belong there, such as `)`, `>`, a brace or the closing delimiter of the other kind, or one of the file-syntax keywords `R`, `obj`, `endobj`, `stream`, `endstream`, `xref`, `trailer` and `startxref`, and a dictionary key that is not a name or has no value.
  * Its `offset` is that of the string, token or hexadecimal character that cannot be read, in its stream; for an array or dictionary operand that continues into later streams, it counts from the operand's start in its first stream as if the streams' pieces of it were joined with one byte between them.
  * Limits throw ResourceLimitError: `max-nesting` past `maxNesting`, `max-operations` past `maxOperations`, `content-operands` for more than 16,384 operands before one operator, `object-values` for more than 16,384 values in one array or dictionary operand, itself included and dictionary keys not, and `max-token-bytes` for a name, number or operator of more than 65,536 source bytes.
- * Parsing nests a call for each level of nesting, so a `maxNesting` far above the default can exhaust the runtime's call stack on deeply nested content, which throws the runtime's RangeError.
+ * Operands nested more than 256 levels deep are parsed on a stack of the reader's own rather than the call stack, so reading honours a raised `maxNesting`. `compareDocuments` still walks operands one call per level, so comparing content nested thousands of levels deep can exhaust the runtime's call stack and throw the runtime's RangeError.
  * The options are checked when the function is called: a limit that is undefined or null takes its default, as `LoadOptions` limits do, and one that is not a non-negative integer, or content that does not hold valid stream bytes, throws InvalidArgumentError.
  *
  * One stream can be held by an array of bytes or by a `SegmentedStreamBytes` value; an array of stream values represents distinct streams. Each offset counts bytes from the first span of its stream, and tokens may cross spans.
