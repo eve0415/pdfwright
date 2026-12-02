@@ -996,15 +996,18 @@ describe('jpeg progressive limits', () => {
     expect(stepsFailure(() => decodeJpeg(commented(fits + 1)))).toBe('max-decode-steps');
   });
 
-  it('refuses coefficients past maxCoefficientBytes before reading the entropy-coded data, for a progressive frame of one scan too', () => {
-    // 17 × 9 at 4:2:0: 4 × 2 + 2 + 2 blocks of 128 bytes.
+  it('reads progressive headers without allocating coefficients and checks their limit when rows start', () => {
     const bytes = progressiveJpeg(seededPicture(17, 9, [0x22, 0x11, 0x11], 11), standardScans(3).slice(0, 1));
-    expect(decodeJpeg(bytes, { maxCoefficientBytes: 12 * 128 }).coefficientBytes).toBe(12 * 128);
-    expect(stepsFailure(() => decodeJpeg(bytes, { maxCoefficientBytes: 12 * 128 - 1 }))).toBe('max-coefficient-bytes');
-    // The first scan's data never ends: reading it first would report truncation.
+    const header = decodeJpeg(bytes, { maxCoefficientBytes: 12 * 128 - 1 });
+    expect(header.coefficientBytes).toBe(12 * 128);
+    const read = () => [...header.rows()];
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-coefficient-bytes' }));
+    expect(decodedRows(bytes, { maxCoefficientBytes: 12 * 128 })).toStrictEqual(decodedRows(bytes));
     const unterminated = bytes.subarray(0, bytes.findIndex((value, index) => value === 0xda && bytes[index - 1] === 0xff) + 14);
-    expect(failure(() => decodeJpeg(unterminated))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
-    expect(stepsFailure(() => decodeJpeg(unterminated, { maxCoefficientBytes: 12 * 128 - 1 }))).toBe('max-coefficient-bytes');
+    const truncated = () => decodeJpeg(unterminated, { maxCoefficientBytes: 12 * 128 - 1 });
+    expect(truncated).toThrow(ParseError);
+    expect(truncated).toThrow(expect.objectContaining({ reason: 'image-truncated' }));
   });
 
   it('counts the coefficient positions of each scan’s band in every block it codes, its bytes and restart markers, and the padded blocks, in rows', () => {
@@ -1235,7 +1238,7 @@ describe('jpeg DNL scans', () => {
       for (const scale of ['full', 'eighth'] as const) {
         const maxCoefficientBytes = scale === 'full' ? 3072 : 48;
         expect(decodedRows(bytes, { scale, maxCoefficientBytes })).toStrictEqual(decodedRows(baselineJpeg(picture), { scale }));
-        const read = () => decodeJpeg(bytes, { scale, maxCoefficientBytes: maxCoefficientBytes - 1 });
+        const read = () => decodedRows(bytes, { scale, maxCoefficientBytes: maxCoefficientBytes - 1 });
         expect(read).toThrow(ResourceLimitError);
         expect(read).toThrow(expect.objectContaining({ reason: 'max-coefficient-bytes' }));
       }
@@ -1282,7 +1285,7 @@ describe('jpeg DNL scans', () => {
 
   it.each([
     { limit: 'maxDecodedBytes', marker: 0xc0, spectralEnd: 63, options: { maxDecodedBytes: 64 }, stepsPerCoefficient: 16 },
-    { limit: 'maxCoefficientBytes', marker: 0xc2, spectralEnd: 0, options: { maxCoefficientBytes: 128 }, stepsPerCoefficient: 96 },
+    { limit: 'maxDecodedBytes', marker: 0xc2, spectralEnd: 0, options: { maxDecodedBytes: 64, maxCoefficientBytes: 1 }, stepsPerCoefficient: 96 },
   ])('bounds the provisional step budget by $limit', ({ marker, spectralEnd, options, stepsPerCoefficient }) => {
     const headers = [Q_EIGHT, DC.segment, AC.segment, sof(0, 8, [[1, 0x11, 0]], marker), sos([1], 0, spectralEnd, 0, 0)];
     const make = (count: number): Uint8Array => jpeg([...headers, Array.from({ length: count }, () => 0)]);

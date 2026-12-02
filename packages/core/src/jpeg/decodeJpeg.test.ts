@@ -1631,7 +1631,7 @@ describe('jpeg eighth-scale decoding', () => {
   ] as const)('checks %s at the limit and one past', (option, limit, reason) => {
     const bytes = scaledFixture(image, 'progressive', 0);
     expect(decodedRows(bytes, { ...EIGHTH, [option]: limit })).toStrictEqual(eighthRows(image));
-    const past = () => decodeJpeg(bytes, { ...EIGHTH, [option]: limit - 1 });
+    const past = () => decodedRows(bytes, { ...EIGHTH, [option]: limit - 1 });
     expect(past).toThrow(ResourceLimitError);
     expect(past).toThrow(expect.objectContaining({ reason }));
   });
@@ -1736,15 +1736,19 @@ describe('jpeg multi-scan limits', () => {
     expect(stepsFailure(() => decodeJpeg(BYTES, { maxScans: 2 }))).toBe('max-scans');
   });
 
-  it('refuses coefficients past maxCoefficientBytes before reading the entropy-coded data', () => {
-    expect(decodeJpeg(BYTES, { maxCoefficientBytes: 3 * 128 }).coefficientBytes).toBe(384);
-    expect(stepsFailure(() => decodeJpeg(BYTES, { maxCoefficientBytes: 3 * 128 - 1 }))).toBe('max-coefficient-bytes');
-    // A frame in one scan stores no coefficients.
-    expect(decodeJpeg(multiScanJpeg(IMAGE, [{ group: [0, 1, 2] }]), { maxCoefficientBytes: 1 }).coefficientBytes).toBe(0);
-    // A first scan of one component whose data never ends: reading it first would report truncation.
+  it('checks coefficients only when rows allocate their buffer', () => {
+    const header = decodeJpeg(BYTES, { maxCoefficientBytes: 383 });
+    expect(header.coefficientBytes).toBe(384);
+    const read = () => [...header.rows()];
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-coefficient-bytes' }));
+    expect(decodedRows(BYTES, { maxCoefficientBytes: 384 })).toStrictEqual(decodedRows(BYTES));
+    const single = multiScanJpeg(IMAGE, [{ group: [0, 1, 2] }], { quantization: [Q_EIGHT, Q1_EIGHT] });
+    expect(decodedRows(single, { maxCoefficientBytes: 1 })).toStrictEqual(decodedRows(BYTES));
     const unterminated = BYTES.subarray(0, BYTES.findIndex((value, index) => value === 0xda && BYTES[index - 1] === 0xff) + 12);
-    expect(failure(() => decodeJpeg(unterminated))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
-    expect(stepsFailure(() => decodeJpeg(unterminated, { maxCoefficientBytes: 383 }))).toBe('max-coefficient-bytes');
+    const truncated = () => decodeJpeg(unterminated, { maxCoefficientBytes: 383 });
+    expect(truncated).toThrow(ParseError);
+    expect(truncated).toThrow(expect.objectContaining({ reason: 'image-truncated' }));
   });
 
   it('counts segments, table definitions and entropy-coded bytes while reading the headers, and blocks, bytes and restart markers in rows', () => {
