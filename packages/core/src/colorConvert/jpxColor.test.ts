@@ -2,7 +2,9 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { srgbProfileBytes } from '../color/srgbSource.ts';
+import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
 
 import { jpxHasRgbColor } from './jpxColor.ts';
@@ -51,10 +53,27 @@ it('bounds the ICC payload before reading it across spans', () => {
   colr.set(profile, 3);
   const data = jpx(box('colr', colr));
   const split = { byteLength: data.length, spans: Array.from(data, (_, i) => data.subarray(i, i + 1)) };
-  expect(jpxHasRgbColor(split, profile.length)).toBe(true);
+  expect(inOperation(() => jpxHasRgbColor(split, profile.length))).toBe(true);
   const read = () => jpxHasRgbColor(split, profile.length - 1);
   expect(read).toThrow(ResourceLimitError);
   expect(read).toThrow(expect.objectContaining({ reason: 'image-working-bytes' }));
+});
+
+it('charges one copy of a split ICC profile and none for a profile that fits in one span', () => {
+  const profile = srgbProfileBytes();
+  const payload = Uint8Array.from([2, 0, 0, ...profile]);
+  const bytes = jpx(box('colr', payload));
+  const profileStart = bytes.length - profile.length;
+  for (const [cut, expected] of [
+    [signature.length, 0],
+    [profileStart + 1, profile.length],
+  ] as const) {
+    const used = inOperation(() => {
+      expect(jpxHasRgbColor(atCuts(bytes, [cut - 1]), profile.length)).toBe(true);
+      return currentMeter().used;
+    });
+    expect(used).toBe(expected);
+  }
 });
 
 describe('properties', () => {
@@ -62,7 +81,8 @@ describe('properties', () => {
     fc.assert(
       fc.property(fc.uint8Array({ maxLength: 256 }), cutPositions, (payload, cuts) => {
         const input = jpx(rgb, 16, box('free', payload));
-        expect(jpxHasRgbColor(atCuts(input, cuts), 0)).toBe(jpxHasRgbColor(input, 0));
+        expect(jpxHasRgbColor(input, 0)).toBe(true);
+        expect(jpxHasRgbColor(atCuts(input, cuts), 0)).toBe(true);
       }),
     );
   });

@@ -1,11 +1,14 @@
 import type { ByteView } from '../bytes/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
-import { byteAt, byteView, SpanView } from '../bytes/spanView.ts';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { byteAt, byteRange, byteView } from '../bytes/spanView.ts';
+import { currentMeter } from '../document/operation.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { parseIccProfile } from '../icc/iccProfile.ts';
+import { parseBorrowedIccProfile } from '../icc/iccProfile.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 interface Box {
   readonly type: string;
@@ -66,7 +69,9 @@ const rgbColr = (bytes: ByteView, box: Box, maxProfileBytes: number): boolean =>
     throw new ResourceLimitError('image-working-bytes', `JP2 embedded ICC profile exceeds the in-memory ceiling (${String(maxProfileBytes)} bytes)`);
   }
   try {
-    const profile = parseIccProfile(bytes instanceof SpanView ? bytes.slice(box.content + 3, box.end) : bytes.subarray(box.content + 3, box.end));
+    const payload = byteRange(bytes, box.content + 3, box.end);
+    const source = isUint8Array(payload) ? payload : contiguousStreamBytes(payload, currentMeter());
+    const profile = parseBorrowedIccProfile(source);
     return profile.header.colorSpace === 'RGB';
   } catch (error: unknown) {
     if (error instanceof InvalidProfileError || error instanceof UnsupportedFeatureError) {

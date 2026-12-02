@@ -189,11 +189,11 @@ const readTags = (bytes: Uint8Array, view: DataView, warnings: Array<IccWarning>
   return tags;
 };
 
-export const parseIccStructure = (source: Uint8Array): IccStructure => {
+export const parseIccStructure = (source: Uint8Array, copySource = true): IccStructure => {
   if (source.length < 132) {
     throw new InvalidProfileError('truncated ICC profile', 'truncated', { offset: source.length });
   }
-  const copy = Uint8Array.from(source);
+  const copy = copySource ? Uint8Array.from(source) : source;
   const view = new DataView(copy.buffer, copy.byteOffset, copy.byteLength);
   const header = readHeader(copy, view);
   const bytes = copy.subarray(0, header.size);
