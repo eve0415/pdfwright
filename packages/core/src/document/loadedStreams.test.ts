@@ -15,7 +15,6 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeStream } from '../filter/decodeStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -670,20 +669,6 @@ describe('split stream reads', () => {
         const before = meter.used;
         const result = document.decodeStream(reference, { imageFilters: 'stop', maxDecodedBytes: bytes.length, maxFilterOutputBytes: 0 });
         expect(meter.used - before).toBe(2 * bytes.length);
-        const stream = internals.objects.deref(reference);
-        if (stream?.kind !== 'stream') {
-          throw new Error('expected a stream');
-        }
-        const copy = decodeStream(stream, {
-          maxDecodedBytes: bytes.length,
-          copyIdentity: true,
-          joinIdentity: internals.objects.store.joinStream,
-          meter,
-          warn: () => {},
-        });
-        expect(copy).toStrictEqual(bytes);
-        expect(copy.buffer).not.toBe(joined.buffer);
-        expect(meter.used - before).toBe(4 * bytes.length);
         return result;
       });
       expect(first).toStrictEqual({ data: bytes, filterOutputBytes: 0, remainingFilters: [], warnings: [] });

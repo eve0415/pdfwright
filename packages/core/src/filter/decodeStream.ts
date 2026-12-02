@@ -25,8 +25,6 @@ import { decodeRunLength, runLengthEnd } from './runLength.ts';
 export interface DecodeContext {
   /** Largest decoded size accepted, in bytes; larger output throws ResourceLimitError. */
   readonly maxDecodedBytes: number;
-  /** Whether a contiguous identity result needs its own array. */
-  readonly copyIdentity?: boolean;
   /** Supplies contiguous identity data to an internal reader, charging a join when it needs to copy the spans. */
   readonly joinIdentity?: ((data: StreamBytes) => Uint8Array) | undefined;
   /** The operation's processed-bytes budget: the stream's raw length and every filter's output are charged to it, failed decodes included. */
@@ -352,9 +350,6 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
 };
 
 const contiguousIdentity = (input: StreamBytes, context: DecodeContext): Uint8Array => {
-  if (context.copyIdentity === true) {
-    return copyContiguousStreamBytes(input, context.meter);
-  }
   if (isUint8Array(input)) {
     return input;
   }
@@ -390,8 +385,8 @@ export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Ar
   return decodeAllFilters(stream, input, context) ?? contiguousIdentity(input, context);
 };
 
-interface FilteredData<Backing extends ArrayBufferLike = ArrayBufferLike> {
-  readonly data: Uint8Array<Backing>;
+interface FilteredData {
+  readonly data: Uint8Array<ArrayBuffer>;
   readonly remainingFilters: ReadonlyArray<StreamFilter>;
 }
 
@@ -436,13 +431,6 @@ const imageChain = (stream: PdfStream, deref: Deref): ImageChain => {
   return { prefix, remainingFilters: copyFilters(remaining) };
 };
 
-/** Validates the chain before applying the filters up to the first image filter. */
-export const decodeToImage = (stream: PdfStream, context: DecodeContext): FilteredData => {
-  const input = chargeInput(stream.data, context);
-  const { data, remainingFilters } = decodeImagePrefix(stream, input, context);
-  return { data: data ?? contiguousIdentity(input, context), remainingFilters };
-};
-
 const decodeImagePrefix = (stream: PdfStream, input: StreamBytes, context: DecodeContext) => {
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
   return { data: applyFilters(input, prefix, context), remainingFilters };
@@ -454,7 +442,7 @@ export const decodeOwnedStream = (
   context: DecodeContext,
   stopAtImage: boolean,
   generated: StreamBytes<ArrayBuffer> | undefined,
-): FilteredData<ArrayBuffer> => {
+): FilteredData => {
   const input = chargeInput(generated ?? stream.data, context);
   const { data, remainingFilters } = stopAtImage
     ? decodeImagePrefix(stream, input, context)
@@ -478,7 +466,7 @@ export interface FilterSteps {
 }
 
 /**
- * Applies the filters up to the first image filter as decodeToImage does, and tells for each where in its input it ended: what is needed to find where data that is not delimited by a length, such as an inline image's (ISO 32000-1:2008, 8.9.7), ends.
+ * Applies the filters up to the first image filter and tells for each where in its input it ended: what is needed to find where data that is not delimited by a length, such as an inline image's (ISO 32000-1:2008, 8.9.7), ends.
  * When no image filter follows the last filter, returns undefined if its output exceeds `finalLimit` and that limit is at most `maxDecodedBytes`.
  */
 export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalLimit?: number): FilterSteps | undefined => {
