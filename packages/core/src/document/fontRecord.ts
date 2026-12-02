@@ -17,6 +17,8 @@ export interface FontObjects {
 
 /** An embedded font as a document holds it; the code that writes its objects lives with `embedFont`, so a document that embeds no font never loads it. */
 export interface FontRecord {
+  /** Whether recorded glyphs require PDF 1.4 replacement text. */
+  readonly needsActualText: () => boolean;
   /** Prepares validated glyph clusters without recording their CIDs until commit. */
   readonly prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   /** The two-byte character codes of a string, recording each new unit of text for the subset; the whole string is checked before anything is recorded. */

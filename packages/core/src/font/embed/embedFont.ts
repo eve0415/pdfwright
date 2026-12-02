@@ -92,6 +92,7 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
     };
   };
   return {
+    needsActualText: () => texts.includes(''),
     prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => {
       validateGlyphRun(clusters, font.glyphCount);
       const units = clusters.flatMap(cluster => cluster.glyphs.map(glyph => ({ glyph: glyph.glyphId, text: cluster.glyphs.length === 1 ? cluster.text : '' })));

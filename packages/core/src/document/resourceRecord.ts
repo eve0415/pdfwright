@@ -7,6 +7,7 @@ import type { ImageRecord, PdfImage } from './image.ts';
 import type { PieceInfoRecord } from './pieceInfo.ts';
 import type { Separation, SeparationRecord } from './separation.ts';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
@@ -230,6 +231,20 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       const assigned = options.existing?.({ kind: 'font', record }) ?? name('F', resources.fonts.size + 1);
       resources.fonts.set(record, assigned);
       return assigned;
+    },
+    prepareGlyphs: (font, clusters) => {
+      const record = records.fonts.get(font);
+      if (record === undefined) {
+        throw new InvalidArgumentError('font was not embedded in this document', 'glyph-font');
+      }
+      const run = record.prepareGlyphs(clusters);
+      return {
+        ...run,
+        commit: () => {
+          run.commit();
+          records.fontCommits.uses++;
+        },
+      };
     },
     encodeText: (font, text) => {
       const codes = fontRecord(records, font).encode(text);

@@ -1,3 +1,4 @@
+import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
 import type { Length } from '../length/length.ts';
 import type { Rational } from '../number/decimal.ts';
 import type { DeviceColor } from './color.ts';
@@ -85,6 +86,7 @@ export interface ContentHooks {
   registerForm?: (form: PdfForm) => { readonly name: string; readonly reset: string };
   registerFont?: (font: PdfFont) => string;
   encodeText?: (font: PdfFont, text: string) => Uint8Array;
+  prepareGlyphs?: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   // The blending colour space paint is composited in; DeviceCMYK when omitted.
   blendingSpace?: BlendingSpace;
   // True for a form, which starts from the graphics state of whatever content invokes it (ISO 32000-1:2008, 8.10.1).
@@ -635,6 +637,12 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
                 throw new ValidationError('this content has no document to encode text with');
               }
               return hooks.encodeText(font, text);
+            },
+            prepareGlyphs: (font, clusters) => {
+              if (hooks.prepareGlyphs === undefined) {
+                throw new InvalidArgumentError('glyph drawing needs an embedded font', 'glyph-font');
+              }
+              return hooks.prepareGlyphs(font, clusters);
             },
             checkFill: options => assess(currentConditions(false), options, WHITE_MESSAGE),
           },

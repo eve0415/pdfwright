@@ -486,19 +486,62 @@ document.addPage({ mediaBox }).draw(content => {
 
 `content.text(draw)` writes a text object, `BT` and `ET` around what `draw` writes (ISO 32000-1:2008, 9.4). Its `TextBuilder` writes one operator per line:
 
-| Method                       | Operator | Notes                                                                                                 |
-| ---------------------------- | -------- | ----------------------------------------------------------------------------------------------------- |
-| `font(font, size)`           | `Tf`     | A `PdfFont` this document embedded; needed in every text object before its first `show`.              |
-| `matrix(a, b, c, d, e, f)`   | `Tm`     | Sets the text matrix and the text line matrix.                                                        |
-| `move(tx, ty)`               | `Td`     | Moves to the next line, offset from the start of the current one.                                     |
-| `show(text, options?)`       | `Tj`     | Two-byte codes as hexadecimal strings of at most 16,383 codes each, the 32,767-byte limit of Annex C. |
-| `characterSpacing(spacing)`  | `Tc`     |                                                                                                       |
-| `horizontalScaling(percent)` | `Tz`     |                                                                                                       |
-| `rise(rise)`                 | `Ts`     |                                                                                                       |
+| Method                                | Operator                 | Notes                                                                                                 |
+| ------------------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `font(font, size)`                    | `Tf`                     | A `PdfFont` this document embedded; needed in every text object before its first `show`.              |
+| `matrix(a, b, c, d, e, f)`            | `Tm`                     | Sets the text matrix and the text line matrix.                                                        |
+| `move(tx, ty)`                        | `Td`                     | Moves to the next line, offset from the start of the current one.                                     |
+| `drawGlyphs(font, clusters, options)` | `Tm`, `Tj`, `BDC`, `EMC` | Caller-supplied glyphs and positions; see the contract below.                                         |
+| `show(text, options?)`                | `Tj`                     | Two-byte codes as hexadecimal strings of at most 16,383 codes each, the 32,767-byte limit of Annex C. |
+| `characterSpacing(spacing)`           | `Tc`                     |                                                                                                       |
+| `horizontalScaling(percent)`          | `Tz`                     |                                                                                                       |
+| `rise(rise)`                          | `Ts`                     |                                                                                                       |
 
 Text is filled with the current nonstroking colour in rendering mode 0, so `show` runs the same `invisible-overprint` check `fill` does. It is not kerned: each glyph advances by its width as `textWidth` measures it, plus the character spacing, times the horizontal scaling, so a line's width is the sum of `textWidth` over its runs with those applied. Word spacing (`Tw`) applies only to the single-byte code 32 (9.3.3), which these fonts never show, and is not offered.
 
 Inside a text object only text methods, `fillColor`, `strokeColor` and `graphicsState` may be called, as Figure 9 of 8.2 allows; any other operation, a nested `text`, and a `TextBuilder` used after its callback returns throw `ValidationError` reason `text-object`, as does `show` before `font`. A group's content, and content appended to a loaded page with `isolate: false`, inherit a text state they cannot see, so the first `show` there writes `0 Tc`, `100 Tz`, `0 Ts` and `0 Tr` for each of them the content has not set. For colour and overprint, text appended with `isolate: false` assumes the initial graphics state, black and overprint off, as `fill` does there: its `invisible-overprint` check sees only the colour and overprint settings the appended content sets itself, not what the page's content leaves.
+
+`drawGlyphs(font, clusters, { size, matrix?, acknowledgeInvisibleOverprint? })` draws text already shaped by the caller. `font` must be the handle returned by `embedFont` for this document and the same font whose original glyph IDs the caller used. The library validates and encodes the glyphs; it does no shaping, reads no GSUB or GPOS, performs no bidirectional reordering, and does no line breaking or font fallback.
+
+Each `GlyphCluster` contains nonempty, well-formed UTF-16 `text` and a nonempty `glyphs` array. Each `PositionedGlyph` supplies `glyphId`, `xAdvance`, `yAdvance`, `xOffset` and `yOffset`. Advances and offsets are in the original font's units, with positive Y upward; glyph 0 is allowed. Supply clusters in source-text order. Keep glyphs whose painting order differs from their source order in one cluster, using their offsets and advances to position them.
+
+`size` is the positive font size. `matrix` defaults to `[1, 0, 0, 1, 0, 0]`, independently of previous `matrix`, `move` or `show` calls; put translation, rotation and scaling in this matrix. The call selects the supplied font and size, sets character spacing and rise to 0, horizontal scaling to 100 and rendering mode to 0, and leaves those settings in effect. It writes an absolute `Tm` and a two-byte `Tj` for each glyph, then a final `Tm` at the sum of the supplied advances. Both the pen and text-line origin end there, so the next `show` continues there and the next `move` is relative to that point. Offsets affect only the glyph's placement. Coordinates are rounded once at the content's configured `fractionDigits` (default 5); rounding never accumulates across glyphs. An empty run changes nothing. A failed call leaves earlier content, font selection, text state and CIDs intact.
+
+A one-glyph cluster maps its source text through `ToUnicode` (ISO 32000-1:2008, 9.10.3). A multi-glyph cluster has one `ActualText` span containing its source, and no individual Unicode mappings for its glyphs (14.9.4). In `extractText`, read a glyph's `text` when `actualText` is undefined; otherwise use the indexed `PageText.actualText` span's `text` once, at its first glyph. Joining `glyphs[].text` alone does not apply replacement text. A loaded file below PDF 1.4 is raised to 1.4 when replacement text is written.
+
+For example, these records describe a font with 1,000 units per em, glyph 3 as an `fi` ligature, glyph 4 as `A`, and glyph 5 as `V`. The caller supplies an A advance of 610 instead of its nominal 700 to kern the pair:
+
+```ts
+import { createDocument, embedFont, parseTrueTypeFont } from '@pdfwright/core';
+
+const document = createDocument();
+const font = embedFont(document, parseTrueTypeFont(bytes));
+document.addPage({ mediaBox }).draw(content => {
+  content.text(text => {
+    text.drawGlyphs(
+      font,
+      [
+        { text: 'fi', glyphs: [{ glyphId: 3, xAdvance: 650, yAdvance: 0, xOffset: 0, yOffset: 0 }] },
+        { text: 'A', glyphs: [{ glyphId: 4, xAdvance: 610, yAdvance: 0, xOffset: 0, yOffset: 0 }] },
+        { text: 'V', glyphs: [{ glyphId: 5, xAdvance: 680, yAdvance: 0, xOffset: 0, yOffset: 0 }] },
+      ],
+      { size: 20, matrix: [1, 0, 0, 1, 10, 60] },
+    );
+  });
+});
+```
+
+The fixed limits below apply before recording the run. Work and temporary storage are linear in the glyph and source-text counts, apart from checking the font's composite closure, which visits each reached glyph once. The glyph, source and numeric bounds also bound the generated ASCII content to less than 16 MiB per call; this is not a total JavaScript heap limit.
+
+| Limit                                                      | Default and maximum | `ResourceLimitError.reason` |
+| ---------------------------------------------------------- | ------------------: | --------------------------- |
+| Glyph records per call, across all clusters                |              65,535 | `glyph-run-glyphs`          |
+| Source UTF-16 bytes per call, including repeated text      |               1 MiB | `glyph-run-text`            |
+| Source UTF-16 code units per cluster                       |                 256 | `glyph-cluster-text`        |
+| Retained UTF-16 mapping bytes per embedded font            |               1 MiB | `font-unicode-bytes`        |
+| Distinct glyph-ID and mapping-text pairs per embedded font |              65,535 | `font-character-codes`      |
+
+All four glyph measurements, matrix components and emitted text positions must be finite with magnitude at most 2,147,483,647; the size must also remain positive at the written precision. Invalid values throw `InvalidArgumentError` with reason `glyph-position`; IDs outside the font use `glyph-id`, empty or malformed clusters use `glyph-cluster`, unpaired surrogates use `glyph-source-text`, and a font from another document uses `glyph-font`. Composite glyph validation and white-overprint checks are the same as for `show`.
 
 `show` segments text as `textWidth` does: a character and the variation selector after it are one character with the variant glyph when the font maps the sequence, and a variation selector with nothing before it is dropped. Default-ignorable characters such as U+200B or U+00AD are drawn with the font's glyph when it maps them and refused when it does not. A code point the font does not map, or an unpaired surrogate, throws `MissingGlyphError`, a `ValidationError` with reason `glyph-missing`, `codePoint` and `index`, the UTF-16 offset in the string, before anything is written or recorded; content whose draw callback throws records nothing on the fonts it showed.
 
