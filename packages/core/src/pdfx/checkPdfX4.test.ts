@@ -103,6 +103,29 @@ const rgbProfile = (profileClass: string, tags: ReadonlyArray<string>) =>
     tags: tags.map(signature => [signature, matrixLutTag(signature.startsWith('B') ? 'mBA ' : 'mAB ', identity)] as const),
   });
 
+// The Lab and Gray lut16Type tables use an identity matrix and two samples per table and grid axis under ICC.1:2022, 10.10, Table 40.
+const grayLut = (inputs: number, outputs: number): Uint8Array => {
+  const ramp = [0, 65_535];
+  const samples = [
+    ...Array.from({ length: inputs }, () => ramp).flat(),
+    ...new Uint16Array(2 ** inputs * outputs).fill(32_768),
+    ...Array.from({ length: outputs }, () => ramp).flat(),
+  ];
+  const bytes = new Uint8Array(52 + samples.length * 2);
+  bytes.set(new TextEncoder().encode('mft2'));
+  bytes.set([inputs, outputs, 2], 8);
+  const view = new DataView(bytes.buffer);
+  for (const offset of [12, 28, 44]) {
+    view.setInt32(offset, 65_536);
+  }
+  view.setUint16(48, 2);
+  view.setUint16(50, 2);
+  for (const [index, sample] of samples.entries()) {
+    view.setUint16(52 + index * 2, sample);
+  }
+  return bytes;
+};
+
 const xmp = (properties: ReadonlyArray<string>) =>
   `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${properties
     .map(
@@ -427,6 +450,28 @@ describe('pdfx structural checker', () => {
       expect(entry?.detail).toMatch(detail);
     });
 
+    it('accepts a Gray output profile whose only BToA transform is BToA2', () => {
+      const document = withIntents(document => {
+        const gray = iccProfileBytes({
+          profileClass: 'prtr',
+          colorSpace: 'GRAY',
+          pcs: 'Lab ',
+          tags: [
+            ['A2B1', grayLut(1, 3)],
+            ['B2A2', grayLut(3, 1)],
+          ],
+        });
+        return [
+          pdfxIntent(document, [
+            ['OutputConditionIdentifier', pdfLiteralString('Gray on coated paper')],
+            ['Info', pdfLiteralString('Gray printing condition')],
+            ['DestOutputProfile', stream(document, gray, [['N', pdfInteger(1)]])],
+          ]),
+        ];
+      });
+      expect([statusOf(document, 'X4-OI-ENTRIES'), statusOf(document, 'X4-OI-PROFILE')]).toStrictEqual(['passed', 'passed']);
+    });
+
     it.each<[number, 'violation' | 'not-checked', RegExp]>([
       [24 * 1024 * 1024, 'violation', /invalid or unsupported/],
       [24 * 1024 * 1024 + 1, 'not-checked', /24 MiB/],
@@ -447,6 +492,12 @@ describe('pdfx structural checker', () => {
       expect(statusOf(withMetadata(undefined, packet), 'X4-XMP-VERSION')).toBe(status);
     });
 
+    it('reads the PDF/X version only in the pdfxid namespace', () => {
+      const unrelated = '<other:GTS_PDFXVersion xmlns:other="urn:example:other">PDF/X-4</other:GTS_PDFXVersion>';
+      const packets = [[unrelated], [unrelated, version('PDF/X-4')]];
+      expect(packets.map(packet => statusOf(withMetadata(undefined, packet), 'X4-XMP-VERSION'))).toStrictEqual(['violation', 'passed']);
+    });
+
     it.each<[string, 'violation' | 'passed']>([
       ['/Trapped/True', 'passed'],
       ['/Trapped/False', 'passed'],
@@ -459,6 +510,7 @@ describe('pdfx structural checker', () => {
 
     it.each<[string, string, ReadonlyArray<string> | undefined, 'violation' | 'passed']>([
       ['agrees with XMP True', '/Trapped/True', [trappedXmp('True')], 'passed'],
+      ['shares the invalid value Unknown with XMP', '/Trapped/Unknown', [trappedXmp('Unknown')], 'violation'],
       ['disagrees with XMP False', '/Trapped/True', [trappedXmp('False')], 'violation'],
       ['has no XMP packet', '/Trapped/True', undefined, 'violation'],
     ])('checks Info Trapped that %s', (_, info, packet, status) => {
