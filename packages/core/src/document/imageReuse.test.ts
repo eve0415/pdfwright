@@ -3,6 +3,7 @@ import type { ImageOptions, ImageSourceOptions, PrepareImageOptions } from './im
 
 import { describe, expect, it } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
@@ -39,6 +40,95 @@ const longOptions = (): ImageOptions => ({
 });
 
 const payloads = (saved: BufferedSavedPdf): ReadonlyArray<Uint8Array> => saved.chunks.filter(chunk => chunk.length >= 16_384);
+
+const grayImage = { width: 2, height: 1, colorSpace: 'DeviceGray', bitsPerComponent: 8, samples: Uint8Array.of(23, 197) } as const;
+
+const attachRaw = (options: ImageOptions) => createDocument().image(options);
+const attachPrepared = (options: ImageOptions) => prepareImage({ ...options, components: 1 });
+
+describe.each([
+  ['document.image', attachRaw],
+  ['prepareImage', attachPrepared],
+] as const)('%s sample types', (_name, register) => {
+  it.each([
+    ['number array', [23, 197], 2],
+    ['Uint16Array', new Uint16Array(1_048_577).fill(300), 2_097_154],
+    ['Float32Array', Float32Array.of(1, 2), 2],
+  ] as const)('rejects %s as image or soft-mask samples', (_kind, samples, width) => {
+    const raw = { ...grayImage, width };
+    Object.assign(raw, { samples });
+    const masked = { ...grayImage, softMask: { width, height: 1, samples: grayImage.samples } };
+    Object.assign(masked.softMask, { samples });
+    for (const options of [raw, masked]) {
+      const image = () => register(options);
+      expect(image).toThrow(InvalidArgumentError);
+      expect(image).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+    }
+  });
+});
+
+describe('image registration', () => {
+  it.each([
+    ['Uint8Array', Uint8Array],
+    ['Uint8ClampedArray', Uint8ClampedArray],
+  ] as const)('reads %s image and soft-mask samples through their intrinsic views', (_name, ArrayType) => {
+    const samples = Uint8Array.of(23, 197);
+    const alpha = Uint8Array.of(159, 42);
+    const input = new ArrayType([0, ...samples, 0]).subarray(1, 3);
+    const mask = new ArrayType([0, ...alpha, 0]).subarray(1, 3);
+    const subarray = () => new Uint8Array(samples.length);
+    Object.assign(input, { subarray });
+    Object.assign(mask, { subarray });
+    const options = { ...grayImage, samples: input, softMask: { width: 2, height: 1, samples: mask } };
+    for (const prepared of [false, true]) {
+      const document = createDocument();
+      const image = document.image(prepared ? { source: prepareImage({ ...options, components: 1 }), colorSpace: 'DeviceGray' } : options);
+      document.addPage({ mediaBox: box }).draw(content => {
+        content.image(image, [20, 0, 0, 20, 0, 0]);
+      });
+      const saved = reload(document.save());
+      const written = pageResource(saved, 0, 'XObject', 'Im1');
+      expect([streamBytes(written), streamBytes(entry(saved, written, 'SMask'))]).toStrictEqual([samples, alpha]);
+    }
+  });
+
+  it('registers raw samples when source is undefined', () => {
+    const document = createDocument();
+    const options = { ...grayImage, source: undefined };
+    const image = document.image(options);
+    document.addPage({ mediaBox: box }).draw(content => {
+      content.image(image, [20, 0, 0, 20, 0, 0]);
+    });
+    const saved = reload(document.save());
+    expect(streamBytes(pageResource(saved, 0, 'XObject', 'Im1'))).toStrictEqual(grayImage.samples);
+  });
+
+  it.each(['width', 'height', 'samples', 'bitsPerComponent', 'softMask'] as const)('rejects a prepared source alongside the raw field %s', field => {
+    const document = createDocument();
+    const source = prepareImage({ ...grayImage, components: 1 });
+    const options: ImageSourceOptions = { source, colorSpace: 'DeviceGray' };
+    document.image(options);
+    Object.assign(options, { [field]: undefined });
+    const attach = () => document.image(options);
+    expect(attach).toThrow(InvalidArgumentError);
+    expect(attach).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
+  });
+
+  it('rejects an unknown raw image colour space', () => {
+    const options: ImageOptions = { ...grayImage };
+    Object.assign(options, { colorSpace: 'Lab' });
+    const image = () => createDocument().image(options);
+    expect(image).toThrow(ValidationError);
+    expect(image).toThrow(expect.objectContaining({ reason: undefined }));
+  });
+
+  it('requires one component even when the packed stencil sample length matches', () => {
+    const options: PrepareImageOptions = { width: 1, height: 1, bitsPerComponent: 1, components: 3, samples: Uint8Array.of(0x80) };
+    const prepare = () => prepareImage(options);
+    expect(prepare).toThrow(ValidationError);
+    expect(prepare).toThrow(expect.objectContaining({ reason: undefined }));
+  });
+});
 
 describe('encoded image reuse', () => {
   it('keeps the same encoded arrays for small images and soft masks', () => {
@@ -199,7 +289,6 @@ describe('encoded image reuse', () => {
     { samples: new Uint8Array(4) },
     { components: 2 },
     { bitsPerComponent: 4 },
-    { bitsPerComponent: 1, components: 3 },
     { softMask: { width: 0, height: 1, samples: new Uint8Array() } },
     { softMask: { width: 2, height: 1, samples: new Uint8Array(1) } },
     { softMask: { width: 2, height: 1, samples: new Uint8Array(3) } },

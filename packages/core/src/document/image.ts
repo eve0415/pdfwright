@@ -1,6 +1,9 @@
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { Separation, SeparationRecord } from './separation.ts';
 
+import { borrowBytes } from '../bytes/fixedBytes.ts';
+import { isUint8Array, isUint8ClampedArray } from '../bytes/isUint8Array.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -13,14 +16,16 @@ export type ImageColorSpace = 'DeviceRGB' | 'DeviceCMYK' | 'DeviceGray' | Separa
 
 /** Pixel dimensions and samples for a new image: ordinary images use 8-bit components, stencils use packed 1-bit rows, and an optional gray soft mask has its own dimensions; invalid sizes raise ValidationError without a reason under ISO 32000-1:2008, 8.9.5.1 and 11.6.5. */
 export type ImageOptions = {
+  /** Raw image registration may omit the prepared source or set it to undefined. */
+  source?: undefined;
   /** Image width in pixels. */
   width: number;
   /** Image height in pixels. */
   height: number;
-  /** One byte per component for an ordinary image, or packed rows of one-bit stencil samples. For a Separation space each byte is an ink amount, 255 meaning tint 1 (ISO 32000-1:2008, 8.9.5.2 and 8.6.6.4, NOTE 5). */
-  samples: Uint8Array;
-  /** Optional grayscale alpha samples, one byte per pixel of the mask's own width and height, which may differ from the image's; the mask is written without Matte, and both images map to the unit square (ISO 32000-1:2008, 11.6.5.3, Table 145). */
-  softMask?: { width: number; height: number; samples: Uint8Array };
+  /** One byte per component for an ordinary image, or packed rows of one-bit stencil samples. Other sample array types throw InvalidArgumentError with reason `invalid-stream-data`. For a Separation space each byte is an ink amount, 255 meaning tint 1 (ISO 32000-1:2008, 8.9.5.2 and 8.6.6.4, NOTE 5). */
+  samples: Uint8Array | Uint8ClampedArray;
+  /** Optional grayscale alpha samples in the same array types, one byte per pixel of the mask's own width and height, which may differ from the image's; the mask is written without Matte, and both images map to the unit square (ISO 32000-1:2008, 11.6.5.3, Table 145). */
+  softMask?: { width: number; height: number; samples: Uint8Array | Uint8ClampedArray };
 } & (
   | { /** Eight-bit samples in a named colour space. */ colorSpace: ImageColorSpace; bitsPerComponent: 8 }
   | { /** One-bit stencil painted with the current nonstroking colour. */ colorSpace: 'ImageMask'; bitsPerComponent: 1 }
@@ -44,12 +49,17 @@ export interface PreparedImage {
   readonly kind: 'PreparedImage';
 }
 
-/** Attaches prepared samples to a document's colour space; mismatched component counts or stencil bit depths, forged handles and foreign Separations throw ValidationError without a reason. */
+/** Attaches prepared samples to a document's colour space. Mismatched layouts, forged handles and foreign Separations throw ValidationError without a reason. Supplying raw image fields throws InvalidArgumentError with reason `invalid-image-options`. */
 export interface ImageSourceOptions {
   /** Image prepared once with prepareImage; its dimensions, bit depth and soft mask are reused. */
   source: PreparedImage;
   /** Must match the prepared components: gray or Separation for 1, RGB for 3, CMYK for 4, or ImageMask for 1-bit samples. */
   colorSpace: ImageColorSpace | 'ImageMask';
+  width?: never;
+  height?: never;
+  samples?: never;
+  bitsPerComponent?: never;
+  softMask?: never;
 }
 
 export interface SoftMaskRecord {
@@ -78,6 +88,23 @@ const validDimension = (value: number): boolean => Number.isSafeInteger(value) &
 const validLayout = (components: number, bitsPerComponent: number): boolean =>
   (components === 1 || components === 3 || components === 4) && (bitsPerComponent === 8 || (bitsPerComponent === 1 && components === 1));
 
+const checkedSamples = (samples: unknown, expected: number, lengthError: string): Uint8Array => {
+  if (!isUint8Array(samples) && !isUint8ClampedArray(samples)) {
+    throw new InvalidArgumentError('image and soft-mask samples must be a Uint8Array or Uint8ClampedArray', 'invalid-stream-data');
+  }
+  try {
+    const bytes = borrowBytes(samples);
+    if (bytes.length === expected) {
+      return bytes;
+    }
+  } catch (error: unknown) {
+    if (!(error instanceof InvalidArgumentError && error.reason === 'detached-input')) {
+      throw error;
+    }
+  }
+  throw new ValidationError(lengthError);
+};
+
 const encodeImage = (options: PrepareImageOptions): PreparedImageRecord => {
   const { width, height, components, bitsPerComponent, samples, softMask } = options;
   if (!validDimension(width) || !validDimension(height)) {
@@ -88,23 +115,24 @@ const encodeImage = (options: PrepareImageOptions): PreparedImageRecord => {
   }
   // ISO 32000-1:2008, 8.9.3: components are interleaved per pixel and each row starts on a byte boundary.
   const expected = bitsPerComponent === 1 ? Math.ceil(width / 8) * height : width * height * components;
-  if (samples.length !== expected) {
-    throw new ValidationError('image sample length does not match dimensions and colour space');
-  }
+  const bytes = checkedSamples(samples, expected, 'image sample length does not match dimensions and colour space');
   // ISO 32000-1:2008, 11.6.5.3, Table 145: a soft mask is DeviceGray; without Matte its dimensions are independent of the image's.
-  if (
-    softMask !== undefined &&
-    (!validDimension(softMask.width) || !validDimension(softMask.height) || softMask.samples.length !== softMask.width * softMask.height)
-  ) {
-    throw new ValidationError('soft mask sample length does not match its dimensions');
+  let mask: { width: number; height: number; bytes: Uint8Array } | undefined;
+  if (softMask !== undefined) {
+    const { width: maskWidth, height: maskHeight } = softMask;
+    const lengthError = 'soft mask sample length does not match its dimensions';
+    if (!validDimension(maskWidth) || !validDimension(maskHeight)) {
+      throw new ValidationError(lengthError);
+    }
+    mask = { width: maskWidth, height: maskHeight, bytes: checkedSamples(softMask.samples, maskWidth * maskHeight, lengthError) };
   }
   return {
     width,
     height,
     components,
     bitsPerComponent,
-    data: deflateZlib(samples),
-    softMask: softMask === undefined ? undefined : { width: softMask.width, height: softMask.height, data: deflateZlib(softMask.samples) },
+    data: deflateZlib(bytes),
+    softMask: mask === undefined ? undefined : { width: mask.width, height: mask.height, data: deflateZlib(mask.bytes) },
   };
 };
 
@@ -142,14 +170,17 @@ const imageComponents = (colorSpace: ImageColorSpace | 'ImageMask'): 1 | 3 | 4 =
 };
 
 export const createImageRecord = (options: ImageOptions | ImageSourceOptions, resolveSeparation: (separation: Separation) => SeparationRecord): ImageRecord => {
-  const { colorSpace } = options;
+  const { colorSpace, source } = options;
+  if (source !== undefined && ('width' in options || 'height' in options || 'samples' in options || 'bitsPerComponent' in options || 'softMask' in options)) {
+    throw new InvalidArgumentError('a prepared image attachment cannot include raw image fields', 'invalid-image-options');
+  }
   const components = imageComponents(colorSpace);
   const bitsPerComponent = colorSpace === 'ImageMask' ? 1 : 8;
-  if (!('source' in options) && options.bitsPerComponent !== bitsPerComponent) {
+  if (source === undefined && options.bitsPerComponent !== bitsPerComponent) {
     throw new ValidationError('image bit depth does not match its colour space');
   }
   const resolved = typeof colorSpace === 'string' ? colorSpace : resolveSeparation(colorSpace);
-  const record = 'source' in options ? preparedRecord(options.source) : encodeImage({ ...options, components });
+  const record = source === undefined ? encodeImage({ ...options, components }) : preparedRecord(source);
   if (record.components !== components || record.bitsPerComponent !== bitsPerComponent) {
     throw new ValidationError('prepared image components or bit depth do not match its colour space');
   }
