@@ -1298,6 +1298,20 @@ describe('grammar of files saved by Illustrator', () => {
       expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
     });
 
+    it('reads and writes two spot definitions that round to the same components', () => {
+      const native = (green: string): Uint8Array =>
+        savedNative([[...blackFill, rgbSpot, ...savedPath(first, ['f']), rgbSpot.replace('0.68', green), ...savedPath(second, ['f'])]], date);
+      const result = readNative(native('0.680000000049'), date);
+      expect(result.skipped).toStrictEqual([]);
+      const roundTrip = readNative(writeNative(result.document).bytes, date);
+      expect(roundTrip.document).toStrictEqual(readNative(native('0.68'), date).document);
+      expect(roundTrip.skipped).toStrictEqual([]);
+      const conflicting = native('0.680000000051');
+      const read = () => readNative(conflicting, date);
+      expect(read).toThrow(ParseError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(conflicting, '0.680000000051') }));
+    });
+
     it('reads a compound path whose RGB spot fill is written with two decimal spellings', () => {
       const body = [...blackFill, '0 Ae', '*u', rgbSpot, ...savedPath(first, ['f']), rgbSpot.replace('0.07', '0.070'), ...savedPath(second, ['f']), '*U'];
       expect(read(body)).toStrictEqual([[filled([first, second], copper)]]);

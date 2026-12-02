@@ -424,6 +424,27 @@ describe('illustrator document validation', () => {
   describe('spot colours', () => {
     const glaze: SpotColor = { name: 'Amber Glaze', alternate: { space: 'rgb', components: [0, 1, 0.67], nativeCmyk: [1, 0, 0.24, 0.81] } };
 
+    it.each([
+      { definition: 'CMYK components', color: spot, vary: (delta: number) => ({ space: 'cmyk', components: [delta, 0, 0, 0] }) as const },
+      {
+        definition: 'RGB components',
+        color: glaze,
+        vary: (delta: number) => ({ space: 'rgb', components: [0, 1, 0.67 + delta], nativeCmyk: [1, 0, 0.24, 0.81] }) as const,
+      },
+      {
+        definition: 'native CMYK components',
+        color: glaze,
+        vary: (delta: number) => ({ space: 'rgb', components: [0, 1, 0.67], nativeCmyk: [1, 0, 0.24, 0.81 + delta] }) as const,
+      },
+    ])('compares spot $definition at written precision', ({ color, vary }) => {
+      const write = (delta: number): Uint8Array =>
+        writeIllustratorPdf(withItems([spotPath(color, 0.375), spotPath({ ...color, alternate: vary(delta) }, 0.625)]), { fractionDigits: 10 });
+      expect(write(0.000000000049)).toStrictEqual(write(0));
+      const conflicting = () => write(0.000000000051);
+      expect(conflicting).toThrow(ValidationError);
+      expect(conflicting).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
+    });
+
     it('accepts RGB spot components at both endpoints with consistent definitions', () => {
       expect(validates(withItems([spotPath(glaze, 0), spotPath({ ...glaze }, 1)]))).not.toThrow();
     });
