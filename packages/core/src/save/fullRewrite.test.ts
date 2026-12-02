@@ -776,6 +776,7 @@ const rewrite = (section: TestSection, generate: boolean) => {
       warnings: [],
       maxProcessedBytes,
       maxImageBytes,
+      owner: document,
     },
     generate,
   );

@@ -77,7 +77,7 @@ export interface LoadOptions {
   maxObjectStreamMembers?: number;
   /**
    * Most bytes one operation may process, counting every stream's raw bytes and the bytes each of its filters produces (failed decodes included), plus 128 per value or dictionary key and 1 per byte of file syntax parsed. Stream copies count by byte length, and segmented data costs 128 bytes per wrapper plus 256 per span. The default is 1 GiB or 64 times the file's length, whichever is larger.
-   * Loading is one operation, and so is each later call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`; each read of a streamed save is its own operation. Past it, ResourceLimitError with reason `max-processed-bytes`.
+   * Loading is one operation, and so is each later call that reads the document, such as `get`, a page method, `save`, `convertToCmyk` or `compareDocuments`; each read of a streamed save is its own operation. `withBudget` runs several calls under one budget no larger than this. Past it, ResourceLimitError with reason `max-processed-bytes`.
    */
   maxProcessedBytes?: number;
   /**
@@ -623,6 +623,7 @@ class LoadedPdf implements LoadedDocument {
       fileIdentifier: options.fileIdentifier ?? 'derive',
       warnings,
       ...this.limits,
+      owner: this,
     };
     return mode === 'full' ? fullRewrite(input, generate) : incrementalSave(input);
   }

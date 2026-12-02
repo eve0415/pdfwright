@@ -27,10 +27,12 @@ export interface OperationBudgets {
   readonly charged: WeakSet<WeakKey>;
 }
 
-// The operation running now: the documents it works on and its budgets.
+// The operation running now: the documents it works on, its budgets, whether it is one public call or a budget scope around several, and the operation it was installed over.
 interface Operation {
   readonly owners: ReadonlyArray<object>;
   readonly budgets: OperationBudgets;
+  readonly kind: 'call' | 'scope';
+  readonly outer: Operation | undefined;
 }
 
 // The library is synchronous, so one slot holds the operation running now.
@@ -73,14 +75,18 @@ export const chargeImage = (image: WeakKey, bytes: number): void => {
   if (budgets.charged.has(image)) {
     return;
   }
+  // The declared size is charged before any of the image is decoded, so a size past the room is refused as work that never starts rather than counted as work done.
+  if (bytes > budgets.images.remaining) {
+    budgets.images.refuse();
+  }
   budgets.charged.add(image);
   budgets.images.charge(bytes);
 };
 
-// Runs `run` with `operation` as the running one, and puts back whatever ran before.
-const installed = <T>(operation: Operation, run: () => T): T => {
+// Runs `run` with an operation of these parts as the running one, installed over whatever ran before, and puts that back afterwards.
+const installed = <T>(operation: Omit<Operation, 'outer'>, run: () => T): T => {
   const outer = active;
-  active = operation;
+  active = { ...operation, outer };
   try {
     return run();
   } finally {
@@ -88,17 +94,87 @@ const installed = <T>(operation: Operation, run: () => T): T => {
   }
 };
 
+// For each of `owners`, the nearest running operation that `accepts` and that works on it, each operation once, nearest first.
+const nearestOwners = (owners: ReadonlyArray<object>, accepts: (operation: Operation) => boolean): Array<Operation> => {
+  const found: Array<Operation> = [];
+  for (const owner of owners) {
+    for (let operation = active; operation !== undefined; operation = operation.outer) {
+      if (accepts(operation) && operation.owners.includes(owner)) {
+        if (!found.includes(operation)) {
+          found.push(operation);
+        }
+        break;
+      }
+    }
+  }
+  return found;
+};
+
+// Budgets of `limits` that lie inside the budgets of each of `enclosing`, with an image set of their own.
+const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operation>): OperationBudgets => ({
+  meter: processedBytesBudget(
+    limits.maxProcessedBytes,
+    enclosing.map(operation => operation.budgets.meter),
+  ),
+  images: imageBytesBudget(
+    limits.maxImageBytes,
+    enclosing.map(operation => operation.budgets.images),
+  ),
+  charged: new WeakSet(),
+});
+
+// Throws the error of the first budget of `enclosing`, or one it lies inside, that has already run out, so that work under it is refused before it starts rather than after its first charge.
+const refuseExhausted = (enclosing: ReadonlyArray<Operation>): void => {
+  for (const { budgets } of enclosing) {
+    for (const budget of [budgets.meter, ...budgets.meter.enclosing, budgets.images, ...budgets.images.enclosing]) {
+      if (budget.used > budget.limit) {
+        throw budget.error();
+      }
+    }
+  }
+};
+
+// Runs one public call on `owners` against the budget scopes running on them, or under fresh budgets of `limits` when none is.
+// A single scope that works on every one of the documents lends the call its budgets; otherwise the call's budgets of `limits` lie inside those of the nearest scope on each document. Either way the call keeps an image set of its own, so an image converted again in another call counts again.
+const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
+  const scopes = nearestOwners(owners, operation => operation.kind === 'scope');
+  refuseExhausted(scopes);
+  const [scope] = scopes;
+  if (scope === undefined) {
+    return installed({ owners, budgets: operationBudgets(limits), kind: 'call' }, run);
+  }
+  if (scopes.length === 1 && owners.every(owner => scope.owners.includes(owner))) {
+    return installed({ owners, budgets: { meter: scope.budgets.meter, images: scope.budgets.images, charged: new WeakSet() }, kind: 'call' }, run);
+  }
+  return installed({ owners, budgets: nestedBudgets(limits, scopes), kind: 'call' }, run);
+};
+
 /**
  * Runs one public operation on the documents `owners` names under fresh budgets.
- * Called from a running operation on the same documents, it shares that operation's budgets; called from one on other documents, such as a callback of another document's call, it runs under its own budgets and the outer ones resume after it.
+ * Called from a running call on the same documents, it shares that call's budgets; called from one on other documents, such as a callback of another document's call, it runs under its own budgets and the outer ones resume after it.
+ * Inside a budget scope on any of its documents, wherever the scope is among the running operations, it charges the scope instead (see `withScope`).
  */
 export const withOperation = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
   const outer = active;
-  if (outer !== undefined && owners.every(owner => outer.owners.includes(owner))) {
+  if (outer?.kind === 'call' && owners.every(owner => outer.owners.includes(owner))) {
     return run();
   }
-  return installed({ owners, budgets: operationBudgets(limits) }, run);
+  return withinScopes(owners, limits, run);
 };
 
+/**
+ * Runs `run` as a budget scope over `owners` with budgets of `limits` (or, with kind `'call'`, as one public call capped at them).
+ * Inside running operations on any of its documents, its budgets lie inside the budgets of the nearest such operation on each document, so every charge counts against those as well and the scope can never spend more than they have left; otherwise its budgets are fresh.
+ * A public call on its documents made while `run` is on the stack charges the scope, even from a callback of a call on another document.
+ */
+export const withScope = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T, kind: Operation['kind'] = 'scope'): T => {
+  const enclosing = nearestOwners(owners, () => true);
+  refuseExhausted(enclosing);
+  return installed({ owners, budgets: enclosing.length === 0 ? operationBudgets(limits) : nestedBudgets(limits, enclosing), kind }, run);
+};
+
+/** Runs one read of deferred work on `owners`, such as a read of a streamed save: inside a budget scope on its documents it charges the scope, and anywhere else it has fresh budgets of `limits`, even inside a call on the same documents. */
+export const withRead = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => withinScopes(owners, limits, run);
+
 /** Runs one step of deferred work under `budgets`, which the caller keeps across the steps of one read. */
-export const withBudgets = <T>(budgets: OperationBudgets, run: () => T): T => installed({ owners: [], budgets }, run);
+export const withBudgets = <T>(budgets: OperationBudgets, run: () => T): T => installed({ owners: [], budgets, kind: 'call' }, run);

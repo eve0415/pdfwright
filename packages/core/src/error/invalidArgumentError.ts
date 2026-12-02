@@ -27,6 +27,9 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `glyph-position` — A glyph position or derived text position is non-finite or out of range.
  * - `glyph-source-text` — Cluster source text is not well-formed UTF-16.
  * - `glyph-font` — A glyph run uses a font not embedded in this document.
+ * - `budget-documents` — A budget scope lists no document, or a value `loadDocument` did not return.
+ * - `budget-options` — A budget scope's options are not a plain object or name a limit that is not a non-negative safe integer.
+ * - `budget-callback` — A budget scope's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'
@@ -52,7 +55,10 @@ export type InvalidArgumentReason =
   | 'glyph-id'
   | 'glyph-position'
   | 'glyph-source-text'
-  | 'glyph-font';
+  | 'glyph-font'
+  | 'budget-documents'
+  | 'budget-options'
+  | 'budget-callback';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
 export class InvalidArgumentError extends PdfwrightError {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from './resourceLimitError.ts';
-import { WorkBudget, isExhausted } from './workBudget.ts';
+import { NestedBudget, WorkBudget, isExhausted } from './workBudget.ts';
 
 const atLimit = (): WorkBudget => {
   const budget = new WorkBudget(5, 'max-operations', 'operation budget exhausted');
@@ -56,5 +56,58 @@ describe('WorkBudget', () => {
     };
     expect(pastLimit).toThrow(ResourceLimitError);
     expect(pastLimit).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+  });
+});
+
+// A budget of 10 for a nested budget to lie inside.
+const outerBudget = (): WorkBudget => new WorkBudget(10, 'max-operations', 'outer budget exhausted');
+
+describe('NestedBudget', () => {
+  it('throws its own reason when its room ties the outer room, counting one step past both against both', () => {
+    const outer = outerBudget();
+    outer.charge(6);
+    const inner = new NestedBudget(4, 'max-decode-steps', 'inner budget exhausted', [outer]);
+    expect(inner.remaining).toBe(4);
+    let refused: unknown;
+    try {
+      inner.charge(5);
+    } catch (error: unknown) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    expect(refused).toMatchObject({ reason: 'max-decode-steps' });
+    expect([inner.used, outer.used]).toStrictEqual([5, 11]);
+  });
+
+  it('throws the outer reason when the outer has less room, counting the charge itself while it fits', () => {
+    const outer = outerBudget();
+    outer.charge(7);
+    const inner = new NestedBudget(4, 'max-decode-steps', 'inner budget exhausted', [outer]);
+    inner.charge(3);
+    expect([inner.used, outer.used, inner.remaining]).toStrictEqual([3, 10, 0]);
+    expect(() => {
+      inner.charge(1);
+    }).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    expect([inner.used, outer.used]).toStrictEqual([4, 11]);
+  });
+
+  it('refuses with the reason of the budget with the least room, charging one step past that room to every budget', () => {
+    const outer = outerBudget();
+    outer.charge(8);
+    const inner = new NestedBudget(4, 'max-decode-steps', 'inner budget exhausted', [outer]);
+    expect(() => inner.refuse()).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    expect([inner.used, outer.used]).toStrictEqual([3, 11]);
+    const roomy = outerBudget();
+    const tight = new NestedBudget(1, 'max-decode-steps', 'inner budget exhausted', [roomy]);
+    expect(() => tight.refuse()).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
+    expect([tight.used, roomy.used]).toStrictEqual([2, 2]);
+  });
+
+  it('charges a budget it lies inside once, however many of its enclosing budgets lie inside it too', () => {
+    const outer = outerBudget();
+    const middle = new NestedBudget(10, 'max-decode-steps', 'middle budget exhausted', [outer]);
+    const inner = new NestedBudget(10, 'max-decode-steps', 'inner budget exhausted', [middle, outer]);
+    inner.charge(3);
+    expect([inner.enclosing.length, inner.used, middle.used, outer.used]).toStrictEqual([2, 3, 3, 3]);
   });
 });

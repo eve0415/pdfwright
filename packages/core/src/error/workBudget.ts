@@ -25,6 +25,7 @@ export class WorkBudget {
     return Math.max(0, this.limit - this.used);
   }
 
+  /** Counts `steps` of work in full, for work already done or about to be done whatever happens, and throws once the total exceeds the limit. */
   charge(steps: number): void {
     this.used += steps;
     if (this.used > this.limit) {
@@ -32,20 +33,94 @@ export class WorkBudget {
     }
   }
 
-  /** Throws the budget's error for work that needs more than the remaining steps, charging one step past the limit. */
+  /** Throws the budget's error for work refused before it starts because it needs more than the remaining steps, charging one step past the limit rather than the work that never happened. */
   refuse(): never {
     this.used = Math.max(this.used, this.limit) + 1;
-    throw new ResourceLimitError(this.reason, this.message);
+    throw this.error();
+  }
+
+  /** The budgets this one lies inside, including those they lie inside, each once, nearest first; none for a budget of its own. */
+  get enclosing(): ReadonlyArray<WorkBudget> {
+    return [];
+  }
+
+  /** The error this budget throws when a charge exceeds its limit. */
+  error(): ResourceLimitError {
+    return new ResourceLimitError(this.reason, this.message);
   }
 }
 
-/** A budget of the bytes one operation processes: stream bytes read and produced by decoders, and file syntax parsed. */
-export const processedBytesBudget = (limit: number): WorkBudget =>
-  new WorkBudget(limit, 'max-processed-bytes', `the operation processes more than maxProcessedBytes (${String(limit)} bytes)`);
+// The steps a budget can still take, ignoring any budget it lies inside.
+const room = (budget: WorkBudget): number => Math.max(0, budget.limit - budget.used);
 
-/** A budget of the decoded image bytes that colour conversion reads in one operation. */
-export const imageBytesBudget = (limit: number): WorkBudget =>
-  new WorkBudget(limit, 'max-image-bytes', `the operation converts images of more than maxImageBytes (${String(limit)} bytes) decoded`);
+/**
+ * A budget that lies inside other budgets: every charge also counts against each of them at once, and the remaining steps are the fewest any of them has left.
+ * A charge counts its steps in full against every budget, since it stands for work done, and throws the error of the budget with the least room when they do not fit, this one on a tie. A refusal, for work that never starts, counts one step more than that least room against every budget, as `refuse` does for one.
+ */
+export class NestedBudget extends WorkBudget {
+  private readonly outers: ReadonlyArray<WorkBudget>;
+
+  constructor(limit: number, reason: ResourceLimitReason, message: string, enclosing: ReadonlyArray<WorkBudget>) {
+    super(limit, reason, message);
+    const flat: Array<WorkBudget> = [];
+    for (const budget of enclosing) {
+      for (const member of [budget, ...budget.enclosing]) {
+        if (!flat.includes(member)) {
+          flat.push(member);
+        }
+      }
+    }
+    this.outers = flat;
+  }
+
+  override get enclosing(): ReadonlyArray<WorkBudget> {
+    return this.outers;
+  }
+
+  // The budget with the least room, this one on a tie.
+  private binding(): WorkBudget {
+    return this.outers.reduce<WorkBudget>((tightest, budget) => (room(budget) < room(tightest) ? budget : tightest), this);
+  }
+
+  override get remaining(): number {
+    return room(this.binding());
+  }
+
+  // Counts `steps` against this budget and every budget it lies inside.
+  private count(steps: number): void {
+    this.used += steps;
+    for (const budget of this.outers) {
+      budget.used += steps;
+    }
+  }
+
+  override charge(steps: number): void {
+    const tightest = this.binding();
+    const left = room(tightest);
+    this.count(steps);
+    if (steps > left) {
+      throw tightest.error();
+    }
+  }
+
+  override refuse(): never {
+    const tightest = this.binding();
+    this.count(room(tightest) + 1);
+    throw tightest.error();
+  }
+}
+
+// A budget of `limit`, lying inside `enclosing` when it names any budget.
+const budgetWithin = (limit: number, reason: ResourceLimitReason, message: string, enclosing: ReadonlyArray<WorkBudget>): WorkBudget =>
+  enclosing.length === 0 ? new WorkBudget(limit, reason, message) : new NestedBudget(limit, reason, message, enclosing);
+
+/** A budget of the bytes one operation processes: stream bytes read and produced by decoders, and file syntax parsed; it lies inside `enclosing` when that names any budget. */
+export const processedBytesBudget = (limit: number, enclosing: ReadonlyArray<WorkBudget> = []): WorkBudget =>
+  budgetWithin(limit, 'max-processed-bytes', `the operation processes more than maxProcessedBytes (${String(limit)} bytes)`, enclosing);
+
+/** A budget of the decoded image bytes that colour conversion reads in one operation; it lies inside `enclosing` when that names any budget. */
+export const imageBytesBudget = (limit: number, enclosing: ReadonlyArray<WorkBudget> = []): WorkBudget =>
+  budgetWithin(limit, 'max-image-bytes', `the operation converts images of more than maxImageBytes (${String(limit)} bytes) decoded`, enclosing);
 
 /** Whether an error is one of an operation's budgets running out, which every tolerant reader must let through. */
 export const isExhausted = (error: unknown): error is ResourceLimitError =>
