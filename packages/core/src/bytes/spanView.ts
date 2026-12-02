@@ -6,9 +6,14 @@ import { streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 import { borrowRange, checkByteLength } from './fixedBytes.ts';
 import { isUint8Array } from './isUint8Array.ts';
 
-interface LocatedSpan {
+export interface LocatedSpan {
   readonly bytes: Uint8Array;
   readonly start: number;
+}
+
+interface SpanLayout {
+  readonly byteLength: number;
+  readonly locateSpan: (position: number) => LocatedSpan;
 }
 
 /**
@@ -20,6 +25,7 @@ export class SpanView {
   readonly length: number;
   private readonly spans: ReadonlyArray<Uint8Array>;
   readonly #starts: ReadonlyArray<number>;
+  private readonly layout: SpanLayout | undefined;
   private index = 0;
   private start = 0;
   private end = 0;
@@ -30,8 +36,14 @@ export class SpanView {
     return #starts in view;
   }
 
-  constructor(data: SegmentedStreamBytes) {
+  constructor(data: SegmentedStreamBytes | SpanLayout) {
     this.length = data.byteLength;
+    if ('locateSpan' in data) {
+      this.layout = data;
+      this.spans = [];
+      this.#starts = [];
+      return;
+    }
     this.spans = data.spans;
     let offset = 0;
     this.#starts = data.spans.map(span => {
@@ -42,6 +54,13 @@ export class SpanView {
   }
 
   private locate(position: number): void {
+    if (this.layout !== undefined) {
+      const span = this.layout.locateSpan(position);
+      this.span = checkByteLength(span.bytes);
+      this.start = span.start;
+      this.end = span.start + span.bytes.length;
+      return;
+    }
     const backward = position < this.start;
     let index = this.index + (backward ? -1 : 1);
     const near = backward ? position >= (this.#starts[index] ?? this.length) : position < (this.#starts[index + 1] ?? this.length);

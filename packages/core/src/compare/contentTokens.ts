@@ -1,11 +1,14 @@
+import type { ByteView } from '../bytes/spanView.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LexContext, Lexer, Token } from '../parse/lexer.ts';
 
 import { byteRange, byteView } from '../bytes/spanView.ts';
+import { CONTENT_VALUE_LIMIT, MAX_CONTENT_OPERANDS } from '../content/contentOperations.ts';
 import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
@@ -78,19 +81,46 @@ const operatorText = (lexer: Lexer, token: Token): string => {
  * ISO 32000-1:2008, 7.8.2: "A content stream is a PDF stream object whose data consists of a sequence of instructions describing the graphical elements to be painted on a page."
  * Throws ParseError for operands that cannot be read, such as an unterminated string. The values and bytes lexed are charged to `meter`, also when reading fails.
  */
-export const contentOperations = (data: StreamBytes, maxNesting: number, meter: WorkBudget): Array<string> => {
-  const lexer = lexerForView(byteView(data), 0, 0, true, quiet());
+export const contentOperations = (data: StreamBytes, maxNesting: number, meter: WorkBudget): Array<string> =>
+  Array.from(contentOperationIterator({ bytes: byteView(data) }, maxNesting, meter, { boundOperands: false }), operation => operation.text);
+
+export interface ContentTokenReader {
+  readonly bytes: ByteView;
+  readonly readInlineImage?: (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>) => { readonly start: number; readonly end: number };
+}
+
+interface PositionedOperation {
+  readonly text: string;
+  readonly end: number;
+}
+
+interface ContentReaderOptions {
+  readonly start?: number;
+  readonly boundOperands?: boolean;
+}
+
+export const contentOperationIterator = function* (
+  reader: ContentTokenReader,
+  maxNesting: number,
+  meter: WorkBudget,
+  { start = 0, boundOperands = true }: ContentReaderOptions = {},
+): Generator<PositionedOperation, void> {
+  const lexer = lexerForView(reader.bytes, 0, start, true, quiet());
   try {
-    return operationsFrom(lexer, maxNesting);
+    yield* operationsFrom(lexer, maxNesting, boundOperands, reader.readInlineImage);
   } finally {
     chargeLexer(meter, lexer);
   }
 };
 
-const operationsFrom = (lexer: Lexer, maxNesting: number): Array<string> => {
+const operationsFrom = function* (
+  lexer: Lexer,
+  maxNesting: number,
+  boundOperands: boolean,
+  readInlineImage: ContentTokenReader['readInlineImage'],
+): Generator<PositionedOperation, void> {
   const { source: bytes } = lexer;
-  const imageEnds = new InlineImageEnds(bytes);
-  const operations: Array<string> = [];
+  let imageEnds: InlineImageEnds | undefined;
   let operands: Array<string> = [];
   let imageParameters: Array<PdfDirectObject> = [];
   for (let token = lexer.peek(); token.kind !== 'eof'; token = lexer.peek()) {
@@ -98,25 +128,30 @@ const operationsFrom = (lexer: Lexer, maxNesting: number): Array<string> => {
       lexer.next();
       const operator = operatorText(lexer, token);
       if (operator === 'ID') {
-        const { start, end } = inlineImageExtent(lexer, imageParameters, imageEnds);
+        const { start, end } =
+          readInlineImage?.(lexer, imageParameters) ?? inlineImageExtent(lexer, imageParameters, (imageEnds ??= new InlineImageEnds(bytes)));
         operands.push(`ID${hex(byteRange(bytes, start, end))}`);
       }
-      operations.push(`${operands.join(' ')} ${operator}`);
+      yield { text: `${operands.join(' ')} ${operator}`, end: lexer.position };
       operands = [];
       imageParameters = [];
-    } else if (token.kind === 'invalid' || token.kind === 'arrayClose' || token.kind === 'dictionaryClose') {
+      continue;
+    }
+    if (boundOperands && operands.length >= MAX_CONTENT_OPERANDS) {
+      throw new ResourceLimitError('content-operands', `content has more than ${String(MAX_CONTENT_OPERANDS)} pending operands`);
+    }
+    if (token.kind === 'invalid' || token.kind === 'arrayClose' || token.kind === 'dictionaryClose') {
       lexer.next();
       operands.push(`?${hex(byteRange(bytes, token.start, token.end))}`);
     } else {
-      const value = parseObject(lexer, maxNesting);
+      const value = parseObject(lexer, maxNesting, boundOperands ? CONTENT_VALUE_LIMIT : undefined);
       operands.push(canonical(value));
       imageParameters.push(value);
     }
   }
   if (operands.length > 0) {
-    operations.push(operands.join(' '));
+    yield { text: operands.join(' '), end: lexer.position };
   }
-  return operations;
 };
 
 export type ContentOperations = { readonly ok: true; readonly operations: ReadonlyArray<string> } | { readonly ok: false; readonly reason: string };

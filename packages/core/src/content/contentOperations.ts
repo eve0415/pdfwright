@@ -18,7 +18,7 @@ import { InlineImageEnds, inlineImageExtent } from './inlineImageData.ts';
 
 // An operator cannot consume an unbounded stack, even when the stream has few or no operators.
 export const MAX_CONTENT_OPERANDS = 16_384;
-const CONTENT_VALUE_LIMIT: ValueLimit = { max: MAX_CONTENT_OPERANDS, reason: 'object-values' };
+export const CONTENT_VALUE_LIMIT: ValueLimit = { max: MAX_CONTENT_OPERANDS, reason: 'object-values' };
 
 /** The default for `maxOperations` of the content interpreter and of `readContentOperations`. */
 export const MAX_OPERATIONS = 10_000_000;
