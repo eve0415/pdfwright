@@ -1,13 +1,15 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { Bounded, BoundedFunction } from '../function/boundedFunction.ts';
+import type { CalculatorWord } from '../function/calculatorFunction.ts';
 import type { FunctionResolver, PdfFunction } from '../function/pdfFunction.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
 
 import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { decodedData, numberOf } from '../font/fontValues.ts';
 import { boundedReal, createBoundedFunctionReader } from '../function/boundedFunction.ts';
+import { readCalculatorProgram } from '../function/calculatorFunction.ts';
 import { createPdfFunctionReader } from '../function/pdfFunction.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
@@ -43,16 +45,46 @@ const BITS_PER_SAMPLE = pdfName('BitsPerSample').bytes;
 const C0 = pdfName('C0').bytes;
 const FUNCTIONS = pdfName('Functions').bytes;
 const DOMAIN = pdfName('Domain').bytes;
-const ROLL = new TextEncoder().encode('roll');
-// The processed bytes an evaluation charges, measured to give about the same time for each byte whatever the functions' types: for the work of an evaluation besides its functions; for each output of a sampled function, each of the 2^m samples it interpolates and each bit and input of each; for each output of an exponential function; for a stitching function, and for each of its subfunctions, whose Bounds it searches; for each byte of a calculator program, for each roll in it, which moves up to the 100 values a stack holds, and for each of its inputs and outputs, which it clips and copies.
-const EVALUATION_BYTES = 128;
+// The processed bytes an evaluation charges, measured to follow the time it takes whatever the functions' types: for the work of an evaluation besides its functions; for an evaluation that fails, which builds an error; for each output of a sampled function, which it also reads on bounds, and each of the 2^m samples it interpolates for it and each bit and input of each; for each output of an exponential function; for a stitching function, and for each of its subfunctions, whose Bounds it searches on bounds too; for each byte of a calculator program, for each of its inputs and outputs, which it clips and copies, and for each operator in it that does more than one step of arithmetic.
+const EVALUATION_BYTES = 192;
+const FAILED_EVALUATION_BYTES = 512;
 const SAMPLE_BYTES = 3;
-const EXPONENTIAL_OUTPUT_BYTES = 64;
+const SAMPLED_OUTPUT_BYTES = 64;
+const EXPONENTIAL_OUTPUT_BYTES = 96;
 const STITCHING_BYTES = 16;
-const SUBFUNCTION_BYTES = 1;
+const SUBFUNCTION_BYTES = 5;
 const PROGRAM_BYTES = 3;
-const ROLL_BYTES = 256;
 const PROGRAM_VALUE_BYTES = 16;
+// roll moves up to the 100 values a stack holds; and, or and xor on integers run a loop over 32 bits; an arithmetic operator computes its result and its bounds, each rounded.
+const OPERATOR_BYTES: ReadonlyMap<string, number> = new Map([
+  ['roll', 256],
+  ['and', 24],
+  ['or', 24],
+  ['xor', 24],
+  ...[
+    'abs',
+    'add',
+    'atan',
+    'ceiling',
+    'cos',
+    'cvi',
+    'cvr',
+    'div',
+    'exp',
+    'floor',
+    'idiv',
+    'ln',
+    'log',
+    'mod',
+    'mul',
+    'neg',
+    'round',
+    'sin',
+    'sqrt',
+    'sub',
+    'truncate',
+  ].map(word => [word, 8] as const),
+]);
 // The evaluations one instance keeps, and the numbers they hold in all: their tints, outputs and the two bounds of each output.
 const MAX_EVALUATIONS = 4096;
 const MAX_EVALUATION_NUMBERS = 65_536;
@@ -60,20 +92,13 @@ const MAX_EVALUATION_NUMBERS = 65_536;
 // The tints exactly, -0 apart from 0, since String gives each other number its own shortest round-trip spelling.
 const tintsKey = (tints: ReadonlyArray<number>): string => tints.map(tint => (Object.is(tint, -0) ? '-0' : String(tint))).join(' ');
 
-// How many times `word` occurs in `data`.
-const occurrences = (data: Uint8Array, word: Uint8Array): number => {
-  let count = 0;
-  for (let index = 0; index + word.length <= data.length; index++) {
-    if (word.every((byte, offset) => data[index + offset] === byte)) {
-      count++;
-    }
-  }
-  return count;
-};
+// The bytes a calculator program's operators charge beyond its length, each word counted as the program reads it, comments removed.
+const operatorCost = (words: ReadonlyArray<CalculatorWord>): number =>
+  words.reduce((sum, word) => sum + (typeof word === 'string' ? (OPERATOR_BYTES.get(word) ?? 0) : operatorCost(word.words)), 0);
 
 /**
- * The processed bytes one evaluation of a function that a function reader has built charges, besides EVALUATION_BYTES: n × 2^m × (BitsPerSample + m) samples for a sampled function of m inputs and n outputs (ISO 32000-1:2008, 7.10.2), each output of an exponential function (7.10.3), a stitching function and each of its subfunctions plus its costliest subfunction, the one an evaluation evaluates (7.10.4), and each byte, roll, input and output of a calculator program, `streams` giving each stream's decoded data (7.10.5).
- * Each object is costed once, since a stitching function's subfunctions may share objects.
+ * The processed bytes one evaluation of a function that a function reader has built charges, besides EVALUATION_BYTES: each of the n outputs of a sampled function of m inputs and its 2^m × (BitsPerSample + m) sample bits and inputs (ISO 32000-1:2008, 7.10.2), each output of an exponential function, its C0 or one where C0 is absent or null (7.10.3), a stitching function and each of its subfunctions plus its costliest subfunction, the one an evaluation evaluates (7.10.4), and each byte, input and output and costly operator of a calculator program, `streams` giving each stream's decoded data (7.10.5).
+ * Each object, and each Functions array however many stitching functions share it, is costed once, one processed byte for each object and each array entry walked, so that the walk is linear in the graph.
  */
 const evaluationCost = (value: PdfObject, resolve: FunctionResolver, streams: WeakMap<PdfObject, Uint8Array>, known: Map<PdfObject, number>): number => {
   const object = value.kind === 'reference' ? resolve(value) : value;
@@ -81,32 +106,40 @@ const evaluationCost = (value: PdfObject, resolve: FunctionResolver, streams: We
   if (cached !== undefined) {
     return cached;
   }
-  const dictionary = object.kind === 'stream' ? object.dictionary : object.kind === 'dictionary' ? object.entries : undefined;
-  const entry = (key: Uint8Array): PdfObject | undefined => {
+  currentMeter().charge(1);
+  // 7.3.7: a null value, direct or through a reference, is an absent entry.
+  const entry = (dictionary: PdfDictionaryEntries | undefined, key: Uint8Array): PdfObject | undefined => {
     const item = dictionary?.get(key);
-    return item?.kind === 'reference' ? resolve(item) : item;
+    const direct = item?.kind === 'reference' ? resolve(item) : item;
+    return direct?.kind === 'null' ? undefined : direct;
   };
+  const dictionary = object.kind === 'stream' ? object.dictionary : object.kind === 'dictionary' ? object.entries : undefined;
   const items = (key: Uint8Array): ReadonlyArray<PdfDirectObject> => {
-    const item = entry(key);
+    const item = entry(dictionary, key);
     return item?.kind === 'array' ? item.items : [];
   };
   let cost = 0;
-  const type = numberOf(entry(FUNCTION_TYPE));
+  const type = numberOf(entry(dictionary, FUNCTION_TYPE));
   if (type === 0) {
     const inputs = items(SIZE).length;
-    cost = SAMPLE_BYTES * (items(RANGE).length / 2) * 2 ** inputs * ((numberOf(entry(BITS_PER_SAMPLE)) ?? 0) + inputs);
+    const outputs = items(RANGE).length / 2;
+    cost = outputs * (SAMPLED_OUTPUT_BYTES + SAMPLE_BYTES * 2 ** inputs * ((numberOf(entry(dictionary, BITS_PER_SAMPLE)) ?? 0) + inputs));
   } else if (type === 2) {
-    cost = EXPONENTIAL_OUTPUT_BYTES * (entry(C0) === undefined ? 1 : items(C0).length);
+    cost = EXPONENTIAL_OUTPUT_BYTES * (entry(dictionary, C0) === undefined ? 1 : items(C0).length);
   } else if (type === 3) {
-    const functions = items(FUNCTIONS);
-    cost =
-      STITCHING_BYTES +
-      SUBFUNCTION_BYTES * functions.length +
-      functions.reduce((most, item) => Math.max(most, evaluationCost(item, resolve, streams, known)), 0);
+    const functions = entry(dictionary, FUNCTIONS);
+    const subfunctions = functions?.kind === 'array' ? functions.items : [];
+    let costliest = functions === undefined ? 0 : known.get(functions);
+    if (costliest === undefined && functions !== undefined) {
+      currentMeter().charge(subfunctions.length);
+      costliest = subfunctions.reduce((most, item) => Math.max(most, evaluationCost(item, resolve, streams, known)), 0);
+      known.set(functions, costliest);
+    }
+    cost = STITCHING_BYTES + SUBFUNCTION_BYTES * subfunctions.length + (costliest ?? 0);
   } else if (type === 4) {
     const program = streams.get(object);
     cost =
-      (program === undefined ? 0 : program.length * PROGRAM_BYTES + occurrences(program, ROLL) * ROLL_BYTES) +
+      (program === undefined ? 0 : program.length * PROGRAM_BYTES + operatorCost(readCalculatorProgram(program))) +
       PROGRAM_VALUE_BYTES * ((items(DOMAIN).length + items(RANGE).length) / 2);
   }
   known.set(object, cost);
@@ -246,6 +279,7 @@ export class TintTransforms {
       if (!unreadable(error)) {
         throw error;
       }
+      currentMeter().charge(FAILED_EVALUATION_BYTES);
     }
     let evaluation: Evaluation | undefined;
     if (outputs !== undefined) {

@@ -1045,9 +1045,9 @@ describe('the work of the inspections that do not walk paints', () => {
         walked(document);
       }),
     ]).toStrictEqual([
-      // A second walk is charged what it was before the walk read objects again: 15,750.
-      [27_122, 3],
-      [27_122 + 15_750, 5],
+      // A second walk is charged what it was before the walk read objects again: 15,823.
+      [27_195, 3],
+      [27_195 + 15_823, 5],
     ]);
   });
 });
