@@ -148,9 +148,9 @@ const through = (edited: EditedObjects, value: PdfDirectObject | undefined): Pdf
 };
 
 // The text of a name, read through one reference, or undefined for anything else.
-const nameThrough = (edited: EditedObjects, value: PdfDirectObject | undefined, maxLength = Infinity): string | undefined => {
+const nameThrough = (edited: EditedObjects, value: PdfDirectObject | undefined): string | undefined => {
   const name = through(edited, value);
-  return name?.kind === 'name' && name.bytes.length <= maxLength ? latin1(name.bytes) : undefined;
+  return name?.kind === 'name' ? latin1(name.bytes) : undefined;
 };
 
 /**
@@ -186,10 +186,12 @@ const isStructure = (edited: EditedObjects, entries: PdfDictionaryEntries, struc
   if (!entries.has(P) && ACTION_TYPES.has(nameThrough(edited, entries.get(S)) ?? '')) {
     return true;
   }
-  const fieldType = entries.get(FT);
-  return fieldType !== undefined
-    ? FIELD_TYPES.has(nameThrough(edited, fieldType, 3) ?? '')
-    : (entries.has(KIDS) || entries.has(PARENT)) && through(edited, entries.get(T))?.kind === 'string';
+  const fieldType = through(edited, entries.get(FT));
+  // ISO 32000-1:2008, 7.3.7 and 7.3.10: a null entry, including an undefined reference, is equivalent to an absent entry.
+  if (fieldType === undefined || fieldType.kind === 'null') {
+    return (entries.has(KIDS) || entries.has(PARENT)) && through(edited, entries.get(T))?.kind === 'string';
+  }
+  return fieldType.kind === 'name' && fieldType.bytes.length <= 3 && FIELD_TYPES.has(latin1(fieldType.bytes));
 };
 
 /** A set of object numbers as the walk reads it. */

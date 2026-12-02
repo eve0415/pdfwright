@@ -612,6 +612,26 @@ describe('what a copy leaves behind', () => {
     ]);
   });
 
+  it('treats an FT reference to a free, missing, wrong-generation or null object as absent', () => {
+    const source = load('/Resources<</Properties<</Free 6 0 R/Missing 7 0 R/OtherGeneration 8 0 R/Null 9 0 R/Present 10 0 R>>>>', [
+      { number: 6, body: '<</FT 19 0 R/T(free)/Kids[]>>' },
+      { number: 7, body: '<</FT 99 0 R/T(missing)/Kids[]>>' },
+      { number: 8, body: '<</FT 20 0 R/T(wrong generation)/Kids[]>>' },
+      { number: 9, body: '<</FT 21 0 R/T(null)/Kids[]>>' },
+      { number: 10, body: '<</FT 22 0 R/T(property)/Kids[]>>' },
+      { number: 20, generation: 1, body: '/Other' },
+      { number: 21, body: 'null' },
+      { number: 22, body: '/Other' },
+    ]);
+    const target = createDocument();
+    const { resources, leftBehind } = copyPage(target, source, 0);
+    expect([resources === undefined ? undefined : syntax(resources), copiesOf(target), leftBehind.severedReferences]).toStrictEqual([
+      '<</Properties<</Present 0 0 R>>>>',
+      ['<</FT 1 0 R/T(property)/Kids[]>>', '/Other'],
+      4,
+    ]);
+  });
+
   it.each([
     { category: 'ExtGState', resource: '<</Type/ExtGState/CA 0.5>>' },
     { category: 'ColorSpace', resource: '/DeviceGray' },
