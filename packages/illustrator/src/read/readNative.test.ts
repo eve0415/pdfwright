@@ -20,6 +20,7 @@ import {
   withArtboards,
 } from '../testing/nativeBuilder.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
+import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { tokenizeNative } from './nativeTokenizer.ts';
 import { layerSpans, readNative } from './readNative.ts';
@@ -1296,6 +1297,38 @@ describe('grammar of files saved by Illustrator', () => {
       const read = () => readNative(bytes, date);
       expect(read).toThrow(ParseError);
       expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
+    });
+
+    const teal = '0.71 0.33 0.29 0.14 (Tidal Ink) 0.1875 x';
+    const otherTeal = '0.72 0.33 0.29 0.14 (Tidal Ink) 0.3125 x';
+
+    it.each([
+      { kind: 'hidden-object', lines: ['1 Xw', otherTeal, ...savedPath(second, ['f']), '0 Xw'], start: '2 10 m' },
+      { kind: 'guide', lines: [otherTeal, ...savedPath(second, ['(guide) *'])], start: '2 10 m' },
+      {
+        kind: 'appearance',
+        lines: savedEffect([otherTeal, ...savedPath(second, ['f'])], savedPath(third, ['n'])),
+        start: '0 Ae\ru\r',
+      },
+    ])('ignores a conflicting spot alternate used only by $kind', ({ kind, lines, start }) => {
+      const kept = [...blackFill, teal, ...savedPath(first, ['f'])];
+      const bytes = savedNative([[...kept, ...lines]], date);
+      const result = readNative(bytes, date);
+      const expected = readNative(savedNative([kept], date), date).document;
+      expect(result.document).toStrictEqual(expected);
+      expect(result.skipped).toStrictEqual([{ kind, count: 1, firstOffset: offsetOf(bytes, start) }]);
+      expect(writeIllustratorPdf(result.document)).toStrictEqual(writeIllustratorPdf(expected));
+    });
+
+    it('reports the second retained spot definition after a conflicting hidden paint', () => {
+      const laterTeal = '0.73 0.33 0.29 0.14 (Tidal Ink) 0.4375 x';
+      const bytes = savedNative(
+        [[...blackFill, teal, ...savedPath(first, ['f']), '1 Xw', otherTeal, ...savedPath(second, ['f']), '0 Xw', laterTeal, ...savedPath(third, ['f'])]],
+        date,
+      );
+      const read = () => readNative(bytes, date);
+      expect(read).toThrow(ParseError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, laterTeal) }));
     });
 
     it('reads and writes two spot definitions that round to the same components', () => {

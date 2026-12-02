@@ -397,8 +397,8 @@ interface LayerState {
   readonly ambiguous: Set<GraphicKey>;
   /** The identity given to each paint and transparency line text. */
   readonly identities: Map<string, number>;
-  /** The alternate of each colorant defined by a native paint line, shared by all layers. */
-  readonly spots: Map<string, SpotColor['alternate']>;
+  /** Source offsets of spot paint definitions, in native line order. */
+  readonly spotOffsets: Map<SpotColor, number>;
   /** The transparency line other than the neutral one that set the transparency in effect when no object has used it yet. */
   unusedTransparency: LineRecord | undefined;
   /** A clipping group with opacity adds an ordinary group to the model, so the layer needs a second depth check. */
@@ -407,7 +407,7 @@ interface LayerState {
   readonly groupOffsets: WeakMap<Item, number>;
 }
 
-const initialLayerState = (lock: boolean, spots: LayerState['spots']): LayerState => ({
+const initialLayerState = (lock: boolean): LayerState => ({
   graphic: {
     fill: undefined,
     stroke: undefined,
@@ -428,7 +428,7 @@ const initialLayerState = (lock: boolean, spots: LayerState['spots']): LayerStat
   saved: [],
   ambiguous: new Set(),
   identities: new Map(),
-  spots,
+  spotOffsets: new Map(),
   unusedTransparency: undefined,
   wrapsClip: false,
   groupOffsets: new WeakMap(),
@@ -651,14 +651,7 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
     const record = cursor.takeRecord();
     const paint = paintOperator[1] === undefined ? parsePaint(record) : readRgbSpot(record);
     if (paint.kind === 'spot') {
-      const key = spotNameKey(spotNameBytes(paint.spot));
-      const { alternate } = paint.spot;
-      const earlier = state.spots.get(key);
-      if (earlier === undefined) {
-        state.spots.set(key, alternate);
-      } else if (!sameAlternate(earlier, alternate)) {
-        throw new ParseError('native spot colorant bytes have conflicting definitions', record.offset, 'native-spot-identity');
-      }
+      state.spotOffsets.set(paint.spot, record.offset);
     }
     // A paint is identified by its value, so that the same colour written two ways is one paint.
     const channel = FILL_PAINTS.has(paintOperator[1] ?? paintOperator[2] ?? '') ? 'fill' : 'stroke';
@@ -1526,7 +1519,50 @@ const checkModelDepth = (items: ReadonlyArray<Item>, offsets: WeakMap<Item, numb
   }
 };
 
-const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog, spots: LayerState['spots']): Layer => {
+const collectKeptSpots = (items: ReadonlyArray<Item>, kept: Set<SpotColor>): void => {
+  for (const item of items) {
+    if (item.kind === 'path') {
+      const fill = item.fill?.paint;
+      const stroke = item.stroke?.paint;
+      if (fill?.kind === 'spot') {
+        kept.add(fill.spot);
+      }
+      if (stroke?.kind === 'spot') {
+        kept.add(stroke.spot);
+      }
+    } else if (item.kind === 'raster') {
+      if (item.color.space === 'spot') {
+        kept.add(item.color.spot);
+      }
+    } else {
+      collectKeptSpots(item.items, kept);
+    }
+  }
+};
+
+type SpotAlternates = Map<string, SpotColor['alternate']>;
+
+const checkKeptSpots = (items: ReadonlyArray<Item>, offsets: ReadonlyMap<SpotColor, number>, spots: SpotAlternates): void => {
+  if (offsets.size === 0) {
+    return;
+  }
+  // An entire group can be discarded after its paints are read. Check only retained paints, in the order their definitions appear.
+  const kept = new Set<SpotColor>();
+  collectKeptSpots(items, kept);
+  for (const [spot, offset] of offsets) {
+    if (kept.has(spot)) {
+      const key = spotNameKey(spotNameBytes(spot));
+      const earlier = spots.get(key);
+      if (earlier === undefined) {
+        spots.set(key, spot.alternate);
+      } else if (!sameAlternate(earlier, spot.alternate)) {
+        throw new ParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
+      }
+    }
+  }
+};
+
+const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog, spots: SpotAlternates): Layer => {
   const cursor = cursorFrom(records, axes);
   expectLine(cursor, '%AI5_BeginLayer');
   const lbLine = cursor.takeRecord();
@@ -1570,7 +1606,7 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   if (!hidden || peekLine(cursor) !== 'LB') {
     expectLine(cursor, '0 Xw');
   }
-  const state = initialLayerState(itemLock, spots);
+  const state = initialLayerState(itemLock);
   const { items } = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
   if (state.wrapsClip) {
     checkModelDepth(items, state.groupOffsets, 0);
@@ -1588,6 +1624,7 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   expectLine(cursor, 'LB');
   expectLine(cursor, '%AI5_EndLayer--');
   const color: readonly [number, number, number] = [real(lb[8], lbLine.offset), real(lb[9], lbLine.offset), real(lb[10], lbLine.offset)];
+  checkKeptSpots(items, state.spotOffsets, spots);
   return { name, visible: lb[0] === '1', locked: lb[2] === '0', opacity, color, items };
 };
 
@@ -1974,7 +2011,7 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   const log = skipLog(unsupportedContent);
   const spans = layerSpans(records);
   refuseOutsideLayers(records, spans);
-  const spots: LayerState['spots'] = new Map();
+  const spots: SpotAlternates = new Map();
   const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots));
   const title = header.get('%%Title');
   const document: IllustratorDocument = {
