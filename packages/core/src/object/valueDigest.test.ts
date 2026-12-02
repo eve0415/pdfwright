@@ -3,6 +3,7 @@ import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { mm } from '../length/length.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseObject } from '../parse/parseObject.ts';
@@ -34,6 +35,33 @@ const stream = (data: string): PdfObject => ({
 });
 
 describe('value digests', () => {
+  it.each([
+    { kind: 'array', wrap: (value: PdfDirectObject) => pdfArray([value]), expected: [139_833_339, 153_387_905] },
+    {
+      kind: 'dictionary',
+      wrap: (value: PdfDirectObject) => pdfDictionary(new PdfDictionaryEntries([[pdfName('K').bytes, value]])),
+      expected: [1_407_776_486, 927_185_154],
+    },
+  ])('digests 100,000 nested $kind values', ({ wrap, expected }) => {
+    let first: PdfDirectObject = pdfInteger(7);
+    let second: PdfDirectObject = pdfInteger(19);
+    for (let level = 0; level < 100_000; level++) {
+      first = wrap(first);
+      second = wrap(second);
+    }
+    expect([digest(first), digest(second)]).toStrictEqual(expected);
+  });
+
+  it.each(['array', 'dictionary'])('refuses a cyclic %s digest', kind => {
+    const array = pdfArray([]);
+    array.items.push(pdfArray(array.items));
+    const dictionary = pdfDictionary();
+    dictionary.entries.set(pdfName('K').bytes, pdfDictionary(dictionary.entries));
+    const hash = () => digest(kind === 'array' ? array : dictionary);
+    expect(hash).toThrow(InvalidArgumentError);
+    expect(hash).toThrow(expect.objectContaining({ reason: 'cyclic-object' }));
+  });
+
   it.each([
     ['key order', '<</A 1/B (x)>>', '<</B (x)/A 1>>'],
     ['an overwritten key', '<</A 2/B 1/A 1>>', '<</B 1/A 1>>'],

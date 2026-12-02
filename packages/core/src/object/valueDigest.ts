@@ -1,6 +1,10 @@
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfObject } from './pdfObject.ts';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+
+import { DEFAULT_WALK_LIMITS } from './valueWalk.ts';
+
 // 32-bit FNV-1a.
 const OFFSET_BASIS = 0x81_1c_9d_c5;
 const PRIME = 0x01_00_01_93;
@@ -41,8 +45,30 @@ const mixBytes = (hash: number, bytes: Uint8Array): number => {
   return result;
 };
 
+type Container = Extract<PdfObject, { kind: 'array' | 'dictionary' | 'stream' }>;
+type ContainerStorage = Extract<Container, { kind: 'array' }>['items'] | PdfDictionaryEntries;
+
+function* digestParts(value: Container): Generator<PdfObject, number, number> {
+  const hash = mixByte(OFFSET_BASIS, TAG[value.kind]);
+  if (value.kind === 'array') {
+    let result = mixNumber(hash, value.items.length);
+    for (const item of value.items) {
+      result = mixWord(result, yield item);
+    }
+    return result;
+  }
+  const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
+  let sum = 0;
+  for (const [key, item] of entries.entries()) {
+    const keyHash = mixBytes(OFFSET_BASIS, key);
+    sum = (sum + mixWord(keyHash, yield item)) >>> 0;
+  }
+  const result = mixWord(mixNumber(hash, entries.size), sum);
+  return value.kind === 'dictionary' ? result : mixNumber(result, value.data.byteLength);
+}
+
 class Digest {
-  of(value: PdfObject): number {
+  of(value: PdfObject, depth = 0): number {
     const hash = mixByte(OFFSET_BASIS, TAG[value.kind]);
     switch (value.kind) {
       case 'null':
@@ -62,27 +88,58 @@ class Digest {
       case 'reference':
         return mixNumber(mixNumber(hash, value.objectNumber), value.generation);
       case 'array': {
+        if (depth === DEFAULT_WALK_LIMITS.recursionDepth) {
+          return this.deep(value);
+        }
         let result = mixNumber(hash, value.items.length);
         for (const item of value.items) {
-          result = mixWord(result, this.of(item));
+          result = mixWord(result, this.of(item, depth + 1));
         }
         return result;
       }
       case 'dictionary':
-        return this.entries(hash, value.entries);
+        return depth === DEFAULT_WALK_LIMITS.recursionDepth ? this.deep(value) : this.entries(hash, value.entries, depth);
       case 'stream':
         // The data counts by its length only, so that a digest never walks stream data; copies of a stream are in the file, where their data can be compared.
-        return mixNumber(this.entries(hash, value.dictionary), value.data.byteLength);
+        return depth === DEFAULT_WALK_LIMITS.recursionDepth ? this.deep(value) : mixNumber(this.entries(hash, value.dictionary, depth), value.data.byteLength);
     }
   }
 
   // The entries as a set: each entry's key and value digest are hashed together, and the entries are summed, so that their order cannot change the digest.
-  private entries(hash: number, entries: PdfDictionaryEntries): number {
+  private entries(hash: number, entries: PdfDictionaryEntries, depth: number): number {
     let sum = 0;
     for (const [key, value] of entries.entries()) {
-      sum = (sum + mixWord(mixBytes(OFFSET_BASIS, key), this.of(value))) >>> 0;
+      sum = (sum + mixWord(mixBytes(OFFSET_BASIS, key), this.of(value, depth + 1))) >>> 0;
     }
     return mixWord(mixNumber(hash, entries.size), sum);
+  }
+
+  private deep(value: Container): number {
+    const active = new Set<ContainerStorage>();
+    const frames: Array<{ storage: ContainerStorage; parts: Generator<PdfObject, number, number> }> = [];
+    const enter = (container: Container): void => {
+      const storage = container.kind === 'array' ? container.items : container.kind === 'dictionary' ? container.entries : container.dictionary;
+      if (active.has(storage)) {
+        throw new InvalidArgumentError('the digested value contains itself', 'cyclic-object');
+      }
+      active.add(storage);
+      frames.push({ storage, parts: digestParts(container) });
+    };
+    enter(value);
+    let result = 0;
+    for (let frame = frames.at(-1); frame !== undefined; frame = frames.at(-1)) {
+      const part = frame.parts.next(result);
+      if (part.done === true) {
+        result = part.value;
+        active.delete(frame.storage);
+        frames.pop();
+      } else if (part.value.kind === 'array' || part.value.kind === 'dictionary' || part.value.kind === 'stream') {
+        enter(part.value);
+      } else {
+        result = this.of(part.value);
+      }
+    }
+    return result;
   }
 }
 
