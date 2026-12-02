@@ -81,6 +81,15 @@ const mlucTag = (records: ReadonlyArray<LocalizedRecord>, options: { count?: num
 const units = (text: string): Array<number> => Array.from(text, character => character.codePointAt(0) ?? 0);
 
 describe('icc text tags', () => {
+  it('distinguishes an unsupported type header from a truncated header', () => {
+    // ICC.1:2022, 10.1: a tag data element begins with its four-byte type signature and four reserved bytes.
+    const tag = new TextEncoder().encode('XYZ \0\0\0\0');
+    expect(() => read(tag, 7)).toThrow(InvalidProfileError);
+    expect(() => read(tag, 7)).toThrow(expect.objectContaining({ reason: 'bad-tag-data', offset: START }));
+    expect(() => read(tag)).toThrow(InvalidProfileError);
+    expect(() => read(tag)).toThrow(expect.objectContaining({ reason: 'tag-type-mismatch', offset: START }));
+  });
+
   it('reads the invariant ASCII part of v2 desc and null-terminated text', () => {
     const desc = new Uint8Array(20);
     const view = new DataView(desc.buffer);
