@@ -349,8 +349,7 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
   if (isUint8Array(data)) {
     return data;
   }
-  // Identity data is the decoded result. The raw input charge covers reading it into the result.
-  return context.joinIdentity?.(data) ?? contiguousStreamBytes(data);
+  return context.joinIdentity?.(data) ?? contiguousStreamBytes(data, context.meter);
 };
 
 /**
