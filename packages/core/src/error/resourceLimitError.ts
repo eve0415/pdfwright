@@ -20,7 +20,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
  * - `font-character-codes` — Distinct characters an embedded font shows, at most 65,535, the two-byte codes after CID 0.
  * - `function-cycle` — A PDF function refers to itself, directly or through other functions.
- * - `function-nesting` — Nesting depth of PDF function objects.
+ * - `function-depth` — Nesting depth of PDF function objects.
  * - `function-objects` — Function objects built by one PDF function reader.
  * - `glyph-component-depth` — Levels of composite glyphs nested in a font being subset, at most 32.
  * - `graphics-state-depth` — Graphics-state saves within one content stream.
@@ -28,7 +28,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `icc-tags` — Tags in an ICC profile.
  * - `image-working-bytes` — Bytes in an RGB image’s ICC profile under the conversion working limit.
  * - `inline-image-working-bytes` — Combined input and output bytes for inline RGB image conversion.
- * - `luminosity-function-samples` — Samples generated for a luminosity shading function.
  * - `marked-content-depth` — Nested marked-content sequences during content interpretation.
  * - `max-carrier-scan-steps` — Repeated work during colour conversion, bounded by maxCarrierScanSteps.
  * - `max-coefficient-bytes` — Quantized coefficients a JPEG decode stores for a frame coded in several scans, bounded by maxCoefficientBytes.
@@ -67,6 +66,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
  * - `reference-depth` — References followed when describing a compared value.
+ * - `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
  * - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
  * - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
@@ -92,7 +92,7 @@ export type ResourceLimitReason =
   | 'cover-comparisons'
   | 'font-character-codes'
   | 'function-cycle'
-  | 'function-nesting'
+  | 'function-depth'
   | 'function-objects'
   | 'glyph-component-depth'
   | 'graphics-state-depth'
@@ -100,7 +100,6 @@ export type ResourceLimitReason =
   | 'icc-tags'
   | 'image-working-bytes'
   | 'inline-image-working-bytes'
-  | 'luminosity-function-samples'
   | 'marked-content-depth'
   | 'max-carrier-scan-steps'
   | 'max-coefficient-bytes'
@@ -139,6 +138,7 @@ export type ResourceLimitReason =
   | 'recursive-form'
   | 'reference-cycle-steps'
   | 'reference-depth'
+  | 'repeated-values'
   | 'sampled-function-entries'
   | 'stream-resolution-depth'
   | 'type3-glyph-read-steps'

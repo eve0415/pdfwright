@@ -1,11 +1,12 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { DEFAULT_WALK_LIMITS } from '../object/valueWalk.ts';
 
 import { refuseObjectNumber } from './incrementalSave.ts';
 
@@ -125,8 +126,11 @@ const keptNumbers = <Candidate>(
 };
 
 // House rule: MuPDF parses an object stream as a whole and fails on a token that is not valid PDF or on a value nested about 250 levels deep, losing every member with it.
-const parsesWhole = (value: PdfObject): boolean => {
+// Past the walk's identity threshold, a container already reached at least as deep is not walked again, so shared containers cannot expand the walk without a bound; an undefined item is left to the writer, which refuses it.
+export const parsesWhole = (value: PdfObject, trackAfterValues: number = DEFAULT_WALK_LIMITS.trackAfterValues): boolean => {
   const pending: Array<readonly [PdfObject, number]> = [[value, 1]];
+  let walked = 0;
+  let deepest: Map<object, number> | undefined;
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const [item, depth] = next;
     if (item.kind === 'invalid') {
@@ -136,9 +140,22 @@ const parsesWhole = (value: PdfObject): boolean => {
       if (depth > MAX_MEMBER_NESTING) {
         return false;
       }
-      const children = item.kind === 'array' ? item.items : [...item.entries.entries()].map(([, child]) => child);
+      const held = item.kind === 'array' ? item.items : item.entries;
+      walked += item.kind === 'array' ? item.items.length : item.entries.size;
+      if (deepest === undefined && walked > trackAfterValues) {
+        deepest = new Map();
+      }
+      if (deepest !== undefined) {
+        if ((deepest.get(held) ?? 0) >= depth) {
+          continue;
+        }
+        deepest.set(held, depth);
+      }
+      const children: ReadonlyArray<PdfDirectObject | undefined> = item.kind === 'array' ? item.items : [...item.entries.entries()].map(([, child]) => child);
       for (const child of children) {
-        pending.push([child, depth + 1]);
+        if (child !== undefined) {
+          pending.push([child, depth + 1]);
+        }
       }
     }
   }

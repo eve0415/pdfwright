@@ -433,7 +433,7 @@ describe('refused shading functions', () => {
     const shading = { number: 5, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function[23 0 R 23 0 R 23 0 R]>>' };
     const { error, before, after } = refusal(loadDocument(documentBytes([shadingPage], [shading, ...sharedChain(17, 1)])), cmykOptions);
     expect([error, after]).toStrictEqual([expect.any(ResourceLimitError), before]);
-    expect(error).toMatchObject({ code: 'resource-limit', reason: 'function-nesting' });
+    expect(error).toMatchObject({ code: 'resource-limit', reason: 'function-depth' });
   });
 
   // ISO 32000-1:2008, 8.7.4.5.3 Table 80: a Function array holds one single-output function per colour component, and Domain holds two numbers for an axial shading.

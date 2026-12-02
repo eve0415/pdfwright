@@ -212,19 +212,38 @@ describe('Illustrator container reader', () => {
     expect(error).toMatchObject({ offset: 24 });
   });
 
-  // RFC 8878, 3.1.1.1.1: descriptor 0x20 sets the Single_Segment_flag, so the five bytes hold a whole frame header with no Window_Descriptor.
-  it('passes a single-segment Zstandard frame of five bytes to the decoder', () => {
+  it('passes a single-segment Zstandard frame to the decoder without a window descriptor', () => {
+    // RFC 8878, 3.1.1.1.1: descriptor 0x20 sets the Single_Segment_flag, so the header has a one-byte content size and no Window_Descriptor.
+    const payload = Uint8Array.of(1);
+    const frame = rawZstandardFrame(payload, 0x20);
     const frames: Array<Uint8Array> = [];
-    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd, 0x20)) }] });
-    const facts = readIllustratorContainer(pdf, frame => {
-      frames.push(frame);
-      return Uint8Array.of(1);
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(frame) }] });
+    const facts = readIllustratorContainer(pdf, bytes => {
+      frames.push(bytes);
+      return decompress(bytes);
     });
     expect([frames, facts.native, facts.compression]).toStrictEqual([
-      [Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd, 0x20)],
-      Uint8Array.of(1),
+      [frame],
+      payload,
       { kind: 'zstandard', frameHeaderDescriptor: 0x20, windowDescriptor: undefined },
     ]);
+  });
+
+  it('reads concatenated Zstandard frames when the first declares a content size', () => {
+    const first = Uint8Array.of(5, 13);
+    const second = Uint8Array.of(21, 34, 55);
+    const frames = Uint8Array.of(...rawZstandardFrame(first, 0x20), ...rawZstandardFrame(second, 0x00));
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(frames) }] });
+    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(Uint8Array.of(...first, ...second));
+  });
+
+  it('reads an ordinary Zstandard frame after a skippable frame', () => {
+    const content = Uint8Array.of(5, 13, 21);
+    // RFC 8878, 3.1.2: the skippable magic is followed by a four-byte little-endian size and that many bytes.
+    const skipped = new Uint8Array(0xc0).fill(7);
+    const frames = Uint8Array.of(0x50, 0x2a, 0x4d, 0x18, 0xc0, 0, 0, 0, ...skipped, ...rawZstandardFrame(content, 0x20));
+    const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored: zstandardWrapped(frames) }] });
+    expect(readIllustratorContainer(pdf, decompress).native).toStrictEqual(content);
   });
 });
 

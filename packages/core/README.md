@@ -182,6 +182,8 @@ Both decoders check their size limits against the headers before decoding any sa
 
 `createDocument().object(value)`, loaded-document object additions and replacements, and page resource additions take a snapshot of the span list and create a fixed-length view of each span over the same buffer, including shared or resizable buffers. Growing a buffer does not extend a retained span. A stream supplied as a single array in shared or resizable memory is copied. Segmented data without at least two nonempty `Uint8Array` spans or whose lengths do not add up to `byteLength` throws `InvalidArgumentError` with reason `invalid-stream-data`. `serializeObject` checks the same rules and returns contiguous PDF syntax and stream bytes.
 
+An array or dictionary that contains itself, directly or through other values, throws `InvalidArgumentError` with reason `cyclic-object` when it is copied or written, and an array with a hole or an `undefined` item throws `InvalidArgumentError` with reason `sparse-array`. A value shared by several places is copied or written at each of them, whatever the number of places. To stop a few shared containers from expanding into unbounded work, a write of one value that has met more than 4,194,304 items and keys starts recording the arrays and dictionaries it meets; from then on, each one met again counts its items, or its keys including those with null values, and more than 16,777,216 such values throw `ResourceLimitError` with reason `repeated-values`. A copy, which keeps every value it makes, starts recording past 1,000,000 items and keys and allows 65,536 values met again, so an expansion is refused within about 64 MB. Copies and writes keep open arrays and dictionaries more than 256 levels deep on a stack of their own rather than the call stack, so a caller's value may nest to any depth. When the save of a created document refuses an object, the message names its object number.
+
 `LoadedDocument.decodeStream(reference, { maxDecodedBytes, maxFilterOutputBytes, imageFilters })` decodes Flate and LZW with predictors, ASCIIHex, ASCII85, RunLength and Identity Crypt. It follows references to decoder parameters one step and returns `{ data, filterOutputBytes, remainingFilters, warnings }`. The contiguous data belongs to the caller. The first byte filter reads segmented input directly, and each later filter reads the previous filter’s output. An unfiltered stream is checked against the decoded size cap before its bytes are copied into the caller’s array. Warnings from decoding this stream are returned with the result.
 
 The default `imageFilters: 'refuse'` throws `UnsupportedFeatureError` with reason `stream-filter` for DCTDecode, JPXDecode, CCITTFaxDecode or JBIG2Decode. With `'stop'`, the result holds the bytes before the first image filter and the remaining filter chain, including copies of its decode parameters. Both methods refuse an external-file stream with reason `external-stream`.
@@ -435,7 +437,7 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
 - `font-character-codes` — Distinct characters an embedded font shows, at most 65,535, the two-byte codes after CID 0.
 - `function-cycle` — A PDF function refers to itself, directly or through other functions.
-- `function-nesting` — Nesting depth of PDF function objects.
+- `function-depth` — Nesting depth of PDF function objects.
 - `function-objects` — Function objects built by one PDF function reader.
 - `glyph-component-depth` — Levels of composite glyphs nested in a font being subset, at most 32.
 - `graphics-state-depth` — Graphics-state saves within one content stream.
@@ -443,7 +445,6 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `icc-tags` — Tags in an ICC profile.
 - `image-working-bytes` — Bytes in an RGB image’s ICC profile under the conversion working limit.
 - `inline-image-working-bytes` — Combined input and output bytes for inline RGB image conversion.
-- `luminosity-function-samples` — Samples generated for a luminosity shading function.
 - `marked-content-depth` — Nested marked-content sequences during content interpretation.
 - `max-carrier-scan-steps` — Repeated work during colour conversion, bounded by maxCarrierScanSteps.
 - `max-coefficient-bytes` — Quantized coefficients a JPEG decode stores for a frame coded in several scans, bounded by maxCoefficientBytes.
@@ -482,6 +483,7 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `recursive-form` — A form XObject paints itself through Do operators.
 - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
 - `reference-depth` — References followed when describing a compared value.
+- `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
 - `sampled-function-entries` — Entries in the sample table of a PDF function.
 - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
 - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
@@ -509,6 +511,9 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `not-a-stream` — A stream read names a different kind of object or an absent object.
 - `invalid-stream-data` — A stream's spans or byte length are invalid.
 - `detached-input` — An input buffer was detached or resized below a retained byte range.
+- `invalid-rational` — A rational value has a denominator that is not positive.
+- `cyclic-object` — An array or dictionary to copy or write contains itself.
+- `sparse-array` — An array to copy or write has a hole or an undefined item.
 - `stream-options` — A decoded stream read has invalid options.
 
 ### `InvalidProfileReason`
@@ -557,6 +562,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `native-spot-identity` — Native spot definitions for one colorant have conflicting alternates.
 - `native-spot-operands` — An Illustrator RGB spot paint has malformed operands.
 - `native-spot-range` — An Illustrator RGB spot component or tint is out of range.
+- `native-zstandard` — An Illustrator native Zstandard frame could not be decoded to the expected bytes.
 - `stream-filter` — A stream's filter chain or its decoder parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), including a Crypt filter after the first filter.
 
 ### `UnsupportedFeatureReason`
@@ -670,7 +676,7 @@ Why a colorant is named without being painted there.
 Why a paint leaves no mark.
 
 - `optional-content` — Optional content hides it (ISO 32000-1:2008, 8.11.3.1).
-- `alpha` — Its alpha constant multiplied by that of its groups is 0. In a Type 3 glyph procedure both alpha constants must be 0 because a renderer may paint the glyph with either. For an image or image mask, only the groups' alpha counts because a renderer may draw a downsampled image at any value of its own alpha.
+- `alpha` — Its alpha constant multiplied by that of its groups is 0. In a Type 3 glyph procedure both alpha constants must be 0 because a renderer may paint the glyph with either. For an image or image mask, only the groups' alpha counts because Ghostscript 10.05.1 draws a downsampled image or image mask at any value of its own alpha.
 - `soft-mask-group` — It is in the group of a soft mask, whose paints make the mask (11.6.5.2).
 - `empty-pattern` — It paints in a Pattern space with no pattern chosen, whose initial colour "causes nothing to be painted" (8.6.8, Table 74).
 
@@ -681,10 +687,10 @@ Why the colour a paint deposits is not known.
 - `image-samples` — An image, whose samples are not read.
 - `shading` — A shading, or a shading pattern.
 - `colour-unresolved` — A colour space or colour that cannot be read or resolved, a tint transform that cannot be evaluated, an Indexed index past hival, which renderers paint differently, or a Type 3 glyph whose procedure cannot be read.
-- `none-colorant` — A Separation space whose colorant is None, or a DeviceN space whose colorants are all None. ISO 32000-1:2008, 8.6.6.4 requires no visible output, but some renderers paint in the alternate space.
+- `none-colorant` — A Separation space whose colorant is None, or a DeviceN space whose colorants are all None. ISO 32000-1:2008, 8.6.6.4 requires no visible output, but MuPDF 1.25.1 paints the Separation space and Ghostscript 10.05.1 paints the DeviceN space in the alternate space.
 - `no-appearance` — An annotation without a normal appearance to draw, or a widget whose appearance a reader constructs (12.7.2, NeedAppearances), which renderers draw differently.
-- `default-colour-space` — A device colour whose Default space is not ICCBased or whose replacement differs between resource dictionaries. ISO 32000-1:2008, 8.6.5.6 uses the current resource dictionary. Renderers may use the nearest stream drawing the content that has a Default space or the stream that selected the colour.
-- `optional-content` — A paint that some renderers hide and others draw because of a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array of groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3).
+- `default-colour-space` — A device colour whose Default space is not ICCBased or whose replacement differs between resource dictionaries. ISO 32000-1:2008, 8.6.5.6 uses the current resource dictionary. MuPDF 1.25.1 skips non-ICCBased replacements. Ghostscript 10.05.1 uses the nearest stream drawing the content that has a Default space, and Poppler 25.03 uses the stream that selected the colour.
+- `optional-content` — A paint that some renderers hide and others draw because of a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array of groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3). Ghostscript 10.05.1 ignores VE and, when printing, an annotation's OC. MuPDF 1.25.1 ignores VE and reads the AllOn policy and null OCGs entries differently. Poppler 25.03 reads an unknown policy differently.
 - `blend-mode` — A blend mode other than Normal, which composites the colour with what is below.
 - `transfer-function` — A transfer function, which changes the colour a device receives (10.4).
 
