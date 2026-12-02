@@ -67,6 +67,25 @@ const ascii85 = latin1Bytes('5sdq,~>');
 const runLength = Uint8Array.of(3, ...raw, 128);
 
 describe('loaded stream decoding', () => {
+  it('keeps the operation error when decoding exhausts equal operation and filter budgets', () => {
+    const plain = Uint8Array.from({ length: 16_384 }, (_, index) => (index * 37 + 11) % 256);
+    const data = deflateZlib(plain);
+    const fits = load('/Filter/FlateDecode', data, { maxProcessedBytes: data.length + plain.length });
+    const short = load('/Filter/FlateDecode', data, { maxProcessedBytes: data.length + plain.length - 1 });
+    for (const document of [fits, short]) {
+      expect(document.encodedStream(reference).data).toStrictEqual(data);
+    }
+    expect(fits.decodeStream(reference, { maxFilterOutputBytes: plain.length })).toStrictEqual({
+      data: plain,
+      filterOutputBytes: plain.length,
+      remainingFilters: [],
+      warnings: [],
+    });
+    const read = () => short.decodeStream(reference, { maxFilterOutputBytes: plain.length - 1 });
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('accepts an empty stream at a zero-byte decoded limit and refuses one byte', () => {
     expect(load('', new Uint8Array()).decodeStream(reference, { maxDecodedBytes: 0 })).toStrictEqual({
       data: new Uint8Array(),
