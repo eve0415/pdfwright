@@ -231,6 +231,37 @@ describe('placePage', () => {
     ]).toStrictEqual([propertyValue, stateValue]);
   });
 
+  it('remaps and saves resource references on both sides of the copy recursion depth', () => {
+    const original = pdfReference(97, 0);
+    for (const depth of [256, 257]) {
+      // The graphics state dictionary is the first container in the copy.
+      const arrays = depth - 1;
+      const input = loadDocument(
+        makePdf('/Resources<</ExtGState<</GS 5 0 R>>>>', [
+          { number: 5, body: `<</Type/ExtGState/DeepState${'['.repeat(arrays)}97 0 R${']'.repeat(arrays)}>>` },
+          { number: original.objectNumber, body: '37' },
+        ]),
+        { maxNesting: depth },
+      );
+      const target = createDocument();
+      const form = placePage(target, input, 0);
+      target.addPage({ mediaBox: pageBox }).draw(content => {
+        content.form(form, [...identity]);
+      });
+      const saved = loadDocument(target.save().chunks, { maxNesting: depth });
+      const resources = dictionaryOf(get(saved, formEntry(saved, 'Resources')));
+      const states = dictionaryOf(get(saved, resources?.get(key('ExtGState'))));
+      let leaf = dictionaryOf(get(saved, states?.get(key('GS'))))?.get(key('DeepState'));
+      let levels = 0;
+      while (leaf?.kind === 'array' && leaf.items.length === 1) {
+        [leaf] = leaf.items;
+        levels++;
+      }
+      expect(leaf).not.toStrictEqual(original);
+      expect([levels, leaf?.kind, get(saved, leaf)], `resource depth ${String(depth)}`).toStrictEqual([arrays, 'reference', pdfInteger(37)]);
+    }
+  });
+
   it.each(['cyclic-object', 'sparse-array'] as const)('refuses %s when drawing a placed form', reason => {
     const target = loadDocument(makePdf());
     const form = placePage(target, sourceWithGraphicsState(), 0);
