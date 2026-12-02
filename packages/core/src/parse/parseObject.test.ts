@@ -354,6 +354,11 @@ describe('nesting past the recursion depth', () => {
     }
   });
 
+  it.each(['direct', 'annotated'] as const)('counts the end of data while reading an open array in a dictionary value (%s)', mode => {
+    const source = `${'['.repeat(255)}<</A ${'['.repeat(50)}1`;
+    expect(record(source, mode, 400)).toStrictEqual([['ParseError', undefined, 311], [], 309, 311]);
+  });
+
   it('warns at each repeated key and keeps the last value 50,000 levels deep', () => {
     const outer = '<</A'.repeat(50_000);
     const source = `${outer}<</K 1/K 2/J 3/K 4>>${'>>'.repeat(50_000)}`;
