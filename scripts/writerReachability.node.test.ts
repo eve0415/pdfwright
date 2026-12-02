@@ -158,15 +158,9 @@ describe('fixture builder reachability', () => {
   });
 });
 
-it('includes the JPEG reader for image validation without additional writers in loadDocument', async () => {
+it('keeps the JPEG reader and encoded image validation out of loadDocument', async () => {
   const { modules, code } = await bundled('loadDocument', ROOTS.loadDocument);
-  expect(sourceModules(modules).filter(file => file.startsWith('jpeg/'))).toStrictEqual([
-    'jpeg/decodeJpeg.ts',
-    'jpeg/jpegCoefficients.ts',
-    'jpeg/jpegMetadata.ts',
-    'jpeg/jpegProgressive.ts',
-    'jpeg/jpegSyntax.ts',
-  ]);
+  expect(sourceModules(modules).filter(file => file.startsWith('jpeg/') || file === 'document/encodedImage.ts')).toStrictEqual([]);
   expect(
     modules
       .map(file => path.relative(SOURCE, file))
@@ -187,4 +181,13 @@ it('includes the JPEG reader for image validation without additional writers in 
   ]);
   expect(code).toMatch(/\bencodedStream\(reference\) \{/u);
   expect(code).toMatch(/\bdecodeStream\(reference, options/u);
+});
+
+it('keeps JPEG, inflate and predictor validation out of created documents', async () => {
+  const { modules } = await bundled('createDocument', ROOTS.createDocument);
+  expect(
+    sourceModules(modules).filter(
+      file => file.startsWith('jpeg/') || file === 'document/encodedImage.ts' || file === 'flate/inflate.ts' || file === 'filter/predictor.ts',
+    ),
+  ).toStrictEqual([]);
 });

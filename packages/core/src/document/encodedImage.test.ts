@@ -1,4 +1,5 @@
-import type { ImageOptions, ImageSourceOptions, PrepareImageOptions } from './image.ts';
+import type { ImageInput, PrepareImageLimits, PrepareImageOptions } from './encodedImage.ts';
+import type { ImageOptions, ImageSourceOptions } from './image.ts';
 
 import { zlibSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
@@ -13,9 +14,9 @@ import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { createDocumentHandles } from './documentHandles.ts';
-import { imageJpeg } from './encodedImageFixture.ts';
+import { prepareImage } from './encodedImage.ts';
+import { damagedImageJpeg, dnlImageJpeg, imageJpeg, rgbImageJpeg } from './encodedImageFixture.ts';
 import { imageObject, softMaskObject } from './image.ts';
-import { prepareImage } from './image.ts';
 import { entry, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { currentMeter, withOperation } from './operation.ts';
@@ -27,18 +28,26 @@ const box = rect(pt(0), pt(0), pt(24), pt(24));
 const gray = { width: 2, height: 2, colorSpace: 'DeviceGray', bitsPerComponent: 8 } as const;
 const samples = Uint8Array.of(23, 197, 79, 143);
 const encoded = { ...gray, filter: 'FlateDecode', data: deflateZlib(samples) } as const;
-const save = (options: ImageOptions | ImageSourceOptions) => {
+type EncodedOptions = ImageInput &
+  Omit<ImageOptions, 'samples' | 'data' | 'filter' | 'decodeParms' | 'softMask'> & { softMask?: ImageInput & { width: number; height: number } };
+const save = (options: ImageOptions | ImageSourceOptions | EncodedOptions) => {
   const document = createDocument();
-  const image = document.image(options);
+  const image = document.image(
+    'source' in options && options.source !== undefined
+      ? options
+      : {
+          source: prepareImage({ ...options, components: options.colorSpace === 'DeviceRGB' ? 3 : options.colorSpace === 'DeviceCMYK' ? 4 : 1 }),
+          colorSpace: options.colorSpace,
+        },
+  );
   document.addPage({ mediaBox: box }).draw(content => {
     content.image(image, [24, 0, 0, 24, 0, 0]);
   });
   return document.save();
 };
-describe.each(['direct', 'prepared'] as const)('%s encoded image', mode => {
-  const attach = (options: ImageOptions): ImageOptions | ImageSourceOptions =>
-    mode === 'direct' ? options : { source: prepareImage({ ...options, components: 1 }), colorSpace: options.colorSpace };
+const attach = (options: EncodedOptions): ImageSourceOptions => ({ source: prepareImage({ ...options, components: 1 }), colorSpace: options.colorSpace });
 
+describe('encoded image', () => {
   it('writes the same complete PDF from raw and Flate samples, including an encoded soft mask', () => {
     const softMask = { width: 1, height: 3, samples: Uint8Array.of(51, 219, 97) };
     const raw = save({ ...gray, samples, softMask });
@@ -91,8 +100,8 @@ describe.each(['direct', 'prepared'] as const)('%s encoded image', mode => {
     expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
   });
 
-  it('reports a short PNG stream as a row-length mismatch', () => {
-    const data = deflateZlib(Uint8Array.of(0, 23, 197, 0, 79));
+  it('reports missing PNG row tags as a row-length mismatch', () => {
+    const data = deflateZlib(samples);
     const run = () => save(attach({ ...encoded, data, decodeParms: { predictor: 15, columns: 2 } }));
     expect(run).toThrow(InvalidArgumentError);
     expect(run).toThrow(expect.objectContaining({ reason: 'image-data-length' }));
@@ -183,7 +192,7 @@ describe('encoded image ownership and limits', () => {
   it.each([1, 2, 15])('validates packed stencil rows with predictor %s', predictor => {
     const packed = Uint8Array.of(0xb3, 0x80, 0x69, 0);
     const predicted = predictor === 1 ? packed : predictor === 2 ? Uint8Array.of(0xea, 0, 0x5d, 0x80) : Uint8Array.of(0, 0xb3, 0x80, 0, 0x69, 0);
-    const options: ImageOptions = {
+    const options: EncodedOptions = {
       width: 9,
       height: 2,
       colorSpace: 'ImageMask',
@@ -245,9 +254,11 @@ describe('encoded image ownership and limits', () => {
     }
   });
 
-  it.each([{ maxDecodedBytes: -1 }, { maxProcessedBytes: 1.5 }])('rejects invalid validation limits %j', limits => {
+  it.each([{ maxDecodedBytes: -1 }, { maxProcessedBytes: 1.5 }, Object.assign({}, { validateJpeg: 'yes' })])('rejects invalid validation limits %j', limits => {
     {
-      const run = () => prepareImage({ ...encoded, components: 1 }, limits);
+      const input: PrepareImageLimits = {};
+      Object.assign(input, limits);
+      const run = () => prepareImage({ ...encoded, components: 1 }, input);
       expect(run).toThrow(InvalidArgumentError);
       expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
     }
@@ -269,21 +280,15 @@ describe('encoded image ownership and limits', () => {
     }
   });
 
-  it('charges validation once and reuses the encoded arrays on both saves', () => {
+  it('attaches a prepared encoding without charging validation to a document', () => {
+    const source = prepareImage({ ...encoded, components: 1 });
     const document = createDocument();
-    withOperation([document], { maxProcessedBytes: 1000, maxImageBytes: 1000 }, () => {
-      const image = document.image(encoded);
-      const used = currentMeter().used;
-      expect(used).toBe(encoded.data.length + samples.length);
-      document.addPage({ mediaBox: box }).draw(content => {
-        content.image(image, [24, 0, 0, 24, 0, 0]);
-      });
-      const first = document.save();
-      const second = document.save();
-      expect(currentMeter().used).toBe(used);
-      expect(second.toBytes()).toStrictEqual(first.toBytes());
-      expect(second.toBytes()).toStrictEqual(save({ ...gray, samples }).toBytes());
+    withOperation([document], { maxProcessedBytes: 0, maxImageBytes: 1000 }, () => {
+      const image = document.image({ source, colorSpace: 'DeviceGray' });
+      expect(image.kind).toBe('PdfImage');
+      expect(currentMeter().used).toBe(0);
     });
+    expect(document.save().toBytes()).toStrictEqual(document.save().toBytes());
   });
 
   it('returns the same unrecompressed payloads on two saves in each of two documents', () => {
@@ -320,26 +325,13 @@ describe('encoded image ownership and limits', () => {
     }
   });
 
-  it('uses a loaded document’s decoded-size limit for registration', () => {
-    const bytes = createDocument().save().toBytes();
-    expect(loadDocument(bytes, { maxDecodedBytes: 4 }).image(encoded).kind).toBe('PdfImage');
-    {
-      const run = () => loadDocument(bytes, { maxDecodedBytes: 3 }).image(encoded);
-      expect(run).toThrow(ResourceLimitError);
-      expect(run).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
-    }
-  });
-
-  it('shares the loaded document’s processed-bytes meter', () => {
-    const document = loadDocument(createDocument().save().toBytes());
-    const cost = encoded.data.length + samples.length;
-    const register = (maxProcessedBytes: number) => withOperation([document], { maxProcessedBytes, maxImageBytes: 1000 }, () => document.image(encoded));
-    expect(register(cost).kind).toBe('PdfImage');
-    {
-      const run = () => register(cost - 1);
-      expect(run).toThrow(ResourceLimitError);
-      expect(run).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    }
+  it('attaches to a loaded document independently of its decode limits', () => {
+    const source = prepareImage({ ...encoded, components: 1 }, { maxDecodedBytes: 4 });
+    const document = loadDocument(createDocument().save().toBytes(), { maxDecodedBytes: 1 });
+    withOperation([document], { maxProcessedBytes: 0, maxImageBytes: 1000 }, () => {
+      expect(document.image({ source, colorSpace: 'DeviceGray' }).kind).toBe('PdfImage');
+      expect(currentMeter().used).toBe(0);
+    });
   });
 
   it.each(['data', 'filter', 'decodeParms'] as const)('rejects %s alongside a prepared source or raw samples', field => {
@@ -354,7 +346,7 @@ describe('encoded image ownership and limits', () => {
     const raw = { ...gray, samples };
     Object.assign(raw, { [field]: undefined });
     {
-      const run = () => save(raw);
+      const run = () => createDocument().image(raw);
       expect(run).toThrow(InvalidArgumentError);
       expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
     }
@@ -365,14 +357,14 @@ describe('JPEG image registration', () => {
   it('checks JPEG decoded-size and encoded-byte budgets at the boundary', () => {
     const data = imageJpeg(3);
     const options: PrepareImageOptions = { width: 8, height: 8, components: 3, bitsPerComponent: 8, data, filter: 'DCTDecode' };
-    expect(prepareImage(options, { maxDecodedBytes: 192, maxProcessedBytes: data.length }).kind).toBe('PreparedImage');
+    expect(prepareImage(options, { maxDecodedBytes: 192, maxProcessedBytes: data.length + 3 }).kind).toBe('PreparedImage');
     {
       const run = () => prepareImage(options, { maxDecodedBytes: 191 });
       expect(run).toThrow(ResourceLimitError);
       expect(run).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     }
     {
-      const run = () => prepareImage(options, { maxProcessedBytes: data.length - 1 });
+      const run = () => prepareImage(options, { maxProcessedBytes: data.length + 2 });
       expect(run).toThrow(ResourceLimitError);
       expect(run).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     }
@@ -400,7 +392,7 @@ describe('JPEG image registration', () => {
   it.each([{ width: 7 }, { height: 9 }, { colorSpace: 'DeviceGray' }, { colorSpace: 'DeviceCMYK' }] as const)(
     'rejects a declaration inconsistent with the JPEG frame: %j',
     change => {
-      const options: ImageOptions = { width: 8, height: 8, colorSpace: 'DeviceRGB', bitsPerComponent: 8, data: imageJpeg(3), filter: 'DCTDecode', ...change };
+      const options: EncodedOptions = { width: 8, height: 8, colorSpace: 'DeviceRGB', bitsPerComponent: 8, data: imageJpeg(3), filter: 'DCTDecode', ...change };
       {
         const run = () => save(options);
         expect(run).toThrow(InvalidArgumentError);
@@ -432,5 +424,114 @@ describe('JPEG image registration', () => {
     expect(contiguousStreamBytes(mask.data)).toStrictEqual(data);
     expect(entry(written, mask, 'Filter')).toStrictEqual(pdfName('DCTDecode'));
     expect([...decodeJpeg(data).rows()].flatMap(row => [...row])).toStrictEqual(Array.from({ length: 64 }, () => 32));
+  });
+});
+
+describe('JPEG pass-through validation', () => {
+  const options = { width: 8, height: 8, components: 3, bitsPerComponent: 8, filter: 'DCTDecode' } as const;
+
+  it.each([0, 8, 16])('refuses DNL even with SOF height %s', height => {
+    for (const validateJpeg of [true, false]) {
+      const run = () => prepareImage({ ...options, data: dnlImageJpeg(height) }, { validateJpeg });
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'image-jpeg-dnl' }));
+    }
+  });
+
+  it('refuses RGB component labels without Adobe APP14', () => {
+    for (const validateJpeg of [true, false]) {
+      const run = () => prepareImage({ ...options, data: rgbImageJpeg(false) }, { validateJpeg });
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'image-jpeg-color-transform' }));
+    }
+    const source = prepareImage({ ...options, data: rgbImageJpeg(true) });
+    const written = reload(save({ source, colorSpace: 'DeviceRGB' }));
+    const image = pageResource(written, 0, 'XObject', 'Im1');
+    if (image.kind !== 'stream') {
+      throw new Error('missing image');
+    }
+    expect(contiguousStreamBytes(image.data)).toStrictEqual(rgbImageJpeg(true));
+  });
+
+  it.each(['cut', 'codes', 'dc', 'ac'] as const)('refuses damaged %s entropy data with an intact EOI', kind => {
+    const run = () => prepareImage({ ...options, data: damagedImageJpeg(kind) });
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
+    const data = damagedImageJpeg(kind);
+    const source = prepareImage({ ...options, data }, { validateJpeg: false });
+    const image = pageResource(reload(save({ source, colorSpace: 'DeviceRGB' })), 0, 'XObject', 'Im1');
+    if (image.kind !== 'stream') {
+      throw new Error('missing image');
+    }
+    expect(contiguousStreamBytes(image.data)).toStrictEqual(data);
+  });
+
+  it.each([
+    ['garbage', Uint8Array.of(1, 2, 3, 4)],
+    ['second image', imageJpeg(1)],
+  ] as const)('refuses %s after the first JPEG EOI', (_, suffix) => {
+    const run = () => prepareImage({ ...options, data: Uint8Array.from([...imageJpeg(3), ...suffix]) });
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'image-jpeg-trailing-data' }));
+  });
+});
+
+describe('image input boundaries', () => {
+  it('requires encoded data to be prepared before attaching it', () => {
+    const options: ImageOptions = { ...gray, samples };
+    Reflect.deleteProperty(options, 'samples');
+    Object.assign(options, encoded);
+    const run = () => createDocument().image(options);
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
+  });
+
+  it('applies coefficient limits to JPEG validation but not trusted headers', () => {
+    const options = { width: 8, height: 8, components: 3, bitsPerComponent: 8, data: imageJpeg(3, true), filter: 'DCTDecode' } as const;
+    const limits: PrepareImageLimits = {};
+    Object.assign(limits, { maxCoefficientBytes: 383 });
+    const run = () => prepareImage(options, limits);
+    expect(run).toThrow(ResourceLimitError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'max-coefficient-bytes' }));
+    Object.assign(limits, { maxCoefficientBytes: 384 });
+    const source = prepareImage(options, limits);
+    Object.assign(limits, { maxCoefficientBytes: 1, validateJpeg: false });
+    expect(save({ source: prepareImage(options, limits), colorSpace: 'DeviceRGB' }).toBytes()).toStrictEqual(
+      save({ source, colorSpace: 'DeviceRGB' }).toBytes(),
+    );
+  });
+  it.each([false, true])('checks JPEG row and decoded output budgets at the scale that validates progressive=%s', progressive => {
+    const data = imageJpeg(3, progressive);
+    const options = { width: 8, height: 8, components: 3, bitsPerComponent: 8, data, filter: 'DCTDecode' } as const;
+    const rowBytes = progressive ? 216 : 6;
+    const outputBytes = progressive ? 192 : 3;
+    const source = prepareImage(options, { maxRowBytes: rowBytes, maxProcessedBytes: data.length + outputBytes });
+    expect(save({ source, colorSpace: 'DeviceRGB' }).toBytes()).toStrictEqual(save({ source: prepareImage(options), colorSpace: 'DeviceRGB' }).toBytes());
+    for (const limits of [{ maxRowBytes: rowBytes - 1 }, { maxProcessedBytes: data.length + outputBytes - 1 }]) {
+      const run = () => prepareImage(options, limits);
+      expect(run).toThrow(ResourceLimitError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'maxRowBytes' in limits ? 'max-row-bytes' : 'max-processed-bytes' }));
+    }
+  });
+
+  it('bounds JPEG scan count and entropy decoding work', () => {
+    const data = damagedImageJpeg('ac');
+    data[data.length - 3] = 0x7f;
+    const options = { width: 8, height: 8, components: 3, bitsPerComponent: 8, data, filter: 'DCTDecode' } as const;
+    const source = prepareImage(options, { maxScans: 2 });
+    expect(save({ source, colorSpace: 'DeviceRGB' }).toBytes()).toStrictEqual(save({ source: prepareImage(options), colorSpace: 'DeviceRGB' }).toBytes());
+    const scans = () => prepareImage(options, { maxScans: 1 });
+    expect(scans).toThrow(ResourceLimitError);
+    expect(scans).toThrow(expect.objectContaining({ reason: 'max-scans' }));
+    const sequential = imageJpeg(3);
+    // Three blocks of 64 coefficients plus every entropy-coded byte; the SOS segment and EOI occupy 16 bytes.
+    const steps = 3 * 64 + sequential.length - sequential.findIndex((value, index) => value === 0xff && sequential[index + 1] === 0xda) - 16;
+    const checked = prepareImage({ ...options, data: sequential }, { maxDecodeSteps: steps });
+    expect(save({ source: checked, colorSpace: 'DeviceRGB' }).toBytes()).toStrictEqual(
+      save({ source: prepareImage({ ...options, data: sequential }), colorSpace: 'DeviceRGB' }).toBytes(),
+    );
+    const work = () => prepareImage({ ...options, data: sequential }, { maxDecodeSteps: steps - 1 });
+    expect(work).toThrow(ResourceLimitError);
+    expect(work).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
   });
 });

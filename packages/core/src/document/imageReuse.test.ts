@@ -1,6 +1,7 @@
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
-import type { ImageOptions, ImageSourceOptions, PrepareImageOptions } from './image.ts';
+import type { PrepareImageOptions } from './encodedImage.ts';
+import type { ImageOptions, ImageSourceOptions } from './image.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -12,7 +13,8 @@ import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 
 import { cmyk } from './color.ts';
 import { createDocumentHandles } from './documentHandles.ts';
-import { imageObject, prepareImage, softMaskObject } from './image.ts';
+import { prepareImage } from './encodedImage.ts';
+import { imageObject, softMaskObject } from './image.ts';
 import { entry, pageResource, reload, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';

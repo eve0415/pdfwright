@@ -276,7 +276,6 @@ class LoadedPdf implements LoadedDocument {
     this.handles = createDocumentHandles({
       fractionDigits: DEFAULT_FRACTION_DIGITS,
       asciiOnlyColorants: parts.asciiOnlyColorants,
-      maxDecodedBytes: parts.maxDecodedBytes,
     });
     this.base = parts.read.base;
     this.maxDecodedBytes = parts.maxDecodedBytes;
@@ -329,7 +328,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   image(options: ImageOptions | ImageSourceOptions): PdfImage {
-    return this.operation(() => this.handles.image(options));
+    return this.handles.image(options);
   }
 
   group(options: GroupOptions, render: (content: ContentBuilder) => void): PdfGroup {

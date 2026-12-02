@@ -33,3 +33,37 @@ export const imageJpeg = (components: 1 | 3 | 4, progressive = false, adobe = tr
     0xd9,
   ]);
 };
+
+/** A JPEG with DNL defining or replacing its SOF height. */
+export const dnlImageJpeg = (height: number): Uint8Array => {
+  const data = imageJpeg(3);
+  const sof = data.findIndex((value, index) => value === 0xc0 && data[index - 1] === 0xff);
+  data[sof + 4] = height >> 8;
+  data[sof + 5] = height & 255;
+  return Uint8Array.from([...data.subarray(0, -2), ...segment(0xdc, [0, 8]), 255, 217]);
+};
+
+/** A three-component JPEG labelled R, G, B in both SOF and SOS. */
+export const rgbImageJpeg = (adobe: boolean): Uint8Array => {
+  const data = imageJpeg(3, false, adobe);
+  const sof = data.findIndex((value, index) => value === 0xc0 && data[index - 1] === 0xff);
+  const sos = data.findIndex((value, index) => value === 0xda && data[index - 1] === 0xff);
+  for (const [index, id] of [82, 71, 66].entries()) {
+    data[sof + 9 + index * 3] = id;
+    data[sos + 4 + index * 2] = id;
+  }
+  return data;
+};
+
+/** A JPEG with a damaged sequential, progressive DC or progressive AC scan and an intact EOI. */
+export const damagedImageJpeg = (kind: 'cut' | 'codes' | 'dc' | 'ac'): Uint8Array => {
+  const data = imageJpeg(3, kind === 'dc' || kind === 'ac');
+  if (kind === 'ac') {
+    return Uint8Array.from([...data.subarray(0, -2), ...segment(0xda, [1, 1, 0, 1, 63, 0]), 0xbf, 255, 217]);
+  }
+  if (kind === 'codes') {
+    data[data.length - 3] = 0;
+    return data;
+  }
+  return Uint8Array.from([...data.subarray(0, -4), 255, 217]);
+};

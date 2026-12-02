@@ -1,6 +1,7 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PredictorParameters } from '../filter/predictor.ts';
-import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { DecodeJpegOptions } from '../jpeg/decodeJpeg.ts';
+import type { ImageSamples, PreparedImage } from './image.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
@@ -8,11 +9,13 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { InflateOutput, inflateZlibInto } from '../flate/inflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
-import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
+
+import { createPreparedImage, encodeImage } from './image.ts';
+import { defaultMaxProcessedBytes } from './operation.ts';
 
 /** Flate predictor parameters with PDF defaults: predictor 1, colors 1, bitsPerComponent 8 and columns 1 (ISO 32000-1:2008, 7.4.4, Tables 8 and 10). A predictor other than 1 must match the image's row layout. */
 export interface ImageDecodeParms {
@@ -26,15 +29,9 @@ export interface ImageDecodeParms {
   readonly columns?: number;
 }
 
-/** Raw samples or encoded image bytes. Encoded data is validated and copied at registration; callers may change or release either input after the call returns. */
-export type ImageData =
-  | {
-      /** Interleaved 8-bit samples or packed 1-bit stencil rows. */
-      samples: Uint8Array | Uint8ClampedArray;
-      data?: never;
-      filter?: never;
-      decodeParms?: never;
-    }
+/** Raw samples or encoded image bytes. Encoded data is validated and copied during preparation; callers may change or release either input after the call returns. */
+export type ImageInput =
+  | ImageSamples
   | {
       samples?: never;
       /** A zlib stream whose decoded samples fill the declared image exactly. */
@@ -44,19 +41,28 @@ export type ImageData =
     }
   | {
       samples?: never;
-      /** An 8-bit sequential or progressive JPEG with matching frame dimensions and components. Its headers are checked without decoding its samples. */
+      /** An 8-bit sequential or progressive JPEG with matching frame dimensions and components. Its scans are decoded once for validation unless validateJpeg is false. */
       data: Uint8Array;
       filter: 'DCTDecode';
       decodeParms?: never;
     };
 
-/** Limits for validating encoded input in prepareImage; raw sample compression is unaffected. Limits must be non-negative safe integers. */
-export interface PrepareImageLimits {
+/** Limits for validating encoded input in prepareImage; raw sample compression is unaffected. Byte limits must be non-negative safe integers; JPEG row, coefficient, scan and step limits must be positive safe integers. */
+export interface PrepareImageLimits extends Pick<DecodeJpegOptions, 'maxRowBytes' | 'maxCoefficientBytes' | 'maxScans' | 'maxDecodeSteps'> {
+  /** Decode JPEG scans once to check entropy data, true by default. Set false only for trusted JPEGs; malformed entropy data can produce an unreadable PDF. Headers are always checked. */
+  readonly validateJpeg?: boolean;
   /** Maximum decoded bytes per image or mask, 16 MiB by default. Larger images throw ResourceLimitError with reason `max-decoded-bytes`. */
   readonly maxDecodedBytes?: number;
-  /** Maximum encoded bytes read plus inflated and predictor output bytes across image and mask, 1 GiB by default. Exceeding it throws ResourceLimitError with reason `max-processed-bytes`. */
+  /** Maximum encoded bytes read plus inflated, predictor and JPEG validation output bytes across image and mask, 1 GiB by default. Exceeding it throws ResourceLimitError with reason `max-processed-bytes`. */
   readonly maxProcessedBytes?: number;
 }
+
+/** Pixel dimensions and raw or encoded image input, prepared independently of a document's colour spaces. */
+export type PrepareImageOptions = ImageInput &
+  ImageLayout & {
+    /** Optional 8-bit gray alpha image with independent dimensions (ISO 32000-1:2008, 11.6.5.3). */
+    softMask?: ImageInput & { width: number; height: number };
+  };
 
 /** Encoded bytes and the PDF entries that describe their decoding. */
 export interface ImageEncoding {
@@ -68,19 +74,24 @@ export interface ImageEncoding {
 
 /** The declared sample layout of an image or soft mask. */
 export interface ImageLayout {
+  /** Image width in pixels. */
   readonly width: number;
+  /** Image height in pixels. */
   readonly height: number;
+  /** Components per pixel: 1 for gray or Separation, 3 for RGB, 4 for CMYK. Stencils require 1. */
   readonly components: 1 | 3 | 4;
+  /** Ordinary images use 8-bit components; stencils use packed 1-bit rows. */
   readonly bitsPerComponent: 1 | 8;
 }
 
 /** The size cap and processed-bytes meter shared by image and mask validation. */
-export interface ImageDecodeContext {
+interface ImageDecodeContext {
   readonly maxDecodedBytes: number;
   readonly meter: WorkMeter;
+  readonly limits: PrepareImageLimits;
 }
 
-export const imageLimit = (value: number | undefined, fallback: number): number => {
+const imageLimit = (value: number | undefined, fallback: number): number => {
   const limit = value ?? fallback;
   if (!Number.isSafeInteger(limit) || limit < 0) {
     throw new InvalidArgumentError('image limits must be non-negative safe integers', 'invalid-image-options');
@@ -88,22 +99,9 @@ export const imageLimit = (value: number | undefined, fallback: number): number 
   return limit;
 };
 
-export const checkImageDataOptions = (input: ImageData): void => {
-  if ('samples' in input) {
-    if ('data' in input || 'filter' in input || 'decodeParms' in input) {
-      throw new InvalidArgumentError('image samples cannot be combined with encoded data fields', 'invalid-image-options');
-    }
-  } else {
-    const filter: unknown = input.filter;
-    if ((filter !== 'FlateDecode' && filter !== 'DCTDecode') || (filter === 'DCTDecode' && 'decodeParms' in input)) {
-      throw new InvalidArgumentError('encoded images require FlateDecode or DCTDecode and matching parameters', 'invalid-image-options');
-    }
-  }
-};
-
 const lengthMismatch = (): InvalidArgumentError => new InvalidArgumentError('decoded image length does not match its row layout', 'image-data-length');
 
-const flateEncoding = (data: Uint8Array, input: ImageData, layout: ImageLayout, context: ImageDecodeContext): ImageEncoding => {
+const flateEncoding = (data: Uint8Array, input: ImageInput, layout: ImageLayout, context: ImageDecodeContext): ImageEncoding => {
   const { width, height, components, bitsPerComponent } = layout;
   const supplied: unknown = input.decodeParms;
   if (supplied !== undefined && (typeof supplied !== 'object' || supplied === null || Array.isArray(supplied))) {
@@ -158,7 +156,7 @@ const flateEncoding = (data: Uint8Array, input: ImageData, layout: ImageLayout, 
   return input.decodeParms === undefined ? { data, filter: 'FlateDecode' } : { data, filter: 'FlateDecode', decodeParms: parameters };
 };
 
-export const validateEncodedImage = (input: ImageData, layout: ImageLayout, context: ImageDecodeContext): ImageEncoding => {
+const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: ImageDecodeContext): ImageEncoding => {
   if (!isUint8Array(input.data)) {
     throw new InvalidArgumentError('encoded image data must be a Uint8Array', 'invalid-stream-data');
   }
@@ -174,7 +172,8 @@ export const validateEncodedImage = (input: ImageData, layout: ImageLayout, cont
       return flateEncoding(data, input, layout, context);
     }
     // ISO 32000-1:2008, 7.4.8 and 8.9.5.1: DCTDecode permits sequential and progressive JPEG; the frame must match the image dictionary.
-    const jpeg = decodeJpeg(data, { maxDecodedBytes: context.maxDecodedBytes });
+    const options = { ...context.limits, maxDecodedBytes: context.maxDecodedBytes, scale: 'eighth' } as const;
+    let jpeg = decodeJpeg(data, options);
     if (
       layout.bitsPerComponent !== 8 ||
       jpeg.frameWidth !== layout.width ||
@@ -182,6 +181,28 @@ export const validateEncodedImage = (input: ImageData, layout: ImageLayout, cont
       jpeg.frameComponents.length !== layout.components
     ) {
       throw new InvalidArgumentError('JPEG frame does not match the declared image layout', 'image-jpeg-layout');
+    }
+    if (jpeg.hasDnl) {
+      throw new InvalidArgumentError('JPEG DNL is not supported for PDF pass-through', 'image-jpeg-dnl');
+    }
+    if (jpeg.byteLength !== data.length) {
+      throw new InvalidArgumentError('JPEG has bytes after its end-of-image marker', 'image-jpeg-trailing-data');
+    }
+    if (
+      jpeg.adobeColorTransform === undefined &&
+      jpeg.frameComponents.length === 3 &&
+      jpeg.frameComponents.every((component, index) => component.id === [82, 71, 66][index])
+    ) {
+      throw new InvalidArgumentError('RGB component labels without Adobe APP14 have an ambiguous colour transform', 'image-jpeg-color-transform');
+    }
+    if (context.limits.validateJpeg !== false) {
+      // Sequential scans check every entropy code at eighth scale; progressive AC codes require full scale.
+      if (jpeg.progressive) {
+        jpeg = decodeJpeg(data, { ...options, scale: 'full' });
+      }
+      for (const row of jpeg.rows()) {
+        context.meter.charge(row.length);
+      }
     }
     return { data, filter: 'DCTDecode', invertedCmyk: jpeg.invertedCmyk };
   } catch (error: unknown) {
@@ -192,12 +213,15 @@ export const validateEncodedImage = (input: ImageData, layout: ImageLayout, cont
   }
 };
 
-export const imageDecodeParmsObject = (parameters: PredictorParameters): PdfDirectObject =>
-  pdfDictionary(
-    new PdfDictionaryEntries([
-      [pdfName('Predictor').bytes, pdfInteger(parameters.predictor)],
-      [pdfName('Colors').bytes, pdfInteger(parameters.colors)],
-      [pdfName('BitsPerComponent').bytes, pdfInteger(parameters.bitsPerComponent)],
-      [pdfName('Columns').bytes, pdfInteger(parameters.columns)],
-    ]),
-  );
+/** Validates and prepares an image and optional soft mask once. Raw samples are Flate-compressed; Flate and JPEG input is copied unchanged after bounded validation. JPEG scans are decoded at eighth scale for sequential frames and full scale for progressive frames unless validateJpeg is false. The frozen handle retains only encoded bytes for document.image({ source, colorSpace }). */
+export const prepareImage = (options: PrepareImageOptions, limits: PrepareImageLimits = {}): PreparedImage => {
+  if (limits.validateJpeg !== undefined && typeof limits.validateJpeg !== 'boolean') {
+    throw new InvalidArgumentError('validateJpeg must be boolean', 'invalid-image-options');
+  }
+  const context: ImageDecodeContext = {
+    maxDecodedBytes: imageLimit(limits.maxDecodedBytes, 16 * 1024 * 1024),
+    meter: processedBytesBudget(imageLimit(limits.maxProcessedBytes, defaultMaxProcessedBytes(0))),
+    limits,
+  };
+  return createPreparedImage(encodeImage(options, (input, layout) => validateEncodedImage(input, layout, context)));
+};
