@@ -25,6 +25,7 @@ import {
   pt,
   rect,
   rgb,
+  walkPaints,
 } from '../../index.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
@@ -691,5 +692,40 @@ describe('placePage', () => {
     };
     expect(draw).toThrow(ValidationError);
     expect(draw).toThrow(expect.objectContaining({ reason: 'foreign-form' }));
+  });
+
+  it('draws the XObject named FT and leaves the widget appearance behind', () => {
+    const input = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</XObject<</FT 5 0 R>>>>/Annots[6 0 R]',
+        [
+          { number: 4, body: streamBody('', '/FT Do') },
+          { number: 5, body: streamBody('/Subtype/Form/BBox[0 0 50 50]/Resources<<>>', `0.25 g ${contents}`) },
+          { number: 6, body: '<</Subtype/Widget/Rect[50 50 60 60]/FT/Btn/T(button)/F 4/AP<</N 7 0 R>>>>' },
+          { number: 7, body: streamBody('/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0.75 g 0 0 10 10 re f') },
+        ],
+        '/AcroForm<</Fields[6 0 R]>>',
+      ),
+    );
+    const paints = [input, drawn(input)].map(document => {
+      const result: Array<readonly [string, ReadonlyArray<number> | undefined]> = [];
+      walkPaints(
+        document,
+        0,
+        paint => {
+          result.push([paint.operation, paint.mark === 'colour' ? paint.colour.components : undefined]);
+          return undefined;
+        },
+        { annotations: 'all' },
+      );
+      return result;
+    });
+    expect(paints).toStrictEqual([
+      [
+        ['fill', [0.25]],
+        ['fill', [0.75]],
+      ],
+      [['fill', [0.25]]],
+    ]);
   });
 });

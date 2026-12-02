@@ -26,7 +26,7 @@ export interface SourceCopy {
 export interface PlacementHost {
   /** Every object copied into the target, by copy id. */
   readonly copies: Array<CopiedObject>;
-  /** For each source, keyed by its edited objects, the copy of each source object by `${objectNumber} ${generation}`. */
+  /** For each source, keyed by its edited objects, the copy of each source object by object number, generation and its role in the copy. */
   readonly sources: WeakMap<EditedObjects, Map<string, SourceCopy>>;
   /** Group copies that a prepared placement registers on draw. */
   readonly optionalGroups: Set<number>;
