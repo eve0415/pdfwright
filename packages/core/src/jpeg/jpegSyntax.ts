@@ -344,11 +344,17 @@ class SpanEntropyReader extends EntropyReader {
   }
 
   override restart(number: number): void {
-    this.position = this.consumedPosition();
+    const position = this.consumedPosition();
+    this.position = position;
     if (!this.hasPadBits()) {
-      return fail(this.position, 'invalid pad bits before restart marker');
+      return fail(position, 'invalid pad bits before restart marker');
     }
     this.count = 0;
+    const offset = position - this.spanStart;
+    if (offset >= 0 && position + 1 < this.spanEnd && this.span[offset] === 0xff && this.span[offset + 1] === 0xd0 + number) {
+      this.position = position + 2;
+      return;
+    }
     if (this.position >= this.end || byte(this.source, this.position++) !== 0xff) {
       return fail(this.position, 'restart marker is missing');
     }
