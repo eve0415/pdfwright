@@ -1245,6 +1245,51 @@ describe('options and limits', () => {
     expect(walkPaints(document, 0, none).paints).toBe(1000);
   });
 
+  it.each([
+    ['its tint transform', '100 0 R'],
+    ['a direct tint transform that refers to it', '<</FunctionType 3/Domain[0 1]/Functions[100 0 R]/Bounds[]/Encode[0 1]>>'],
+  ])('evaluates an indirect space once for 1,000 selections of it that each parse it again, with %s', (_name, transform) => {
+    // With no cache of parsed objects, each cs reads the space again as a new object; one evaluation of a program of about 40,000 bytes fits a budget of ten programs, and 1,000 would not.
+    const program = `{ ${'dup pop '.repeat(4999)}}`;
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: Array.from({ length: 1000 }, () => `/S cs 0.5 sc ${FILL}`).join(' '), resources: '/ColorSpace<</S 101 0 R>>' }],
+        objects: [
+          { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) },
+          { number: 101, body: `[/Separation/Spot/DeviceGray ${transform}]` },
+        ],
+      }),
+      { parsedObjectCacheBytes: 0, maxProcessedBytes: program.length * 10 },
+    );
+    expect(walkPaints(document, 0, none).paints).toBe(1000);
+  });
+
+  it.each([
+    ['its tint transform', 100, '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>'],
+    ['the space', 101, '[/Separation/Spot/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]'],
+  ])('gives a colour set again after an edit of %s during the walk from the edited object', (_name, number, body) => {
+    // The transform gives the tint and the edited one 1 minus the tint, so 0.25 tells them apart; the second cs reads the space again.
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `/S cs 0.25 sc ${FILL} /S cs 0.25 sc ${FILL}`, resources: '/ColorSpace<</S 101 0 R>>' }],
+        objects: [
+          { number: 100, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+          { number: 101, body: '[/Separation/Spot/DeviceGray 100 0 R]' },
+          { number: 102, body },
+        ],
+      }),
+    );
+    const alternates: Array<ReadonlyArray<number> | undefined> = [];
+    walkPaints(document, 0, paint => {
+      alternates.push(paint.mark === 'colour' ? paint.colour.alternate?.components : undefined);
+      if (alternates.length === 1) {
+        document.set(pdfReference(number, 0), document.get(pdfReference(102, 0)));
+      }
+      return undefined;
+    });
+    expect(alternates).toStrictEqual([[0.25], [0.75]]);
+  });
+
   it('runs inside the document operation, sharing its budget with no other call', () => {
     const loaded = twoFills();
     // listColorants on the same document before and after gives the same result: the walk leaves the document as it found it.

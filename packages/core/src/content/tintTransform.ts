@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { Bounded, BoundedFunction } from '../function/boundedFunction.ts';
 import type { CalculatorWord } from '../function/calculatorFunction.ts';
 import type { FunctionResolver, PdfFunction } from '../function/pdfFunction.ts';
-import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
 
 import { currentMeter } from '../document/operation.ts';
@@ -159,24 +159,42 @@ export const agrees = (value: number, bounds: Bounded | undefined, minimum: numb
 
 /**
  * Evaluates the tint transforms of Separation and DeviceN colour spaces, building each space's function once and charging each evaluation to the operation's processed bytes.
- * Each space's function is evaluated once for each set of tints: the instance keeps up to 4,096 evaluations, holding up to 65,536 numbers in all, and evaluates and charges the others each time.
+ * Each tint transform is evaluated once for each set of tints: the instance keeps up to 4,096 evaluations, holding up to 65,536 numbers in all, and evaluates and charges the others each time. An indirect space, or a space whose tint transform is indirect, is known by its object number and generation, so that parsing it again finds what was kept; an edit of the document's objects drops everything kept.
  */
 export class TintTransforms {
   private readonly document: DocumentInternals;
   private readonly read: ObjectReader;
-  private readonly built = new WeakMap<PdfObject, Built | undefined>();
+  // Built transforms by the indirect space or function they come from, which stays the same object however often the document parses it again, and by space object for a direct space with a direct function.
+  private keyed = new Map<string, Built | undefined>();
+  private built = new WeakMap<PdfObject, Built | undefined>();
   private evaluations = 0;
   private numbers = 0;
+  private revision: number;
 
   constructor(document: DocumentInternals, read: ObjectReader) {
     this.document = document;
     this.read = read;
+    this.revision = document.objects.objectRevision;
   }
 
-  // The space's tint transform, built once whether or not it can be read: a function that fails to build is not kept by a function reader, and building it again on every call would count its objects again.
-  private transform(space: PdfObject & { readonly kind: 'array' }): Built | undefined {
-    if (this.built.has(space)) {
-      return this.built.get(space);
+  // The space's tint transform, built once whether or not it can be read: a function that fails to build is not kept by a function reader, and building it again on every call would count its objects again. An edit of the document's objects drops every transform and evaluation kept, since any object a transform reads may have changed.
+  private transform(space: PdfObject & { readonly kind: 'array' }, reference: PdfReference | undefined): Built | undefined {
+    if (this.document.objects.objectRevision !== this.revision) {
+      this.revision = this.document.objects.objectRevision;
+      this.keyed = new Map();
+      this.built = new WeakMap();
+      this.evaluations = 0;
+      this.numbers = 0;
+    }
+    const value = space.items[3];
+    const key =
+      reference !== undefined
+        ? `space ${String(reference.objectNumber)} ${String(reference.generation)}`
+        : value?.kind === 'reference'
+          ? `function ${String(value.objectNumber)} ${String(value.generation)}`
+          : undefined;
+    if (key === undefined ? this.built.has(space) : this.keyed.has(key)) {
+      return key === undefined ? this.built.get(space) : this.keyed.get(key);
     }
     const { document } = this;
     const streams = new WeakMap<PdfObject, Uint8Array>();
@@ -212,7 +230,6 @@ export class TintTransforms {
       }
       return object;
     };
-    const value = space.items[3];
     let built: Built | undefined;
     try {
       const evaluate = value === undefined ? undefined : createPdfFunctionReader(resolve)(value);
@@ -230,7 +247,11 @@ export class TintTransforms {
         throw error;
       }
     }
-    this.built.set(space, built);
+    if (key === undefined) {
+      this.built.set(space, built);
+    } else {
+      this.keyed.set(key, built);
+    }
     return built;
   }
 
@@ -238,7 +259,7 @@ export class TintTransforms {
    * The colour that `tints` in a Separation or DeviceN space give in its alternate space (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5): the tint transform "shall be called with a tint value and shall return the corresponding colour component values", one value for each colorant.
    * Undefined for another space, a number of tints the space does not take, a transform that cannot be read or evaluated or gives a number of outputs the alternate space does not take, a transform outside the regular class of `createBoundedFunctionReader` or a tint it does not admit, a transform with an indirect object that is not regularly written, and a component that `agrees` does not accept. A transform past the limits of PDF functions, or evaluations past the operation's processed bytes, throw ResourceLimitError.
    */
-  alternate(space: PdfObject | undefined, tints: ReadonlyArray<number>): AlternateColour | undefined {
+  alternate(space: PdfObject | undefined, tints: ReadonlyArray<number>, reference?: PdfReference): AlternateColour | undefined {
     const family = colorSpaceFamily(this.read, space);
     if (space?.kind !== 'array' || (family !== 'Separation' && family !== 'DeviceN')) {
       return undefined;
@@ -247,7 +268,7 @@ export class TintTransforms {
     const inputs = family === 'Separation' ? 1 : colorants?.kind === 'array' ? colorants.items.length : 0;
     const alternate = this.read(space.items[2]);
     const ranges = componentRanges(this.read, alternate);
-    const transform = this.transform(space);
+    const transform = this.transform(space, reference);
     if (tints.length !== inputs || ranges === undefined || transform === undefined) {
       return undefined;
     }
