@@ -23,6 +23,15 @@ const limit = (value: unknown, name: string): number => {
   return value;
 };
 
+// An ordinary object, made by a literal or with a null prototype, rather than an array, a date, a map or a class instance, whose properties would not be the options.
+const plain = (value: unknown): boolean => {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
+
 // A value whose work runs when it is consumed rather than when `run` returns: a promise or other thenable, an iterator such as a generator, or an async iterable such as an async generator or a stream.
 const deferred = (value: unknown): 'thenable' | 'iterator' | undefined => {
   if ((typeof value !== 'object' || value === null) && typeof value !== 'function') {
@@ -54,7 +63,7 @@ export const withBudget = <T>(documents: ReadonlyArray<LoadedDocument>, options:
   // A copy, so that a change to the caller's array cannot add or remove a document while the scope runs.
   const listed = [...documents];
   const settings: unknown = options;
-  if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) {
+  if (!plain(settings)) {
     throw new InvalidArgumentError('withBudget: options must be a plain object', 'budget-options');
   }
   const callback: unknown = run;
@@ -74,8 +83,11 @@ export const withBudget = <T>(documents: ReadonlyArray<LoadedDocument>, options:
   const result = withScope(listed, { maxProcessedBytes, maxImageBytes }, run);
   const kind = deferred(result);
   if (kind === 'thenable') {
-    // The dropped promise may still reject; handling that here keeps it from surfacing as an unhandled rejection.
-    void Promise.resolve(result).catch(() => undefined);
+    // A dropped native promise may still reject; handling that here keeps it from surfacing as an unhandled rejection. Any other thenable rejects only once its own then is called, which would run caller code after the scope, so it is left alone.
+    const value: unknown = result;
+    if (typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Promise.prototype) {
+      void Promise.prototype.then.call(value, undefined, () => undefined);
+    }
     throw new InvalidArgumentError('withBudget: run returned a promise, and calls after its first await would run outside the scope', 'budget-callback');
   }
   if (kind === 'iterator') {

@@ -1,5 +1,6 @@
 import type { SavedPdf, StreamedSavedPdf } from '../write/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';
+import type { BudgetOptions } from './withBudget.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -290,6 +291,35 @@ describe('withBudget', () => {
     expect(retries(3 * parse)).toStrictEqual([[refused, refused, refused], 3 * parse, refused]);
   });
 
+  it('refuses options with a prototype other than Object.prototype or none, and reads a null-prototype object', () => {
+    const document = load();
+    class Limits {
+      readonly maxProcessedBytes = 0;
+    }
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- options must be a plain object
+        void withBudget([document], new Date(), () => 0);
+      }),
+    ).toBe('InvalidArgumentError budget-options');
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- options must be a plain object
+        void withBudget([document], new Map([['maxProcessedBytes', 0]]), () => 0);
+      }),
+    ).toBe('InvalidArgumentError budget-options');
+    expect(refusal(() => withBudget([document], new Limits(), () => 0))).toBe('InvalidArgumentError budget-options');
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- options must be a plain object, and a function is not one
+        void withBudget([document], Math.max, () => 0);
+      }),
+    ).toBe('InvalidArgumentError budget-options');
+    const bare: BudgetOptions = { maxProcessedBytes: 0 };
+    Object.setPrototypeOf(bare, null);
+    expect(refusal(() => withBudget([document], bare, () => document.decodeStream(checksum)))).toBe('ResourceLimitError max-processed-bytes');
+  });
+
   it('refuses a callback that returns a promise, after charging the work it did before', async () => {
     let decoded = 0;
     // Reads the stream, then returns a promise that rejects, which the scope must keep from going unhandled.
@@ -314,6 +344,31 @@ describe('withBudget', () => {
     ).toBe('ResourceLimitError max-processed-bytes');
     await Promise.resolve();
     expect(decoded).toBe(1);
+  });
+
+  it('refuses a thenable that is not a native promise without calling its then', async () => {
+    const document = load();
+    let called = 0;
+    // A thenable whose then rejects and records the call, built without a literal then property.
+    const thenable = new Proxy(
+      {},
+      {
+        has: (_, property) => property === 'then',
+        get: (_, property) =>
+          property === 'then'
+            ? (_resolve: unknown, reject: (reason: unknown) => void): void => {
+                called++;
+                reject(new Error('rejected'));
+              }
+            : undefined,
+      },
+    );
+    expect(refusal(() => withBudget([document], {}, () => thenable))).toBe('InvalidArgumentError budget-callback');
+    // A job queued for the thenable's then would have run before this timer fires.
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(called).toBe(0);
   });
 
   it('refuses a generator, an async generator or another iterator, whose work would run after the scope, and a run that is not a function', () => {
