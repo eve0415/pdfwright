@@ -340,6 +340,7 @@ const frameComponents = (picture: Picture): Array<Array<number>> =>
   picture.sampling.map((factors, index) => [index + 1, factors, index === 0 || index === 3 ? 0 : 1]);
 
 interface FileOptions {
+  readonly dnl?: { readonly frameHeight: number; readonly lines: number };
   readonly before?: ReadonlyArray<ReadonlyArray<number>>;
   readonly quantization?: ReadonlyArray<ReadonlyArray<number>>;
   /** The Huffman tables, DC and AC, the scans are coded with. */
@@ -353,8 +354,8 @@ const progressiveJpeg = (picture: Picture, scans: ReadonlyArray<ScanSpec>, optio
     ...(options.quantization ?? QUANTIZATION),
     (options.tables?.dc ?? DC).segment,
     (options.tables?.ac ?? AC).segment,
-    sof(picture.height, picture.width, frameComponents(picture)),
-    ...scans.flatMap(scan => [
+    sof(options.dnl?.frameHeight ?? picture.height, picture.width, frameComponents(picture)),
+    ...scans.flatMap((scan, index) => [
       dri(scan.interval ?? 0),
       sos(
         scan.components.map(component => component + 1),
@@ -364,6 +365,7 @@ const progressiveJpeg = (picture: Picture, scans: ReadonlyArray<ScanSpec>, optio
         scan.low,
       ),
       scanData(picture, scan, false, options.tables),
+      ...(index === 0 && options.dnl !== undefined ? [segment(0xdc, [options.dnl.lines >> 8, options.dnl.lines & 255])] : []),
     ]),
   ]);
 
@@ -374,10 +376,11 @@ const baselineJpeg = (picture: Picture, options: FileOptions = {}): Uint8Array =
     ...(options.quantization ?? QUANTIZATION),
     DC.segment,
     AC.segment,
-    sof(picture.height, picture.width, frameComponents(picture), 0xc0),
+    sof(options.dnl?.frameHeight ?? picture.height, picture.width, frameComponents(picture), 0xc0),
     ...picture.sampling.flatMap((_, component) => [
       sos([component + 1], 0, 63, 0, 0),
       scanData(picture, { components: [component], start: 0, end: 63, high: 0, low: 0 }, true),
+      ...(component === 0 && options.dnl !== undefined ? [segment(0xdc, [options.dnl.lines >> 8, options.dnl.lines & 255])] : []),
     ]),
   ]);
 
@@ -1170,5 +1173,58 @@ describe('properties', () => {
         }
       }),
     );
+  });
+});
+
+describe('jpeg DNL scans', () => {
+  it.each([0, 1])('decodes progressive scans and refinements with restart interval %i', interval => {
+    const picture = seededPicture(19, 17, [0x22, 0x11, 0x11], 39);
+    const scans = standardScans(3).map(scan => ({ ...scan, interval }));
+    for (const scale of ['full', 'eighth'] as const) {
+      const options = { scale, colorTransform: 0 } as const;
+      const expected = decodedRows(progressiveJpeg(picture, scans), options);
+      for (const frameHeight of [0, 1]) {
+        const bytes = progressiveJpeg(picture, scans, { dnl: { frameHeight, lines: picture.height } });
+        const image = decodeJpeg(bytes, options);
+        expect([image.frameHeight, image.scans, image.coefficientBytes]).toStrictEqual([17, scans.length, scale === 'full' ? 3072 : 48]);
+        expect([...image.rows()]).toStrictEqual(expected);
+      }
+    }
+  });
+
+  it('decodes sequential component scans with a DNL after the first component', () => {
+    const picture = seededPicture(19, 17, [0x22, 0x11, 0x11], 39);
+    for (const scale of ['full', 'eighth'] as const) {
+      const options = { scale, colorTransform: 0 } as const;
+      expect(decodedRows(baselineJpeg(picture, { dnl: { frameHeight: 0, lines: 17 } }), options)).toStrictEqual(decodedRows(baselineJpeg(picture), options));
+    }
+  });
+
+  it('checks the coefficient limit against DNL at both scales', () => {
+    const picture = seededPicture(19, 17, [0x22, 0x11, 0x11], 39);
+    const dnl = { frameHeight: 0, lines: 17 };
+    for (const bytes of [baselineJpeg(picture, { dnl }), progressiveJpeg(picture, standardScans(3), { dnl })]) {
+      for (const scale of ['full', 'eighth'] as const) {
+        const maxCoefficientBytes = scale === 'full' ? 3072 : 48;
+        expect(decodedRows(bytes, { scale, maxCoefficientBytes })).toStrictEqual(decodedRows(baselineJpeg(picture), { scale }));
+        const read = () => decodeJpeg(bytes, { scale, maxCoefficientBytes: maxCoefficientBytes - 1 });
+        expect(read).toThrow(ResourceLimitError);
+        expect(read).toThrow(expect.objectContaining({ reason: 'max-coefficient-bytes' }));
+      }
+    }
+  });
+
+  it('rejects DNL after a later scan', () => {
+    const dc = sos([1], 0, 0, 0, 0);
+    const ac = sos([1], 1, 63, 0, 0);
+    const headers = [Q_EIGHT, DC.segment, AC.segment, sof(8, 8, [[1, 0x11, 0]])];
+    const picture = gray(8, 8, [zigzagBlock({ 0: 9, 2: 3 })]);
+    const dcData = scanData(picture, { components: [0], start: 0, end: 0, high: 0, low: 0 }, false);
+    const acData = scanData(picture, { components: [0], start: 1, end: 63, high: 0, low: 0 }, false);
+    const dnl = segment(0xdc, [0, 8]);
+    const read = () => decodeJpeg(jpeg([...headers, dc, dcData, ac, acData, dnl]));
+    expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    expect(decodedRows(jpeg([...headers, dc, dcData, dnl, ac, acData]))).toStrictEqual(decodedRows(jpeg([...headers, dc, dcData, ac, acData])));
   });
 });

@@ -141,6 +141,7 @@ interface DcImage {
   /** One DC difference per data unit in decoding order; every data unit then ends its AC coefficients at once. */
   readonly differences: ReadonlyArray<number>;
   readonly interval?: number;
+  readonly dnl?: { readonly frameHeight: number; readonly lines: number };
   readonly before?: ReadonlyArray<ReadonlyArray<number>>;
 }
 
@@ -201,6 +202,9 @@ const dcJpeg = (image: DcImage): Uint8Array => {
     }
   }
   entropy.push(...entropyBytes(bits));
+  if (image.dnl !== undefined) {
+    entropy.push(...segment(0xdc, [image.dnl.lines >> 8, image.dnl.lines & 255]));
+  }
   const components = sampling.map((factors, index) => [index + 1, factors, 0]);
   return jpeg(
     [
@@ -209,7 +213,7 @@ const dcJpeg = (image: DcImage): Uint8Array => {
       DC_CATEGORIES,
       AC_EOB,
       ...(interval > 0 ? [dri(interval)] : []),
-      sof({ height: image.height, width: image.width, components }),
+      sof({ height: image.dnl?.frameHeight ?? image.height, width: image.width, components }),
       sos(components.map(([id = 0]) => [id, 0x00])),
     ],
     entropy,
@@ -774,12 +778,9 @@ describe('jpeg header segments', () => {
   });
 
   // ITU-T T.81 (1992), B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment at the end of the first scan, which may also redefine a nonzero Y.
-  it('refuses a frame of height 0 followed by a DNL segment as jpeg-process', () => {
+  it('decodes a frame of height 0 followed by a DNL segment', () => {
     const zeroHeight = sof({ height: 0, width: 8, components: [[1, 0x11, 0]] });
-    expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, AC_EOB, zeroHeight, GRAY_SCAN], [0x3f, ...segment(0xdc, [0, 8])])))).toStrictEqual({
-      type: 'unsupported',
-      reason: 'jpeg-process',
-    });
+    expect(decodedRows(jpeg([Q_ONE, DC_ZERO, AC_EOB, zeroHeight, GRAY_SCAN], [0x3f, ...segment(0xdc, [0, 8])]))).toStrictEqual(filled(8, 8, 128));
   });
 
   // ITU-T T.81 (1992), B.2.5: the DNL segment is mandatory when Y = 0.
@@ -801,9 +802,9 @@ describe('jpeg header segments', () => {
     expect(failure(() => decodeJpeg(Uint8Array.from([0xff, 0xd8, ...zeroHeight])))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
   });
 
-  it('refuses a DNL segment after the entropy data of a frame of height 8 as jpeg-process', () => {
-    expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...segment(0xdc, [0, 8])])))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-process' });
-    expect(failure(() => decodeJpeg(grayJpeg([0x3f, ...segment(0xdc, [0, 1])])))).toStrictEqual({ type: 'unsupported', reason: 'jpeg-process' });
+  it('decodes a DNL segment that confirms or redefines a nonzero frame height', () => {
+    expect(decodedRows(grayJpeg([0x3f, ...segment(0xdc, [0, 8])]))).toStrictEqual(filled(8, 8, 128));
+    expect(decodedRows(grayJpeg([0x3f, ...segment(0xdc, [0, 1])]))).toStrictEqual(filled(8, 1, 128));
   });
 
   // ITU-T T.81 (1992), B.2.5 and Table B.10: Ld is 4 and NL is 1 to 65535.
@@ -2650,5 +2651,116 @@ describe('jpeg frame components', () => {
     for (const scale of ['full', 'eighth'] as const) {
       expect(decodeJpeg(bytes, { scale })).toHaveProperty('frameComponents', expected);
     }
+  });
+});
+
+describe('jpeg DNL', () => {
+  it.each([0, 2])('decodes subsampled frames at both scales with restart interval %i', interval => {
+    for (const sampling of [[0x11], [0x22, 0x11, 0x11], [0x22, 0x11, 0x11, 0x22]]) {
+      const picture = sampled(19, 17, sampling, interval);
+      const bytes = dcJpeg({ ...picture, dnl: { frameHeight: 0, lines: picture.height } });
+      for (const scale of ['full', 'eighth'] as const) {
+        const options = { scale, colorTransform: 0 } as const;
+        const expected = decodeJpeg(dcJpeg(picture), options);
+        const actual = decodeJpeg(bytes, options);
+        expect([actual.width, actual.height, actual.frameWidth, actual.frameHeight, actual.coefficientBytes]).toStrictEqual([
+          expected.width,
+          expected.height,
+          19,
+          17,
+          0,
+        ]);
+        expect([...actual.rows()]).toStrictEqual([...expected.rows()]);
+      }
+    }
+  });
+
+  it('reads DNL markers and parameters across span boundaries', () => {
+    const picture = sampled(9, 17, [0x11]);
+    const bytes = dcJpeg({ ...picture, dnl: { frameHeight: 0, lines: picture.height } });
+    const expected = dcSamples(picture);
+    for (let cut = 1; cut < bytes.length; cut++) {
+      expect([...decodeJpeg({ byteLength: bytes.length, spans: [bytes.subarray(0, cut), bytes.subarray(cut)] }).rows()]).toStrictEqual(expected);
+    }
+  });
+
+  it('checks decoded and row bytes when DNL resolves the height', () => {
+    const picture = sampled(9, 17, [0x11]);
+    const bytes = dcJpeg({ ...picture, dnl: { frameHeight: 0, lines: picture.height } });
+    for (const scale of ['full', 'eighth'] as const) {
+      const eighth = scale === 'eighth';
+      const maxDecodedBytes = eighth ? 6 : 153;
+      const maxRowBytes = eighth ? 4 : 137;
+      const options = { scale, maxDecodedBytes, maxRowBytes };
+      expect(decodedRows(bytes, options)).toStrictEqual(decodedRows(dcJpeg(picture), { scale }));
+      for (const [key, reason] of [
+        ['maxDecodedBytes', 'max-decoded-bytes'],
+        ['maxRowBytes', 'max-row-bytes'],
+      ] as const) {
+        const read = () => decodeJpeg(bytes, { ...options, [key]: options[key] - 1 });
+        expect(read).toThrow(ResourceLimitError);
+        expect(read).toThrow(expect.objectContaining({ reason }));
+      }
+    }
+  });
+
+  it('counts DNL as one header step and keeps the entropy work already charged', () => {
+    const bytes = jpeg([Q_ONE, DC_ZERO, AC_EOB, sof({ height: 0, width: 8, components: [[1, 0x11, 0]] }), GRAY_SCAN], [0x3f, ...segment(0xdc, [0, 8])]);
+    // Six segments, 64 quantization entries, two Huffman tables of 17 steps, and one entropy byte.
+    expect(decodedRows(bytes, { maxDecodeSteps: 105 })).toStrictEqual(filled(8, 8, 128));
+    const read = () => decodeJpeg(bytes, { maxDecodeSteps: 104 });
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
+  });
+
+  it('uses a bounded provisional budget for a first scan longer than 65536 bytes', () => {
+    const picture = sampled(1024, 1280, [0x11], 1);
+    const bytes = dcJpeg({ ...picture, dnl: { frameHeight: 0, lines: picture.height } });
+    expect(bytes.length).toBeGreaterThan(65_536);
+    expect(decodedRows(bytes, { scale: 'eighth' })).toStrictEqual(decodedRows(dcJpeg(picture), { scale: 'eighth' }));
+  });
+
+  it.each([8, 25])('rejects DNL height %i when it disagrees with the coded MCU rows', lines => {
+    const picture = sampled(9, 17, [0x11]);
+    const read = () => decodedRows(dcJpeg({ ...picture, dnl: { frameHeight: 0, lines } }));
+    expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ reason: lines === 8 ? 'image-invalid' : 'image-truncated' }));
+    expect(decodedRows(dcJpeg({ ...picture, dnl: { frameHeight: 0, lines: 17 } }))).toStrictEqual(dcSamples(picture));
+  });
+
+  it('rejects a second DNL and a DNL separated from the first scan by a segment', () => {
+    const valid = [0x3f, ...segment(0xdc, [0, 8])];
+    for (const entropy of [
+      [...valid, ...segment(0xdc, [0, 8])],
+      [0x3f, ...segment(0xfe, []), ...segment(0xdc, [0, 8])],
+    ]) {
+      const read = () => decodeJpeg(grayJpeg(entropy));
+      expect(read).toThrow(ParseError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    }
+    expect(decodedRows(grayJpeg(valid))).toStrictEqual(filled(8, 8, 128));
+  });
+});
+
+describe('jpeg DNL bounds', () => {
+  it.each([1, 65_535])('decodes %i lines at eighth scale', height => {
+    const picture = sampled(8, height, [0x11]);
+    const image = decodeJpeg(dcJpeg({ ...picture, dnl: { frameHeight: 0, lines: height } }), { scale: 'eighth' });
+    expect(image.frameHeight).toBe(height);
+    expect([...image.rows()]).toStrictEqual(decodedRows(dcJpeg(picture), { scale: 'eighth' }));
+  });
+
+  it('rechecks the actual default work limit after resolving DNL', () => {
+    const headers = [Q_ONE, DC_ZERO, AC_EOB, sof({ height: 0, width: 8, components: [[1, 0x11, 0]] }), GRAY_SCAN];
+    // An 8 by 8 frame allows 65536 + 16 * 64 steps, of which the headers and DNL use 104.
+    const make = (count: number): Uint8Array => jpeg(headers, [...new Uint8Array(count), ...segment(0xdc, [0, 8])]);
+    const image = decodeJpeg(make(66_456));
+    expect(image.frameHeight).toBe(8);
+    // The byte walk accepts the budget boundary, but iteration still rejects the excess entropy.
+    expect(() => [...image.rows()]).toThrow(ParseError);
+    expect(() => [...image.rows()]).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    const read = () => decodeJpeg(make(66_457));
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
   });
 });

@@ -35,7 +35,7 @@ export interface DecodedJpeg {
   readonly height: number;
   /** Encoded frame width in pixels at every scale. */
   readonly frameWidth: number;
-  /** Encoded frame height in pixels at every scale. */
+  /** Frame height in pixels at every scale, resolved from DNL when present. */
   readonly frameHeight: number;
   /** Original SOF component descriptors in frame order (ITU-T T.81 (1992), B.2.2), including unnormalized sampling factors for grey frames; these do not select the colour transform. */
   readonly frameComponents: ReadonlyArray<{
@@ -94,7 +94,7 @@ export interface DecodeJpegOptions {
   /**
    * Most work steps in one reading of the headers by `decodeJpeg` and in each iteration of `rows`, each counted on its own; past it, ResourceLimitError is thrown. Both scales charge the same steps.
    * Reading the headers counts 1 per marker segment, 1 per fill byte before a marker, 64 per quantization table, 16 plus its value count per Huffman table, and each scan's entropy-coded bytes, and refuses as soon as the count passes the limit. An iteration of `rows` counts, before it allocates or decodes anything, the coefficient positions of each scan's band in every block the scan codes (64 for a sequential scan) plus the scan's entropy-coded bytes and restart markers, and for a frame decoded through coefficients 64 per block of the padded grids it dequantizes.
-   * The default is 16 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) for a sequential frame and 96 for a progressive one, plus 65,536, and 65,536 until the frame header has been read. Under the default, the header steps other than entropy-coded bytes also count on their own against the sequential default, so a progressive frame's larger default goes only to entropy-coded data. A sequential frame takes 1 step per coefficient in one scan and 2 in several, plus its entropy-coded bytes. A progressive frame visits each coefficient in at most 14 scans, a first scan and 13 refinements, so its coefficients take at most 15 steps each, and its entropy-coded bytes and restart markers grow with its scans times the blocks each codes: 500 scans restarted after every block, each block coding a 16-bit code in stuffed bytes, take about 66 steps per coefficient, and the longest such data without fill bytes at most about 74.
+   * The default is 16 steps per coefficient of the frame (64 per block of every component's grid padded to whole MCUs) for a sequential frame and 96 for a progressive one, plus 65,536, and 65,536 until the frame header has been read. For a frame of height 0, the first scan temporarily uses the largest height allowed by `maxDecodedBytes`, by `maxCoefficientBytes` when buffered, and by the 65535-line format limit; DNL then rechecks all charged steps against the resolved frame. Non-entropy header steps keep the 65,536 base limit until DNL. Under the default, the header steps other than entropy-coded bytes also count on their own against the sequential default, so a progressive frame's larger default goes only to entropy-coded data. A sequential frame takes 1 step per coefficient in one scan and 2 in several, plus its entropy-coded bytes. A progressive frame visits each coefficient in at most 14 scans, a first scan and 13 refinements, so its coefficients take at most 15 steps each, and its entropy-coded bytes and restart markers grow with its scans times the blocks each codes: 500 scans restarted after every block, each block coding a 16-bit code in stuffed bytes, take about 66 steps per coefficient, and the longest such data without fill bytes at most about 74.
    */
   readonly maxDecodeSteps?: number;
   /** PDF DCTDecode ColorTransform when APP14 does not provide one; defaults to 1 for three components and 0 for one or four. 1 converts three-component YCbCr to RGB and four-component YCCK to CMYK, and is ignored for one component (ISO 32000-1:2008, 7.4.8, Table 13). Invalid caller values throw InvalidArgumentError; invalid PDF /ColorTransform values throw ParseError during transcoding. */
@@ -519,12 +519,13 @@ const progressiveHeader = (data: ByteView, bounds: SegmentBounds, state: ParserS
 interface ScanExtent {
   /** The offset of the marker that ends the entropy-coded data. */
   readonly end: number;
+  readonly marker: number;
   readonly restarts: number;
   readonly invalidSkippedOffset: number | undefined;
 }
 
 // The walk stops one byte past the steps left, so entropy-coded data longer than the budget is refused without being read to its end.
-const scanEnd = (data: ByteView, start: number, frameHeight: number, steps: WorkBudget, restartInterval: number, maxSkippedRestarts?: number): ScanExtent => {
+const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterval: number, maxSkippedRestarts?: number): ScanExtent => {
   const stop = Math.min(data.length, start + (steps.limit - steps.used) + 1);
   // ITU-T T.81 (1992), B.1.1.2, B.1.1.5 and B.2.1: FF00 is entropy data, RSTm separates intervals and may follow fill bytes, and any other marker ends the scan.
   let restarts = 0;
@@ -592,19 +593,7 @@ const scanEnd = (data: ByteView, start: number, frameHeight: number, steps: Work
       position = markerPosition + 1;
       continue;
     }
-    // ITU-T T.81 (1992), B.2.5: a DNL segment at the end of the first scan defines or redefines the number of lines; Table B.10: Ld is 4 and NL is 1 to 65535.
-    if (marker === 0xdc) {
-      const bounds = segment(data, markerPosition + 1);
-      if (bounds.end - bounds.start !== 2 || word(data, bounds.start) === 0) {
-        return invalid(bounds.start, 'define number of lines segment is invalid');
-      }
-      return unsupported('jpeg-process');
-    }
-    // ITU-T T.81 (1992), B.2.1, B.2.2 and B.2.5: Y = 0 leaves the number of lines to a DNL segment, which is then mandatory and immediately follows the first scan.
-    if (frameHeight === 0) {
-      return invalid(position, 'frame of height 0 has no define number of lines segment');
-    }
-    return { end: position, restarts, invalidSkippedOffset };
+    return { end: position, marker, restarts, invalidSkippedOffset };
   }
   // The bytes walked are charged first, so data past the steps left is refused as work rather than reported as truncated.
   steps.charge(stop - start);
@@ -982,7 +971,57 @@ const parseHeaderSegment = (input: { readonly state: ParserState; readonly data:
   }
 };
 
-// Indexes one scan: checks its header, and before the first scan's entropy-coded data is read, the limits the frame decides; then finds where the data ends.
+const checkFrameBytes = (frame: Frame, buffered: boolean, limits: Limits): void => {
+  checkRowBytes(frame, limits.blockSize, limits.maxRowBytes);
+  const { width, height } = outputDimensions(frame, limits.blockSize);
+  if (width * height * frame.components.length > limits.maxDecodedBytes) {
+    throw new ResourceLimitError('max-decoded-bytes', 'JPEG decoded samples exceed maxDecodedBytes');
+  }
+  if (buffered && coefficientBytes(frame, coefficientsPerBlock(limits.blockSize)) > limits.maxCoefficientBytes) {
+    throw new ResourceLimitError('max-coefficient-bytes', 'JPEG coefficients exceed maxCoefficientBytes');
+  }
+};
+
+// Until DNL gives the height, bound the entropy walk by the largest frame the byte limits could accept, without allocating samples or coefficients.
+const heightLimit = (frame: Frame, buffered: boolean, limits: Limits): number => {
+  const { width } = outputDimensions(frame, limits.blockSize);
+  const sampleHeight = Math.floor(limits.maxDecodedBytes / (width * frame.components.length)) * (8 / limits.blockSize);
+  const rowCoefficients = coefficientBytes({ ...frame, height: 1 }, coefficientsPerBlock(limits.blockSize));
+  const coefficientHeight = buffered ? Math.floor(limits.maxCoefficientBytes / rowCoefficients) * 8 * frame.maxVertical : 65_535;
+  // ITU-T T.81 (1992), B.2.5, Table B.10: NL is at most 65535.
+  return Math.min(65_535, sampleHeight, coefficientHeight);
+};
+
+const defineNumberOfLines = (input: {
+  readonly state: ParserState;
+  readonly data: ByteView;
+  readonly end: number;
+  readonly frame: JpegFrame;
+  readonly buffered: boolean;
+  readonly limits: Limits;
+}): number => {
+  const { state, data, end, frame, buffered, limits } = input;
+  // ITU-T T.81 (1992), B.2.1 and B.2.5: DNL immediately follows the first scan, defines or redefines Y, and has Ld = 4 and NL from 1 to 65535.
+  if (state.scans.length !== 0) {
+    return invalid(end, 'define number of lines segment follows a later scan');
+  }
+  const marker = markerAt(data, end, state);
+  const bounds = segment(data, marker.next);
+  chargeSegments(state, 1);
+  if (bounds.end - bounds.start !== 2 || word(data, bounds.start) === 0) {
+    return invalid(bounds.start, 'define number of lines segment is invalid');
+  }
+  const resolved = { ...frame, height: word(data, bounds.start) };
+  checkFrameBytes(resolved, buffered, limits);
+  state.frame = resolved;
+  if (limits.maxDecodeSteps === undefined) {
+    state.steps = decodeSteps(defaultDecodeSteps(resolved, state.progressive), state.steps.used);
+    state.segmentSteps = decodeSteps(defaultDecodeSteps(resolved, false), state.segmentSteps.used);
+  }
+  return bounds.end;
+};
+
+// Indexes one scan and checks the frame's limits before reading entropy data, or when DNL resolves a height of zero.
 const indexScan = (input: { readonly state: ParserState; readonly data: ByteView; readonly bounds: SegmentBounds; readonly limits: Limits }): number => {
   const { state, data, bounds, limits } = input;
   const { frame } = state;
@@ -999,16 +1038,12 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
   const sequential = progressive === undefined ? scanHeader(data, bounds, state, frame) : undefined;
   const components = progressive?.components ?? sequential ?? [];
   const { blockSize } = limits;
+  // A progressive frame, and a sequential scan without every component, are decoded through coefficients.
+  const buffered = progressive !== undefined || components.length < count;
   if (first) {
-    // The limits are known from the headers, so they are checked before the entropy-coded data is read.
-    checkRowBytes(frame, blockSize, limits.maxRowBytes);
-    const { width, height } = outputDimensions(frame, blockSize);
-    if (width * height * count > limits.maxDecodedBytes) {
-      throw new ResourceLimitError('max-decoded-bytes', 'JPEG decoded samples exceed maxDecodedBytes');
-    }
-    // A progressive frame, and a sequential scan without every component, which leaves the others to later scans, are decoded through coefficients.
-    if ((progressive !== undefined || components.length < count) && coefficientBytes(frame, coefficientsPerBlock(blockSize)) > limits.maxCoefficientBytes) {
-      throw new ResourceLimitError('max-coefficient-bytes', 'JPEG coefficients exceed maxCoefficientBytes');
+    checkFrameBytes(frame, buffered, limits);
+    if (frame.height === 0 && limits.maxDecodeSteps === undefined) {
+      state.steps = decodeSteps(defaultDecodeSteps({ ...frame, height: heightLimit(frame, buffered, limits) }, state.progressive), state.steps.used);
     }
   }
   const start = bounds.end;
@@ -1017,8 +1052,15 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
   if (blockSize === 1 && progressive !== undefined && progressive.spectralStart > 0) {
     maxSkippedRestarts = restartInterval === 0 ? 0 : Math.floor((scanBlocks(frame, components) - 1) / restartInterval);
   }
-  const { end, restarts, invalidSkippedOffset } = scanEnd(data, start, frame.height, state.steps, restartInterval, maxSkippedRestarts);
+  const { end, marker, restarts, invalidSkippedOffset } = scanEnd(data, start, state.steps, restartInterval, maxSkippedRestarts);
   state.steps.charge(end - start);
+  let next = end;
+  if (marker === 0xdc) {
+    next = defineNumberOfLines({ state, data, end, frame, buffered, limits });
+  } else if (frame.height === 0) {
+    // ITU-T T.81 (1992), B.2.2 and B.2.5: DNL is mandatory when Y = 0.
+    return invalid(end, 'frame of height 0 has no define number of lines segment');
+  }
   if (first) {
     state.iccProfile = assembleIccProfile(state.iccChunks, bounds.start, limits.maxDecodedBytes);
   }
@@ -1032,7 +1074,7 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
     state.scans.push({ kind: 'sequential', data, start, end, components: sequential, restartInterval, restarts });
   }
   state.segmentAfterScan = false;
-  return end;
+  return next;
 };
 
 const conversionOf = (count: number, transform: number): Conversion => (transform === 0 || count === 1 ? 'none' : count === 3 ? 'ycbcr' : 'ycck');
@@ -1130,9 +1172,10 @@ const positiveInteger = (value: number | undefined, fallback: number, name: stri
  * Encoded bytes can be held by one array or by ordered spans. Both borrow their buffers, including shared and resizable memory, at their current length. Keep the arrays intact and their buffers attached while the decoder is in use; a later read that reaches a detached buffer or one shrunk below its retained range throws InvalidArgumentError with reason `detached-input`.
  * A sequential frame in one scan is decoded one MCU row at a time; a sequential frame in several scans, interleaved or not, and a progressive frame are decoded through a buffer of their quantized coefficients, each scan with the Huffman tables and restart interval in effect at its SOS marker, and each component with the quantization table in effect when its first scan starts.
  * At eighth scale each block gives one sample from its DC coefficient. Sequential scans still decode their AC symbols, and progressive AC scans are walked for markers and byte stuffing without decoding their Huffman codes or coefficients.
+ * A DNL segment immediately after the first scan defines or redefines the frame height, and is required when SOF gives height 0 (T.81, B.2.5). The height is resolved and byte limits checked before returning; the scan's MCU row count is checked during iteration.
  * A progressive frame's scans follow T.81's progression: a component's first DC scan before its AC scans, one first scan for each coefficient, and each refinement one bit below the scan before it; AC scans and refinements may be absent, so a file of DC scans alone is decoded.
  * Each component is upsampled to the frame's largest factors by replication, the nearest-neighbour rule libjpeg uses with fancy upsampling off where each factor divides the largest one (libjpeg refuses other ratios); libjpeg's default "fancy" upsampling interpolates 2:1 chroma instead, so its samples can differ by a few levels near edges in a subsampled component.
- * Lossless, hierarchical, arithmetic-coded and 12-bit files, frames of 2 or more than 4 components, and files with a DNL segment after a scan, which a frame of height 0 requires, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
+ * Lossless, hierarchical, arithmetic-coded and 12-bit files and frames of 2 or more than 4 components throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (input: StreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => {
   let data: ByteView;
