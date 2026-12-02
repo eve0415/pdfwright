@@ -3,6 +3,7 @@ import type { SaveWarning } from '../save/saveWarning.ts';
 import { describe, expect, it } from 'vitest';
 
 import { currentMeter, OperationScopeError } from '../document/operation.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 import { savedPdf, streamedPdf } from './savedPdf.ts';
 
@@ -19,6 +20,27 @@ const joined = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => Uint8Array.fro
 const warning: SaveWarning = { code: 'version-raised', detail: 'raised to 1.7' };
 
 describe('buffered saved PDFs', () => {
+  it('accepts empty chunks and refuses a detached chunk before retaining it', () => {
+    const chunk = Uint8Array.of(17, 29);
+    const empty = new Uint8Array();
+    expect(savedPdf([empty, chunk]).toBytes()).toStrictEqual(Uint8Array.of(17, 29));
+    chunk.buffer.transfer();
+    const save = () => savedPdf([empty, chunk]);
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+  });
+
+  it('refuses to stream a retained chunk after its buffer is detached', async () => {
+    const first = Uint8Array.of(3);
+    const second = Uint8Array.of(17, 29);
+    const saved = savedPdf([first, second]);
+    expect(await readAll(saved.toStream())).toStrictEqual([Uint8Array.of(3), Uint8Array.of(17, 29)]);
+    second.buffer.transfer();
+    const read = readAll(saved.toStream());
+    await expect(read).rejects.toThrow(InvalidArgumentError);
+    await expect(read).rejects.toThrow(expect.objectContaining({ reason: 'detached-input' }));
+  });
+
   it('defaults to a full save with no warnings', () => {
     const saved = savedPdf([Uint8Array.of(1)]);
     expect([saved.kind, saved.mode, saved.warnings]).toStrictEqual(['buffered', 'full', []]);
