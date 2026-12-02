@@ -1,8 +1,10 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { currentMeter, withOperation } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -23,7 +25,7 @@ const functionObject = (type: number, extra: Record<string, PdfDirectObject>): R
   return pdfDictionary(entries);
 };
 
-const streamFunction = (type: number, extra: Record<string, PdfDirectObject>, data: Uint8Array) => ({
+const streamFunction = (type: number, extra: Record<string, PdfDirectObject>, data: StreamBytes) => ({
   kind: 'stream' as const,
   dictionary: functionObject(type, extra).entries,
   data,
@@ -99,6 +101,21 @@ describe('pdf functions', () => {
       streamFunction(0, { Size: numbers([2]), BitsPerSample: pdfInteger(8), Range: numbers([0, 1]), Decode: numbers([0, 2]) }, Uint8Array.of(0, 255)),
     );
     expect([decoded([0.25]), decoded([1])]).toStrictEqual([[0.5], [1]]);
+  });
+
+  it('charges a sampled function join once under a document operation', () => {
+    const data = { byteLength: 2, spans: [Uint8Array.of(0), Uint8Array.of(255)] };
+    const sampled = streamFunction(0, { Size: numbers([2]), BitsPerSample: pdfInteger(8), Range: numbers([0, 1]) }, data);
+    const read = (maxProcessedBytes: number) =>
+      withOperation([], { maxProcessedBytes, maxImageBytes: 0 }, () => ({
+        samples: createPdfFunction(sampled)([0.25]),
+        used: currentMeter().used,
+      }));
+    expect(read(data.byteLength)).toStrictEqual({ samples: [0.25], used: data.byteLength });
+    const refused = () => read(data.byteLength - 1);
+    expect(refused).toThrow(ResourceLimitError);
+    expect(refused).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(createPdfFunction(sampled)([0.25])).toStrictEqual([0.25]);
   });
 
   it('clips calculator inputs to the Domain before the program runs', () => {
@@ -238,7 +255,7 @@ describe('pdf functions', () => {
 });
 
 // A sampled function over Domain [0 1] with two 8-bit samples and Range [0 1], with entries replaced or added by extra.
-const sampledFunction = (extra: Record<string, PdfDirectObject>, data: Uint8Array) =>
+const sampledFunction = (extra: Record<string, PdfDirectObject>, data: StreamBytes) =>
   streamFunction(0, { Size: numbers([2]), BitsPerSample: pdfInteger(8), Range: numbers([0, 1]), ...extra }, data);
 
 // A sampled function with count inputs, each with one sample.
