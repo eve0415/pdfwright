@@ -875,7 +875,7 @@ export interface PageCopy {
  * Document structure is copied as null and counted in `severedReferences`. It includes:
  * - every page and page tree node of the source, and every object a trailer or catalog entry references, directly or in an array the entry holds (Tables 15 and 28);
  * - every dictionary that isStructure classifies: by Type, by a Parent or P naming one of those objects, or by the entries of a structure element, an outline item, an annotation, an action or an interactive form field.
- * The category dictionaries in Resources are maps from caller-chosen names to resources (7.8.3), so only their values are subject to the dictionary shape checks.
+ * A dictionary used as a resource category map is copied as a name map whatever its keys (7.8.3), and its values still undergo the dictionary shape checks.
  * Objects such structure alone reaches are not copied. Anything else is copied, whatever document data it holds.
  * An object found to be document structure is resolved, and charged to the operation, but copies nothing, so it does not count against maxCopiedObjects; the walk stays linear in what it resolves.
  * The bytes counted against maxCopiedBytes estimate the heap a copy takes: 40 bytes for each byte of an object's syntax and 128, with more for each dictionary, array and typed array the copy holds, each view of stream data and data copied. On Node, the heap copies were measured to retain was between 0.43 and 0.93 of the estimate, for arrays of dictionaries, arrays, integers, names and strings, many small objects, and stream data split across segments.
