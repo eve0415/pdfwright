@@ -248,6 +248,33 @@ export class ObjectStore {
     return joined;
   };
 
+  /** Releases the joined copy of superseded stream data, keeping any parsed source object. */
+  discardStreamJoin(objectNumber: number, previous: PdfObject | undefined, replacement: PdfObject | undefined): void {
+    const old = previous ?? this.cachedObject(objectNumber)?.object.value;
+    if (old?.kind !== 'stream' || isUint8Array(old.data) || (replacement?.kind === 'stream' && replacement.data === old.data)) {
+      return;
+    }
+    const key = this.streamKeys.get(old.data);
+    if (key === undefined) {
+      return;
+    }
+    const entry = this.cache.get(key);
+    if (entry?.joined === undefined) {
+      return;
+    }
+    if ('object' in entry) {
+      const value = entry.object.value;
+      if (value.kind === 'stream' && value.data === old.data) {
+        entry.cost -= entry.joined.byteLength;
+        this.cached -= entry.joined.byteLength;
+        delete entry.joined;
+      }
+    } else {
+      this.cache.delete(key);
+      this.cached -= entry.cost;
+    }
+  }
+
   // Decoded data is free while it is a view of the source, as stream data is; each member costs its entry in the member table, and the stream its own entry, so that no stream is free.
   private decodedCost(stream: DecodedObjectStream): number {
     const data = this.source.holds(stream.data) ? 0 : stream.data.byteLength;

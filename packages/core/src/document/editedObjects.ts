@@ -252,16 +252,24 @@ export class EditedObjects implements ObjectResolver {
   }
 
   private record(reference: PdfReference, value: PdfObject): void {
-    this.producedStreams.delete(reference.objectNumber);
-    this.changes.set(reference.objectNumber, { generation: reference.generation, value });
-    this.objectChanged(reference.objectNumber);
+    this.change(reference.objectNumber, { generation: reference.generation, value });
   }
 
   delete(reference: PdfReference): void {
     this.current(reference);
-    this.producedStreams.delete(reference.objectNumber);
-    this.changes.set(reference.objectNumber, { generation: reference.generation, deleted: true });
-    this.objectChanged(reference.objectNumber);
+    this.change(reference.objectNumber, { generation: reference.generation, deleted: true });
+  }
+
+  private change(objectNumber: number, change: ObjectChange): void {
+    const previous = this.changes.get(objectNumber);
+    this.store.discardStreamJoin(
+      objectNumber,
+      previous !== undefined && 'value' in previous ? previous.value : undefined,
+      'value' in change ? change.value : undefined,
+    );
+    this.producedStreams.delete(objectNumber);
+    this.changes.set(objectNumber, change);
+    this.objectChanged(objectNumber);
   }
 
   /**
@@ -324,6 +332,12 @@ export class EditedObjects implements ObjectResolver {
 
   /** Takes every edit of `other`, a fork of these edits, in place of these; nothing in it can fail, so a caller can make every edit that may fail on a fork first. */
   adopt(other: EditedObjects): void {
+    for (const [number, previous] of this.changes) {
+      const replacement = other.changes.get(number);
+      if ('value' in previous && previous !== replacement) {
+        this.store.discardStreamJoin(number, previous.value, replacement !== undefined && 'value' in replacement ? replacement.value : undefined);
+      }
+    }
     this.changes.clear();
     for (const [objectNumber, change] of other.changes) {
       this.changes.set(objectNumber, change);
