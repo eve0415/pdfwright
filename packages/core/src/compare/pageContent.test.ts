@@ -10,6 +10,8 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { compareDocuments } from './compareDocuments.ts';
@@ -81,6 +83,28 @@ describe('page content comparison', () => {
     ]);
     const changed = document('4 0 R', [{ number: 4, body: streamBody('', '1 0 0 m') }]);
     expect(content(compareDocuments(split, changed))).toMatchObject([{ kind: 'page-content', page: 0 }]);
+  });
+
+  it.each([16, 64])('reads the spans of a content stream once when it is referenced %i times', references => {
+    const source = 'q Q '.repeat(16);
+    const split = document(`[${'4 0 R '.repeat(references)}]`, [{ number: 4, body: streamBody('', source) }]);
+    let reads = 0;
+    class CountedSpan extends Uint8Array {
+      override get length(): number {
+        reads++;
+        return super.length;
+      }
+
+      override get byteLength(): number {
+        reads++;
+        return super.byteLength;
+      }
+    }
+    const spans = Array.from(latin1Bytes(source), byte => new CountedSpan([byte]));
+    split.set(pdfReference(4, 0), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data: { byteLength: source.length, spans } });
+    reads = 0;
+    expect(content(compareDocuments(split, stream(source.repeat(references))))).toStrictEqual([]);
+    expect(reads).toBe(source.length);
   });
 
   it('treats content split, compressed or spelled differently as equal', () => {

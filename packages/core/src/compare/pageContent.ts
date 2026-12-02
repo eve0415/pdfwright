@@ -12,7 +12,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
+import { contiguousStreamBytes, sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 
 import { readOperations } from './contentTokens.ts';
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
@@ -67,7 +67,8 @@ export const decodeForComparison = (document: DocumentInternals, stream: PdfObje
 // ISO 32000-1:2008, 7.7.3.3, Table 30: streams in a Contents array are concatenated in order to form one stream.
 // The joined content is held under the document's maxDecodedBytes, and a stream the array names more than once is decoded once.
 const joinedContent = (document: DocumentInternals, references: ReadonlyArray<PdfDirectObject>): Decoded => {
-  const parts: Array<Uint8Array> = [];
+  const streams: Array<StreamBytes> = [];
+  const repeated = new Map<StreamBytes, Uint8Array | undefined>();
   const decodedStreams = new Map<string, StreamBytes>();
   let total = 0;
   for (const reference of references) {
@@ -82,6 +83,8 @@ const joinedContent = (document: DocumentInternals, references: ReadonlyArray<Pd
       if (key !== undefined) {
         decodedStreams.set(key, bytes);
       }
+    } else {
+      repeated.set(bytes, undefined);
     }
     total += bytes.byteLength;
     if (total > document.maxDecodedBytes) {
@@ -89,6 +92,22 @@ const joinedContent = (document: DocumentInternals, references: ReadonlyArray<Pd
         'max-decoded-bytes',
         `the content of a page decodes to more than maxDecodedBytes (${String(document.maxDecodedBytes)} bytes)`,
       );
+    }
+    streams.push(bytes);
+  }
+  const parts: Array<Uint8Array> = [];
+  for (const bytes of streams) {
+    // Flatten a repeated stream once so each reference needs one entry, even when its source has many spans.
+    const shared = repeated.get(bytes);
+    if (shared !== undefined) {
+      parts.push(shared);
+      continue;
+    }
+    if (repeated.has(bytes) && bytes.byteLength > 0) {
+      const joined = contiguousStreamBytes(bytes, currentMeter());
+      repeated.set(bytes, joined);
+      parts.push(joined);
+      continue;
     }
     for (const span of streamSpans(bytes)) {
       if (span.length > 0) {
