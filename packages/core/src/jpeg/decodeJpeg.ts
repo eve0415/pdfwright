@@ -507,30 +507,38 @@ interface ScanExtent {
 }
 
 // The walk stops one byte past the steps left, so entropy-coded data longer than the budget is refused without being read to its end.
-const scanEnd = (data: ByteView, start: number, frameHeight: number, steps: WorkBudget, maxSkippedRestarts?: number): ScanExtent => {
+const scanEnd = (data: ByteView, start: number, frameHeight: number, steps: WorkBudget, restartInterval: number, maxSkippedRestarts?: number): ScanExtent => {
   const stop = Math.min(data.length, start + (steps.limit - steps.used) + 1);
   // ITU-T T.81 (1992), B.1.1.2, B.1.1.5 and B.2.1: FF00 is entropy data, RSTm separates intervals and may follow fill bytes, and any other marker ends the scan.
   let restarts = 0;
   let invalidSkippedOffset: number | undefined;
+  const spans = data instanceof SpanView ? data : undefined;
+  const bytes = data instanceof SpanView ? undefined : data;
+  // A restart after every MCU leaves short runs between markers. A byte loop avoids a native search call for every run.
+  const dense = restartInterval === 1;
+  const search = bytes !== undefined && !dense && stop < bytes.length ? bytes.subarray(0, stop) : bytes;
   for (let position = start; position < stop;) {
-    if (data instanceof SpanView) {
-      position = data.indexOf(0xff, position, stop);
+    if (search === undefined) {
+      position = spans?.indexOf(0xff, position, stop) ?? -1;
+    } else if (dense) {
+      while (position < stop && search[position] !== 0xff) {
+        position++;
+      }
     } else {
-      const found = data.subarray(position, stop).indexOf(0xff);
-      position = found < 0 ? -1 : position + found;
+      position = search.indexOf(0xff, position);
     }
-    if (position < 0) {
+    if (position < 0 || position === stop) {
       break;
     }
     let markerPosition = position + 1;
-    while (markerPosition < stop && byteAt(data, markerPosition) === 0xff) {
+    while (markerPosition < stop && (bytes === undefined ? spans?.at(markerPosition) : bytes[markerPosition]) === 0xff) {
       markerPosition++;
     }
     // Fill bytes that run to the stop are more than the steps left; a marker code at the stop is read, since it is not entropy-coded data.
     if (markerPosition === stop && stop < data.length && byteAt(data, markerPosition) === 0xff) {
       break;
     }
-    const marker = byte(data, markerPosition);
+    const marker = (bytes === undefined ? spans?.at(markerPosition) : bytes[markerPosition]) ?? byte(data, markerPosition);
     if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
       if (maxSkippedRestarts !== undefined && invalidSkippedOffset === undefined) {
         // ITU-T T.81 (1992), B.2.1: restart markers are numbered modulo eight beginning with RST0.
@@ -967,7 +975,7 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
   if (blockSize === 1 && progressive !== undefined && progressive.spectralStart > 0) {
     maxSkippedRestarts = restartInterval === 0 ? 0 : Math.floor((scanBlocks(frame, components) - 1) / restartInterval);
   }
-  const { end, restarts, invalidSkippedOffset } = scanEnd(data, start, frame.height, state.steps, maxSkippedRestarts);
+  const { end, restarts, invalidSkippedOffset } = scanEnd(data, start, frame.height, state.steps, restartInterval, maxSkippedRestarts);
   state.steps.charge(end - start);
   if (first) {
     state.iccProfile = assembleIccProfile(state.iccChunks, bounds.start, limits.maxDecodedBytes);

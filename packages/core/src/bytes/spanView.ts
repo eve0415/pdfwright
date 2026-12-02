@@ -78,13 +78,24 @@ export class SpanView {
 
   indexOf(byte: number, start: number, end: number): number {
     for (let position = start; position < end;) {
-      const { bytes, start: base } = this.containing(position);
-      const stop = Math.min(end - base, bytes.length);
-      const found = bytes.subarray(0, stop).indexOf(byte, position - base);
-      if (found >= 0) {
-        return base + found;
+      if (position < this.start || position >= this.end) {
+        this.locate(position);
       }
-      position = base + stop;
+      const offset = position - this.start;
+      if (this.end <= end) {
+        const found = this.span.indexOf(byte, offset);
+        if (found >= 0) {
+          return this.start + found;
+        }
+      } else {
+        // A search may have a work limit inside this span.
+        for (let index = offset; index < end - this.start; index++) {
+          if (this.span[index] === byte) {
+            return this.start + index;
+          }
+        }
+      }
+      position = this.end;
     }
     return -1;
   }

@@ -2492,3 +2492,21 @@ it.each([
   expect(read).toThrow(InvalidArgumentError);
   expect(read).toThrow(expect.objectContaining({ reason: 'invalid-stream-data', message: expect.stringMatching(/Uint8Array or segmented stream bytes/u) }));
 });
+
+it.each(['one array', 'spans'] as const)('walks a restart-dense scan in %s without making views of its entropy data', layout => {
+  const image = { width: 128, height: 8, differences: Array.from({ length: 16 }, () => 1), interval: 1 };
+  const bytes = dcJpeg(image);
+  const entropy = bytes.indexOf(0xda) + GRAY_SCAN.length - 1;
+  let views = 0;
+  class CountedBytes extends Uint8Array {
+    override subarray(begin?: number, end?: number): Uint8Array<ArrayBuffer> {
+      views++;
+      return super.subarray(begin, end);
+    }
+  }
+  const counted = new CountedBytes(bytes.subarray(entropy));
+  const input = layout === 'one array' ? new CountedBytes(bytes) : { byteLength: bytes.length, spans: [bytes.subarray(0, entropy), counted] };
+  const jpeg = decodeJpeg(input);
+  expect(views).toBe(0);
+  expect([...jpeg.rows()]).toStrictEqual(grayDcRows(image));
+});
