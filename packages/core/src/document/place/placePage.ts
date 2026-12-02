@@ -2,7 +2,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfO
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { FormObjects, FormRecord, PdfForm, PlacementReport } from '../formRecord.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
-import type { BoxName, EffectiveBoxes, ObjectResolver } from '../loadedPage.ts';
+import type { BoxName, ObjectResolver, PlacementBoxes } from '../loadedPage.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopyPageOptions, PageCopy } from './copyPage.ts';
 import type { PlacedOptionalContent } from './mergeOptionalContent.ts';
@@ -28,7 +28,7 @@ import { createInheritedCache, inherited } from '../loadedPage.ts';
 import { currentMeter } from '../operation.ts';
 import { versionNumber } from '../readStructure.ts';
 
-import { preparePageCopy } from './copyPage.ts';
+import { preparePageCopy, readPlacementBoxes } from './copyPage.ts';
 import { prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
 import { placementHostOf } from './placementHost.ts';
 
@@ -51,7 +51,7 @@ const TRUE = { kind: 'boolean', value: true } as const;
 
 /** Selects the page boundary and transparency policy and bounds the objects copied into a target. */
 export interface PlacePageOptions extends CopyPageOptions {
-  /** The box to place, intersected with MediaBox. Default 'CropBox'. */
+  /** The box to place, intersected with MediaBox. Default 'CropBox'. Only this box, the MediaBox and, when the page does not set this box itself, the CropBox are read (ISO 32000-1:2008, 7.7.3.3, Table 30), so a malformed box outside those is ignored. */
   readonly box?: BoxName;
   /**
    * 'isolated' (default) isolates transparency from the target backdrop and preserves the source group's blending space and knockout setting.
@@ -72,9 +72,9 @@ interface Geometry {
   readonly matrix: ReadonlyArray<number>;
 }
 
-const geometry = (boxes: EffectiveBoxes, box: BoxName): Geometry => {
-  const [left, bottom, right, top] = boxes[box].rect;
-  const [ml, mb, mr, mt] = boxes.MediaBox.rect;
+const geometry = (boxes: PlacementBoxes, box: BoxName): Geometry => {
+  const [left, bottom, right, top] = boxes.box.rect;
+  const [ml, mb, mr, mt] = boxes.mediaBox.rect;
   // ISO 32000-1:2008, 14.11.2: page boundaries are effectively reduced to their intersection with MediaBox.
   const bbox = [Math.max(left, ml), Math.max(bottom, mb), Math.min(right, mr), Math.min(top, mt)] as const;
   const [x0, y0, x1, y1] = bbox;
@@ -495,7 +495,7 @@ const formRecord = (
  * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy.
  * With streamData: 'view', changing the source input bytes after placement can change what the target saves.
  * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'refuse' to reject pages that use layers.
- * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap or decoding limit; ValidationError for a box with no area; and ParseError for unreadable page data.
+ * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap or decoding limit; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
  * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
 export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: PlacePageOptions = {}): PdfForm => {
@@ -515,8 +515,8 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
   if (!optionalContentPolicies.has(optionalContent)) {
     throw new InvalidArgumentError('placePage: optionalContent must be merge or refuse');
   }
-  const { handle, record, layers } = preparePageCopy(target, source, pageIndex, options, page => {
-    const { bbox, rotate, userUnit, width, height, matrix } = geometry(page.copy.boxes, box);
+  const { handle, record, layers } = preparePageCopy(target, source, pageIndex, options, readPlacementBoxes(box), page => {
+    const { bbox, rotate, userUnit, width, height, matrix } = geometry(page.boxes, box);
     const { catalog } = page;
     const features = featuresOf(page);
     const { colorants, overprint, transparency } = features;

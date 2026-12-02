@@ -282,7 +282,7 @@ const userUnitOf = (resolver: ObjectResolver, entry: PageEntry): number => {
   return present(resolver, unit) ? numberValue(resolver.deref(unit), `the UserUnit of page ${label(entry.reference)}`) : 1;
 };
 
-export const effectivePageBox = (resolver: ObjectResolver, entry: PageEntry, name: BoxName): EffectiveBox => {
+export const effectivePageBox = (resolver: ObjectResolver, entry: PageEntry, name: BoxName, knownMediaBox?: EffectiveBox): EffectiveBox => {
   // A BleedBox, TrimBox or ArtBox of the page's own needs neither the CropBox nor the MediaBox.
   if (name !== 'MediaBox' && name !== 'CropBox') {
     const value = dictionaryOf(resolver, entry.reference).get(pdfName(name).bytes);
@@ -290,7 +290,7 @@ export const effectivePageBox = (resolver: ObjectResolver, entry: PageEntry, nam
       return effectiveBox(resolver, { value }, `the ${name} of page ${label(entry.reference)}`);
     }
   }
-  const mediaBox = mediaBoxOf(resolver, entry);
+  const mediaBox = knownMediaBox ?? mediaBoxOf(resolver, entry);
   if (name === 'MediaBox') {
     return mediaBox;
   }
@@ -298,20 +298,42 @@ export const effectivePageBox = (resolver: ObjectResolver, entry: PageEntry, nam
   return name === 'CropBox' ? cropBox : productionBoxOf(resolver, entry, name, cropBox);
 };
 
+/** What placing a page by one box reads: that box, the MediaBox it is clipped to, Rotate and UserUnit. */
+export interface PlacementBoxes {
+  readonly box: EffectiveBox;
+  readonly mediaBox: EffectiveBox;
+  readonly rotate: number;
+  readonly userUnit: number;
+}
+
+const rotateOf = (resolver: ObjectResolver, entry: PageEntry, cache?: InheritedCache): number => {
+  const rotate = inherited(resolver, entry, { key: ROTATE, cache });
+  // Table 30, Rotate: "(Optional; inheritable) ... Default value: 0".
+  return rotate === undefined ? 0 : numberValue(resolver.deref(rotate.value), `the Rotate of page ${label(entry.reference)}`);
+};
+
+/** Reads only what placing the page by `name` needs: the box and the boxes it defaults to (ISO 32000-1:2008, 7.7.3.3, Table 30), the MediaBox, Rotate and UserUnit, so a malformed box it does not use is never read. */
+export const effectivePlacementBoxes = (resolver: ObjectResolver, entry: PageEntry, name: BoxName): PlacementBoxes => {
+  const mediaBox = mediaBoxOf(resolver, entry);
+  return {
+    box: effectivePageBox(resolver, entry, name, mediaBox),
+    mediaBox,
+    rotate: rotateOf(resolver, entry),
+    userUnit: userUnitOf(resolver, entry),
+  };
+};
+
 export const effectiveBoxes = (resolver: ObjectResolver, entry: PageEntry, cache?: InheritedCache): EffectiveBoxes => {
-  const page = label(entry.reference);
   const mediaBox = mediaBoxOf(resolver, entry, cache);
   const cropBox = cropBoxOf(resolver, entry, mediaBox, cache);
   const production = (name: 'BleedBox' | 'TrimBox' | 'ArtBox'): EffectiveBox => productionBoxOf(resolver, entry, name, cropBox);
-  const rotate = inherited(resolver, entry, { key: ROTATE, cache });
   return {
     MediaBox: mediaBox,
     CropBox: cropBox,
     BleedBox: production('BleedBox'),
     TrimBox: production('TrimBox'),
     ArtBox: production('ArtBox'),
-    // Table 30, Rotate: "(Optional; inheritable) ... Default value: 0"; UserUnit: "(Optional; PDF 1.6) ... Default value: 1.0".
-    rotate: rotate === undefined ? 0 : numberValue(resolver.deref(rotate.value), `the Rotate of page ${page}`),
+    rotate: rotateOf(resolver, entry, cache),
     userUnit: userUnitOf(resolver, entry),
   };
 };
