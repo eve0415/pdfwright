@@ -113,7 +113,7 @@ const real = (token: string | undefined, offset: number): number => {
   if (token === undefined || token === '' || !Number.isFinite(value)) {
     throw new ParseError(`expected a native number, got ${token ?? 'nothing'}`, offset);
   }
-  return value;
+  return value === 0 ? 0 : value;
 };
 
 const numbers = (tokens: ReadonlyArray<string>, offset: number): Array<number> => tokens.map(token => real(token, offset));
