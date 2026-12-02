@@ -10,7 +10,7 @@ import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { byteView } from '../bytes/spanView.ts';
+import { byteView, writeByteRange } from '../bytes/spanView.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
@@ -788,11 +788,11 @@ export const rewriteContentColors = <Data extends StreamBytes>(
     if (edit.start < cursor) {
       return invalid('overlapping colour edits');
     }
-    writer.writeRange(source, cursor, edit.start);
+    writeByteRange(writer, source, cursor, edit.start);
     writer.writeAscii(edit.text);
     cursor = edit.end;
   }
-  writer.writeRange(source, cursor, source.length);
+  writeByteRange(writer, source, cursor, source.length);
   return {
     bytes: writer.toUint8Array(),
     operators,

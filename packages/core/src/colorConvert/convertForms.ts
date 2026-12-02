@@ -8,7 +8,7 @@ import type { PaintPlan, PlannedForm } from './paintScan.ts';
 import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { byteView } from '../bytes/spanView.ts';
+import { byteView, writeByteRange } from '../bytes/spanView.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -136,11 +136,11 @@ const applyNameEdits = (bytes: StreamBytes, edits: ReadonlyArray<NameEdit>): Uin
     if (edit.start < offset) {
       throw new ValidationError('overlapping form calls', 'color-operator');
     }
-    writer.writeRange(source, offset, edit.start);
+    writeByteRange(writer, source, offset, edit.start);
     writer.writeAscii(edit.text);
     offset = edit.end;
   }
-  writer.writeRange(source, offset, source.length);
+  writeByteRange(writer, source, offset, source.length);
   return writer.toUint8Array();
 };
 

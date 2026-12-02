@@ -18,8 +18,8 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { FontCache, fontKey, pageResourcesOwner } from '../../font/loadFont.ts';
 import { STANDARD_14 } from '../../font/standard14.ts';
+import { streamMd5 } from '../../hash/md5.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { streamMd5 } from '../../object/streamBytes.ts';
 import { walkAcroFormResources, walkResources } from '../../resourceGraph/walkResources.ts';
 
 import { readType3Glyphs } from './type3Glyphs.ts';

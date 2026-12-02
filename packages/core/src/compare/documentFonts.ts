@@ -4,9 +4,8 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { FontIdentity } from './pdfDifference.ts';
 import type { ResolvedTexts } from './resolvedText.ts';
 
-import { md5 } from '../hash/md5.ts';
+import { md5, streamMd5 } from '../hash/md5.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { streamMd5 } from '../object/streamBytes.ts';
 
 import { decodeForComparison } from './pageContent.ts';
 

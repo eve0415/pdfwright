@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
-import { md5 } from '../hash/md5.ts';
+import { md5, streamMd5 } from '../hash/md5.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
-import { retainStreamBytes, sameStreamBytes, streamMd5 } from './streamBytes.ts';
+import { retainStreamBytes, sameStreamBytes } from './streamBytes.ts';
 
 const split = (data: Uint8Array) => ({ byteLength: data.length, spans: [data.subarray(0, 2), data.subarray(2)] });
 

@@ -1,6 +1,7 @@
 import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { ByteWriter } from './byteWriter.ts';
 
-import { streamBytesFromSpans } from '../object/streamBytes.ts';
+import { streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 
 interface LocatedSpan {
   readonly bytes: Uint8Array;
@@ -134,3 +135,10 @@ export const byteAt = (data: ByteView, position: number): number | undefined => 
 /** Borrows one range of a byte view. */
 export const byteRange = (data: ByteView, start: number, end: number): StreamBytes =>
   'containing' in data ? data.range(start, end) : data.subarray(start, end);
+
+/** Appends a bounded range from one or several spans. */
+export const writeByteRange = (writer: ByteWriter, bytes: ByteView, start: number, end: number): void => {
+  for (const span of streamSpans(byteRange(bytes, start, end))) {
+    writer.writeBytes(span);
+  }
+};

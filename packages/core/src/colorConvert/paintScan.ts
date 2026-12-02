@@ -25,10 +25,10 @@ import { ValidationError } from '../error/validationError.ts';
 import { WorkBudget } from '../error/workBudget.ts';
 import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
-import { md5 } from '../hash/md5.ts';
+import { md5, streamMd5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
-import { sameStreamBytes, streamMd5 } from '../object/streamBytes.ts';
+import { sameStreamBytes } from '../object/streamBytes.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { combineContentStreams } from './combinedContent.ts';

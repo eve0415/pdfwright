@@ -2,7 +2,7 @@ import type { ContentOperand, InlineImage, SpannedContentOperation } from '../co
 import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { byteView } from '../bytes/spanView.ts';
+import { byteView, writeByteRange } from '../bytes/spanView.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -151,7 +151,7 @@ export const rewriteDeviceRgbLuminosity = <Data extends StreamBytes>(
   const source = byteView(bytes);
   let position = 0;
   for (const edit of edits) {
-    writer.writeRange(source, position, edit.start);
+    writeByteRange(writer, source, position, edit.start);
     if (typeof edit.replacement === 'string') {
       writer.writeAscii(edit.replacement);
     } else {
@@ -159,6 +159,6 @@ export const rewriteDeviceRgbLuminosity = <Data extends StreamBytes>(
     }
     position = edit.end;
   }
-  writer.writeRange(source, position, source.length);
+  writeByteRange(writer, source, position, source.length);
   return writer.toUint8Array();
 };
