@@ -15,6 +15,7 @@ import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { Lexer } from '../parse/lexer.ts';
+import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { internalsOf } from './documentInternals.ts';
@@ -816,6 +817,42 @@ const revision = fc.record({
 });
 
 const files = fc.array(revision, { minLength: 1, maxLength: 2 }).map(generated);
+
+const written = (value: PdfObject | undefined): string => (value === undefined ? 'absent' : latin1Text(serializeObject(value, { fractionDigits: 6 })));
+
+describe('values nested past the call stack', () => {
+  const root = '/Root 1 0 R';
+  // Written as serializeObject writes them, so that reading back and writing again gives the same bytes.
+  const bodies = {
+    array: `${'['.repeat(100_000)}7${']'.repeat(100_000)}`,
+    dictionary: `${'<</A'.repeat(100_000)} 7${'>>'.repeat(100_000)}`,
+  } as const;
+  // Each array is one value and each dictionary one value and its key one more, so the dictionaries need 200,001.
+  const options = { maxNesting: 100_000, maxObjectValues: 200_001 };
+
+  describe.each(['array', 'dictionary'] as const)('%s nested 100,000 levels deep', kind => {
+    const body = bodies[kind];
+    const sections: Record<'classic' | 'object-stream', Array<TestSection>> = {
+      classic: [{ xref: 'classic', objects: [catalog, pages, limitedObject(body)], trailer: root }],
+      'object-stream': [{ xref: 'stream', objects: [catalog, pages], objectStreams: [{ number: 4, members: [limitedObject(body)] }], trailer: root }],
+    };
+
+    it.each([
+      { place: 'classic', described: 'an object in a classic file' },
+      { place: 'object-stream', described: 'an object-stream member' },
+    ] as const)('reads back, saves and reloads it as $described', ({ place }) => {
+      const document = loadDocument(buildPdf(sections[place]).bytes, options);
+      const full = loadDocument(document.save({ mode: 'full' }).toBytes(), options);
+      const incremental = loadDocument(document.save({ mode: 'incremental' }).toBytes(), options);
+      expect([document, full, incremental].map(loaded => written(loaded.get(pdfReference(3, 0))))).toStrictEqual([body, body, body]);
+    });
+
+    it('refuses it under a maxNesting one level short', () => {
+      const document = loadDocument(buildPdf(sections.classic).bytes, { ...options, maxNesting: 99_999 });
+      expect(resourceLimit(() => document.get(pdfReference(3, 0)))).toMatchObject({ reason: 'max-nesting' });
+    });
+  });
+});
 
 describe('properties', () => {
   it('saves a document so that it loads back the same in every mode', () => {
