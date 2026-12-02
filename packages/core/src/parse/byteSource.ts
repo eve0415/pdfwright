@@ -81,22 +81,39 @@ export class ByteSource {
     return this.segment(index)[offset - (this.starts[index] ?? 0)];
   }
 
+  /**
+   * The first occurrence of a non-empty byte pattern that starts at `from` or later and before `to`, including one crossing segment boundaries; -1 when there is none.
+   * Bytes from `to` on are read only to complete a match that starts before it.
+   */
+  indexOf(pattern: ReadonlyArray<number>, from: number, to: number = this.length): number {
+    const [first] = pattern;
+    const begin = Math.max(from, 0);
+    const end = Math.min(to, this.length);
+    if (first === undefined || begin >= end) {
+      return -1;
+    }
+    for (let index = this.segmentIndex(begin); index < this.segments.length; index++) {
+      const start = this.starts[index] ?? 0;
+      if (start >= end) {
+        break;
+      }
+      const segment = this.segment(index);
+      const candidates = end - start < segment.length ? segment.subarray(0, end - start) : segment;
+      for (let local = candidates.indexOf(first, Math.max(begin - start, 0)); local !== -1; local = candidates.indexOf(first, local + 1)) {
+        const inside = local + pattern.length <= segment.length;
+        if (pattern.every((byte, offset) => (inside ? segment[local + offset] : this.byteAt(start + local + offset)) === byte)) {
+          return start + local;
+        }
+      }
+    }
+    return -1;
+  }
+
   /** Every occurrence of a byte pattern in order, including those crossing segment boundaries. */
   indexesOf(pattern: ReadonlyArray<number>): Array<number> {
     const found: Array<number> = [];
-    const [first] = pattern;
-    if (first === undefined) {
-      return found;
-    }
-    for (const [index, bytes] of this.segments.entries()) {
-      const segment = checkByteLength(bytes);
-      const start = this.starts[index] ?? 0;
-      for (let local = segment.indexOf(first); local !== -1; local = segment.indexOf(first, local + 1)) {
-        const inside = local + pattern.length <= segment.length;
-        if (pattern.every((byte, offset) => (inside ? segment[local + offset] : this.byteAt(start + local + offset)) === byte)) {
-          found.push(start + local);
-        }
-      }
+    for (let position = this.indexOf(pattern, 0); position !== -1; position = this.indexOf(pattern, position + 1)) {
+      found.push(position);
     }
     return found;
   }

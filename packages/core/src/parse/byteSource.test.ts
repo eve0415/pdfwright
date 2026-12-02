@@ -139,6 +139,13 @@ describe('segmented byte source', () => {
     expect([source.indexesOf([...encode('aa')]), source.indexesOf([...encode('bcda')]), source.indexesOf([])]).toStrictEqual([[0, 1], [3], []]);
   });
 
+  it('finds the first pattern that starts from an offset and before a bound, completing it past the bound and across segments', () => {
+    const source = new ByteSource(chunked(encode('ab endstream endstream'), 4));
+    const keyword = [...encode('endstream')];
+    expect([3, 4].map(to => source.indexOf(keyword, 0, to))).toStrictEqual([-1, 3]);
+    expect([3, 4, 13, 14].map(from => source.indexOf(keyword, from))).toStrictEqual([3, 13, 13, -1]);
+  });
+
   it('clamps offsets outside the source', () => {
     const source = new ByteSource(chunked(bytes, 10));
     const copy = source.copy(-5, 10);
@@ -223,12 +230,14 @@ describe('properties', () => {
           copy: [...source.copy(start, end).bytes],
           indexes: source.indexesOf([...wanted]),
           last: source.lastIndexOf([...wanted]),
+          first: source.indexOf([...wanted], start, end),
         }).toStrictEqual({
           bytes: [undefined, ...data, undefined],
           views: start < end ? slice : [],
           copy: slice,
           indexes,
           last: wanted.length === 0 ? data.length : (indexes.at(-1) ?? -1),
+          first: indexes.find(index => index >= start && index < end) ?? -1,
         });
       }),
     );
