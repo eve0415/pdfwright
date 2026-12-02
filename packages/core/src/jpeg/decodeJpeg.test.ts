@@ -2366,6 +2366,15 @@ const jpegResult = (data: StreamBytes, options?: DecodeJpegOptions) =>
   });
 
 describe('JPEG stream spans', () => {
+  it('preserves eighth-scale progressive samples across every cut with a restart after each MCU', () => {
+    const image = detailedImage(17, 33, [0x22, 0x11, 0x11]);
+    const data = scaledFixture(image, 'progressive', 1);
+    const expected = eighthRows(image);
+    for (const split of atEveryCut(data)) {
+      expect([...decodeJpeg(split, EIGHTH).rows()]).toStrictEqual(expected);
+    }
+  });
+
   const rgb = dcJpeg({ ...ROBUSTNESS_BASE, before: [[0xff], adobe(0), segment(0xfe, [0xff, 0xd9])] });
   const extended = rgb.map((byte, index) => (byte === 0xc0 && rgb[index - 1] === 0xff ? 0xc1 : byte));
   const gray = dcJpeg({ width: 9, height: 8, differences: [1, -2] });
