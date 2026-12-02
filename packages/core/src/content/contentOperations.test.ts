@@ -1143,3 +1143,16 @@ it('reads the bytes of a Uint8Array subclass with a spans getter', () => {
   }
   expect([...readContentOperations(new Content(latin1Bytes('q ')))]).toStrictEqual([{ operator: 'q', operands: [], stream: 0, offset: 0 }]);
 });
+
+it.each([
+  ['a trailing hole', [latin1Bytes('q ')].concat(new Array<StreamBytes>(1))],
+  ['a leading hole', new Array<StreamBytes>(1).concat([latin1Bytes('q ')])],
+  ['a non-stream item', [latin1Bytes('q '), 17]],
+  ['an invalid segmented item', [latin1Bytes('q '), { byteLength: 3, spans: [Uint8Array.of(0x71), Uint8Array.of(0x20)] }]],
+])('rejects %s when called, before yielding any operation', (_, input) => {
+  const read = () => {
+    Reflect.apply(readContentOperations, undefined, [input]);
+  };
+  expect(read).toThrow(InvalidArgumentError);
+  expect(read).toThrow(expect.objectContaining({ reason: undefined, message: expect.stringMatching(/^readContentOperations: content must be a Uint8Array/u) }));
+});

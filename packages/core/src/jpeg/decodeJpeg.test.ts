@@ -2480,3 +2480,15 @@ it('decodes a Uint8Array subclass with a containing getter', () => {
   }
   expect(decodedRows(new Jpeg(grayJpeg([0x3f])))).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(8).fill(128)));
 });
+
+it.each([
+  ['null', null],
+  ['a number array', [...grayJpeg([0x3f])]],
+  ['a Uint8ClampedArray', new Uint8ClampedArray(grayJpeg([0x3f]))],
+])('refuses %s as JPEG input', (_, input) => {
+  const read = () => {
+    Reflect.apply(decodeJpeg, undefined, [input]);
+  };
+  expect(read).toThrow(InvalidArgumentError);
+  expect(read).toThrow(expect.objectContaining({ reason: 'invalid-stream-data', message: expect.stringMatching(/Uint8Array or segmented stream bytes/u) }));
+});

@@ -48,15 +48,17 @@ const invalidStreamData = (): InvalidArgumentError =>
   new InvalidArgumentError('stream data must contain two or more nonempty Uint8Array spans whose lengths sum to byteLength', 'invalid-stream-data');
 
 /** Keeps fixed-length spans, taking a snapshot of the descriptors and copying any span in shared or resizable memory. */
-export const retainStreamBytes = (bytes: StreamBytes, meter?: CopyMeter): StreamBytes => {
+export const retainStreamBytes = (bytes: unknown, meter?: CopyMeter): StreamBytes => {
   if (isUint8Array(bytes)) {
     return fixedBytes(bytes, meter);
   }
-  const supplied: unknown = bytes;
-  if (typeof supplied !== 'object' || supplied === null || !('spans' in supplied) || !('byteLength' in supplied)) {
+  if (typeof bytes !== 'object' || bytes === null || !('spans' in bytes)) {
+    throw new InvalidArgumentError('stream data must be a Uint8Array or segmented stream bytes', 'invalid-stream-data');
+  }
+  if (!('byteLength' in bytes)) {
     throw invalidStreamData();
   }
-  const { spans: suppliedSpans, byteLength } = supplied;
+  const { spans: suppliedSpans, byteLength } = bytes;
   if (!Array.isArray(suppliedSpans) || suppliedSpans.length < 2 || !Number.isSafeInteger(byteLength)) {
     throw invalidStreamData();
   }

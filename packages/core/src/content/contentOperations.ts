@@ -517,6 +517,16 @@ export const readContentOperations = (
   }
   const maxNesting = limit(options.maxNesting, DEFAULT_MAX_NESTING, 'maxNesting');
   const maxOperations = limit(options.maxOperations, MAX_OPERATIONS, 'maxOperations');
-  const streams = streamList(content).map(bytes => retainStreamBytes(bytes));
+  const streams: Array<StreamBytes> = [];
+  for (const bytes of streamList(content)) {
+    try {
+      streams.push(retainStreamBytes(bytes));
+    } catch (error: unknown) {
+      if (error instanceof InvalidArgumentError && error.reason === 'invalid-stream-data') {
+        throw new InvalidArgumentError('readContentOperations: content must be a Uint8Array, segmented stream bytes or an array of those values');
+      }
+      throw error;
+    }
+  }
   return withoutSpans(spannedOperations(streams, maxNesting, undefined, 'none', 'fresh', contiguousStreamBytes), maxOperations);
 };
