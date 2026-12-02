@@ -83,14 +83,21 @@ const textExtent = (font: FontModel, glyph: FontGlyph | undefined): TextExtent =
   };
 };
 
-const quadOf = (matrix: Matrix, corners: ReadonlyArray<readonly [number, number]>): Quad => {
-  const [p0 = [0, 0], p1 = [0, 0], p2 = [0, 0], p3 = [0, 0]] = corners.map(([x, y]) => transformPoint(matrix, x, y));
-  return [p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]];
-};
+// ISO 32000-1:2008, 8.3.4: transform each corner in the arithmetic order of transformPoint.
+const quadOf = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: TextRectangle): Quad => [
+  a * left + c * bottom + e,
+  b * left + d * bottom + f,
+  a * right + c * bottom + e,
+  b * right + d * bottom + f,
+  a * right + c * top + e,
+  b * right + d * top + f,
+  a * left + c * top + e,
+  b * left + d * top + f,
+];
 
-// The advance box in text space, corners in the order the quad reports them, its core box, and the displacement the glyph moves the text position by.
+// The advance box and core box in text space, and the displacement the glyph moves the text position by.
 interface TextBox {
-  readonly corners: ReadonlyArray<readonly [number, number]>;
+  readonly rectangle: TextRectangle;
   readonly core: TextRectangle;
   readonly displacement: readonly [number, number] | undefined;
   readonly estimated: boolean;
@@ -153,14 +160,6 @@ const inset = ([left, bottom, right, top]: TextRectangle): TextRectangle => {
   return [x0, y0, x1, y1];
 };
 
-// The corners of a box from left to right and bottom to top, in the order the quad reports them.
-const cornersOf = ([left, bottom, right, top]: TextRectangle): ReadonlyArray<readonly [number, number]> => [
-  [left, bottom],
-  [right, bottom],
-  [right, top],
-  [left, top],
-];
-
 // Horizontal writing: the glyph's origin is text-space (0, 0) and its box spans the width w0 and the font's descent to ascent; the core box keeps the part of that extent inside the em box, or the whole extent when none is.
 const horizontalBox = (font: FontModel, glyph: FontGlyph | undefined, state: GraphicsState): TextBox => {
   const width = glyph?.width ?? 0;
@@ -168,7 +167,7 @@ const horizontalBox = (font: FontModel, glyph: FontGlyph | undefined, state: Gra
   const [descent, ascent] = range;
   const [bottom, top] = [Math.max(descent, EM_BOTTOM), Math.min(ascent, EM_TOP)];
   return {
-    corners: cornersOf([0, descent, width, ascent]),
+    rectangle: [0, descent, width, ascent],
     core: bottom < top ? [0, bottom, width, top] : [0, descent, width, ascent],
     displacement: glyph === undefined ? undefined : glyphDisplacement(glyph, 0, state),
     estimated,
@@ -180,14 +179,14 @@ const horizontalBox = (font: FontModel, glyph: FontGlyph | undefined, state: Gra
 const verticalBox = (glyph: FontGlyph | undefined, state: GraphicsState): TextBox => {
   const metrics = glyph?.vertical;
   if (glyph === undefined || metrics === undefined) {
-    return { corners: cornersOf([0, 0, 0, 0]), core: [0, 0, 0, 0], displacement: undefined, estimated: false };
+    return { rectangle: [0, 0, 0, 0], core: [0, 0, 0, 0], displacement: undefined, estimated: false };
   }
   const left = -metrics.vx;
   const right = left + (glyph.width ?? 0);
   // The core box is one em wide, centred on the glyph's box, and no wider than it.
   const centre = (left + right) / 2;
   return {
-    corners: cornersOf([left, metrics.w1, right, 0]),
+    rectangle: [left, metrics.w1, right, 0],
     core: [Math.max(left, centre - 0.5), metrics.w1, Math.min(right, centre + 0.5), 0],
     displacement: glyphDisplacement(glyph, 1, state),
     estimated: false,
@@ -214,9 +213,9 @@ export const glyphGeometry = (
   return {
     origin: transformPoint(trm, 0, 0),
     advance: transformVector(multiply(textMatrix, state.ctm), dx, dy),
-    quad: quadOf(trm, box.corners),
-    core: quadOf(trm, cornersOf(measured)),
-    coreInner: quadOf(trm, cornersOf(inset(measured))),
+    quad: quadOf(trm, box.rectangle),
+    core: quadOf(trm, measured),
+    coreInner: quadOf(trm, inset(measured)),
     fontSize: Math.hypot(trm[2], trm[3]),
     degenerate: degenerate(trm),
     extentEstimated: box.estimated,

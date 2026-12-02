@@ -487,6 +487,24 @@ export class Lexer {
   // ISO 32000-1:2008, 7.3.4.2 defines literal strings: balanced parentheses, the escapes of Table 3, line continuation and end-of-line normalisation.
   private readLiteralString(start: number): Token {
     const { bytes, spans } = this;
+    // A complete literal in one span without escapes, nested parentheses or CR needs only an owned copy.
+    const span = spans?.containing(start);
+    const first = span?.bytes ?? bytes;
+    const base = span?.start ?? 0;
+    const body = start - base + 1;
+    for (let end = body; end < first.length; end++) {
+      const byte = first[end];
+      if (byte === 0x29) {
+        const copy = new Uint8Array(end - body);
+        for (let offset = 0; offset < copy.length; offset++) {
+          copy[offset] = first[body + offset] ?? 0;
+        }
+        return { kind: 'string', bytes: copy, encoding: 'literal', start, end: base + end + 1 };
+      }
+      if (byte === 0x5c || byte === 0x28 || byte === 0x0d) {
+        break;
+      }
+    }
     const output = new ByteWriter();
     let depth = 1;
     let index = start + 1;

@@ -2,7 +2,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -10,7 +10,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 
-import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from './lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit, lexerForView } from './lexer.ts';
 import { WindowEndError } from './windowEndError.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
@@ -140,6 +140,25 @@ const nameLengths = (text: string): Array<number> => lex(text).tokens.map(token 
 const sameNameArray = (left: Token, right: Token): boolean => left.kind === 'name' && right.kind === 'name' && left.bytes === right.bytes;
 
 describe('pdf lexer', () => {
+  it('copies plain literals within one span and decodes across spans with the same byte charge', () => {
+    const left = Object.assign(encode(' (Az)\n(Cr'), { subarray: () => Uint8Array.of(0) });
+    const right = encode('oss) (By)');
+    const view = byteView({ byteLength: left.length + right.length, spans: [left, right] });
+    const source = lexerForView(view, 70, 0, true, { warn: ignore, maxTokenBytes: 4 });
+    const slice = vi.spyOn(Uint8Array.prototype, 'slice');
+    const read = Array.from({ length: 3 }, () => [source.next(), source.scanned]);
+    const slices = slice.mock.calls.length;
+    slice.mockRestore();
+    left.fill(0);
+    right.fill(0);
+    expect(read).toStrictEqual([
+      [{ kind: 'string', bytes: encode('Az'), encoding: 'literal', start: 1, end: 5 }, 5],
+      [{ kind: 'string', bytes: encode('Cross'), encoding: 'literal', start: 6, end: 13 }, 13],
+      [{ kind: 'string', bytes: encode('By'), encoding: 'literal', start: 14, end: 18 }, 18],
+    ]);
+    expect(slices).toBe(1);
+  });
+
   it('reports a malformed first name-escape digit to the irregular-token callback', () => {
     const irregular: Array<readonly [number, string]> = [];
     const source = new Lexer({ bytes: encode('/A#G1 /B#41'), base: 40, final: true }, 0, {

@@ -192,6 +192,9 @@ export class Clip {
 
   /** Whether a point in page space is inside the clip; `unknown` past MAX_CLIP_VERTICES. */
   classifyPoint(x: number, y: number): 'inside' | 'outside' | 'unknown' {
+    if (this === Clip.NONE) {
+      return 'inside';
+    }
     if (this.vertices > MAX_CLIP_VERTICES) {
       return 'unknown';
     }
@@ -208,6 +211,9 @@ export class Clip {
    * A quad that crosses two or more of the clip's paths is classified against their intersection by a grid of points over it: when none lies inside every path, it is outside, so a sliver of the intersection narrower than the grid's spacing reads as outside.
    */
   classifyQuad(quad: Quad): ClipClass {
+    if (this === Clip.NONE) {
+      return 'inside';
+    }
     if (this.vertices > MAX_CLIP_VERTICES) {
       return 'unknown';
     }

@@ -59,6 +59,26 @@ const roundedRectangle = (): PathBuilder => {
 };
 
 describe('clip classification', () => {
+  it('classifies the initial clip without reading the quad', () => {
+    const corners = quad([1, 2, 3, 4]);
+    let reads = 0;
+    Object.defineProperty(corners, '0', {
+      get: () => {
+        reads++;
+        return 1;
+      },
+    });
+    const empty = Clip.NONE.intersect(new PathBuilder(IDENTITY), 'nonzero');
+    const unknown = Clip.NONE.intersectUnknown();
+    expect([Clip.NONE.classifyQuad(corners), reads]).toStrictEqual(['inside', 0]);
+    expect([empty.classifyQuad(corners), unknown.classifyQuad(corners), reads]).toStrictEqual(['outside', 'unknown', 1]);
+    expect([
+      Clip.NONE.classifyPoint(Number.NaN, Infinity),
+      empty.classifyPoint(Number.NaN, Infinity),
+      unknown.classifyPoint(Number.NaN, Infinity),
+    ]).toStrictEqual(['inside', 'outside', 'unknown']);
+  });
+
   it('classifies quads against a rectangle as inside, outside or partial', () => {
     const clip = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], IDENTITY), 'nonzero');
     expect(

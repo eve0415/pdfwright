@@ -399,7 +399,8 @@ class TextCollector {
         cid: glyph?.cid,
         gid: glyph?.gid,
         font: font.key,
-        ...layers,
+        text: layers.text,
+        reason: layers.reason,
         toUnicode: glyph?.toUnicode ?? null,
         encodingText: glyph?.encodingText ?? null,
         notdef: glyph?.notdef ?? false,
@@ -460,6 +461,10 @@ class TextCollector {
 
   /** The glyphs, each marked covered when opaque rectangle fills after it cover its box, and with how much of its core box the clip and those fills hide; covers come in content order. */
   hidden(covers: ReadonlyArray<CoverEvent>): Array<PageGlyph> {
+    // Without clipping or covers, the glyphs keep their initial cover and core visibility fields.
+    if (covers.length === 0 && this.clips.every(clip => clip === Clip.NONE)) {
+      return this.glyphs;
+    }
     // The grid spans the core boxes as well as the advance boxes, since a glyph's ink box, which hiddenPart samples, can reach past its advance box.
     const bounds = quadBounds([...this.glyphs.map(glyph => glyph.quad), ...this.cores.map(([core]) => core)]);
     if (bounds === undefined) {
