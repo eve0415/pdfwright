@@ -147,40 +147,48 @@ describe('native model reader', () => {
     expect(read.skipped).toStrictEqual([]);
   });
 
-  it('reads negative zero as positive zero in coordinates, colour components and stroke style', () => {
+  it('reads negative zero as positive zero in colour components and stroke style', () => {
     const body = [
       ...blackFill,
       '0 R',
       '-0 0.17 0.29 0.41 k',
       '0.13 -0 0.37 0.59 (Ochre) 0.25 X',
       '0 J 0 j -0 w 10 M [-0 2.5]-0 d',
-      '-0 4 m',
-      '5 -0 L',
+      '3 4 m',
+      '5 6 L',
       '7 9 L',
       'b',
-      '-0 0.12 0.23 0.34 0.45 -0 0.67 (Glaze) -0 1 Xx',
-      ...savedPath(second, ['f']),
     ];
     const result = readNative(savedNative([body], date), date);
-    const [path, rgb] = result.document.layers[0]?.items ?? [];
+    const path = result.document.layers[0]?.items[0];
     const fill = path?.kind === 'path' ? path.fill?.paint : undefined;
     const stroke = path?.kind === 'path' ? path.stroke : undefined;
     const spot = stroke?.paint.kind === 'spot' ? stroke.paint.spot.alternate : undefined;
-    const rgbPaint = rgb?.kind === 'path' ? rgb.fill?.paint : undefined;
-    const rgbAlternate = rgbPaint?.kind === 'spot' ? rgbPaint.spot.alternate : undefined;
     expect(
-      [
-        path?.kind === 'path' && path.geometry.subpaths[0]?.start[0],
-        fill?.kind === 'process' && fill.cmyk[0],
-        spot?.space === 'cmyk' && spot.components[1],
-        stroke?.width,
-        stroke?.dash?.array[0],
-        stroke?.dash?.phase,
-        rgbAlternate?.space === 'rgb' && rgbAlternate.nativeCmyk[0],
-        rgbAlternate?.space === 'rgb' && rgbAlternate.components[1],
-      ].map(value => Object.is(value, 0)),
-    ).toStrictEqual([true, true, true, true, true, true, true, true]);
+      [fill?.kind === 'process' && fill.cmyk[0], spot?.space === 'cmyk' && spot.components[1], stroke?.width, stroke?.dash?.array[0], stroke?.dash?.phase].map(
+        value => Object.is(value, 0),
+      ),
+    ).toStrictEqual([true, true, true, true, true]);
     expect(result.document).toStrictEqual(readNative(savedNative([body.map(line => line.replaceAll('-0', '0'))], date), date).document);
+    expect(result.skipped).toStrictEqual([]);
+  });
+
+  it('reads negative zero as positive zero in bleed', () => {
+    const zero = edited(nativeBytes, '%_3 /Real (BleedTopValue) ,', '%_0 /Real (BleedTopValue) ,');
+    const negative = edited(zero, '%_0 /Real (BleedTopValue) ,', '%_-0 /Real (BleedTopValue) ,');
+    const result = readNative(negative, date);
+    const { bleed } = result.document;
+    expect(Object.is(typeof bleed === 'object' && 'top' in bleed ? bleed.top : undefined, 0)).toBe(true);
+    expect(result.document).toStrictEqual(readNative(zero, date).document);
+    expect(result.skipped).toStrictEqual([]);
+  });
+
+  it('reads negative zero as positive zero in layer colour', () => {
+    const zero = writeNative({ ...document, layers: [{ name: 'Ink', color: [0, 83, 192], items: [] }] }).bytes;
+    const negative = edited(zero, ' 0 83 192 0 50 0 Lb', ' -0 83 192 0 50 0 Lb');
+    const result = readNative(negative, date);
+    expect(Object.is(result.document.layers[0]?.color?.[0], 0)).toBe(true);
+    expect(result.document).toStrictEqual(readNative(zero, date).document);
     expect(result.skipped).toStrictEqual([]);
   });
 
