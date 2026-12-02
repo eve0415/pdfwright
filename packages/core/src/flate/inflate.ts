@@ -212,10 +212,10 @@ const copyStored = (reader: BitReader, output: InflateOutput | ChunkedInflateOut
   }
 };
 
-const copyStoredSpans = (reader: SpanBitReader, output: InflateOutput, length: number): void => {
+const copyStoredSpans = (reader: SpanBitReader, output: InflateOutput | ChunkedInflateOutput, length: number): void => {
   let remaining = length;
   while (remaining > 0) {
-    const bytes = reader.readBytes(remaining);
+    const bytes = reader.readSpan(remaining);
     if (bytes.length === 0) {
       reader.readBits(8);
     }
@@ -224,7 +224,8 @@ const copyStoredSpans = (reader: SpanBitReader, output: InflateOutput, length: n
   }
 };
 
-const decodeRaw = (reader: BitReader | SpanBitReader, output: InflateOutput): DecodedRaw => {
+const decodeRaw = (data: Uint8Array, output: InflateOutput): DecodedRaw => {
+  const reader = new BitReader(data);
   let last = 0;
   while (last === 0) {
     last = reader.readBits(1);
@@ -237,11 +238,31 @@ const decodeRaw = (reader: BitReader | SpanBitReader, output: InflateOutput): De
       if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
         throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8));
       }
-      if (reader instanceof SpanBitReader) {
-        copyStoredSpans(reader, output, length);
-      } else {
-        copyStored(reader, output, length);
+      copyStored(reader, output, length);
+    } else if (blockType === 1 || blockType === 2) {
+      const trees = blockType === 1 ? FIXED : dynamicTrees(reader);
+      decodeCompressed(reader, output, trees);
+    } else {
+      throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8));
+    }
+  }
+  return { data: output.toUint8Array(), bytesConsumed: Math.ceil(reader.bitPosition / 8) };
+};
+
+const decodeRawSpans = (reader: SpanBitReader, output: InflateOutput): DecodedRaw => {
+  let last = 0;
+  while (last === 0) {
+    last = reader.readBits(1);
+    const blockType = reader.readBits(2);
+    if (blockType === 0) {
+      // RFC 1951, 3.2.4 aligns stored blocks and checks LEN against one's complement NLEN.
+      reader.alignByte();
+      const length = reader.readBits(16);
+      const complement = reader.readBits(16);
+      if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
+        throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8));
       }
+      copyStoredSpans(reader, output, length);
     } else if (blockType === 1 || blockType === 2) {
       const trees = blockType === 1 ? FIXED : dynamicTrees(reader);
       decodeCompressed(reader, output, trees);
@@ -254,7 +275,7 @@ const decodeRaw = (reader: BitReader | SpanBitReader, output: InflateOutput): De
 
 /** Decodes a raw DEFLATE stream under the output limit. */
 export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Array =>
-  decodeRaw(new BitReader(data), new InflateOutput(maxOutputBytes(options), undefined)).data;
+  decodeRaw(data, new InflateOutput(maxOutputBytes(options), undefined)).data;
 
 // RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set.
 const checkZlibHeader = (length: number, cmf: number, flg: number): void => {
@@ -289,28 +310,35 @@ const zlibResult = (data: Uint8Array, trailerOffset: number, length: number, exp
 // RFC 1950, 2.2 stores the Adler-32 checksum most-significant byte first.
 const bigEndianWord = (a: number, b: number, c: number, d: number): number => a * 16_777_216 + b * 65_536 + c * 256 + d;
 
-const inflateZlibSpans = (data: SegmentedStreamBytes, output: InflateOutput): InflatedZlibWithEnd => {
+const zlibSpans = (data: SegmentedStreamBytes): SpanCursor => {
   const cursor = new SpanCursor(data);
   checkZlibHeader(data.byteLength, cursor.read() ?? 0, cursor.read() ?? 0);
+  return cursor;
+};
+
+const trailerWord = (cursor: SpanCursor): number => bigEndianWord(cursor.peek(0) ?? 0, cursor.peek(1) ?? 0, cursor.peek(2) ?? 0, cursor.peek(3) ?? 0);
+
+const inflateZlibSpans = (data: SegmentedStreamBytes, output: InflateOutput): InflatedZlibWithEnd => {
+  const cursor = zlibSpans(data);
   const reader = new SpanBitReader(cursor);
-  const decoded = decodeRaw(reader, output);
+  const decoded = decodeRawSpans(reader, output);
   reader.alignByte();
   const offset = cursor.position;
-  const checksum = bigEndianWord(cursor.peek(0) ?? 0, cursor.peek(1) ?? 0, cursor.peek(2) ?? 0, cursor.peek(3) ?? 0);
-  return zlibResult(decoded.data, offset, data.byteLength, checksum);
+  return zlibResult(decoded.data, offset, data.byteLength, trailerWord(cursor));
 };
 
 /** Decodes a zlib stream into `output`, whose length after a failure is what was inflated before it, and tells where the stream ends. */
-export const inflateZlibInto = (data: StreamBytes, output: InflateOutput): InflatedZlibWithEnd => {
-  if (!isUint8Array(data)) {
-    return inflateZlibSpans(data, output);
-  }
+export const inflateZlibInto = (data: Uint8Array, output: InflateOutput): InflatedZlibWithEnd => {
   checkZlibHeader(data.length, data[0] ?? 0, data[1] ?? 0);
-  const decoded = decodeRaw(new BitReader(data.subarray(2)), output);
+  const decoded = decodeRaw(data.subarray(2), output);
   const offset = decoded.bytesConsumed + 2;
   const checksum = bigEndianWord(data[offset] ?? 0, data[offset + 1] ?? 0, data[offset + 2] ?? 0, data[offset + 3] ?? 0);
   return zlibResult(decoded.data, offset, data.length, checksum);
 };
+
+/** Decodes a PDF stream's zlib filter over its encoded arrays. */
+export const inflateStreamInto = (data: StreamBytes, output: InflateOutput): InflatedZlibWithEnd =>
+  isUint8Array(data) ? inflateZlibInto(data, output) : inflateZlibSpans(data, output);
 
 /** Decodes a zlib stream and reports recoverable wrapper warnings. */
 export const inflateZlib = (data: Uint8Array, options?: InflateOptions): InflatedZlib => {
@@ -318,7 +346,11 @@ export const inflateZlib = (data: Uint8Array, options?: InflateOptions): Inflate
   return { data: inflated, warnings };
 };
 
-const decodeCompressedChunks = function* (reader: BitReader, output: ChunkedInflateOutput, trees: readonly [Huffman, Huffman]): Generator<Uint8Array> {
+const decodeCompressedChunks = function* (
+  reader: BitReader | SpanBitReader,
+  output: ChunkedInflateOutput,
+  trees: readonly [Huffman, Huffman],
+): Generator<Uint8Array> {
   // RFC 1951, 3.2.5 maps symbols 257-285 to lengths and distance symbols 0-29 to backward distances.
   for (;;) {
     const symbol = trees[0].read(reader);
@@ -350,25 +382,36 @@ const decodeCompressedChunks = function* (reader: BitReader, output: ChunkedInfl
   }
 };
 
-const checkChunkTrailer = (config: { data: Uint8Array; trailerOffset: number; checksum: number; warnings: Array<FlateWarning> | undefined }): void => {
+const checkChunkTrailer = (
+  input: Uint8Array | SpanCursor,
+  length: number,
+  trailerOffset: number,
+  checksum: number,
+  warnings: Array<FlateWarning> | undefined,
+): void => {
   // RFC 1950, 2.2: the four-byte Adler-32 trailer follows the deflate blocks.
-  const { data, trailerOffset, checksum, warnings } = config;
-  if (data.length - trailerOffset < 4) {
+  if (length - trailerOffset < 4) {
     warnings?.push({ code: 'truncated-trailer', offset: trailerOffset });
   } else {
-    const expected = new DataView(data.buffer, data.byteOffset + trailerOffset, 4).getUint32(0);
+    const expected = !isUint8Array(input) ? trailerWord(input) : new DataView(input.buffer, input.byteOffset + trailerOffset, 4).getUint32(0);
     if (checksum !== expected) {
       warnings?.push({ code: 'checksum-mismatch', offset: trailerOffset });
     }
-    if (data.length > trailerOffset + 4) {
+    if (length > trailerOffset + 4) {
       warnings?.push({ code: 'trailing-data', offset: trailerOffset + 4 });
     }
   }
 };
 
-const decodeChunks = function* (data: Uint8Array, limit: number, warnings?: Array<FlateWarning>): Generator<Uint8Array> {
-  checkZlibHeader(data.length, data[0] ?? 0, data[1] ?? 0);
-  const reader = new BitReader(data.subarray(2));
+const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Array<FlateWarning>): Generator<Uint8Array> {
+  const input = isUint8Array(data) ? data : zlibSpans(data);
+  let reader: BitReader | SpanBitReader;
+  if (!isUint8Array(input)) {
+    reader = new SpanBitReader(input);
+  } else {
+    checkZlibHeader(input.length, input[0] ?? 0, input[1] ?? 0);
+    reader = new BitReader(input.subarray(2));
+  }
   const output = new ChunkedInflateOutput(limit);
   let checksum = 1;
   let last = 0;
@@ -382,7 +425,11 @@ const decodeChunks = function* (data: Uint8Array, limit: number, warnings?: Arra
       if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
         throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8));
       }
-      copyStored(reader, output, length);
+      if ('readSpan' in reader) {
+        copyStoredSpans(reader, output, length);
+      } else {
+        copyStored(reader, output, length);
+      }
       let chunk = output.take();
       while (chunk !== undefined) {
         checksum = updateAdler32(checksum, chunk);
@@ -404,12 +451,13 @@ const decodeChunks = function* (data: Uint8Array, limit: number, warnings?: Arra
   if (rest.length > 0) {
     yield rest;
   }
-  checkChunkTrailer({ data, trailerOffset: Math.ceil(reader.bitPosition / 8) + 2, checksum, warnings });
+  reader.alignByte();
+  checkChunkTrailer(input, data.byteLength, reader.bitPosition / 8 + 2, checksum, warnings);
 };
 
-const scanThenDecodeChunks = function* (copy: Uint8Array, limit: number, options?: ChunkedInflateOptions): Generator<Uint8Array> {
+const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, options?: ChunkedInflateOptions): Generator<Uint8Array> {
   const warnings: Array<FlateWarning> = [];
-  const scan = decodeChunks(copy, limit, warnings);
+  const scan = decodeChunks(data, limit, warnings);
   let complete = false;
   while (!complete) {
     complete = scan.next().done === true;
@@ -417,7 +465,7 @@ const scanThenDecodeChunks = function* (copy: Uint8Array, limit: number, options
   for (const warning of warnings) {
     options?.onWarning?.(warning);
   }
-  yield* decodeChunks(copy, limit);
+  yield* decodeChunks(data, limit);
 };
 
 /** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated and the input copied when called, before iteration starts. */
@@ -425,3 +473,7 @@ export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions)
   const limit = maxOutputBytes(options);
   return scanThenDecodeChunks(options?.copyInput === false ? data : Uint8Array.from(data), limit, options);
 };
+
+/** Inflates borrowed encoded stream data under the chunked output limit. */
+export const inflateStreamChunks = (data: StreamBytes, options?: Omit<ChunkedInflateOptions, 'copyInput'>): Generator<Uint8Array> =>
+  scanThenDecodeChunks(data, maxOutputBytes(options), options);

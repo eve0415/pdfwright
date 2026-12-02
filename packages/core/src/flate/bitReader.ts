@@ -109,7 +109,7 @@ export class SpanBitReader {
   }
 
   /** Borrows up to count bytes from the current span after byte alignment. */
-  readBytes(count: number): Uint8Array {
+  readSpan(count: number): Uint8Array {
     this.alignByte();
     const bytes = this.cursor.take(count);
     this.position += bytes.length * 8;
