@@ -15,6 +15,7 @@ import { pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
 import { loadDocument } from './loadDocument.ts';
+import { ancestorsOf } from './pageTree.ts';
 import { rect } from './rect.ts';
 
 const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
@@ -62,6 +63,17 @@ const resourceKeys = (document: LoadedDocument, index: number): Array<string> =>
   [...document.page(index).resources().entries()].map(([key]) => new TextDecoder().decode(key));
 
 describe('page tree', () => {
+  it('lists every ancestor nearest first, preserving object numbers and generations', () => {
+    const root = { reference: pdfReference(9, 2), parent: undefined };
+    const middle = { reference: pdfReference(4, 7), parent: root };
+    const parent = { reference: pdfReference(12, 1), parent: middle };
+    const reference = pdfReference(5, 3);
+    expect([ancestorsOf({ reference, parent }), ancestorsOf({ reference, parent: undefined })]).toStrictEqual([
+      [pdfReference(12, 1), pdfReference(4, 7), pdfReference(9, 2)],
+      [],
+    ]);
+  });
+
   it('lists pages in order through intermediate nodes, inferring a missing Type from Kids', () => {
     const document = load(tree);
     expect([document.pageCount, [0, 1, 2].map(index => document.page(index).reference.objectNumber)]).toStrictEqual([3, [4, 5, 6]]);
