@@ -85,6 +85,8 @@ Use `placePage` to copy a loaded page's artwork and resources into a form, then 
 
 The form inherits device settings such as stroke adjustment, smoothness, flatness, halftone and transfer from the caller.
 
+A placement reads only the chosen box, the MediaBox it is intersected with, and the boxes the chosen box defaults to: the CropBox for a box the page does not set itself, which defaults to the MediaBox (ISO 32000-1:2008, 7.7.3.3, Table 30). It also reads Rotate and UserUnit. A malformed box outside that set is not read and does not fail the placement, and `placement` reports no warning for it. A malformed box that is read throws `ParseError`.
+
 Resource names such as `/FT`, `/T` and `/Kids` are preserved in the category dictionaries of page, form XObject, tiling pattern and Type 3 font resources. Elsewhere, the copy leaves out dictionaries with `/FT` equal to `/Btn`, `/Tx`, `/Ch` or `/Sig`, and dictionaries without `/FT` that have a string `/T` and either `/Kids` or `/Parent`. An `/FT` entry that resolves to null counts as absent. The copy identifies those shapes from the dictionaries the artwork reaches.
 
 ```ts

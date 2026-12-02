@@ -2,7 +2,7 @@ import type { WorkBudget } from '../../error/workBudget.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
-import type { EffectiveBox, EffectiveBoxes } from '../loadedPage.ts';
+import type { BoxName, EffectiveBox, EffectiveBoxes, ObjectResolver, PlacementBoxes } from '../loadedPage.ts';
 import type { PageEntry } from '../pageTree.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopiedObject, PlacementHost, SourceCopy } from './placementHost.ts';
@@ -22,7 +22,7 @@ import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
-import { effectiveBoxes, inherited } from '../loadedPage.ts';
+import { effectiveBoxes, effectivePlacementBoxes, inherited } from '../loadedPage.ts';
 import { heapEstimate, syntaxLength } from '../objectStore.ts';
 import { currentMeter } from '../operation.ts';
 
@@ -855,14 +855,15 @@ class ValueCopier {
   }
 }
 
-/** The source page and copies available before committing a placement. */
-export interface PageCopy {
+/** The source page and copies available before committing a placement; `boxes` is what the caller's reader returned for the page. */
+export interface PageCopy<Boxes = unknown> {
   readonly source: NonNullable<ReturnType<typeof internalsOf>>;
   readonly page: PdfDictionaryEntries;
   readonly catalog: PdfDictionaryEntries | undefined;
   readonly inheritedResources: boolean;
   readonly resourceReference: PdfDirectObject | undefined;
-  readonly copy: CopiedPage;
+  readonly copy: Omit<CopiedPage, 'boxes'>;
+  readonly boxes: Boxes;
   readonly at: (id: number) => CopiedObject | undefined;
   readonly references: ReadonlyArray<{ readonly reference: PdfReference; readonly id: number }>;
   readonly hasNonStreamContents: () => boolean;
@@ -883,15 +884,34 @@ export interface PageCopy {
  * Throws InvalidArgumentError for a document this library did not load or create, a page index out of range or an invalid option; UnsupportedFeatureError for a stream generated on save or held in an external file; ResourceLimitError past either cap; ParseError for an object that does not parse. A call that throws copies nothing.
  */
 export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: CopyPageOptions = {}): CopiedPage =>
-  preparePageCopy(target, source, pageIndex, options, ({ copy }) => copy);
+  preparePageCopy(
+    target,
+    source,
+    pageIndex,
+    options,
+    (resolver, entry) => ownBoxes(effectiveBoxes(resolver, entry)),
+    ({ copy, boxes }) => ({ ...copy, boxes }),
+  );
 
-/** Prepares a caller's placement from the staged copies before committing them to the target. */
-export const preparePageCopy = <T>(
+/** The boxes, Rotate and UserUnit a placement by `box` reads, with nothing shared with the source's page tree. */
+export const readPlacementBoxes =
+  (box: BoxName) =>
+  (resolver: ObjectResolver, entry: PageEntry): PlacementBoxes => {
+    const read = effectivePlacementBoxes(resolver, entry, box);
+    return { box: ownBox(read.box), mediaBox: ownBox(read.mediaBox), rotate: read.rotate, userUnit: read.userUnit };
+  };
+
+/**
+ * Prepares a caller's placement from the staged copies before committing them to the target.
+ * `readBoxes` reads the page's boxes, before any object is copied, so a caller reads only the boxes it uses and a malformed box it does not read cannot fail the call.
+ */
+export const preparePageCopy = <Boxes, T>(
   target: PdfDocument | LoadedDocument,
   source: LoadedDocument,
   pageIndex: number,
   options: CopyPageOptions,
-  prepare: (page: PageCopy) => T,
+  readBoxes: (resolver: ObjectResolver, entry: PageEntry) => Boxes,
+  prepare: (page: PageCopy<Boxes>) => T,
 ): T => {
   const internals = internalsOf(source);
   if (internals === undefined) {
@@ -916,7 +936,7 @@ export const preparePageCopy = <T>(
   const existing = placementHostOf(target);
 
   const staged = withDocumentOperation(source, () => {
-    const boxes = ownBoxes(effectiveBoxes(edited, entry));
+    const boxes = readBoxes(edited, entry);
     const page = edited.resolve(entry.reference.objectNumber, entry.reference.generation);
     if (page.kind !== 'dictionary') {
       throw new ParseError(`page ${String(entry.reference.objectNumber)} ${String(entry.reference.generation)} R is not a dictionary`, 0);
@@ -1003,11 +1023,10 @@ export const preparePageCopy = <T>(
       }
       copies.push(copyObject({ copier, value, role, data: closure.data[index], source: edited, tag: tags.names.get(index) }));
     }
-    const result: CopiedPage = {
+    const result: Omit<CopiedPage, 'boxes'> = {
       resources: resources === undefined ? undefined : copier.value(resources, 'resources'),
       group: group === undefined ? undefined : copier.value(group, 'value'),
       contents: contentIds(contents, closure, ids, edited),
-      boxes,
       copied: { objects, bytes, reused: closure.numbers.length - objects },
       leftBehind: { severedReferences: walk.severedReferences, droppedEntries: walk.droppedEntries, resourceless: walk.resourceless },
     };
@@ -1018,6 +1037,7 @@ export const preparePageCopy = <T>(
       inheritedResources: foundResources?.from !== undefined,
       resourceReference: resources,
       copy: result,
+      boxes,
       at: copyLookup(existing?.copies, copies, base),
       references: closure.numbers.flatMap((number, index) => {
         const generation = closure.generations[index];
