@@ -158,8 +158,8 @@ describe('tint transforms', () => {
       }
       return used.slice(1).map((value, index) => value - (used[index] ?? 0));
     });
-    // 192 for the evaluation, three for each of the program's 39,995 bytes, 16 for each of its input and output, and one for the function evaluated on bounds.
-    expect(charges).toStrictEqual([120_210, 120_210]);
+    // 192 for the evaluation, three for each of the program's 39,995 bytes, 16 for each of its input and output, one for the function evaluated on bounds, and five for looking the tint up.
+    expect(charges).toStrictEqual([120_215, 120_215]);
     // Under a budget of 100 programs, which reading the document also spends, 100 evaluations at tints of their own are refused rather than run.
     expect(() => {
       withOperation([], { maxProcessedBytes: LONG_PROGRAM.length * 100, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
@@ -347,8 +347,8 @@ describe('tint transforms', () => {
       });
     // Each evaluation charges 678 bytes before it runs: 192 for the evaluation, 16 for each stitching function and five for each of its two subfunctions, and 96 for the output of the type 2 function.
     expect([counted(0.25), counted(0.5)]).toStrictEqual([
-      ['0.75', 678 + 16],
-      ['undefined', 678 + 1],
+      ['0.75', 678 + 16 + 5],
+      ['undefined', 678 + 1 + 5],
     ]);
   });
 
@@ -390,8 +390,27 @@ describe('tint transforms', () => {
         ...Array.from({ length: 100_000 }, (_, index) => tints[index % 3] ?? []),
       ]).slice(1);
       expect(miss).toBeGreaterThan(0);
-      expect(repeated.reduce((sum, value) => sum + value, 0)).toBe(3 * miss);
+      // Each lookup charges one byte for each tint compared with the last ones and four for each tint spelled in a key, which the tints cycling through three spell every time.
+      expect(repeated.reduce((sum, value) => sum + value, 0)).toBe(3 * miss + (100_000 - 3) * 2 * (1 + 4));
       expect(repeated.slice(0, 3)).toStrictEqual([miss, miss, miss]);
+    });
+
+    it('charges a lookup of the tints asked for last only for comparing them', () => {
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/DeviceN[/A/B]/DeviceCMYK 110 0 R]' },
+        { number: 110, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1 0 1]', '{ pop pop 0 0 0 0 }') },
+      ];
+      const [, miss = 0, ...lookups] = charges(objects, 100, [
+        [0.25, 0.5],
+        [0.5, 0.25],
+        [0.5, 0.25],
+        [0.5, 0.25],
+        [0.25, 0.5],
+        [0.25, 0.5],
+      ]);
+      expect(miss).toBeGreaterThan(0);
+      // One byte for each of the two tints compared, and four more for each spelled in a key when they differ from the last.
+      expect(lookups).toStrictEqual([2, 2, 10, 2]);
     });
 
     it('gives each space and each set of tints its own evaluation, -0 apart from 0', () => {
@@ -426,7 +445,8 @@ describe('tint transforms', () => {
       ];
       const [miss = 0, again] = charges(objects, 100, [[0.25], [0.5], [0.5]]).slice(1);
       expect(miss).toBeGreaterThan(0);
-      expect(again).toBe(0);
+      // Only comparing the tint with the last one asked for.
+      expect(again).toBe(1);
     });
 
     it('gives a failed evaluation again, not the evaluation before it, in a space that succeeds at other tints', () => {
@@ -455,7 +475,8 @@ describe('tint transforms', () => {
       // The first call also builds the transform.
       const miss = used[1] ?? 0;
       expect(miss).toBeGreaterThan(0);
-      expect(used.slice(4096, 8192).every(value => value === 0)).toBe(true);
+      // Each lookup of a kept evaluation charges one byte for comparing its tint and four for spelling it.
+      expect(used.slice(4096, 8192).every(value => value === 5)).toBe(true);
       expect(used.slice(8192)).toStrictEqual([miss, miss]);
     });
 
@@ -488,7 +509,8 @@ describe('tint transforms', () => {
       const miss = used[1] ?? 0;
       const failure = used[4099] ?? 0;
       expect([miss > 0, failure > 0]).toStrictEqual([true, true]);
-      expect(used.slice(2048, 4096).every(value => value === 0)).toBe(true);
+      // Each lookup of a kept evaluation charges five bytes for each of its 20 tints.
+      expect(used.slice(2048, 4096).every(value => value === 100)).toBe(true);
       expect(used.slice(4096, 4098)).toStrictEqual([miss, miss]);
       // At 65,536 numbers, the one more of the failed evaluation is not kept either.
       expect(used.slice(4099)).toStrictEqual([failure, failure]);
@@ -496,7 +518,7 @@ describe('tint transforms', () => {
   });
 
   describe('charges', () => {
-    // 192 bytes for each evaluation besides its functions', and one for each function evaluated on bounds.
+    // 192 bytes for each evaluation besides its functions', one for each function evaluated on bounds, and five for each tint looked up.
     it.each([
       // For each of 3 outputs, 64 and 3 × 2^3 samples × (16 bits + 3 inputs), and one function on bounds.
       [
@@ -562,7 +584,7 @@ describe('tint transforms', () => {
     ])('charges %s', (_name, space, functions, tints, expected) => {
       const objects: ReadonlyArray<TestObject> = [{ number: 100, body: space }, ...functions.map(([body = ''], index) => ({ number: 110 + index, body }))];
       // The second evaluation, at other tints, after the first has built the transform.
-      expect(charges(objects, 100, [tints.map(tint => tint / 2), tints])[1]).toBe(expected);
+      expect(charges(objects, 100, [tints.map(tint => tint / 2), tints])[1]).toBe(expected + 5 * tints.length);
     });
 
     it('charges an evaluation that fails 512 bytes more', () => {
@@ -571,7 +593,7 @@ describe('tint transforms', () => {
         { number: 100, body: '[/Separation/Spot/DeviceGray 110 0 R]' },
         { number: 110, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop pop }') },
       ];
-      expect(charges(objects, 100, [[0.25], [0.5]])[1]).toBe(192 + 33 + 32 + 512);
+      expect(charges(objects, 100, [[0.25], [0.5]])[1]).toBe(192 + 33 + 32 + 512 + 5);
     });
 
     it('costs each function of a graph once, however many stitching functions refer to it, counting each object and array entry it walks', () => {
@@ -584,8 +606,8 @@ describe('tint transforms', () => {
         })),
         { number: 135, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
       ];
-      // 180,638 for reading the objects, 16 for the objects walked and 120 for the entries of their Functions arrays, and the evaluation: 192, 16 and 40 for each level, 96 for the type 2 function, and 16 functions on bounds.
-      expect(firstCharge(objects, 200_000)).toBe(180_638 + 16 + 120 + 192 + 15 * (16 + 40) + 96 + 16);
+      // 180,638 for reading the objects, 16 for the objects walked and 120 for the entries of their Functions arrays, and the evaluation: 192, 16 and 40 for each level, 96 for the type 2 function, and 16 functions on bounds, and five for the lookup.
+      expect(firstCharge(objects, 200_000)).toBe(180_638 + 16 + 120 + 192 + 15 * (16 + 40) + 96 + 16 + 5);
     });
 
     it('walks a Functions array that stitching functions share once', () => {
@@ -605,8 +627,8 @@ describe('tint transforms', () => {
         { number: 152, body: `[${Array.from({ length: 64 }, (_, index) => `${String(index / 64)} ${String((index + 1) / 64)}`).join(' ')}]` },
         { number: 160, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
       ];
-      // 320,410 for reading the objects, 66 for the functions walked and 128 for the entries of the two Functions arrays, read once each, and the evaluation: 192, 16 and 320 for each of the two levels, 96 for the type 2 function, and three functions on bounds.
-      expect(firstCharge(objects, 400_000)).toBe(320_410 + 66 + 128 + 192 + 2 * (16 + 320) + 96 + 3);
+      // 320,410 for reading the objects, 66 for the functions walked and 128 for the entries of the two Functions arrays, read once each, and the evaluation: 192, 16 and 320 for each of the two levels, 96 for the type 2 function, and three functions on bounds, and five for the lookup.
+      expect(firstCharge(objects, 400_000)).toBe(320_410 + 66 + 128 + 192 + 2 * (16 + 320) + 96 + 3 + 5);
     });
   });
 });

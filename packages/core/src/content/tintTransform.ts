@@ -28,12 +28,13 @@ interface Evaluation {
   readonly bounded: ReadonlyArray<Bounded> | undefined;
 }
 
-/** A built tint transform, the same on bounds, the bytes each evaluation charges to the operation (`evaluationCost`), and its evaluations so far by their tints. */
+/** A built tint transform, the same on bounds, the bytes each evaluation charges to the operation (`evaluationCost`), its evaluations so far by their tints, and the last tints it was asked for with their evaluation. */
 interface Built {
   readonly evaluate: PdfFunction;
   readonly bounded: BoundedFunction;
   readonly cost: number;
   readonly evaluations: Map<string, Evaluation | undefined>;
+  last: { readonly tints: ReadonlyArray<number>; readonly evaluation: Evaluation | undefined } | undefined;
 }
 
 const FUNCTION_TYPE = pdfName('FunctionType').bytes;
@@ -85,6 +86,9 @@ const OPERATOR_BYTES: ReadonlyMap<string, number> = new Map([
     'truncate',
   ].map(word => [word, 8] as const),
 ]);
+// The bytes each lookup of an evaluation charges for each tint: comparing it with the last tints, and spelling it in the key of the evaluations kept.
+const COMPARED_TINT_BYTES = 1;
+const KEYED_TINT_BYTES = 4;
 // The evaluations one instance keeps, and the numbers they hold in all: their tints, outputs and the two bounds of each output.
 const MAX_EVALUATIONS = 4096;
 const MAX_EVALUATION_NUMBERS = 65_536;
@@ -241,6 +245,7 @@ export class TintTransforms {
               bounded: createBoundedFunctionReader(resolve)(value),
               cost: EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map()),
               evaluations: new Map(),
+              last: undefined,
             };
     } catch (error: unknown) {
       if (!unreadable(error)) {
@@ -285,11 +290,19 @@ export class TintTransforms {
     return agreed ? { space: alternate, components } : undefined;
   }
 
-  // The transform's evaluation at the tints: the one kept, or a new one, charged to the operation and kept while the instance holds fewer than its limits; a function is the same for the same tints, so a kept evaluation is the one evaluating again gives.
+  // The transform's evaluation at the tints: the one kept, or a new one, charged to the operation and kept while the instance holds fewer than its limits; a function is the same for the same tints, so a kept evaluation is the one evaluating again gives. Every lookup charges for comparing the tints with the last kept ones it was asked for, and one that differs for spelling them in a key.
   private evaluation(transform: Built, tints: ReadonlyArray<number>): Evaluation | undefined {
+    const meter = currentMeter();
+    meter.charge(COMPARED_TINT_BYTES * tints.length);
+    const { last } = transform;
+    if (last?.tints.length === tints.length && last.tints.every((tint, index) => Object.is(tint, tints[index]))) {
+      return last.evaluation;
+    }
+    meter.charge(KEYED_TINT_BYTES * tints.length);
     const key = tintsKey(tints);
     const known = transform.evaluations.get(key);
     if (known !== undefined || transform.evaluations.has(key)) {
+      transform.last = { tints: [...tints], evaluation: known };
       return known;
     }
     currentMeter().charge(transform.cost);
@@ -312,6 +325,7 @@ export class TintTransforms {
       this.evaluations++;
       this.numbers += numbers;
       transform.evaluations.set(key, evaluation);
+      transform.last = { tints: [...tints], evaluation };
     }
     return evaluation;
   }
