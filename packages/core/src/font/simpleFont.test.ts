@@ -1,12 +1,16 @@
+import type { LoadOptions } from '../document/loadDocument.ts';
 import type { FontSubtype } from './fontModel.ts';
-import type { SimpleWidths } from './simpleFont.ts';
+import type { SimpleFontInput, SimpleWidths } from './simpleFont.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { pdfReference } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
+
 import { readDescriptor } from './fontDescriptor.ts';
-import { simpleWidths } from './simpleFont.ts';
-import { objectIn } from './testing/fontDocument.ts';
+import { simpleGlyphNames, simpleWidths } from './simpleFont.ts';
+import { fontDocument, objectIn } from './testing/fontDocument.ts';
 
 // The widths of a simple font dictionary written as object 10.
 const widthsOf = (body: string, subtype: FontSubtype): SimpleWidths => {
@@ -38,4 +42,43 @@ describe('properties', () => {
       }),
     );
   });
+});
+
+// A symbolic Type 1 font that is not a standard 14 font, so that its glyph names come from its Encoding alone, read in an operation of its own, with the Differences array as object 11.
+const symbolicFont = (differences: string, options: LoadOptions = {}): SimpleFontInput => {
+  const document = fontDocument(
+    [
+      { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Test/Encoding<</Differences 11 0 R>>/FontDescriptor<</Flags 4>>>>' },
+      { number: 11, body: differences },
+    ],
+    options,
+  );
+  const font = inOperation(() => {
+    const object = document.objects.deref(pdfReference(10, 0));
+    document.objects.deref(pdfReference(11, 0));
+    return object;
+  });
+  if (font?.kind !== 'dictionary') {
+    throw new Error('object 10 is not a dictionary');
+  }
+  return { source: document, font: font.entries, subtype: 'Type1', descriptor: readDescriptor(document, font.entries) };
+};
+
+const namesAt = (named: Readonly<Record<number, string>>): Array<string | undefined> => Array.from({ length: 256 }, (_, code) => named[code]);
+
+describe('Differences', () => {
+  it('names the codes 0 to 255 from a Differences run, dropping the names before 0 and past 255 without wrapping, and counts every name', () => {
+    // ISO 32000-1:2008, 9.6.6.1: "Subsequent names replace consecutive code indices until the next code appears in the array or the array ends."
+    const read = inOperation(() => simpleGlyphNames(symbolicFont('[-2/m/n/o 253/x/y/z/w/v 2/q]')));
+    expect([read.names, read.differences, read.problems]).toStrictEqual([namesAt({ 0: 'o', 2: 'q', 253: 'x', 254: 'y', 255: 'z' }), 9, []]);
+  });
+
+  it('reads a Differences array of 500,000 entries into one problem and the names of codes 0 to 255', () => {
+    const malformed = '/a'.repeat(250_000);
+    const pastLast = '/c'.repeat(249_997);
+    const input = symbolicFont(`[${malformed} 254/b/a${pastLast}]`, { maxObjectValues: 1_000_000 });
+    const read = inOperation(() => simpleGlyphNames(input));
+    expect([read.names, read.differences, read.problems]).toStrictEqual([namesAt({ 254: 'b', 255: 'a' }), 249_999, [expect.stringMatching(/\b250000\b/u)]]);
+  });
+
 });
