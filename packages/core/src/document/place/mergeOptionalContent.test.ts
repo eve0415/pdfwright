@@ -105,6 +105,19 @@ const visible = (document: LoadedDocument, page = 0): string =>
     .join('');
 const basicPage = { content: `${marked('A', word('A', 15))} ${marked('B', word('B', 40))}`, resources: font + props };
 
+it('refuses an optional content usage application with an unknown event', () => {
+  const source = pdf([basicPage], layers, config('/AS[<</Event/Unknown/Category[/Print]/OCGs[20 0 R]>>]'));
+  const place = () => placePage(createDocument(), source, 0);
+  expect(place).toThrow(UnsupportedFeatureError);
+  expect(place).toThrow(expect.objectContaining({ reason: 'optional-content' }));
+});
+
+it('ignores an unreached null entry in the source group list', () => {
+  const source = pdf([basicPage], [...layers, { number: 22, body: 'null' }], config('/OFF[21 0 R]', '20 0 R 21 0 R 22 0 R'));
+  const { document } = placement(source);
+  expect([visible(document), properties(document)]).toStrictEqual(['A', { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'] } }]);
+});
+
 it.each([
   ['ON', '/OFF[21 0 R]', 'A', ['A'], ['B']],
   ['OFF', '/ON[21 0 R]', 'B', ['B'], ['A']],
