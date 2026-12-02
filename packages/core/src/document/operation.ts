@@ -75,6 +75,10 @@ export const chargeImage = (image: WeakKey, bytes: number): void => {
   if (budgets.charged.has(image)) {
     return;
   }
+  // The declared size is charged before any of the image is decoded, so a size past the room is refused as work that never starts rather than counted as work done.
+  if (bytes > budgets.images.remaining) {
+    budgets.images.refuse();
+  }
   budgets.charged.add(image);
   budgets.images.charge(bytes);
 };

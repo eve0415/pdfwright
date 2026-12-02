@@ -516,3 +516,37 @@ describe('withBudget and streamed saves', () => {
     expect([nested(declared), nested(declared - 1)]).toStrictEqual(['done', 'ResourceLimitError max-image-bytes']);
   });
 });
+
+describe('withBudget and declared image sizes', () => {
+  // An 8 by 8 RGB image, which declares 192 decoded bytes.
+  const side = 8;
+  const created = createDocument();
+  const image = created.image({ width: side, height: side, colorSpace: 'DeviceRGB', bitsPerComponent: 8, samples: new Uint8Array(side * side * 3).fill(0x80) });
+  created.addPage({ mediaBox: rect(pt(0), pt(0), pt(side), pt(side)) }).draw(content => {
+    content.image(image, [side, 0, 0, side, 0, 0]);
+  });
+  const source = created.save().toBytes();
+  const options = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' }, pdfx: false } as const;
+
+  // An inner scope too small for the image refuses its conversion, and the outer then converts another copy.
+  const afterRefusal = (maxImageBytes: number): Array<string> => {
+    const refused = loadDocument(source);
+    const other = loadDocument(source);
+    return withBudget([refused, other], { maxImageBytes }, () => [
+      refusal(() => {
+        withBudget([refused], { maxImageBytes: 100 }, () => convertToCmyk(refused, options));
+      }),
+      refusal(() => {
+        convertToCmyk(other, options);
+      }),
+    ]);
+  };
+
+  it('counts a declared size an inner scope refuses one byte past the inner limit against the outer, not in full', () => {
+    // The refusal leaves 101 on the outer, so the second conversion's 192 fit in 293 and not in 292.
+    expect([afterRefusal(293), afterRefusal(292)]).toStrictEqual([
+      ['ResourceLimitError max-image-bytes', 'done'],
+      ['ResourceLimitError max-image-bytes', 'ResourceLimitError max-image-bytes'],
+    ]);
+  });
+});

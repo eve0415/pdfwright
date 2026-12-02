@@ -930,6 +930,31 @@ describe('budget scopes', () => {
     expect(used).toBe(6);
   });
 
+  it('refuses a declared image size past an inner room as work that never started, counting one byte past it against the outer', () => {
+    const outcomes = withScope([first], imageLimit(300), () => {
+      const inner = outcomeOf(() => {
+        withScope([first], imageLimit(100), () => {
+          withOperation([first], imageLimit(1000), () => {
+            chargeImage({}, 192);
+          });
+        });
+      });
+      // The outer holds 101, so 199 more fit and one byte past them does not.
+      const fits = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), () => {
+          chargeImage({}, 199);
+        });
+      });
+      const past = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), () => {
+          chargeImage({}, 1);
+        });
+      });
+      return [inner, fits, past];
+    });
+    expect(outcomes).toStrictEqual(['max-image-bytes', 'done', 'max-image-bytes']);
+  });
+
   it('restores the running operation after a scope that threw', () => {
     const used = withOperation([first], budget(100), () => {
       expect(
