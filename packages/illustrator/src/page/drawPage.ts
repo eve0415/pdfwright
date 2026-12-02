@@ -9,6 +9,7 @@ import { artBounds } from '../geometry/bounds.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { writtenArtboard } from '../model/firstArtboard.ts';
+import { roundSpotComponent } from '../model/spotAlternate.ts';
 import { spotNameBytes, spotNameKey } from '../model/spotName.ts';
 import { refuseUnwrittenFeatures } from '../model/unwrittenFeatures.ts';
 import { validateDocument } from '../model/validateDocument.ts';
@@ -200,7 +201,12 @@ export const drawPage = (document: PdfDocument, model: IllustratorDocument, prep
     let value = spots.get(key);
     if (value === undefined) {
       const { alternate } = spot;
-      value = document.separation({ name, alternate: alternate.space === 'rgb' ? rgb(...alternate.components) : cmyk(...alternate.components) });
+      const [first, second, third] = alternate.components;
+      const components = [roundSpotComponent(first), roundSpotComponent(second), roundSpotComponent(third)] as const;
+      value = document.separation({
+        name,
+        alternate: alternate.space === 'rgb' ? rgb(...components) : cmyk(...components, roundSpotComponent(alternate.components[3])),
+      });
       spots.set(key, value);
     }
     return value;

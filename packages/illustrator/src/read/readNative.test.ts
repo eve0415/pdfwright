@@ -20,6 +20,7 @@ import {
   withArtboards,
 } from '../testing/nativeBuilder.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';
+import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { tokenizeNative } from './nativeTokenizer.ts';
 import { layerSpans, readNative } from './readNative.ts';
@@ -133,6 +134,62 @@ describe('native model reader', () => {
     expect(read.document).toStrictEqual(normalizeModel(document));
     expect(read.header.get('%AI5_FileFormat')).toBe('14.0');
     expect(read.unknownBlocks).toStrictEqual([]);
+  });
+
+  it('reads negative zero as positive zero in layer and group opacity', () => {
+    const zero = edited(edited(nativeBytes, '0 0.3 0 2 0 Xy', '0 0 0 2 0 Xy'), '0 0.5 0 0 0 Xy', '0 0 0 0 0 Xy');
+    const negative = edited(edited(zero, '0 0 0 2 0 Xy', '0 -0 0 2 0 Xy'), '0 0 0 0 0 Xy', '0 -0 0 0 0 Xy');
+    const read = readNative(negative, date);
+    const layer = read.document.layers[1];
+    const group = layer?.items[3];
+    expect([Object.is(layer?.opacity, 0), Object.is(group?.kind === 'group' ? group.opacity : undefined, 0)]).toStrictEqual([true, true]);
+    expect(read.document).toStrictEqual(readNative(zero, date).document);
+    expect(read.skipped).toStrictEqual([]);
+  });
+
+  it('reads negative zero as positive zero in colour components and stroke style', () => {
+    const body = [
+      ...blackFill,
+      '0 R',
+      '-0 0.17 0.29 0.41 k',
+      '0.13 -0 0.37 0.59 (Ochre) 0.25 X',
+      '0 J 0 j -0 w 10 M [-0 2.5]-0 d',
+      '3 4 m',
+      '5 6 L',
+      '7 9 L',
+      'b',
+    ];
+    const result = readNative(savedNative([body], date), date);
+    const path = result.document.layers[0]?.items[0];
+    const fill = path?.kind === 'path' ? path.fill?.paint : undefined;
+    const stroke = path?.kind === 'path' ? path.stroke : undefined;
+    const spot = stroke?.paint.kind === 'spot' ? stroke.paint.spot.alternate : undefined;
+    expect(
+      [fill?.kind === 'process' && fill.cmyk[0], spot?.space === 'cmyk' && spot.components[1], stroke?.width, stroke?.dash?.array[0], stroke?.dash?.phase].map(
+        value => Object.is(value, 0),
+      ),
+    ).toStrictEqual([true, true, true, true, true]);
+    expect(result.document).toStrictEqual(readNative(savedNative([body.map(line => line.replaceAll('-0', '0'))], date), date).document);
+    expect(result.skipped).toStrictEqual([]);
+  });
+
+  it('reads negative zero as positive zero in bleed', () => {
+    const zero = edited(nativeBytes, '%_3 /Real (BleedTopValue) ,', '%_0 /Real (BleedTopValue) ,');
+    const negative = edited(zero, '%_0 /Real (BleedTopValue) ,', '%_-0 /Real (BleedTopValue) ,');
+    const result = readNative(negative, date);
+    const { bleed } = result.document;
+    expect(Object.is(typeof bleed === 'object' && 'top' in bleed ? bleed.top : undefined, 0)).toBe(true);
+    expect(result.document).toStrictEqual(readNative(zero, date).document);
+    expect(result.skipped).toStrictEqual([]);
+  });
+
+  it('reads negative zero as positive zero in layer colour', () => {
+    const zero = writeNative({ ...document, layers: [{ name: 'Ink', color: [0, 83, 192], items: [] }] }).bytes;
+    const negative = edited(zero, ' 0 83 192 0 50 0 Lb', ' -0 83 192 0 50 0 Lb');
+    const result = readNative(negative, date);
+    expect(Object.is(result.document.layers[0]?.color?.[0], 0)).toBe(true);
+    expect(result.document).toStrictEqual(readNative(zero, date).document);
+    expect(result.skipped).toStrictEqual([]);
   });
 
   it('reads no artboard name when the native data marks it as the default name', () => {
@@ -1230,6 +1287,70 @@ describe('grammar of files saved by Illustrator', () => {
         ],
       ]);
       expect(result.skipped).toStrictEqual([]);
+    });
+
+    it.each([
+      { definition: 'CMYK components', fill: '0.07 0.19 0.31 0.43 (Copper Wash) 0.375 x', stroke: String.raw`0.07 0.19 0.31 0.44 (Copper\040Wash) 0.25 X` },
+      { definition: 'RGB components', fill: rgbSpot, stroke: '0.07 0.19 0.31 0.43 0.57 0.68 0.82 (Copper Wash) 0.25 1 XX' },
+      { definition: 'native CMYK components', fill: rgbSpot, stroke: '0.07 0.19 0.31 0.44 0.56 0.68 0.82 (Copper Wash) 0.25 1 XX' },
+      { definition: 'alternate space', fill: rgbSpot, stroke: '0.07 0.19 0.31 0.43 (Copper Wash) 0.25 X' },
+    ])('refuses one colorant with conflicting $definition across layers', ({ fill, stroke }) => {
+      const bytes = savedNative(
+        [
+          [...blackFill, fill, ...savedPath(first, ['f'])],
+          [...blackFill, '0 R', defaultStyle, stroke, ...savedPath(second, ['s'])],
+        ],
+        date,
+      );
+      const read = () => readNative(bytes, date);
+      expect(read).toThrow(ParseError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
+    });
+
+    const teal = '0.71 0.33 0.29 0.14 (Tidal Ink) 0.1875 x';
+    const otherTeal = '0.72 0.33 0.29 0.14 (Tidal Ink) 0.3125 x';
+
+    it.each([
+      { kind: 'hidden-object', lines: ['1 Xw', otherTeal, ...savedPath(second, ['f']), '0 Xw'], start: '2 10 m' },
+      { kind: 'guide', lines: [otherTeal, ...savedPath(second, ['(guide) *'])], start: '2 10 m' },
+      {
+        kind: 'appearance',
+        lines: savedEffect([otherTeal, ...savedPath(second, ['f'])], savedPath(third, ['n'])),
+        start: '0 Ae\ru\r',
+      },
+    ])('ignores a conflicting spot alternate used only by $kind', ({ kind, lines, start }) => {
+      const kept = [...blackFill, teal, ...savedPath(first, ['f'])];
+      const bytes = savedNative([[...kept, ...lines]], date);
+      const result = readNative(bytes, date);
+      const expected = readNative(savedNative([kept], date), date).document;
+      expect(result.document).toStrictEqual(expected);
+      expect(result.skipped).toStrictEqual([{ kind, count: 1, firstOffset: offsetOf(bytes, start) }]);
+      expect(writeIllustratorPdf(result.document)).toStrictEqual(writeIllustratorPdf(expected));
+    });
+
+    it('reports the second retained spot definition after a conflicting hidden paint', () => {
+      const laterTeal = '0.73 0.33 0.29 0.14 (Tidal Ink) 0.4375 x';
+      const bytes = savedNative(
+        [[...blackFill, teal, ...savedPath(first, ['f']), '1 Xw', otherTeal, ...savedPath(second, ['f']), '0 Xw', laterTeal, ...savedPath(third, ['f'])]],
+        date,
+      );
+      const read = () => readNative(bytes, date);
+      expect(read).toThrow(ParseError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, laterTeal) }));
+    });
+
+    it('reads and writes two spot definitions that round to the same components', () => {
+      const native = (green: string): Uint8Array =>
+        savedNative([[...blackFill, rgbSpot, ...savedPath(first, ['f']), rgbSpot.replace('0.68', green), ...savedPath(second, ['f'])]], date);
+      const result = readNative(native('0.680000000049'), date);
+      expect(result.skipped).toStrictEqual([]);
+      const roundTrip = readNative(writeNative(result.document).bytes, date);
+      expect(roundTrip.document).toStrictEqual(readNative(native('0.68'), date).document);
+      expect(roundTrip.skipped).toStrictEqual([]);
+      const conflicting = native('0.680000000051');
+      const read = () => readNative(conflicting, date);
+      expect(read).toThrow(ParseError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(conflicting, '0.680000000051') }));
     });
 
     it('reads a compound path whose RGB spot fill is written with two decimal spellings', () => {
@@ -2450,13 +2571,17 @@ describe('skipped content', () => {
     }
   });
 
-  it('leaves out a translucent clipping group containing only its clipping path', () => {
-    const { bytes, items, skipped } = readBody([...blackFill, '0 Ae', 'q', ...savedPath(fourth, ['h', 'W', 'n']), 'Q', ...clipOpacityTrailer]);
-    expect(items).toStrictEqual([]);
-    expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: startOf(bytes, '0 Ae\rq') }]);
-    const error = refusal(bytes);
-    expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-object-transparency' });
+  it.each([
+    { name: 'an opaque', trailer: ['9 () XW'], expected: { ...clipItem, items: [] } },
+    { name: 'a translucent', trailer: clipOpacityTrailer, expected: { ...clipWithOpacity(0.42), items: [{ ...clipItem, items: [] }] } },
+  ])('round trips $name clipping group containing only its clipping path', ({ trailer, expected }) => {
+    const bytes = savedNative([[...blackFill, '0 Ae', 'q', ...savedPath(fourth, ['h', 'W', 'n']), 'Q', ...trailer, ...savedPath(first, ['f'])]], date);
+    const read = readNative(bytes, date, 'refuse');
+    expect(read.document.layers[0]?.items).toStrictEqual([expected, kept]);
+    expect(read.skipped).toStrictEqual([]);
+    const roundTrip = readNative(writeNative(read.document).bytes, date, 'refuse');
+    expect(roundTrip.document).toStrictEqual(read.document);
+    expect(roundTrip.skipped).toStrictEqual([]);
   });
 
   it.each([
@@ -2465,6 +2590,14 @@ describe('skipped content', () => {
   ])('reads the clipping group opacity boundary $opacity', ({ opacity, expected }) => {
     const { items, skipped } = readBody([...blackFill, ...clipBody, `0 ${String(opacity)} 0 2 0 Xy`, ...clipOpacityTrailer.slice(1)]);
     expect(items).toStrictEqual([expected]);
+    expect(skipped).toStrictEqual([]);
+  });
+
+  it('reads negative zero as positive zero in clipping group opacity', () => {
+    const { items, skipped } = readBody([...blackFill, ...clipBody, '0 -0 0 2 0 Xy', ...clipOpacityTrailer.slice(1)]);
+    const [group] = items;
+    expect(Object.is(group?.kind === 'group' ? group.opacity : undefined, 0)).toBe(true);
+    expect(items).toStrictEqual([clipWithOpacity(0)]);
     expect(skipped).toStrictEqual([]);
   });
 

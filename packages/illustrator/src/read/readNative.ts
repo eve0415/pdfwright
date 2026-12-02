@@ -26,6 +26,7 @@ import type { PdfDate } from '@pdfwright/core';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
+import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, spotNameBytes, spotNameKey } from '../model/spotName.ts';
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
@@ -113,7 +114,7 @@ const real = (token: string | undefined, offset: number): number => {
   if (token === undefined || token === '' || !Number.isFinite(value)) {
     throw new ParseError(`expected a native number, got ${token ?? 'nothing'}`, offset);
   }
-  return value;
+  return value === 0 ? 0 : value;
 };
 
 const numbers = (tokens: ReadonlyArray<string>, offset: number): Array<number> => tokens.map(token => real(token, offset));
@@ -396,6 +397,8 @@ interface LayerState {
   readonly ambiguous: Set<GraphicKey>;
   /** The identity given to each paint and transparency line text. */
   readonly identities: Map<string, number>;
+  /** Source offsets of spot paint definitions, in native line order. */
+  readonly spotOffsets: Map<SpotColor, number>;
   /** The transparency line other than the neutral one that set the transparency in effect when no object has used it yet. */
   unusedTransparency: LineRecord | undefined;
   /** A clipping group with opacity adds an ordinary group to the model, so the layer needs a second depth check. */
@@ -425,6 +428,7 @@ const initialLayerState = (lock: boolean): LayerState => ({
   saved: [],
   ambiguous: new Set(),
   identities: new Map(),
+  spotOffsets: new Map(),
   unusedTransparency: undefined,
   wrapsClip: false,
   groupOffsets: new WeakMap(),
@@ -646,6 +650,9 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   if (paintOperator !== null) {
     const record = cursor.takeRecord();
     const paint = paintOperator[1] === undefined ? parsePaint(record) : readRgbSpot(record);
+    if (paint.kind === 'spot') {
+      state.spotOffsets.set(paint.spot, record.offset);
+    }
     // A paint is identified by its value, so that the same colour written two ways is one paint.
     const channel = FILL_PAINTS.has(paintOperator[1] ?? paintOperator[2] ?? '') ? 'fill' : 'stroke';
     setGraphic(state, channel, tagged(state, JSON.stringify(paint), paint));
@@ -1295,9 +1302,6 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       if (end.opacity === 1 || (clip.items.length === 0 && log.mark() > mark)) {
         return { item: clip };
       }
-      if (clip.items.length === 0) {
-        return { skip: 'object-transparency', description: 'native clipping group with opacity and only a clipping path' };
-      }
       state.wrapsClip = true;
       state.groupOffsets.set(clip, offset);
       return { item: { kind: 'group', locked, ...end, items: [clip] } };
@@ -1490,7 +1494,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       log.skip(skip, offset, description);
       previous = { offset, mark, kept: false, named, emptied: false };
     } else if ((read.item.kind === 'group' || read.item.kind === 'clipGroup') && read.item.items.length === 0 && log.mark() > mark) {
-      // validateDocument rejects an empty group, and a clipping group is written with an item before its clipping path.
+      // Keep the inner skip counts for a group emptied by skips.
       log.skip('emptied-group', offset, 'native group whose items were all left out');
       previous = { offset, mark, kept: false, named: false, emptied: true };
     } else {
@@ -1515,7 +1519,50 @@ const checkModelDepth = (items: ReadonlyArray<Item>, offsets: WeakMap<Item, numb
   }
 };
 
-const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog): Layer => {
+const collectKeptSpots = (items: ReadonlyArray<Item>, kept: Set<SpotColor>): void => {
+  for (const item of items) {
+    if (item.kind === 'path') {
+      const fill = item.fill?.paint;
+      const stroke = item.stroke?.paint;
+      if (fill?.kind === 'spot') {
+        kept.add(fill.spot);
+      }
+      if (stroke?.kind === 'spot') {
+        kept.add(stroke.spot);
+      }
+    } else if (item.kind === 'raster') {
+      if (item.color.space === 'spot') {
+        kept.add(item.color.spot);
+      }
+    } else {
+      collectKeptSpots(item.items, kept);
+    }
+  }
+};
+
+type SpotAlternates = Map<string, SpotColor['alternate']>;
+
+const checkKeptSpots = (items: ReadonlyArray<Item>, offsets: ReadonlyMap<SpotColor, number>, spots: SpotAlternates): void => {
+  if (offsets.size === 0) {
+    return;
+  }
+  // An entire group can be discarded after its paints are read. Check only retained paints, in the order their definitions appear.
+  const kept = new Set<SpotColor>();
+  collectKeptSpots(items, kept);
+  for (const [spot, offset] of offsets) {
+    if (kept.has(spot)) {
+      const key = spotNameKey(spotNameBytes(spot));
+      const earlier = spots.get(key);
+      if (earlier === undefined) {
+        spots.set(key, spot.alternate);
+      } else if (!sameAlternate(earlier, spot.alternate)) {
+        throw new ParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
+      }
+    }
+  }
+};
+
+const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog, spots: SpotAlternates): Layer => {
   const cursor = cursorFrom(records, axes);
   expectLine(cursor, '%AI5_BeginLayer');
   const lbLine = cursor.takeRecord();
@@ -1577,6 +1624,7 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   expectLine(cursor, 'LB');
   expectLine(cursor, '%AI5_EndLayer--');
   const color: readonly [number, number, number] = [real(lb[8], lbLine.offset), real(lb[9], lbLine.offset), real(lb[10], lbLine.offset)];
+  checkKeptSpots(items, state.spotOffsets, spots);
   return { name, visible: lb[0] === '1', locked: lb[2] === '0', opacity, color, items };
 };
 
@@ -1963,7 +2011,8 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   const log = skipLog(unsupportedContent);
   const spans = layerSpans(records);
   refuseOutsideLayers(records, spans);
-  const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log));
+  const spots: SpotAlternates = new Map();
+  const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots));
   const title = header.get('%%Title');
   const document: IllustratorDocument = {
     artboards,
