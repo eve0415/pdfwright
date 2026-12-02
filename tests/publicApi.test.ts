@@ -338,7 +338,7 @@ describe('@pdfwright/core', () => {
     ]).bytes;
     const document = loadDocument(bytes, { parsedObjectCacheBytes: 0 });
     const reference = pdfReference(4, 0);
-    // One read costs about 2,400 bytes: the raw and inflated stream, its dictionary and the syntax lexed.
+    // One read of the stream fits in 3,000 processed bytes and two do not.
     expect(withBudget([document], { maxProcessedBytes: 3000 }, () => document.decodeStream(reference).data)).toStrictEqual(data);
     expect(() => withBudget([document], { maxProcessedBytes: 3000 }, () => [document.decodeStream(reference), document.decodeStream(reference)])).toThrow(
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
