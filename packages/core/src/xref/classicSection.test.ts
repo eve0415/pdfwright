@@ -5,6 +5,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { currentMeter, withOperation } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -63,12 +64,55 @@ const parseErrorOffset = (run: () => void): { readonly offset: number } | string
 const entries = (section: ClassicSection): Array<Array<number | string>> =>
   section.entries.map(entry => [entry.objectNumber, entry.type, entry.location, entry.generation]);
 
+const generationSection = (generation: number): string => `xref\n7 1\n17 ${String(generation)} f\ntrailer<<>>`;
+
 const size = (section: ClassicSection): number | undefined => {
   const value = section.trailer.get(pdfName('Size').bytes);
   return value?.kind === 'integer' ? value.value : undefined;
 };
 
 describe('classic cross-reference sections', () => {
+  it('accepts a zero subsection count and refuses a negative count at the header', () => {
+    expect(entries(read('xref\n7 0\ntrailer<<>>'))).toStrictEqual([]);
+    const run = (): ClassicSection => read('xref\n7 -1\ntrailer<<>>');
+    expect(run).toThrow(ParseError);
+    expect(run).toThrow(expect.objectContaining({ offset: 5 }));
+  });
+
+  it('accepts generations at both ends of the index slot and refuses their neighbours', () => {
+    // The index retains an unsigned 32-bit generation, including values read from nonconforming files.
+    for (const generation of [0, 4_294_967_295]) {
+      expect(entries(read(generationSection(generation)))).toStrictEqual([[7, 'free', 17, generation]]);
+    }
+    for (const generation of [-1, 4_294_967_296]) {
+      const run = (): ClassicSection => read(generationSection(generation));
+      expect(run).toThrow(ParseError);
+      expect(run).toThrow(expect.objectContaining({ offset: 9 }));
+    }
+  });
+
+  it('charges section syntax and trailer values at the processed-byte limit', () => {
+    const text = 'xref\n7 1\n0000000017 00002 n \ntrailer<<>>';
+    // The lexer scans every byte once and parses one dictionary value, charged as 128 bytes.
+    const charged = text.length + 128;
+    const run = (maxProcessedBytes: number): readonly [Array<Array<number | string>>, number] =>
+      withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => [entries(read(text)), currentMeter().used]);
+    expect(run(charged)).toStrictEqual([[[7, 'file', 17, 2]], charged]);
+    expect(() => run(charged - 1)).toThrow(ResourceLimitError);
+    expect(() => run(charged - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('charges the bytes scanned before a section is refused', () => {
+    const text = 'x';
+    withOperation([], { maxProcessedBytes: 1, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+      expect(parseErrorOffset(() => read(text))).toStrictEqual({ offset: 0 });
+      expect(currentMeter().used).toBe(1);
+    });
+    const run = (): ClassicSection => withOperation([], { maxProcessedBytes: 0, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => read(text));
+    expect(run).toThrow(ResourceLimitError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('reads subsections of 20-byte entries and the trailer', () => {
     const text = 'xx\nxref\n0 3\n0000000003 65535 f \n0000000017 00000 n \n0000000081 00002 n\r\n7 1\n0000000331 00000 n \ntrailer\n<</Size 8>>\nstartxref';
     const section = read(text, { offset: 3 });

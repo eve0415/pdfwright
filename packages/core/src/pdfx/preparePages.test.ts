@@ -229,6 +229,17 @@ const grow = ([left, bottom, right, top]: readonly [number, number, number, numb
   [left - dl, bottom - db, right + dr, top + dt] as const;
 
 describe('pdfx page preparation', () => {
+  it('distinguishes direct font Resources whose real alpha values differ', () => {
+    // ISO 32000-1:2008, 9.6.5: the shared glyph uses each font's Resources, so only the second selection uses the transparent graphics state.
+    const document = single(`<</Font<</A ${type3('<</ca 1.0>>')}/B ${type3('<</ca 0.25>>')}>>>>`, streamBody('', 'BT /A 12 Tf (a) Tj /B 12 Tf (a) Tj ET'), [
+      { number: 6, body: streamBody('', '0 0 d0 /GS gs 0 0 1 1 re f') },
+    ]);
+    expect([preparePdfX4Pages(document), pageGroup(document, 0)]).toStrictEqual([
+      { addedTrimBoxes: [], addedPageGroups: [0] },
+      { S: pdfName('Transparency'), CS: pdfName('DeviceCMYK'), I: { kind: 'boolean', value: true } },
+    ]);
+  });
+
   it('adds MediaBox-sized TrimBoxes and an isolated CMYK group only to the transparent page', () => {
     const document = loadDocument(source().bytes);
     const result = preparePdfX4Pages(document);
