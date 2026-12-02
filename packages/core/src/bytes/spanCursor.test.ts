@@ -1,6 +1,29 @@
 import { expect, it } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+
 import { SpanCursor } from './spanCursor.ts';
+
+it.each(['detach', 'shrink'] as const)('rechecks the current span after %s without advancing the cursor', change => {
+  const buffer = new ArrayBuffer(3, { maxByteLength: 4 });
+  const first = new Uint8Array(buffer);
+  first.set([19, 53, 97]);
+  const cursor = new SpanCursor({ spans: [first, Uint8Array.of(131)], byteLength: 4 });
+  cursor.skip(1);
+  cursor.checkCurrentSpan();
+  expect([cursor.position, cursor.remaining, cursor.peek(0)]).toStrictEqual([1, 3, 53]);
+  if (change === 'detach') {
+    buffer.transfer();
+  } else {
+    buffer.resize(2);
+  }
+  const check = () => {
+    cursor.checkCurrentSpan();
+  };
+  expect(check).toThrow(InvalidArgumentError);
+  expect(check).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+  expect([cursor.position, cursor.remaining]).toStrictEqual([1, 3]);
+});
 
 it('looks ahead through successive spans and takes only bytes from the current span', () => {
   const first = Uint8Array.of(19, 23);

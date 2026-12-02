@@ -26,6 +26,7 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 
 import { internalsOf, withDocumentOperation } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
+import { readDecodedStream } from './loadedStreams.ts';
 import { currentMeter } from './operation.ts';
 
 const reference = pdfReference(4, 0);
@@ -66,6 +67,51 @@ const ascii85 = latin1Bytes('5sdq,~>');
 const runLength = Uint8Array.of(3, ...raw, 128);
 
 describe('loaded stream decoding', () => {
+  it('keeps the operation error when decoding exhausts equal operation and filter budgets', () => {
+    const plain = Uint8Array.from({ length: 16_384 }, (_, index) => (index * 37 + 11) % 256);
+    const data = deflateZlib(plain);
+    const fits = load('/Filter/FlateDecode', data, { maxProcessedBytes: data.length + plain.length });
+    const short = load('/Filter/FlateDecode', data, { maxProcessedBytes: data.length + plain.length - 1 });
+    for (const document of [fits, short]) {
+      expect(document.encodedStream(reference).data).toStrictEqual(data);
+    }
+    expect(fits.decodeStream(reference, { maxFilterOutputBytes: plain.length })).toStrictEqual({
+      data: plain,
+      filterOutputBytes: plain.length,
+      remainingFilters: [],
+      warnings: [],
+    });
+    const read = () => short.decodeStream(reference, { maxFilterOutputBytes: plain.length - 1 });
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('accepts an empty stream at a zero-byte decoded limit and refuses one byte', () => {
+    expect(load('', new Uint8Array()).decodeStream(reference, { maxDecodedBytes: 0 })).toStrictEqual({
+      data: new Uint8Array(),
+      filterOutputBytes: 0,
+      remainingFilters: [],
+      warnings: [],
+    });
+    const document = load('', Uint8Array.of(17));
+    const read = () => document.decodeStream(reference, { maxDecodedBytes: 0 });
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it('refuses non-object decode options with a typed error', () => {
+    const document = load('', raw);
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new Error('expected a loaded document');
+    }
+    for (const options of [null, false, 17, 'options']) {
+      const read = () => withDocumentOperation(document, () => readDecodedStream(internals.objects, reference, 100, options));
+      expect(read).toThrow(InvalidArgumentError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+    }
+  });
+
   it.each([
     { name: 'FlateDecode', data: deflateZlib(raw), expected: raw },
     { name: 'LZWDecode', data: lzw(raw), expected: raw },
@@ -427,6 +473,18 @@ describe('stream read refusals', () => {
 });
 
 describe('encoded stream ownership', () => {
+  it.each(['decode', 'full save'] as const)('refuses a detached unread stream segment during %s', operation => {
+    const file = fixture(streamBody('', '17 29 m'));
+    const start = file.text.indexOf('4 0 obj');
+    const end = file.text.indexOf('endobj', start) + 'endobj'.length;
+    const middle = file.bytes.slice(start, end);
+    const document = loadDocument([file.bytes.slice(0, start), middle, file.bytes.slice(end)]);
+    middle.buffer.transfer();
+    const read = () => (operation === 'decode' ? document.decodeStream(reference) : document.save({ mode: 'full' }));
+    expect(read).toThrow(InvalidArgumentError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+  });
+
   it('keeps the written Length when it differs from the stored byte count', () => {
     const document = loadDocument(fixture(`<</Length 99>>\nstream\n${latin1Text(raw)}\nendstream`).bytes);
     const stored = document.encodedStream(reference);

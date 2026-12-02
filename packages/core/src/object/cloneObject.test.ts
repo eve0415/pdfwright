@@ -123,6 +123,16 @@ const cyclic = (): PdfDirectObject => {
 };
 
 describe('object copies', () => {
+  it('starts repeated-value accounting at the copy depth boundary', () => {
+    const shared = pdfArray([pdfInteger(17), pdfInteger(29)]);
+    const value = pdfArray([shared, shared]);
+    const limits = { recursionDepth: 1, trackAfterValues: 1000, maxRepeatedValues: 2 };
+    expect(copyWith(value, limits)).toStrictEqual(value);
+    const copy = () => copyWith(value, { ...limits, maxRepeatedValues: 1 });
+    expect(copy).toThrow(ResourceLimitError);
+    expect(copy).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+  });
+
   it.each(['array', 'dictionary'] as const)('copies %s nesting deeper than a call stack holds, sharing nothing', kind => {
     const depth = 100_000;
     const key = pdfName('K').bytes;

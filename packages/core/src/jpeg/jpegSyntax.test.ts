@@ -1,10 +1,91 @@
 import { describe, expect, it } from 'vitest';
 
+import { byteView, SpanView } from '../bytes/spanView.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
+import { atEveryCut } from '../testing/streamCuts.ts';
 
-import { buildHuffmanTable, EntropyReader } from './jpegSyntax.ts';
+import { buildHuffmanTable, EntropyReader, entropyReader, segment } from './jpegSyntax.ts';
 
 const zeroCode = () => buildHuffmanTable(Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xc1), 0, 1);
+
+it('accepts the two-byte marker length and refuses a one-byte length', () => {
+  const valid = Uint8Array.of(0, 2);
+  for (const data of [valid, ...atEveryCut(valid)]) {
+    expect(segment(byteView(data), 0)).toStrictEqual({ start: 2, end: 2 });
+  }
+  const invalid = Uint8Array.of(0, 1);
+  for (const data of [invalid, ...atEveryCut(invalid)]) {
+    const read = () => segment(byteView(data), 0);
+    expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'image-invalid', offset: 0 }));
+  }
+});
+
+it('extends signed entropy values on both sides of the sign boundary', () => {
+  const bytes = Uint8Array.of(0, 0x73, 0);
+  for (const data of [bytes, ...atEveryCut(bytes)]) {
+    const reader = entropyReader(byteView(data), 1, 2);
+    expect([reader.signed(0), reader.signed(3), reader.signed(3)]).toStrictEqual([0, -4, 4]);
+    reader.finish();
+  }
+});
+
+it('reads every entropy bit across spans and refuses the first bit past the scan', () => {
+  const bytes = Uint8Array.of(0xa6, 0x53, 0x96);
+  for (const data of atEveryCut(bytes)) {
+    const reader = entropyReader(byteView(data), 0, bytes.length);
+    expect([reader.bitsOf(5), reader.bitsOf(19)]).toStrictEqual([0x14, 0x06_53_96]);
+    reader.finish();
+    const read = () => reader.bit();
+    expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'image-truncated', offset: 3 }));
+  }
+});
+
+it('removes stuffed bytes across every entropy span boundary', () => {
+  for (const [bytes, expected] of [
+    [Uint8Array.of(0xa6, 0xff, 0, 0x53, 0x96), [0xa6, 0xff, 0x53, 0x96]],
+    [Uint8Array.of(0xa6, 0x53, 0xff, 0, 0x96), [0xa6, 0x53, 0xff, 0x96]],
+  ] as const) {
+    for (const data of atEveryCut(bytes)) {
+      const reader = entropyReader(byteView(data), 0, bytes.length);
+      expect([reader.bitsOf(8), reader.bitsOf(8), reader.bitsOf(8), reader.bitsOf(8)]).toStrictEqual(expected);
+      reader.finish();
+    }
+  }
+});
+
+it('refuses a restart number without its FF prefix across spans', () => {
+  for (const bytes of [Uint8Array.of(0x7f, 0xd0), Uint8Array.of(0x7f, 0, 0xd0, 0xbf)]) {
+    for (const data of atEveryCut(bytes)) {
+      const reader = entropyReader(byteView(data), 0, bytes.length);
+      expect(reader.huffman(zeroCode())).toBe(0xc1);
+      let failure: unknown;
+      try {
+        reader.restart(0);
+      } catch (error: unknown) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(ParseError);
+      expect(failure).toMatchObject({ reason: 'image-invalid', offset: 2 });
+    }
+  }
+});
+
+it('rechecks the entropy span cached before returning control to the caller', () => {
+  const first = Uint8Array.of(0xa6, 0x53, 0x96);
+  const view = new SpanView({ byteLength: 4, spans: [first, Uint8Array.of(0x7f)] });
+  const reader = entropyReader(view, 0, 4);
+  expect(reader.bitsOf(5)).toBe(0x14);
+  reader.checkInput();
+  first.buffer.transfer();
+  const check = () => {
+    reader.checkInput();
+  };
+  expect(check).toThrow(InvalidArgumentError);
+  expect(check).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+});
 
 describe('JPEG entropy reader', () => {
   it('decodes canonical Huffman codes of every length from one to sixteen bits', () => {

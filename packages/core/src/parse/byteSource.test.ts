@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { byteRange, byteView } from '../bytes/spanView.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
@@ -39,6 +40,22 @@ const ignore = (): void => {
 };
 
 const joined = (views: ReadonlyArray<Uint8Array>): string => views.map(view => new TextDecoder('latin1').decode(view)).join('');
+
+it.each(['detach', 'shrink'] as const)('refuses a retained segment changed by %s before returning a parsing window', change => {
+  const buffer = new ArrayBuffer(3, { maxByteLength: 4 });
+  const middle = new Uint8Array(buffer);
+  middle.set([17, 29, 43]);
+  const source = new ByteSource([Uint8Array.of(5), middle, Uint8Array.of(71)]);
+  expect(source.window(2)).toStrictEqual({ bytes: Uint8Array.of(17, 29, 43), base: 1, final: false, sourceLength: 5 });
+  if (change === 'detach') {
+    buffer.transfer();
+  } else {
+    buffer.resize(2);
+  }
+  const read = () => source.window(2);
+  expect(read).toThrow(InvalidArgumentError);
+  expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+});
 
 describe('segmented byte source', () => {
   const text = '%PDF-1.7 <</Key/Value/Duplicate 1/Duplicate 2/Array[1 2 3 0 R (string)]>> trailing';

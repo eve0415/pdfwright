@@ -704,6 +704,22 @@ const ends = (input: PdfStream & { readonly data: Uint8Array }, finalLimit?: num
 };
 
 describe('decoding with the end of each filter', () => {
+  it('charges encoded and decoded bytes at the work limit and propagates one byte past it', () => {
+    const bytes = latin1Bytes('112B>');
+    for (const data of [bytes, ...atEveryCut(bytes)]) {
+      const input = stream(data, [['Filter', pdfName('ASCIIHexDecode')]]);
+      const meter = processedBytesBudget(7);
+      expect(decodeWithEnds(input, { maxDecodedBytes: 2, meter, warn: ignore }, 2)).toStrictEqual({
+        steps: [{ input: data, data: Uint8Array.of(17, 43), end: 5 }],
+        remainingFilters: [],
+      });
+      expect(meter.used).toBe(7);
+      const read = () => decodeWithEnds(input, { maxDecodedBytes: 2, meter: processedBytesBudget(6), warn: ignore }, 2);
+      expect(read).toThrow(ResourceLimitError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    }
+  });
+
   // A zlib stream of eight bytes, written as hexadecimal digits with white space after its >.
   const zlib = deflateZlib(latin1Bytes('ABCDEFGH'));
   const chained = () => stream(latin1Bytes(`${new TextDecoder().decode(hexText(zlib))}>\n `), [['Filter', pdfArray([pdfName('AHx'), pdfName('Fl')])]]);

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { DEFAULT_COPY_LIMITS } from '../../object/valueWalk.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../../parse/lexer.ts';
 import { VALUE_WEIGHT, parseObject } from '../../parse/parseObject.ts';
@@ -136,4 +136,18 @@ describe('properties', () => {
       }),
     );
   });
+});
+
+it.each([
+  { name: 'reference generations', values: [pdfReference(8, 1), pdfReference(8, 1), pdfReference(8, 2)] },
+  { name: 'fractional real values', values: [pdfReal(1.25), pdfReal(1.25), pdfReal(1.75)] },
+])('keeps distinct $name in group keys', ({ values }) => {
+  const keys = withOperation([], { maxProcessedBytes: 100_000, maxImageBytes: 0 }, () =>
+    values.map(value => groupValue(pdfDictionary(new PdfDictionaryEntries([[pdfName('K').bytes, value]])))),
+  );
+  expect(keys.map(left => keys.map(right => left === right))).toStrictEqual([
+    [true, true, false],
+    [true, true, false],
+    [false, false, true],
+  ]);
 });
