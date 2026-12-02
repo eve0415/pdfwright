@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+
 import { toUnicodeCMap } from './toUnicodeCMap.ts';
 
 const text = (units: ReadonlyArray<string>): string => new TextDecoder().decode(toUnicodeCMap(units));
@@ -79,6 +81,14 @@ describe('toUnicodeCMap', () => {
       '<0003> <0004> <845B>',
       'endbfrange',
     ]);
+  });
+
+  it('writes a 512-byte destination and rejects one more UTF-16 code unit', () => {
+    const source = '𠮷'.repeat(128);
+    expect(body([source])).toStrictEqual(['1 beginbfchar', `<0001> <${'D842DFB7'.repeat(128)}>`, 'endbfchar']);
+    const write = () => toUnicodeCMap([source + 'A']);
+    expect(write).toThrow(ResourceLimitError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'glyph-cluster-text' }));
   });
 
   it('writes no mappings for no CIDs', () => {
