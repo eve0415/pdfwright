@@ -58,7 +58,10 @@ import { validateSavedPageBoxes } from './savedPageBoxes.ts';
 export interface LoadOptions {
   /** Largest decoded size of one stream, in bytes; default 16 MiB. */
   maxDecodedBytes?: number;
-  /** Deepest nesting of arrays and dictionaries; default 256. */
+  /**
+   * Deepest nesting of arrays and dictionaries; default 256. Parsing honours a larger value, keeping the arrays and dictionaries past 256 levels on a stack of its own rather than the call stack, and `maxObjectValues` bounds how deep one object can nest as well.
+   * Some operations still walk a value one call per level, so on a value nested thousands of levels deep they can exhaust the runtime's call stack and throw its RangeError: among them `compareDocuments` on content operands, `save` of an object that `set` changed when both its value in the file and its new value nest that deep, and loading a damaged file that holds such a value and must be reconstructed.
+   */
   maxNesting?: number;
   /** Most steps of repeated work that `convertToCmyk` may spend on content that forms, patterns, annotation appearances and Type 3 glyphs paint; default 16,777,216. */
   maxCarrierScanSteps?: number;
