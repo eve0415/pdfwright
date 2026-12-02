@@ -301,9 +301,9 @@ const written = (depth: number): string => `[1 ${'['.repeat(depth - 4)}<</A 5/B[
 describe('nesting past the recursion depth', () => {
   // Each array is one value; each dictionary is one value and its key one more, and the integer inside them is the last.
   describe.each([
-    { kind: 'array', count: 100_001, valuesAtRefusal: 100_000, positionAtRefusal: 100_000 },
-    { kind: 'dictionary', count: 200_001, valuesAtRefusal: 199_999, positionAtRefusal: 399_998 },
-  ] as const)('$kind', ({ kind, count, valuesAtRefusal, positionAtRefusal }) => {
+    { kind: 'array', count: 100_001, valuesAtRefusal: 100_000, positionAtRefusal: 100_000, positionAtLastValue: 100_001 },
+    { kind: 'dictionary', count: 200_001, valuesAtRefusal: 199_999, positionAtRefusal: 399_998, positionAtLastValue: 400_002 },
+  ] as const)('$kind', ({ kind, count, valuesAtRefusal, positionAtRefusal, positionAtLastValue }) => {
     const source = deepSource(kind, 100_000);
 
     it.each(['direct', 'annotated'] as const)('parses 100,000 levels %s when maxNesting allows them, without using the call stack per level', mode => {
@@ -318,17 +318,21 @@ describe('nesting past the recursion depth', () => {
     });
 
     it.each(['direct', 'annotated'] as const)('refuses the level past a maxNesting of 99,999 after counting it (%s)', mode => {
-      const { lexer } = readerOf(source);
-      expect(() => readers[mode](lexer, 99_999, fileLimit(count))).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-nesting' }));
-      expect([lexer.values, lexer.position]).toStrictEqual([valuesAtRefusal, positionAtRefusal]);
+      expect(record(source, mode, 99_999, fileLimit(count))).toStrictEqual([
+        ['ResourceLimitError', 'max-nesting', undefined],
+        [],
+        valuesAtRefusal,
+        positionAtRefusal,
+      ]);
     });
 
     it.each(['direct', 'annotated'] as const)('refuses one value past maxObjectValues at the innermost value (%s)', mode => {
-      const { lexer } = readerOf(source);
-      expect(() => readers[mode](lexer, 100_000, fileLimit(count - 1))).toThrow(
-        expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-object-values' }),
-      );
-      expect(lexer.values).toBe(count);
+      expect(record(source, mode, 100_000, fileLimit(count - 1))).toStrictEqual([
+        ['ResourceLimitError', 'max-object-values', undefined],
+        [],
+        count,
+        positionAtLastValue,
+      ]);
     });
   });
 
