@@ -534,7 +534,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `invalid-stream-data` — A stream's spans or byte length are invalid.
 - `detached-input` — An input buffer was detached or resized below a retained byte range.
 - `invalid-rational` — A rational value has a denominator that is not positive.
-- `cyclic-object` — An array or dictionary to copy or write contains itself.
+- `cyclic-object` — An array or dictionary being copied, written, compared or digested contains itself.
 - `sparse-array` — An array to copy or write has a hole or an undefined item.
 - `stream-options` — A decoded stream read has invalid options.
 
