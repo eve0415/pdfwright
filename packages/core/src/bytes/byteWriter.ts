@@ -63,11 +63,11 @@ export class ByteWriter {
     this.used += length;
   }
 
-  toUint8Array(): Uint8Array {
+  toUint8Array(): Uint8Array<ArrayBuffer> {
     return this.buffer.slice(0, this.used);
   }
 
-  drain(): Uint8Array {
+  drain(): Uint8Array<ArrayBuffer> {
     const result = this.toUint8Array();
     this.buffer = new Uint8Array(256);
     this.used = 0;

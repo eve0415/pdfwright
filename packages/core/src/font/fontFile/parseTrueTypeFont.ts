@@ -84,7 +84,7 @@ export interface TrueTypeFont {
   /** The tags of the font's tables, sorted. */
   readonly tableTags: ReadonlyArray<string>;
   /** A copy of the bytes of the table with this tag, inflated for a WOFF file, or undefined when the font has no such table. */
-  readonly table: (tag: string) => Uint8Array | undefined;
+  readonly table: (tag: string) => Uint8Array<ArrayBuffer> | undefined;
   /** The glyph ID the Unicode `cmap` subtable maps a code point to; 0 when it maps it to nothing, to a glyph past glyphCount, or when the argument is not a code point. */
   readonly glyphId: (codePoint: number) => number;
   /** Whether `glyphId(codePoint)` is not 0. */
@@ -218,7 +218,7 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
     familyName: names?.familyName,
     embedding: os2 === undefined ? undefined : embeddingOf(os2),
     tableTags: Object.freeze([...tables.keys()].toSorted()),
-    table: (tag: string): Uint8Array | undefined => {
+    table: (tag: string): Uint8Array<ArrayBuffer> | undefined => {
       const bytes = tables.get(tag);
       // new Uint8Array copies the elements, where slice on a subclass such as Node.js Buffer returns a view.
       return bytes === undefined ? undefined : new Uint8Array(bytes);

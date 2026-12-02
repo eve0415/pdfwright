@@ -6,24 +6,27 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { iccSignature } from './iccSignature.ts';
 
 /** A colour lookup table with grid dimensions, channel counts, and 8-bit or 16-bit samples; parsing caps it at 16,777,216 entries with ResourceLimitError under ICC.1:2022, 10.10–10.11. */
-export interface Clut {
+export interface Clut<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   readonly gridPoints: ReadonlyArray<number>;
   readonly inputChannels: number;
   readonly outputChannels: number;
-  readonly values: Uint8Array | Uint16Array;
+  readonly values: Uint8Array<Buffer> | Uint16Array<Buffer | ArrayBuffer>;
 }
 
 /** A lut8 or lut16 pipeline with matrix, input curves, CLUT, and output curves under ICC.1:2022, 10.10–10.11; invalid tag data raises InvalidProfileError reason `bad-tag-data`. */
-export interface TableLut {
+export interface TableLut<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   readonly kind: 'lut8' | 'lut16';
   readonly matrix: Matrix3;
-  readonly input: ReadonlyArray<Curve>;
-  readonly clut: Clut;
-  readonly output: ReadonlyArray<Curve>;
+  readonly input: ReadonlyArray<Curve<Buffer>>;
+  readonly clut: Clut<Buffer>;
+  readonly output: ReadonlyArray<Curve<Buffer>>;
 }
 
-const table = (view: DataView, config: { offset: number; count: number; channels: number; width: 1 | 2 }): Array<Curve> => {
-  const result: Array<Curve> = [];
+const table = <Buffer extends ArrayBufferLike>(
+  view: DataView<Buffer>,
+  config: { offset: number; count: number; channels: number; width: 1 | 2 },
+): Array<Curve<Buffer>> => {
+  const result: Array<Curve<Buffer>> = [];
   for (let channel = 0; channel < config.channels; channel++) {
     const start = config.offset + channel * config.count * config.width;
     const values = config.width === 1 ? new Uint8Array(view.buffer, view.byteOffset + start, config.count) : new Uint16Array(config.count);
@@ -59,7 +62,7 @@ const dimensions = (view: DataView, offset: number, width: 1 | 2) => {
   return { inputChannels, outputChannels, grid, inputCount, outputCount, clutEntries };
 };
 
-export const readLut = (bytes: Uint8Array, offset: number, limit: number): TableLut => {
+export const readLut = <Buffer extends ArrayBufferLike>(bytes: Uint8Array<Buffer>, offset: number, limit: number): TableLut<Buffer> => {
   // ICC.1:2022, 10.10 Table 40 and 10.11 Table 44 specify the mft2 and mft1 layouts and matrix → input → CLUT → output order.
   const name = iccSignature(bytes, offset);
   if (name !== 'mft1' && name !== 'mft2') {

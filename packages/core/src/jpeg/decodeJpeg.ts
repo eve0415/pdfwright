@@ -51,7 +51,7 @@ export interface DecodedJpeg {
    */
   readonly invertedCmyk: boolean;
   /** The ICC profile reassembled from APP2 `ICC_PROFILE` segments (ICC.1:2022, Annex B.4), or undefined when the file has none. It is returned as bytes and not parsed; `parseIccProfile` reads it. */
-  readonly iccProfile: Uint8Array | undefined;
+  readonly iccProfile: Uint8Array<ArrayBuffer> | undefined;
   /** The Orientation value (1 to 8) of the first APP1 Exif segment's primary image directory, or undefined when there is none or it cannot be read. The samples are not rotated. */
   readonly orientation: ExifOrientation | undefined;
   /** True for a progressive frame (SOF2, ITU-T T.81 (1992), Annex G), false for a sequential one (SOF0 or SOF1). */
@@ -61,7 +61,7 @@ export interface DecodedJpeg {
   /** The bytes of quantized coefficients each started iteration of `rows` allocates, 0 when the frame is sequential and its single scan is decoded one MCU row at a time without storing coefficients. */
   readonly coefficientBytes: number;
   /** Decodes the image from the start on each call and yields one row of interleaved 8-bit samples at a time, top row first; damaged codes in decoded scans throw ParseError during iteration. A progressive frame, or a sequential frame coded in several scans, uses a buffer of `coefficientBytes` before the first row is yielded. */
-  readonly rows: () => Generator<Uint8Array>;
+  readonly rows: () => Generator<Uint8Array<ArrayBuffer>>;
 }
 
 /** Output scale, limits and the PDF colour transform default for `decodeJpeg`. */
@@ -161,7 +161,7 @@ interface ParserState {
   readonly iccChunks: IccChunks;
   orientation: ExifOrientation | undefined;
   exifRead: boolean;
-  iccProfile: Uint8Array | undefined;
+  iccProfile: Uint8Array<ArrayBuffer> | undefined;
   readonly scans: Array<ScanEntry>;
   /** Whether each frame component has been in a scan. */
   readonly scanned: Array<boolean>;
@@ -778,7 +778,7 @@ const renderRow = (
   planes: ReadonlyArray<Plane>,
   localY: number,
   width: number,
-): Uint8Array => {
+): Uint8Array<ArrayBuffer> => {
   const { frame } = scan;
   const output = new Uint8Array(width * frame.components.length);
   upsample(frame, planes, localY, output);
@@ -824,7 +824,7 @@ interface RowLimits {
   readonly maxDecodeSteps: number;
 }
 
-const rows = function* (scan: Scan, entry: ScanEntry, limits: RowLimits): Generator<Uint8Array> {
+const rows = function* (scan: Scan, entry: ScanEntry, limits: RowLimits): Generator<Uint8Array<ArrayBuffer>> {
   const { frame } = scan;
   const { blockSize } = limits;
   checkRowBytes(frame, blockSize, limits.maxRowBytes);
@@ -872,7 +872,7 @@ interface CoefficientImage extends RowLimits {
 }
 
 // Decodes scans into one coefficient buffer per component, then reconstructs one MCU row of samples at a time.
-const coefficientRows = function* (image: CoefficientImage): Generator<Uint8Array> {
+const coefficientRows = function* (image: CoefficientImage): Generator<Uint8Array<ArrayBuffer>> {
   const { frame, scans, quantization: tables, blockSize } = image;
   checkRowBytes(frame, blockSize, image.maxRowBytes);
   const grids = paddedGrids(frame);
@@ -1069,7 +1069,7 @@ const finishImage = (input: {
     progressive: state.progressive,
     scans: scans.length,
   };
-  const rowSource = function* (read: () => Generator<Uint8Array>): Generator<Uint8Array> {
+  const rowSource = function* (read: () => Generator<Uint8Array<ArrayBuffer>>): Generator<Uint8Array<ArrayBuffer>> {
     if (SpanView.is(data)) {
       data.checkSpans();
     }

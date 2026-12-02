@@ -84,6 +84,8 @@ const pdfBytes = writeIllustratorPdf(artwork);
 
 Layers are supplied in paint order, bottom first; the Layers panel shows the reverse order. Coordinates are points from the first artboard's lower-left corner with y increasing upward. `artboards` lists the artboards in page order, at least one; each has a size, an optional name and its lower-left corner `x` and `y` in those coordinates, which is 0 0 for the first. `bleed` applies around every artboard. The writer writes one artboard and raises `UnsupportedFeatureError` with reason `illustrator-artboards` for a document with more, and writes nothing. `mm`, `inch` and `pt` retain exact rational lengths until PDF serialization.
 
+`writeIllustratorPdf()` returns the file as a fresh `Uint8Array<ArrayBuffer>`.
+
 ## Native coordinate origin
 
 The `nativeOrigin` option of `writeIllustratorPdf` chooses where the Illustrator-native copy puts its coordinate origin. It changes only the native copy in the page-piece data; the model's coordinates and the visible PDF page are the same for both values, and each value writes the same bytes on every call.
@@ -125,7 +127,7 @@ interface IllustratorPdfContents {
   readonly lastModified: { readonly page: Uint8Array; readonly application: Uint8Array };
   readonly privateDataKeys: ReadonlyArray<string>;
   readonly blockLengths: ReadonlyArray<number>;
-  readonly privateDataHeader: Uint8Array | undefined;
+  readonly privateDataHeader: Uint8Array<ArrayBuffer> | undefined;
   readonly compression: NativePayloadCompression;
 }
 

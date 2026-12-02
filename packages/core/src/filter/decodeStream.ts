@@ -13,7 +13,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { contiguousStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
+import { contiguousStreamBytes, copyContiguousStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { ascii85End, decodeAscii85 } from './ascii85.ts';
 import { asciiHexEnd, decodeAsciiHex } from './asciiHex.ts';
@@ -246,7 +246,7 @@ const FLATE_WARNINGS = {
 
 /** One filter's output, and the offset in its input after its end-of-data marker, or undefined where the input ends without one. */
 export interface FilterOutput {
-  readonly data: Uint8Array;
+  readonly data: Uint8Array<ArrayBuffer>;
   readonly end: number | undefined;
 }
 
@@ -273,7 +273,12 @@ const inflate = (data: StreamBytes, context: DecodeContext, limit: number): Filt
 };
 
 // Runs one decoder into a bounded output and charges what it produced, also when it throws.
-const bounded = (name: string, context: DecodeContext, decode: (output: BoundedOutput) => Uint8Array, limit = context.maxDecodedBytes): Uint8Array => {
+const bounded = (
+  name: string,
+  context: DecodeContext,
+  decode: (output: BoundedOutput) => Uint8Array<ArrayBuffer>,
+  limit = context.maxDecodedBytes,
+): Uint8Array<ArrayBuffer> => {
   const output = new BoundedOutput(limit, name, context.meter);
   try {
     return decode(output);
@@ -328,33 +333,44 @@ const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: 
   }
 };
 
-const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): StreamBytes => {
+const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): Uint8Array<ArrayBuffer> | undefined => {
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
-  let data = input;
+  let decoded: Uint8Array<ArrayBuffer> | undefined;
   for (const step of filters) {
     if (step instanceof ParseError) {
       throw step;
     }
     if (step.name === 'Crypt') {
       validateCrypt(step.values);
-      checkDecodedLength(data.byteLength, context.maxDecodedBytes);
+      checkDecodedLength((decoded ?? input).byteLength, context.maxDecodedBytes);
     } else {
-      data = applyFilter(step, data, outputContext).data;
+      decoded = applyFilter(step, decoded ?? input, outputContext).data;
     }
   }
-  checkDecodedLength(data.byteLength, context.maxDecodedBytes);
-  return data;
+  checkDecodedLength((decoded ?? input).byteLength, context.maxDecodedBytes);
+  return decoded;
 };
 
-const contiguousOutput = (input: StreamBytes, data: StreamBytes, context: DecodeContext): Uint8Array => {
-  if (context.copyIdentity === true && data === input) {
-    context.meter.charge(input.byteLength);
-    return isUint8Array(input) ? Uint8Array.from(input) : contiguousStreamBytes(input);
+const contiguousIdentity = (input: StreamBytes, context: DecodeContext): Uint8Array => {
+  if (context.copyIdentity === true) {
+    return copyContiguousStreamBytes(input, context.meter);
   }
-  if (isUint8Array(data)) {
-    return data;
+  if (isUint8Array(input)) {
+    return input;
   }
-  return context.joinIdentity?.(data) ?? contiguousStreamBytes(data, context.meter);
+  return context.joinIdentity?.(input) ?? contiguousStreamBytes(input, context.meter);
+};
+
+const chargeInput = (input: StreamBytes, context: DecodeContext): StreamBytes => {
+  const retained = readStreamBytes(input);
+  streamSpans(retained);
+  context.meter.charge(retained.byteLength);
+  return retained;
+};
+
+const decodeAllFilters = (stream: PdfStream, input: StreamBytes, context: DecodeContext): Uint8Array<ArrayBuffer> | undefined => {
+  const deref = context.deref ?? direct;
+  return applyFilters(input, resolveDecoderValues(resolveFilterChain(stream, deref), deref), context);
 };
 
 /**
@@ -364,19 +380,18 @@ const contiguousOutput = (input: StreamBytes, data: StreamBytes, context: Decode
  * The raw data and each filter's output, including output produced before a failure, are charged to the context's meter, whose exhaustion throws ResourceLimitError `max-processed-bytes`.
  */
 export const decodeStreamBytes = (stream: PdfStream, context: DecodeContext): StreamBytes => {
-  const input = readStreamBytes(stream.data);
-  streamSpans(input);
-  context.meter.charge(input.byteLength);
-  const deref = context.deref ?? direct;
-  return applyFilters(input, resolveDecoderValues(resolveFilterChain(stream, deref), deref), context);
+  const input = chargeInput(stream.data, context);
+  return decodeAllFilters(stream, input, context) ?? input;
 };
 
 /** Decodes a stream for a reader that needs one array. */
-export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Array =>
-  contiguousOutput(stream.data, decodeStreamBytes(stream, context), context);
+export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Array => {
+  const input = chargeInput(stream.data, context);
+  return decodeAllFilters(stream, input, context) ?? contiguousIdentity(input, context);
+};
 
-interface FilteredData {
-  readonly data: Uint8Array;
+interface FilteredData<Backing extends ArrayBufferLike = ArrayBufferLike> {
+  readonly data: Uint8Array<Backing>;
   readonly remainingFilters: ReadonlyArray<StreamFilter>;
 }
 
@@ -423,11 +438,31 @@ const imageChain = (stream: PdfStream, deref: Deref): ImageChain => {
 
 /** Validates the chain before applying the filters up to the first image filter. */
 export const decodeToImage = (stream: PdfStream, context: DecodeContext): FilteredData => {
-  const input = readStreamBytes(stream.data);
-  streamSpans(input);
-  context.meter.charge(input.byteLength);
+  const input = chargeInput(stream.data, context);
+  const { data, remainingFilters } = decodeImagePrefix(stream, input, context);
+  return { data: data ?? contiguousIdentity(input, context), remainingFilters };
+};
+
+const decodeImagePrefix = (stream: PdfStream, input: StreamBytes, context: DecodeContext) => {
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
-  return { data: contiguousOutput(input, applyFilters(input, prefix, context), context), remainingFilters };
+  return { data: applyFilters(input, prefix, context), remainingFilters };
+};
+
+/** Decodes into an owned array, using fresh generated data directly when the filters leave it unchanged. */
+export const decodeOwnedStream = (
+  stream: PdfStream,
+  context: DecodeContext,
+  stopAtImage: boolean,
+  generated: StreamBytes<ArrayBuffer> | undefined,
+): FilteredData<ArrayBuffer> => {
+  const input = chargeInput(generated ?? stream.data, context);
+  const { data, remainingFilters } = stopAtImage
+    ? decodeImagePrefix(stream, input, context)
+    : { data: decodeAllFilters(stream, input, context), remainingFilters: [] };
+  return {
+    data: data ?? (generated === undefined ? copyContiguousStreamBytes(input, context.meter) : contiguousStreamBytes(generated, context.meter)),
+    remainingFilters,
+  };
 };
 
 /** The filters before the first image filter applied in turn, each with its input, and the filters from the first image filter on. */

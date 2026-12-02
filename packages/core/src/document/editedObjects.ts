@@ -1,6 +1,7 @@
 import type { InvalidArgumentReason } from '../error/invalidArgumentError.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { ObjectResolver } from './loadedPage.ts';
 import type { ObjectStore, Spelling } from './objectStore.ts';
@@ -37,7 +38,7 @@ export type SaveHook = (changes: Map<number, ObjectChange>, context: SaveHookCon
 export type ObjectChange = { readonly generation: number; readonly value: PdfObject } | { readonly generation: number; readonly deleted: true };
 
 /** Recreates a changed stream's encoded bytes without retaining the complete result. */
-export type StreamProducer = () => Generator<Uint8Array>;
+export type StreamProducer = () => Generator<Uint8Array<ArrayBuffer>>;
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
@@ -183,11 +184,17 @@ export class EditedObjects implements ObjectResolver {
 
   /** Runs the producer of a resolved stream, when it has one, keeping its fresh arrays in stream order. */
   materializeStream(objectNumber: number, stream: PdfStream): PdfStream {
+    const data = this.generateStream(objectNumber);
+    return data === undefined ? stream : { ...stream, data };
+  }
+
+  /** Generates the stream's data when it has a producer. */
+  generateStream(objectNumber: number): StreamBytes<ArrayBuffer> | undefined {
     const producer = this.producedStreams.get(objectNumber);
     if (producer === undefined) {
-      return stream;
+      return undefined;
     }
-    const chunks: Array<Uint8Array> = [];
+    const chunks: Array<Uint8Array<ArrayBuffer>> = [];
     const meter = currentMeter();
     let length = 0;
     for (const chunk of producer()) {
@@ -198,8 +205,7 @@ export class EditedObjects implements ObjectResolver {
         length += chunk.byteLength;
       }
     }
-    const data = streamBytesFromSpans(chunks, length);
-    return { ...stream, data };
+    return streamBytesFromSpans(chunks, length);
   }
 
   /** Replaces an image with a stream generated on each save and on direct reads. */

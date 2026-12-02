@@ -14,9 +14,9 @@ import { destinationEvaluator, sourceEvaluator } from './profilePipeline.ts';
 import { createRowConverters } from './rowConversion.ts';
 
 /** A colour-transform source defined by a parsed ICC profile; `srgbColorSource()` returns one for sRGB. */
-export interface IccColorSource {
+export interface IccColorSource<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   readonly kind: 'icc';
-  readonly profile: IccProfile;
+  readonly profile: IccProfile<Buffer>;
 }
 
 /** A parsed ICC profile or calibrated RGB or gray source for a colour transform; ICC.1:2022, 6.2 connects its PCS values to the destination profile. */

@@ -54,7 +54,7 @@ const writeCompressed = (writer: BitWriter, data: Uint8Array, { final, level, to
 };
 
 /** Compresses bytes into a raw DEFLATE stream. */
-export const deflateRaw = (data: Uint8Array, options?: DeflateOptions): Uint8Array => {
+export const deflateRaw = (data: Uint8Array, options?: DeflateOptions): Uint8Array<ArrayBuffer> => {
   const level = compressionLevel(options);
   const writer = new BitWriter();
   if (level === 0) {
@@ -133,12 +133,12 @@ export class ZlibDeflater {
     }
   }
 
-  drain(): Uint8Array {
+  drain(): Uint8Array<ArrayBuffer> {
     return this.writer.drain();
   }
 
   /** Writes the final block and the Adler-32 trailer, in big-endian order (RFC 1950, 2.2). */
-  finish(): Uint8Array {
+  finish(): Uint8Array<ArrayBuffer> {
     this.encode(this.block.subarray(0, this.used), true);
     this.used = 0;
     this.writer.alignByte();
@@ -151,8 +151,8 @@ export class ZlibDeflater {
 
 /** Pushes uncompressed bytes and finishes one zlib stream; writing after finish raises InvalidArgumentError without a reason, while RFC 1950, 2.2 defines its header and trailer. */
 export interface DeflateStream {
-  push: (data: Uint8Array) => Array<Uint8Array>;
-  finish: () => Uint8Array;
+  push: (data: Uint8Array) => Array<Uint8Array<ArrayBuffer>>;
+  finish: () => Uint8Array<ArrayBuffer>;
 }
 
 /** Emits complete zlib bytes after each input block while retaining only the current block and pending bits; it holds at most one block of input: 1 MiB, or 1,048,560 bytes at level 0. */
@@ -164,7 +164,7 @@ export const createDeflateStream = (options?: DeflateOptions): DeflateStream => 
       if (finished) {
         throw new InvalidArgumentError('deflate stream is finished');
       }
-      const parts: Array<Uint8Array> = [];
+      const parts: Array<Uint8Array<ArrayBuffer>> = [];
       for (let offset = 0; offset < data.length; offset += 65_536) {
         encoder.write(data.subarray(offset, offset + 65_536));
         const part = encoder.drain();
@@ -185,14 +185,14 @@ export const createDeflateStream = (options?: DeflateOptions): DeflateStream => 
 };
 
 /** Compresses bytes into a zlib stream with an Adler-32 trailer. */
-export const deflateZlib = (data: Uint8Array, options?: DeflateOptions): Uint8Array => {
+export const deflateZlib = (data: Uint8Array, options?: DeflateOptions): Uint8Array<ArrayBuffer> => {
   const deflater = new ZlibDeflater(options);
   deflater.write(data);
   return deflater.finish();
 };
 
 /** Compresses ordered byte arrays into one zlib stream. */
-export const deflateSpans = (spans: ReadonlyArray<Uint8Array>): Uint8Array => {
+export const deflateSpans = (spans: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
   const deflater = new ZlibDeflater();
   for (const span of spans) {
     deflater.write(span);

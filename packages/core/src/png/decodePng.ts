@@ -31,13 +31,13 @@ export interface PngChromaticities {
 }
 
 /** An `iCCP` chunk's profile name and inflated profile (PNG Third Edition, 11.3.2.3); the profile is returned as bytes and not parsed. */
-export interface PngIccProfile {
+export interface PngIccProfile<Backing extends ArrayBufferLike = ArrayBuffer> {
   readonly name: string;
-  readonly profile: Uint8Array;
+  readonly profile: Uint8Array<Backing>;
 }
 
 /** A decoded PNG: its header, its samples, and the colour chunks it carries, passed through as data. */
-export interface DecodedPng {
+export interface DecodedPng<Backing extends ArrayBufferLike = ArrayBuffer> {
   readonly width: number;
   readonly height: number;
   readonly colorType: PngColorType;
@@ -50,14 +50,14 @@ export interface DecodedPng {
    * One element per sample, rows top to bottom, pixels left to right, the channels of a pixel adjacent in the order the colour type names them, alpha last.
    * Bit depths 1 to 8 give a Uint8Array whose elements run from 0 to 2^depth − 1, unscaled; bit depth 16 gives a Uint16Array. Indexed-colour images hold palette indices.
    */
-  readonly samples: Uint8Array | Uint16Array;
+  readonly samples: Uint8Array<Backing> | Uint16Array<Backing>;
   /** The `PLTE` entries as red, green, blue byte triples, or undefined when the file has none; a truecolour image's palette is only a suggestion. */
-  readonly palette: Uint8Array | undefined;
+  readonly palette: Uint8Array<Backing> | undefined;
   /** An indexed-colour image's `tRNS` alpha table; it may be shorter than the palette, and entries past its end are opaque. */
-  readonly paletteAlpha: Uint8Array | undefined;
+  readonly paletteAlpha: Uint8Array<Backing> | undefined;
   /** A grey or truecolour image's `tRNS` sample value (one value for grey, three for truecolour); pixels equal to it are fully transparent. */
   readonly transparentColor: ReadonlyArray<number> | undefined;
-  readonly iccProfile: PngIccProfile | undefined;
+  readonly iccProfile: PngIccProfile<Backing> | undefined;
   readonly srgbIntent: PngRenderingIntent | undefined;
   /** A `gAMA` chunk's value as stored: the image gamma times 100,000 (PNG Third Edition, 11.3.2.2). */
   readonly gamma: number | undefined;
@@ -187,7 +187,12 @@ const readHeader = (chunk: Chunk): Header => {
 };
 
 // PNG Third Edition, 10.1: image data and iCCP profiles are zlib datastreams with deflate compression, and their Adler-32 check values are verified here.
-const inflateChecked = (input: { readonly stream: Uint8Array; readonly limit: number; readonly offset: number; readonly what: string }): Uint8Array => {
+const inflateChecked = (input: {
+  readonly stream: Uint8Array;
+  readonly limit: number;
+  readonly offset: number;
+  readonly what: string;
+}): Uint8Array<ArrayBuffer> => {
   const { stream, limit, offset, what } = input;
   const inflated = ((): ReturnType<typeof inflateZlib> => {
     try {
@@ -291,7 +296,7 @@ const unfilter = (input: {
   }
 };
 
-const readPalette = (chunk: Chunk, header: Header): Uint8Array => {
+const readPalette = (chunk: Chunk, header: Header): Uint8Array<ArrayBuffer> => {
   // PNG Third Edition, 11.2.2: 1 to 256 entries of three bytes, no more than the bit depth can index, and none for grey colour types.
   const entries = chunk.data.length / 3;
   if (!Number.isInteger(entries) || entries < 1 || entries > 256) {
@@ -308,7 +313,7 @@ const readPalette = (chunk: Chunk, header: Header): Uint8Array => {
 };
 
 interface Transparency {
-  readonly paletteAlpha: Uint8Array | undefined;
+  readonly paletteAlpha: Uint8Array<ArrayBuffer> | undefined;
   readonly transparentColor: ReadonlyArray<number> | undefined;
 }
 
@@ -369,7 +374,7 @@ const readIntent = (chunk: Chunk): PngRenderingIntent => {
 };
 
 interface Ancillary {
-  palette: Uint8Array | undefined;
+  palette: Uint8Array<ArrayBuffer> | undefined;
   transparency: Transparency | undefined;
   iccProfile: PngIccProfile | undefined;
   srgbIntent: PngRenderingIntent | undefined;
@@ -516,7 +521,11 @@ const maxBytesOption = (options: DecodePngOptions): number => {
   return limit;
 };
 
-const decodeSamples = (input: { readonly header: Header; readonly datastream: Datastream; readonly maxBytes: number }): Uint8Array | Uint16Array => {
+const decodeSamples = (input: {
+  readonly header: Header;
+  readonly datastream: Datastream;
+  readonly maxBytes: number;
+}): Uint8Array<ArrayBuffer> | Uint16Array<ArrayBuffer> => {
   const { header, datastream, maxBytes } = input;
   const filteredLength = passes(header).reduce((sum, pass) => sum + pass.height * (pass.rowBytes + 1), 0);
   const sampleCount = header.width * header.height * header.info.channels;
@@ -580,13 +589,13 @@ export const decodePng = (data: Uint8Array, options: DecodePngOptions = {}): Dec
 const SCALE_TO_8 = [0, 255, 85, 0, 17, 0, 0, 0, 1] as const;
 const scaleTo8 = (value: number, depth: PngBitDepth): number => (depth === 16 ? Math.floor(value / 256) : value * SCALE_TO_8[depth]);
 
-const writeIndexed = (png: DecodedPng, pixel: number, output: Uint8Array): void => {
+const writeIndexed = (png: DecodedPng<ArrayBufferLike>, pixel: number, output: Uint8Array): void => {
   const index = png.samples[pixel] ?? 0;
   output.set(png.palette?.subarray(index * 3, index * 3 + 3) ?? [], pixel * 4);
   output[pixel * 4 + 3] = png.paletteAlpha?.[index] ?? 255;
 };
 
-const writeGray = (png: DecodedPng, pixel: number, output: Uint8Array): void => {
+const writeGray = (png: DecodedPng<ArrayBufferLike>, pixel: number, output: Uint8Array): void => {
   const source = pixel * png.channels;
   const gray = png.samples[source] ?? 0;
   output.fill(scaleTo8(gray, png.bitDepth), pixel * 4, pixel * 4 + 3);
@@ -597,7 +606,7 @@ const writeGray = (png: DecodedPng, pixel: number, output: Uint8Array): void => 
   }
 };
 
-const writeTruecolor = (png: DecodedPng, pixel: number, output: Uint8Array): void => {
+const writeTruecolor = (png: DecodedPng<ArrayBufferLike>, pixel: number, output: Uint8Array): void => {
   const source = pixel * png.channels;
   const [red = 0, green = 0, blue = 0, alpha = 0] = png.samples.subarray(source, source + png.channels);
   output[pixel * 4] = scaleTo8(red, png.bitDepth);
@@ -617,13 +626,13 @@ const PIXEL_WRITERS = {
   'gray-alpha': writeGray,
   rgb: writeTruecolor,
   rgba: writeTruecolor,
-} as const satisfies Record<PngColorType, (png: DecodedPng, pixel: number, output: Uint8Array) => void>;
+} as const satisfies Record<PngColorType, (png: DecodedPng<ArrayBufferLike>, pixel: number, output: Uint8Array) => void>;
 
 /**
  * Converts a decoded PNG to 8-bit RGBA with straight (unassociated) alpha, four bytes per pixel in image order.
  * 16-bit samples are reduced to their high byte (`v >> 8`), which can differ by one from the rounding PNG Third Edition, 13.12 describes; 1-, 2- and 4-bit samples are scaled exactly. Palette entries and tRNS supply colour and alpha, a colour key is matched at the stored sample depth, and no gamma or colour-space conversion is applied.
  */
-export const pngToRgba8 = (png: DecodedPng): Uint8Array => {
+export const pngToRgba8 = (png: DecodedPng<ArrayBufferLike>): Uint8Array<ArrayBuffer> => {
   const pixels = png.width * png.height;
   const output = new Uint8Array(pixels * 4);
   const write = PIXEL_WRITERS[png.colorType];

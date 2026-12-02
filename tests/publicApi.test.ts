@@ -30,7 +30,7 @@ import {
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { decompress } from 'fzstd';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { syntheticTrueType } from '../packages/core/src/testing/syntheticTrueType.ts';
 import { readManifest } from '../scripts/packageManifest.ts';
@@ -421,4 +421,66 @@ describe('@pdfwright/illustrator', () => {
     expect([read.document.artboards, read.document.lastModified]).toStrictEqual([[{ x: 0, y: 0, width: 100, height: 70 }], lastModified]);
     expect(loadDocument(bytes).page(0).boxes().MediaBox.rect).toStrictEqual([0, 0, 100, 70]);
   });
+});
+
+const joinSpans = (data: SegmentedStreamBytes) => contiguousStreamBytes(data);
+
+it('declares newly allocated bytes with ArrayBuffer backing', () => {
+  type Core = (typeof entries)['@pdfwright/core'];
+  type Testing = (typeof entries)['@pdfwright/core/testing'];
+  type Illustrator = (typeof entries)['@pdfwright/illustrator'];
+  type Bytes = Uint8Array<ArrayBuffer>;
+  type Deflater = ReturnType<Core['createDeflateStream']>;
+  type Jpeg = ReturnType<Core['decodeJpeg']>;
+  type Png = ReturnType<Core['decodePng']>;
+  type Profile = ReturnType<Core['parseIccProfile']>;
+  type Loaded = ReturnType<Core['loadDocument']>;
+  type Page = ReturnType<Loaded['page']>;
+  type Form = ReturnType<Core['placePage']>;
+  type Colorant = ReturnType<Core['listColorants']>[number]['colorants'][number];
+  type IllustratorContents = ReturnType<Illustrator['readIllustratorPdf']>;
+
+  expectTypeOf<ReturnType<Core['md5']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['deflateRaw']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['deflateZlib']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Deflater['push']>>().toEqualTypeOf<Array<Bytes>>();
+  expectTypeOf<ReturnType<Deflater['finish']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['inflateRaw']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['inflateZlib']>['data']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['inflateChunks']>>().toEqualTypeOf<Generator<Bytes>>();
+  expectTypeOf<Jpeg['iccProfile']>().toEqualTypeOf<Bytes | undefined>();
+  expectTypeOf<ReturnType<Jpeg['rows']>>().toEqualTypeOf<Generator<Bytes>>();
+  expectTypeOf<Png['samples']>().toEqualTypeOf<Bytes | Uint16Array<ArrayBuffer>>();
+  expectTypeOf<Png['palette']>().toEqualTypeOf<Bytes | undefined>();
+  expectTypeOf<Png['paletteAlpha']>().toEqualTypeOf<Bytes | undefined>();
+  expectTypeOf<NonNullable<Png['iccProfile']>['profile']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['pngToRgba8']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<ReturnType<Core['parseTrueTypeFont']>['table']>>().toEqualTypeOf<Bytes | undefined>();
+  expectTypeOf<Profile['bytes']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<Profile['identity']>().toEqualTypeOf<Bytes>();
+  type Table = Extract<NonNullable<Profile['deviceToPcs'][0]>, { kind: 'lut8' | 'lut16' }>;
+  expectTypeOf<Table['clut']['values']>().toEqualTypeOf<Bytes | Uint16Array<ArrayBuffer>>();
+  expectTypeOf<Extract<Table['input'][number], { kind: 'table' }>['values']>().toEqualTypeOf<Bytes | Uint16Array<ArrayBuffer>>();
+  expectTypeOf<Profile['header']['profileId']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['srgbProfileBytes']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['srgbColorSource']>['profile']['bytes']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['pdfName']>['bytes']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['pdfNameFromBytes']>['bytes']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['pdfString']>['bytes']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['pdfLiteralString']>['bytes']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['serializeObject']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['PdfDictionaryEntries']['prototype']['entries']>>().toEqualTypeOf<
+    IterableIterator<[Bytes, Exclude<PdfObject, { kind: 'stream' }>]>
+  >();
+  expectTypeOf<ReturnType<Loaded['decodeStream']>['data']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<typeof joinSpans>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Page['addResource']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<Form['placement']['colorants']>().toEqualTypeOf<ReadonlyArray<Bytes>>();
+  expectTypeOf<Colorant['name']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Testing['latin1Bytes']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Testing['buildPdf']>['bytes']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Illustrator['writeIllustratorPdf']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<IllustratorContents['privateDataHeader']>().toEqualTypeOf<Bytes | undefined>();
+
+  expect(joinSpans({ byteLength: 3, spans: [Uint8Array.of(1), Uint8Array.of(2, 3)] })).toStrictEqual(Uint8Array.of(1, 2, 3));
 });

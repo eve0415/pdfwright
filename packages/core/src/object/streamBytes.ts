@@ -5,21 +5,28 @@ import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 /** The bytes of one stream, in order, held by two or more nonempty spans. */
-export interface SegmentedStreamBytes {
+export interface SegmentedStreamBytes<Backing extends ArrayBufferLike = ArrayBufferLike> {
   /** The sum of the spans' byte lengths. */
   readonly byteLength: number;
   /** The spans in stream order. The same backing buffer may occur more than once. */
-  readonly spans: ReadonlyArray<Uint8Array>;
+  readonly spans: ReadonlyArray<Uint8Array<Backing>>;
 }
 
 /** The bytes of one stream, in a single array or in ordered spans. */
-export type StreamBytes = Uint8Array | SegmentedStreamBytes;
+export type StreamBytes<Backing extends ArrayBufferLike = ArrayBufferLike> = Uint8Array<Backing> | SegmentedStreamBytes<Backing>;
+
+type ContiguousBytes<Data extends StreamBytes> = Data extends Uint8Array<infer Backing> ? Uint8Array<Backing> : Uint8Array<ArrayBuffer>;
 
 /** Returns the original array for contiguous data or copies the spans in order into one new array, charging the copy to the supplied meter when present. */
-export const contiguousStreamBytes = (bytes: StreamBytes, meter?: Pick<WorkMeter, 'charge'>): Uint8Array => {
+export function contiguousStreamBytes<Data extends StreamBytes>(bytes: Data, meter?: CopyMeter): ContiguousBytes<Data>;
+export function contiguousStreamBytes(bytes: StreamBytes, meter?: CopyMeter): Uint8Array {
   if (isUint8Array(bytes)) {
     return checkByteLength(bytes);
   }
+  return joinStreamSpans(bytes, meter);
+}
+
+const joinStreamSpans = (bytes: SegmentedStreamBytes, meter?: CopyMeter): Uint8Array<ArrayBuffer> => {
   const input = retainStreamBytes(bytes);
   meter?.charge(input.byteLength);
   const joined = new Uint8Array(input.byteLength);
@@ -32,6 +39,12 @@ export const contiguousStreamBytes = (bytes: StreamBytes, meter?: Pick<WorkMeter
 };
 
 type CopyMeter = Pick<WorkMeter, 'charge'>;
+
+/** Copies a contiguous array or joins the spans into one owned array. */
+export const copyContiguousStreamBytes = (bytes: StreamBytes, meter: CopyMeter): Uint8Array<ArrayBuffer> => {
+  meter.charge(bytes.byteLength);
+  return isUint8Array(bytes) ? Uint8Array.from(bytes) : joinStreamSpans(bytes);
+};
 
 /** The estimated space of a segmented value's wrapper and views. */
 export const streamDescriptorBytes = (count: number): number => (count > 1 ? 128 + 256 * count : 0);
@@ -54,7 +67,10 @@ export const readStreamBytes = (bytes: StreamBytes): StreamBytes =>
   isUint8Array(bytes) ? checkByteLength(bytes) : retained.has(bytes) ? bytes : retainStreamBytes(bytes);
 
 /** Builds stream data from owned descriptors of nonempty spans, preserving the contiguous representation whenever possible. */
-export const streamBytesFromSpans = (spans: ReadonlyArray<Uint8Array>, byteLength: number): StreamBytes => {
+export const streamBytesFromSpans = <Backing extends ArrayBufferLike>(
+  spans: ReadonlyArray<Uint8Array<Backing>>,
+  byteLength: number,
+): StreamBytes<Backing | ArrayBuffer> => {
   const [first] = spans;
   if (spans.length < 2) {
     return first ?? new Uint8Array();
@@ -106,7 +122,7 @@ export const retainStreamBytes = (bytes: unknown, meter?: CopyMeter): StreamByte
 };
 
 /** Makes one owned copy of each array, keeping the span boundaries. */
-export const copyStreamBytes = (bytes: StreamBytes, meter: CopyMeter): StreamBytes => {
+export const copyStreamBytes = (bytes: StreamBytes, meter: CopyMeter): StreamBytes<ArrayBuffer> => {
   meter.charge(bytes.byteLength);
   if (isUint8Array(bytes)) {
     return Uint8Array.from(checkByteLength(bytes));

@@ -7,6 +7,17 @@ import { formatInteger } from '../number/formatNumber.ts';
 import { assertNameBytes } from './nameBytes.ts';
 import { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 
+interface PdfName<Buffer extends ArrayBufferLike = ArrayBufferLike> {
+  kind: 'name';
+  bytes: Uint8Array<Buffer>;
+}
+
+interface PdfString<Buffer extends ArrayBufferLike = ArrayBufferLike> {
+  kind: 'string';
+  bytes: Uint8Array<Buffer>;
+  encoding: 'literal' | 'hex';
+}
+
 export { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 
 /**
@@ -26,8 +37,8 @@ export type PdfDirectObject =
   | { kind: 'boolean'; value: boolean }
   | { kind: 'integer'; value: number }
   | { kind: 'real'; value: number | Length }
-  | { kind: 'name'; bytes: Uint8Array }
-  | { kind: 'string'; bytes: Uint8Array; encoding: 'literal' | 'hex' }
+  | PdfName
+  | PdfString
   | { kind: 'array'; items: Array<PdfDirectObject> }
   | { kind: 'dictionary'; entries: PdfDictionaryEntries }
   | { kind: 'reference'; objectNumber: number; generation: number }
@@ -45,7 +56,7 @@ export type PdfReference = Extract<PdfObject, { kind: 'reference' }>;
  * @param bytes The original PDF name bytes without a slash.
  * @throws InvalidArgumentError with no reason when the name exceeds 127 bytes or contains zero.
  */
-export const pdfNameFromBytes = (bytes: Uint8Array): Extract<PdfObject, { kind: 'name' }> => {
+export const pdfNameFromBytes = (bytes: Uint8Array): PdfName<ArrayBuffer> => {
   assertNameBytes(bytes);
   return { kind: 'name', bytes: Uint8Array.from(bytes) };
 };
@@ -55,7 +66,7 @@ export const pdfNameFromBytes = (bytes: Uint8Array): Extract<PdfObject, { kind: 
  * @param ascii ASCII characters from ! through ~, excluding spaces, without the leading slash.
  * @throws InvalidArgumentError with no reason for a character outside 0x21–0x7E or a name over 127 bytes.
  */
-export const pdfName = (ascii: string): Extract<PdfObject, { kind: 'name' }> => {
+export const pdfName = (ascii: string): PdfName<ArrayBuffer> => {
   const bytes = new Uint8Array(ascii.length);
   for (let index = 0; index < ascii.length; index++) {
     const code = ascii.codePointAt(index) ?? 0;
@@ -72,7 +83,7 @@ export const pdfName = (ascii: string): Extract<PdfObject, { kind: 'name' }> => 
  * @param bytes The encoded string bytes.
  * @param encoding `literal` by default or `hex`; this constructor imposes no byte-length limit and throws no validation error.
  */
-export const pdfString = (bytes: Uint8Array, encoding: 'literal' | 'hex' = 'literal'): Extract<PdfObject, { kind: 'string' }> => ({
+export const pdfString = (bytes: Uint8Array, encoding: 'literal' | 'hex' = 'literal'): PdfString<ArrayBuffer> => ({
   kind: 'string',
   bytes: Uint8Array.from(bytes),
   encoding,
@@ -83,7 +94,7 @@ export const pdfString = (bytes: Uint8Array, encoding: 'literal' | 'hex' = 'lite
  * @param text Characters with code points from 0 to 127.
  * @throws InvalidArgumentError with no reason when a character exceeds ASCII; there is no length limit here.
  */
-export const pdfLiteralString = (text: string): Extract<PdfObject, { kind: 'string' }> => {
+export const pdfLiteralString = (text: string): PdfString<ArrayBuffer> => {
   const bytes = new Uint8Array(text.length);
   for (let index = 0; index < text.length; index++) {
     const code = text.codePointAt(index) ?? 0;

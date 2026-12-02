@@ -13,7 +13,7 @@ export interface BufferedSavedPdf {
   readonly mode: 'incremental' | 'full';
   readonly warnings: ReadonlyArray<SaveWarning>;
   /** Joins the chunks into one new array, which doubles the memory a large file needs. */
-  toBytes: () => Uint8Array;
+  toBytes: () => Uint8Array<ArrayBuffer>;
   /** Reads the chunks themselves, not copies. */
   toStream: () => ReadableStream<Uint8Array>;
 }
@@ -27,7 +27,8 @@ export interface StreamedSavedPdf extends SaveDetails {
   /** Generates the whole output again on every read, as one array of chunks, which share memory with the document as a buffered save's chunks do. */
   readonly chunks: ReadonlyArray<Uint8Array>;
   readonly byteLength: number;
-  readonly toBytes: () => Uint8Array;
+  /** Joins newly generated chunks into one new array. */
+  readonly toBytes: () => Uint8Array<ArrayBuffer>;
   readonly toStream: () => ReadableStream<Uint8Array>;
   readonly measureByteLength: () => number;
 }
@@ -51,7 +52,7 @@ export const savedPdf = (input: ReadonlyArray<Uint8Array>, details: SaveDetails 
     byteLength,
     mode: details.mode,
     warnings: Object.freeze([...details.warnings]),
-    toBytes: (): Uint8Array => {
+    toBytes: (): Uint8Array<ArrayBuffer> => {
       const bytes = new Uint8Array(byteLength);
       let offset = 0;
       for (const chunk of chunks) {
@@ -106,7 +107,7 @@ export const streamedPdf = (generate: () => Generator<Uint8Array>, details: Save
       }
       return length;
     },
-    toBytes: (): Uint8Array => {
+    toBytes: (): Uint8Array<ArrayBuffer> => {
       const chunks = [...produce()];
       const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
       let offset = 0;

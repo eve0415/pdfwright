@@ -24,7 +24,7 @@ export const runLengthEnd = (data: ByteView): number | undefined => {
  * Decodes RunLengthDecode data into `output`, which refuses output past its limit; ParseError for a run the data ends inside.
  * ISO 32000-1:2008, 7.4.5: a length byte of 0 to 127 copies the next length + 1 bytes, 129 to 255 repeats the next byte 257 - length times, and 128 marks EOD.
  */
-export const decodeRunLength = (data: StreamBytes, output: BoundedOutput): Uint8Array => {
+export const decodeRunLength = (data: StreamBytes, output: BoundedOutput): Uint8Array<ArrayBuffer> => {
   if (isUint8Array(data)) {
     return decodeRunLengthArray(data, output);
   }
@@ -32,7 +32,7 @@ export const decodeRunLength = (data: StreamBytes, output: BoundedOutput): Uint8
   return output.toUint8Array();
 };
 
-const decodeRunLengthArray = (data: Uint8Array, output: BoundedOutput): Uint8Array => {
+const decodeRunLengthArray = (data: Uint8Array, output: BoundedOutput): Uint8Array<ArrayBuffer> => {
   let position = 0;
   while (position < data.length) {
     const length = data[position] ?? 128;

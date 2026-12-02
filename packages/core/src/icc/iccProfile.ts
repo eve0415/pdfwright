@@ -1,6 +1,6 @@
 import type { TableLut } from './iccLut.ts';
 import type { MultiLut } from './iccMultiLut.ts';
-import type { IccHeader, IccTagRecord, IccWarning, Xyz } from './iccStructure.ts';
+import type { IccHeader, IccStructure, IccTagRecord, IccWarning, Xyz } from './iccStructure.ts';
 import type { Curve, Matrix3 } from './iccTags.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -10,12 +10,12 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
 import { readLut } from './iccLut.ts';
 import { readMultiLut } from './iccMultiLut.ts';
-import { colorSpaceChannels, parseIccStructure } from './iccStructure.ts';
+import { colorSpaceChannels, parseBorrowedIccStructure, parseIccStructure } from './iccStructure.ts';
 import { readCurve, readSf32, readXyz } from './iccTags.ts';
 import { readIccText } from './iccText.ts';
 
 /** Parsed ICC header, optional colour tags, profile bytes, identity, and warnings; `parseIccProfile` accepts at most 24 MiB by default and reports malformed tags with InvalidProfileError under ICC.1:2022, 7.2–7.3. */
-export interface IccProfile {
+export interface IccProfile<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   readonly header: IccHeader;
   readonly description: string | undefined;
   readonly copyright: string | undefined;
@@ -23,16 +23,19 @@ export interface IccProfile {
   readonly mediaBlackPoint: Xyz | undefined;
   readonly chromaticAdaptation: Matrix3 | undefined;
   readonly colorants: { readonly red: Xyz; readonly green: Xyz; readonly blue: Xyz } | undefined;
-  readonly trc: { readonly red: Curve; readonly green: Curve; readonly blue: Curve } | { readonly gray: Curve } | undefined;
-  readonly deviceToPcs: Readonly<Partial<Record<0 | 1 | 2, LutTag>>>;
-  readonly pcsToDevice: Readonly<Partial<Record<0 | 1 | 2, LutTag>>>;
-  readonly identity: Uint8Array;
-  readonly bytes: Uint8Array;
+  readonly trc:
+    | { readonly red: Curve<Buffer | ArrayBuffer>; readonly green: Curve<Buffer | ArrayBuffer>; readonly blue: Curve<Buffer | ArrayBuffer> }
+    | { readonly gray: Curve<Buffer | ArrayBuffer> }
+    | undefined;
+  readonly deviceToPcs: Readonly<Partial<Record<0 | 1 | 2, LutTag<Buffer>>>>;
+  readonly pcsToDevice: Readonly<Partial<Record<0 | 1 | 2, LutTag<Buffer>>>>;
+  readonly identity: Uint8Array<ArrayBuffer>;
+  readonly bytes: Uint8Array<Buffer>;
   readonly warnings: ReadonlyArray<IccWarning>;
 }
 
 /** A parsed table or multi-process lookup tag in an ICC conversion pipeline under ICC.1:2022, 10.10–10.13. */
-export type LutTag = TableLut | MultiLut;
+export type LutTag<Buffer extends ArrayBufferLike = ArrayBufferLike> = TableLut<Buffer> | MultiLut<Buffer>;
 
 /** Sets maxIccProfileBytes to 24 MiB by default and at least 132 bytes; an invalid option raises InvalidArgumentError, while a larger profile raises ResourceLimitError under ICC.1:2022, 7.2. */
 export interface ParseIccProfileOptions {
@@ -41,12 +44,17 @@ export interface ParseIccProfileOptions {
 }
 
 /** Parses an ICC profile, copying at most maxIccProfileBytes of input, 24 MiB by default. */
-export const parseIccProfile = (source: Uint8Array, options: ParseIccProfileOptions = {}): IccProfile => parseProfile(source, options, true);
+export const parseIccProfile = (source: Uint8Array, options: ParseIccProfileOptions = {}): IccProfile<ArrayBuffer> =>
+  parseProfile(source, options, parseIccStructure);
 
 /** Parses a profile for an immediate probe, borrowing the source bytes for the lifetime of the result. */
-export const parseBorrowedIccProfile = (source: Uint8Array): IccProfile => parseProfile(source, {}, false);
+export const parseBorrowedIccProfile = (source: Uint8Array): IccProfile => parseProfile(source, {}, parseBorrowedIccStructure);
 
-const parseProfile = (source: Uint8Array, options: ParseIccProfileOptions, copySource: boolean): IccProfile => {
+const parseProfile = <Buffer extends ArrayBufferLike>(
+  source: Uint8Array,
+  options: ParseIccProfileOptions,
+  readStructure: (source: Uint8Array) => IccStructure<Buffer>,
+): IccProfile<Buffer> => {
   const maxIccProfileBytes = options.maxIccProfileBytes ?? 24 * 1024 * 1024;
   if (!Number.isSafeInteger(maxIccProfileBytes) || maxIccProfileBytes < 132) {
     throw new InvalidArgumentError('maxIccProfileBytes must be an integer of at least 132');
@@ -54,7 +62,7 @@ const parseProfile = (source: Uint8Array, options: ParseIccProfileOptions, copyS
   if (source.length > maxIccProfileBytes) {
     throw new ResourceLimitError('max-icc-profile-bytes', 'ICC profile exceeds maxIccProfileBytes');
   }
-  const structure = parseIccStructure(source, copySource);
+  const structure = readStructure(source);
   if (
     structure.tags.some(tag => (tag.signature.startsWith('D2B') || tag.signature.startsWith('B2D')) && ['0', '1', '2', '3'].includes(tag.signature.charAt(3)))
   ) {
@@ -62,12 +70,12 @@ const parseProfile = (source: Uint8Array, options: ParseIccProfileOptions, copyS
     throw new UnsupportedFeatureError('ICC multi-process element tags are unsupported', 'icc-mpet');
   }
   const tags = new Map<string, IccTagRecord>(structure.tags.map(tag => [tag.signature, tag]));
-  const decodedLuts = new Map<string, LutTag>();
+  const decodedLuts = new Map<string, LutTag<Buffer>>();
   const xyz = (name: string): Xyz | undefined => {
     const tag = tags.get(name);
     return tag === undefined ? undefined : readXyz(structure.bytes, tag.offset, tag.offset + tag.size);
   };
-  const curve = (name: string): Curve | undefined => {
+  const curve = (name: string): Curve<ArrayBuffer> | undefined => {
     const tag = tags.get(name);
     return tag === undefined ? undefined : readCurve(structure.bytes, tag.offset, tag.offset + tag.size).curve;
   };
@@ -83,8 +91,8 @@ const parseProfile = (source: Uint8Array, options: ParseIccProfileOptions, copyS
   const blueTrc = curve('bTRC');
   const grayTrc = curve('kTRC');
   const chad = tags.get('chad');
-  const readDirection = (prefix: 'A2B' | 'B2A'): Partial<Record<0 | 1 | 2, LutTag>> => {
-    const result: Partial<Record<0 | 1 | 2, LutTag>> = {};
+  const readDirection = (prefix: 'A2B' | 'B2A'): Partial<Record<0 | 1 | 2, LutTag<Buffer>>> => {
+    const result: Partial<Record<0 | 1 | 2, LutTag<Buffer>>> = {};
     for (const intent of [0, 1, 2] as const) {
       const tag = tags.get(`${prefix}${String(intent)}`);
       if (tag === undefined) {
@@ -113,7 +121,7 @@ const parseProfile = (source: Uint8Array, options: ParseIccProfileOptions, copyS
     }
     return result;
   };
-  const trc = (): IccProfile['trc'] => {
+  const trc = (): IccProfile<Buffer>['trc'] => {
     if (redTrc !== undefined && greenTrc !== undefined && blueTrc !== undefined) {
       return { red: redTrc, green: greenTrc, blue: blueTrc };
     }

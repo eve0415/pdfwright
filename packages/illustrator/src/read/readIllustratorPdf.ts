@@ -39,7 +39,7 @@ export interface IllustratorPdfContents {
   /** The length of each private-data block (`AIPDFPrivateData<n>` or `AIPrivateData<n>`) in block order, after any stream filter is removed. */
   readonly blockLengths: ReadonlyArray<number>;
   /** Block 1, after any stream filter is removed, when it holds a text header and the compression wrapper starts block 2, as in files saved by Illustrator 28 to 31 with ContainerVersion 11; `undefined` when the wrapper starts block 1. */
-  readonly privateDataHeader: Uint8Array | undefined;
+  readonly privateDataHeader: Uint8Array<ArrayBuffer> | undefined;
   /** The payload's compression and, for Zstandard, its frame header bytes. */
   readonly compression: NativePayloadCompression;
 }
