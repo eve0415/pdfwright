@@ -1,7 +1,6 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
-import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { ParseError } from '../error/parseError.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
@@ -20,20 +19,9 @@ const hexValue = (byte: number): number => {
 };
 
 /** Where ASCIIHexDecode data ends: the offset after its EOD marker `>`, or undefined where none comes (ISO 32000-1:2008, 7.4.2). */
-export const asciiHexEnd = (data: StreamBytes): number | undefined => {
-  if (isUint8Array(data)) {
-    const marker = data.indexOf(0x3e);
-    return marker >= 0 ? marker + 1 : undefined;
-  }
-  let offset = 0;
-  for (const span of data.spans) {
-    const marker = span.indexOf(0x3e);
-    if (marker >= 0) {
-      return offset + marker + 1;
-    }
-    offset += span.length;
-  }
-  return undefined;
+export const asciiHexEnd = (data: Uint8Array): number | undefined => {
+  const marker = data.indexOf(0x3e);
+  return marker >= 0 ? marker + 1 : undefined;
 };
 
 /**

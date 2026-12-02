@@ -1,7 +1,6 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
-import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { ParseError } from '../error/parseError.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
@@ -14,21 +13,9 @@ const writeGroup = (output: BoundedOutput, value: number, count: number): void =
 };
 
 /** Where ASCII85Decode data ends: the offset after its EOD marker `~>`, or undefined where no `~` comes or the first is not followed by `>` (ISO 32000-1:2008, 7.4.3). */
-export const ascii85End = (data: StreamBytes): number | undefined => {
-  if (isUint8Array(data)) {
-    const tilde = data.indexOf(0x7e);
-    return tilde >= 0 && data[tilde + 1] === 0x3e ? tilde + 2 : undefined;
-  }
-  let offset = 0;
-  for (const [index, span] of data.spans.entries()) {
-    const tilde = span.indexOf(0x7e);
-    if (tilde >= 0) {
-      const next = span[tilde + 1] ?? data.spans[index + 1]?.[0];
-      return next === 0x3e ? offset + tilde + 2 : undefined;
-    }
-    offset += span.length;
-  }
-  return undefined;
+export const ascii85End = (data: Uint8Array): number | undefined => {
+  const tilde = data.indexOf(0x7e);
+  return tilde >= 0 && data[tilde + 1] === 0x3e ? tilde + 2 : undefined;
 };
 
 /**

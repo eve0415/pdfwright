@@ -1,10 +1,10 @@
 import type { SegmentedStreamBytes } from '../object/streamBytes.ts';
 
-/** A forward cursor over nonempty spans, with offsets relative to the whole stream. */
+/** A forward cursor over spans, with offsets relative to the whole stream. */
 export class SpanCursor {
   private readonly spans: ReadonlyArray<Uint8Array>;
   private readonly length: number;
-  private index = 0;
+  private index = -1;
   private offset = 0;
   private consumed = 0;
   private span: Uint8Array | undefined;
@@ -12,7 +12,7 @@ export class SpanCursor {
   constructor(data: SegmentedStreamBytes) {
     this.spans = data.spans;
     this.length = data.byteLength;
-    this.span = this.spans[0];
+    this.nextSpan();
   }
 
   get position(): number {
@@ -39,9 +39,15 @@ export class SpanCursor {
     this.consumed += count;
     this.offset += count;
     if (this.offset === spanLength) {
-      this.span = this.spans[++this.index];
-      this.offset = 0;
+      this.nextSpan();
     }
+  }
+
+  private nextSpan(): void {
+    do {
+      this.span = this.spans[++this.index];
+    } while (this.span?.length === 0);
+    this.offset = 0;
   }
 
   read(): number | undefined {
@@ -73,15 +79,5 @@ export class SpanCursor {
     const length = Math.min(count, span.length - start);
     this.advance(length, span.length);
     return span.subarray(start, start + length);
-  }
-
-  /** Copies a range within the remaining bytes directly into an existing array. */
-  copyInto(target: Uint8Array, offset: number, count: number): void {
-    const end = offset + count;
-    while (offset < end && this.span !== undefined) {
-      const span = this.take(end - offset);
-      target.set(span, offset);
-      offset += span.length;
-    }
   }
 }

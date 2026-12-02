@@ -470,12 +470,12 @@ const expectSpanLimits = <T>(read: (limit: number, budget?: number) => ReturnTyp
 };
 
 const readAsciiHexSpans = (data: StreamBytes, limit = LIMIT, budget?: number) =>
-  readSpans('ASCIIHexDecode', output => ({ data: decodeAsciiHexInto(data, output), end: asciiHexEnd(data) }), limit, budget);
+  readSpans('ASCIIHexDecode', output => decodeAsciiHexInto(data, output), limit, budget);
 
 describe('segmented AsciiHex', () => {
   it('preserves pairs, whitespace, EOD and an odd final digit at every cut', () => {
     const data = latin1Bytes('d 5E19>xx');
-    const expected = { result: { value: { data: Uint8Array.of(0xd5, 0xe1, 0x90), end: 7 } }, written: 3 };
+    const expected = { result: { value: Uint8Array.of(0xd5, 0xe1, 0x90) }, written: 3 };
     for (const split of atEveryCut(data)) {
       expect(readAsciiHexSpans(split, 3, 3)).toStrictEqual(expected);
       expectSpanLimits((limit, budget) => readAsciiHexSpans(split, limit, budget), 3);
@@ -505,14 +505,14 @@ describe('segmented AsciiHex', () => {
 });
 
 const readAscii85Spans = (data: StreamBytes, limit = LIMIT, budget?: number) =>
-  readSpans('ASCII85Decode', output => ({ data: decodeAscii85Into(data, output), end: ascii85End(data) }), limit, budget);
+  readSpans('ASCII85Decode', output => decodeAscii85Into(data, output), limit, budget);
 
 describe('segmented Ascii85', () => {
   it('preserves groups, z, a partial group and a split terminator at every cut', () => {
     const payload = Uint8Array.of(31, 97, 199, 13, 0, 0, 0, 0, 235, 19);
     const text = ascii85Encode(payload);
     const data = latin1Bytes(`${text}~>xyz`);
-    const expected = { result: { value: { data: payload, end: text.length + 2 } }, written: payload.length };
+    const expected = { result: { value: payload }, written: payload.length };
     for (const split of atEveryCut(data)) {
       expect(readAscii85Spans(split, payload.length, payload.length)).toStrictEqual(expected);
       expectSpanLimits((limit, budget) => readAscii85Spans(split, limit, budget), payload.length);
@@ -541,13 +541,13 @@ describe('segmented Ascii85', () => {
 });
 
 const readRunLengthSpans = (data: StreamBytes, limit = LIMIT, budget?: number) =>
-  readSpans('RunLengthDecode', output => ({ data: decodeRunLengthInto(data, output), end: runLengthEnd(data) }), limit, budget);
+  readSpans('RunLengthDecode', output => decodeRunLengthInto(data, output), limit, budget);
 
 describe('segmented RunLength', () => {
   it('preserves literal and repeated runs and EOD at every cut', () => {
     const data = Uint8Array.of(2, 43, 128, 7, 254, 219, 128, 71);
     const payload = Uint8Array.of(43, 128, 7, 219, 219, 219);
-    const expected = { result: { value: { data: payload, end: 7 } }, written: payload.length };
+    const expected = { result: { value: payload }, written: payload.length };
     for (const split of atEveryCut(data)) {
       expect(readRunLengthSpans(split, payload.length, payload.length)).toStrictEqual(expected);
       expectSpanLimits((limit, budget) => readRunLengthSpans(split, limit, budget), payload.length);
@@ -572,7 +572,7 @@ describe('segmented RunLength', () => {
       [literal, Uint8Array.of(219, 219, 219, 43, 128, 7)],
       [repeated, Uint8Array.of(43, 128, 7, 219, 219, 219)],
     ] as const) {
-      const expected = { result: { value: { data: payload, end: undefined } }, written: payload.length };
+      const expected = { result: { value: payload }, written: payload.length };
       expect(readRunLengthSpans(bytes)).toStrictEqual(expected);
       for (const split of atEveryCut(bytes)) {
         expect(readRunLengthSpans(split)).toStrictEqual(expected);

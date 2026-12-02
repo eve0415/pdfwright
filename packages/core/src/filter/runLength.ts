@@ -6,10 +6,7 @@ import { SpanCursor } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
 
 /** Where RunLengthDecode data ends: the offset after its EOD byte 128, found by stepping over the runs, or undefined where none comes (ISO 32000-1:2008, 7.4.5). */
-export const runLengthEnd = (data: StreamBytes): number | undefined => {
-  if (!isUint8Array(data)) {
-    return readRunLengthSpans(data);
-  }
+export const runLengthEnd = (data: Uint8Array): number | undefined => {
   let position = 0;
   while (position < data.length) {
     const length = data[position] ?? 128;
@@ -61,25 +58,20 @@ const decodeRunLengthArray = (data: Uint8Array, output: BoundedOutput): Uint8Arr
 };
 
 // ISO 32000-1:2008, 7.4.5: a literal run is complete only when all of its data bytes are present.
-const readRunLengthSpans = (data: SegmentedStreamBytes, output?: BoundedOutput): number | undefined => {
+const readRunLengthSpans = (data: SegmentedStreamBytes, output: BoundedOutput): void => {
   const cursor = new SpanCursor(data);
   while (cursor.remaining > 0) {
     const start = cursor.position;
     const header = cursor.read() ?? 128;
     if (header === 128) {
-      return cursor.position;
+      return;
     }
     const length = header < 128 ? header + 1 : 1;
     if (cursor.remaining < length) {
-      if (output === undefined) {
-        return undefined;
-      }
       const run = header < 128 ? 'literal' : 'repeated';
       throw new ParseError(`RunLengthDecode data ends inside a ${run} run`, start);
     }
-    if (output === undefined) {
-      cursor.skip(length);
-    } else if (header < 128) {
+    if (header < 128) {
       output.pushSpans(cursor, length);
     } else {
       const byte = cursor.read() ?? 0;
@@ -88,5 +80,4 @@ const readRunLengthSpans = (data: SegmentedStreamBytes, output?: BoundedOutput):
       }
     }
   }
-  return undefined;
 };

@@ -1,8 +1,5 @@
 import type { WorkMeter } from '../error/workBudget.ts';
-import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 
-import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { SpanCursor } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
@@ -91,59 +88,6 @@ const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkM
   return output;
 };
 
-const undoPngRow = (
-  data: Uint8Array,
-  input: number,
-  output: Uint8Array,
-  start: number,
-  previous: number,
-  width: number,
-  bytesPerPixel: number,
-  tag: number,
-): void => {
-  for (let index = 0; index < width; index++) {
-    // "All colour components of samples outside the image (which are necessary for predictions near the boundaries) shall be 0."
-    const left = index >= bytesPerPixel ? (output[start + index - bytesPerPixel] ?? 0) : 0;
-    const above = previous >= 0 ? (output[previous + index] ?? 0) : 0;
-    const upperLeft = previous >= 0 && index >= bytesPerPixel ? (output[previous + index - bytesPerPixel] ?? 0) : 0;
-    let prediction = 0;
-    if (tag === 1) {
-      prediction = left;
-    } else if (tag === 2) {
-      prediction = above;
-    } else if (tag === 3) {
-      prediction = Math.floor((left + above) / 2);
-    } else if (tag === 4) {
-      prediction = paeth(left, above, upperLeft);
-    }
-    output[start + index] = ((data[input + index] ?? 0) + prediction) % 256;
-  }
-};
-
-const undoPngSpans = (data: SegmentedStreamBytes, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array => {
-  const rowBytes = pngRowBytes(parameters);
-  const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
-  const rowCount = Math.ceil(data.byteLength / (rowBytes + 1));
-  meter?.charge(data.byteLength - rowCount);
-  const output = new Uint8Array(data.byteLength - rowCount);
-  const cursor = new SpanCursor(data);
-  let previous = -1;
-  let start = 0;
-  while (cursor.remaining > 0) {
-    const input = cursor.position;
-    const tag = cursor.read() ?? 0;
-    if (tag > 4) {
-      throw new ParseError(`unknown PNG predictor tag ${String(tag)}`, input);
-    }
-    const width = Math.min(rowBytes, cursor.remaining);
-    cursor.copyInto(output, start, width);
-    undoPngRow(output, start, output, start, previous, width, bytesPerPixel, tag);
-    previous = start;
-    start += width;
-  }
-  return output;
-};
-
 interface Component {
   readonly index: number;
   readonly bits: number;
@@ -179,17 +123,11 @@ const writeComponent = (row: Uint8Array, { index, bits }: Component, value: numb
 };
 
 // ISO 32000-1:2008, 7.4.4.4, NOTE 1: "TIFF Predictor 2 predicts that each colour component of a sample is the same as the corresponding colour component of the sample immediately to its left."
-const undoTiff = (data: StreamBytes, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array => {
+const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array => {
   const { colors, bitsPerComponent: bits, columns } = parameters;
   const rowBytes = Math.ceil((colors * bits * columns) / 8);
   meter?.charge(data.byteLength);
-  let output: Uint8Array;
-  if (isUint8Array(data)) {
-    output = Uint8Array.from(data);
-  } else {
-    output = new Uint8Array(data.byteLength);
-    new SpanCursor(data).copyInto(output, 0, output.length);
-  }
+  const output = Uint8Array.from(data);
   const modulus = 2 ** bits;
   for (let start = 0; start + rowBytes <= output.length; start += rowBytes) {
     const row = output.subarray(start, start + rowBytes);
@@ -205,9 +143,7 @@ const undoTiff = (data: StreamBytes, parameters: PredictorParameters, meter: Wor
  * Reverses the predictor an LZWDecode or FlateDecode stream was encoded with (ISO 32000-1:2008, 7.4.4.4, Table 10).
  * With a meter, the output length is charged to it before the output is allocated; standalone image decoding passes none, since its own limits bound it.
  */
-export function undoPredictor(data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array;
-export function undoPredictor(data: StreamBytes, parameters: PredictorParameters, meter: WorkMeter | undefined): StreamBytes;
-export function undoPredictor(data: StreamBytes, parameters: PredictorParameters, meter: WorkMeter | undefined): StreamBytes {
+export const undoPredictor = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array => {
   if (parameters.predictor === 1) {
     return data;
   }
@@ -215,5 +151,5 @@ export function undoPredictor(data: StreamBytes, parameters: PredictorParameters
   if (parameters.predictor === 2) {
     return undoTiff(data, parameters, meter);
   }
-  return isUint8Array(data) ? undoPng(data, parameters, meter) : undoPngSpans(data, parameters, meter);
-}
+  return undoPng(data, parameters, meter);
+};

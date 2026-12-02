@@ -313,13 +313,13 @@ const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: 
       return { data: undoPredictor(decoded, parameters, context.meter), end };
     }
     case 'ASCIIHexDecode': {
-      return { data: bounded(name, context, output => decodeAsciiHex(data, output)), end: readEnd ? asciiHexEnd(data) : undefined };
+      return { data: bounded(name, context, output => decodeAsciiHex(data, output)), end: readEnd && isUint8Array(data) ? asciiHexEnd(data) : undefined };
     }
     case 'ASCII85Decode': {
-      return { data: bounded(name, context, output => decodeAscii85(data, output)), end: readEnd ? ascii85End(data) : undefined };
+      return { data: bounded(name, context, output => decodeAscii85(data, output)), end: readEnd && isUint8Array(data) ? ascii85End(data) : undefined };
     }
     case 'RunLengthDecode': {
-      return { data: bounded(name, context, output => decodeRunLength(data, output)), end: readEnd ? runLengthEnd(data) : undefined };
+      return { data: bounded(name, context, output => decodeRunLength(data, output)), end: readEnd && isUint8Array(data) ? runLengthEnd(data) : undefined };
     }
     default: {
       throw unsupportedFilter(name);

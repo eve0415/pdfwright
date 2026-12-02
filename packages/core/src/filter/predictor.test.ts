@@ -1,4 +1,3 @@
-import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PredictorParameters } from './predictor.ts';
 
 import fc from 'fast-check';
@@ -6,8 +5,6 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { processedBytesBudget } from '../error/workBudget.ts';
-import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
 import { undoPredictor as undoPredictorMetered } from './predictor.ts';
 
@@ -220,70 +217,5 @@ describe('properties', () => {
         );
       }),
     );
-  });
-});
-
-const readPredictorSpans = (data: StreamBytes, parameters: PredictorParameters, limit: number) => {
-  const meter = processedBytesBudget(limit);
-  const result = outcome(() => undoPredictorMetered(data, parameters, meter));
-  return { result, used: meter.used };
-};
-
-describe('segmented predictors', () => {
-  it('reverses TIFF components and keeps a partial final row at every cut', () => {
-    const bytes = Uint8Array.of(0x32, 0x4f, 0x1e, 0x1a, 0x77);
-    const parameters = { predictor: 2, colors: 1, bitsPerComponent: 4, columns: 3 };
-    for (const split of atEveryCut(bytes)) {
-      expect(readPredictorSpans(split, parameters, 5)).toStrictEqual({ result: { value: Uint8Array.of(0x35, 0x9f, 0x1f, 0x0a, 0x77) }, used: 5 });
-      expect(readPredictorSpans(split, parameters, 4)).toStrictEqual(readPredictorSpans(bytes, parameters, 4));
-    }
-  });
-
-  it('reverses PNG rows with all tags, including a partial final row, at every cut', () => {
-    const parameters = { predictor: 12, colors: 3, bitsPerComponent: 8, columns: 2 };
-    const decoded = [...rows.slice(0, 5), [81, 53]];
-    const bytes = pngEncode(decoded, [0, 1, 2, 3, 4, 2], 3);
-    const value = Uint8Array.from(decoded.flat());
-    for (const split of atEveryCut(bytes)) {
-      expect(readPredictorSpans(split, parameters, value.length)).toStrictEqual({ result: { value }, used: value.length });
-      expect(readPredictorSpans(split, parameters, value.length - 1)).toStrictEqual(readPredictorSpans(bytes, parameters, value.length - 1));
-    }
-  });
-
-  it('reports the PNG tag offset and accepts a final tag without samples at every cut', () => {
-    const parameters = { predictor: 12, colors: 1, bitsPerComponent: 8, columns: 3 };
-    for (const bytes of [Uint8Array.of(2, 49, 27, 91, 5), Uint8Array.of(2, 49, 27, 91, 3)]) {
-      for (const split of atEveryCut(bytes)) {
-        expect(readPredictorSpans(split, parameters, 3)).toStrictEqual(readPredictorSpans(bytes, parameters, 3));
-      }
-    }
-  });
-
-  describe('properties', () => {
-    it('matches contiguous prediction for generated TIFF and PNG rows across cuts', () => {
-      fc.assert(
-        fc.property(
-          fc.constantFrom(1, 2, 4, 8, 16),
-          fc.integer({ min: 1, max: 3 }),
-          fc.integer({ min: 5, max: 16 }),
-          fc.uint8Array({ minLength: 1024, maxLength: 2048 }),
-          cutPositions,
-          (bitsPerComponent, colors, columns, bytes, cuts) => {
-            const width = Math.ceil((bitsPerComponent * colors * columns) / 8);
-            const png = bytes.slice();
-            for (let index = 0; index < png.length; index += width + 1) {
-              png[index] = (png[index] ?? 0) % 5;
-            }
-            for (const [predictor, data] of [
-              [2, bytes],
-              [12, png],
-            ] as const) {
-              const parameters = { predictor, bitsPerComponent, colors, columns };
-              expect(readPredictorSpans(atCuts(data, cuts), parameters, data.length)).toStrictEqual(readPredictorSpans(data, parameters, data.length));
-            }
-          },
-        ),
-      );
-    });
   });
 });
