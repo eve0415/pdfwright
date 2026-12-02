@@ -83,10 +83,14 @@ it('refuses invalid source and target ranges before writing to the destination',
     expect(() => view.range(start, end)).toThrow(RangeError);
     expect(() => view.slice(start, end)).toThrow(RangeError);
     expect(() => view.indexOf(5, start, end)).toThrow(RangeError);
-    expect(() => view.copyTo(target, 0, start, end)).toThrow(RangeError);
+    expect(() => {
+      view.copyTo(target, 0, start, end);
+    }).toThrow(RangeError);
   }
   for (const offset of [-1, 0.5, 1, 4, Number.NaN]) {
-    expect(() => view.copyTo(target, offset, 1, 4)).toThrow(RangeError);
+    expect(() => {
+      view.copyTo(target, offset, 1, 4);
+    }).toThrow(RangeError);
   }
   expect(target).toStrictEqual(Uint8Array.of(11, 12, 13));
 });

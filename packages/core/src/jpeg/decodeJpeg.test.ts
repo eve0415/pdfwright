@@ -2486,11 +2486,12 @@ it.each([
   ['a number array', [...grayJpeg([0x3f])]],
   ['a Uint8ClampedArray', new Uint8ClampedArray(grayJpeg([0x3f]))],
 ])('refuses %s as JPEG input', (_, input) => {
-  const read = () => {
-    Reflect.apply(decodeJpeg, undefined, [input]);
-  };
+  const args: [StreamBytes] = [new Uint8Array()];
+  Reflect.set(args, 0, input);
+  const read = () => decodeJpeg(...args);
+  const message: unknown = expect.stringMatching(/Uint8Array or segmented stream bytes/u);
   expect(read).toThrow(InvalidArgumentError);
-  expect(read).toThrow(expect.objectContaining({ reason: 'invalid-stream-data', message: expect.stringMatching(/Uint8Array or segmented stream bytes/u) }));
+  expect(read).toThrow(expect.objectContaining({ reason: 'invalid-stream-data', message }));
 });
 
 it.each(['one array', 'spans'] as const)('walks a restart-dense scan in %s without making views of its entropy data', layout => {
