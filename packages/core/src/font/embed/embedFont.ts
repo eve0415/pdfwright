@@ -39,20 +39,29 @@ interface PreparedCodes {
   readonly commit: () => void;
 }
 
+// Source text is well-formed UTF-16, so an initial lone low surrogate reserves keys for additional glyphs of the same text.
+const alternateKey = (text: string, glyph: number): string => '\udc00' + String.fromCharCode(glyph) + text;
+
 const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): FontRecord => {
-  const cids = new Map<number, Map<string, number>>();
+  const cids = new Map<string, number>();
   const texts: Array<string> = [];
-  const glyphs: Array<number> = [];
+  let glyphs = new Uint16Array();
   let unicodeBytes = 0;
   const check = createGlyphCheck(internals, font.glyphCount);
   // Stage pairs in first-use order; validation and content formatting may still refuse the call.
   const prepare = (units: ReadonlyArray<{ readonly text: string; readonly glyph: number }>): PreparedCodes => {
-    const fresh = new Map<number, Map<string, number>>();
+    const fresh = new Map<string, number>();
     const additions: Array<{ readonly text: string; readonly glyph: number }> = [];
     let bytes = unicodeBytes;
     const codes = new Uint8Array(2 * units.length);
     for (const [index, unit] of units.entries()) {
-      let cid = cids.get(unit.glyph)?.get(unit.text) ?? fresh.get(unit.glyph)?.get(unit.text);
+      // The first glyph for a source uses the source string itself as its key.
+      let key = unit.text;
+      let cid = cids.get(key) ?? fresh.get(key);
+      if (cid !== undefined && (cid <= texts.length ? glyphs[cid - 1] : additions[cid - texts.length - 1]?.glyph) !== unit.glyph) {
+        key = alternateKey(unit.text, unit.glyph);
+        cid = cids.get(key) ?? fresh.get(key);
+      }
       if (cid === undefined) {
         cid = texts.length + additions.length + 1;
         if (cid > MAX_CHARACTER_CODES) {
@@ -62,30 +71,28 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
         if (bytes > 1_048_576) {
           throw new ResourceLimitError('font-unicode-bytes', 'the font exceeds 1 MiB of UTF-16 mapping bytes');
         }
-        let mappings = fresh.get(unit.glyph);
-        if (mappings === undefined) {
-          mappings = new Map();
-          fresh.set(unit.glyph, mappings);
-        }
-        mappings.set(unit.text, cid);
+        fresh.set(key, cid);
         additions.push(unit);
       }
       codes[2 * index] = cid >> 8;
       codes[2 * index + 1] = cid & 0xff;
     }
-    check(fresh.keys());
+    check(additions.map(unit => unit.glyph));
     return {
       codes,
       commit: (): void => {
+        const count = texts.length + additions.length;
+        if (count > glyphs.length) {
+          const grown = new Uint16Array(Math.min(MAX_CHARACTER_CODES, Math.max(count, glyphs.length * 2)));
+          grown.set(glyphs);
+          glyphs = grown;
+        }
+        for (const [key, cid] of fresh) {
+          cids.set(key, cid);
+        }
         for (const unit of additions) {
+          glyphs[texts.length] = unit.glyph;
           texts.push(unit.text);
-          glyphs.push(unit.glyph);
-          let mappings = cids.get(unit.glyph);
-          if (mappings === undefined) {
-            mappings = new Map();
-            cids.set(unit.glyph, mappings);
-          }
-          mappings.set(unit.text, texts.length);
         }
         unicodeBytes = bytes;
       },
@@ -124,17 +131,16 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
       for (let index = unitCount; index < texts.length; index++) {
         const text = texts[index] ?? '';
         const glyph = glyphs[index] ?? 0;
-        const mappings = cids.get(glyph);
-        mappings?.delete(text);
-        if (mappings?.size === 0) {
-          cids.delete(glyph);
-        }
+        cids.delete(cids.get(text) === index + 1 ? text : alternateKey(text, glyph));
         unicodeBytes -= 2 * text.length;
       }
+      if (unitCount < texts.length && unitCount <= glyphs.length / 4) {
+        glyphs = glyphs.slice(0, unitCount);
+      }
       texts.length = unitCount;
-      glyphs.length = unitCount;
     },
-    build: (numbers, taken, fractionDigits) => fontObjects(font, internals, { texts, glyphs }, numbers, taken, fractionDigits),
+    build: (numbers, taken, fractionDigits) =>
+      fontObjects(font, internals, { texts, glyphs: glyphs.subarray(0, texts.length) }, numbers, taken, fractionDigits),
   };
 };
 
