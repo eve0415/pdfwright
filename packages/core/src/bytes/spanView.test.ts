@@ -5,7 +5,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { borrowBytes } from './fixedBytes.ts';
-import { byteView, SpanView } from './spanView.ts';
+import { byteView, checkCurrentBytes, SpanView } from './spanView.ts';
 
 const fixture = (spans: ReadonlyArray<Uint8Array>) => {
   const data = { byteLength: spans.reduce((total, span) => total + span.length, 0), spans };
@@ -13,6 +13,48 @@ const fixture = (spans: ReadonlyArray<Uint8Array>) => {
 };
 
 const threeSpans = () => fixture([Uint8Array.of(1, 5), Uint8Array.of(3, 5, 6), Uint8Array.of(5, 7)]);
+
+it('returns undefined outside a located span without asking its layout', () => {
+  const bytes = Uint8Array.of(17, 29, 43);
+  const view = new SpanView({
+    byteLength: bytes.length,
+    locateSpan: position => {
+      if (position < 0 || position >= bytes.length) {
+        throw new RangeError('no span contains this position');
+      }
+      return { bytes, start: 0 };
+    },
+  });
+  expect([-1, 3, 4, 0, 2, 1].map(position => view.at(position))).toStrictEqual([undefined, undefined, undefined, 17, 43, 29]);
+});
+
+it.each([
+  ['all', 'detach'],
+  ['all', 'shrink'],
+  ['current', 'detach'],
+  ['current', 'shrink'],
+] as const)('rechecks %s spans after %s', (scope, change) => {
+  const buffer = new ArrayBuffer(3, { maxByteLength: 4 });
+  const retained = new Uint8Array(buffer, 0, 3);
+  retained.set([17, 29, 43]);
+  const view = new SpanView({ byteLength: 4, spans: [Uint8Array.of(5), retained] });
+  expect(view.at(scope === 'all' ? 0 : 2)).toBe(scope === 'all' ? 5 : 29);
+  const check = () => {
+    if (scope === 'all') {
+      view.checkSpans();
+    } else {
+      view.checkCurrentSpan();
+    }
+  };
+  check();
+  if (change === 'detach') {
+    buffer.transfer();
+  } else {
+    buffer.resize(2);
+  }
+  expect(check).toThrow(InvalidArgumentError);
+  expect(check).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+});
 
 const checkRange = (view: SpanView, bytes: Uint8Array, start: number, end: number): void => {
   const expected = bytes.subarray(start, end);
@@ -117,6 +159,17 @@ it('refuses invalid source and target ranges before writing to the destination',
   expect(target).toStrictEqual(Uint8Array.of(11, 12, 13));
 });
 
+it('copies a range that exactly fills the destination from offset zero', () => {
+  const { view } = threeSpans();
+  const target = new Uint8Array(5);
+  view.copyTo(target, 0, 1, 6);
+  expect(target).toStrictEqual(Uint8Array.of(5, 3, 5, 6, 5));
+  expect(() => {
+    view.copyTo(target, 1, 1, 6);
+  }).toThrow(RangeError);
+  expect(target).toStrictEqual(Uint8Array.of(5, 3, 5, 6, 5));
+});
+
 describe('properties', () => {
   it('agrees with joined bytes across generated spans and refuses ranges outside them', () => {
     const layouts = fc.array(fc.uint8Array({ minLength: 1, maxLength: 8 }), { minLength: 2, maxLength: 8 });
@@ -148,4 +201,17 @@ it('refuses a detached contiguous byte view', () => {
   const read = () => byteView(held);
   expect(read).toThrow(InvalidArgumentError);
   expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+});
+
+it('rechecks a contiguous byte view after its buffer is detached', () => {
+  const bytes = Uint8Array.of(17, 29, 43);
+  const view = byteView(bytes);
+  checkCurrentBytes(view);
+  expect(view.slice(0, 3)).toStrictEqual(Uint8Array.of(17, 29, 43));
+  bytes.buffer.transfer();
+  const check = () => {
+    checkCurrentBytes(view);
+  };
+  expect(check).toThrow(InvalidArgumentError);
+  expect(check).toThrow(expect.objectContaining({ reason: 'detached-input' }));
 });
