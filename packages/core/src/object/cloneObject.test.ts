@@ -99,6 +99,11 @@ const sparseArrays = [
 
 const copyWith = (value: PdfDirectObject, limits: WalkLimits): PdfDirectObject => copyDirectWith(value, new ValueWalk('the value', limits));
 
+const copyWithOffset = (value: PdfDirectObject): PdfDirectObject =>
+  copyDirectWith(value, new ValueWalk('the value', { recursionDepth: 3, trackAfterValues: 0, maxRepeatedValues: 6 }), leaf =>
+    leaf.kind === 'integer' ? pdfInteger(leaf.value + 10) : leaf,
+  );
+
 // A scalar whose value getter starts a copy of its own, as a caller's value may; the copy it starts either completes or throws inside the getter.
 const startsCopy = (inner: PdfDirectObject): PdfDirectObject => ({
   kind: 'integer',
@@ -200,6 +205,39 @@ describe('object copies', () => {
       expect(run).toThrow(InvalidArgumentError);
       expect(run).toThrow(expect.objectContaining({ reason: 'sparse-array' }));
     }
+  });
+
+  describe('nested copies', () => {
+    describe.each([
+      ['ordinary', cloneDirect, copyWithOffset, 0, 10],
+      ['custom', copyWithOffset, cloneDirect, 10, 0],
+    ] as const)('%s outer copy', (_, outer, inner, outerOffset, innerOffset) => {
+      const copyCycle = () => inner(cyclic());
+      const copyAround = (inside: () => void): void => {
+        const trigger: PdfDirectObject = {
+          kind: 'integer',
+          get value() {
+            inside();
+            return 9;
+          },
+        };
+        const copied = outer(pdfArray([pdfInteger(2), trigger, pdfArray([pdfInteger(17)])]));
+        expect(copied).toStrictEqual(pdfArray([pdfInteger(2 + outerOffset), pdfInteger(9 + outerOffset), pdfArray([pdfInteger(17 + outerOffset)])]));
+      };
+
+      it('keeps its leaf copier when an inner copy completes', () => {
+        copyAround(() => {
+          expect(inner(pdfArray([pdfInteger(5)]))).toStrictEqual(pdfArray([pdfInteger(5 + innerOffset)]));
+        });
+      });
+
+      it('keeps its leaf copier when an inner copy throws', () => {
+        copyAround(() => {
+          expect(copyCycle).toThrow(InvalidArgumentError);
+          expect(copyCycle).toThrow(expect.objectContaining({ reason: 'cyclic-object' }));
+        });
+      });
+    });
   });
 
   describe('under small walk limits', () => {
