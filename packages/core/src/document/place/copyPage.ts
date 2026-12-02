@@ -75,8 +75,10 @@ const P = pdfName('P').bytes;
 const TITLE = pdfName('Title').bytes;
 const PARENT = pdfName('Parent').bytes;
 const RECT = pdfName('Rect').bytes;
+const ANNOTS = pdfName('Annots').bytes;
+const ACRO_FORM = pdfName('AcroForm').bytes;
+const FIELDS = pdfName('Fields').bytes;
 const FT = pdfName('FT').bytes;
-const T = pdfName('T').bytes;
 const KIDS = pdfName('Kids').bytes;
 // ISO 32000-1:2008, Table 153: the entries that link an outline item to its parent and siblings and to its children.
 const OUTLINE_LINKS = [pdfName('Parent').bytes, pdfName('Prev').bytes, pdfName('Next').bytes, pdfName('First').bytes, pdfName('Last').bytes];
@@ -94,6 +96,9 @@ const DROPPED = new Set(['Metadata', 'PieceInfo', 'LastModified', 'StructParent'
 
 // Dictionaries that are document structure by their Type: the catalog (Table 28), page tree nodes and pages (Tables 29 and 30), the structure tree root and its elements (Tables 322 and 323), annotations (Table 164), the outline dictionary (Table 152) and actions (Table 193).
 const STRUCTURE_TYPES = new Set(['Catalog', 'Pages', 'Page', 'StructTreeRoot', 'StructElem', 'Annot', 'Outlines', 'Action']);
+
+// ISO 32000-1:2008, 12.7.3.1, Table 220: the names allowed as FT values in field dictionaries.
+const FIELD_TYPES = new Set(['Btn', 'Tx', 'Ch', 'Sig']);
 
 // ISO 32000-1:2008, Table 194, action types, with RichMediaExecute and GoToDp that ISO 32000-2:2020, Table 201 adds.
 const ACTION_TYPES = new Set([
@@ -132,22 +137,22 @@ const latin1 = (bytes: Uint8Array): string => {
   return text;
 };
 
-const nameText = (value: PdfDirectObject | undefined): string | undefined => (value?.kind === 'name' ? latin1(value.bytes) : undefined);
+const nameText = (value: PdfObject | undefined, maxLength: number): string | undefined =>
+  value?.kind === 'name' && value.bytes.length <= maxLength ? latin1(value.bytes) : undefined;
 
 // ISO 32000-1:2008, 7.3.10: a reference to a free or missing object, or one naming another generation, is a reference to the null object.
 const current = (edited: EditedObjects, reference: Extract<PdfDirectObject, { kind: 'reference' }>): boolean =>
   edited.generationOf(reference.objectNumber) === reference.generation;
 
-// The text of a name, read through one reference when the value is indirect, as a Type, Subtype or S may be; undefined for anything else.
-const nameThrough = (edited: EditedObjects, value: PdfDirectObject | undefined): string | undefined => {
+// Reads a name through one reference and checks its length before turning it into text.
+const nameThrough = (edited: EditedObjects, value: PdfDirectObject | undefined, maxLength = Infinity): string | undefined => {
   if (value?.kind !== 'reference') {
-    return nameText(value);
+    return nameText(value, maxLength);
   }
   if (!current(edited, value)) {
     return undefined;
   }
-  const target = edited.resolve(value.objectNumber, value.generation);
-  return target.kind === 'name' ? latin1(target.bytes) : undefined;
+  return nameText(edited.resolve(value.objectNumber, value.generation), maxLength);
 };
 
 /**
@@ -157,8 +162,7 @@ const nameThrough = (edited: EditedObjects, value: PdfDirectObject | undefined):
  * - it has S and P, as every structure element must (Table 323);
  * - it has Title and one of Parent, Prev, Next, First and Last, as an outline item has (Table 153);
  * - it has Rect and a Subtype, as every annotation has (Table 164), whatever its type, those of Table 169 or another;
- * - it has an S naming an action type of Table 194 and no P, as an action has (12.6.2, Table 193), with or without Type;
- * - it has FT, or T with Kids or Parent, as an interactive form field has (12.7.3.1, Table 220).
+ * - it has an S naming an action type of Table 194 and no P, as an action has (12.6.2, Table 193), with or without Type.
  */
 const isStructure = (edited: EditedObjects, entries: PdfDictionaryEntries, structure: NumberSet): boolean => {
   const type = nameThrough(edited, entries.get(TYPE));
@@ -180,16 +184,81 @@ const isStructure = (edited: EditedObjects, entries: PdfDictionaryEntries, struc
   if (entries.has(RECT) && nameThrough(edited, entries.get(SUBTYPE)) !== undefined) {
     return true;
   }
-  if (!entries.has(P) && ACTION_TYPES.has(nameThrough(edited, entries.get(S)) ?? '')) {
-    return true;
-  }
-  return entries.has(FT) || (entries.has(T) && (entries.has(KIDS) || entries.has(PARENT)));
+  return !entries.has(P) && ACTION_TYPES.has(nameThrough(edited, entries.get(S)) ?? '');
 };
 
 /** A set of object numbers as the walk reads it. */
 interface NumberSet {
   readonly has: (objectNumber: number) => boolean;
 }
+
+// ISO 32000-1:2008, 12.5.6.19 and 12.7.2–12.7.3.1: follow Parent from page widgets or Kids from the catalog's Fields array.
+const formFieldNumbers = (edited: EditedObjects, root: PdfDirectObject | undefined, from: 'Annots' | 'Fields'): ReadonlySet<number> | undefined => {
+  if (root === undefined) {
+    return undefined;
+  }
+  const meter = currentMeter();
+  const fields = new Set<number>();
+  const seenFields = new Set<number>();
+  const seenArrays = new Set<number>();
+  const pending: Array<PdfReference> = [];
+  const readOnce = (value: PdfDirectObject | undefined, seen: Set<number>): PdfObject | undefined => {
+    if (value?.kind === 'reference') {
+      if (seen.has(value.objectNumber) || !current(edited, value)) {
+        return undefined;
+      }
+      seen.add(value.objectNumber);
+    }
+    return edited.deref(value);
+  };
+  const enqueueFields = (value: PdfDirectObject | undefined): void => {
+    const list = readOnce(value, seenArrays);
+    if (list?.kind === 'array') {
+      for (const item of list.items) {
+        meter.charge(VALUE_WEIGHT);
+        if (item.kind === 'reference') {
+          pending.push(item);
+        }
+      }
+    }
+  };
+  const visit = (value: PdfDirectObject, entries: PdfDictionaryEntries): void => {
+    if (value.kind === 'reference' && FIELD_TYPES.has(nameThrough(edited, entries.get(FT), 3) ?? '')) {
+      fields.add(value.objectNumber);
+    }
+    if (from === 'Annots') {
+      const parent = entries.get(PARENT);
+      if (parent?.kind === 'reference') {
+        pending.push(parent);
+      }
+    } else {
+      enqueueFields(entries.get(KIDS));
+    }
+  };
+  if (from === 'Annots') {
+    const annotations = readOnce(root, seenArrays);
+    if (annotations?.kind === 'array') {
+      const seenAnnotations = new Set<number>();
+      for (const item of annotations.items) {
+        meter.charge(VALUE_WEIGHT);
+        const annotation = readOnce(item, seenAnnotations);
+        if (annotation?.kind === 'dictionary' && nameThrough(edited, annotation.entries.get(SUBTYPE), 6) === 'Widget') {
+          visit(item, annotation.entries);
+        }
+      }
+    }
+  } else {
+    enqueueFields(root);
+  }
+  for (let reference = pending.pop(); reference !== undefined; reference = pending.pop()) {
+    meter.charge(VALUE_WEIGHT);
+    const field = readOnce(reference, seenFields);
+    if (field?.kind === 'dictionary') {
+      visit(reference, field.entries);
+    }
+  }
+  return fields;
+};
 
 // Adds the object each entry references, directly or as an item of an array the entry holds, charging a value for each entry and item read.
 const addReferences = (numbers: Set<number>, entries: PdfDictionaryEntries, meter: WorkBudget): void => {
@@ -235,11 +304,12 @@ interface CopyCatalog {
   readonly root: PdfReference | undefined;
   readonly entries: PdfDictionaryEntries | undefined;
   readonly numbers: ReadonlySet<number>;
+  readonly fields: ReadonlySet<number> | undefined;
 }
 
 const catalogs = new WeakMap<EditedObjects, CopyCatalog>();
 
-// The catalog and its direct references are read once per source revision.
+// The catalog, its direct references and its form fields are read once per source revision.
 const copyCatalog = (edited: EditedObjects, trailer: PdfDictionaryEntries): CopyCatalog => {
   const value = trailer.get(ROOT);
   const root = value?.kind === 'reference' ? value : undefined;
@@ -253,7 +323,10 @@ const copyCatalog = (edited: EditedObjects, trailer: PdfDictionaryEntries): Copy
   if (entries !== undefined) {
     addReferences(numbers, entries, currentMeter());
   }
-  const result = { revision: edited.objectRevision, root, entries, numbers };
+  const acroForm = entries?.get(ACRO_FORM);
+  const form = acroForm?.kind === 'reference' && !current(edited, acroForm) ? undefined : edited.deref(acroForm);
+  const fields = formFieldNumbers(edited, form?.kind === 'dictionary' ? form.entries.get(FIELDS) : undefined, 'Fields');
+  const result = { revision: edited.objectRevision, root, entries, numbers, fields };
   catalogs.set(edited, result);
   return result;
 };
@@ -410,6 +483,7 @@ interface Walk {
 interface WalkContext {
   readonly edited: EditedObjects;
   readonly structure: NumberSet;
+  readonly fields: NumberSet;
   readonly earlier: ReadonlyMap<string, SourceCopy> | undefined;
   // Whether the copy with this id keeps stream data as views of the source's bytes or of an edit's data, which a call that copies stream data does not reuse.
   readonly views: (id: number) => boolean;
@@ -459,7 +533,7 @@ const isResourceless = (edited: EditedObjects, value: PdfObject): boolean => {
  * It counts objects to copy anew and their bytes as it goes, and throws at the first object past either cap, before resolving any more.
  */
 const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>): Walk => {
-  const { edited, structure, earlier, views, copyData, maxObjects, maxBytes } = context;
+  const { edited, structure, fields, earlier, views, copyData, maxObjects, maxBytes } = context;
   const meter = currentMeter();
   const closure: Closure = { numbers: [], generations: [], values: [], changes: [], data: [], bytes: [], targets: [], prior: [], anew: [], index: new Map() };
   let rootBytes = rootBytesOf(roots);
@@ -541,7 +615,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<PdfDirectObject>
       }
       return known;
     }
-    if (structure.has(objectNumber)) {
+    if (structure.has(objectNumber) || fields.has(objectNumber)) {
       closure.index.set(objectNumber, SEVERED);
       severedReferences++;
       return NO_COPY;
@@ -808,11 +882,12 @@ export interface PageCopy {
 
 /**
  * Copies the objects a page of `source` reaches into the placement host of `target`, without changing either document's objects.
- * The roots are the page's effective Resources (ISO 32000-1:2008, 7.7.3.4 and Table 30), its Group and its content streams; the page dictionary itself is not copied, so none of its other entries is followed.
+ * The roots of the copy are the page's effective Resources (ISO 32000-1:2008, 7.7.3.4 and Table 30), its Group and its content streams.
  * References to free objects and to other generations are copied as null (7.3.10). An object copied into the target before is reused while neither it nor anything it reaches has changed.
  * Document structure is copied as null wherever it is reached, as an indirect object or as a direct dictionary inside a copied value, and counted in `severedReferences`. It is:
  * - every page and page tree node of the source, and every object a trailer or catalog entry references, directly or in an array the entry holds (Tables 15 and 28);
- * - every dictionary that isStructure classifies: by Type, by a Parent or P naming one of those objects, or by the entries of a structure element, an outline item, an annotation, an action or an interactive form field.
+ * - every dictionary that isStructure classifies: by Type, by a Parent or P naming one of those objects, or by the entries of a structure element, an outline item, an annotation or an action;
+ * - a dictionary with an FT naming Btn, Tx, Ch or Sig in the catalog's field tree or reached as a widget or its ancestor from the page's Annots.
  * Objects such structure alone reaches are not copied. Anything else is copied, whatever document data it holds.
  * An object found to be document structure is resolved, and charged to the operation, but copies nothing, so it does not count against maxCopiedObjects; the walk stays linear in what it resolves.
  * The bytes counted against maxCopiedBytes estimate the heap a copy takes: 40 bytes for each byte of an object's syntax and 128, with more for each dictionary, array and typed array the copy holds, each view of stream data and data copied. On Node, the heap copies were measured to retain was between 0.43 and 0.93 of the estimate, for arrays of dictionaries, arrays, integers, names and strings, many small objects, and stream data split across segments.
@@ -870,10 +945,12 @@ export const preparePageCopy = <T>(
     }
     const trailer = edited.trailer(internals.structure.trailer);
     const catalog = copyCatalog(edited, trailer);
+    const widgetFields = formFieldNumbers(edited, page.entries.get(ANNOTS), 'Annots');
     const walk = walkClosure(
       {
         edited,
         structure: structureNumbers(catalog, internals.pages, trailer),
+        fields: { has: number => catalog.fields?.has(number) === true || widgetFields?.has(number) === true },
         earlier: existing?.sources.get(edited),
         views: id => {
           const copy = existing?.copies[id];

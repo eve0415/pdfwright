@@ -85,6 +85,8 @@ Use `placePage` to copy a loaded page's artwork and resources into a form, then 
 
 The form inherits device settings such as stroke adjustment, smoothness, flatness, halftone and transfer from the caller.
 
+The copy preserves resource names such as `/FT`, `/T` and `/Kids`. Interactive fields are identified through the source catalog's field tree or the page's widgets.
+
 ```ts
 import { createDocument, loadDocument, placePage, pt, rect } from '@pdfwright/core';
 

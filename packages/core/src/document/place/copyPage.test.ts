@@ -445,7 +445,7 @@ describe('what a copy leaves behind', () => {
     expect([copiedNumbers(target, source), page.leftBehind.severedReferences]).toStrictEqual([[90], 7]);
   });
 
-  it('copies actions, form fields and document structure held as direct values as null, and keeps dictionaries that only look like them', () => {
+  it('copies direct actions and annotations as null and keeps dictionaries outside the field tree', () => {
     const source = load('/Resources<</Properties<</A 5 0 R/B 6 0 R/C 7 0 R>>>>', [
       { number: 5, body: '<</S/JavaScript/JS(script)>>' },
       {
@@ -457,9 +457,9 @@ describe('what a copy leaves behind', () => {
     const target = createDocument();
     const page = copyPage(target, source, 0);
     expect([copiedNumbers(target, source), copiesOf(target), page.leftBehind.severedReferences]).toStrictEqual([
-      [6],
-      ['<</Group<</S/Transparency>>/Title<</T(x)>>/Keep 1>>'],
-      5,
+      [6, 7],
+      ['<</FT/Tx/V(value)>>', '<</Group<</S/Transparency>>/Field<</T(name)/Kids[]>>/Title<</T(x)>>/Keep 1>>'],
+      3,
     ]);
   });
 
@@ -484,7 +484,7 @@ describe('what a copy leaves behind', () => {
     expect([copiedNumbers(target, source), page.leftBehind.severedReferences]).toStrictEqual([[16], 6]);
   });
 
-  it('follows no page entry other than Resources, Group and Contents', () => {
+  it('copies only Resources, Group and Contents from the page', () => {
     const source = load(
       '/Resources<<>>/Contents 4 0 R/Annots[10 0 R]/Metadata 11 0 R/PieceInfo 12 0 R/Thumb 13 0 R/B[14 0 R]/AA 15 0 R/StructParents 0/Trans 16 0 R',
       [
@@ -573,6 +573,36 @@ describe('what a copy leaves behind', () => {
     ]);
     const target = createDocument();
     expect(copyPage(target, source, 0).leftBehind).toStrictEqual({ severedReferences: 0, droppedEntries: 0, resourceless: 3 });
+  });
+
+  it('severs references to fields with a recognised FT in the catalog field tree or a widget’s ancestry', () => {
+    const source = load(
+      '/Annots 18 0 R/Resources<</Properties<</Widget 6 0 R/PageField 7 0 R/CatalogField 9 0 R/Unknown 10 0 R/String 11 0 R/Detached 12 0 R/OtherParent 13 0 R>>>>',
+      [
+        { number: 6, body: '<</Subtype/Widget/Rect[0 0 1 1]/Parent 8 0 R>>' },
+        { number: 7, body: '<</FT/Btn/T(page)/Kids[8 0 R]>>' },
+        { number: 8, body: '<</Parent 7 0 R/Kids[6 0 R]>>' },
+        { number: 9, body: '<</FT 15 0 R/T(catalog)/Parent 17 0 R>>' },
+        { number: 10, body: '<</FT/Other/Parent 17 0 R>>' },
+        { number: 11, body: '<</FT(Tx)/Parent 17 0 R>>' },
+        { number: 12, body: '<</FT/Sig>>' },
+        { number: 13, body: '<</FT/Ch>>' },
+        { number: 14, body: '<</Fields[17 0 R]>>' },
+        { number: 15, body: '/Tx' },
+        { number: 16, body: '<</Subtype/Text/Rect[1 1 2 2]/Parent 13 0 R>>' },
+        { number: 17, body: '<</T(group)/Kids 19 0 R>>' },
+        { number: 18, body: '[6 0 R 16 0 R]' },
+        { number: 19, body: '[9 0 R 10 0 R 11 0 R]' },
+      ],
+      { catalog: '/AcroForm 14 0 R' },
+    );
+    const target = createDocument();
+    const page = copyPage(target, source, 0);
+    expect([page.resources === undefined ? undefined : syntax(page.resources), copiesOf(target), page.leftBehind.severedReferences]).toStrictEqual([
+      '<</Properties<</Unknown 5 0 R/String 2 0 R/Detached 1 0 R/OtherParent 0 0 R>>>>',
+      ['<</FT/Ch>>', '<</FT/Sig>>', '<</FT(Tx)/Parent 3 0 R>>', '<</T(group)/Kids 4 0 R>>', '[null 5 0 R 2 0 R]', '<</FT/Other/Parent 3 0 R>>'],
+      4,
+    ]);
   });
 });
 
