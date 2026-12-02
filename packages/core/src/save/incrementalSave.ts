@@ -45,6 +45,8 @@ export interface SaveInput {
   readonly maxProcessedBytes: number;
   /** The image-bytes budget of each read of a streamed result. */
   readonly maxImageBytes: number;
+  /** The document saved, whose budget scope a synchronous read of a streamed result charges. */
+  readonly owner: object;
 }
 
 // ISO 32000-1:2008, 7.5.4: a deleted object's entry is added to the linked list of free entries, and "The entry's generation number shall be incremented by 1"; at 65,535 "it shall never be reused".
@@ -283,7 +285,12 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const details = { mode: 'incremental', warnings } as const;
   if (input.produced.size > 0) {
     const parts = emitter.finishParts();
-    return streamedPdf(() => emittedChunks(parts), { ...details, maxProcessedBytes: input.maxProcessedBytes, maxImageBytes: input.maxImageBytes });
+    return streamedPdf(() => emittedChunks(parts), {
+      ...details,
+      maxProcessedBytes: input.maxProcessedBytes,
+      maxImageBytes: input.maxImageBytes,
+      owner: input.owner,
+    });
   }
   return savedPdf(emitter.finish(), details);
 };

@@ -32,6 +32,7 @@ import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { loadDocument } from './loadDocument.ts';
 import {
+  chargeImage,
   currentMeter,
   defaultMaxImageBytes,
   defaultMaxProcessedBytes,
@@ -39,6 +40,7 @@ import {
   OperationScopeError,
   withBudgets,
   withOperation,
+  withScope,
 } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -748,5 +750,148 @@ describe('streamed saves', () => {
       byteLength: [SAVED_LENGTH, SAVED_LENGTH, SAVED_LENGTH],
       measureByteLength: [SAVED_LENGTH, SAVED_LENGTH, SAVED_LENGTH],
     });
+  });
+});
+
+// Limits of an operation that bound the image bytes only.
+const imageLimit = (maxImageBytes: number): OperationLimits => ({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes });
+
+// Charges `steps` to the running operation's meter.
+const charging = (steps: number) => (): void => {
+  currentMeter().charge(steps);
+};
+
+describe('budget scopes', () => {
+  const first = {};
+  const second = {};
+
+  it('charges a scope from a call on its document made inside a call on another document, which a call outside any scope does not share', () => {
+    const nested = (): Array<number> =>
+      withOperation([first], budget(10), () => {
+        currentMeter().charge(6);
+        const inner = withOperation([second], budget(1000), () =>
+          withOperation([first], budget(1000), () => {
+            currentMeter().charge(7);
+            return currentMeter().used;
+          }),
+        );
+        return [inner, currentMeter().used];
+      });
+    // Outside a scope the innermost call decides: the call on first inside second's call has budgets of its own.
+    expect(nested()).toStrictEqual([7, 6]);
+    expect(() => withScope([first], budget(12), nested)).toThrow(exhausted);
+    expect(withScope([first], budget(13), () => [...nested(), currentMeter().used])).toStrictEqual([13, 13, 13]);
+  });
+
+  it('bounds a scope inside another by the smaller of its own limit and what the outer has left, charging the outer as it goes', () => {
+    const outcomes = withScope([first], budget(10), () => {
+      const outer = currentMeter();
+      outer.charge(2);
+      // The inner limit binds: 4 of the outer's 8.
+      const own = withScope([first], budget(4), () => {
+        const remaining = currentMeter().remaining;
+        currentMeter().charge(4);
+        return [remaining, outcomeOf(charging(1))];
+      });
+      const afterOwn = outer.used;
+      // The outer binds: 3 left of the 1,000 the inner asks for.
+      const left = withScope([first], budget(1000), () => {
+        const remaining = currentMeter().remaining;
+        currentMeter().charge(3);
+        return [remaining, outcomeOf(charging(1))];
+      });
+      return [own, afterOwn, left, outer.used];
+    });
+    // Each refused charge counts one step past the tightest limit against every budget, as refuse does.
+    expect(outcomes).toStrictEqual([[4, 'max-processed-bytes'], 7, [3, 'max-processed-bytes'], 11]);
+  });
+
+  it('counts a charge the inner limit refuses only one step past it against the outer', () => {
+    const used = withScope([first], budget(100), () => {
+      expect(() => {
+        withScope([first], budget(4), charging(50));
+      }).toThrow(exhausted);
+      return currentMeter().used;
+    });
+    expect(used).toBe(5);
+  });
+
+  it('keeps an inner scope within an outer that a call on a document the inner does not list charges meanwhile', () => {
+    const outcomes = withScope([first, second], budget(10), () =>
+      withScope([first], budget(100), () => {
+        withOperation([second], budget(1000), () => {
+          currentMeter().charge(8);
+        });
+        const remaining = currentMeter().remaining;
+        return [
+          remaining,
+          outcomeOf(() => {
+            withOperation([first], budget(1000), charging(3));
+          }),
+        ];
+      }),
+    );
+    expect(outcomes).toStrictEqual([2, 'max-processed-bytes']);
+  });
+
+  it('gives a call that works on a scope document and an unlisted one a budget of its own limit inside the scope', () => {
+    const outcomes = withScope([first], budget(10), () => {
+      const scope = currentMeter();
+      withOperation([first, second], budget(1000), () => {
+        currentMeter().charge(6);
+      });
+      const tight = outcomeOf(() => {
+        withOperation([first, second], budget(3), charging(4));
+      });
+      // A call on the unlisted document alone does not touch the scope.
+      withOperation([second], budget(1000), () => {
+        currentMeter().charge(500);
+      });
+      return [scope.used, tight];
+    });
+    expect(outcomes).toStrictEqual([10, 'max-processed-bytes']);
+  });
+
+  it('charges a scope from a call whose documents the scope and another running call share between them', () => {
+    const used = withScope([first], budget(10), () => {
+      withOperation([second], budget(1000), () => {
+        withOperation([first, second], budget(1000), () => {
+          currentMeter().charge(6);
+        });
+      });
+      return currentMeter().used;
+    });
+    expect(used).toBe(6);
+  });
+
+  it('charges an image once within one call and again in each later call of the scope', () => {
+    const image = {};
+    const outcomes = withScope([first], imageLimit(10), () => {
+      const once = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), () => {
+          chargeImage(image, 6);
+          chargeImage(image, 6);
+        });
+      });
+      const again = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), () => {
+          chargeImage(image, 6);
+        });
+      });
+      return [once, again];
+    });
+    expect(outcomes).toStrictEqual(['done', 'max-image-bytes']);
+  });
+
+  it('restores the running operation after a scope that threw', () => {
+    const used = withOperation([first], budget(100), () => {
+      expect(() => {
+        withScope([second], budget(1), charging(2));
+      }).toThrow(exhausted);
+      currentMeter().charge(3);
+      return currentMeter().used;
+    });
+    expect(used).toBe(3);
+    expect(() => currentMeter()).toThrow(OperationScopeError);
   });
 });

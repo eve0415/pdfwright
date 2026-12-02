@@ -623,6 +623,7 @@ class LoadedPdf implements LoadedDocument {
       fileIdentifier: options.fileIdentifier ?? 'derive',
       warnings,
       ...this.limits,
+      owner: this,
     };
     return mode === 'full' ? fullRewrite(input, generate) : incrementalSave(input);
   }
