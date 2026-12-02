@@ -177,3 +177,14 @@ describe('the processed-bytes budget of the packet scan', () => {
     expect(() => readMetadata(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
 });
+
+it('counts the headers of a filtered stream shared by the catalog and a component once', () => {
+  const body = streamBody('/Type/Metadata/Subtype/XML/Filter/FlateDecode', latin1Text(deflateZlib(latin1Bytes(PACKET))));
+  expect(scanOne([{ number: 3, body }], roles(3, [3], []))).toStrictEqual({
+    document: 1,
+    components: 0,
+    orphans: 0,
+    superseded: 0,
+    insideOtherStreams: 0,
+  });
+});
