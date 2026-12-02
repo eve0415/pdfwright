@@ -621,6 +621,8 @@ describe('every public entry point that takes a document', () => {
     'srgbColorSource',
     'srgbProfileBytes',
     'subtract',
+    // Takes a list of documents and runs other calls on them under one budget; tested in withBudget.test.ts.
+    'withBudget',
   ];
 
   const unread = pdfReference(20, 0);

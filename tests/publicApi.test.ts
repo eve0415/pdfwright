@@ -27,6 +27,7 @@ import {
   splitByFont,
   rect,
   walkPaints,
+  withBudget,
 } from '@pdfwright/core';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
@@ -141,6 +142,7 @@ describe('public API', () => {
         'srgbProfileBytes',
         'subtract',
         'walkPaints',
+        'withBudget',
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
       ],
@@ -318,6 +320,29 @@ describe('@pdfwright/core', () => {
     const notPdf = new TextEncoder().encode('not a pdf');
     expect(() => loadDocument(notPdf)).toThrow(ParseError);
     expect(() => loadDocument(notPdf)).toThrow(PdfwrightError);
+  });
+
+  it('reads a stream inside a budget scope, and refuses a second read the scope cannot also afford', () => {
+    const data = latin1Bytes('0 0 m 10 10 l S\n'.repeat(100));
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<>>>>' },
+          { number: 4, body: streamBody('/Filter/FlateDecode', latin1Text(deflateZlib(data))) },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+    const document = loadDocument(bytes, { parsedObjectCacheBytes: 0 });
+    const reference = pdfReference(4, 0);
+    // One read costs about 2,400 bytes: the raw and inflated stream, its dictionary and the syntax lexed.
+    expect(withBudget([document], { maxProcessedBytes: 3000 }, () => document.decodeStream(reference).data)).toStrictEqual(data);
+    expect(() => withBudget([document], { maxProcessedBytes: 3000 }, () => [document.decodeStream(reference), document.decodeStream(reference)])).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
+    );
   });
 });
 
