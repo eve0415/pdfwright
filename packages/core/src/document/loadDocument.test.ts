@@ -854,6 +854,25 @@ describe('values nested past the call stack', () => {
   });
 });
 
+it.each([
+  { depth: 63, status: 'intact', section: 'stream', warnings: [] },
+  { depth: 64, status: 'reconstructed', section: undefined, warnings: ['xref-reconstructed'] },
+])('reloads a full save with a trailer value nested $depth levels as $status', ({ depth, status, section, warnings }) => {
+  const body = `${'['.repeat(depth)}7${']'.repeat(depth)}`;
+  const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: `/Root 1 0 R/Private${body}` }]);
+  const document = loadDocument(pdf.bytes);
+  expect([document.structure.status, document.warnings]).toStrictEqual(['intact', []]);
+
+  const reloaded = loadDocument(document.save({ mode: 'full' }).toBytes());
+  const structure = reloaded.structure;
+  expect([
+    structure.status,
+    structure.lastSectionKind,
+    reloaded.warnings.map(warning => warning.code),
+    written(structure.trailer.get(pdfName('Private').bytes)),
+  ]).toStrictEqual([status, section, warnings, body]);
+});
+
 describe('properties', () => {
   it('saves a document so that it loads back the same in every mode', () => {
     fc.assert(
