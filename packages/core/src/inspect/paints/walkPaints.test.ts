@@ -5,10 +5,14 @@ import type { PagePaint, PaintColour, PaintWalk, WalkPaintsOptions } from './wal
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { gray } from '../../document/color.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../../document/operation.ts';
+import { createDocument } from '../../document/pdfDocument.ts';
+import { rect } from '../../document/rect.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { pt } from '../../length/length.ts';
 import { pdfDictionary, pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -1232,5 +1236,54 @@ describe('options and limits', () => {
     const before = listColorants(loaded);
     walkPaints(loaded, 0, none);
     expect(listColorants(loaded)).toStrictEqual(before);
+  });
+});
+
+describe('paint colorant names', () => {
+  it('reports Separation and DeviceN names as text with their original bytes in component order', () => {
+    const tint = '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>';
+    const resources = `/ColorSpace<</A[/Separation/Ink/DeviceGray${tint}]/J[/Separation/#E7#99#BD/DeviceGray${tint}]/L[/Separation/#C3#A9#80/DeviceGray${tint}]/D[/DeviceN[/#C3#A9#80/Ink/#E7#99#BD]/DeviceGray 100 0 R]>>`;
+    const content = `/A cs 0.2 scn ${FILL} /J cs 0.4 scn ${FILL} /L cs 0.6 scn ${FILL} /D cs 0.8 0.4 0.2 scn ${FILL}`;
+    const { paints } = walk({ content, resources }, [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1]', '{ pop pop }') }]);
+    const spaces = paints.map(paint => (paint.mark === 'none' ? undefined : paint.colour?.space));
+    const ascii = Uint8Array.of(0x49, 0x6e, 0x6b);
+    const japanese = Uint8Array.of(0xe7, 0x99, 0xbd);
+    const legacy = Uint8Array.of(0xc3, 0xa9, 0x80);
+    const expected = [
+      { family: 'Separation', colorant: 'Ink', colorantBytes: ascii },
+      { family: 'Separation', colorant: '白', colorantBytes: japanese },
+      { family: 'Separation', colorant: '\u00c3\u00a9\u0080', colorantBytes: legacy },
+      { family: 'DeviceN', colorants: ['\u00c3\u00a9\u0080', 'Ink', '白'], colorantBytes: [legacy, ascii, japanese] },
+    ];
+    expect(spaces).toStrictEqual(expected);
+    for (const space of spaces) {
+      if (space?.family === 'Separation') {
+        space.colorantBytes.fill(0);
+      } else if (space?.family === 'DeviceN') {
+        for (const bytes of space.colorantBytes) {
+          bytes.fill(0);
+        }
+      }
+    }
+    expect(spaces).toStrictEqual(expected);
+  });
+
+  it('round trips a Separation name with an initial U+FEFF and a number sign', () => {
+    const name = '\ufeff箔#é';
+    const document = createDocument();
+    const spot = document.separation({ name, alternate: gray(0.2) });
+    const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(40), pt(40)) });
+    page.draw(content => {
+      content.fillColor(spot, 0.75);
+      content.path(path => path.rect(5, 5, 20, 20));
+      content.fill('nonzero');
+    });
+    const spaces: Array<PaintColour['space'] | undefined> = [];
+    walkPaints(loadDocument(document.save().toBytes()), 0, paint => {
+      spaces.push(paint.mark === 'none' ? undefined : paint.colour?.space);
+    });
+    expect(spaces).toStrictEqual([
+      { family: 'Separation', colorant: name, colorantBytes: Uint8Array.of(0xef, 0xbb, 0xbf, 0xe7, 0xae, 0x94, 0x23, 0xc3, 0xa9) },
+    ]);
   });
 });
