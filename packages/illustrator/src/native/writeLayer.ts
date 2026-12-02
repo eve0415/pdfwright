@@ -19,7 +19,6 @@ interface ItemPosition {
   readonly path: string;
   readonly yOffset: number;
   readonly lockState: { value: boolean };
-  // Every clip group holds a path or raster, and both write XR, so a clipping path always follows an XR written earlier in its own layer.
   readonly fillRuleState: FillRuleState;
 }
 
@@ -95,7 +94,7 @@ export const writeLayer = (writer: NativeWriter, layer: Layer, options: NativeLa
   }
   writer.line('0 Xw');
   const lockState = { value: locked && (visible !== 0 || layer.items.length === 0) };
-  const fillRuleState: FillRuleState = { value: 'nonzero' };
+  const fillRuleState: FillRuleState = { value: undefined };
   for (const [index, item] of layer.items.entries()) {
     writeItem(writer, item, { path: `${String(options.index)}/${String(index)}`, yOffset: options.yOffset ?? 0, lockState, fillRuleState });
   }

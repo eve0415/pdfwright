@@ -1295,9 +1295,6 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       if (end.opacity === 1 || (clip.items.length === 0 && log.mark() > mark)) {
         return { item: clip };
       }
-      if (clip.items.length === 0) {
-        return { skip: 'object-transparency', description: 'native clipping group with opacity and only a clipping path' };
-      }
       state.wrapsClip = true;
       state.groupOffsets.set(clip, offset);
       return { item: { kind: 'group', locked, ...end, items: [clip] } };
@@ -1490,7 +1487,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       log.skip(skip, offset, description);
       previous = { offset, mark, kept: false, named, emptied: false };
     } else if ((read.item.kind === 'group' || read.item.kind === 'clipGroup') && read.item.items.length === 0 && log.mark() > mark) {
-      // validateDocument rejects an empty group, and a clipping group is written with an item before its clipping path.
+      // Keep the inner skip counts for a group emptied by skips.
       log.skip('emptied-group', offset, 'native group whose items were all left out');
       previous = { offset, mark, kept: false, named: false, emptied: true };
     } else {

@@ -426,9 +426,6 @@ export const validateDocument = (document: IllustratorDocument): void => {
         case 'clipGroup': {
           knownFields(item, ['kind', 'locked', 'clip', 'items'], 'clip group');
           optionalBoolean(item.locked, 'clip group locked');
-          if (item.items.length === 0) {
-            throw new ValidationError('clip group cannot be empty', 'illustrator-model');
-          }
           geometry(item.clip);
           items(item.items, depth + 1);
           break;

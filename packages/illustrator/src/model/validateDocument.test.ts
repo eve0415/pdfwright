@@ -615,7 +615,7 @@ describe('illustrator document validation', () => {
   describe('groups and items', () => {
     it.each([
       { case: 'an empty group', candidate: withItems([{ kind: 'group', items: [] }]), outcome: 'model' },
-      { case: 'an empty clip group', candidate: withItems([{ kind: 'clipGroup', clip: path.geometry, items: [] }]), outcome: 'model' },
+      { case: 'a clip group with only its clipping path', candidate: withItems([{ kind: 'clipGroup', clip: path.geometry, items: [] }]), outcome: 'accepted' },
       { case: 'a group opacity of 1', candidate: withItems([{ kind: 'group', opacity: 1, items: [path] }]), outcome: 'accepted' },
       { case: 'a group opacity of 1.1', candidate: withItems([{ kind: 'group', opacity: 1.1, items: [path] }]), outcome: 'model' },
       { case: 'a text item', candidate: withUntypedItems([{ kind: 'text', text: 'Hello' }]), outcome: 'unsupported' },

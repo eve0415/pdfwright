@@ -2450,13 +2450,17 @@ describe('skipped content', () => {
     }
   });
 
-  it('leaves out a translucent clipping group containing only its clipping path', () => {
-    const { bytes, items, skipped } = readBody([...blackFill, '0 Ae', 'q', ...savedPath(fourth, ['h', 'W', 'n']), 'Q', ...clipOpacityTrailer]);
-    expect(items).toStrictEqual([]);
-    expect(skipped).toStrictEqual([{ kind: 'object-transparency', count: 1, firstOffset: startOf(bytes, '0 Ae\rq') }]);
-    const error = refusal(bytes);
-    expect(error).toBeInstanceOf(UnsupportedFeatureError);
-    expect(error).toMatchObject({ reason: 'native-object-transparency' });
+  it.each([
+    { name: 'an opaque', trailer: ['9 () XW'], expected: { ...clipItem, items: [] } },
+    { name: 'a translucent', trailer: clipOpacityTrailer, expected: { ...clipWithOpacity(0.42), items: [{ ...clipItem, items: [] }] } },
+  ])('round trips $name clipping group containing only its clipping path', ({ trailer, expected }) => {
+    const bytes = savedNative([[...blackFill, '0 Ae', 'q', ...savedPath(fourth, ['h', 'W', 'n']), 'Q', ...trailer, ...savedPath(first, ['f'])]], date);
+    const read = readNative(bytes, date, 'refuse');
+    expect(read.document.layers[0]?.items).toStrictEqual([expected, kept]);
+    expect(read.skipped).toStrictEqual([]);
+    const roundTrip = readNative(writeNative(read.document).bytes, date, 'refuse');
+    expect(roundTrip.document).toStrictEqual(read.document);
+    expect(roundTrip.skipped).toStrictEqual([]);
   });
 
   it.each([
