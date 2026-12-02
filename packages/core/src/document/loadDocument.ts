@@ -10,7 +10,7 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { FormCatalogEdit } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
-import type { ImageOptions, PdfImage } from './image.ts';
+import type { ImageOptions, ImageSourceOptions, PdfImage } from './image.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
 import type { OperationLimits } from './operation.ts';
@@ -177,8 +177,8 @@ export interface LoadedDocument {
   object: (value: PdfObject) => PdfReference;
   /** A Separation colour space for content appended to this document's pages. */
   separation: (options: SeparationOptions) => Separation;
-  /** An image for content appended to this document's pages; its objects are written when content first draws it. */
-  image: (options: ImageOptions) => PdfImage;
+  /** Encodes raw samples once, or shares a prepared source, for this document's appended content; its objects are written when content first draws it. */
+  image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   /** A transparency group for content appended to this document's pages. */
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
   /** Saves the document with its changes as chunks: views of the source and new buffers. */
@@ -315,7 +315,7 @@ class LoadedPdf implements LoadedDocument {
     return this.handles.separation(options);
   }
 
-  image(options: ImageOptions): PdfImage {
+  image(options: ImageOptions | ImageSourceOptions): PdfImage {
     return this.handles.image(options);
   }
 

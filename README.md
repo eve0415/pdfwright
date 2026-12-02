@@ -50,6 +50,13 @@ export const writePrintPage = (): SavedPdf => {
 };
 ```
 
+## Reusing images
+
+`document.image` compresses raw image samples and their optional soft mask once, then reuses the encoded bytes on every save.
+Use `prepareImage({ width, height, components, bitsPerComponent, samples, softMask? })` to share those bytes across documents, attaching with `document.image({ source, colorSpace })`.
+The prepared source keeps only encoded bytes after the call returns; each returned `PdfImage` still belongs to its document.
+See [writing images](packages/core/README.md#writing-images) for component layouts, validation and buffer ownership.
+
 ## Colorant names and overprint
 
 A colorant name can be supplied as raw PDF name bytes, so its original byte spelling survives the save. `/All` and `/None` require matching `allow` values. Painting zero DeviceCMYK under fill overprint mode 1 raises `ValidationError` with reason `invisible-overprint` unless the caller acknowledges it. A stencil `image` paints with the current fill colour, so it is checked as a fill and takes `{ acknowledgeInvisibleOverprint: true }` on its own call; an image with its own colour space is not checked.

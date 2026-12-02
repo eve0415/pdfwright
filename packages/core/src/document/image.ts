@@ -31,41 +31,67 @@ export interface PdfImage {
   readonly kind: 'PdfImage';
 }
 
+/** Pixel dimensions and raw samples to encode once, independently of a document's colour spaces. Invalid dimensions, sample lengths or component layouts throw ValidationError without a reason. */
+export type PrepareImageOptions = Pick<ImageOptions, 'width' | 'height' | 'samples' | 'softMask'> & {
+  /** Components per pixel: 1 for gray or Separation, 3 for RGB, 4 for CMYK. Stencils require 1. */
+  components: 1 | 3 | 4;
+  /** Ordinary images use 8-bit components; stencils use packed 1-bit rows. */
+  bitsPerComponent: 1 | 8;
+};
+
+/** Encoded image and optional soft-mask bytes shared by every document that attaches this handle. Holds no raw samples or document-owned colour space. */
+export interface PreparedImage {
+  readonly kind: 'PreparedImage';
+}
+
+/** Attaches prepared samples to a document's colour space; mismatched component counts or stencil bit depths, forged handles and foreign Separations throw ValidationError without a reason. */
+export interface ImageSourceOptions {
+  /** Image prepared once with prepareImage; its dimensions, bit depth and soft mask are reused. */
+  source: PreparedImage;
+  /** Must match the prepared components: gray or Separation for 1, RGB for 3, CMYK for 4, or ImageMask for 1-bit samples. */
+  colorSpace: ImageColorSpace | 'ImageMask';
+}
+
 export interface SoftMaskRecord {
   readonly width: number;
   readonly height: number;
-  readonly samples: Uint8Array;
+  readonly data: Uint8Array;
 }
 
 export interface ImageRecord {
   readonly width: number;
   readonly height: number;
   readonly colorSpace: 'DeviceRGB' | 'DeviceCMYK' | 'DeviceGray' | 'ImageMask' | SeparationRecord;
-  readonly samples: Uint8Array;
+  readonly data: Uint8Array;
   readonly softMask: SoftMaskRecord | undefined;
 }
 
+interface PreparedImageRecord extends Omit<ImageRecord, 'colorSpace'> {
+  readonly components: 1 | 3 | 4;
+  readonly bitsPerComponent: 1 | 8;
+}
+
+const preparedImages = new WeakMap<PreparedImage, PreparedImageRecord>();
+
 const validDimension = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 
-export const createImageRecord = (options: ImageOptions, resolveSeparation: (separation: Separation) => SeparationRecord): ImageRecord => {
-  // ISO 32000-1:2008, 8.9.5.1, Table 89 defines image dimensions, colour space, and bits per component.
-  const { width, height, colorSpace, samples, softMask } = options;
+const validLayout = (components: number, bitsPerComponent: number): boolean =>
+  (components === 1 || components === 3 || components === 4) && (bitsPerComponent === 8 || (bitsPerComponent === 1 && components === 1));
+
+const encodeImage = (options: PrepareImageOptions): PreparedImageRecord => {
+  const { width, height, components, bitsPerComponent, samples, softMask } = options;
   if (!validDimension(width) || !validDimension(height)) {
     throw new ValidationError('image dimensions must be positive integers');
   }
-  if (options.bitsPerComponent !== (colorSpace === 'ImageMask' ? 1 : 8)) {
-    throw new ValidationError('image bit depth does not match its colour space');
+  if (!validLayout(components, bitsPerComponent)) {
+    throw new ValidationError('image component count or bit depth is invalid');
   }
-  let channels = 1;
-  if (colorSpace === 'DeviceRGB') {
-    channels = 3;
-  } else if (colorSpace === 'DeviceCMYK') {
-    channels = 4;
-  }
-  const expected = colorSpace === 'ImageMask' ? Math.ceil(width / 8) * height : width * height * channels;
+  // ISO 32000-1:2008, 8.9.3: components are interleaved per pixel and each row starts on a byte boundary.
+  const expected = bitsPerComponent === 1 ? Math.ceil(width / 8) * height : width * height * components;
   if (samples.length !== expected) {
     throw new ValidationError('image sample length does not match dimensions and colour space');
   }
+  // ISO 32000-1:2008, 11.6.5.3, Table 145: a soft mask is DeviceGray; without Matte its dimensions are independent of the image's.
   if (
     softMask !== undefined &&
     (!validDimension(softMask.width) || !validDimension(softMask.height) || softMask.samples.length !== softMask.width * softMask.height)
@@ -75,10 +101,59 @@ export const createImageRecord = (options: ImageOptions, resolveSeparation: (sep
   return {
     width,
     height,
-    colorSpace: typeof colorSpace === 'string' ? colorSpace : resolveSeparation(colorSpace),
-    samples: Uint8Array.from(samples),
-    softMask: softMask === undefined ? undefined : { width: softMask.width, height: softMask.height, samples: Uint8Array.from(softMask.samples) },
+    components,
+    bitsPerComponent,
+    data: deflateZlib(samples),
+    softMask: softMask === undefined ? undefined : { width: softMask.width, height: softMask.height, data: deflateZlib(softMask.samples) },
   };
+};
+
+/** Validates and Flate-compresses an image and its optional soft mask once. The returned frozen handle retains only encoded bytes; input arrays can be changed or released after this call. */
+export const prepareImage = (options: PrepareImageOptions): PreparedImage => {
+  const record = encodeImage(options);
+  const handle: PreparedImage = Object.freeze({ kind: 'PreparedImage' });
+  preparedImages.set(handle, record);
+  return handle;
+};
+
+const preparedRecord = (source: PreparedImage): PreparedImageRecord => {
+  const record = preparedImages.get(source);
+  if (record === undefined) {
+    throw new ValidationError('image source was not created by prepareImage');
+  }
+  return record;
+};
+
+const imageComponents = (colorSpace: ImageColorSpace | 'ImageMask'): 1 | 3 | 4 => {
+  switch (colorSpace) {
+    case 'DeviceRGB':
+      return 3;
+    case 'DeviceCMYK':
+      return 4;
+    case 'DeviceGray':
+    case 'ImageMask':
+      return 1;
+    default:
+      if (typeof colorSpace === 'string') {
+        throw new ValidationError('image colour space is invalid');
+      }
+      return 1;
+  }
+};
+
+export const createImageRecord = (options: ImageOptions | ImageSourceOptions, resolveSeparation: (separation: Separation) => SeparationRecord): ImageRecord => {
+  const { colorSpace } = options;
+  const components = imageComponents(colorSpace);
+  const bitsPerComponent = colorSpace === 'ImageMask' ? 1 : 8;
+  if (!('source' in options) && options.bitsPerComponent !== bitsPerComponent) {
+    throw new ValidationError('image bit depth does not match its colour space');
+  }
+  const resolved = typeof colorSpace === 'string' ? colorSpace : resolveSeparation(colorSpace);
+  const record = 'source' in options ? preparedRecord(options.source) : encodeImage({ ...options, components });
+  if (record.components !== components || record.bitsPerComponent !== bitsPerComponent) {
+    throw new ValidationError('prepared image components or bit depth do not match its colour space');
+  }
+  return { width: record.width, height: record.height, colorSpace: resolved, data: record.data, softMask: record.softMask };
 };
 
 // ISO 32000-1:2008, 8.9.5.1, Table 89 defines image XObject dictionaries; 11.6.5, Table 145 requires a grayscale soft-mask image.
@@ -105,7 +180,7 @@ export const imageObject = (image: ImageRecord, softMaskObjectNumber?: number): 
   if (softMaskObjectNumber !== undefined) {
     dictionary.set(pdfName('SMask').bytes, pdfReference(softMaskObjectNumber, 0));
   }
-  return { kind: 'stream', dictionary, data: deflateZlib(image.samples) };
+  return { kind: 'stream', dictionary, data: image.data };
 };
 
 export const softMaskObject = (mask: SoftMaskRecord): PdfObject => {
@@ -118,5 +193,5 @@ export const softMaskObject = (mask: SoftMaskRecord): PdfObject => {
     [pdfName('BitsPerComponent').bytes, pdfInteger(8)],
     [pdfName('Filter').bytes, pdfName('FlateDecode')],
   ]);
-  return { kind: 'stream', dictionary, data: deflateZlib(mask.samples) };
+  return { kind: 'stream', dictionary, data: mask.data };
 };

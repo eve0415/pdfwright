@@ -8,7 +8,7 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { FontRecord } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
-import type { ImageOptions, ImageRecord, PdfImage } from './image.ts';
+import type { ImageOptions, ImageRecord, ImageSourceOptions, PdfImage } from './image.ts';
 import type { DocumentPieceInfoInput, PieceInfoInput, PieceInfoRecord } from './pieceInfo.ts';
 import type { PdfRect } from './rect.ts';
 import type { GroupRecord, ImageObjectNumbers, ResourceNumbers, ResourceRecord } from './resourceRecord.ts';
@@ -79,7 +79,8 @@ export interface PageOptions {
 export interface PdfDocument {
   addPage: (options: PageOptions) => PdfPage;
   separation: (options: SeparationOptions) => Separation;
-  image: (options: ImageOptions) => PdfImage;
+  /** Encodes raw samples once, or shares a prepared source, and returns a handle usable only in this document. */
+  image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
   /**
    * Adds an indirect object, keeping the value and snapshotting a stream's span list.
@@ -140,19 +141,19 @@ const validateBox = (box: PdfRect, mediaBox: PdfRect, fractionDigits: number): v
 const allocateImageNumbers = (images: ReadonlyArray<ImageRecord>, firstNumber: number) => {
   let nextNumber = firstNumber;
   const numbersByImage = new Map<ImageRecord, ImageObjectNumbers>();
-  const masks = new Map<string, Array<{ readonly width: number; readonly height: number; readonly samples: Uint8Array; readonly number: number }>>();
+  const masks = new Map<string, Array<{ readonly width: number; readonly height: number; readonly data: Uint8Array; readonly number: number }>>();
   for (const image of images) {
     const numbers: ImageObjectNumbers = { parent: nextNumber };
     if (image.softMask !== undefined) {
       const mask = image.softMask;
-      const key = [...md5(mask.samples)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+      const key = [...md5(mask.data)].map(byte => byte.toString(16).padStart(2, '0')).join('');
       const candidates = masks.get(key) ?? [];
       const shared = candidates.find(
         candidate =>
           candidate.width === mask.width &&
           candidate.height === mask.height &&
-          candidate.samples.length === mask.samples.length &&
-          candidate.samples.every((sample, index) => sample === mask.samples[index]),
+          candidate.data.length === mask.data.length &&
+          candidate.data.every((sample, index) => sample === mask.data[index]),
       );
       if (shared === undefined) {
         numbers.mask = nextNumber++;

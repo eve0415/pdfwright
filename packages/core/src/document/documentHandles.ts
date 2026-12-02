@@ -1,7 +1,7 @@
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { FontHost } from './fontRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
-import type { ImageOptions, ImageRecord, PdfImage } from './image.ts';
+import type { ImageOptions, ImageRecord, ImageSourceOptions, PdfImage } from './image.ts';
 import type { PieceInfoInput } from './pieceInfo.ts';
 import type { DocumentRecords, GroupRecord } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
@@ -30,7 +30,7 @@ export interface DocumentHandles {
   readonly images: ReadonlyArray<ImageRecord>;
   readonly groups: ReadonlyArray<GroupRecord>;
   separation: (options: SeparationOptions) => Separation;
-  image: (options: ImageOptions) => PdfImage;
+  image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
 }
 

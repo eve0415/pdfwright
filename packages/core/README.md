@@ -32,6 +32,47 @@ Calling `save()` or `save(undefined)` defaults to `objectStreams: 'preserve'`, w
 
 Both modes use the same trailer `ID` when `fileIdentifier` is supplied or an XMP packet is written. The XMP identifier is derived from the objects before packing so it can be used in the packet and the trailer. In other cases the identifier hashes the serialized body and trailer fields, so it depends on the layout written. Repeated saves with the same options produce the same bytes. `toStream()` reads the saved chunks. Each span of segmented stream data is emitted as its own chunk, and a contiguous stream of 16,384 bytes or more remains a view of its stored array.
 
+## Writing images
+
+`document.image(options)` accepts raw `ImageOptions`: positive integer `width` and `height`, `samples`, and either an 8-bit `colorSpace` (`'DeviceGray'`, `'DeviceRGB'`, `'DeviceCMYK'` or a Separation from this document) or `'ImageMask'` with `bitsPerComponent: 1`.
+Eight-bit samples have one byte per component, in pixel order; a stencil packs each row into `Math.ceil(width / 8)` bytes.
+An optional `softMask: { width, height, samples }` has one gray byte per pixel and its own dimensions.
+Invalid dimensions, sample lengths or bit depths throw `ValidationError` without a reason.
+
+Raw images and their soft masks are Flate-compressed during `document.image`, once, and every save reuses those encoded bytes.
+To share the same encoding across documents, call `prepareImage` once and attach its `PreparedImage` with `document.image({ source, colorSpace })`:
+
+```ts
+import { createDocument, prepareImage, pt, rect } from '@pdfwright/core';
+
+const source = prepareImage({
+  width: 2,
+  height: 1,
+  components: 3,
+  bitsPerComponent: 8,
+  samples: Uint8Array.of(255, 0, 0, 0, 128, 255),
+});
+const documents = [createDocument(), createDocument()];
+for (const document of documents) {
+  const image = document.image({ source, colorSpace: 'DeviceRGB' });
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+    content.image(image, [100, 0, 0, 50, 0, 0]);
+  });
+}
+const saved = documents.map(document => document.save());
+```
+
+`PrepareImageOptions` takes the same dimensions, samples and optional soft mask, with `components` instead of `colorSpace`: 1 for gray or Separation, 3 for RGB, 4 for CMYK, and 1 for a 1-bit stencil.
+Attaching requires a matching colour space and bit depth; a mismatch, a forged source handle or a Separation from another document throws `ValidationError` without a reason.
+The returned `PdfImage` belongs to the attaching document; the prepared source can be shared by created and loaded documents, including different documents' Separations.
+
+Encoding reads the caller's arrays synchronously without retaining or copying the raw samples.
+During encoding, the input, compression scratch and encoded output coexist; after the call returns, the library keeps only the encoded image and soft-mask arrays plus their dimensions and component layout.
+The caller can then change or release the input arrays.
+Attachments share the encoded arrays, and unchanged inputs produce the same PDF bytes as raw images.
+Save chunks containing contiguous stream data of at least 16,384 bytes borrow those arrays: keep chunks unchanged, because changing one can affect every document sharing that source and later saves.
+Use `toBytes()` for an independent copy.
+
 ## Placing a PDF page
 
 Use `placePage` to copy a loaded page's artwork and resources into a form, then draw it with `content.form`. The form occupies `[0, 0, width, height]` in PDF points after the source page's rotation and UserUnit. The placement matrix applies in the target's user space under the current transform and clip. The draw starts the form with page-initial colours, line, text and transparency settings and restores the surrounding graphics state afterwards.
