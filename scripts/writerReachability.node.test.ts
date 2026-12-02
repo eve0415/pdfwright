@@ -134,6 +134,7 @@ describe('fixture builder reachability', () => {
     const { modules, code } = await bundled('*', 'testing.ts');
     expect(sourceModules(modules)).toStrictEqual([
       'bytes/byteWriter.ts',
+      'bytes/isUint8Array.ts',
       'error/invalidArgumentError.ts',
       'error/pdfwrightError.ts',
       'flate/adler32.ts',
