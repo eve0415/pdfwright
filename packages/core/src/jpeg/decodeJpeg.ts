@@ -548,9 +548,12 @@ const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterv
           spanEnd = base + span.length;
         }
         const end = Math.min(spanEnd, stop);
-        while (position < end && denseSpan[position - spanStart] !== 0xff) {
-          position++;
+        let offset = position - spanStart;
+        const length = end - spanStart;
+        while (offset < length && denseSpan[offset] !== 0xff) {
+          offset++;
         }
+        position = spanStart + offset;
         if (position < end || position === stop) {
           break;
         }
