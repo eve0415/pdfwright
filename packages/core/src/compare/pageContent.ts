@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ContentOperations } from './contentTokens.ts';
 import type { PdfDifference } from './pdfDifference.ts';
 import type { ResolvedTexts } from './resolvedText.ts';
@@ -9,9 +10,9 @@ import { currentMeter } from '../document/operation.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeStream } from '../filter/decodeStream.ts';
+import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { sameStreamBytes } from '../object/streamBytes.ts';
+import { sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 
 import { readOperations } from './contentTokens.ts';
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
@@ -38,7 +39,7 @@ const contentReferences = (document: DocumentInternals, page: PageEntry): Array<
   return references.filter(reference => document.objects.deref(reference)?.kind !== 'null');
 };
 
-type Decoded = { readonly ok: true; readonly bytes: Uint8Array } | { readonly ok: false; readonly reason: string };
+type Decoded = { readonly ok: true; readonly bytes: StreamBytes } | { readonly ok: false; readonly reason: string };
 
 /** Decodes a stream for comparison; data that cannot be decoded is reported rather than skipped, and resource limits other than stream resolution depth propagate. */
 export const decodeForComparison = (document: DocumentInternals, stream: PdfObject | undefined): Decoded => {
@@ -48,9 +49,8 @@ export const decodeForComparison = (document: DocumentInternals, stream: PdfObje
   try {
     return {
       ok: true,
-      bytes: decodeStream(stream, {
+      bytes: decodeStreamBytes(stream, {
         maxDecodedBytes: document.maxDecodedBytes,
-        joinIdentity: document.objects.store.joinStream,
         meter: currentMeter(),
         warn: ignore,
         deref: value => document.objects.deref(value),
@@ -68,7 +68,7 @@ export const decodeForComparison = (document: DocumentInternals, stream: PdfObje
 // The joined content is held under the document's maxDecodedBytes, and a stream the array names more than once is decoded once.
 const joinedContent = (document: DocumentInternals, references: ReadonlyArray<PdfDirectObject>): Decoded => {
   const parts: Array<Uint8Array> = [];
-  const decodedStreams = new Map<string, Uint8Array>();
+  const decodedStreams = new Map<string, StreamBytes>();
   let total = 0;
   for (const reference of references) {
     const key = reference.kind === 'reference' ? `${String(reference.objectNumber)}.${String(reference.generation)}` : undefined;
@@ -83,22 +83,20 @@ const joinedContent = (document: DocumentInternals, references: ReadonlyArray<Pd
         decodedStreams.set(key, bytes);
       }
     }
-    total += bytes.length;
+    total += bytes.byteLength;
     if (total > document.maxDecodedBytes) {
       throw new ResourceLimitError(
         'max-decoded-bytes',
         `the content of a page decodes to more than maxDecodedBytes (${String(document.maxDecodedBytes)} bytes)`,
       );
     }
-    parts.push(bytes);
+    for (const span of streamSpans(bytes)) {
+      if (span.length > 0) {
+        parts.push(span);
+      }
+    }
   }
-  const joined = new Uint8Array(total);
-  let offset = 0;
-  for (const part of parts) {
-    joined.set(part, offset);
-    offset += part.length;
-  }
-  return { ok: true, bytes: joined };
+  return { ok: true, bytes: streamBytesFromSpans(parts, total) };
 };
 
 // Streams with the same stored bytes under the same resolved filters hold the same content, without decoding.

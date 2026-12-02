@@ -1,4 +1,5 @@
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { FormObjects, FormRecord, PdfForm, PlacementReport } from '../formRecord.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { BoxName, EffectiveBoxes, ObjectResolver } from '../loadedPage.ts';
@@ -12,8 +13,8 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { ValidationError } from '../../error/validationError.ts';
-import { decodeStream } from '../../filter/decodeStream.ts';
-import { deflateZlib } from '../../flate/deflate.ts';
+import { decodeStreamBytes } from '../../filter/decodeStream.ts';
+import { deflateStreamBytes } from '../../flate/deflate.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
 import { readTextString } from '../../metadata/documentInfo.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
@@ -294,7 +295,7 @@ const formContents = (page: PageCopy): FormContents => {
     }
     return { chunks: streamSpans(stream.data), entries };
   }
-  const streams: Array<Uint8Array> = [];
+  const spans: Array<Uint8Array> = [];
   const { maxDecodedBytes } = page.source;
   let total = 0;
   for (const [index, id] of page.copy.contents.entries()) {
@@ -302,12 +303,11 @@ const formContents = (page: PageCopy): FormContents => {
     if (stream?.kind !== 'stream') {
       throw new ParseError(`content stream ${String(index)} does not resolve to a stream`, 0);
     }
-    let decoded: Uint8Array;
+    let decoded: StreamBytes;
     try {
-      decoded = decodeStream(stream, {
+      decoded = decodeStreamBytes(stream, {
         maxDecodedBytes,
         meter: currentMeter(),
-        joinIdentity: page.source.objects.store.joinStream,
         deref: value => deref(page, value),
         warn: () => {
           // Recovered decoder warnings leave the content usable.
@@ -319,25 +319,24 @@ const formContents = (page: PageCopy): FormContents => {
       }
       throw new ParseError(`content stream ${String(index)} cannot be read: ${error.message}`, 0);
     }
-    total += decoded.length;
+    total += decoded.byteLength;
     if (total > maxDecodedBytes) {
       throw new ResourceLimitError('max-decoded-bytes', `the content of a page decodes to more than maxDecodedBytes (${String(maxDecodedBytes)} bytes)`);
     }
-    streams.push(decoded);
+    if (index > 0) {
+      spans.push(Uint8Array.of(0x0a));
+    }
+    for (const span of streamSpans(decoded)) {
+      if (span.length > 0) {
+        spans.push(span);
+      }
+    }
   }
   // ISO 32000-1:2008, Table 30: the streams are concatenated at lexical token boundaries, retaining state across streams.
-  const length = total + streams.length - 1;
+  const length = total + page.copy.contents.length - 1;
   currentMeter().charge(length);
-  const joined = new Uint8Array(length);
-  let offset = 0;
-  for (const [index, stream] of streams.entries()) {
-    if (index > 0) {
-      joined[offset++] = 0x0a;
-    }
-    joined.set(stream, offset);
-    offset += stream.length;
-  }
-  return { chunks: [deflateZlib(joined)], entries: [[FILTER, pdfName('FlateDecode')]] };
+  const encoded = deflateStreamBytes(streamBytesFromSpans(spans, length));
+  return { chunks: [encoded], entries: [[FILTER, pdfName('FlateDecode')]] };
 };
 
 interface ResourceSharing {

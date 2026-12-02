@@ -479,7 +479,7 @@ export class ValueGraph {
     if (!decodedB.ok) {
       this.report.undecodable(pathOf(path), 'b', decodedB.reason);
     }
-    if (!decodedA.ok || !decodedB.ok || sameBytes(decodedA.bytes, decodedB.bytes)) {
+    if (!decodedA.ok || !decodedB.ok || sameStreamBytes(decodedA.bytes, decodedB.bytes)) {
       return;
     }
     const subtype = left.dictionary.get(SUBTYPE);
@@ -502,8 +502,8 @@ export class ValueGraph {
     }
     this.report.mismatch({
       path: pathOf(path),
-      a: { kind: 'stream', text: `${String(decodedA.bytes.length)} decoded bytes` },
-      b: { kind: 'stream', text: `${String(decodedB.bytes.length)} decoded bytes` },
+      a: { kind: 'stream', text: `${String(decodedA.bytes.byteLength)} decoded bytes` },
+      b: { kind: 'stream', text: `${String(decodedB.bytes.byteLength)} decoded bytes` },
     });
   }
 }
