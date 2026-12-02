@@ -11,7 +11,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { streamSpans } from '../object/streamBytes.ts';
-import { DEFAULT_WALK_LIMITS } from '../object/valueWalk.ts';
+import { DEFAULT_WALK_LIMITS, singleItemArrayRun } from '../object/valueWalk.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
 
@@ -50,10 +50,10 @@ export const canonical = (value: PdfDirectObject, depth = 0): string => {
       return `?${hex(value.bytes)}`;
     }
     case 'array': {
-      return depth === DEFAULT_WALK_LIMITS.recursionDepth ? canonicalDeep(value) : `[${value.items.map(item => canonical(item, depth + 1)).join(' ')}]`;
+      return depth >= DEFAULT_WALK_LIMITS.recursionDepth ? canonicalDeep(value) : `[${value.items.map(item => canonical(item, depth + 1)).join(' ')}]`;
     }
     case 'dictionary': {
-      if (depth === DEFAULT_WALK_LIMITS.recursionDepth) {
+      if (depth >= DEFAULT_WALK_LIMITS.recursionDepth) {
         return canonicalDeep(value);
       }
       const entries = [...value.entries.entries()].map(([key, item]) => `/${hex(key)} ${canonical(item, depth + 1)}`);
@@ -77,61 +77,84 @@ export const canonical = (value: PdfDirectObject, depth = 0): string => {
 type Container = Extract<PdfDirectObject, { kind: 'array' | 'dictionary' }>;
 type ContainerStorage = Extract<Container, { kind: 'array' }>['items'] | Extract<Container, { kind: 'dictionary' }>['entries'];
 
-function* canonicalParts(container: Container): Generator<string | PdfDirectObject> {
-  if (container.kind === 'array') {
-    yield '[';
-    for (const [index, item] of container.items.entries()) {
-      if (index > 0) {
-        yield ' ';
-      }
-      // The shallow array walk leaves holes empty when it joins the items.
-      if (index in container.items) {
-        yield item;
-      }
-    }
-    yield ']';
-  } else {
-    yield '<<';
-    // Each key is unique, so the key and its following space determine the entry's position.
-    const entries = Array.from(container.entries.entries(), ([key, item]) => [`/${hex(key)} `, item] as const);
-    entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-    let separator = '';
-    for (const [key, item] of entries) {
-      yield separator + key;
-      yield item;
-      separator = ' ';
-    }
-    yield '>>';
-  }
-}
+type ArrayItems = Extract<Container, { kind: 'array' }>['items'];
+type DictionaryEntries = Extract<Container, { kind: 'dictionary' }>['entries'];
+type CanonicalFrame =
+  | { kind: 'array'; storage: ArrayItems; items: ReturnType<ArrayItems['entries']>; unaryParents: number }
+  | { kind: 'dictionary'; storage: DictionaryEntries; entries: Array<readonly [string, PdfDirectObject]>; index: number; unaryParents: number };
 
-const canonicalDeep = (value: Container): string => {
+const CYCLE_MESSAGE = 'a content operand contains itself';
+
+const canonicalDeep = (root: Container): string => {
   const active = new Set<ContainerStorage>();
-  const frames: Array<{ storage: ContainerStorage; parts: Generator<string | PdfDirectObject> }> = [];
+  const frames: Array<CanonicalFrame> = [];
   const fragments: Array<string> = [];
-  const enter = (container: Container): void => {
-    const storage = container.kind === 'array' ? container.items : container.entries;
-    if (active.has(storage)) {
-      throw new InvalidArgumentError('a content operand contains itself', 'cyclic-object');
+  let value: PdfDirectObject = root;
+  for (;;) {
+    let unaryParents = 0;
+    if (value.kind === 'array' && value.items.length === 1) {
+      [value, unaryParents] = singleItemArrayRun(value, CYCLE_MESSAGE);
+      fragments.push('['.repeat(unaryParents));
     }
-    active.add(storage);
-    frames.push({ storage, parts: canonicalParts(container) });
-  };
-  enter(value);
-  for (let frame = frames.at(-1); frame !== undefined; frame = frames.at(-1)) {
-    const part = frame.parts.next();
-    if (part.done === true) {
+    if (value.kind === 'array' || value.kind === 'dictionary') {
+      const storage = value.kind === 'array' ? value.items : value.entries;
+      const inside = active.size;
+      active.add(storage);
+      if (active.size === inside) {
+        throw new InvalidArgumentError(CYCLE_MESSAGE, 'cyclic-object');
+      }
+      if (value.kind === 'array') {
+        fragments.push('[');
+        frames.push({ kind: 'array', storage: value.items, items: value.items.entries(), unaryParents });
+      } else {
+        // Each key is unique, so the key and its following space determine the entry's position.
+        const entries = Array.from(value.entries.entries(), ([key, item]) => [`/${hex(key)} `, item] as const);
+        entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+        fragments.push('<<');
+        frames.push({ kind: 'dictionary', storage: value.entries, entries, index: 0, unaryParents });
+      }
+    } else {
+      fragments.push(canonical(value));
+      if (unaryParents > 0) {
+        fragments.push(']'.repeat(unaryParents));
+      }
+    }
+    for (let frame = frames.at(-1); frame !== undefined; frame = frames.at(-1)) {
+      if (frame.kind === 'array') {
+        const next = frame.items.next();
+        if (next.done !== true) {
+          const [index, item] = next.value;
+          if (index > 0) {
+            fragments.push(' ');
+          }
+          // The shallow walk leaves array holes empty when it joins the items.
+          if (index in frame.storage) {
+            value = item;
+            break;
+          }
+          continue;
+        }
+        fragments.push(']');
+      } else {
+        const entry = frame.entries[frame.index];
+        if (entry !== undefined) {
+          fragments.push(frame.index === 0 ? entry[0] : ` ${entry[0]}`);
+          frame.index++;
+          value = entry[1];
+          break;
+        }
+        fragments.push('>>');
+      }
+      if (frame.unaryParents > 0) {
+        fragments.push(']'.repeat(frame.unaryParents));
+      }
       active.delete(frame.storage);
       frames.pop();
-    } else if (typeof part.value === 'string') {
-      fragments.push(part.value);
-    } else if (part.value.kind === 'array' || part.value.kind === 'dictionary') {
-      enter(part.value);
-    } else {
-      fragments.push(canonical(part.value));
+    }
+    if (frames.length === 0) {
+      return fragments.join('');
     }
   }
-  return fragments.join('');
 };
 
 const operatorText = (lexer: Lexer, token: Token): string => {

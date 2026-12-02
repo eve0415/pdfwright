@@ -100,3 +100,27 @@ export class ValueWalk {
     throw new InvalidArgumentError(`${this.subject} has an array with no object at index ${String(index)}`, 'sparse-array');
   }
 }
+
+/** Finds the end and length of a run of one-item arrays, using Brent's cycle check on their storage. */
+export const singleItemArrayRun = (root: Extract<PdfDirectObject, { kind: 'array' }>, cycleMessage: string): readonly [PdfDirectObject, number] => {
+  let value: PdfDirectObject = root;
+  let mark = root.items;
+  let count = 0;
+  let nextMark = 1;
+  while (value.kind === 'array' && value.items.length === 1) {
+    const child: PdfDirectObject | undefined = value.items[0];
+    if (child === undefined) {
+      break;
+    }
+    if (count > 0 && value.items === mark) {
+      throw new InvalidArgumentError(cycleMessage, 'cyclic-object');
+    }
+    if (count === nextMark) {
+      mark = value.items;
+      nextMark *= 2;
+    }
+    value = child;
+    count++;
+  }
+  return [value, count];
+};
