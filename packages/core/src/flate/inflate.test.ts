@@ -889,3 +889,17 @@ describe('segmented zlib streams', () => {
     });
   });
 });
+
+it('refuses a fixed Huffman code with exactly one bit missing across spans', () => {
+  // The three header bits and five nine-bit literals occupy six bytes.
+  // Removing the last byte of the sixth literal leaves eight bits of its nine-bit code.
+  const raw = fixedBlock(...Array.from({ length: 6 }, () => fixedSymbol(144))).subarray(0, 7);
+  const wrapped = concat([Uint8Array.of(0x78, 0x01), raw]);
+  for (const bytes of [wrapped, ...atEveryCut(wrapped)]) {
+    const output = new InflateOutput(100, undefined);
+    const run = () => inflateStreamInto(bytes, output);
+    expect(run).toThrow(ParseError);
+    expect(output.length).toBe(5);
+    expect(() => inflateStreamInto(bytes, new InflateOutput(100, undefined))).toThrow(expect.objectContaining({ offset: 6 }));
+  }
+});
