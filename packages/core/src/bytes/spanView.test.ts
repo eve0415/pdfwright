@@ -1,9 +1,11 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
-import { SpanView } from './spanView.ts';
+import { borrowBytes } from './fixedBytes.ts';
+import { byteView, SpanView } from './spanView.ts';
 
 const fixture = (spans: ReadonlyArray<Uint8Array>) => {
   const data = { byteLength: spans.reduce((total, span) => total + span.length, 0), spans };
@@ -137,4 +139,13 @@ describe('properties', () => {
       }),
     );
   });
+});
+
+it('refuses a detached contiguous byte view', () => {
+  const input = Uint8Array.of(2, 5, 19);
+  const held = borrowBytes(input);
+  input.buffer.transfer();
+  const read = () => byteView(held);
+  expect(read).toThrow(InvalidArgumentError);
+  expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
 });

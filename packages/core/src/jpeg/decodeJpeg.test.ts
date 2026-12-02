@@ -2546,6 +2546,20 @@ it('refuses a stray marker inside an entropy code even when its prefix and code 
   }
 });
 
+it('refuses an entropy span detached between MCU rows', () => {
+  const bytes = dcJpeg({ width: 8, height: 24, differences: [1, 2, -4] });
+  const detachAfterFirstRow = () => {
+    const entropySpan = bytes.slice(32);
+    const spans = [bytes.subarray(0, 32), entropySpan];
+    const rows = decodeJpeg({ byteLength: bytes.length, spans }, { scale: 'eighth' }).rows();
+    expect(rows.next()).toStrictEqual({ value: Uint8Array.of(129), done: false });
+    entropySpan.buffer.transfer();
+    return rows;
+  };
+  expect(() => detachAfterFirstRow().next()).toThrow(InvalidArgumentError);
+  expect(() => detachAfterFirstRow().next()).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+});
+
 describe('properties', () => {
   const data = dcJpeg({ width: 9, height: 8, differences: [1, -2] });
 

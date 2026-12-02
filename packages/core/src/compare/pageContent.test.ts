@@ -104,6 +104,38 @@ describe('page content comparison', () => {
     expect([content(compareDocuments(single, split)), content(compareDocuments(single, compressed))]).toStrictEqual([[], []]);
   });
 
+  it('ends a comment at a stream division before comparing operations', () => {
+    const split = document('[4 0 R 5 0 R]', [
+      { number: 4, body: streamBody('', '% comment ') },
+      { number: 5, body: streamBody('', 'q') },
+    ]);
+    expect(compareDocuments(split, stream('% comment q'))).toStrictEqual({
+      equal: false,
+      differences: [{ kind: 'page-content', page: 0, operationsA: 1, operationsB: 0, commonPrefix: 0, commonSuffix: 0 }],
+    });
+  });
+
+  it.each(['left', 'right'] as const)('takes a stream division inside a string into account on the %s', side => {
+    const joined = stream('(abc def) Tj');
+    const split = document('[4 0 R 5 0 R]', [
+      { number: 4, body: streamBody('', '(abc ') },
+      { number: 5, body: streamBody('', 'def) Tj') },
+    ]);
+    expect(side === 'left' ? compareDocuments(split, joined) : compareDocuments(joined, split)).toStrictEqual({
+      equal: false,
+      differences: [{ kind: 'page-content', page: 0, operationsA: 1, operationsB: 1, commonPrefix: 0, commonSuffix: 0 }],
+    });
+  });
+
+  it('counts shared trailing operations from each side’s own offset', () => {
+    const a = stream('q Q 0 0 m 1 1 l S Q');
+    const b = stream('q   Q 0 0 m 7 7 l 8 8 l S Q');
+    expect(compareDocuments(a, b)).toStrictEqual({
+      equal: false,
+      differences: [{ kind: 'page-content', page: 0, operationsA: 6, operationsB: 7, commonPrefix: 3, commonSuffix: 2 }],
+    });
+  });
+
   it('reports operation counts and the common prefix and suffix', () => {
     const appended = document('[4 0 R 5 0 R]', [
       { number: 4, body: streamBody('', '0 0 m 10 10 l S 0.50 g') },
