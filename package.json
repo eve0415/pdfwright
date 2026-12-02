@@ -11,7 +11,7 @@
     "test:coverage": "vitest run --project node --coverage --testTimeout=30000",
     "build": "pnpm --recursive --filter=./packages/* run build",
     "check:type-aware-coverage": "node scripts/assertTypeAwareCoverage.ts",
-    "check:runtime-types": "tsrs -p packages/core/tsconfig.runtime.json --lib ESNext,DOM && tsrs -p packages/core/tsconfig.runtime.json --types @cloudflare/workers-types",
+    "check:runtime-types": "tsrs -p packages/core/tsconfig.runtime.json --lib ESNext,DOM && tsrs -p packages/core/tsconfig.runtime.json --types @cloudflare/workers-types && tsrs -p packages/illustrator/tsconfig.runtime.json --lib ESNext,DOM && tsrs -p packages/illustrator/tsconfig.runtime.json --types @cloudflare/workers-types",
     "check:packages": "node scripts/checkPackages.ts"
   },
   "devDependencies": {

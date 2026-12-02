@@ -2,7 +2,7 @@
 
 The core package of pdfwright, a TypeScript PDF library for print production.
 
-Core sources type-check against both `lib.dom` and `@cloudflare/workers-types`, checked separately by `pnpm run check:runtime-types` in the repository gate and CI.
+The repository gate and CI use `check:runtime-types` to check core and Illustrator sources separately against `lib.dom` and `@cloudflare/workers-types`.
 
 Install with `pnpm add @pdfwright/core`.
 
